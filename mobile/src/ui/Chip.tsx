@@ -5,7 +5,7 @@ import { superficie } from '../theme/superficie';
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'error';
 
-export function Chip({ children, tone = 'neutral', icon, mono }: { children: string; tone?: Tone; icon?: IconName; mono?: boolean }) {
+export function Chip({ children, tone = 'neutral', icon, mono }: { children?: string; tone?: Tone; icon?: IconName; mono?: boolean }) {
   const { theme } = useUnistyles();
   const cor = {
     neutral: theme.tokens.text.secondary,
@@ -17,7 +17,7 @@ export function Chip({ children, tone = 'neutral', icon, mono }: { children: str
   return (
     <View style={[styles.chip, { borderColor: cor + '55' }]}>
       {icon ? <Icon name={icon} size={11} color={cor} /> : null}
-      <Text style={[styles.txt, { color: cor }, mono && styles.mono]} numberOfLines={1}>{children}</Text>
+      {children ? <Text style={[styles.txt, { color: cor }, mono && styles.mono]} numberOfLines={1}>{children}</Text> : null}
     </View>
   );
 }

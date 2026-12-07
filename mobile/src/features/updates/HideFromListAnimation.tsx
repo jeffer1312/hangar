@@ -10,7 +10,7 @@ import { Glass } from '../../ui/Glass';
 import { SettingsList } from '../../ui/SettingsList';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `ocultar-da-lista`: o toque longo abre o menu da primeira sessão, Ocultar da lista é escolhido, a linha
 // sai e a seção "Ocultas (1)" aparece no fim; depois ela abre com a sessão dentro.

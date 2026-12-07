@@ -6,7 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { ApiErrorBox, IgnoredLine, NoticeBody, NoticeLineView } from '../../chat/NoticeParts';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O hook falha de novo e o total sobe; a linha abre com o Ignorar; ignorado, fica o Desfazer.
 const AGAIN = 1.5;

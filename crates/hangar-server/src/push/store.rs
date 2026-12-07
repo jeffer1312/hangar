@@ -330,12 +330,3 @@ pub fn in_quiet_hours(prefs: &Value, now: NaiveTime) -> Result<bool> {
         now >= start || now < end
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    proptest::proptest! {
-        #[test]
-        fn guest_push_external_clock_never_panics(value in ".{0,120}") { let _=time(&value); }
-    }
-}

@@ -1,5 +1,5 @@
 import { familiaTool, nomeFerramenta, toolPhase, type ChatEvent } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type DesktopFamily = 'web' | 'ferramentas' | 'rodou' | 'leu' | 'editou' | 'criou' | 'buscou' | 'outra';
 

@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown';
 import { mermaidFailureText, mermaidSourceTooLong, pngDataUri, renderMermaid, type MermaidFailure, type MermaidResult } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { LightboxModal } from '../features/attachments/LightboxModal';
 import { useServers } from '../stores/servers';
 

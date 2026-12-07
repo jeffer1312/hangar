@@ -8,7 +8,7 @@ import { Pill } from '../../src/features/config/PageHeader';
 import { useServerConfig } from '../../src/features/config/serverConfig';
 import { useSettingsColors } from '../../src/features/config/colors';
 import { openNotificationSettings } from '../../src/features/push/expoPush';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const KEYS = ['notify_finished', 'finish_min_seconds', 'notify_dead', 'stall_seconds'];
 

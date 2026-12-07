@@ -3,11 +3,11 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AggSession, Server, StateEvent } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { ContextTab } from './ContextTab';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const state = vi.hoisted(() => ({ statusLine: null as string | null, stateEvent: null as StateEvent | null, rows: [] as AggSession[] }));
 const servers = vi.hoisted(() => ({ ready: true, servers: [
@@ -47,6 +47,12 @@ vi.mock('../workReview/useWorkReview', () => ({ useWorkReview: (serverId: string
   return reviewState;
 } }));
 vi.mock('../workReview/summaries', () => ({ useWorkReviewSummary: () => reviewState.summary }));
+const visualState = vi.hoisted(() => ({ listing: null as null | { pairs: { id: string }[] }, error: null, loading: false }));
+vi.mock('../visual/store', () => ({ useVisual: () => visualState }));
+vi.mock('../visual/VisualReviewSection', () => ({
+  VisualReviewSection: ({ name, divided }: { name: string; divided?: boolean }) => createElement('div', { 'data-divided': String(divided) }, `visual-${name}`),
+  hasVisualPairs: (entry: typeof visualState) => (entry.listing?.pairs.length ?? 0) > 0,
+}));
 vi.mock('../workReview/WorkReviewSection', () => ({
   WorkReviewSection: () => createElement('div', null, 'work-review-section'),
   WorkReviewView: ({ name, tall }: { name: string; tall?: boolean }) => createElement('div', { 'data-tall': tall }, `work-review-${name}`),
@@ -68,6 +74,7 @@ beforeEach(() => {
   reviewState.review = null;
   reviewState.choices = {};
   reviewReads.calls = [];
+  visualState.listing = null;
   usePanelTabRequest.setState({ request: null });
   container = document.createElement('div');
   root = createRoot(container);
@@ -143,6 +150,19 @@ describe('ContextPanel', () => {
     expect(container.querySelector('[data-tall]')?.textContent).toBe('work-review-outra');
     expect(container.querySelector('[data-tall]')?.getAttribute('data-tall')).toBe('true');
     expect(container.textContent).not.toContain('action-srv-outra');
+  });
+
+  it('prints de antes e depois abrem a aba Revisão mesmo sem revisão do conector', () => {
+    visualState.listing = { pairs: [{ id: 'p1' }] };
+    renderPanel();
+    selectTab(m.work_review_tab());
+    expect(container.textContent).toContain('visual-sess');
+    expect(container.textContent).not.toContain('work-review-sess');
+    expect(container.querySelector('[data-divided]')?.getAttribute('data-divided')).toBe('false');
+    reviewState.summary = { state: 'running', badge: null };
+    renderPanel();
+    expect(container.textContent).toContain('work-review-sess');
+    expect(container.querySelector('[data-divided]')?.getAttribute('data-divided')).toBe('true');
   });
 
   it('a marca da aba conta as pendentes com as escolhas e mostra ✓ quando concluída', () => {

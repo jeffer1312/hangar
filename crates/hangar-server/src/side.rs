@@ -156,21 +156,15 @@ const LATEST: [&str; 10] = ["state", "suggest", "ask_question", "stats", "previe
 const ASK_QUESTION: usize = 2;
 const PLUGIN_UI: usize = 7;
 /// Mesmos tetos do Python (`plugin_bridge.TOASTS_KEPT`, `TOAST_MAX_MS`).
-pub(crate) const TOASTS_KEPT: usize = 20;
+pub(crate) use hangar_mods::{TOAST_MAX_MS, TOASTS_KEPT, remaining_ms};
 /// Bolhas da fila que o retrato guarda para quem abre o chat depois; acima disso sai a confirmada mais velha.
 const QUEUE_KEPT: usize = 32;
 /// Ids apagados lembrados para recusar um quadro atrasado deles.
 // Um único corte pode retirar toda a fila; seus quadros antigos ainda podem chegar do produtor.
 const RETIRED_KEPT: usize = crate::runtime::queue::CAP;
-pub(crate) const TOAST_MAX_MS: f64 = 5.0 * 60.0 * 1000.0;
 /// Páginas publicadas que quem abre a conversa depois recebe: o `tool_result` delas só chega ao transcript
 /// quando o script do agente que as publicou termina.
 const PAGES_KEPT: usize = 8;
-/// Tempo que resta a um aviso: o 0 seria "sem prazo" para o app, então quem está no último
-/// milissegundo ainda leva 1.
-pub(crate) fn remaining_ms(until: Instant, now: Instant) -> u64 {
-    (until.saturating_duration_since(now).as_millis() as u64).max(1)
-}
 /// O `plugin_ui` `now` só com o que mudou desde `prev`: a faixa sai só quando muda (ausente vale nula, como
 /// na vista inteira), e o painel igual ao de mesmo id em `prev` vira `{id, same: true}`. O app junta com a
 /// vista que já tem. Painel sem id, ou com id repetido em `prev`, vai inteiro.
@@ -454,6 +448,12 @@ pub struct Attach {
     pub ui: u64,
     /// O retrato levou o `plugin_ui` da versão `ui`.
     pub has_ui: bool,
+    /// Quadros da conversa lidos do transcript para este aparelho, antes do retrato.
+    pub resent: usize,
+    /// Posição do cursor que a retomada usou; `None` = sem cursor válido, foi a cauda.
+    pub resumed_at: Option<u64>,
+    /// A leitura da cauda falhou: o aparelho ficou sem os quadros que perdeu.
+    pub backfill_failed: bool,
 }
 
 /// Item da fila de envio de um aparelho: quadro pronto, ou o marcador do `plugin_ui`, resolvido pelo
@@ -472,7 +472,7 @@ impl From<Bytes> for Queued {
 }
 
 fn transfer_context(ctx:&SideCtx,name:&str,binding:&Binding)->Option<crate::speech::history::transfer_history::LiveContext> {
-    if !matches!(binding.provider,Provider::Codex | Provider::Claude | Provider::Antigravity | Provider::Kimi) {return None;}
+    if !crate::speech::history::transfer_history::is_agent(binding.provider) {return None;}
     let runtime=ctx.runtime.get()?;
     Some(
         crate::speech::history::transfer_history::LiveContext::new(runtime.codex_environment().home, name.into())
@@ -1143,13 +1143,14 @@ impl Hub {
                 }
             };
             let transfer = transfer_context(&self.ctx, &self.name, &binding);
-            let mut frames = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
+            let tail::Backfill { mut frames, resumed_at, failed: backfill_failed } = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
             if self.bound.lock().unwrap().as_ref().map(|current| current.generation) != Some(b.generation) {
                 continue;
             }
+            let resent = frames.len();
             frames.extend(cached);
             frames.extend(self.ctx.hubs.recent_pages(&self.name, &b.binding.key, &b.binding.jsonl));
-            return Some(Attach { generation: b.generation, rx, frames, ui, has_ui });
+            return Some(Attach { generation: b.generation, rx, frames, ui, has_ui, resent, resumed_at, backfill_failed });
         }
     }
 }
@@ -1182,7 +1183,7 @@ async fn run_side(hub: Arc<Hub>) {
 /// Quadro que só o dono recebe: aviso de mod (texto dele), pedido de navegador (url com o token), pedido do
 /// cofre e rascunho de WhatsApp.
 pub(crate) fn owner_only(frame: &[u8]) -> bool {
-    state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox", "page"])
+    state_frame(frame, &["plugin_toast", "nav", "vault", "integrations_approvals", "whatsapp_outbox", "page", "visual"])
 }
 
 /// Quadro de um dos eventos do estado dados.
@@ -1271,6 +1272,21 @@ pub struct WeakHubs(Weak<HubMap>, Weak<crate::plugin::sources::RateStore>, Weak<
 impl WeakHubs {
     pub fn upgrade(&self) -> Option<Hubs> {
         Some(Hubs(self.0.upgrade()?, self.1.upgrade()?, self.2.upgrade()?))
+    }
+}
+
+impl hangar_mods::ModsDelivery for WeakHubs {
+    fn deliver_mods(&self, name: &str, event: &str, data: &str) {
+        if let Some(hubs) = self.upgrade() { hubs.deliver_mods(name, event, data); }
+    }
+    fn deliver_external_mods(&self, name: &str, event: &str, data: &str) {
+        if let Some(hubs) = self.upgrade() { hubs.deliver_external_mods(name, event, data); }
+    }
+    fn deliver_external_ui(&self, name: &str, with_native: &str, ext_only: &str) {
+        if let Some(hubs) = self.upgrade() { hubs.deliver_external_ui(name, with_native, ext_only); }
+    }
+    fn forget_mods(&self, name: &str, replacement_ui: &str) {
+        if let Some(hubs) = self.upgrade() { hubs.forget_mods(name, replacement_ui); }
     }
 }
 
@@ -2498,9 +2514,8 @@ mod tests {
 
     fn write_queue(dir: &std::path::Path, name: &str, rows: &[serde_json::Value]) {
         let path = crate::runtime::queue::projection_path(dir, name);
-        let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
-        std::fs::rename(tmp, path).unwrap();
+        let body = rows.iter().map(|r| format!("{r}\n")).collect::<String>();
+        crate::runtime::queue::atomic_write(&path, body.as_bytes()).unwrap();
     }
 
     /// Espera no canal o quadro da fila com o id e o trecho dados.

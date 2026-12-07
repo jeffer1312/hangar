@@ -353,6 +353,7 @@ impl Hangar {
     /// Nova conexão: nada do servidor anterior fica na tela, e a cotação é pedida para os custos.
     pub(super) fn reset_device(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.device = Device::new(window, cx);
+        self.status_feed_reset();
         self.sync_channel_update_guard(cx);
         self.load_rate(cx);
     }
@@ -364,6 +365,7 @@ impl Hangar {
         if page != Page::Sync { self.sync_page_left(); }
         if page != Page::Guests { self.guests_page_left(); }
         if page != Page::Connect { self.connect_page_left(); }
+        if page != Page::Webhooks { self.webhooks_page_left(); }
         if page != Page::Devices { self.devices_page_left(); }
         if page != Page::Status { self.status_left(); }
         if page != Page::WhatsApp { self.whatsapp_page_left(); }
@@ -398,6 +400,8 @@ impl Hangar {
             Page::Sync => self.sync_opened(cx),
             Page::Guests => self.guests_opened(cx),
             Page::Connect => self.connect_opened(cx),
+            Page::Webhooks => self.webhooks_opened(cx),
+            Page::Company => self.company_opened(cx),
             Page::Devices => self.devices_opened(cx),
             Page::SharedConfig => self.shared_config_opened(cx),
             Page::Status => self.status_opened(cx),
@@ -1113,6 +1117,7 @@ impl Hangar {
     }
 
     pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> SettingsPage {
+        const SPONSOR_URL: &str = "https://pmedico.com";
         let (app_version, app_local) = legible(env!("HANGAR_NATIVE_VERSION"));
         let mono = |text: String| div().font_family(theme::MONO).text_size(px(12.5)).child(text);
         let with_local = |text: String, local: bool| div().flex().flex_col().gap(px(2.)).child(mono(text))
@@ -1209,11 +1214,18 @@ impl Hangar {
                     .map(|bar| match value { Some(v) => bar.value(v), None => bar.loading(true) })))
                 .child(div().text_size(px(13.)).text_color(color).whitespace_normal().child(text))
         });
+        let sponsor_row = self.row_with(IconName::Heart, "settings_about_sponsored_by", div().child(SPONSOR_URL.trim_start_matches("https://")), true,
+            svg().path(crate::SPONSOR_LOGO).w(px(82.)).h(px(22.)).flex_shrink_0().text_color(theme::muted()).into_any_element())
+            .id("about-sponsor").cursor_pointer().focusable().tab_stop(true).role(Role::Button)
+            .aria_label(format!("{} {}", tr("settings_about_sponsored_by"), SPONSOR_URL.trim_start_matches("https://")))
+            .focus_visible(|el| el.border_1().border_color(theme::accent_focus()))
+            .on_click(|_, window, cx| super::links::open_link(SPONSOR_URL, true, window, cx));
         let server = self.server_label(cx);
         let body = div().flex().flex_col()
             .child(self.heading("settings_about_app_group").mt_0()).child(settings_box().child(app_row).child(tour_row).child(tips_row))
             .child(self.heading("settings_about_server_group"))
             .child(settings_box().child(server_row).child(update_row).children(progress))
+            .child(self.heading("settings_about_sponsor_group")).child(settings_box().child(sponsor_row))
             .children(self.render_dev_mode(cx).map(|row| row.mt(px(12.))))
             .when(!self.active_invite() && !self.device.channel.unsupported, |el| el.child(self.heading("settings_channel_title")).child(self.render_channel(cx)));
         SettingsPage::new(self.page_top("settings_page_about", tr("settings_about_lead").replace("{server}", &server)), body)

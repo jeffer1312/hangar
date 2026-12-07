@@ -7,7 +7,7 @@ import type { ChatEvent } from '@hangar/core';
 import { projectConversation, type ProjectionInput } from '../conversationProjection';
 import { ToolGroup } from './ToolGroup';
 import { ToolCard } from './ToolCard';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();

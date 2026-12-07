@@ -3,7 +3,9 @@
 pub mod attention;
 pub mod diary;
 pub mod dirs;
+pub mod history;
 pub mod host;
 pub mod leftovers;
+pub mod pc;
 pub mod process;
 pub mod sessions;

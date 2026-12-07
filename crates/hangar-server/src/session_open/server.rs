@@ -245,6 +245,7 @@ impl ServerHost {
             tracing::warn!(kind = ?error.kind(), "registro da sessão do convidado ficou para trás");
         }
         self.st.side.hubs.forget_pages(&name);
+        crate::visual::forget(&self.st, &name);
         self.st.list.forget(&name);
         self.st.list.invalidate();
         // A causa que vale é o dono não gravado; a worktree que ficou só vai ao log.
@@ -329,6 +330,7 @@ impl OpenHost for ServerHost {
         Box::pin(async move {
             // Nome reaproveitado: os cartões da vida que acabou não reaparecem na nova.
             self.st.side.hubs.forget_pages(name);
+            crate::visual::forget(&self.st, name);
             self.st.list.forget(name);
             // A marca de filha sem pai era da vida que acabou; a falha fica no diário e não impede abrir.
             crate::groups::link_orphans::reused(&self.st, name).await;
@@ -401,6 +403,17 @@ impl OpenHost for ServerHost {
 
     fn new_session_id(&self) -> String { super::open::uuid4(&crate::mods::state::random_hex(16)) }
     fn new_bridge_key(&self) -> String { crate::mods::state::random_hex(16) }
+
+    fn session_life<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Option<String>> {
+        let share = self.st.share.clone();
+        let name = name.to_owned();
+        Box::pin(async move {
+            match share {
+                Some(share) => share.lives.life(&name, true).await,
+                None => None,
+            }
+        })
+    }
 
     fn live_sessions(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, OpenError>> {
         Box::pin(async move {
@@ -740,6 +753,62 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     }
 }
 
+/// Valida um pedido de abertura local sem criar a sessão (recusa `machine` remota ou `"auto"`,
+/// usando `st.current_server_id()` para máquinas identificadas pelo Connect).
+pub(crate) fn parse_local_open_request(st: &AppState, raw: &[u8]) -> Result<SessionOpenRequest, Response> {
+    let normalized = match serde_json::from_slice::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Object(mut obj)) => {
+            let needs_cwd = obj.get("cwd").and_then(serde_json::Value::as_str).is_none_or(|s| s.trim().is_empty());
+            if needs_cwd {
+                obj.insert("cwd".into(), serde_json::Value::String(st.accounts.env.home.to_string_lossy().into_owned()));
+            }
+            serde_json::to_vec(&obj).unwrap_or_else(|_| raw.to_vec())
+        }
+        _ => raw.to_vec(),
+    };
+    let Ok(request) = SessionOpenRequest::parse(&normalized) else {
+        return Err(crate::session_write::json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"detail": {"code": "erro_corpo_invalido", "params": {}, "msg": "corpo inválido"}}),
+        ));
+    };
+    let my_id = st.current_server_id();
+    if let Some(m) = request.machine.as_deref().map(str::trim).filter(|m| !m.is_empty())
+        && (m.eq_ignore_ascii_case("auto") || m != my_id.as_str())
+    {
+        return Err(crate::session_write::json_response(
+            StatusCode::BAD_REQUEST,
+            serde_json::json!({"detail": {"code": "erro_org_accept_maquina_remota", "params": {}, "msg": "para abrir nova sessão no aceite de par, envie o pedido à máquina de destino sem machine remota/auto"}}),
+        ));
+    }
+    Ok(request)
+}
+
+/// Abre uma sessão **localmente** a partir de um pedido já validado por [`parse_local_open_request`],
+/// devolvendo `(nome, life)` capturado antes de liberar o `NameClaim`.
+pub(crate) async fn open_parsed_local_for_owner(st: &Arc<AppState>, request: SessionOpenRequest) -> Result<(String, Option<String>), Response> {
+    let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
+    match decide_detached(st, request, OpenCaller::Owner, None, None).await {
+        Decision::Opened(opened) => {
+            let name = opened
+                .body
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| reply(&OpenError::new(500, "erro_criacao_sessao", "sessão aberta sem nome")))?;
+            Ok((name, opened.life))
+        }
+        Decision::Refused(error) => Err(reply(&error)),
+        Decision::NotOurs => Err(reply(&OpenError::new(400, "erro_orq_headless_provider", "sem terminal só vale para claude ou codex"))),
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn open_local_for_owner(st: &Arc<AppState>, raw: &[u8]) -> Result<String, Response> {
+    let request = parse_local_open_request(st, raw)?;
+    open_parsed_local_for_owner(st, request).await.map(|(name, _)| name)
+}
+
 /// `GET /api/sessions/creation-progress?name=`: o passo da criação em curso, do dono e do convidado com
 /// login (as duas pontas que criam). O resto segue ao Python, que recusa.
 pub async fn creation_progress(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -932,7 +1001,7 @@ mod tests {
         let terminal = super::TerminalEnv { windows: false, program: home.path().join("sem-tmux").to_string_lossy().into_owned(),
             display: vec![], server_config_dir: None, default_config_dir: claude.clone(), birth: std::time::Duration::ZERO };
         let host = super::ServerHost { st: Arc::new(crate::routes::AppState::new(cfg)), env, terminal, mux: super::ProcessMux::default() };
-        let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into() };
+        let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into(), life: None };
         let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into() };
         let Err(error) = host.claim(opened, &guest).await else { panic!("o dono ilegível não pode virar registro") };
         assert_eq!((error.status, error.cause), (500, Some("owner_unregistered")), "{error:?}");

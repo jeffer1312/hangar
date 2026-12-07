@@ -9,17 +9,18 @@ vi.mock('react-native', async (original) => ({ ...await original<typeof import('
   TextInput: (p: { accessibilityLabel?: string; value?: string; onChangeText?: (t: string) => void }) =>
     createElement('input', { 'aria-label': p.accessibilityLabel, value: p.value ?? '', onChange: (e: { target: { value: string } }) => p.onChangeText?.(e.target.value) }) }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
+vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../../paraglide/messages', () => Object.fromEntries([
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries([
   'native_par_titulo', 'native_par_aceitar_ajuda', 'native_par_campo_aria', 'native_par_placeholder', 'native_par_qual_sessao',
   'native_par_sem_sessao', 'native_par_aceitar', 'native_par_aceitando', 'native_par_aceito', 'erro_par_link_invalido',
   'pair_level_title', 'pair_level_full', 'pair_level_full_hint', 'pair_level_view', 'pair_level_view_hint', 'pair_opens_sessions',
   'pair_level_received_full', 'pair_level_received_view', 'pair_not_transitive', 'sessao_fechar',
   'native_par_titulo_sessao', 'native_par_convidar', 'share_reach_checking', 'share_reach_retry', 'acesso_copiar', 'toast_copiado',
   'pair_share_link', 'native_par_whatsapp',
-].map((k) => [k, (p?: Record<string, unknown>) => (p ? `${k}:${Object.values(p).join(',')}` : k)])));
+].map((k) => [k, (p?: Record<string, unknown>) => (p ? `${k}:${Object.values(p).join(',')}` : k)])) }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), ...api }));
 import { PairAcceptSheet } from './PairAcceptSheet';
 

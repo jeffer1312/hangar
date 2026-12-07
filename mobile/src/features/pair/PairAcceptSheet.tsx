@@ -6,7 +6,7 @@ import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { LevelChoice } from './PairInviteSheet';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface PairAcceptTarget { server: Server; name: string | null; sessions: AggSession[] }
 

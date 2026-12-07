@@ -77,6 +77,7 @@ pub async fn notify_exit(st: &AppState, groups: &GroupService, name: &str, ex: &
                 if let Err(e) = share.store.ungrant(&rec.share_id, name) {
                     errs.push(failed(p, "erro_par_limpeza_falhou", e.to_string(), json!({"peer": p})));
                 }
+                share.access_requests.clear(&rec.share_id, name);
                 continue;
             }
         } else {

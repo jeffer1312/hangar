@@ -3,7 +3,7 @@ import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { configureApi, configureDiag, esquecerRota, registrarSucesso } from '@hangar/core';
 import type { ChatEvent } from '@hangar/core';
 import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, filaCount, setChatsForeground, submitConversationDraft, isSubmitting } from './chat';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { attachDictationPath, readDraft, writeDraft } from './drafts';
 import { takeChatOpenFields } from '../net/chatOpen';
 import { recoverLetteredPicks, useLetteredPicks } from './letteredPicks';
@@ -263,6 +263,65 @@ test('(a) history inicial + message novo via SSE = N+1 com ids únicos', async (
     expect(created).toHaveLength(2);
     expect(created[1].url).toContain('last_event_id=a%3A3');
 
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('reenvio de cursor antigo não põe no fim da conversa o que a tela não tem', async () => {
+  vi.useFakeTimers();
+  const record = vi.fn();
+  configureDiag({ registrar: record, novoReq: () => '' });
+  try {
+    historyResponses = [[ev({ id: 'u2', ts: 2_000 }), ev({ id: 'a2', kind: 'assistant_msg', text: 'resposta', ts: 2_001 })]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a3', kind: 'assistant_msg', text: 'nova', ts: 3_000 })), 'stem:900');
+    // O EventSource reconecta sozinho com o cursor velho, e o servidor reenvia o começo do transcript.
+    created[0].trigger('open', '');
+    created[0].trigger('message', JSON.stringify(ev({ id: 'u1', text: 'primeira', ts: null })), 'stem:10');
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a1', kind: 'assistant_msg', text: 'primeira resposta', ts: 1_000 })), 'stem:20');
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3']);
+    expect(record.mock.calls.filter(([line]) => line.evento === 'chat.replay_dropped')).toHaveLength(1);
+    // O que já está na tela volta no reenvio e atualiza no lugar, sem recuar o cursor.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a2', kind: 'assistant_msg', text: 'resposta', ts: 2_001 })), 'stem:5');
+    // A conexão alcança a posição aplicada: daí em diante, posição menor é a mensagem que o servidor segurou.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a3', kind: 'assistant_msg', text: 'nova', ts: 3_000 })), 'stem:900');
+    created[0].trigger('message', JSON.stringify(ev({ id: 'h', kind: 'assistant_msg', text: 'retida', ts: 1_000 })), 'stem:850');
+    // Nota local da fila herda o id do quadro anterior: não é posição dela nem recua o cursor.
+    created[0].trigger('message', JSON.stringify(ev({ id: 'local-n', kind: 'assistant_msg', text: 'nota', ts: null })), 'stem:850');
+    created[0].fail();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(created[1].url).toContain('last_event_id=stem%3A900');
+    // Reconexão sem nada novo depois do cursor: o retrato chega, e a mensagem retida vem depois dele.
+    created[1].trigger('open', '');
+    created[1].trigger('state', JSON.stringify({ state: 'working' }));
+    created[1].trigger('message', JSON.stringify(ev({ id: 'h2', kind: 'assistant_msg', text: 'retida 2', ts: 1_000 })), 'stem:860');
+    // Transcript novo (outro stem) começa do zero.
+    created[1].trigger('message', JSON.stringify(ev({ id: 'n1', text: 'outra conversa', ts: null })), 'novo:5');
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['u2', 'a2', 'a3', 'h', 'local-n', 'h2', 'n1']);
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('cauda que troca a conversa na volta do fundo esquece a posição aplicada', async () => {
+  vi.useFakeTimers();
+  try {
+    historyResponses = [[ev({ id: 'u2', ts: 2_000 })], [ev({ id: 'x1', ts: 5_000 })]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('message', JSON.stringify(ev({ id: 'a3', kind: 'assistant_msg', text: 'nova', ts: 3_000 })), 'stem:900');
+    setChatsForeground(false);
+    setChatsForeground(true);
+    await vi.advanceTimersByTimeAsync(0);
+    // O arquivo encolheu com o mesmo stem: a cauda sem costura troca a lista e a posição antiga não vale.
+    created.at(-1)!.trigger('message', JSON.stringify(ev({ id: 'x2', text: 'depois', ts: null })), 'stem:150');
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['x1', 'x2']);
     chat.release();
   } finally {
     vi.useRealTimers();

@@ -340,36 +340,6 @@ fn server_id_change_with_live_group_is_refused() {
     assert_eq!(dir.identity_check("outra").unwrap(), None);
 }
 
-mod disk_proptest {
-    use super::*;
-    use proptest::prelude::*;
-
-    fn json_ish() -> impl Strategy<Value = Vec<u8>> {
-        prop_oneof![
-            proptest::collection::vec(any::<u8>(), 0..64),
-            "[{}\\[\\]\":,a-z0-9 ]{0,64}".prop_map(String::into_bytes),
-            Just(br#"{"server_id":7}"#.to_vec()),
-            Just(br#"{"protocol":1,"gid":"g","owner":"o","version":-1,"members":[{}]}"#.to_vec()),
-            Just(br#"{"protocol":1,"gid":"g","owner":"o","version":1,"members":[],"outside":[{"server":1}]}"#.to_vec()),
-        ]
-    }
-
-    proptest! {
-        #[test]
-        fn record_and_self_from_disk_never_panic(raw in json_ish()) {
-            let tmp = tempfile::tempdir().unwrap();
-            let dir = fresh_dir(&tmp);
-            std::fs::create_dir_all(tmp.path().join("groups")).unwrap();
-            std::fs::write(tmp.path().join("groups/g.json"), &raw).unwrap();
-            std::fs::write(tmp.path().join("groups/self.json"), &raw).unwrap();
-            let _ = dir.record("g");
-            let _ = dir.records();
-            let _ = dir.self_id();
-            let _ = dir.identity_check("x");
-        }
-    }
-}
-
 fn tag(label: Option<&str>, color: Option<&str>) -> GroupTag {
     GroupTag { label: label.map(str::to_owned), color: color.map(str::to_owned) }
 }

@@ -12,7 +12,7 @@ import { InstalledPluginRow, PluginListCell, PluginRow, PluginsField, ReopenBann
 import { runMarketplaceAction, runPluginAction, usePlugins } from '../../src/features/plugins/store';
 import { useServers } from '../../src/stores/servers';
 import { haptic } from '../../src/ui/haptics';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Tab = 'installed' | 'discover' | 'marketplaces';
 type Filter = 'all' | 'on' | 'off' | 'up';

@@ -3,8 +3,9 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, visibleLines, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, machineMoveLine, pairExternals, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, visibleLines, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
+import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
 import { HeadlessSignal } from './HeadlessSignal';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -19,7 +20,8 @@ import { GroupGlyph } from '../pair/GroupGlyph';
 import { problemLabel } from '../../chat/SessionProblem';
 import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
-import * as m from '../../paraglide/messages';
+import { useVisualStore, visualKey } from '../visual/entries';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
 import { useRowOptions } from '../../stores/rowOptions';
 import { AskFill } from '../../ui/AskFill';
@@ -27,6 +29,8 @@ import { accountChip } from './accountChip';
 import { useRowView, type RowFlash } from '../../stores/rowLayout';
 import { lookOf, moreParts, RowLines, type Parts } from './rowParts';
 import { readSessionSummary } from './keptSummary';
+import { MachineMovePhase } from '../machineMove/MachineMovePhase';
+import { machineNameOf, moveBackHere } from '../machineMove/machines';
 
 // LOOP_TONE_COLOR do core é CSS var (`var(--accent)`) — não serve em RN; o tom vira `Chip tone`.
 const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
@@ -53,6 +57,8 @@ interface Props {
   // recebem a sessão: a lista passa a mesma função a todas as linhas, e o memo segura o render
   onPress: (s: AggSession) => void;
   onGit?: (s: AggSession) => void;
+  // "Continuar em outra máquina…"; ausente onde não há outra máquina do dono ou a sessão não é dele.
+  onMachineMove?: (s: AggSession) => void;
   // Abre a revisão do trabalho (folha no celular); sem ela o chip é só texto.
   onWorkReview?: (s: AggSession) => void;
   onExcluir?: (s: AggSession) => void;
@@ -73,6 +79,10 @@ interface Props {
   onHidden?: (s: AggSession, hide: boolean) => void;
   // Interruptor do continuar sozinho (Claude e Codex); ausente onde a pessoa não é dona da sessão.
   onAutoContinue?: (s: AggSession, enabled: boolean) => void;
+  // Abre as tarefas agendadas na máquina da sessão; ausente onde a pessoa não é dona da sessão.
+  onScheduled?: (s: AggSession) => void;
+  // O relógio desta linha é o que a dica do tour aponta (só uma linha da lista recebe).
+  scheduledAnchor?: boolean;
   // Marca "Oculta" na linha, para quem mostra as ocultas no meio das outras (seletor).
   hiddenBadge?: boolean;
   // Selo do grupo entre máquinas pelo modelo global (`groupBadges` da lista), em valores soltos para o memo; ausente =
@@ -98,7 +108,7 @@ const isDisabled = (a: { id: string; attributes?: { disabled?: boolean; destruct
 const vibrarAoAbrir =
   Platform.OS === 'android' ? () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {}) : undefined;
 
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onMove, canMoveUp = true, canMoveDown = true, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onMachineMove, onWorkReview, onExcluir, onRenomear, onMove, canMoveUp = true, canMoveDown = true, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, onScheduled, scheduledAnchor = false, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
   const { theme } = useUnistyles();
   const chosen = useRowView('list');
   const view = layout ?? chosen;
@@ -116,6 +126,11 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
   const reviewBadge = fora ? null : reviewSummary?.badge ?? null;
   const canReview = !!reviewBadge && !!onWorkReview;
+  // Sem revisão do conector, as telas guardadas (e o interruptor desligado) ainda abrem a folha pelo menu.
+  const visualShown = useVisualStore((st) => {
+    const listing = st.entries[visualKey(s.serverId, s.name)]?.listing;
+    return !!listing && (listing.pairs.length > 0 || listing.enabled === false);
+  }) && !reviewBadge && !fora && !!onWorkReview;
   const parAtivo = !!onPair && !orq && !fora;
   const wtPath = s.worktree_path ?? (s.worktree ? s.cwd ?? null : null);
   const wtNome = worktreeLabel(s);
@@ -129,7 +144,16 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // O continuar sozinho depois de queda passageira vale para Claude e Codex; o ✓ é o que vale na sessão.
   const autoContinue = !!onAutoContinue && !fallen && !orq && !fora && !s.serverInvite && (s.provider === 'claude' || s.provider === 'codex');
   const autoContinueOn = !s.auto_continue_off;
+  const scheduled = fora ? null : s.scheduled ?? null;
+  // Sem o fuso da máquina na linha, a hora sai no fuso do aparelho.
+  const scheduledTime = scheduled ? scheduledBadgeTime(scheduled.next_run_at) : null;
+  const scheduledLabel = scheduled ? (scheduledTime ? m.scheduled_row_badge_next({ name: scheduled.name, time: scheduledTime }) : m.scheduled_row_badge({ name: scheduled.name })) : null;
+  const scheduledAction = !!scheduled && !!onScheduled;
   const autoContinueLabel = `${m.auto_continue_toggle()} · ${autoContinueOn ? m.comum_ligado() : m.comum_desligado()}`;
+  // Mudança já em curso, linha caída e orquestrador não se mudam (o servidor recusa).
+  const canMachineMove = !!onMachineMove && !orq && !fora && !fallen && !s.serverInvite && !s.handoff;
+  // Sem assinatura nas stores: só a linha em mudança desenha a fase, e o `MachineMovePhase` é quem acompanha o nome.
+  const moveLine = s.handoff?.machine ? machineMoveLine(s.handoff, machineNameOf(s.handoff.machine)) : null;
   // Sem o arrasto, o menu é o único caminho visível pro Git: o orquestrador fica só com ele.
   // A sessão de fora é de outra pessoa: nem renomear, nem fechar, só sair do par.
   const acoesMenu = useMemo(
@@ -141,6 +165,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       ] : []),
       ...(onGit && s.cwd && !s.serverInvite ? [{ id: 'git', title: m.sessao_git(), image: Platform.select({ ios: 'arrow.triangle.branch' }) }] : []),
       ...(wtAcao ? [{ id: 'worktree', title: m.sessao_worktree_abrir(), image: Platform.select({ ios: 'folder' }) }] : []),
+      ...(visualShown ? [{ id: 'visual', title: m.visual_section(), image: Platform.select({ ios: 'photo.on.rectangle' }) }] : []),
+      ...(scheduledAction ? [{ id: 'scheduled', title: m.scheduled_open_task(), image: Platform.select({ ios: 'clock' }) }] : []),
+      ...(canMachineMove ? [{ id: 'machine-move', title: m.machine_move_menu(), image: Platform.select({ ios: 'arrow.right.circle' }) }] : []),
       ...(parAtivo ? [
         { id: 'pair-invite', title: m.native_par_convidar(), image: Platform.select({ ios: 'link' }) },
         { id: 'pair-accept', title: m.native_par_menu(), image: Platform.select({ ios: 'link.badge.plus' }) },
@@ -167,7 +194,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         attributes: { destructive: true },
       }]),
     ],
-    [s.cwd, s.serverInvite, s.hidden_from_list, waiting, orq, fora, parAtivo, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown],
+    [s.cwd, s.serverInvite, s.hidden_from_list, waiting, orq, fora, parAtivo, canMachineMove, pares, wtAcao, autoContinue, autoContinueOn, autoContinueLabel, onPair, onRenomear, onGit, onExcluir, onHidden, onMove, canMoveUp, canMoveDown, visualShown, scheduledAction],
   );
   const acao = (nome: string) => {
     if (nome === 'rename') onRenomear?.(s);
@@ -177,16 +204,20 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     else if (nome === 'show') onHidden?.(s, false);
     else if (nome === 'git') onGit?.(s);
     else if (nome === 'worktree' && wtAcao) onWorktree?.(s, wtAcao);
+    else if (nome === 'machine-move' && canMachineMove) onMachineMove?.(s);
     else if (nome === 'delete' || nome === 'stop-following') onExcluir?.(s);
     else if (nome === 'leave') onPair?.(s, { kind: 'leave' });
     else if (nome === 'pair-invite') onPair?.(s, { kind: 'invite' });
     else if (nome === 'pair-accept') onPair?.(s, { kind: 'accept' });
     else if (nome === 'group') onPair?.(s, { kind: 'group' });
     else if (nome === 'work-review' && canReview) onWorkReview?.(s);
+    else if (nome === 'visual' && visualShown) onWorkReview?.(s);
+    else if (nome === 'scheduled' && scheduledAction) onScheduled?.(s);
     else if (nome === 'reopen') onReopen?.(s);
     else if (nome === 'reopen-continue') onReopen?.(s, { continue: true });
     else if (nome === 'auto-continue' && autoContinue) onAutoContinue?.(s, !autoContinueOn);
     else if (nome === 'dismiss') onDismiss?.(s);
+    else if (nome === 'machine-move-back' && moveLine?.moveId && s.handoff?.machine) void moveBackHere(s.serverId, moveLine.moveId, machineNameOf(s.handoff.machine));
     else if (nome.startsWith('undo:')) {
       const pair = pares[Number(nome.slice(5))];
       if (pair) onPair?.(s, { kind: 'undo', pair });
@@ -207,9 +238,10 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // O leitor de tela ouve o estado do interruptor, que no Android só a marca do menu mostra.
       ...acoesMenu.filter((a) => !isDisabled(a)).map((a) => ({ name: a.id, label: a.id === 'auto-continue' ? autoContinueLabel : a.title })),
       ...(groupTitle ? [{ name: 'group', label: groupTitle }] : []),
+      ...(moveLine?.canBack ? [{ name: 'machine-move-back', label: m.machine_move_back() }] : []),
       ...(canReview && reviewBadge ? [{ name: 'work-review', label: reviewBadge.text }] : []),
     ],
-    [fallen, onReopen, onDismiss, acoesMenu, autoContinueLabel, groupTitle, canReview, reviewBadge],
+    [fallen, onReopen, onDismiss, acoesMenu, autoContinueLabel, groupTitle, canReview, reviewBadge, moveLine?.canBack],
   );
   const pendentes = pares.filter((p) => p.pending);
   const untracked = s.tracked === false;
@@ -266,8 +298,10 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     orq ? <Chip key="orq">{m.orq_row_badge()}</Chip> : null,
     hiddenBadge && s.hidden_from_list ? <Chip key="hidden" icon="EyeOff">{m.session_hidden_badge()}</Chip> : null,
     s.asleep ? <Chip key="asleep" icon="Moon">{m.session_asleep_badge()}</Chip> : null,
+    scheduled ? <TourAnchor key="scheduled" id={scheduledAnchor ? 'scheduled-badge' : null}><Chip icon="Clock">{scheduledTime ?? undefined}</Chip></TourAnchor> : null,
     untracked ? <Chip key="untracked" tone="warning">{m.sessao_sem_id()}</Chip> : null,
     fora ? <Chip key="fora" tone="accent" icon={s.guest_kind === 'share' ? 'Link' : 'Eye'}>{m.pair_from_owner({ dono: fora.owner })}</Chip> : null,
+    fora ? <Chip key="level" icon={s.guest_kind === 'share' ? 'Pencil' : 'Eye'}>{s.guest_kind === 'share' ? m.pair_level_full_short() : m.pair_level_view_short()}</Chip> : null,
   ].filter(Boolean);
   if (badgeChips.length) parts.badges = { node: <View style={styles.badges}>{badgeChips}</View>, join: 'gap', chip: true };
   if (reviewBadge) parts.review = { node: <WorkReviewChip badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} />, join: 'gap', chip: true };
@@ -374,7 +408,10 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   if (s.limited) parts.limit = { node: <Chip tone="warning" icon="Hourglass">{s.limit_reset ?? ''}</Chip>, join: 'gap', chip: true };
   if (loop) parts.loop = { node: <Chip tone={TOM_DO_LOOP[loop.tone]}>{loop.label}</Chip>, join: 'gap', chip: true };
   const gone = s.worktree_gone && !oneLine;
-  const extras = gone || pendentes.length ? <>
+  // A fase da mudança aparece em qualquer desenho da linha, também na compacta.
+  const moving = s.handoff?.machine ? <MachineMovePhase session={s} /> : null;
+  const extras = gone || pendentes.length || moving ? <>
+    {moving}
     {gone ? (
       <Text style={[styles.meta, { color: muted }]} numberOfLines={1}>{m.worktree_apagada()}</Text>
     ) : null}
@@ -446,7 +483,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // estado e a pergunta sumiriam do leitor de tela.
       // Máquina e projeto entram mesmo quando a tela os esconde (lista agrupada, pasta = nome):
       // é o que distingue duas conversas de mesmo nome no leitor de tela.
-      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: fora.owner })}${s.guest_kind === 'share' ? '' : `, ${m.pair_level_view()}`}` : ''}, ${rotuloEstado(s.state)}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${badgeText ? `, ${badgeText}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
+      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: fora.owner })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(s.state)}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
       accessibilityActions={acoesA11y}
       onAccessibilityAction={({ nativeEvent }) => {
         acao(nativeEvent.actionName);

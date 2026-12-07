@@ -2,6 +2,8 @@ pub mod dto;
 pub mod device_install;
 pub mod download;
 pub mod diary;
+pub mod orgs;
+pub mod webhooks;
 mod local;
 mod recent;
 pub use recent::RecentFailure;
@@ -1003,6 +1005,18 @@ impl Api {
         self.act(name, &["pair-access"], Some(json!({"alias": alias, "level": level.wire()})), false, 30).await.map(|_| ())
     }
 
+    /// O "Recusar" do pedido de acesso completo que a máquina `alias` fez na sessão.
+    pub async fn pair_access_decline(&self, name: &str, alias: &str) -> Result<(), Failure> {
+        self.act(name, &["pair-access-decline"], Some(json!({"alias": alias})), false, 30).await.map(|_| ())
+    }
+
+    /// Pede acesso completo à sessão de outra pessoa (`ask`) ou desiste do pedido, na máquina dela.
+    pub async fn pair_access_request(&self, session: &str, ask: bool) -> Result<(), Failure> {
+        let path = &["pair", "access-request"];
+        if ask { self.server_send(reqwest::Method::POST, path, Some(json!({"session": session})), 30).await.map(|_| ()) }
+        else { self.server_send_query(reqwest::Method::DELETE, path, &[("session", session)], None, 30).await.map(|_| ()) }
+    }
+
     /// Desfaz o par com `alias::session` dos dois lados: "Sair do pareamento" e "Desfazer par".
     pub async fn leave_external_pair(&self, alias: &str, session: &str) -> Result<(), Failure> {
         self.server_send_query(reqwest::Method::DELETE, &["external-pairs", alias], &[("session", session)], None, 30).await.map(|_| ())
@@ -1098,8 +1112,11 @@ impl Api {
     }
 
     /// SSE avulso do servidor (o andamento do sonho), já conferido; quem chama lê os eventos.
-    pub async fn server_events(&self, path: &[&str]) -> Result<Response, Failure> {
-        let req = self.client.get(self.server_url(path, &[])).header(header::ACCEPT, "text/event-stream");
+    pub async fn server_events(&self, path: &[&str]) -> Result<Response, Failure> { self.server_events_query(path, &[]).await }
+
+    /// Como `server_events`, com parâmetros na URL.
+    pub async fn server_events_query(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Response, Failure> {
+        let req = self.client.get(self.server_url(path, query)).header(header::ACCEPT, "text/event-stream");
         let r = tokio::time::timeout(Duration::from_secs(15), req.send_by(self)).await
             .map_err(|_| Failure::transport(false))?.map_err(|_| Failure::transport(false))?;
         // Sucesso volta sem ler o corpo; o prazo só pega o corpo de erro que nunca termina, e o fluxo segue sem prazo.
@@ -1172,6 +1189,23 @@ impl Api {
         // 204 não tem corpo para ler.
         if r.status() == StatusCode::NO_CONTENT { return Ok(Value::Null); }
         r.json().await.map_err(|_| Failure::transport(true))
+    }
+
+    /// "Voltar aqui" da mudança de máquina: a recusa 409 volta com o corpo, que diz em `params.force` se dá para voltar
+    /// sem a confirmação da outra máquina.
+    pub async fn machine_move_back(&self, id: &str, force: bool, seconds: u64) -> Result<Value, (Failure, Option<Value>)> {
+        let r = self.client.post(self.server_url(&["machine-moves", id, "back"], &[])).json(&serde_json::json!({"force": force}))
+            .timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| (Failure::lost("POST", &e, true), None))?;
+        if r.status() == StatusCode::CONFLICT {
+            let body = r.json::<Value>().await.ok();
+            let code = envelope_code(body.as_ref());
+            let failure = Failure { status: Some(409), detail: failure_detail(body.clone(), 409).chars().take(500).collect(), retry_after: None,
+                uncertain: false, code };
+            return Err((failure, body));
+        }
+        let r = self.checked_as(r, true, "POST").await.map_err(|failure| (failure, None))?;
+        if r.status() == StatusCode::NO_CONTENT { return Ok(Value::Null); }
+        r.json().await.map_err(|_| (Failure::transport(true), None))
     }
 
     /// DELETE de conta: o 409 de conta em uso com a lista do que a prende volta como `Removed::Held`.

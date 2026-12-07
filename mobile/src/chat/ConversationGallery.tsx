@@ -6,7 +6,7 @@ import { useGalleryMeta } from '../features/attachments/useAttachmentMeta';
 import { useServers } from '../stores/servers';
 import { useRouteBase } from '../net/routeBase';
 import { toast } from '../ui/Toast';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O visor puxa os módulos nativos de arquivo (salvar, compartilhar, vídeo): a lista da conversa não
 // os carrega, e eles só entram quando a pessoa abre uma mídia.

@@ -6,7 +6,7 @@ import { SettingsRow } from '../config/SettingsRow';
 import { toast } from '../../ui/Toast';
 import { putNoticeIgnore } from './api';
 import { noticeKeyLabel } from './notices';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Avisos ignorados no servidor ativo, com "Voltar a mostrar". Servidor que não manda a lista não mostra nada. */
 export function IgnoredNotices() {

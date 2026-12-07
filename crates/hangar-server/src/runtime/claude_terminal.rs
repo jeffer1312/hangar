@@ -39,26 +39,47 @@ pub(super) fn session_key(output: &str) -> Option<String> {
 }
 
 /// A chave que o Python deu a esta vida do pane (o `_binding` gravado na fila), para a fila dela não
-/// ficar órfã na primeira adoção pelo Rust.
-fn legacy_key(queue_dir: &Path, name: &str, pane: &str, created: u64) -> Option<String> {
-    std::fs::read_dir(queue_dir.join("runtime")).ok()?.flatten().find_map(|entry| {
-        let path = entry.path();
-        if path.extension().is_none_or(|ext| ext != "json") { return None; }
-        let state: Value = serde_json::from_slice(&super::queue::read_replaced(&path).ok()?).ok()?;
-        let binding = &state["runtime_state"]["_binding"];
+/// ficar órfã na primeira adoção pelo Rust. Propaga erro de banco/E/S para nunca fabricar chave nova
+/// enquanto a busca estiver indisponível.
+fn legacy_key(queue_dir: &Path, name: &str, pane: &str, created: u64) -> std::io::Result<Option<String>> {
+    let matches_binding = |runtime_state: &Value| {
+        let binding = &runtime_state["_binding"];
         let terminal = &binding["meta"]["terminal"];
         (binding["name"] == name && binding["headless"] == false && terminal["pane"] == pane && terminal["created"] == created)
-            .then(|| binding["key"].as_str().filter(|k| super::codex_terminal::valid_key(k)).map(str::to_owned)).flatten()
-    })
+            .then(|| binding["key"].as_str().filter(|k| super::codex_terminal::valid_key(k)).map(str::to_owned))
+            .flatten()
+    };
+    let runtime_dir = queue_dir.join("runtime");
+    let states = super::queue::list_runtime_states(&runtime_dir)?;
+    if let Some(key) = states.into_iter().find_map(|(_, state)| matches_binding(&state.runtime_state)) {
+        return Ok(Some(key));
+    }
+    let entries = match std::fs::read_dir(&runtime_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") { continue; }
+        // Slot já migrado para o SQLite WAL tem precedência; nunca ressuscitar `_binding` de JSON residual.
+        if super::queue::load_state_sqlite(&path)?.is_some() { continue; }
+        let Ok(raw) = super::queue::read_replaced(&path) else { continue };
+        let Ok(state) = serde_json::from_slice::<Value>(&raw) else { continue };
+        if let Some(key) = matches_binding(&state["runtime_state"]) {
+            return Ok(Some(key));
+        }
+    }
+    Ok(None)
 }
 
 /// Geração gravada na fila da chave; sem fila, a primeira.
 fn generation(state_path: &Path) -> Result<u64, RuntimeError> {
-    match super::queue::read_replaced(state_path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(1),
+    match super::queue::state_generation(state_path) {
+        Ok(None) => Ok(1),
+        Ok(Some(generation)) => Ok(generation),
         Err(error) => Err(refused("queue_io", &format!("fila da sessão inacessível: {:?}", error.kind()))),
-        Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().and_then(|state| state["generation"].as_u64())
-            .ok_or_else(|| refused("queue_io", "fila da sessão ilegível")),
     }
 }
 
@@ -186,7 +207,9 @@ impl Watcher {
     pub async fn adopt_claude_claimed(&self, registry: &RuntimeRegistry, name: &str, claim: Option<PluginClaim>) -> Option<Result<(), RuntimeError>> {
         let _round = self.misses.lock().await;
         if let Err(error) = self.retire_other_life(registry, name).await { return Some(Err(error)); }
-        if registry.has_entry(None, name).await { return Some(Ok(())); }
+        if let Some(provider) = registry.entry_provider(name).await {
+            return (provider == "claude").then_some(Ok(()));
+        }
         let panes = match self.cfg.mux.list_panes().await {
             Ok(panes) => panes,
             Err(_) => return None,
@@ -253,10 +276,27 @@ impl Watcher {
             let target = pane.target().unwrap_or_else(|| format!("={name}:"));
             let (queue, owned, created) = (self.cfg.queue_dir.clone(), name.clone(), pane.session_created.unwrap_or(0));
             let durable = match session_key(&shown) {
-                Some(key) => { let path = super::codex_terminal::queue_files(&queue, &key).0; tokio::task::spawn_blocking(move || path.exists()).await.unwrap_or(false) }
-                None => tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &target, created).is_some()).await.unwrap_or(false),
+                Some(key) => {
+                    let path = super::codex_terminal::queue_files(&queue, &key).0;
+                    tokio::task::spawn_blocking(move || super::queue::try_state_exists(&path))
+                        .await
+                        .map_err(|_| std::io::Error::other("worker de leitura da fila caiu"))
+                        .and_then(|res| res)
+                }
+                None => tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &target, created).map(|k| k.is_some()))
+                    .await
+                    .map_err(|_| std::io::Error::other("worker de leitura da fila caiu"))
+                    .and_then(|res| res),
             };
-            if !durable { continue; }
+            match durable {
+                Ok(false) => continue,
+                Ok(true) => {}
+                Err(error) => {
+                    tracing::warn!(session = %name, kind = ?error.kind(), "fila do Claude com terminal ilegível na subida");
+                    registry.report("runtime.registration_failed", &name, "queue_io", "a fila do Claude com terminal estava ilegível na subida do Rust");
+                    continue;
+                }
+            }
             if let Some(Err(error)) = self.adopt_claude(registry, &name).await {
                 tracing::warn!(session = %name, code = %error.code, "Claude com terminal não adotado na subida");
                 registry.report("runtime.registration_failed", &name, &error.code, "o Claude com terminal não foi adotado na subida do Rust");
@@ -270,7 +310,10 @@ impl Watcher {
         let shown = self.mux_text(&["show-environment", "-t", &session_target(name), "CP_SESSION_KEY"]).await.unwrap_or_default();
         if let Some(key) = session_key(&shown) { return Ok(key); }
         let (queue, owned, pane_id) = (self.cfg.queue_dir.clone(), name.to_owned(), target_pane.to_owned());
-        let legacy = tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &pane_id, created)).await.ok().flatten();
+        let legacy = tokio::task::spawn_blocking(move || legacy_key(&queue, &owned, &pane_id, created))
+            .await
+            .map_err(|_| refused("queue_job", "a fila da sessão não respondeu"))?
+            .map_err(|error| refused("queue_io", &format!("fila da sessão inacessível: {:?}", error.kind())))?;
         let key = legacy.unwrap_or_else(|| crate::mods::state::random_hex(16));
         if self.mux_text(&["set-environment", "-t", &session_target(name), "CP_SESSION_KEY", &key]).await.is_none() {
             return Err(refused("claude_terminal_key", "a chave da sessão não foi gravada no terminal"));
@@ -383,12 +426,12 @@ mod tests {
         let text = "a folha \"Mais ações\" em C:\\x\\\\y; do 'Expo' (`mobile/`)\nsegunda linha";
         queue_first_message(dir.path(), "chave-1", "s1", text).unwrap();
         let (state, _) = super::super::codex_terminal::queue_files(dir.path(), "chave-1");
-        let saved: super::super::queue::State = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+        let saved = super::super::queue::load_state(&state).unwrap().unwrap();
         assert_eq!((saved.name.as_str(), saved.rows.len()), ("s1", 1));
         let row = &saved.rows[0];
         assert_eq!((row["text"].as_str(), row["pre_transcript"].as_bool(), row["delivered"].as_bool()), (Some(text), Some(true), Some(false)));
         forget_first_message(dir.path(), "chave-1").unwrap();
-        assert!(!state.exists());
+        assert!(!super::super::queue::try_state_exists(&state).unwrap());
     }
 
     #[test]
@@ -415,7 +458,7 @@ mod tests {
             "meta": {"terminal": {"pane": "%3", "created": created}}}}});
         std::fs::write(dir.path().join("runtime/terminal_old.json"), state("terminal_old", 10).to_string()).unwrap();
         std::fs::write(dir.path().join("runtime/terminal_now.json"), state("terminal_now", 20).to_string()).unwrap();
-        assert_eq!(legacy_key(dir.path(), "s1", "%3", 20).as_deref(), Some("terminal_now"));
-        assert_eq!(legacy_key(dir.path(), "s1", "%4", 20), None, "outro pane é outra vida");
+        assert_eq!(legacy_key(dir.path(), "s1", "%3", 20).unwrap().as_deref(), Some("terminal_now"));
+        assert_eq!(legacy_key(dir.path(), "s1", "%4", 20).unwrap(), None, "outro pane é outra vida");
     }
 }

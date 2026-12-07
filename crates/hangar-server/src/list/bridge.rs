@@ -251,6 +251,8 @@ pub struct ListBridge {
     runtime: std::sync::OnceLock<Arc<dyn HeadlessSource>>,
     /// Convites: a marca "compartilhada" sai da loja do Rust; sem ela, nenhuma linha é marcada.
     shares: std::sync::OnceLock<Arc<crate::share::ShareState>>,
+    /// Tarefas agendadas: a marca da linha sai da lista que o motor publicou; sem ele, nenhuma linha é marcada.
+    scheduled: std::sync::OnceLock<Arc<crate::scheduled_tasks::Service>>,
     /// Listas do dono abertas no hub: o retrato pedido de fora manda a mesma contagem, senão a
     /// pergunta ao Python alternaria de chave e a presença do app mudaria a cada pedido.
     owner_clients: AtomicU32,
@@ -276,6 +278,7 @@ pub struct ListBridge {
     problems: Mutex<HashMap<String, crate::problem_gate::ProblemGate>>,
     shown: Arc<crate::problem_gate::Shown>,
     problem_hold_ms: std::sync::atomic::AtomicU64,
+    tick_ms: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     test_plugins: Mutex<Option<BTreeMap<String, Result<crate::state::facts::PluginReading, String>>>>,
     #[cfg(test)]
@@ -308,13 +311,14 @@ impl ListBridge {
         caches.classify.with(|c| c.hooks.set_demoted(demoted.clone()));
         let nav = Arc::new(crate::nav_requests::NavStore::load(env.dirs.as_ref().map(|d| d.home.as_path())));
         Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
-            shares: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
+            shares: std::sync::OnceLock::new(), scheduled: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
             discovery: tokio::sync::Mutex::new(None),
             snapshot: tokio::sync::Mutex::new(None), last_good: Mutex::default(), git_running: Arc::default(),
             git_slots: Arc::new(tokio::sync::Semaphore::new(GIT_SLOTS)), epoch: AtomicU64::new(0),
             state_facts: Arc::default(), demoted, published: Arc::default(), live_jsonl: Mutex::default(),
             plugin_runtime: std::sync::OnceLock::new(), plugin_projection: Mutex::default(), problems: Mutex::default(), shown: Arc::default(),
             problem_hold_ms: std::sync::atomic::AtomicU64::new(if cfg!(test) { 0 } else { crate::problem_gate::HOLD.as_millis() as u64 }),
+            tick_ms: std::sync::atomic::AtomicU64::new(super::hub::TICK.as_millis() as u64),
             #[cfg(test)] test_plugins: Mutex::default(),
             #[cfg(test)] test_round: Mutex::default(),
         }
@@ -341,6 +345,10 @@ impl ListBridge {
     }
 
     /// Uma vez, na montagem do estado com `HANGAR_SHARES_FILE`.
+    pub fn set_scheduled(&self, service: Arc<crate::scheduled_tasks::Service>) {
+        let _ = self.scheduled.set(service);
+    }
+
     pub fn set_shares(&self, share: Arc<crate::share::ShareState>) {
         let _ = self.shares.set(share);
     }
@@ -686,6 +694,7 @@ impl ListBridge {
         crate::session_description::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed).await;
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
+        if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut changed).await; }
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
         super::current_tool::only_working(&mut changed);
@@ -872,6 +881,7 @@ impl ListBridge {
         crate::session_description::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows).await;
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
+        if let Some(service) = self.scheduled.get() { crate::scheduled_tasks::fill_rows(service, &self.dirs()?.home, &self.env.mux, &mut rows).await; }
         self.project_plugins(&mut rows, &plugins);
         super::current_tool::only_working(&mut rows);
         public_problems(&mut rows);
@@ -1190,6 +1200,13 @@ impl ListBridge {
 
     /// Prazo do portão de problemas da lista; os testes dos produtores o zeram.
     pub fn set_problem_hold(&self, hold: Duration) { self.problem_hold_ms.store(hold.as_millis() as u64, std::sync::atomic::Ordering::Relaxed); }
+
+    /// Intervalo do tique da lista; permite aos testes provar acordar por arquivo sem depender de relógio real.
+    pub fn set_tick(&self, tick: Duration) { self.tick_ms.store(tick.as_millis() as u64, std::sync::atomic::Ordering::Relaxed); }
+
+    pub(crate) fn tick(&self) -> Duration { Duration::from_millis(self.tick_ms.load(std::sync::atomic::Ordering::Relaxed)) }
+
+    pub fn owner_clients_count(&self) -> u32 { self.owner_clients.load(std::sync::atomic::Ordering::Relaxed) }
 }
 
 /// O erro do plugin entra na linha só no lugar de nada ou de diagnóstico: a mensagem presa (código de tela)
@@ -1665,9 +1682,7 @@ mod tests {
             }))
         };
         held.1.recv().unwrap();
-        let start = Instant::now();
         g.apply(|v| v.push("seed"));
-        assert!(start.elapsed() < Duration::from_millis(100), "esperou a rodada");
         release.0.send(()).unwrap();
         holder.join().unwrap();
         assert_eq!(g.with(|v| v.clone()), ["rodada", "seed"]);

@@ -20,6 +20,7 @@ use hangar_server::list::facts::FactsClient;
 use hangar_server::list::mux::Mux;
 use hangar_server::routes::{AppState, guest_router, router};
 use hangar_server::share::ShareState;
+use hangar_server::share::access_requests::Request;
 use hangar_server::share::caller::{GuestGrant, guest_allowed};
 use hangar_server::share::gate::GuestConn;
 use hangar_server::share::pair_routes::{self, Direct};
@@ -202,6 +203,71 @@ async fn owner_undo_route_ends_the_pair_on_both_sides() {
     }
     let (status, body) = s.owner("DELETE", "/api/external-pairs/ana?session=Y", None).await;
     assert_eq!((status, &body["detail"]["code"]), (404, &json!("erro_par_inexistente")));
+}
+
+/// O nível e o pedido como a lista do dono os mostra na linha de `name`.
+fn owner_view(s: &Srv, name: &str) -> (String, bool) {
+    let mut row: hangar_api::session::SessionRow = serde_json::from_value(json!({"name": name, "pair_externals": [
+        {"alias": "ana", "owner": "ana", "session": "Y", "address": s.other_base, "level": "view", "pending": false}]})).unwrap();
+    hangar_server::list::links::mark_pair_levels([&mut row], &s.share);
+    let e = &row.pair_externals.unwrap()[0];
+    (e.level.clone(), e.requested)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn guest_asks_for_full_access_and_the_owner_declines_or_grants() {
+    let s = server().await;
+    let (root, token) = s.full_pair().await;
+    s.join_s1().await;
+    let ask = |session: &str| s.call(s.guest, "POST", "/api/pair/access-request", &token, Some(json!({"session": session})));
+    let (status, body) = ask("s0").await;
+    assert_eq!((status, &body["detail"]["code"]), (409, &json!("pair_access_already_full")), "quem já escreve não pede");
+    let (status, body) = ask("s1").await;
+    assert_eq!((status, &body["access_request"]), (200, &json!("pending")), "{body}");
+    assert_eq!(owner_view(&s, "s1"), ("view".into(), true), "o dono vê o pedido na linha da sessão");
+    assert_eq!(s.kind(&token, "s1"), Some(Kind::Pair), "pedir não muda nada");
+
+    let (status, body) = s.owner("POST", "/api/sessions/s1/pair-access-decline", Some(json!({"alias": "ana"}))).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(matches!(s.share.access_requests.get(&root, "s1"), Some(Request::Declined(_))), "o colega vê a recusa");
+    let (status, body) = ask("s1").await;
+    assert_eq!((status, &body["detail"]["code"]), (429, &json!("pair_access_recently_declined")), "recusa recente segura o pedido");
+    assert_eq!(owner_view(&s, "s1"), ("view".into(), false));
+    let (status, _) = s.owner("POST", "/api/sessions/s1/pair-access-decline", Some(json!({"alias": "ana"}))).await;
+    assert_eq!(status, 404, "sem pedido em aberto não há o que recusar");
+
+    s.call(s.guest, "DELETE", "/api/pair/access-request?session=s1", &token, None).await;
+    assert!(matches!(s.share.access_requests.get(&root, "s1"), Some(Request::Declined(_))), "desistir não apaga a recusa");
+
+    s.join_s2().await;
+    ask("s2").await;
+    let (status, _) = s.call(s.guest, "DELETE", "/api/pair/access-request?session=s2", &token, None).await;
+    assert_eq!(status, 200);
+    assert_eq!(s.share.access_requests.get(&root, "s2"), None, "o colega desistiu");
+    let (status, body) = ask("s2").await;
+    assert_eq!((status, &body["detail"]["code"]), (429, &json!("pair_access_request_too_soon")), "pedir e cancelar em sequência não toca o dono de novo");
+    s.share.access_requests.forget_root(&root);
+    ask("s2").await;
+    s.owner("DELETE", "/api/sessions/s2/pair", None).await;
+    assert_eq!(s.share.access_requests.get(&root, "s2"), None, "sair do grupo leva o pedido junto");
+
+    let (status, _) = ask("s1").await;
+    assert_eq!(status, 200);
+    assert_eq!(s.share.access_requests.get(&root, "s1"), Some(Request::Pending), "há pedido em aberto antes de permitir");
+    s.owner("POST", "/api/sessions/s1/pair-access", Some(json!({"alias": "ana", "level": "full"}))).await;
+    assert_eq!(s.kind(&token, "s1"), Some(Kind::Share));
+    assert_eq!(owner_view(&s, "s1"), ("full".into(), false), "permitir fecha o pedido");
+    assert_eq!(s.share.access_requests.get(&root, "s1"), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_cannot_use_the_guest_request_route_and_the_guest_cannot_decline() {
+    let s = server().await;
+    let (_, token) = s.full_pair().await;
+    let (status, _) = s.owner("POST", "/api/pair/access-request", Some(json!({"session": "s0"}))).await;
+    assert_ne!(status, 200);
+    let (status, _) = s.call(s.guest, "POST", "/api/sessions/s0/pair-access-decline", &token, Some(json!({"alias": "ana"}))).await;
+    assert_eq!(status, 403);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -149,7 +149,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let account = Account::extra(dir.clone());
         let env = cli_env(&account, home.path(), ["HOME".to_owned()]).unwrap();
-        let cli_home = home.path().join(".hangar/antigravity-home/x");
+        let cli_home = home.path().join(".hangar").join("antigravity-home").join("x");
         assert_eq!(value(&env, "HOME"), Some(&*cli_home.to_string_lossy()));
         assert!(!env.unset.contains(&"HOME".to_owned()));
         assert_eq!(std::fs::read_link(cli_home.join(".gemini")).unwrap(), dir);

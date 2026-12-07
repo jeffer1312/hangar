@@ -83,7 +83,7 @@ fn transfer_identity<'a>(session: &'a SessionInfo, phases_ok: &[&str]) -> Option
 /// Origem da troca de agente pelo seletor de modelos: a mesma da transferência, sem exigir a sessão parada. Com ela
 /// trabalhando ou esperando resposta, o servidor segura a fila e troca quando o turno acaba.
 pub(super) fn handoff_source(session: &SessionInfo) -> Option<(&str, &str)> {
-    if session.state == "dead" || session.handoff.as_ref().is_some_and(|h| h.state == hangar_api::session::HandoffState::Running) { return None; }
+    if session.state == "dead" || session.handoff.as_ref().is_some_and(|h| h.state == hangar_api::session::HandoffState::Running || super::machine_move::moving(h)) { return None; }
     transfer_identity(session, &["rejected", "rolled_back", "complete"])
 }
 
@@ -1857,6 +1857,7 @@ impl Hangar {
                             self.persist(group_leads_path(), self.sidebar.leads_gen, &LEADS_WRITTEN, self.sidebar.group_leads.clone(), "sidebar_group_lead_not_saved");
                         }
                         self.order_renamed(&target, &new);
+                        self.visual.rename_dismissed(&target.server, &target.name, &new.name);
                         self.describe_after_rename(&target, &new, cx);
                         if in_dialog {
                             self.sidebar.editing = None;
@@ -2119,13 +2120,14 @@ pub(super) fn session_menu(hangar: WeakEntity<Hangar>, server: String, session: 
         // O grupo `orq` vive numa máquina só: a linha do orquestrador está entre as dela.
         let orq_group = entity.read(cx).sessions_of(&target.server).iter().any(|s| s.orq() && s.pair_gid.is_some() && s.pair_gid == session.pair_gid);
         let group_tag = group_tag_offered(&session, invite, orq_group);
-        fill_menu(menu, &hangar, &target, &session, Access { invite, active, group_tag }, view, list, group, lead, window, cx)
+        let machine_move = (!invite).then(|| entity.read(cx).machine_move_item(&hangar, &target, &session)).flatten();
+        fill_menu(menu, &hangar, &target, &session, Access { invite, active, group_tag, machine_move }, view, list, group, lead, window, cx)
     }
 }
 
 /// O que o menu de uma linha pode oferecer: convite só o que é da própria sessão; `active` diz se a máquina é a ativa;
-/// `group_tag`, se leva "Etiqueta do grupo…" (`group_tag_offered`).
-struct Access { invite: bool, active: bool, group_tag: bool }
+/// `group_tag`, se leva "Etiqueta do grupo…" (`group_tag_offered`); `machine_move`, o item de continuar em outra máquina.
+struct Access { invite: bool, active: bool, group_tag: bool, machine_move: Option<PopupMenuItem> }
 
 /// A aba de grupo (2+ membros) onde a sessão está: a chave dele, se ela já é a principal e se há escolha à mão.
 struct LeadChoice { key: String, front: bool, chosen: bool }
@@ -2282,6 +2284,8 @@ fn fill_menu(menu: PopupMenu, hangar: &WeakEntity<Hangar>, target: &Target, sess
         .when_some(cwd, |menu, cwd| menu
             .item(PopupMenuItem::new(tr("sidebar_copy_cwd")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(cwd.clone()))))
             .when(!invite, |menu| menu.item(item(tr("sidebar_open_editor"), |this, target, _, cx| this.write(target, Write::Editor, cx)))))
+        .when(!invite && session.scheduled.is_some(), |menu| menu.item(item(tr_shared("scheduled_open_task", &[]),
+            |this, target, window, cx| this.open_scheduled_on(&target.server, window, cx))))
         .when(git, |menu| {
             let (weak, target) = (hangar.clone(), target.clone());
             menu.separator()
@@ -2330,6 +2334,7 @@ fn fill_menu(menu: PopupMenu, hangar: &WeakEntity<Hangar>, target: &Target, sess
                 let (weak, target) = (same_weak.clone(), same_target.clone());
                 menu.when(shows, |menu| menu.submenu(tr("sidebar_same"), window, cx, move |menu, window, cx| accounts_menu(menu, &weak, &target, idle, window, cx)))
             }))
+        .when_some(access.machine_move, |menu, item| menu.item(item))
         .separator()
         .map(|menu| reopens.into_iter().fold(menu, |menu, reopen| menu.item(reopen)))
         .item(close)
@@ -2634,7 +2639,7 @@ impl Hangar {
         div().w_full().min_h_0().flex().flex_col().items_center().when(!fit_content, |el| el.h_full())
             // O ponto do chip "N no Hangar" fica no canto da marca.
             .child(div().relative().h(px(44.)).w_full().flex_shrink_0().flex().items_center().justify_center()
-                .child(chrome::hangar_mark(20., theme::accent()))
+                .child(self.render_health_icon(34., self.rail_progress().is_none_or(|p| p >= 0.5), cx))
                 .children(self.render_hangar_chip(hangar_live::Chip::Dot, cx).map(|dot| div().absolute().top(px(6.)).right(px(8.)).child(dot))))
             // A tela sem sessão da barra aberta, só com o ícone.
             .child(div().id("rail-new-chat").flex_shrink_0().size(px(36.)).mb(px(4.)).flex().items_center().justify_center().rounded(px(8.))
@@ -2684,9 +2689,12 @@ impl Hangar {
         if questions > 0 { tip.push_str(&format!(" · ? {questions}")); }
         // O trilho não tem largura para o selo: a marca vai na dica e no que o leitor de tela diz.
         if session.asleep { tip.push_str(&format!(" · {}", tr_shared("session_asleep_badge", &[]))); }
+        if let Some(mark) = &session.scheduled { tip.push_str(&format!(" · {}", super::row_pieces::scheduled_text(mark))); }
         if let Some(parent) = &session.orphaned_from { tip.push_str(&format!(" · {}", tr_shared("session_orphaned_from", &[("name", parent)]))); }
         if session.orq() { tip.push_str(&format!(" · {}", tr_shared("orq_row_badge", &[]))); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { tip.push_str(&format!(" · {text}")); }
+        // O trilho não tem largura para a fase da mudança de máquina: ela vai na dica.
+        if let Some(phase) = self.move_phase(&session) { tip.push_str(&format!(" · {}", phase.text)); }
         let status = self.nav_avatar(format!("rail-mark-{row_key}"), session_look(&session), 24.);
         let tip_text = tip.clone();
         let el = div().id(SharedString::from(format!("rail-{row_key}"))).relative().flex_shrink_0().w_full().min_h(px(44.)).pt(px(3.))
@@ -2976,6 +2984,7 @@ mod tests {
                 effort: None,
                 state: hangar_api::session::HandoffState::Running,
                 code: None,
+                ..Default::default()
             });
             assert!(super::handoff_source(&session).is_none(), "{provider} com handoff Running não pode iniciar outro");
             session.handoff = None;

@@ -4,13 +4,22 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+# Mesmas features do hangar-server para não duplicar dependências no target.
 [dependencies]
+bytes.workspace = true
 hangar-core.workspace = true
-reqwest.workspace = true
+hangar-group-store.workspace = true
+hangar-telemetry.workspace = true
+hangar-transcript.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
 ring.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
 tracing.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
+axum = { workspace = true, features = ["matched-path"] }
 proptest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const AnimatedPath = Animated.createAnimatedComponent(Path);
 const ease = Easing.out(Easing.cubic);

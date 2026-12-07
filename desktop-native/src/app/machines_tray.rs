@@ -419,6 +419,7 @@ impl Hangar {
         let orphan = session.orphaned_from.as_deref().map(|parent| tr_shared("session_orphaned_from", &[("name", parent)]));
         let mut tip = format!("{} · {}", session.name, tr(&format!("chip_{state}")));
         if let Some(text) = &asleep { tip.push_str(&format!(" · {text}")); }
+        if let Some(mark) = &session.scheduled { tip.push_str(&format!(" · {}", row_pieces::scheduled_text(mark))); }
         if let Some(text) = &orphan { tip.push_str(&format!(" · {text}")); }
         let review = self.work_review_badge(key, &session.name);
         if let Some((text, _)) = &review { tip.push_str(&format!(" · {text}")); }
@@ -433,6 +434,8 @@ impl Hangar {
             .or_else(|| doing.map(|text| (text, theme::muted())))
             .or_else(|| session.last_reply.as_deref().map(|r| (crate::conversation::one_line(r, 200), theme::muted())))
             .filter(|(text, _)| !text.trim().is_empty() && !compact);
+        // A fase da mudança de máquina no lugar da última linha, também na bandeja compacta.
+        let move_line = self.move_phase(session).map(|p| self.move_phase_line(&target, p, 11.5, cx));
         let row = div().id(SharedString::from(row_id)).relative().w_full().min_h(px(44.))
             .px(px(9.)).py(px(8.)).flex().items_start().gap(px(9.)).rounded(px(8.)).border_1().border_color(theme::border()).cursor_pointer()
             .when(on, |el| el.bg(theme::accent_dim()).border_color(theme::accent()))
@@ -450,6 +453,7 @@ impl Hangar {
                         .child(tr(&format!("chip_{state}"))))
                     .children(asleep.map(|text| div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::inset())
                         .text_color(theme::muted()).text_size(px(10.5)).child(text)))
+                    .children(session.scheduled.as_ref().map(|mark| row_pieces::scheduled_badge(format!("tray-scheduled-{}", target.id()), mark)))
                     .children(review.and_then(|_| self.work_review_chip_button(&target, true, cx)))
                     .when(readonly, |el| el.child(div().flex_shrink_0().text_size(px(9.5)).text_color(theme::muted()).child(tr("machines_tray_read_only"))))
                     .when(session.pending_questions > 0, |el| el.child(div().flex_shrink_0().text_xs().text_color(theme::warning())
@@ -470,7 +474,7 @@ impl Hangar {
                         .child(div().text_color(theme::danger()).child(format!("−{}", changed.1)))))
                     .when(!compact, |el| el.children(session.model.as_deref().filter(|m| !m.is_empty())
                         .map(|m| div().flex_shrink_0().child(crate::status::model_label(m))))))
-                .children(line.map(|(text, color)| div().min_w_0().truncate().text_size(px(11.5)).text_color(color).child(text))))
+                .children(move_line.or_else(|| line.map(|(text, color)| div().min_w_0().truncate().text_size(px(11.5)).text_color(color).child(text).into_any_element()))))
             .child(div().flex_shrink_0().flex().flex_col().items_center().gap(px(4.))
                 .when(!compact, |el| el.children(super::session_tabs::context_pct(session).map(|pct| chrome::ring_sized(Some(pct), 20., 18., 2.))))
                 .child(chrome::icon_button(SharedString::from(format!("machines-tray-menu-{}", target.id())), IconName::Ellipsis,

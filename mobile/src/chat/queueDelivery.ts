@@ -2,7 +2,7 @@ import {
   comTeto, splitContextRefs, failureWithCode, parseImageMessage, parsePeerMessage,
   isSlashCommand, probeServerResponse, sendInputForServer, sendInputReceiptForServer, type AnswerItem, type AskQuestionPayload, type ChatEvent, type Server,
 } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type DeliveryMode = 'queued' | 'direct' | 'jev' | 'conversation';
 export type QueueSendMode = 'steer' | { kind: 'direct'; terminalClaude: boolean } | { kind: 'jev'; task: string; message: string }

@@ -7,7 +7,8 @@ import {
   type Server, type ShareCreated, type ShareInfo,
 } from '@hangar/core';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import { OrgColleaguePicker } from '../company/OrgColleaguePicker';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -177,6 +178,7 @@ export function SharePanel({ server, name }: { server: Server; name: string }) {
           ) : null}
         </View>
       ) : null}
+      <OrgColleaguePicker server={target.server} sessionName={target.name} kind="share" />
       {created ? (
         <View style={styles.block}>
           <Text style={[styles.heading, { color: theme.tokens.text.primary }]}>{m.compartilhar_link_novo()}</Text>

@@ -21,7 +21,7 @@ vi.mock('expo-glass-effect', () => ({ GlassView: () => null, isLiquidGlassAvaila
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => unknown) => select({ fundo: 'flat', imagemUri: null }) }));
 import PageScreen from '../../../app/s/[server]/[name]/page';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 it('preserva opções e ações da página ao redesenhar sem alteração', async () => {
   const el = document.createElement('div');

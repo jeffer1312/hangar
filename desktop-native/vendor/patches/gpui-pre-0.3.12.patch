@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/MODIFICADO.md gpui-pre-0.3.12/MODIFICADO.md
 --- gpui-pre-0.3.12/MODIFICADO.md
 +++ gpui-pre-0.3.12/MODIFICADO.md
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,60 @@
 +# Cópia modificada do gpui-pre 0.3.12
 +
 +Origem: crate `gpui-pre` 0.3.12 do crates.io, checksum `29db89613527079737f53752eab27fb65c9a7dd94979256c65a0e590c9fd34d8`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -56,6 +56,12 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +
 +`PaintSurface::texture` e `Window::paint_surface(bounds, texture)` valem também no Windows (`scene.rs`, `window.rs`,
 +teste em `scene_damage.rs`): lá a textura é a `SurfaceTexture` do gpui-pre-windows.
++
++Texto maior em todo o app: `set_text_offset(px)` (`src/window.rs`) guarda um deslocamento global, e `Window::text_style`
++soma esse valor ao tamanho da fonte e à entrelinha fixa de todo texto da janela. Ajuste "Texto da interface" da Aparência
++(`ui_text_offset`), que um tema pode ligar.
++
++- `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/src/element.rs gpui-pre-0.3.12/src/element.rs
 --- gpui-pre-0.3.12/src/element.rs
 +++ gpui-pre-0.3.12/src/element.rs
@@ -2662,7 +2668,23 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              activation_observers: SingleSubscriberSet::new(),
              focus: None,
              focus_enabled: true,
-@@ -2918,6 +2972,13 @@
+@@ -2684,6 +2738,15 @@
+         for refinement in &self.text_style_stack {
+             style.refine(refinement);
+         }
++        // Ajuste do Hangar: o texto da janela inteira cresce o mesmo tanto, com a entrelinha fixa junto.
++        let offset = text_offset();
++        if offset != 0. {
++            let rem = self.rem_size();
++            style.font_size = crate::AbsoluteLength::Pixels(style.font_size.to_pixels(rem) + crate::px(offset));
++            if let crate::DefiniteLength::Absolute(length) = style.line_height {
++                style.line_height = crate::DefiniteLength::Absolute(crate::AbsoluteLength::Pixels(length.to_pixels(rem) + crate::px(offset)));
++            }
++        }
+         style
+     }
+ 
+@@ -2918,6 +2981,13 @@
          AsyncWindowContext::new_context(cx.to_async(), self.handle)
      }
  
@@ -2676,7 +2698,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Schedule the given closure to be run directly after the current frame is rendered.
      pub fn on_next_frame(&self, callback: impl FnOnce(&mut Window, &mut App) + 'static) {
          RefCell::borrow_mut(&self.next_frame_callbacks).push(Box::new(callback));
-@@ -3205,6 +3266,16 @@
+@@ -3205,6 +3275,16 @@
          self.active.get()
      }
  
@@ -2693,7 +2715,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Returns whether this window is considered to be the window
      /// that currently owns the mouse cursor.
      /// On mac, this is equivalent to `is_window_active`.
-@@ -3638,6 +3709,11 @@
+@@ -3638,6 +3718,11 @@
          self.modifiers
      }
  
@@ -2705,7 +2727,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Returns true if the last input event was keyboard-based (key press, tab navigation, etc.)
      /// This is used for focus-visible styling to show focus indicators only for keyboard navigation.
      pub fn last_input_was_keyboard(&self) -> bool {
-@@ -3747,8 +3823,21 @@
+@@ -3747,8 +3832,21 @@
          self.invalidator.set_phase(DrawPhase::Focus);
          let previous_focus_path = self.rendered_frame.focus_path();
          let previous_window_active = self.rendered_frame.window_active;
@@ -2727,7 +2749,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let current_focus_path = self.rendered_frame.focus_path();
          let current_window_active = self.rendered_frame.window_active;
          let mut focus_before_listeners = self.focus;
-@@ -3798,7 +3887,14 @@
+@@ -3798,7 +3896,14 @@
          if self.focus != focus_before_listeners {
              self.refresh();
          }
@@ -2743,7 +2765,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          #[cfg(feature = "profiler")]
          {
-@@ -3841,7 +3937,15 @@
+@@ -3841,7 +3946,15 @@
          let _foreground_turn = profiler::journal::foreground_turn();
          #[cfg(feature = "profiler")]
          let present_start = Instant::now();
@@ -2760,7 +2782,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          #[cfg(feature = "profiler")]
          self.window_profiler.record_present(
              present_start,
-@@ -4130,7 +4234,7 @@
+@@ -4130,7 +4243,7 @@
              traversal_order.sort_by_key(|ix| self.next_frame.deferred_draws[*ix].priority);
  
              for deferred_draw_ix in traversal_order {
@@ -2769,7 +2791,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
                      self.element_id_stack
                          .clone_from(&deferred_draw.element_id_stack);
-@@ -4143,12 +4247,15 @@
+@@ -4143,12 +4256,15 @@
                          deferred_draw.rem_size,
                          deferred_draw.absolute_offset,
                          deferred_draw.prepaint_range.clone(),
@@ -2785,7 +2807,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
                          self.with_rendered_view(current_view, |window| {
                              window.with_rem_size(Some(rem_size), |window| {
-@@ -4158,9 +4265,14 @@
+@@ -4158,9 +4274,14 @@
                              });
                          });
                      });
@@ -2803,7 +2825,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  } else {
                      cx.entities.extend_accessed(
                          self.next_frame.deferred_draws[deferred_draw_ix]
-@@ -4168,6 +4280,13 @@
+@@ -4168,6 +4289,13 @@
                              .iter()
                              .copied(),
                      );
@@ -2817,7 +2839,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      self.reuse_prepaint(prepaint_range);
                  }
                  let prepaint_end = self.prepaint_index();
-@@ -4233,6 +4352,7 @@
+@@ -4233,6 +4361,7 @@
      pub(crate) fn prepaint_index(&self) -> PrepaintStateIndex {
          PrepaintStateIndex {
              hitboxes_index: self.next_frame.hitboxes.len(),
@@ -2825,7 +2847,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              tooltips_index: self.next_frame.tooltip_requests.len(),
              deferred_draws_index: self.next_frame.deferred_draws.len(),
              dispatch_tree_index: self.next_frame.dispatch_tree.len(),
-@@ -4242,6 +4362,12 @@
+@@ -4242,6 +4371,12 @@
      }
  
      pub(crate) fn reuse_prepaint(&mut self, range: Range<PrepaintStateIndex>) {
@@ -2838,7 +2860,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          self.next_frame.hitboxes.extend(
              self.rendered_frame.hitboxes[range.start.hitboxes_index..range.end.hitboxes_index]
                  .iter()
-@@ -4289,6 +4415,8 @@
+@@ -4289,6 +4424,8 @@
                      prepaint_range: deferred_draw.prepaint_range.clone(),
                      paint_range: deferred_draw.paint_range.clone(),
                      accessed_entities: deferred_draw.accessed_entities.clone(),
@@ -2847,7 +2869,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }),
          );
      }
-@@ -4488,6 +4616,9 @@
+@@ -4488,6 +4625,9 @@
          if result.is_err() {
              self.next_frame.hitboxes.truncate(index.hitboxes_index);
              self.next_frame
@@ -2857,7 +2879,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  .tooltip_requests
                  .truncate(index.tooltips_index);
              self.next_frame
-@@ -4772,6 +4903,8 @@
+@@ -4772,6 +4912,8 @@
              prepaint_range: PrepaintStateIndex::default()..PrepaintStateIndex::default(),
              paint_range: PaintIndex::default()..PaintIndex::default(),
              accessed_entities: FxHashSet::default(),
@@ -2866,7 +2888,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          });
      }
  
-@@ -4800,6 +4933,41 @@
+@@ -4800,6 +4942,41 @@
          result
      }
  
@@ -2908,7 +2930,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Paint the drop (non-inset) shadows from `shadows` into the scene at the current
      /// z-index. Inset shadows are skipped; paint those with [`Self::paint_inset_shadows`]
      /// after the element's background so they layer on top of the fill.
-@@ -5421,6 +5589,30 @@
+@@ -5421,6 +5598,30 @@
          });
      }
  
@@ -2939,7 +2961,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Removes an image from the sprite atlas.
      pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
          for frame_index in 0..data.frame_count() {
-@@ -5828,6 +6020,7 @@
+@@ -5828,6 +6029,7 @@
                  keystroke: keystroke.clone(),
                  is_held: false,
                  prefer_character_input: false,
@@ -2947,7 +2969,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              }),
              cx,
          );
-@@ -5867,6 +6060,8 @@
+@@ -5867,6 +6069,8 @@
          #[cfg(feature = "profiler")]
          self.window_profiler.begin_input(event.kind_name());
          let update_count_before = self.invalidator.update_count();
@@ -2956,7 +2978,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          // Track input modality for focus-visible styling and hover suppression.
          // Hover is suppressed during keyboard modality so that keyboard navigation
          // doesn't show hover highlights on the item under the mouse cursor.
-@@ -6030,6 +6225,7 @@
+@@ -6030,6 +6234,7 @@
          }
          #[cfg(feature = "profiler")]
          self.window_profiler.end_input(caused_invalidation);
@@ -2964,7 +2986,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          DispatchEventResult {
              propagate: cx.propagate_event,
-@@ -6722,6 +6918,7 @@
+@@ -6722,6 +6927,7 @@
                  keystroke: replay.keystroke.clone(),
                  is_held: false,
                  prefer_character_input: true,
@@ -2972,7 +2994,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              };
  
              cx.propagate_event = true;
-@@ -6928,6 +7125,13 @@
+@@ -6928,6 +7134,13 @@
          self.platform_window.minimize();
      }
  
@@ -2986,7 +3008,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Toggle full screen status on the current window at the platform level.
      pub fn toggle_fullscreen(&self) {
          self.platform_window.toggle_fullscreen();
-@@ -7348,6 +7552,17 @@
+@@ -7348,6 +7561,17 @@
              accesskit::Action::Click => {
                  if let Some(bounds) = self.a11y.node_bounds.get(&request.target_node).copied() {
                      let center = bounds.center();
@@ -3004,7 +3026,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      let mouse_down = PlatformInput::MouseDown(crate::MouseDownEvent {
                          button: MouseButton::Left,
                          position: center,
-@@ -8607,6 +8822,42 @@
+@@ -8607,6 +8831,42 @@
      }
  
      #[gpui::test]
@@ -3047,7 +3069,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      fn test_fully_visible_bounds_preserve_layout_viewport(cx: &mut TestAppContext) {
          let window = cx.add_window(|_, _| EmptyView);
          let mut platform_window = cx.test_window(window.into());
-@@ -9380,6 +9631,7 @@
+@@ -9380,6 +9640,7 @@
                      keystroke: Keystroke::parse("down").expect("valid keystroke"),
                      is_held: false,
                      prefer_character_input: false,
@@ -3055,3 +3077,20 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }),
                  cx,
              );
+@@ -10678,3 +10939,16 @@
+         .expect("closed inspector has no bookkeeping and no style overrides");
+     }
+ }
++
++/// Ajuste do Hangar: pixels somados a todo texto (`Window::text_style`), com a entrelinha fixa junto.
++static TEXT_OFFSET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++
++/// Pixels somados a todo texto de todas as janelas; vale no próximo quadro.
++pub fn set_text_offset(offset: f32) { TEXT_OFFSET.store(offset.to_bits(), std::sync::atomic::Ordering::Relaxed); }
++
++/// O deslocamento em uso.
++pub fn text_offset() -> f32 { f32::from_bits(TEXT_OFFSET.load(std::sync::atomic::Ordering::Relaxed)) }
++
++/// Um tamanho lido de `text_style()` (já com o deslocamento) devolvido a `with_text_style`/`text_size`: sem tirar o
++/// deslocamento, a próxima leitura o soma de novo e o texto fica maior que a medida feita com ele.
++pub fn without_text_offset(size: Pixels) -> Pixels { size - px(text_offset()) }

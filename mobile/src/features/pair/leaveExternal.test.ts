@@ -4,7 +4,7 @@ const h = vi.hoisted(() => ({ leavePair: vi.fn(), undo: vi.fn(), erro: vi.fn() }
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), leavePair: h.leavePair }));
 vi.mock('../../stores/sessions', () => ({ markLeavingPair: () => h.undo }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: h.erro } }));
-vi.mock('../../paraglide/messages', () => ({ par_falhou_saida: () => 'par_falhou_saida' }));
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), par_falhou_saida: () => 'par_falhou_saida' }));
 import { leaveExternal } from './leaveExternal';
 
 const server = { id: 's1', label: 'casa', baseUrl: 'http://x', token: 't' };

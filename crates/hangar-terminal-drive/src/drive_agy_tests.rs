@@ -648,6 +648,208 @@ async fn agy_dismiss_feedback_sends_escape_only_when_fresh_frame_still_shows_sur
     assert_eq!(io_stuck.keys(), ["Escape"]);
 }
 
+#[test]
+fn agy_inline_feedback_survey_matches_real_screen_and_never_false_positives() {
+    let inline = concat!(
+        "  Encerrando o turno para aguardar os avisos.\n",
+        "\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "[1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "\n",
+        "? for shortcuts\n",
+    );
+    let inline_wrapped = concat!(
+        "How's the CLI experience\n",
+        "so far? Help us improve:\n",
+        "[1] Good  [2] Fine\n",
+        "[3] Bad  [0] Skip\n",
+        "\n",
+        "? for shortcuts\n",
+        "auto · Gemini 4 Neon · high\n",
+    );
+    let inline_with_bg_task = concat!(
+        "● Resposta concluída.\n",
+        "\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "[1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "────────────────────────────────────────────────────────────\n",
+        "  ● [08:01:33] npm run dev ... running\n",
+        "────────────────────────────────────────────────────────────\n",
+        "? for shortcuts   auto · Gemini 4 Neon · high · 1 task(s) · /tasks\n",
+    );
+    let inline_text_only_turn_with_bg_task = concat!(
+        "────────────────────────────────────────────────────────────\n",
+        "> explique X\n",
+        "\n",
+        "  A resposta em prosa sem chamada de ferramenta.\n",
+        "\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "[1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "────────────────────────────────────────────────────────────\n",
+        "  ● [08:01:33] npm run dev ... running\n",
+        "────────────────────────────────────────────────────────────\n",
+        "? for shortcuts   auto · Gemini 4 Neon · high · 1 task(s) · /tasks\n",
+    );
+    let draft_three_paragraphs_with_bg_task = concat!(
+        "────────────────────────────────────────────────────────────\n",
+        "> Olha o que apareceu:\n",
+        "\n",
+        "  Segundo parágrafo do rascunho.\n",
+        "\n",
+        "  How's the CLI experience so far? Help us improve:\n",
+        "  [1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "────────────────────────────────────────────────────────────\n",
+        "  ● [08:01:33] npm run dev ... running\n",
+        "────────────────────────────────────────────────────────────\n",
+        "? for shortcuts   auto · Gemini 4 Neon · high · 1 task(s) · /tasks\n",
+    );
+    let inline_above_composer = format!(
+        "● Citação da tela:\n  How's the CLI experience so far? Help us improve:\n  [1] Good  [2] Fine  [3] Bad  [0] Skip\n{}",
+        screen("idle.txt")
+    );
+    let inline_while_working = concat!(
+        "  How's the CLI experience so far? Help us improve:\n",
+        "  [1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "\n",
+        "esc to cancel                            auto · Gemini 4 Neon · high\n",
+    );
+    let draft_inside_composer = concat!(
+        "────────────────────────────────────────────────────────────\n",
+        "> Olha o que apareceu:\n",
+        "  How's the CLI experience so far? Help us improve:\n",
+        "  [1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "────────────────────────────────────────────────────────────\n",
+        "auto · Gemini 4 Neon · low\n",
+    );
+    let draft_inside_composer_with_bg_task = concat!(
+        "────────────────────────────────────────────────────────────\n",
+        "> Olha o que apareceu:\n",
+        "\n",
+        "  How's the CLI experience so far? Help us improve:\n",
+        "  [1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "────────────────────────────────────────────────────────────\n",
+        "  ● [08:01:33] npm run dev ... running\n",
+        "────────────────────────────────────────────────────────────\n",
+        "? for shortcuts   auto · Gemini 4 Neon · high · 1 task(s) · /tasks\n",
+    );
+    let inline_without_footer = concat!(
+        "How's the CLI experience so far? Help us improve:\n",
+        "[1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+    );
+    let inline_narrow_three_line_footer = concat!(
+        "● Resposta concluída.\n",
+        "\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "[1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "──────────────────────────────\n",
+        "  ● [08:01:33] npm run dev ... running\n",
+        "──────────────────────────────\n",
+        "? for shortcuts\n",
+        "auto · Gemini 4 Neon · high ·\n",
+        "1 task(s) · /tasks\n",
+    );
+    let inline_after_old_menu_in_scrollback = concat!(
+        "● Exemplo citado no histórico:\n",
+        "Qual banco?\n",
+        "> 1. Postgres\n",
+        "  2. Outro\n",
+        "  ↑/↓ Navigate · Enter Select\n",
+        "\n",
+        "● Turno encerrado.\n",
+        "\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "[1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "\n",
+        "? for shortcuts\n",
+    );
+
+    assert!(hangar_core::terminal_state::agy_feedback_survey(inline));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(inline_wrapped));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(inline_with_bg_task));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(inline_text_only_turn_with_bg_task));
+    assert!(hangar_core::terminal_state::agy_feedback_survey(inline_narrow_three_line_footer));
+
+    let parsed = hangar_core::terminal_state::agy_inline_feedback_survey(inline).unwrap();
+    assert_eq!(parsed.question, "How's the CLI experience so far? Help us improve:");
+    assert_eq!(
+        parsed.options,
+        vec![
+            ('1', "Good".into()),
+            ('2', "Fine".into()),
+            ('3', "Bad".into()),
+            ('0', "Skip".into()),
+        ]
+    );
+
+    // Nunca vira ask_question; se o Escape falhar, bloqueia digitação e expõe opções no fallback.
+    assert!(hangar_core::terminal_state::agy_question(inline).is_none());
+    let analysis = hangar_core::terminal_state::agy_analyze(inline);
+    assert_eq!(analysis.state, "awaiting_input");
+    assert_eq!(
+        analysis.options,
+        Some(vec!["Good".into(), "Fine".into(), "Bad".into(), "Skip".into()])
+    );
+    // Pesquisa inline ativa vence qualquer menu antigo citado no histórico acima.
+    let over_history = hangar_core::terminal_state::agy_analyze(inline_after_old_menu_in_scrollback);
+    assert_eq!(over_history.state, "awaiting_input");
+    assert_eq!(
+        over_history.options,
+        Some(vec!["Good".into(), "Fine".into(), "Bad".into(), "Skip".into()])
+    );
+
+    // Citação acima do composer, rascunho multilinha no composer (com ou sem bg task),
+    // captura sem rodapé ou turno em andamento (`esc to cancel`) nunca disparam.
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(&inline_above_composer));
+    assert_eq!(hangar_core::terminal_state::agy_analyze(&inline_above_composer).state, "idle");
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(draft_inside_composer));
+    assert_eq!(hangar_core::terminal_state::agy_analyze(draft_inside_composer).state, "idle");
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(draft_inside_composer_with_bg_task));
+    assert_eq!(hangar_core::terminal_state::agy_analyze(draft_inside_composer_with_bg_task).state, "idle");
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(draft_three_paragraphs_with_bg_task));
+    assert_eq!(hangar_core::terminal_state::agy_analyze(draft_three_paragraphs_with_bg_task).state, "idle");
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(inline_without_footer));
+    assert!(!hangar_core::terminal_state::agy_feedback_survey(inline_while_working));
+    assert_eq!(hangar_core::terminal_state::agy_analyze(inline_while_working).state, "working");
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_dismiss_and_select_work_on_inline_feedback_survey() {
+    let inline = concat!(
+        "  Encerrando o turno.\n",
+        "\n",
+        "How's the CLI experience so far? Help us improve:\n",
+        "[1] Good  [2] Fine  [3] Bad  [0] Skip\n",
+        "\n",
+        "? for shortcuts\n",
+    );
+    let idle = screen("idle.txt");
+    let agy = target();
+
+    let io_dismiss = Screens::texts(&[inline, &idle]);
+    let dismissed = crate::drive::dismiss_agy_feedback(&agy, &io_dismiss).await.unwrap();
+    assert!(dismissed.is_some());
+    assert_eq!(io_dismiss.keys(), ["Escape"]);
+
+    // Se a pessoa clicar em Skip (4ª opção) no cartão de fallback, envia o atalho '0'.
+    let io_select = Screens::texts(&[inline, &idle]);
+    let store = InteractionStore::default();
+    let binding = hangar_interactions::InteractionBinding {
+        key: agy.key.clone(),
+        conversation: agy.binding.conversation.clone(),
+        generation: agy.generation,
+    };
+    store.bind(&binding).unwrap();
+    let analysis = hangar_core::terminal_state::agy_analyze(inline);
+    let pending = super::menu_interaction(analysis.question, analysis.options.unwrap());
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let reply = control(&agy, &io_select, &store, "op", "select", &json!({"option": 4, "interaction_id": id}), None)
+        .await
+        .unwrap()
+        .reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io_select.keys(), ["0"]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn agy_prompt_life_change_before_write_returns_deferred_identity() {
     struct FailWrite { code: &'static str }

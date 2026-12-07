@@ -93,7 +93,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 31] = [
+pub const TIPS: [Tip; 46] = [
     sighted(step("resource-catalog", anchors::RESOURCE_CATALOG, "tour_tip_catalog_title", "tour_tip_catalog_body")),
     sighted(step("limit-switch", anchors::LIMIT_SWITCH, "tour_tip_limit_switch_title", "tour_tip_limit_switch_body")),
     sighted(step("queue-direct", anchors::QUEUE_PANEL, "tour_tip_queue_title", "tour_tip_queue_body")),
@@ -110,7 +110,11 @@ pub const TIPS: [Tip; 31] = [
     called(step("slash", anchors::COMPOSER, "tour_tip_slash_title", "tour_tip_slash_body")),
     sighted(step("model", anchors::CTL_MODEL, "tour_tip_model_title", "tour_tip_model_body")),
     sighted(step("scheduled", anchors::SCHEDULED_TASKS, "tour_tip_scheduled_title", "tour_tip_scheduled_body")),
+    sighted(step("scheduled-badge", anchors::SCHEDULED_BADGE, "tour_tip_scheduled_badge_title", "tour_tip_scheduled_badge_body")),
+    sighted(step("scheduled-machines", anchors::SCHEDULED_MACHINES, "tour_tip_scheduled_machines_title", "tour_tip_scheduled_machines_body")),
     sighted(step("reviews", anchors::TOPBAR_REVIEWS, "tour_tip_reviews_title", "tour_tip_reviews_body")),
+    sighted(step("company-invites", anchors::TOPBAR_COMPANY_INVITES, "tour_tip_company_invites_title", "tour_tip_company_invites_body")),
+    sighted(step("pair-access", anchors::PAIR_ACCESS, "tour_tip_pair_access_title", "tour_tip_pair_access_body")),
     sighted(step("side-review", anchors::SIDE_REVIEW, "tour_tip_side_review_title", "tour_tip_side_review_body")),
     sighted(step("media", anchors::SIDE_MEDIA, "tour_tip_media_title", "tour_tip_media_body")),
     sighted(step("side-questions", anchors::SIDE_QUESTIONS, "tour_tip_side_questions_title", "tour_tip_side_questions_body")),
@@ -122,9 +126,20 @@ pub const TIPS: [Tip; 31] = [
     sighted(step("session-description", anchors::SESSION_DESCRIPTION, "tour_tip_session_description_title", "tour_tip_session_description_body")),
     sighted(step("browser-tabs", anchors::BROWSER_TABS, "tour_tip_tabs_title", "tour_tip_tabs_body")),
     sighted(step("browser-downloads", anchors::BROWSER_DOWNLOADS, "tour_tip_downloads_title", "tour_tip_downloads_body")),
+    sighted(step("browser-use", anchors::BROWSER_USE, "tour_tip_browser_use_title", "tour_tip_browser_use_body")),
+    sighted(step("browser-popout", anchors::BROWSER_POPOUT, "tour_tip_browser_popout_title", "tour_tip_browser_popout_body")),
     sighted(step("codex-hooks", anchors::CODEX_HOOKS, "tour_tip_codex_hooks_title", "tour_tip_codex_hooks_body")),
     sighted(step("agy-account", anchors::CREATE_AGY_ACCOUNT, "tour_tip_agy_account_title", "tour_tip_agy_account_body")),
     sighted(step("costs-week", anchors::COSTS_WEEK, "tour_tip_costs_week_title", "tour_tip_costs_week_body")),
+    sighted(step("health-icon", anchors::HEALTH_ICON, "tour_tip_health_icon_title", "tour_tip_health_icon_body")),
+    sighted(step("health-machines", anchors::HEALTH_MACHINES, "tour_tip_health_machines_title", "tour_tip_health_machines_body")),
+    sighted(step("company", anchors::COMPANY, "tour_tip_company_title", "tour_tip_company_body")),
+    sighted(step("webhooks", anchors::WEBHOOKS, "tour_tip_webhooks_title", "tour_tip_webhooks_body")),
+    sighted(step("visual", anchors::VISUAL_SCREENS, "tour_tip_visual_title", "tour_tip_visual_body")),
+    sighted(step("context-card", anchors::CONTEXT_CARD, "tour_tip_context_card_title", "tour_tip_context_card_body")),
+    sighted(step("themes", anchors::THEMES_GALLERY, "tour_tip_themes_title", "tour_tip_themes_body")),
+    sighted(step("machine-move", anchors::MACHINE_MOVE, "tour_tip_machine_move_title", "tour_tip_machine_move_body")),
+    sighted(step("integrations-found", anchors::INTEGRATIONS_FOUND, "tour_tip_integrations_found_title", "tour_tip_integrations_found_body")),
 ];
 
 pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }

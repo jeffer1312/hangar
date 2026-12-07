@@ -1,0 +1,1323 @@
+//! Caixa de entrada de convites da Empresa (Compartilhar sessão e Pedidos de par):
+//! polling discreto (sem banner em erro transitório), badge na barra lateral/trilho/abas e diálogo
+//! de aceite com escolha de sessão aberta de qualquer máquina própria ou abertura de nova sessão.
+use std::collections::{HashMap, HashSet};
+
+use super::invite::{device_label, existing_invite_token, own_server_at, parse_invite_link, redeem_failure};
+use super::share::{level_choice, level_label};
+use super::*;
+use crate::api::PairLevel;
+use crate::api::orgs::{AcceptPairNewSession, AcceptPairOutcome, OrgInvitesInbox, OrgSessionInvite, org_failure_text};
+
+const POLL_EVERY: Duration = Duration::from_secs(20);
+
+/// Recebidos que a leitura anterior não tinha. Na primeira leitura da conexão, só os criados depois que ela começou
+/// (`since`, segundos): os que já esperavam antes não tocam.
+fn new_invites(seen: Option<&HashSet<String>>, incoming: &[OrgSessionInvite], since: f64) -> Vec<OrgSessionInvite> {
+    match seen {
+        Some(seen) => incoming.iter().filter(|i| !seen.contains(&i.id)).cloned().collect(),
+        // Folga para o relógio do Connect e o desta máquina não baterem: um convite que já esperava pode tocar uma vez.
+        None => incoming.iter().filter(|i| i.created_at >= since - 120.).cloned().collect(),
+    }
+}
+
+fn invite_text(invite: &OrgSessionInvite) -> (String, String) {
+    let key = if invite.kind == "pair" { "company_invite_toast_pair" } else { "company_invite_toast_share" };
+    (tr_shared("company_invite_toast_title", &[]), tr_shared(key, &[("who", &invite.from_label()), ("sessao", &invite.session_name)]))
+}
+
+fn unix_now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or_default() }
+
+/// O ícone de convites da barra de cima e o número em vermelho dos recebidos, sem ação: a novidade desenha o mesmo.
+pub(crate) fn company_invites_icon(incoming: usize, outgoing: usize, cx: &App) -> (Button, Option<Div>) {
+    let tip = if incoming > 0 { tr_shared("company_inbox_badge", &[("n", &incoming.to_string())]) }
+        else { tr_shared("company_inbox_sent_badge", &[("n", &outgoing.to_string())]) };
+    let button = Button::new("topbar-company-invites").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
+            .hover(theme::hover()).active(theme::hover()))
+        .icon(chrome::small_icon(IconName::Users, 16., if incoming > 0 { theme::text() } else { theme::muted() })).size(px(28.)).rounded(px(6.))
+        .accessibility_label(tip.clone()).tooltip(tip);
+    let badge = (incoming > 0).then(|| div().absolute().top(px(-3.)).right(px(-4.)).min_w(px(15.)).h(px(15.)).px(px(3.)).rounded_full()
+        .bg(theme::danger()).border_1().border_color(theme::chrome()).flex().items_center().justify_center()
+        .text_size(px(9.5)).font_weight(FontWeight::BOLD).text_color(gpui::white()).child(incoming.to_string()));
+    (button, badge)
+}
+
+/// Extrai e normaliza o endereço da máquina de origem de um link `<endereço>/par/<código>`.
+fn parse_pair_origin(link: &str) -> Option<String> {
+    let url = url::Url::parse(link.trim()).ok()?;
+    let host = url.host_str()?;
+    let mut base = format!("{}://{}", url.scheme(), host.to_ascii_lowercase());
+    if let Some(port) = url.port() {
+        let default = match url.scheme() {
+            "https" => 443,
+            "http" => 80,
+            _ => 0,
+        };
+        if port != default {
+            base.push_str(&format!(":{port}"));
+        }
+    }
+    Some(servers::norm(&base))
+}
+
+#[derive(Default)]
+pub(in crate::app) struct CompanyInbox {
+    pub(super) incoming: Vec<OrgSessionInvite>,
+    pub(super) outgoing: Vec<OrgSessionInvite>,
+    /// Convites já aceitos localmente (Share ou Pair) cujo `/complete` no Connect falhou, por servidor: só repetem `/complete`.
+    pub(super) pending_complete: HashMap<String, HashSet<String>>,
+    /// Convites enviados cuja revogação local na 8766 já terminou, preservada entre tentativas caso o DELETE remoto falhe.
+    pub(super) revoked_local: HashSet<String>,
+    /// Recebidos da última leitura da conexão; `None` antes da primeira, que não anuncia nada.
+    seen: Option<HashSet<String>>,
+    /// Convites novos que o próximo desenho anuncia; `true` = a notificação do sistema e o toque já saíram.
+    announce: Vec<(OrgSessionInvite, bool)>,
+    /// Quando a conexão atual começou (segundos): limite dos convites que a primeira leitura anuncia.
+    since: f64,
+    poll: Option<Task<()>>,
+    poll_connection: u64,
+    poll_seq: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OpenSessionChoice {
+    server_key: String,
+    machine_label: String,
+    session_name: String,
+    group: Vec<String>,
+}
+
+impl OpenSessionChoice {
+    fn display(&self, multi_machine: bool) -> String {
+        if multi_machine {
+            format!("{} · {}", self.machine_label, self.session_name)
+        } else {
+            self.session_name.clone()
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PairMode {
+    Existing,
+    NewSession,
+}
+
+struct PairRespondState {
+    invite: OrgSessionInvite,
+    mode: PairMode,
+    chosen: Option<usize>,
+    level: PairLevel,
+    new_name: Entity<InputState>,
+    new_cwd: Entity<InputState>,
+}
+
+struct CompanyInboxDialog {
+    hangar: WeakEntity<Hangar>,
+    inbox_api: Api,
+    active_key: String,
+    active_label: String,
+    runtime: tokio::runtime::Handle,
+    incoming: Vec<OrgSessionInvite>,
+    outgoing: Vec<OrgSessionInvite>,
+    pending_complete: HashSet<String>,
+    /// Aguarda reconciliação em `external_pairs` antes de liberar novo aceite após perda de rede.
+    uncertain_pairs: HashMap<String, (Api, String, String, Option<String>)>,
+    sessions: Vec<OpenSessionChoice>,
+    multi_machine: bool,
+    responding: Option<PairRespondState>,
+    reload_seq: u64,
+    /// Conexão do app quando a janela abriu: leitura de outra conexão não mexe no estado dela.
+    connection: u64,
+    loading: bool,
+    load_error: Option<String>,
+    busy: bool,
+    error: Option<String>,
+}
+
+impl CompanyInboxDialog {
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        self.reload_seq += 1;
+        let seq = self.reload_seq;
+        self.loading = true;
+        self.load_error = None;
+        let api = self.inbox_api.clone();
+        let task = self.runtime.spawn(async move { api.org_session_invites().await });
+        cx.spawn(async move |this, cx| {
+            let res = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update(cx, |this, cx| {
+                // Descarta leitura iniciada antes de uma mutação ou de outra recarga.
+                if this.reload_seq != seq {
+                    return;
+                }
+                this.loading = false;
+                match res {
+                    Ok(OrgInvitesInbox { received: incoming, sent: outgoing }) => {
+                        this.load_error = None;
+                        this.incoming = incoming.clone();
+                        this.outgoing = outgoing.clone();
+                        let key = this.active_key.clone();
+                        let connection = this.connection;
+                        let _ = this.hangar.update(cx, |h, cx| {
+                            if h.connection != connection { return }
+                            // Uma leitura do polling já em voo traria a lista de antes e desmarcaria o que esta viu.
+                            h.company_inbox.poll_seq += 1;
+                            let changed = h.company_inbox.incoming != incoming || h.company_inbox.outgoing != outgoing;
+                            // Visto na janela de convites: a leitura seguinte não o anuncia.
+                            if let Some(seen) = h.company_inbox.seen.as_mut() { seen.extend(incoming.iter().map(|i| i.id.clone())); }
+                            h.company_inbox.incoming = incoming;
+                            h.company_inbox.outgoing = outgoing;
+                            if let Some(set) = h.company_inbox.pending_complete.get_mut(&key) {
+                                set.retain(|id| h.company_inbox.incoming.iter().any(|i| i.id == *id));
+                                if set.is_empty() {
+                                    h.company_inbox.pending_complete.remove(&key);
+                                }
+                            }
+                            if changed {
+                                cx.notify();
+                                h.redraw(panes::Area::Nav, cx);
+                            }
+                        });
+                    }
+                    Err(err) => {
+                        this.load_error = Some(org_failure_text(&err));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn reconcile_uncertain(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some((target_api, local_session, remote_session, known_peer_addr)) = self.uncertain_pairs.get(&id).cloned() else {
+            return;
+        };
+        self.busy = true;
+        self.error = None;
+        let complete_api = self.inbox_api.clone();
+        let invite_id = id.clone();
+        let task = self.runtime.spawn(async move {
+            let peer_addr = match known_peer_addr {
+                Some(addr) => addr,
+                None => {
+                    let link_resp = complete_api.org_invite_link(&invite_id).await.map_err(|e| org_failure_text(&e))?;
+                    parse_pair_origin(&link_resp.link).ok_or_else(|| tr_shared("convite_link_invalido", &[]))?
+                }
+            };
+            let pairs = target_api.external_pairs().await.map_err(|e| org_failure_text(&e))?;
+            let found = pairs.iter().any(|p| {
+                p.local_session == local_session
+                    && p.session == remote_session
+                    && servers::norm(&p.address) == peer_addr
+            });
+            if !found {
+                return Ok::<_, String>(None);
+            }
+            let complete_ok = complete_api.org_invite_complete(&invite_id).await.is_ok();
+            Ok(Some(complete_ok))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let res = task.await.unwrap_or_else(|_| Err(tr("network_error")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(Some(true)) => {
+                        this.reload_seq += 1;
+                        this.uncertain_pairs.remove(&id);
+                        this.clear_pending_complete(&id, cx);
+                        this.incoming.retain(|i| i.id != id);
+                        let id_rm = id.clone();
+                        let _ = this.hangar.update(cx, |h, cx| {
+                            h.company_inbox.incoming.retain(|i| i.id != id_rm);
+                            h.company_inbox.poll_seq += 1;
+                            h.redraw(panes::Area::Nav, cx);
+                            h.refresh_company_inbox(cx);
+                        });
+                        window.close_all_dialogs(cx);
+                        window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair", &[])), cx);
+                    }
+                    Ok(Some(false)) => {
+                        this.reload_seq += 1;
+                        this.uncertain_pairs.remove(&id);
+                        this.mark_pending_complete(&id, cx);
+                        cx.notify();
+                    }
+                    Ok(None) => {
+                        this.uncertain_pairs.remove(&id);
+                        cx.notify();
+                    }
+                    Err(msg) => {
+                        this.error = Some(msg);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn sync_from_hangar(&mut self, cx: &mut Context<Self>) {
+        let _ = self.hangar.update(cx, |h, cx| {
+            h.company_inbox.poll_seq += 1;
+            h.refresh_company_inbox(cx);
+        });
+    }
+
+    fn mark_pending_complete(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.pending_complete.insert(id.to_owned());
+        let owned = id.to_owned();
+        let key = self.active_key.clone();
+        let _ = self.hangar.update(cx, |h, _| {
+            h.company_inbox.pending_complete.entry(key).or_default().insert(owned);
+        });
+    }
+
+    fn clear_pending_complete(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.pending_complete.remove(id);
+        let owned = id.to_owned();
+        let key = self.active_key.clone();
+        let _ = self.hangar.update(cx, |h, _| {
+            if let Some(set) = h.company_inbox.pending_complete.get_mut(&key) {
+                set.remove(&owned);
+                if set.is_empty() {
+                    h.company_inbox.pending_complete.remove(&key);
+                }
+            }
+        });
+    }
+
+    fn retry_complete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let api = self.inbox_api.clone();
+        let target_id = id.clone();
+        let task = self.runtime.spawn(async move { api.org_invite_complete(&target_id).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let res = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    Ok(_) => {
+                        this.reload_seq += 1;
+                        this.clear_pending_complete(&id, cx);
+                        this.incoming.retain(|i| i.id != id);
+                        let id_rm = id.clone();
+                        let _ = this.hangar.update(cx, |h, cx| {
+                            h.company_inbox.incoming.retain(|i| i.id != id_rm);
+                            h.company_inbox.poll_seq += 1;
+                            h.redraw(panes::Area::Nav, cx);
+                            h.refresh_company_inbox(cx);
+                        });
+                        window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair", &[])), cx);
+                    }
+                    Err(e) => this.error = Some(org_failure_text(&e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn accept_share(&mut self, invite: OrgSessionInvite, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let inbox_api = self.inbox_api.clone();
+        let invite_id = invite.id.clone();
+        let device = device_label();
+        let existing_servers = self
+            .hangar
+            .read_with(cx, |h, _| h.servers.clone())
+            .unwrap_or_default();
+        let task = self.runtime.spawn(async move {
+            let link_resp = inbox_api.org_invite_link(&invite_id).await.map_err(|e| org_failure_text(&e))?;
+            let Some((address, code)) = parse_invite_link(&link_resp.link) else {
+                return Err(tr_shared("convite_link_invalido", &[]));
+            };
+            if own_server_at(&existing_servers, &address) {
+                return Err(tr("invite_own_server"));
+            }
+            let existing = existing_invite_token(&existing_servers, &address);
+            let host = |a: &str| url::Url::parse(a).ok().map(|u| (u.host_str().map(str::to_owned), u.port_or_known_default()));
+            let redeemed = api::redeem_invite(&address, &code, &device, existing.as_deref())
+                .await
+                .map_err(|e| redeem_failure(&e))
+                .map(|mut r| {
+                    if host(&r.address).is_none() || host(&r.address) != host(&address) {
+                        r.address = address.clone();
+                    }
+                    r
+                })?;
+            Ok::<_, String>(redeemed)
+        });
+        let invite_id_done = invite.id.clone();
+        let complete_api = self.inbox_api.clone();
+        let runtime = self.runtime.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let res = task.await.unwrap_or_else(|_| Err(tr("network_error")));
+            let installed = this
+                .update_in(cx, |this, window, cx| match res {
+                    Ok(redeemed) => {
+                        let added = this
+                            .hangar
+                            .update(cx, |h, cx| {
+                                h.forget_question();
+                                h.add_invite_server(redeemed, window, cx)
+                            })
+                            .unwrap_or(false);
+                        if !added {
+                            this.busy = false;
+                            this.error = Some(tr("invite_own_server"));
+                            cx.notify();
+                        }
+                        added
+                    }
+                    Err(msg) => {
+                        this.busy = false;
+                        this.error = Some(msg);
+                        cx.notify();
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !installed {
+                return;
+            }
+            let id_complete = invite_id_done.clone();
+            let complete_ok = runtime
+                .spawn(async move { complete_api.org_invite_complete(&id_complete).await.is_ok() })
+                .await
+                .unwrap_or(false);
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                if complete_ok {
+                    this.reload_seq += 1;
+                    this.clear_pending_complete(&invite_id_done, cx);
+                    this.incoming.retain(|i| i.id != invite_id_done);
+                    let id_rm = invite_id_done.clone();
+                    let _ = this.hangar.update(cx, |h, cx| {
+                        h.company_inbox.incoming.retain(|i| i.id != id_rm);
+                        h.company_inbox.poll_seq += 1;
+                        h.refresh_company_inbox(cx);
+                    });
+                    window.close_all_dialogs(cx);
+                    window.push_notification(Notification::info(tr_shared("company_inbox_accepted_share", &[])), cx);
+                } else {
+                    // Falha de `/complete` não abre aviso nem erro transitório na tela: mantém apenas a ação "Finalizar no Connect".
+                    this.mark_pending_complete(&invite_id_done, cx);
+                    this.sync_from_hangar(cx);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn decline(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let api = self.inbox_api.clone();
+        let target_id = id.clone();
+        let task = self.runtime.spawn(async move { api.org_invite_decline(&target_id).await });
+        cx.spawn(async move |this, cx| {
+            let res = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(_) => {
+                        this.reload_seq += 1;
+                        this.incoming.retain(|i| i.id != id);
+                        this.clear_pending_complete(&id, cx);
+                        if this.responding.as_ref().is_some_and(|r| r.invite.id == id) {
+                            this.responding = None;
+                        }
+                        let id_rm = id.clone();
+                        let _ = this.hangar.update(cx, |h, _| {
+                            h.company_inbox.incoming.retain(|i| i.id != id_rm);
+                            h.company_inbox.poll_seq += 1;
+                        });
+                        this.sync_from_hangar(cx);
+                    }
+                    Err(e) => this.error = Some(org_failure_text(&e)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel_outgoing(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let api = self.inbox_api.clone();
+        let active_key = self.active_key.clone();
+        let (other_apis, skipped_other): (Vec<Api>, bool) = self
+            .hangar
+            .read_with(cx, |h, _| {
+                let mut apis = Vec::new();
+                let mut skipped = false;
+                for s in h.servers.iter().filter(|s| !s.invite) {
+                    let k = servers::norm(&s.address);
+                    if k == active_key {
+                        continue;
+                    }
+                    if s.disabled {
+                        skipped = true;
+                        continue;
+                    }
+                    match h.machine_api(&k) {
+                        Some(other) => apis.push(other),
+                        None => skipped = true,
+                    }
+                }
+                (apis, skipped)
+            })
+            .unwrap_or((Vec::new(), true));
+        let already_revoked = self
+            .hangar
+            .read_with(cx, |h, _| h.company_inbox.revoked_local.contains(&id))
+            .unwrap_or(false);
+        let target_id = id.clone();
+        let task = self.runtime.spawn(async move {
+            let mut revoked_anywhere = already_revoked;
+            if !revoked_anywhere {
+                // Tenta primeiro revogar na máquina ativa se ela for a origem; senão tenta nas outras máquinas próprias.
+                revoked_anywhere = match api.org_invite_revoke_local(&target_id).await {
+                    Ok(found) => found,
+                    Err(e) => return (false, Err(org_failure_text(&e))),
+                };
+                let mut first_http_err: Option<String> = None;
+                if !revoked_anywhere {
+                    for other in other_apis {
+                        match other.org_invite_revoke_local(&target_id).await {
+                            Ok(true) => {
+                                revoked_anywhere = true;
+                                break;
+                            }
+                            Ok(false) => {}
+                            Err(e) if e.status.is_some() => {
+                                if first_http_err.is_none() {
+                                    first_http_err = Some(org_failure_text(&e));
+                                }
+                            }
+                            Err(_) => {}
+                        }
+                    }
+                }
+                if !revoked_anywhere {
+                    let _ = skipped_other;
+                    return (
+                        false,
+                        Err(first_http_err.unwrap_or_else(|| tr_shared("company_inbox_cancel_origin_unreachable", &[]))),
+                    );
+                }
+            }
+            match api.org_invite_cancel(&target_id).await {
+                Ok(_) => (revoked_anywhere, Ok(())),
+                Err(e) => (revoked_anywhere, Err(org_failure_text(&e))),
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (revoked_anywhere, res) = task.await.unwrap_or_else(|_| (already_revoked, Err(tr("network_error"))));
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match res {
+                    Ok(()) => {
+                        this.reload_seq += 1;
+                        this.outgoing.retain(|i| i.id != id);
+                        let id_rm = id.clone();
+                        let _ = this.hangar.update(cx, |h, cx| {
+                            h.company_inbox.outgoing.retain(|i| i.id != id_rm);
+                            h.company_inbox.revoked_local.remove(&id_rm);
+                            h.company_inbox.poll_seq += 1;
+                            h.redraw(panes::Area::Nav, cx);
+                        });
+                        this.sync_from_hangar(cx);
+                    }
+                    Err(msg) => {
+                        if revoked_anywhere {
+                            let id_keep = id.clone();
+                            let _ = this.hangar.update(cx, |h, _| {
+                                h.company_inbox.revoked_local.insert(id_keep);
+                            });
+                        }
+                        this.error = Some(msg);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn start_respond_pair(&mut self, invite: OrgSessionInvite, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = if self.sessions.is_empty() { PairMode::NewSession } else { PairMode::Existing };
+        let chosen = (!self.sessions.is_empty()).then_some(0);
+        let new_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("company_inbox_new_name_placeholder", &[])));
+        let new_cwd = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("company_inbox_new_cwd_placeholder", &[])));
+        self.error = None;
+        self.responding = Some(PairRespondState {
+            invite,
+            mode,
+            chosen,
+            level: PairLevel::View,
+            new_name,
+            new_cwd,
+        });
+        cx.notify();
+    }
+
+    fn confirm_respond_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(state) = self.responding.as_ref() else { return };
+        let invite_id = state.invite.id.clone();
+        let level = state.level;
+        let inbox_api = self.inbox_api.clone();
+        let active_key = self.active_key.clone();
+
+        enum Plan {
+            ActiveExisting(String),
+            RemoteExisting(Api, String),
+            ActiveNew(AcceptPairNewSession),
+        }
+
+        let plan = match state.mode {
+            PairMode::Existing => {
+                let Some(choice) = state.chosen.and_then(|i| self.sessions.get(i)).cloned() else {
+                    self.error = Some(tr("par_escolha_sessao"));
+                    cx.notify();
+                    return;
+                };
+                if choice.server_key == active_key {
+                    Plan::ActiveExisting(choice.session_name)
+                } else {
+                    let remote_api = self
+                        .hangar
+                        .read_with(cx, |h, _| h.machine_api(&choice.server_key))
+                        .ok()
+                        .flatten();
+                    let Some(target_api) = remote_api else {
+                        self.error = Some(tr("connection_failed"));
+                        cx.notify();
+                        return;
+                    };
+                    Plan::RemoteExisting(target_api, choice.session_name)
+                }
+            }
+            PairMode::NewSession => {
+                let name = state.new_name.read(cx).value().trim().to_owned();
+                if name.is_empty() {
+                    self.error = Some(tr_shared("company_inbox_new_name_placeholder", &[]));
+                    cx.notify();
+                    return;
+                }
+                let cwd_raw = state.new_cwd.read(cx).value().trim().to_owned();
+                let cwd = (!cwd_raw.is_empty()).then_some(cwd_raw);
+                Plan::ActiveNew(AcceptPairNewSession { name, cwd })
+            }
+        };
+
+        self.busy = true;
+        self.error = None;
+        enum PairRunResult {
+            Done { complete_pending: bool },
+            Uncertain {
+                msg: String,
+                target_api: Api,
+                local_session: String,
+                remote_session: String,
+                peer_addr: Option<String>,
+            },
+            Failed { msg: String, created_session: Option<String> },
+        }
+
+        let req_invite_id = invite_id.clone();
+        let remote_session = state.invite.session_name.clone();
+        let task = self.runtime.spawn(async move {
+            let reconcile = |api: Api,
+                             complete_api: Api,
+                             req_id: String,
+                             local_s: String,
+                             rem_s: String,
+                             known_peer_addr: Option<String>,
+                             msg: String| async move {
+                let peer_addr = match known_peer_addr {
+                    Some(addr) => Some(addr),
+                    None => complete_api
+                        .org_invite_link(&req_id)
+                        .await
+                        .ok()
+                        .and_then(|l| parse_pair_origin(&l.link)),
+                };
+                if let Some(ref expected_addr) = peer_addr
+                    && let Ok(pairs) = api.external_pairs().await
+                    && pairs.iter().any(|p| {
+                        p.local_session == local_s
+                            && p.session == rem_s
+                            && servers::norm(&p.address) == *expected_addr
+                    })
+                {
+                    let complete_pending = complete_api.org_invite_complete(&req_id).await.is_err();
+                    return PairRunResult::Done { complete_pending };
+                }
+                PairRunResult::Uncertain {
+                    msg,
+                    target_api: api,
+                    local_session: local_s,
+                    remote_session: rem_s,
+                    peer_addr,
+                }
+            };
+            match plan {
+                Plan::ActiveExisting(session) => match inbox_api.org_accept_pair(&req_invite_id, Some(&session), None, level).await {
+                    AcceptPairOutcome::Done { complete_pending } => PairRunResult::Done { complete_pending },
+                    AcceptPairOutcome::Failed { error, created_session: _ } if error.uncertain => {
+                        reconcile(inbox_api.clone(), inbox_api, req_invite_id, session, remote_session, None, org_failure_text(&error)).await
+                    }
+                    AcceptPairOutcome::Failed { error, created_session } => PairRunResult::Failed {
+                        msg: org_failure_text(&error),
+                        created_session,
+                    },
+                },
+                Plan::ActiveNew(new_session) => {
+                    let expected_name = new_session.name.clone();
+                    match inbox_api.org_accept_pair(&req_invite_id, None, Some(new_session), level).await {
+                        AcceptPairOutcome::Done { complete_pending } => PairRunResult::Done { complete_pending },
+                        AcceptPairOutcome::Failed { error, created_session } if error.uncertain => {
+                            let local = created_session.unwrap_or(expected_name);
+                            reconcile(inbox_api.clone(), inbox_api, req_invite_id, local, remote_session, None, org_failure_text(&error)).await
+                        }
+                        AcceptPairOutcome::Failed { error, created_session } => PairRunResult::Failed {
+                            msg: org_failure_text(&error),
+                            created_session,
+                        },
+                    }
+                }
+                Plan::RemoteExisting(target_api, session) => {
+                    // Máquina destino diferente: busca o link na máquina com Connect, aceita na destino e finaliza.
+                    let link_resp = match inbox_api.org_invite_link(&req_invite_id).await {
+                        Ok(v) => v,
+                        Err(e) => return PairRunResult::Failed { msg: org_failure_text(&e), created_session: None },
+                    };
+                    let peer_addr = parse_pair_origin(&link_resp.link);
+                    if let Err(e) = target_api.accept_pair(&session, &link_resp.link, level).await {
+                        if let crate::api::ShareFailure::Other(ref f) = e
+                            && f.uncertain
+                        {
+                            return reconcile(target_api, inbox_api, req_invite_id, session, remote_session, peer_addr, org_failure_text(f)).await;
+                        }
+                        let msg = match e {
+                            crate::api::ShareFailure::Other(f) => org_failure_text(&f),
+                            crate::api::ShareFailure::NeedsRust => tr_shared("share_create_needs_rust", &[]),
+                            crate::api::ShareFailure::Blocked(_) => tr_shared("compartilhar_pre_requisito", &[]),
+                            crate::api::ShareFailure::Unreachable { detail, .. } => detail,
+                        };
+                        return PairRunResult::Failed { msg, created_session: None };
+                    }
+                    let complete_pending = inbox_api.org_invite_complete(&req_invite_id).await.is_err();
+                    PairRunResult::Done { complete_pending }
+                }
+            }
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            let res = task.await.unwrap_or_else(|_| PairRunResult::Failed { msg: tr("network_error"), created_session: None });
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match res {
+                    PairRunResult::Done { complete_pending: false } => {
+                        this.reload_seq += 1;
+                        this.uncertain_pairs.remove(&invite_id);
+                        this.clear_pending_complete(&invite_id, cx);
+                        this.incoming.retain(|i| i.id != invite_id);
+                        this.responding = None;
+                        let id_rm = invite_id.clone();
+                        let _ = this.hangar.update(cx, |h, cx| {
+                            h.company_inbox.incoming.retain(|i| i.id != id_rm);
+                            h.company_inbox.poll_seq += 1;
+                            h.redraw(panes::Area::Nav, cx);
+                        });
+                        this.sync_from_hangar(cx);
+                        window.close_all_dialogs(cx);
+                        window.push_notification(Notification::info(tr_shared("company_inbox_accepted_pair", &[])), cx);
+                    }
+                    PairRunResult::Done { complete_pending: true } => {
+                        // Falha de `/complete` não abre aviso nem erro na tela: mantém apenas a ação "Finalizar no Connect".
+                        this.reload_seq += 1;
+                        this.uncertain_pairs.remove(&invite_id);
+                        this.mark_pending_complete(&invite_id, cx);
+                        this.responding = None;
+                        cx.notify();
+                    }
+                    PairRunResult::Uncertain { msg, target_api, local_session, remote_session, peer_addr } => {
+                        this.uncertain_pairs.insert(invite_id.clone(), (target_api, local_session, remote_session, peer_addr));
+                        this.responding = None;
+                        this.error = Some(msg);
+                        cx.notify();
+                    }
+                    PairRunResult::Failed { msg, created_session } => {
+                        if let Some(created) = created_session {
+                            let idx = match this.sessions.iter().position(|s| s.server_key == this.active_key && s.session_name == created) {
+                                Some(i) => i,
+                                None => {
+                                    this.sessions.push(OpenSessionChoice {
+                                        server_key: this.active_key.clone(),
+                                        machine_label: this.active_label.clone(),
+                                        session_name: created.clone(),
+                                        group: Vec::new(),
+                                    });
+                                    this.sessions.len() - 1
+                                }
+                            };
+                            if let Some(st) = this.responding.as_mut() {
+                                st.mode = PairMode::Existing;
+                                st.chosen = Some(idx);
+                            }
+                            this.error = Some(format!(
+                                "{msg} — {}",
+                                tr_shared("company_inbox_session_created_retry", &[("session", &created)])
+                            ));
+                        } else {
+                            this.error = Some(msg);
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for CompanyInboxDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut root = div().flex().flex_col().gap_3();
+        if let Some(err) = self.error.clone() {
+            root = root.child(
+                div()
+                    .id("company-inbox-error")
+                    .role(Role::Alert)
+                    .p_2()
+                    .rounded_md()
+                    .bg(theme::inset())
+                    .text_sm()
+                    .text_color(theme::danger())
+                    .whitespace_normal()
+                    .child(err),
+            );
+        }
+
+        if let Some(state) = self.responding.as_ref() {
+            let invite = state.invite.clone();
+            let mode = state.mode;
+            let chosen = state.chosen;
+            let level = state.level;
+            let new_name = state.new_name.clone();
+            let new_cwd = state.new_cwd.clone();
+            let group = if mode == PairMode::Existing {
+                chosen.and_then(|i| self.sessions.get(i)).map(|s| s.group.clone()).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let org_title = invite.org_name.as_deref().unwrap_or(&invite.org_slug);
+
+            let mut panel = div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("company_inbox_accept_title", &[])))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::muted())
+                        .child(tr_shared("company_inbox_from", &[("who", &invite.from_label()), ("org", org_title)])),
+                )
+                .when_some(invite.note.clone().filter(|n| !n.trim().is_empty()), |el, note| {
+                    el.child(div().p_2().rounded_md().bg(theme::inset()).text_xs().whitespace_normal().child(note))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("company-pair-mode-existing")
+                                .small()
+                                .when(mode == PairMode::Existing, |b| b.primary())
+                                .label(tr_shared("company_inbox_pick_existing", &[]))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|d, _, _, cx| {
+                                    if let Some(r) = d.responding.as_mut() {
+                                        r.mode = PairMode::Existing;
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("company-pair-mode-new")
+                                .small()
+                                .when(mode == PairMode::NewSession, |b| b.primary())
+                                .label(tr_shared("company_inbox_open_new", &[]))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|d, _, _, cx| {
+                                    if let Some(r) = d.responding.as_mut() {
+                                        r.mode = PairMode::NewSession;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                );
+
+            match mode {
+                PairMode::Existing => {
+                    if self.sessions.is_empty() {
+                        panel = panel.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("company_inbox_no_sessions", &[])));
+                    } else {
+                        let multi = self.multi_machine;
+                        panel = panel.child(div().id("company-pair-sessions").flex().flex_col().gap_1().max_h(px(160.)).overflow_y_scroll().children(
+                            self.sessions.iter().enumerate().map(|(i, s)| {
+                                let picked = chosen == Some(i);
+                                Button::new(("company-pair-session", i))
+                                    .small()
+                                    .when(picked, |b| b.primary())
+                                    .label(s.display(multi))
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(move |d, _, _, cx| {
+                                        if let Some(r) = d.responding.as_mut() {
+                                            r.chosen = Some(i);
+                                        }
+                                        cx.notify();
+                                    }))
+                            }),
+                        ));
+                    }
+                }
+                PairMode::NewSession => {
+                    panel = panel
+                        .child(Input::new(&new_name).disabled(self.busy))
+                        .child(Input::new(&new_cwd).disabled(self.busy));
+                }
+            }
+
+            panel = panel
+                .child(level_choice(
+                    "company-inbox-pair-level",
+                    tr_shared("pair_level_title", &[]),
+                    &group,
+                    Some(level),
+                    self.busy,
+                    |d: &mut CompanyInboxDialog, lv, cx| {
+                        if let Some(r) = d.responding.as_mut() {
+                            r.level = lv;
+                        }
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("company-pair-back")
+                                .ghost()
+                                .small()
+                                .label(tr_shared("comum_voltar", &[]))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|d, _, _, cx| {
+                                    d.responding = None;
+                                    d.error = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("company-pair-confirm")
+                                .primary()
+                                .small()
+                                .label(tr_shared(if self.busy { "company_inbox_working" } else { "company_inbox_confirm_pair" }, &[]))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|d, _, window, cx| d.confirm_respond_pair(window, cx))),
+                        ),
+                );
+            return root.child(panel);
+        }
+
+        if self.loading && self.incoming.is_empty() {
+            root = root.child(div().text_sm().text_color(theme::muted()).child(tr_shared("company_loading", &[])));
+        } else if let Some(err) = self.load_error.clone()
+            && self.incoming.is_empty()
+        {
+            root = root
+                .child(div().text_sm().text_color(theme::danger()).whitespace_normal().child(err))
+                .child(
+                    div().child(
+                        Button::new("company-inbox-retry-load")
+                            .outline()
+                            .small()
+                            .label(tr_shared("company_retry", &[]))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|d, _, _, cx| d.reload(cx))),
+                    ),
+                );
+        } else if self.incoming.is_empty() {
+            root = root.child(div().text_sm().text_color(theme::muted()).child(tr_shared("company_inbox_empty", &[])));
+        } else {
+            root = root.children(self.incoming.iter().enumerate().map(|(i, inv)| {
+                let is_pair = inv.kind == "pair";
+                let kind_label = tr_shared(if is_pair { "company_inbox_kind_pair" } else { "company_inbox_kind_share" }, &[]);
+                let org_title = inv.org_name.as_deref().unwrap_or(&inv.org_slug);
+                let inv_accept = inv.clone();
+                let id_decline = inv.id.clone();
+                let level_badge = inv.level.as_deref().map(|lv| {
+                    let pl = if lv == "full" { PairLevel::Full } else { PairLevel::View };
+                    level_label(pl)
+                });
+                let is_pending_complete = self.pending_complete.contains(&inv.id);
+                let is_uncertain = self.uncertain_pairs.contains_key(&inv.id);
+                let id_complete = inv.id.clone();
+                let id_reconcile = inv.id.clone();
+                div()
+                    .p_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme::border())
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(kind_label))
+                            .when_some(level_badge, |el, lb| el.child(div().text_xs().text_color(theme::muted()).child(lb))),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme::muted())
+                            .child(tr_shared("company_inbox_from", &[("who", &inv.from_label()), ("org", org_title)])),
+                    )
+                    .when(!inv.session_name.trim().is_empty(), |el| {
+                        el.child(div().font_family(theme::MONO).text_xs().child(inv.session_name.clone()))
+                    })
+                    .when_some(inv.note.clone().filter(|s| !s.trim().is_empty()), |el, n| {
+                        el.child(div().text_xs().whitespace_normal().child(n))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .pt_1()
+                            .when(is_pending_complete, |el| {
+                                el.child(
+                                    Button::new(("company-inbox-finish", i))
+                                        .primary()
+                                        .small()
+                                        .label(tr_shared("company_inbox_finish_connect", &[]))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |d, _, window, cx| d.retry_complete(id_complete.clone(), window, cx))),
+                                )
+                            })
+                            .when(!is_pending_complete && is_uncertain, |el| {
+                                el.child(
+                                    Button::new(("company-inbox-reconcile", i))
+                                        .primary()
+                                        .small()
+                                        .label(tr_shared("company_retry", &[]))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |d, _, window, cx| d.reconcile_uncertain(id_reconcile.clone(), window, cx))),
+                                )
+                            })
+                            .when(!is_pending_complete && !is_uncertain, |el| {
+                                el.child(
+                                    Button::new(("company-inbox-accept", i))
+                                        .primary()
+                                        .small()
+                                        .label(tr_shared(if is_pair { "company_inbox_respond_pair" } else { "company_inbox_open_share" }, &[]))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |d, _, window, cx| {
+                                            if is_pair {
+                                                d.start_respond_pair(inv_accept.clone(), window, cx);
+                                            } else {
+                                                d.accept_share(inv_accept.clone(), window, cx);
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("company-inbox-decline", i))
+                                        .ghost()
+                                        .small()
+                                        .label(tr_shared("company_inbox_decline", &[]))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(move |d, _, _, cx| d.decline(id_decline.clone(), cx))),
+                                )
+                            }),
+                    )
+            }));
+        }
+
+        if !self.outgoing.is_empty() {
+            root = root
+                .child(chrome::section_label(tr_shared("company_inbox_pending_sent", &[])))
+                .children(self.outgoing.iter().enumerate().map(|(i, inv)| {
+                    let id_cancel = inv.id.clone();
+                    let kind_label = tr_shared(if inv.kind == "pair" { "company_inbox_kind_pair" } else { "company_inbox_kind_share" }, &[]);
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .truncate()
+                                .child(format!("{} → {} ({})", kind_label, inv.to_label(), inv.session_name)),
+                        )
+                        .child(
+                            Button::new(("company-inbox-cancel", i))
+                                .ghost()
+                                .xsmall()
+                                .label(tr_shared("company_share_cancel_btn", &[]))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |d, _, _, cx| d.cancel_outgoing(id_cancel.clone(), cx))),
+                        )
+                }));
+        }
+
+        root
+    }
+}
+
+impl Hangar {
+    /// Inicia (ou reinicia ao trocar de servidor) o polling discreto da caixa de entrada de convites da empresa.
+    pub(in crate::app) fn ensure_company_inbox_poll(&mut self, cx: &mut Context<Self>) {
+        if self.company_inbox.poll.is_some() && self.company_inbox.poll_connection == self.connection {
+            return;
+        }
+        let conn_changed = self.company_inbox.poll_connection != self.connection;
+        self.company_inbox.poll_connection = self.connection;
+        if conn_changed {
+            self.company_inbox.incoming.clear();
+            self.company_inbox.outgoing.clear();
+            self.company_inbox.seen = None;
+            self.company_inbox.announce.clear();
+            self.company_inbox.since = unix_now();
+            self.company_inbox.poll_seq += 1;
+            cx.notify();
+            self.redraw(panes::Area::Nav, cx);
+        }
+        if self.api.is_none() || self.active_invite() {
+            self.company_inbox.incoming.clear();
+            self.company_inbox.outgoing.clear();
+            self.company_inbox.poll = None;
+            return;
+        }
+        self.refresh_company_inbox(cx);
+        let conn = self.connection;
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(POLL_EVERY).await;
+                let keep = this
+                    .update(cx, |this, cx| {
+                        if this.connection != conn || this.api.is_none() || this.active_invite() {
+                            return false;
+                        }
+                        this.refresh_company_inbox(cx);
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep {
+                    break;
+                }
+            }
+        });
+        self.company_inbox.poll = Some(task);
+    }
+
+    pub(in crate::app) fn refresh_company_inbox(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
+        let conn = self.connection;
+        let server_key = self.active_key();
+        self.company_inbox.poll_seq += 1;
+        let seq = self.company_inbox.poll_seq;
+        let task = self.runtime.spawn(async move { api.org_session_invites().await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.ok();
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != conn || this.company_inbox.poll_seq != seq {
+                    return;
+                }
+                match result {
+                    Some(Ok(OrgInvitesInbox { received: incoming, sent: outgoing })) => {
+                        let changed = this.company_inbox.incoming != incoming || this.company_inbox.outgoing != outgoing;
+                        if let Some(set) = this.company_inbox.pending_complete.get_mut(&server_key) {
+                            set.retain(|id| incoming.iter().any(|i| i.id == *id));
+                            if set.is_empty() {
+                                this.company_inbox.pending_complete.remove(&server_key);
+                            }
+                        }
+                        let fresh = new_invites(this.company_inbox.seen.as_ref(), &incoming, this.company_inbox.since);
+                        this.company_inbox.seen = Some(incoming.iter().map(|i| i.id.clone()).collect());
+                        // Janela minimizada pode não desenhar: a notificação do sistema e o toque saem já na leitura.
+                        let away = !chrome::window_active();
+                        if away && !fresh.is_empty() {
+                            let texts: Vec<(String, String)> = fresh.iter().map(invite_text).collect();
+                            this.runtime.spawn_blocking(move || for (title, body) in texts { super::show_system_notification(&title, &body) });
+                            super::chime::ring();
+                        }
+                        this.company_inbox.announce.extend(fresh.into_iter().map(|i| (i, away)));
+                        this.company_inbox.incoming = incoming;
+                        this.company_inbox.outgoing = outgoing;
+                        if changed {
+                            cx.notify();
+                            this.redraw(panes::Area::Nav, cx);
+                        }
+                    }
+                    Some(Err(err)) if matches!(err.code.as_deref(), Some("connect_not_linked" | "connect_not_running" | "connect_unlinked")) => {
+                        if !this.company_inbox.incoming.is_empty() || !this.company_inbox.outgoing.is_empty() {
+                            this.company_inbox.incoming.clear();
+                            this.company_inbox.outgoing.clear();
+                            cx.notify();
+                            this.redraw(panes::Area::Nav, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Convites da Empresa na barra de cima. O número em vermelho conta só os recebidos e fica até a pessoa responder;
+    /// só com enviados, o ícone fica sem número.
+    pub(super) fn render_company_invites_button(&self, online: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (incoming, outgoing) = (self.company_inbox.incoming.len(), self.company_inbox.outgoing.len());
+        if incoming == 0 && outgoing == 0 { return None }
+        let (button, badge) = company_invites_icon(incoming, outgoing, cx);
+        let button = button.disabled(!online).on_click(cx.listener(|this, _, window, cx| this.open_company_inbox_dialog(window, cx)));
+        Some(div().relative().child(button).children(badge).into_any_element())
+    }
+
+    /// Pop-up de cada convite novo (com a notificação do sistema quando a janela está em segundo plano) e um toque. O
+    /// clique abre a caixa só se a conexão ainda for a de onde o convite veio.
+    pub(in crate::app) fn announce_company_invites(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut notices = Vec::new();
+        for (invite, sent) in std::mem::take(&mut self.company_inbox.announce) {
+            let (title, body) = invite_text(&invite);
+            let (owner, connection) = (cx.entity().downgrade(), self.connection);
+            let notice = Notification::new().message(body).title(title).icon(IconName::Users)
+                .on_click(move |_, window, cx| { let _ = owner.update(cx, |this, cx| if this.connection == connection { this.open_company_inbox_dialog(window, cx) }); });
+            if sent { window.push_notification(notice, cx) } else { notices.push(notice) }
+        }
+        super::chime::alert(notices, window, cx);
+    }
+
+    fn open_company_inbox_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(inbox_api) = self.api.clone() else { return };
+        let active_key = self.active_key();
+        let active_label = self.server_label(cx);
+        let mut sessions: Vec<OpenSessionChoice> = self
+            .sessions
+            .iter()
+            .filter(|s| s.state != "dead" && !s.orq())
+            .map(|s| {
+                let target = super::sidebar::Target::new(&active_key, &s.name);
+                OpenSessionChoice {
+                    server_key: active_key.clone(),
+                    machine_label: active_label.clone(),
+                    session_name: s.name.clone(),
+                    group: self.local_group(&target),
+                }
+            })
+            .collect();
+
+        let mut machine_count = 1usize;
+        for entry in self.servers.iter().filter(|s| !s.disabled && !s.invite) {
+            let key = servers::norm(&entry.address);
+            if key == active_key {
+                continue;
+            }
+            if let Some(list) = self.remote.get(&key) {
+                machine_count += 1;
+                for s in list.sessions.iter().filter(|s| s.state != "dead" && !s.orq()) {
+                    let target = super::sidebar::Target::new(&key, &s.name);
+                    sessions.push(OpenSessionChoice {
+                        server_key: key.clone(),
+                        machine_label: entry.label.clone(),
+                        session_name: s.name.clone(),
+                        group: self.local_group(&target),
+                    });
+                }
+            }
+        }
+
+        let hangar = cx.entity().downgrade();
+        let incoming = self.company_inbox.incoming.clone();
+        let outgoing = self.company_inbox.outgoing.clone();
+        let pending_complete = self
+            .company_inbox
+            .pending_complete
+            .get(&active_key)
+            .cloned()
+            .unwrap_or_default();
+        let runtime = self.runtime.handle().clone();
+        let dialog = cx.new(|_| CompanyInboxDialog {
+            hangar,
+            inbox_api,
+            active_key,
+            active_label,
+            runtime,
+            incoming,
+            outgoing,
+            pending_complete,
+            uncertain_pairs: HashMap::new(),
+            sessions,
+            multi_machine: machine_count > 1,
+            responding: None,
+            reload_seq: 0,
+            connection: self.connection,
+            loading: true,
+            load_error: None,
+            busy: false,
+            error: None,
+        });
+        dialog.update(cx, |d, cx| d.reload(cx));
+        let title = tr_shared("company_inbox_title", &[]);
+        window.open_dialog(cx, move |d, _, cx| {
+            let busy = dialog.read(cx).busy;
+            popup::dialog(d)
+                .w(px(540.))
+                .title(title.clone())
+                .child(dialog.clone())
+                .keyboard(!busy)
+                .overlay_closable(!busy)
+                .close_button(!busy)
+        });
+    }
+}

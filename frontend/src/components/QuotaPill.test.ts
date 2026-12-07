@@ -15,14 +15,17 @@ vi.mock('../lib/contaEstado', async (importOriginal) => {
 });
 const cotaMock = vi.mocked(contaEstadoLib);
 
+const FIXED_NOW_MS = Date.parse('2026-06-15T12:00:00Z');
+const FIXED_NOW_S = FIXED_NOW_MS / 1000;
+
 function lida(label: string, cinco: number, sete: number, provedor: CotaConta['provedor'] = 'claude'): CotaConta {
   return {
     id: `${provedor}:/home/u/${label}`, label, provedor, ativa: false, estado: 'lida',
     janelas: [
-      { rotulo: '5h', pct: cinco, reset_ts: Date.now() / 1000 + 80 * 60 },
-      { rotulo: '7d', pct: sete, reset_ts: Date.now() / 1000 + 3 * 86400 },
+      { rotulo: '5h', pct: cinco, reset_ts: FIXED_NOW_S + 80 * 60 },
+      { rotulo: '7d', pct: sete, reset_ts: FIXED_NOW_S + 3 * 86400 },
     ],
-    ts: Date.now() / 1000, idade_s: 5,
+    ts: FIXED_NOW_S, idade_s: 5,
   };
 }
 
@@ -35,12 +38,14 @@ function montar(contas: CotaConta[], contaAtiva: string | null = null) {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(FIXED_NOW_MS);
   vi.clearAllMocks();
   quotaFeed.resetParaTeste();
   // A faixa aberta por padrão num teste anterior não pode vazar — a preferência é global.
   if (quotaBarra.aberta) quotaBarra.alternar();
 });
-afterEach(() => { document.body.innerHTML = ''; });
+afterEach(() => { vi.useRealTimers(); document.body.innerHTML = ''; });
 
 describe('QuotaPill', () => {
   it('mostra a pior janela entre todas as contas (o smart), com rótulo e dona', async () => {

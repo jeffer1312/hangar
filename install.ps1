@@ -540,6 +540,56 @@ function Nativo {
     } finally { $ErrorActionPreference = $anterior }
 }
 
+function Nativo-ComPrazo([int]$Prazo, [string]$Programa, [string[]]$Argumentos = @()) {
+    <#
+      Roda um programa NATIVO com teto de tempo. Devolve Rc (codigo de saida; $null = nao voltou
+      no prazo, e a arvore dele foi morta) e Saida (stdout e stderr, por linha).
+
+      Sem prazo, um `python --version` ou um `tmux` que nao volta segura o instalador ate o executor
+      da atualizacao desistir dele inteiro. A leitura da saida tambem tem prazo: um neto que herda o
+      cano (como o servidor que o `tmux new-session` pode deixar de pe) o mantem aberto depois que o
+      programa sai. Process.Start, e nao Start-Process: o objeto deste guarda o processo desde a
+      criacao, e o ExitCode de quem sai em milissegundos nao se perde.
+    #>
+    $exe = Get-Command $Programa -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $exe) { return [pscustomobject]@{ Rc = -1; Saida = @("$Programa nao encontrado") } }
+    $linha = (@($Argumentos) | ForEach-Object {
+        if ($_ -and $_ -notmatch '[\s"]') { $_ }
+        else { '"' + (($_ -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
+    }) -join ' '
+    $info = New-Object Diagnostics.ProcessStartInfo $exe.Source, $linha
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    try { $p = [Diagnostics.Process]::Start($info) }
+    catch { return [pscustomobject]@{ Rc = -1; Saida = @("$Programa nao abriu: $($_.Exception.Message)") } }
+    $lerSaida = $p.StandardOutput.ReadToEndAsync()
+    $lerErro = $p.StandardError.ReadToEndAsync()
+    if ($p.WaitForExit($Prazo * 1000)) { $rc = $p.ExitCode }
+    else {
+        $rc = $null
+        Nativo taskkill /PID $p.Id /T /F | Out-Null
+    }
+    $saida = @(foreach ($leitura in $lerSaida, $lerErro) {
+        if ($leitura.Wait(2000)) { $leitura.Result -split '\r?\n' | Where-Object { $_ } }
+    })
+    return [pscustomobject]@{ Rc = $rc; Saida = $saida }
+}
+
+# Um tmux que nao voltou no prazo nao volta no comando seguinte: a checagem segue sem ele, com aviso.
+$script:tmuxTravou = $false
+function Tmux-ComPrazo {
+    if ($script:tmuxTravou) { return [pscustomobject]@{ Rc = $null; Saida = @() } }
+    $r = Nativo-ComPrazo 30 tmux @($args)
+    if ($null -eq $r.Rc) {
+        $script:tmuxTravou = $true
+        Mark-Item 'multiplexador' 'pendente' 'sessoes abrem e fecham'
+        Falta "o multiplexador nao respondeu em 30s (tmux $($args -join ' ')); parei o comando e sigo sem testar sessao"
+        Write-Host '##HANGAR-AVISO## o multiplexador nao respondeu em 30s na checagem final; abrir e apagar sessao pode falhar'
+    }
+    return $r
+}
+
 function Tem($cmd) { return [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
 
 function EhAdmin {
@@ -2169,7 +2219,10 @@ $tarefas = @(
     # so MENCIONE este caminho vira alvo (um editor, um grep, o terminal de onde se chamou o instalador).
     @{ Nome = 'hangar-backend';  Exe = $(if ($lancadorPacote) { $lancadorPacote } else { $servidorCheckout })
        Args = 'launch backend'
-       Dir = "$raiz\backend"
+       Dir = $(if ($lancadorPacote) { $raiz } else { "$raiz\backend" })
+       # Pasta de trabalho da tarefa. A raiz do pacote e a pasta da versao, que a limpeza apaga;
+       # ~\.hangar fica em toda versao. Dir segue como filtro da parada (as worktrees moram em ~\.hangar).
+       Pasta = $(if ($lancadorPacote) { Join-Path $env:USERPROFILE '.hangar' } else { "$raiz\backend" })
        Porta = $portaBack
        # No pacote o Python roda de ~\.hangar\versions\<v> sob o lancador, fora deste checkout.
        # O `launch backend` ancorado no lancador DESTA instalacao: o de outra worktree nunca vira alvo.
@@ -2234,7 +2287,7 @@ if ($registrou) {
             # usuario, que pode ter acento no nome. Ver Escrever-Lancador.
             Escrever-Lancador $vbs ($linhaVbs + "`r`n") 'vbs' | Out-Null
             $acao = New-ScheduledTaskAction -Execute 'wscript.exe' `
-                -Argument "`"$vbs`"" -WorkingDirectory $t.Dir
+                -Argument "`"$vbs`"" -WorkingDirectory $(if ($t.Pasta) { $t.Pasta } else { $t.Dir })
             $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $contaTarefa
             # -Priority 4 = normal. Sem ele o Agendador usa 7 (abaixo do normal), herdado pelos
             # filhos: com a CPU cheia o backend demora mais que o limite da vigia e ela o derruba.
@@ -2773,8 +2826,17 @@ if (Test-Path -LiteralPath (Join-Path $HOME '.claude\skills\orquestrar')) {
     $orqPython = Get-Command python3, python -CommandType Application -All -ErrorAction SilentlyContinue |
         Where-Object { $_.Source -notlike '*\WindowsApps\*' } | Select-Object -First 1
     $orqPythonVersion = ''
-    if ($orqPython) { $orqPythonVersion = & { $ErrorActionPreference = 'Continue'; & $orqPython.Source --version 2>&1 } | Out-String }
-    if (-not ($orqPythonVersion -match 'Python 3\.(\d+)' -and [int]$Matches[1] -ge 10)) {
+    $pythonTravou = $false
+    if ($orqPython) {
+        $rPython = Nativo-ComPrazo 30 $orqPython.Source '--version'
+        $pythonTravou = ($null -eq $rPython.Rc)
+        if ($pythonTravou) {
+            Falta "o $($orqPython.Source) nao respondeu ao --version em 30s; parei o comando"
+            Write-Host '##HANGAR-AVISO## o python3 nao respondeu em 30s; a orquestracao pode nao rodar'
+        }
+        $orqPythonVersion = $rPython.Saida | Out-String
+    }
+    if (-not $pythonTravou -and -not ($orqPythonVersion -match 'Python 3\.(\d+)' -and [int]$Matches[1] -ge 10)) {
         Falta 'a orquestracao (skill orquestrar) precisa de um python3 3.10 ou mais novo ate o PR dela; sem ele ela nao roda. O resto do Hangar nao usa Python.'
     }
 }
@@ -2782,49 +2844,62 @@ if ($smokeSkipped) { Mark-Item 'backend-importa' 'pendente' 'as ferramentas abre
 else { Mark-Item 'backend-importa' 'ok' 'as ferramentas abrem' }
 
 # Sobra de rodada anterior: o kill pode demorar, entao limpa antes de contar de novo.
-# Sem servidor do psmux ainda (instalacao nova) o list-sessions avisa no stderr; com 'Stop' isso
-# derrubaria o instalador antes do teste de verdade.
-$antigas = & { $ErrorActionPreference = 'Continue'; & tmux list-sessions -F '#{session_name}' 2>$null } | Where-Object { $_ -like 'cp-fumaca-*' }
-foreach ($velha in $antigas) { Nativo tmux kill-session -t "=$velha" | Out-Null }
+# Sem servidor do psmux ainda (instalacao nova) o list-sessions avisa no stderr, que nao casa com o filtro.
+$antigas = (Tmux-ComPrazo list-sessions -F '#{session_name}').Saida | Where-Object { $_ -like 'cp-fumaca-*' }
+# A sessao que pode sobrar e a do comando que travou; travado no list-sessions, nenhuma.
+$sobra = $null
+foreach ($velha in $antigas) {
+    Tmux-ComPrazo kill-session -t "=$velha" | Out-Null
+    if ($script:tmuxTravou) { $sobra = $velha; break }
+}
 
 $sessao = "cp-fumaca-$PID"
-$rc = Nativo tmux new-session -d -s $sessao -c $env:TEMP 'cmd'
-if ($rc -ne 0) {
-    Erro 'o psmux nao criou uma sessao de teste - o app nao vai abrir sessao'
-    exit 1
-}
-Ok 'o multiplexador cria sessao'
-Mark-Item 'multiplexador' 'ok' 'sessoes abrem e fecham'
-
-# Matar e testado SEPARADO de criar, porque medido no psmux 3.3.7 eles falham separado: o
-# kill-session responde "session still present after 5s" com um `cmd` interativo no pane, enquanto
-# a criacao funciona. Isso importa alem do instalador - o botao de apagar sessao do app chama
-# exatamente este comando, e sessao que nao morre vira zumbi na lista.
-Nativo tmux kill-session -t "=$sessao" | Out-Null
-$morreu = $false
-foreach ($i in 1..15) {
-    if ((Nativo tmux has-session -t "=$sessao") -ne 0) { $morreu = $true; break }
-    Start-Sleep -Seconds 1
-}
-if (-not $morreu) {
-    # O kill-session do psmux nao derruba o pane. Como a sessao e NOSSA e sabemos o pane_pid,
-    # matamos o processo direto - sem `tmux kill-server`, que levaria junto as sessoes do usuario.
-    # Limpar o proprio lixo e obrigacao do teste; deixar isso pra pessoa e transferir trabalho.
-    $pids = & { $ErrorActionPreference = 'Continue'; & tmux list-panes -t "=$sessao" -F '#{pane_pid}' 2>$null }
-    foreach ($pane in $pids) {
-        if ($pane -match '^\d+$') { Stop-Process -Id $pane -Force -ErrorAction SilentlyContinue }
-    }
-    Start-Sleep -Seconds 2
-    $morreu = ((Nativo tmux has-session -t "=$sessao") -ne 0)
-    if ($morreu) { Nota 'kill-session nao funcionou; a sessao de teste foi encerrada pelo PID' }
-}
-if ($morreu) {
-    Ok 'o multiplexador mata sessao'
+if (-not $script:tmuxTravou) { $sobra = $sessao }
+$rcSessao = (Tmux-ComPrazo new-session -d -s $sessao -c $env:TEMP 'cmd').Rc
+if ($script:tmuxTravou) {
+    # Sem o '=': o kill-session do psmux nao honra a busca exata.
+    if ($sobra) { Nota "se sobrar a sessao de teste, limpar na mao:  tmux kill-session -t $sobra" }
 } else {
-    # NAO aborta: tudo o que o app precisa pra FUNCIONAR ja passou. Mas tem que aparecer, porque
-    # o sintoma no uso e sessao apagada que reaparece na lista.
-    Falta "a sessao de teste '$sessao' nao morreu em 15s - apagar sessao pelo app pode deixar zumbi"
-    Nota "limpar na mao:  tmux kill-session -t '=$sessao'"
+    if ($rcSessao -ne 0) {
+        Erro 'o psmux nao criou uma sessao de teste - o app nao vai abrir sessao'
+        exit 1
+    }
+    Ok 'o multiplexador cria sessao'
+    Mark-Item 'multiplexador' 'ok' 'sessoes abrem e fecham'
+
+    # Matar e testado SEPARADO de criar, porque medido no psmux 3.3.7 eles falham separado: o
+    # kill-session responde "session still present after 5s" com um `cmd` interativo no pane, enquanto
+    # a criacao funciona. Isso importa alem do instalador - o botao de apagar sessao do app chama
+    # exatamente este comando, e sessao que nao morre vira zumbi na lista.
+    Tmux-ComPrazo kill-session -t "=$sessao" | Out-Null
+    $morreu = $false
+    foreach ($i in 1..15) {
+        $rcHas = (Tmux-ComPrazo has-session -t "=$sessao").Rc
+        if ($script:tmuxTravou) { break }
+        if ($rcHas -ne 0) { $morreu = $true; break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $morreu -and -not $script:tmuxTravou) {
+        # O kill-session do psmux nao derruba o pane. Como a sessao e NOSSA e sabemos o pane_pid,
+        # matamos o processo direto - sem `tmux kill-server`, que levaria junto as sessoes do usuario.
+        # Limpar o proprio lixo e obrigacao do teste; deixar isso pra pessoa e transferir trabalho.
+        $pids = (Tmux-ComPrazo list-panes -t "=$sessao" -F '#{pane_pid}').Saida
+        foreach ($pane in $pids) {
+            if ($pane -match '^\d+$') { Stop-Process -Id $pane -Force -ErrorAction SilentlyContinue }
+        }
+        Start-Sleep -Seconds 2
+        $rcHas = (Tmux-ComPrazo has-session -t "=$sessao").Rc
+        $morreu = (-not $script:tmuxTravou -and $rcHas -ne 0)
+        if ($morreu) { Nota 'kill-session nao funcionou; a sessao de teste foi encerrada pelo PID' }
+    }
+    if ($morreu) {
+        Ok 'o multiplexador mata sessao'
+    } else {
+        # NAO aborta: tudo o que o app precisa pra FUNCIONAR ja passou. Mas tem que aparecer, porque
+        # o sintoma no uso e sessao apagada que reaparece na lista.
+        if (-not $script:tmuxTravou) { Falta "a sessao de teste '$sessao' nao morreu em 15s - apagar sessao pelo app pode deixar zumbi" }
+        Nota "limpar na mao:  tmux kill-session -t $sessao"
+    }
 }
 
 # Instalacao do zero pelo pacote ja cumpre todo passo de docs\atualizacoes\: o hangar-server os

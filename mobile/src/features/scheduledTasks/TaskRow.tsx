@@ -3,9 +3,9 @@ import { MenuView } from '@react-native-menu/menu';
 import { Pressable, Switch, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { basename, providerName, intlLocale, type ScheduledTask, type TaskSchedule } from '@hangar/core';
-import { Icon } from '../../ui/Icon';
+import { Icon, type IconName } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export const taskWeekdays = () => [m.scheduled_weekday_sun(), m.scheduled_weekday_mon(), m.scheduled_weekday_tue(), m.scheduled_weekday_wed(), m.scheduled_weekday_thu(), m.scheduled_weekday_fri(), m.scheduled_weekday_sat()];
 export const taskTime = (at: string, timezone: string) => new Intl.DateTimeFormat(intlLocale(), { dateStyle: 'short', timeStyle: 'short', timeZone: timezone }).format(new Date(at));
@@ -20,42 +20,46 @@ const STATUS: Record<ScheduledTask['last_status'], () => string> = { never: m.sc
 // Estado de um servidor mais novo aparece cru em vez de derrubar a tela.
 export const taskStatus = (task: ScheduledTask) => STATUS[task.last_status]?.() ?? String(task.last_status);
 
-type TaskAction = (task: ScheduledTask) => void;
+/** Máquina da tarefa, com a etiqueta dela quando houver. */
+export type TaskMachine = { id: string; label: string; color: string; icon: IconName };
+type TaskAction = (task: ScheduledTask, machine: string) => void;
 /** A lista e a novidade usam a mesma linha, inclusive os estados de envio. A ação recebe a tarefa para a lista passar callbacks estáveis. */
-export const TaskRow = memo(function TaskRow({ task, timezone, disabled, onEdit, onToggle, onRun, onDelete, onOpen }: {
-  task: ScheduledTask; timezone: string; disabled?: boolean; onEdit?: TaskAction; onToggle?: TaskAction; onRun?: TaskAction; onDelete?: TaskAction; onOpen?: TaskAction;
+export const TaskRow = memo(function TaskRow({ task, timezone, machine, disabled, onEdit, onToggle, onRun, onDelete, onOpen }: {
+  task: ScheduledTask; timezone: string; machine?: TaskMachine; disabled?: boolean; onEdit?: TaskAction; onToggle?: TaskAction; onRun?: TaskAction; onDelete?: TaskAction; onOpen?: TaskAction;
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const at = machine?.id ?? '';
   const failed = task.last_status === 'failed' || task.last_status === 'uncertain';
   return <View style={styles.row}>
     <View style={styles.heading}>
-      <Pressable accessibilityRole="button" accessibilityLabel={`${m.scheduled_edit()}: ${task.name}`} disabled={disabled || !onEdit} onPress={() => onEdit?.(task)} style={styles.nameButton}>
+      <Pressable accessibilityRole="button" accessibilityLabel={`${m.scheduled_edit()}: ${task.name}`} disabled={disabled || !onEdit} onPress={() => onEdit?.(task, at)} style={styles.nameButton}>
         <Text style={[styles.name, { color: c.text }]}>{task.name}</Text>
       </Pressable>
-      <Switch accessibilityLabel={task.enabled ? m.scheduled_pause() : m.scheduled_activate()} value={task.enabled} disabled={disabled || !onToggle} onValueChange={() => onToggle?.(task)} />
+      <Switch accessibilityLabel={task.enabled ? m.scheduled_pause() : m.scheduled_activate()} value={task.enabled} disabled={disabled || !onToggle} onValueChange={() => onToggle?.(task, at)} />
       <MenuView title={task.name} actions={[
         { id: 'edit', title: m.scheduled_edit(), attributes: { disabled: !!disabled || !onEdit } },
         { id: 'run', title: m.scheduled_run_now(), attributes: { disabled: !!disabled || !onRun } },
         { id: 'delete', title: m.scheduled_delete(), attributes: { disabled: !!disabled || !onDelete, destructive: true } },
       ]} onPressAction={({ nativeEvent }) => {
         if (disabled) return;
-        if (nativeEvent.event === 'edit') onEdit?.(task);
-        else if (nativeEvent.event === 'run') onRun?.(task);
-        else if (nativeEvent.event === 'delete') onDelete?.(task);
+        if (nativeEvent.event === 'edit') onEdit?.(task, at);
+        else if (nativeEvent.event === 'run') onRun?.(task, at);
+        else if (nativeEvent.event === 'delete') onDelete?.(task, at);
       }}>
         <Pressable accessibilityRole="button" accessibilityLabel={`${m.scheduled_actions()}: ${task.name}`} disabled={disabled} style={styles.action}>
           <Icon name="Ellipsis" size={21} color={c.muted} />
         </Pressable>
       </MenuView>
     </View>
+    {machine ? <View style={styles.meta}><Icon name={machine.icon} size={14} color={machine.color} /><Text style={[styles.detail, { color: c.muted }]} numberOfLines={1}>{machine.label}</Text></View> : null}
     <Text style={[styles.prompt, { color: c.muted }]} numberOfLines={2}>{task.prompt}</Text>
     <View style={styles.meta}><Icon name="Clock" size={14} color={c.faint} /><Text style={[styles.detail, { color: c.muted }]}>{scheduleText(task.schedule, timezone)}</Text></View>
     <Text style={[styles.detail, { color: c.faint }]}>{task.target.kind === 'session' ? task.target.name : [task.target.launch.cwd ? basename(task.target.launch.cwd) : m.scheduled_target_new(), task.target.launch.provider ? providerName(task.target.launch.provider) : ''].filter(Boolean).join(' · ')}</Text>
     <Text style={[styles.detail, { color: task.enabled ? c.accentText : c.faint }]}>{!task.enabled ? m.scheduled_status_paused() : task.next_run_at ? m.scheduled_next({ time: taskTime(task.next_run_at, timezone) }) : m.scheduled_not_scheduled()}</Text>
     <Text style={[styles.detail, { color: failed ? theme.tokens.status.error : c.muted }]}>{taskStatus(task)}{task.last_run_at ? ` · ${m.scheduled_last({ time: taskTime(task.last_run_at, timezone) })}` : ''}</Text>
     {task.last_error ? <Text selectable style={[styles.detail, { color: failed ? theme.tokens.status.error : c.muted }]}>{task.last_error}</Text> : null}
-    {task.last_session ? <Pressable disabled={!onOpen || disabled} onPress={() => onOpen?.(task)} accessibilityRole="button" style={styles.open}>
+    {task.last_session ? <Pressable disabled={!onOpen || disabled} onPress={() => onOpen?.(task, at)} accessibilityRole="button" style={styles.open}>
       <Text style={[styles.detail, { color: c.accentText }]}>{m.scheduled_last_session()}</Text><Icon name="ExternalLink" size={14} color={c.accentText} />
     </Pressable> : null}
   </View>;

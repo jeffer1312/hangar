@@ -57,6 +57,9 @@ pub trait ProcessView: Send + Sync {
     /// Ambiente coberto pelo título que o processo escreveu (Chromium/Electron): só zeros, ou pedaços
     /// da própria linha de comando. Só a varredura de uso de conta pergunta.
     fn environ_erased(&self, _pid: i64) -> bool { false }
+    /// `true` quando o processo pertence comprovadamente a outro usuário do SO (ex.: `root`/container),
+    /// cujo `/proc/<pid>/environ` nunca será legível por este processo nem pertence a uma sessão dele.
+    fn other_user(&self, _pid: i64) -> bool { false }
 }
 
 #[derive(Debug)]
@@ -102,6 +105,8 @@ mod linux {
         cache: Mutex<Option<(Instant, Arc<ChildrenMap>)>>,
         /// O boot não muda enquanto o processo vive.
         btime: std::sync::OnceLock<f64>,
+        /// UID efetivo do próprio processo, lido uma vez de `/proc/self`.
+        uid: std::sync::OnceLock<u32>,
         environ: Mutex<crate::list::capped::Capped<i64, Environ>>,
     }
 
@@ -112,7 +117,7 @@ mod linux {
     impl ProcFs {
         /// Raiz trocável só para o teste apontar para um /proc de mentira.
         pub fn with_root(root: impl Into<PathBuf>) -> Self {
-            Self { root: root.into(), cache: Mutex::new(None), btime: std::sync::OnceLock::new(),
+            Self { root: root.into(), cache: Mutex::new(None), btime: std::sync::OnceLock::new(), uid: std::sync::OnceLock::new(),
                 environ: Mutex::new(crate::list::capped::Capped::new(crate::list::capped::SESSION_CAP)) }
         }
 
@@ -177,6 +182,15 @@ mod linux {
             let raw = std::fs::read_to_string(self.root.join("stat")).ok()?;
             let b = raw.lines().find_map(|l| l.strip_prefix("btime ")).and_then(|v| v.trim().parse().ok())?;
             Some(*self.btime.get_or_init(|| b))
+        }
+
+        fn self_uid(&self) -> Option<u32> {
+            use std::os::unix::fs::MetadataExt;
+            if let Some(uid) = self.uid.get() {
+                return Some(*uid);
+            }
+            let uid = std::fs::metadata(self.root.join("self")).ok()?.uid();
+            Some(*self.uid.get_or_init(|| uid))
         }
     }
 
@@ -263,6 +277,12 @@ mod linux {
             // Um ambiente de verdade tem entradas que o argv não tem (`PATH`, `HOME`).
             !raw.is_empty() && raw.split(|b| *b == 0).filter(|chunk| !chunk.is_empty())
                 .all(|chunk| title.windows(chunk.len()).any(|window| window == chunk))
+        }
+
+        fn other_user(&self, pid: i64) -> bool {
+            use std::os::unix::fs::MetadataExt;
+            let Some(me) = self.self_uid() else { return false };
+            std::fs::metadata(self.root.join(pid.to_string())).ok().is_some_and(|meta| meta.uid() != me)
         }
     }
 }
@@ -685,41 +705,53 @@ mod tests {
 #[cfg(test)]
 mod platform_tests {
     use super::*;
-    use std::time::Instant;
 
     /// Filho real lido pelo leitor da plataforma (`/proc` no Linux, `sysinfo` nos outros).
-    #[test]
-    fn sysinfo_reads_argv_and_env() {
+    #[tokio::test]
+    async fn sysinfo_reads_argv_and_env() {
         let dir = tempfile::tempdir().unwrap();
         let mut command = if cfg!(windows) {
             let mut c = std::process::Command::new("ping");
-            c.args(["-n", "30", "127.0.0.1"]);
+            c.args(["-n", "300", "127.0.0.1"]);
             c
         } else {
             let mut c = std::process::Command::new("sleep");
-            c.arg("30");
+            c.arg("300");
             c
         };
-        let mut child = command.current_dir(dir.path()).env("PSMUX_SESSION", "sim")
-            .stdout(std::process::Stdio::null()).spawn().unwrap();
-        let pid = i64::from(child.id());
+        struct ChildGuard(Option<std::process::Child>);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                if let Some(mut c) = self.0.take() {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+            }
+        }
+        let child = command.current_dir(dir.path()).env("PSMUX_SESSION", "sim")
+            .env_remove("HANGAR_PROCS_ABSENT")
+            .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+        let mut guard = ChildGuard(Some(child));
+        let pid = i64::from(guard.0.as_ref().unwrap().id());
         let procs = SystemProcs::default();
         // Logo após o spawn o processo ainda pode ter o argv do pai (antes do exec).
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let argv = loop {
-            let argv = procs.argv(pid);
-            if argv.last().is_some_and(|a| a == "30" || a == "127.0.0.1") || Instant::now() > deadline { break argv; }
-            std::thread::sleep(Duration::from_millis(50));
-        };
+        let argv = tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let argv = procs.argv(pid);
+                if argv.last().is_some_and(|a| a == "300" || a == "127.0.0.1") { break argv; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap_or_else(|_| procs.argv(pid));
         let env = procs.env_var(pid, "PSMUX_SESSION");
         let absent = procs.env_var(pid, "HANGAR_PROCS_ABSENT");
         let cwd = procs.cwd(pid);
         let start = procs.start_time(pid);
         let kids = procs.children(Duration::ZERO).unwrap().get(&i64::from(std::process::id())).cloned();
+        let mut child = guard.0.take().unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
 
-        assert!(argv.last().is_some_and(|a| a == "30" || a == "127.0.0.1"), "argv: {argv:?}");
+        assert!(argv.last().is_some_and(|a| a == "300" || a == "127.0.0.1"), "argv: {argv:?}");
         assert_eq!(env.unwrap(), Some(OsString::from("sim")));
         assert_eq!(absent.unwrap(), None);
         let same = |p: &std::path::Path| std::fs::canonicalize(p).unwrap();
@@ -728,7 +760,28 @@ mod platform_tests {
         assert!(start.is_some_and(|s| (now - s).abs() < 120.0), "start: {start:?}, now: {now}");
         assert!(kids.is_some_and(|k| k.contains(&pid)), "o filho aparece no mapa sob o pai");
         let gone = SystemProcs::default();
-        assert!(gone.argv(pid).is_empty() && gone.cwd(pid).is_none(), "processo morto responde vazio");
-        assert!(gone.env_var(pid, "PSMUX_SESSION").is_err(), "morto é ilegível, não ausência");
+        // No Windows o SO pode reciclar o PID imediatamente entre `wait()` e a releitura:
+        // valida quando o PID sumiu (None) ou ainda aparece com o mesmo start_time, pulando só reciclagem.
+        if gone.start_time(pid).is_none_or(|s| Some(s) == start) {
+            assert!(gone.argv(pid).is_empty() && gone.cwd(pid).is_none(), "processo morto responde vazio");
+            assert!(gone.env_var(pid, "PSMUX_SESSION").is_err(), "morto é ilegível, não ausência");
+        }
+        let absent_pid = i64::from(u32::MAX - 1);
+        assert!(gone.argv(absent_pid).is_empty() && gone.cwd(absent_pid).is_none(), "pid inexistente responde vazio");
+        assert!(gone.env_var(absent_pid, "PSMUX_SESSION").is_err(), "pid inexistente é ilegível, não ausência");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_distinguishes_own_uid_from_foreign_uid() {
+        use std::os::unix::fs::MetadataExt;
+        let procs = ProcFs::default();
+        assert!(!procs.other_user(i64::from(std::process::id())), "o próprio processo nunca é de outro usuário");
+        // Em ambiente não-root com PID 1 pertencente a root, PID 1 é reconhecido como outro usuário.
+        let own_uid = std::fs::metadata("/proc/self").ok().map(|m| m.uid());
+        let pid1_uid = std::fs::metadata("/proc/1").ok().map(|m| m.uid());
+        if let (Some(me), Some(p1)) = (own_uid, pid1_uid) {
+            assert_eq!(procs.other_user(1), p1 != me);
+        }
     }
 }

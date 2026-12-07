@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { Modal, Pressable, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Image, type ImageLoadEventData } from 'expo-image';
 import { Gesture, GestureDetector, GestureHandlerRootView, ScrollView } from 'react-native-gesture-handler';
@@ -8,7 +8,7 @@ import { scheduleOnRN } from 'react-native-worklets';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Source = { uri: string; headers: Record<string, string> };
 
@@ -26,6 +26,88 @@ type Props = { items: CurtainItem[]; index: number; onIndex: (index: number) => 
 
 const STEP = 0.1;
 
+/**
+ * Como o dedo mexe na divisória: `free` pega já no toque; `scroll` (tela cheia que rola) só com o dedo indo
+ * para o lado; `pinch` (zoom por pinça por fora) só com um dedo, para o segundo ser da pinça.
+ */
+export type SwipeGesture = 'free' | 'scroll' | 'pinch';
+
+/** Posição da divisória (0..1) e a porcentagem que o leitor de tela anuncia. */
+export function useSwipeDivider() {
+  const pos = useSharedValue(0.5);
+  const [pct, setPct] = useState(50);
+  return { pos, pct, setPct };
+}
+export type SwipeDivider = ReturnType<typeof useSwipeDivider>;
+
+/**
+ * A cortina em si: arrastar a divisória revela o depois sobre o antes. Sem `divider` ela guarda a própria posição
+ * (remonte com `key` para voltar ao meio); com ele, a posição sobrevive à troca de lugar da cortina (tela cheia).
+ */
+export function SwipeCompare({ before, after, width, height, leftTag, rightTag, gesture = 'free', framed = true, onLoad, divider, drawing }: {
+  before: Source | null;
+  after: Source | null;
+  width: number;
+  height: number;
+  leftTag: string;
+  rightTag: string;
+  gesture?: SwipeGesture;
+  /** Borda e canto arredondado; sem eles a imagem encosta na tela. */
+  framed?: boolean;
+  onLoad?: (side: 'before' | 'after', e: ImageLoadEventData) => void;
+  divider?: SwipeDivider;
+  /** Desenho no lugar de cada imagem: a novidade da atualização desenha a página em vez de buscá-la. */
+  drawing?: (side: 'before' | 'after') => ReactNode;
+}) {
+  const own = useSwipeDivider();
+  const { pos, pct, setPct } = divider ?? own;
+  const size = useSharedValue(width);
+  useEffect(() => { size.value = width; }, [width, size]);
+
+  const follow = (x: number) => { 'worklet'; if (size.value > 0) pos.value = Math.min(1, Math.max(0, x / size.value)); };
+  const settle = () => { 'worklet'; scheduleOnRN(setPct, Math.round(pos.value * 100)); };
+  const scroll = gesture === 'scroll';
+  const start = scroll
+    ? Gesture.Pan().activeOffsetX([-8, 8]).failOffsetY([-8, 8]).onStart((e) => follow(e.x))
+    : Gesture.Pan().minDistance(0).onBegin((e) => follow(e.x));
+  const drag = (gesture === 'pinch' ? start.maxPointers(1) : start)
+    .onUpdate((e) => follow(e.x))
+    .onFinalize(settle);
+  const pan = scroll ? Gesture.Race(drag, Gesture.Tap().onEnd((e) => { follow(e.x); settle(); })) : drag;
+  const clip = useAnimatedStyle(() => ({ left: pos.value * size.value }));
+  const shifted = useAnimatedStyle(() => ({ left: -pos.value * size.value }));
+  const bar = useAnimatedStyle(() => ({ left: pos.value * size.value - 1 }));
+
+  const adjust = (delta: number) => {
+    const next = Math.min(1, Math.max(0, pos.value + delta));
+    pos.value = next;
+    setPct(Math.round(next * 100));
+  };
+  return (
+    <GestureDetector gesture={pan}>
+      <View style={[styles.curtain, !framed && styles.curtainFull, { width, height }]}
+        accessible accessibilityRole="adjustable" accessibilityLabel={m.work_review_divider_label()}
+        accessibilityValue={{ min: 0, max: 100, now: pct }}
+        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+        onAccessibilityAction={(e) => adjust(e.nativeEvent.actionName === 'increment' ? STEP : -STEP)}>
+        {before ? drawing ? <View style={{ width, height }}>{drawing('before')}</View>
+          : <Image source={before} recyclingKey={before.uri} contentFit="cover" contentPosition="top left"
+            onLoad={onLoad ? (e) => onLoad('before', e) : undefined} style={{ width, height }} /> : null}
+        {after ? <Animated.View style={[styles.clip, clip]}>
+          <Animated.View style={[styles.shifted, { width, height }, shifted]}>
+            {drawing ? <View style={{ width, height }}>{drawing('after')}</View>
+              : <Image source={after} recyclingKey={after.uri} contentFit="cover" contentPosition="top left"
+                onLoad={onLoad ? (e) => onLoad('after', e) : undefined} style={{ width, height }} />}
+          </Animated.View>
+        </Animated.View> : null}
+        {after ? <Animated.View pointerEvents="none" style={[styles.bar, bar]} /> : null}
+        <Text style={[styles.tag, styles.tagLeft]}>{leftTag}</Text>
+        {after ? <Text style={[styles.tag, styles.tagRight]}>{rightTag}</Text> : null}
+      </View>
+    </GestureDetector>
+  );
+}
+
 /** Cortina de antes e depois: arrastar a divisória revela um lado sobre o outro; anterior e próxima passam de item. */
 export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
   const { theme } = useUnistyles();
@@ -37,15 +119,14 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
   const [stageHeight, setStageHeight] = useState(0);
   // A proporção vem da imagem que carregar, com a de antes na frente: item só com depois também tem tamanho.
   const [loaded, setLoaded] = useState<{ before?: number; after?: number }>({});
-  const [pct, setPct] = useState(50);
-  const pos = useSharedValue(0.5);
-  const width = useSharedValue(0);
+  const divider = useSwipeDivider();
+  const { pos, setPct } = divider;
 
   // Cada item abre com a divisória no meio, como o desenho.
-  useEffect(() => { pos.value = 0.5; setPct(50); setLoaded({}); }, [index, pos]);
+  useEffect(() => { pos.value = 0.5; setPct(50); setLoaded({}); }, [index, pos, setPct]);
 
   const aspect = item?.aspect ?? loaded.before ?? loaded.after ?? 9 / 16;
-  const measure = (key: 'before' | 'after') => (e: ImageLoadEventData) => {
+  const measure = (key: 'before' | 'after', e: ImageLoadEventData) => {
     const { width: w, height: h } = e.source;
     if (w > 0 && h > 0) setLoaded((prev) => (prev[key] === h / w ? prev : { ...prev, [key]: h / w }));
   };
@@ -53,26 +134,7 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
   // a largura inteira, como uma página, e o que passar da altura rola.
   const maxHeight = full ? stageHeight : window.height * 0.62;
   const imageWidth = box > 0 && maxHeight > 0 ? (full ? box : Math.min(box, maxHeight / aspect)) : 0;
-  useEffect(() => { width.value = imageWidth; }, [imageWidth, width]);
 
-  const follow = (x: number) => { 'worklet'; if (width.value > 0) pos.value = Math.min(1, Math.max(0, x / width.value)); };
-  // Em tela cheia o arrasto vertical é da rolagem: a divisória só anda com o dedo indo para o lado.
-  const settle = () => { 'worklet'; scheduleOnRN(setPct, Math.round(pos.value * 100)); };
-  const drag = (full
-    ? Gesture.Pan().activeOffsetX([-8, 8]).failOffsetY([-8, 8]).onStart((e) => follow(e.x))
-    : Gesture.Pan().minDistance(0).onBegin((e) => follow(e.x)))
-    .onUpdate((e) => follow(e.x))
-    .onFinalize(settle);
-  const pan = full ? Gesture.Race(drag, Gesture.Tap().onEnd((e) => { follow(e.x); settle(); })) : drag;
-  const clip = useAnimatedStyle(() => ({ left: pos.value * width.value }));
-  const shifted = useAnimatedStyle(() => ({ left: -pos.value * width.value }));
-  const bar = useAnimatedStyle(() => ({ left: pos.value * width.value - 1 }));
-
-  const adjust = (delta: number) => {
-    const next = Math.min(1, Math.max(0, pos.value + delta));
-    pos.value = next;
-    setPct(Math.round(next * 100));
-  };
   const step = (dir: 1 | -1) => { haptic.selection(); onIndex((index + dir + items.length) % items.length); };
   const onLayout = (e: LayoutChangeEvent) => {
     setBox(Math.round(e.nativeEvent.layout.width));
@@ -86,25 +148,8 @@ export function CompareCurtain({ items, index, onIndex, onClose }: Props) {
   const imageHeight = imageWidth * aspect;
   const many = items.length > 1;
   const curtain = (
-    <GestureDetector gesture={pan}>
-      <View style={[styles.curtain, full && styles.curtainFull, { width: imageWidth, height: imageHeight }]}
-        accessible accessibilityRole="adjustable" accessibilityLabel={m.work_review_divider_label()}
-        accessibilityValue={{ min: 0, max: 100, now: pct }}
-        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-        onAccessibilityAction={(e) => adjust(e.nativeEvent.actionName === 'increment' ? STEP : -STEP)}>
-        {item.before ? <Image source={item.before} recyclingKey={item.before.uri} contentFit="cover" contentPosition="top left"
-          onLoad={measure('before')} style={{ width: imageWidth, height: imageHeight }} /> : null}
-        {item.after ? <Animated.View style={[styles.clip, clip]}>
-          <Animated.View style={[styles.shifted, { width: imageWidth, height: imageHeight }, shifted]}>
-            <Image source={item.after} recyclingKey={item.after.uri} contentFit="cover" contentPosition="top left"
-              onLoad={measure('after')} style={{ width: imageWidth, height: imageHeight }} />
-          </Animated.View>
-        </Animated.View> : null}
-        {item.after ? <Animated.View pointerEvents="none" style={[styles.bar, bar]} /> : null}
-        <Text style={[styles.tag, styles.tagLeft]}>{item.leftTag}</Text>
-        {item.after ? <Text style={[styles.tag, styles.tagRight]}>{item.rightTag}</Text> : null}
-      </View>
-    </GestureDetector>
+    <SwipeCompare before={item.before} after={item.after} width={imageWidth} height={imageHeight} leftTag={item.leftTag}
+      rightTag={item.rightTag} gesture={full ? 'scroll' : 'free'} framed={!full} onLoad={measure} divider={divider} />
   );
 
   return (

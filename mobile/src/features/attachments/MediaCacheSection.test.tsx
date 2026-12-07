@@ -25,8 +25,7 @@ vi.mock('../config/PageHeader', async () => {
       React.createElement('button', { 'aria-label': label, onClick: onPress, disabled }, label),
   };
 });
-vi.mock('../../paraglide/messages', () => ({
-  media_cache_title: () => 'device',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), media_cache_title: () => 'device',
   media_cache_help: ({ limit }: { limit: string }) => `help ${limit}`,
   media_cache_of_limit: ({ limit }: { limit: string }) => `of ${limit}`,
   media_cache_images: () => 'images',
@@ -47,8 +46,7 @@ vi.mock('../../paraglide/messages', () => ({
   media_cache_read_failed: ({ reason }: { reason: string }) => `read-failed ${reason}`,
   native_server_retry: () => 'retry',
   comum_cancelar: () => 'cancel',
-  comum_carregando: () => 'loading',
-}));
+  comum_carregando: () => 'loading' }));
 
 import { MediaCacheSection } from './MediaCacheSection';
 

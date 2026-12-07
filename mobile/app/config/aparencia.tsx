@@ -39,7 +39,7 @@ import {
   type Organizar,
   type Tema,
 } from '../../src/stores/aparencia';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { opacidadeDe, transparenciaDe } from '../../src/theme/superficie';
 import { ACENTO_PALETA, SEM_TINTA, TINTAS, type Paleta } from '../../src/theme/paleta';
 import { useTabletPrefs, type SessionsBarPlacement, type TabsDetail } from '../../src/stores/tabletPrefs';
@@ -308,7 +308,7 @@ export default function Aparencia() {
       </SectionCard>
 
       <SectionCard>
-        <SettingsRow icon="SlidersHorizontal" title={m.native_settings_row_layout()} description={m.mobile_row_layout_settings_hint()}
+        <SettingsRow icon="LayoutList" title={m.native_settings_row_layout()} description={m.mobile_row_layout_settings_hint()}
           onPress={() => router.push('/row-layout' as never)} />
       </SectionCard>
 

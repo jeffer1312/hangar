@@ -7,7 +7,7 @@ import { isOwnMachine, subscribeExpoPushForServer, type Server } from '@hangar/c
 import { useServers } from '../../stores/servers';
 import { openVaultRequest } from '../vault/target';
 import { openWhatsAppDraft } from '../whatsapp/target';
-import { getLocale } from '../../paraglide/runtime';
+import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
 // Convite (token de convidado), desligado e entrada montada para par externo não recebem push do dono.
 const pushable = (s: Server) => isOwnMachine(s) && !s.disabled;

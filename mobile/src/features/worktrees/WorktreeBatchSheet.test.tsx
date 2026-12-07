@@ -13,13 +13,13 @@ vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 vi.mock('../../stores/sessions', () => ({ useSessions: () => undefined }));
 vi.mock('./worktreeStatus', () => status);
 // Cada mensagem vira "chave:params", para o teste conferir qual frase saiu e com o quê.
-vi.mock('../../paraglide/messages', () => Object.fromEntries([
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries([
   'comum_cancelar', 'worktree_lote_titulo', 'worktree_libera', 'worktree_apagar_perde', 'worktree_lote_nada_perde',
   'worktree_nao_commitados', 'worktree_lote_com_arquivos', 'worktree_lote_ficam', 'worktree_sessao_aberta',
   'worktree_lote_leitura_falhou', 'worktree_lote_apagar_n', 'worktree_tamanho_parcial',
   'worktree_lote_apagando_titulo', 'worktree_lote_fim_titulo', 'worktree_lote_apagando', 'worktree_lote_progresso',
   'worktree_lote_falhas', 'worktree_lote_mudou', 'worktree_lote_erro_item', 'worktree_lote_fechar',
-].map((k) => [k, (p?: Record<string, unknown>) => (p ? `${k}:${Object.values(p).join(',')}` : k)])));
+].map((k) => [k, (p?: Record<string, unknown>) => (p ? `${k}:${Object.values(p).join(',')}` : k)])) }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), ...api }));
 import { WorktreeBatchSheet } from './WorktreeBatchSheet';
 

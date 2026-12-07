@@ -56,7 +56,7 @@ async fn setup_recovered(reply_before_ack:bool,blocked_rpc:bool,compound:bool,pr
             if !next_line(&mut reader,&mut raw).await { break; }
             let envelope:Value = serde_json::from_str(&raw).unwrap();
             let wire = envelope["operation_id"].as_str().unwrap();
-            let state:State = serde_json::from_slice(&std::fs::read(&state_check).unwrap()).unwrap();
+            let state:State = hangar_server::runtime::queue::load_state(&state_check).unwrap().unwrap();
             assert!(state.operations[wire].status == Status::Dispatching,"journal precisa preceder os bytes");
             let frame:Value = serde_json::from_str(envelope["frame"].as_str().unwrap()).unwrap();
             sent += 1;
@@ -400,19 +400,23 @@ async fn operation_id_cannot_be_reused_with_another_payload() {
 /// disco lento atrasa sem bloquear nada, e quem fica preso atrás da RPC deixa a fila parada.
 async fn unless_queue_stalls<T>(state:&std::path::Path,work:impl std::future::Future<Output=T>) -> T {
     tokio::pin!(work);
-    let (mut last,mut since,start) = (std::fs::read(state).unwrap(),std::time::Instant::now(),std::time::Instant::now());
-    loop {
-        tokio::select! {
-            done = &mut work => return done,
-            _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
-                let now = std::fs::read(state).unwrap();
-                if now != last { (last,since) = (now,std::time::Instant::now()); }
-                assert!(since.elapsed() < std::time::Duration::from_secs(5),"a fila parou de gravar");
-                // Fila que regrava sem parar também não pode prender o teste para sempre.
-                assert!(start.elapsed() < std::time::Duration::from_secs(60),"a operação não terminou em 60 s");
+    let mut last = hangar_server::runtime::queue::state_revision(state).unwrap();
+    let mut idle_ticks: u32 = 0;
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_millis(10));
+        loop {
+            tokio::select! {
+                done = &mut work => return done,
+                _ = ticker.tick() => {
+                    let now = hangar_server::runtime::queue::state_revision(state).unwrap();
+                    if now != last { last = now; idle_ticks = 0; } else { idle_ticks += 1; }
+                    assert!(idle_ticks < 500, "a fila parou de gravar");
+                }
             }
         }
-    }
+    })
+    .await
+    .expect("a operação não terminou em 60 s")
 }
 
 #[tokio::test]
@@ -423,7 +427,7 @@ async fn blocked_rpc_does_not_block_interrupt_or_state() {
     let state = dir.path().join("key.queue-state.json");
     unless_queue_stalls(&state,async {
         loop {
-            let saved:State = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            let saved:State = hangar_server::runtime::queue::load_state(&state).unwrap().unwrap();
             if saved.operations.contains_key("op-1") { break; }
             // Dormir, não girar: o giro disputa a CPU com quem grava a fila.
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -442,10 +446,15 @@ async fn blocked_rpc_does_not_block_interrupt_or_state() {
 async fn queue_failure_prevents_write() {
     let (handle,server,dir) = setup(false).await;
     let path = dir.path().join("key.queue-state.json");
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
+    let db = rusqlite::Connection::open(hangar_server::runtime::queue::wal_db_path(&path)).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER block_queue_write BEFORE UPDATE ON queue_sessions \
+         BEGIN SELECT RAISE(ABORT, 'disk_full'); END;",
+    )
+    .unwrap();
     assert!(handle.command(command()).await.is_err());
     assert!(handle.stop().await.is_err());
+    drop(db);
     assert_eq!(server.await.unwrap(),0);
 }
 
@@ -608,7 +617,7 @@ async fn turn_end_confirms_the_delivered_input_without_being_asked() {
     let path = dir.path().join("key.queue-state.json");
     tokio::time::timeout(std::time::Duration::from_secs(5),async {
         loop {
-            let state:State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let state:State = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
             if state.rows.iter().any(|row|row["id"] == "msg" && row["confirmed"] == true) { break; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -663,7 +672,7 @@ async fn transcript_growth_confirms_the_input_before_the_turn_ends() {
     let path = dir.path().join("key.queue-state.json");
     tokio::time::timeout(std::time::Duration::from_secs(2),async {
         loop {
-            let state:State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let state:State = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
             if state.rows.iter().any(|row|row["id"] == "msg" && row["confirmed"] == true) { break; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -842,12 +851,12 @@ async fn local_command_result_confirms_the_slash_entry() {
     let path = dir.path().join("key.queue-state.json");
     tokio::time::timeout(std::time::Duration::from_secs(5),async {
         loop {
-            let state:State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            let state:State = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
             if state.rows.iter().any(|row|row["id"] == "msg" && row["confirmed"] == true) { break; }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
     }).await.expect("comando local consumido precisa ficar confirmado");
-    let state:State = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let state:State = hangar_server::runtime::queue::load_state(&path).unwrap().unwrap();
     assert!(state.rows.iter().any(|row|row["id"] == "next" && row["confirmed"] != true),"barra ainda não escrita não é confirmada");
     handle.stop().await.unwrap();
     server.await.unwrap();
@@ -855,7 +864,7 @@ async fn local_command_result_confirms_the_slash_entry() {
 
 
 fn epoch_now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64() }
-fn queue_state(dir:&std::path::Path) -> State { serde_json::from_slice(&read_replaced(&dir.join("key.queue-state.json")).unwrap()).unwrap() }
+fn queue_state(dir:&std::path::Path) -> State { hangar_server::runtime::queue::load_state(&dir.join("key.queue-state.json")).unwrap().unwrap() }
 
 #[tokio::test]
 async fn headless_entry_without_proof_gives_up_after_the_deadline_and_can_be_discarded() {
@@ -1401,7 +1410,7 @@ async fn queued_input_drains_without_any_subscriber() {
     handle.queue("append-2".into(),Action::Append { text:"dois".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("in-2".into()) }).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     let path = dir.path().join("key.queue-state.json");
-    let sent = |path:&std::path::Path| { let state:State = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let sent = |path:&std::path::Path| { let state:State = hangar_server::runtime::queue::load_state(path).unwrap().unwrap();
         state.operations.get("in-2").is_some_and(|op|matches!(op.status,Status::Accepted | Status::Confirmed)) };
     assert!(!sent(&path),"com turno rodando a segunda espera");
     push.send(json!({"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}})).unwrap();
@@ -1422,12 +1431,12 @@ async fn refused_turn_start_puts_the_input_back_and_the_next_idle_sends_it() {
     let first = handle.command(RuntimeCommand { operation_id:"in-1".into(),kind:OperationKind::Input,payload:json!({"text":"um"}) }).await.unwrap();
     assert!(first.disposition == Disposition::Deferred,"{first:?}");
     let path = dir.path().join("key.queue-state.json");
-    let row = |path:&std::path::Path| { let state:State = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let row = |path:&std::path::Path| { let state:State = hangar_server::runtime::queue::load_state(path).unwrap().unwrap();
         state.rows.iter().find(|row|row["id"] == "in-1").cloned() };
     tokio::time::timeout(std::time::Duration::from_secs(5),async { while row(&path).is_none_or(|row|row["delivered"] != false) { tokio::time::sleep(std::time::Duration::from_millis(20)).await; } })
         .await.expect("a entrada recusada volta para a fila");
     push.send(json!({"method":"thread/status/changed","params":{"threadId":"thread-1","status":{"type":"idle"}}})).unwrap();
-    let sent = |path:&std::path::Path| { let state:State = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let sent = |path:&std::path::Path| { let state:State = hangar_server::runtime::queue::load_state(path).unwrap().unwrap();
         state.operations.get("in-1").is_some_and(|op|matches!(op.status,Status::Accepted | Status::Confirmed)) };
     tokio::time::timeout(std::time::Duration::from_secs(5),async { while !sent(&path) { tokio::time::sleep(std::time::Duration::from_millis(20)).await; } })
         .await.expect("o ocioso seguinte entrega a mensagem");
@@ -1611,9 +1620,13 @@ def note(entry):
 note({{"start": time.time(), "pid": os.getpid(), "ppid": os.getppid()}})
 crash = os.path.exists(os.path.join(d, "crash"))
 def watch():
-    while not os.path.exists(os.path.join(d, "die")):
-        time.sleep(0.02)
-    os._exit(1)
+    die_path = os.path.join(d, "die")
+    while True:
+        try:
+            os.remove(die_path)
+            os._exit(1)
+        except FileNotFoundError:
+            time.sleep(0.02)
 if not crash:
     threading.Thread(target=watch, daemon=True).start()
 def send(obj):
@@ -1700,21 +1713,25 @@ for line in sys.stdin:
     async fn cano_exit_respawns_with_backoff_up_to_three() {
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
-        let base = std::time::Duration::from_millis(300);
+        let base = std::time::Duration::from_millis(150);
         let registry = lifecycle_session(dir.path(),&key,"Full Access",base).await;
         // A partir daqui toda subida cai antes de ficar pronta.
         std::fs::write(dir.path().join("crash"),"").unwrap();
         std::fs::write(dir.path().join("die"),"").unwrap();
-        until("três subidas depois da queda",||starts(dir.path()).len() >= 4).await;
-        tokio::time::sleep(base * 8 + std::time::Duration::from_secs(1)).await;
+        let handle = registry.handle(&key,1).await.unwrap();
+        let snapshot = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let snapshot = handle.snapshot().await.unwrap();
+                if snapshot["view"]["public_state"]["problema"] == "codex_headless_nao_subiu" { return snapshot; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("teto de 3 subidas encerra com codex_headless_nao_subiu");
         let starts = starts(dir.path());
         assert_eq!(starts.len(),4,"teto de 3 subidas seguidas: {starts:?}");
         for (index,pair) in starts.windows(2).enumerate() {
             let wanted = base.as_secs_f64() * f64::from(1u32 << index);
             assert!(pair[1] - pair[0] >= wanted * 0.9,"espera {index} cresce dobrando: {:?} < {wanted}",pair[1] - pair[0]);
         }
-        let handle = registry.handle(&key,1).await.unwrap();
-        let snapshot = handle.snapshot().await.unwrap();
         assert_eq!(snapshot["view"]["public_state"]["problema"],"codex_headless_nao_subiu",
             "teto esgotado deixa a sessão com o problema: {}",snapshot["view"]["public_state"]);
         assert_eq!(sidecar(dir.path())["cano"]["pid"],recorded(dir.path())[3].pid,"cada subida grava o cano novo no arquivo da sessão");
@@ -1728,7 +1745,7 @@ for line in sys.stdin:
         use_cano_bin();
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
-        let base = std::time::Duration::from_secs(1);
+        let base = std::time::Duration::from_millis(150);
         lifecycle_codex(dir.path());
         write_sidecar(dir.path(),&key,json!({}));
         let (fake,_upstream) = crate::fake::spawn_fake().await;
@@ -1737,12 +1754,12 @@ for line in sys.stdin:
         registry.open_with_launch(target(dir.path(),&key,no_cano()),dir.path().into()).await.unwrap();
         until_ready(&registry,&key).await;
         let rx = registry.live("cx");
-        std::fs::remove_file(dir.path().join("cx.json")).unwrap();
+        hangar_server::runtime::codex_sidecar::locked(dir.path(),"cx",|path|std::fs::remove_file(path)).unwrap();
         std::fs::write(dir.path().join("die"),"").unwrap();
         let first = recorded(dir.path())[0].pid;
         until("o processo caiu",||!matches!(process::liveness(first,&key),process::Liveness::Ours)).await;
-        // A subida seguinte fica de pé: só a gravação no arquivo da sessão a recusa.
-        std::fs::remove_file(dir.path().join("die")).unwrap();
+        // O filho já consumiu `die` atomicamente ao sair; remove por segurança se o teste anterior deixou algo.
+        let _ = std::fs::remove_file(dir.path().join("die"));
         let gone = |fake:&crate::fake::Fake|fake.diag().iter().filter(|line|line["codigo"] == "codex_sidecar_gone").count();
         // O estouro diz o que o ator fez no lugar da parada, e encerra os canos antes de cair.
         // estavel: os 20 ms são o intervalo de consulta da espera pelo diário, com teto de 20 s.
@@ -1753,14 +1770,19 @@ for line in sys.stdin:
             for cano in &canos { let _ = process::kill(cano,&key,dir.path()).await; }
             panic!("a parada vai ao diário; diário {codes:?}; subidas {:?}; canos {pids:?}",starts(dir.path()));
         }
-        tokio::time::sleep(base * 3).await;
+        let handle = registry.handle(&key,1).await.unwrap();
+        // Espera determinística pelo fim do laço do ator (sem sleep cego): depois de sair não pode subir outro cano.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while handle.snapshot().await.is_ok() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.expect("o ator parou");
         // A subida recusada pode morrer antes de o `codex` falso anotar a partida: no máximo uma depois da queda.
         assert!(starts(dir.path()).len() <= 2,"uma subida só depois da queda: {:?}",starts(dir.path()));
         assert_eq!(gone(&fake),1);
         for cano in recorded(dir.path()).iter().skip(1) {
             assert!(!matches!(process::liveness(cano.pid,&key),process::Liveness::Ours),"o processo sem dono foi encerrado");
         }
-        let handle = registry.handle(&key,1).await.unwrap();
         assert!(handle.snapshot().await.is_err(),"o ator parou");
         let last = rx.borrow().clone().expect("o canal guarda o estado da parada");
         assert_eq!(last.public_state["problema"],"headless_caiu","o canal mostra a parada, não a subida: {}",last.public_state);
@@ -1786,7 +1808,8 @@ for line in sys.stdin:
         std::fs::write(dir.path().join("die"),"").unwrap();
         let first = recorded(dir.path())[0].pid;
         until("o processo caiu",||!matches!(process::liveness(first,&key),process::Liveness::Ours)).await;
-        std::fs::remove_file(dir.path().join("die")).unwrap();
+        // O filho já consome `die` atomicamente ao sair; remove por segurança se sobrou de estado parcial.
+        let _ = std::fs::remove_file(dir.path().join("die"));
         // A recusa marca o problema; a subida recusada pode morrer antes de o `codex` falso anotar a partida.
         let handle = registry.handle(&key,1).await.unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(20),async {
@@ -1794,8 +1817,13 @@ for line in sys.stdin:
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
         }).await.expect("a subida foi recusada");
-        tokio::time::sleep(base * 3).await;
         assert!(handle.snapshot().await.is_ok(),"o ator segue tentando");
+        // Restaura o sidecar válido sob a trava: prova determinística de que o ator continuou vivo e tentou de novo.
+        hangar_server::runtime::codex_sidecar::locked(dir.path(),"cx",|path| {
+            let meta = json!({"name":"cx","key":key,"provider":"codex","headless":true,"cwd":dir.path()});
+            std::fs::write(path,meta.to_string())
+        }).unwrap();
+        until_ready(&registry,&key).await;
         assert!(fake.diag().iter().all(|line|line["codigo"] != "codex_sidecar_gone"),"{:?}",fake.diag());
         cleanup(&registry,&key,dir.path()).await;
     }
@@ -1865,9 +1893,8 @@ for line in sys.stdin:
         let reply = handle.command(control("tier-1",OperationKind::SetServiceTier,json!({"service_tier":"default"}))).await.unwrap();
         assert!(reply.disposition == Disposition::Accepted,"a confirmação do Codex vale; só o arquivo recusa: {:?}",reply.payload);
         // O mesmo job salva a vista com o Fast e logo depois roda o patch: esperar por ela prova que o patch foi pedido.
-        until("vista salva com o Fast",||std::fs::read(dir.path().join("q.json")).ok()
-            .and_then(|raw|serde_json::from_slice::<Value>(&raw).ok())
-            .is_some_and(|state|state["runtime_state"]["view"]["service_tier"] == "default")).await;
+        until("vista salva com o Fast",||hangar_server::runtime::queue::load_state(&dir.path().join("q.json")).ok().flatten()
+            .is_some_and(|state|state.runtime_state["view"]["service_tier"] == "default")).await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let meta = sidecar(dir.path());
         assert!(meta.get("service_tier").is_none_or(Value::is_null),"Fast de outra thread não entra no sidecar: {meta}");
@@ -2002,7 +2029,7 @@ for line in sys.stdin:
         use_cano_bin();
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
-        let base = std::time::Duration::from_millis(300);
+        let base = std::time::Duration::from_millis(150);
         let hour = std::time::Duration::from_secs(3600);
         lifecycle_codex(dir.path());
         write_sidecar(dir.path(),&key,json!({}));
@@ -2014,16 +2041,24 @@ for line in sys.stdin:
         let binding:CanoBinding = { let cano = &sidecar(dir.path())["cano"];
             CanoBinding { pid:cano["pid"].as_u64().unwrap() as u32,escuta:cano["escuta"].as_str().unwrap().into(),token:cano["token"].as_str().unwrap().into(),versao:2 } };
         let thief = cano::connect(&binding).await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        let view = handle_view(&registry,&key).await;
+        let view = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let view = handle_view(&registry,&key).await;
+                if view["ready"] == false { return view; }
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("socket tomado tira ready sem registrar problema");
         assert!(view["ready"] == false && view["public_state"]["problema"].is_null(),"socket fora com o cano vivo não é queda: {view}");
         assert_eq!(starts(dir.path()).len(),1);
         // O cano morre durante a espera: queda de sempre, com o teto de 3 subidas.
         std::fs::write(dir.path().join("crash"),"").unwrap();
         process::kill(&recorded(dir.path())[0],&key,dir.path()).await.unwrap();
         drop(thief);
-        until("três subidas depois da queda",||starts(dir.path()).len() >= 4).await;
-        tokio::time::sleep(base * 8 + std::time::Duration::from_secs(1)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while handle_view(&registry,&key).await["public_state"]["problema"] != "codex_headless_nao_subiu" {
+                tokio::task::yield_now().await;
+            }
+        }).await.expect("teto de 3 subidas encerra com codex_headless_nao_subiu");
         assert_eq!(starts(dir.path()).len(),4,"teto de 3 subidas seguidas");
         assert_eq!(handle_view(&registry,&key).await["public_state"]["problema"],"codex_headless_nao_subiu");
         cleanup(&registry,&key,dir.path()).await;

@@ -10,7 +10,7 @@ import { PasswordReset } from './PasswordReset';
 import { GuestPicker } from '../login/GuestPicker';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // A senha fica só na memória desta etapa: reenviar o código é trocar o e-mail, que pede a senha.
 type Created = { account: ConnectAccount; email: string; password: string };

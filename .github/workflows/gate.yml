@@ -3,7 +3,8 @@
 # (o hangar-server em fatias paralelas), o desktop inteiro e os testes do Expo ligados aos arquivos mudados. As suítes
 # inteiras rodam no push da main e do canal (server.yml, server-windows.yml, native.yml e o mobile-suite daqui).
 # As regras que saem do diff estão em scripts/check-*; as que são teste, em scripts/rule-tests.py. Parte que o PR não
-# toca (scripts/gate-areas.py) é pulada; parte acionada precisa terminar verde.
+# toca (scripts/gate-areas.py) é pulada; parte acionada precisa terminar verde. No PR, a descrição precisa trazer
+# "## Revisão local" (job description; editar a descrição o reexecuta pelo pr-description.yml).
 name: Portão
 
 on:
@@ -13,7 +14,8 @@ on:
 
 # Push novo no PR substitui o run anterior; na main e no canal cada push tem o próprio.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('gate-pr-{0}', github.event.pull_request.number) || format('gate-run-{0}', github.run_id) }}
+  # A reexecução (pr-description.yml) fica num grupo próprio: no do PR, cancelaria o run de um commit mais novo.
+  group: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('gate-pr-{0}', github.event.pull_request.number) || format('gate-run-{0}-{1}', github.run_id, github.run_attempt) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -79,24 +81,26 @@ jobs:
       - run: python3 -I scripts/test_check_rules.py
       - run: python3 -I scripts/test_ci_areas.py
       - run: python3 -I scripts/test_rust_pr_tests.py
-      - name: Regras do diff
+      - run: python3 -I scripts/test_cargo_pinned.py
+      - run: python3 -I scripts/test_run_locked.py
+      - run: python3 -I scripts/test_montar_pacote.py
+      - run: python3 -I scripts/rule-tests.py local_review
+      - run: bash scripts/test-check-novidade.sh
+        if: always()
+      - run: bash scripts/test-check-pr-locally.sh
+        if: always()
+      # As travas listadas em scripts/check-pr-locally, o mesmo comando que o autor roda antes do gh pr create.
+      - name: Travas do diff
         if: always() && steps.base.outputs.sha != ''
-        run: python3 -I scripts/check-rules.py "${{ steps.base.outputs.sha }}" "$HEAD_SHA"
-      # Mudança em instalador/script sem passo declarado em docs/atualizacoes/. O pre-commit faz o mesmo por commit,
-      # mas é pulável e some no clone; aqui é o intervalo inteiro do push.
-      - name: Passo de atualização
-        if: always() && steps.base.outputs.sha != ''
-        run: bash scripts/check-passo-de-atualizacao.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA"
-      # Mudança na API que o app nativo consome sem subir o CLIENT_API (no PR, contra a base).
-      - name: CLIENT_API
-        if: always() && steps.base.outputs.sha != ''
-        run: bash scripts/check-client-api.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA"
-      # Mudança visível no app ou commit feat sem novidade em docs/novidades/ (nem HANGAR_SEM_NOVIDADE).
-      - name: novidade
-        if: always() && steps.base.outputs.sha != ''
-        run: |
-          bash scripts/test-check-novidade.sh
-          bash scripts/check-novidade.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA"
+        run: bash scripts/check-pr-locally --base "${{ steps.base.outputs.sha }}" --head "$HEAD_SHA"
+      # Trava de vazamento do pre-commit, inclusive no commit de merge.
+      - name: pre-commit
+        if: always()
+        run: bash scripts/test-pre-commit.sh
+      # Passo de atualização do pre-commit no commit de merge: só cobra o que nasceu na resolução.
+      - name: passo de atualização no merge
+        if: always()
+        run: bash scripts/test-check-passo-de-atualizacao.sh
       - uses: actions/setup-node@v4
         if: always()
         with:
@@ -109,13 +113,39 @@ jobs:
         if: always()
         run: python3 -I scripts/rule-tests.py frontend
 
+  # O PR nasce pronto para mesclar: a descrição traz "## Revisão local". O corpo vem da API, não do evento: o
+  # pr-description.yml reexecuta este job quando a descrição muda, e a reexecução repete o evento antigo.
+  description:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/check-local-review.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          body="$(gh api "repos/$REPO/pulls/$PR" --jq '.body // ""')"
+          PR_BODY="$body" python3 -I scripts/check-local-review.py
+
   server:
     needs: areas
-    if: needs.areas.outputs.server == 'true' && needs.areas.outputs.pr_checks == 'true'
+    if: needs.areas.outputs.rust_server == 'true' && needs.areas.outputs.pr_checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      # Sem DWARF nos crates do workspace no Portão (dependências já usam debug=false no Cargo.toml, preservando o cache).
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -127,8 +157,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      # Mesma versão do server-jobs.yml.
-      - run: npm install --global @openai/codex@0.161.0
+      # Mesma versão do server-jobs.yml, lida do cache que a main grava, sem gravar cópia por PR.
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
       - run: tmux -V
       # Só lê o cache dos testes, que o server-jobs.yml grava na main: mesmos caminhos e mesma chave de lá.
       - uses: actions/cache/restore@v4
@@ -140,21 +179,80 @@ jobs:
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
       # A biblioteca de teste compila em paralelo com a normal usada pela integração em server-prepare.
-      - if: needs.areas.outputs.rust_server == 'true'
-        run: sudo apt-get update && sudo apt-get install -y mold
+      - run: sudo apt-get update && sudo apt-get install -y mold
+      - name: Configurar sccache (R2 só leitura)
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
       - id: server-lib-build
-        if: needs.areas.outputs.rust_server == 'true'
         working-directory: crates
         run: mold -run cargo test --locked -p hangar-server --lib --no-run
-      - run: python3 -I scripts/rule-tests.py server
+      - name: Estatísticas do sccache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
+      - run: python3 -I scripts/rule-tests.py server-lib
       - if: ${{ !cancelled() && steps.server-lib-build.outcome == 'success' }}
         working-directory: crates
         run: cargo test --locked -p hangar-server --lib --no-fail-fast
+
+  # Os demais crates do workspace rodam em paralelo com o hangar-server, com mold e sem doctests vazios.
+  server-crates:
+    needs: areas
+    if: needs.areas.outputs.server == 'true' && needs.areas.outputs.pr_checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
+      - run: tmux -V
+      - run: sudo apt-get update && sudo apt-get install -y mold
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            crates/target/debug
+          key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
+          restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
+      - name: Configurar sccache (R2 só leitura)
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
+      - run: python3 -I scripts/rule-tests.py server-crates
       - name: Testes dos crates mudados e dos que dependem deles
         if: ${{ !cancelled() }}
         env:
           PACOTES: ${{ needs.areas.outputs.rust_packages }}
         run: python3 -I scripts/rust-pr-tests.py rest $PACOTES
+      - name: Estatísticas do sccache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
 
   # As fatias recebem só os executáveis do commit. Cargo e o cache ficam no job de compilação.
   server-prepare:
@@ -164,6 +262,7 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -180,7 +279,17 @@ jobs:
             crates/target/debug
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
+      - name: Configurar sccache (R2 só leitura)
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
       - run: python3 -I scripts/rust-pr-tests.py prepare "$RUNNER_TEMP/server-tests.tar.zst"
+      - name: Estatísticas do sccache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
       - uses: actions/upload-artifact@v4
         with:
           name: server-tests
@@ -191,11 +300,11 @@ jobs:
 
   server-tests:
     needs: server-prepare
-    name: server-tests (${{ matrix.fatia }}/3)
+    name: server-tests (${{ matrix.fatia }}/4)
     strategy:
       fail-fast: false
       matrix:
-        fatia: [0, 1, 2]
+        fatia: [0, 1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -209,7 +318,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - run: npm install --global @openai/codex@0.161.0
+      - uses: actions/cache/restore@v4
+        id: codex-cache
+        with:
+          path: ~/.cache/hangar-codex-cli
+          key: codex-cli-${{ runner.os }}-${{ runner.arch }}-0.161.0
+      - if: steps.codex-cache.outputs.cache-hit != 'true'
+        run: npm install --prefix "$HOME/.cache/hangar-codex-cli" --no-audit --no-fund @openai/codex@0.161.0
+      - run: |
+          echo "$HOME/.cache/hangar-codex-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          "$HOME/.cache/hangar-codex-cli/node_modules/.bin/codex" --version
       - run: tmux -V
       # Fixtures chamam rustc durante os testes. Instale o toolchain antes de o libtest abrir threads.
       - working-directory: crates
@@ -219,8 +337,8 @@ jobs:
           name: server-tests
           path: ${{ runner.temp }}
       - run: |
-          tar -I zstd -xf "$RUNNER_TEMP/server-tests.tar.zst" -C crates
-          python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 3
+          tar -I "zstd -T0" -xf "$RUNNER_TEMP/server-tests.tar.zst" -C crates
+          python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 4
 
   native:
     needs: areas
@@ -256,11 +374,48 @@ jobs:
       - name: Reaproveitar o vendor do cache
         if: steps.cache-check.outputs.cache-hit == 'true'
         run: git ls-files -z vendor | xargs -0 touch -t 200001010000
+      - name: Configurar sccache (R2 só leitura)
+        env:
+          SCCACHE_BUCKET: ${{ secrets.SCCACHE_BUCKET }}
+          SCCACHE_ENDPOINT: ${{ secrets.SCCACHE_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.SCCACHE_R2_RO_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.SCCACHE_R2_RO_SECRET_ACCESS_KEY }}
+        run: bash "$GITHUB_WORKSPACE/scripts/setup-sccache.sh" --read-only
       - run: mold -run cargo test --locked --no-run
+      - name: Estatísticas do sccache
+        if: always() && env.RUSTC_WRAPPER != ''
+        run: '"$RUSTC_WRAPPER" --show-stats || true'
       - run: python3 -I ../scripts/rule-tests.py native
+      # Os avisos das dependências que vão nos pacotes (licenses/rust-crates.txt) são os que o Cargo.lock gera.
+      - if: ${{ !cancelled() }}
+        run: ../scripts/third-party-notices.sh --check
       # A suíte do desktop inteira: os testes já foram compilados acima com mold.
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
+
+  # Typecheck e regras do app rodam em paralelo com as fatias do Vitest para não atrasar mobile (1).
+  mobile-check:
+    needs: areas
+    if: needs.areas.outputs.mobile == 'true' && needs.areas.outputs.pr_checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - run: npm ci --workspace=@hangar/core --workspace=frontend
+      - run: npm ci --prefix mobile
+      - run: npm run i18n:compile --prefix mobile
+      - run: python3 -I scripts/rule-tests.py mobile
+      - if: ${{ !cancelled() }}
+        run: npm run check:app
 
   mobile:
     needs: areas
@@ -286,15 +441,9 @@ jobs:
       # O app lê o @hangar/core pelos caminhos do workspace; as dependências dele vêm do lockfile próprio.
       - run: npm ci --workspace=@hangar/core --workspace=frontend
       - run: npm ci --prefix mobile
-      # As mensagens compiladas não vêm no repositório: sem elas o typecheck do app não acha as chaves.
-      - run: npm run i18n:compile -w @hangar/core
+      # As mensagens compiladas não vêm no repositório: sem elas os testes não acham as chaves.
       - run: npm run i18n:compile --prefix mobile
-        if: matrix.shard != 2
-      - run: python3 -I scripts/rule-tests.py mobile
-        if: matrix.shard != 2
-      - run: npm run check:app
-        if: ${{ !cancelled() && matrix.shard != 2 }}
-      - run: npm run test:app -- --shard=${{ matrix.shard }}/2
+      - run: npm run test:app -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
         if: ${{ !cancelled() && matrix.shard != 0 }}
       # Os testes ligados aos arquivos do app que o PR muda. Dependência, configuração, core ou mensagens
       # mudados valem para o app inteiro: não há "relacionado" a eles.
@@ -317,7 +466,7 @@ jobs:
             esac
           done < "$RUNNER_TEMP/mudados"
           if (( ${#app[@]} )); then
-            cd mobile && npx vitest related --run --passWithNoTests "${app[@]}"
+            cd mobile && npx vitest related --run --maxWorkers=4 --passWithNoTests "${app[@]}"
           else
             echo "nenhum arquivo do app mudou"
           fi
@@ -348,14 +497,13 @@ jobs:
       - run: npm ci --workspace=@hangar/core --workspace=frontend
       - run: npm ci --prefix mobile
       # As mensagens compiladas não vêm no repositório: sem elas o typecheck do app não acha as chaves.
-      - run: npm run i18n:compile -w @hangar/core
       - run: npm run i18n:compile --prefix mobile
       - run: npm run check:app
         if: matrix.shard == 1
-      - run: npm run test:app -- --shard=${{ matrix.shard }}/2
+      - run: npm run test:app -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
   merge-gate:
-    needs: [areas, regras, server, server-prepare, server-tests, native, mobile, mobile-suite]
+    needs: [areas, regras, description, server, server-crates, server-prepare, server-tests, native, mobile-check, mobile, mobile-suite]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -364,14 +512,18 @@ jobs:
           PR_CHECKS: ${{ needs.areas.outputs.pr_checks }}
           AREAS: ${{ needs.areas.result }}
           REGRAS: ${{ needs.regras.result }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          DESCRIPTION: ${{ needs.description.result }}
           SERVER_ON: ${{ needs.areas.outputs.server }}
           NATIVE_ON: ${{ needs.areas.outputs.native }}
           MOBILE_ON: ${{ needs.areas.outputs.mobile }}
           SERVER: ${{ needs.server.result }}
+          SERVER_CRATES: ${{ needs.server-crates.result }}
           SERVER_TESTS_ON: ${{ needs.areas.outputs.rust_server }}
           SERVER_PREPARE: ${{ needs.server-prepare.result }}
           SERVER_TESTS: ${{ needs.server-tests.result }}
           NATIVE: ${{ needs.native.result }}
+          MOBILE_CHECK: ${{ needs.mobile-check.result }}
           MOBILE: ${{ needs.mobile.result }}
           SUITE: ${{ needs.mobile-suite.result }}
         run: |
@@ -392,10 +544,13 @@ jobs:
             fi
           }
           confere regras true "$REGRAS"
-          confere servidor "$SERVER_ON" "$SERVER"
-          confere build-e-doctests-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
+          confere descricao "$IS_PR" "$DESCRIPTION"
+          confere servidor "$SERVER_TESTS_ON" "$SERVER"
+          confere crates-do-servidor "$SERVER_ON" "$SERVER_CRATES"
+          confere build-de-testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
           confere testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_TESTS"
           confere desktop "$NATIVE_ON" "$NATIVE"
+          confere check-expo "$MOBILE_ON" "$MOBILE_CHECK"
           confere expo "$MOBILE_ON" "$MOBILE"
           confere suite-expo "$SUITE_ON" "$SUITE"
           exit $falhou

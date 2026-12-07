@@ -16,6 +16,7 @@ jobs:
     # Run de fork nunca: o código do commit roda aqui. Run cancelado foi substituído por um push mais novo.
     if: github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion != 'cancelled'
     uses: ./.github/workflows/server-jobs.yml
+    secrets: inherit
     permissions:
       contents: write
       actions: write

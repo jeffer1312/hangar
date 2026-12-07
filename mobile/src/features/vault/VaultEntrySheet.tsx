@@ -9,7 +9,7 @@ import { useSettingsColors } from '../config/colors';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { vaultErrorText } from './errors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function PolicyRows({ value, onChange, disabled }: { value: VaultPolicy; onChange: (p: VaultPolicy) => void; disabled?: boolean }) {
   return <>

@@ -15,12 +15,13 @@ import IntegrationsScreen from '../../../app/config/integrations';
 import { openIntegrationApproval, useIntegrationApprovalTarget } from './target';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const mocks = vi.hoisted(() => ({
   answerIntegrationApproval: vi.fn(),
   listCatalog: vi.fn(),
   listIntegrations: vi.fn(),
+  listAgentMcpServers: vi.fn(),
   createIntegration: vi.fn(),
   updateIntegration: vi.fn(),
   deleteIntegration: vi.fn(),
@@ -67,6 +68,7 @@ vi.mock('@hangar/core', async (original) => ({
   answerIntegrationApproval: mocks.answerIntegrationApproval,
   listCatalog: mocks.listCatalog,
   listIntegrations: mocks.listIntegrations,
+  listAgentMcpServers: mocks.listAgentMcpServers,
   createIntegration: mocks.createIntegration,
   updateIntegration: mocks.updateIntegration,
   deleteIntegration: mocks.deleteIntegration,
@@ -126,6 +128,7 @@ beforeEach(() => {
   mocks.appStateListener = null;
   mocks.listCatalog.mockResolvedValue([]);
   mocks.listIntegrations.mockResolvedValue([]);
+  mocks.listAgentMcpServers.mockResolvedValue({ servers: [], unreadable: [] });
   mocks.useIdentities.mockImplementation(() => ({ identities: new Map([['a', 'a']]), loading: new Set<string>() }));
   container = document.createElement('div');
   root = createRoot(container);

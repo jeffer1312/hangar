@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { PortEntry } from '@hangar/core';
 import { PortRow, PortsBody, PortsStatus, PortTabs } from '../../chat/PortsPieces';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useScriptStep } from './scriptStep';
 
 const WIDTH = 390;

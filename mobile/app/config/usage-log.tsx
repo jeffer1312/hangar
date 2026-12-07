@@ -21,7 +21,7 @@ import { Segmented } from '../../src/features/config/Segmented';
 import { useServers } from '../../src/stores/servers';
 import { haptic } from '../../src/ui/haptics';
 import { toast } from '../../src/ui/Toast';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** `missing`: servidor anterior à rota do diário; não é falha, só não há o que mostrar. */
 type Diary = ResumoDiag & { missing: boolean };

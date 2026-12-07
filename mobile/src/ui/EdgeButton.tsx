@@ -6,9 +6,11 @@ import { BaseButton } from 'react-native-gesture-handler';
 // primeiro movimento (minDistance 0 no gesture-handler) e cancelava qualquer toque com o tremor
 // normal do dedo. Este botão ativa ao encostar e não deixa o arrasto interrompê-lo.
 // A acessibilidade fica no filho: no BaseButton o leitor de tela não opera o botão.
-export function EdgeButton({ onPress, style, hitSlop, accessibilityLabel, accessibilityValue, children }: {
+// `containerStyle` vai no invólucro do gesture-handler: é ele que a linha mede, e encolher só o filho não cede espaço.
+export function EdgeButton({ onPress, style, containerStyle, hitSlop, accessibilityLabel, accessibilityValue, children }: {
   onPress: () => void;
   style?: StyleProp<ViewStyle>;
+  containerStyle?: StyleProp<ViewStyle>;
   hitSlop?: number | Insets;
   accessibilityLabel: string;
   accessibilityValue?: AccessibilityValue;
@@ -20,6 +22,7 @@ export function EdgeButton({ onPress, style, hitSlop, accessibilityLabel, access
       shouldActivateOnStart
       disallowInterruption
       hitSlop={hitSlop}
+      style={containerStyle}
     >
       <View
         style={style}

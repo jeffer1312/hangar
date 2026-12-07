@@ -16,13 +16,11 @@ vi.mock('../../ui/MultilineInput', () => ({
       placeholder: props.placeholder,
     }),
 }));
-vi.mock('../../paraglide/messages', () => ({
-  arq_salvar: () => 'Salvar',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), arq_salvar: () => 'Salvar',
   arq_salvando: () => 'Salvando…',
   arq_salvo: () => 'Salvo',
   arq_descartar: () => 'Descartar',
-  arq_nao_salvo: () => 'alterações não salvas',
-}));
+  arq_nao_salvo: () => 'alterações não salvas' }));
 
 import { FileEditor } from './FileEditor';
 

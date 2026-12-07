@@ -10,10 +10,12 @@ import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { RowLayoutButton } from '../rowLayout/RowLayoutButton';
+import { HealthIcon } from '../status/HealthIcon';
+import { CompanyInvitesButton } from '../company/CompanyInvitesBanner';
 import { SessionsBar } from './SessionsBar';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { selected?: { serverId: string; name: string }; children: ReactNode; active?: boolean };
 
@@ -61,6 +63,8 @@ export function TabletShell({ selected, children, active = true }: Props) {
           <HangarMark size={24} color={theme.tokens.accent.base} />
           <Text style={styles.brandName}>{m.native_brand()}</Text>
         </Pressable>
+        <HealthIcon tour />
+        <CompanyInvitesButton style={styles.button} />
         <View style={styles.spacer} />
         <Pressable onPress={() => router.push('/search')} accessibilityRole="button" accessibilityLabel={m.lista_buscar()} style={styles.search}>
           <Icon name="Search" size={20} color={theme.tokens.text.secondary} />
@@ -69,7 +73,7 @@ export function TabletShell({ selected, children, active = true }: Props) {
         <View style={styles.spacer} />
         {voiceServer ? <LiveVoiceChatButton serverId={voiceServer} name={selected?.name} /> : null}
         <Pressable onPress={() => router.push('/costs')} accessibilityRole="button" accessibilityLabel={m.nav_custos()} style={styles.button}>
-          <Icon name="ChartNoAxesCombined" size={20} color={theme.tokens.text.secondary} />
+          <Icon name="CircleDollarSign" size={20} color={theme.tokens.text.secondary} />
         </Pressable>
         <Pressable onPress={() => router.push('/reviews' as never)} accessibilityRole="button" accessibilityLabel={m.native_review_title()} style={styles.button}>
           <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />

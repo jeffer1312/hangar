@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AntigravityContaLogin } from './AntigravityContaLogin';
 import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const calls = vi.hoisted(() => ({
   create: vi.fn(), start: vi.fn(), read: vi.fn(), submit: vi.fn(), cancel: vi.fn(),

@@ -31,10 +31,11 @@ O app é um workspace do monorepo e importa `@hangar/core` por `file:../packages
 
 ## Traduções
 
-As pastas `src/paraglide` (app) e `packages/core/src/paraglide` (core) são geradas e ignoradas
-pelo git. Os scripts `start`, `android`, `ios`, `test` e `typecheck` compilam a do app. No EAS,
-o hook `eas-build-post-install` compila as duas antes do bundle; sem a do core o build quebra em
-`Unable to resolve module .../paraglide/messages`.
+O app usa as mensagens compiladas do core (`@hangar/core/src/paraglide/messages` e `runtime`), uma
+cópia só, gerada e ignorada pelo git. Os scripts `start`, `android`, `ios`, `test` e `typecheck`
+a compilam (`i18n:compile`). No EAS, o hook `eas-build-post-install` a compila antes do bundle; sem
+ela o build quebra em `Unable to resolve module .../paraglide/messages`. Não volte a compilar uma
+cópia própria no app: o `tsc` lê as duas, e com ~3.000 chaves isso já passava do heap padrão do Node.
 
 ## Perfis de build (`eas.json`)
 
@@ -54,7 +55,7 @@ A instalação de desenvolvimento (`npm install` em `mobile/`, que os testes usa
 põe duas cópias do React no bundle, e a OTA quebra ao abrir. O aparelho marca essa atualização
 como falha, fica na anterior sem aviso e não a tenta de novo; o `metro.config.js` recusa esse
 arranjo (`scripts/single-react.cjs`).
-Compile as traduções em `mobile/`: `npm run i18n:compile:core && npm run i18n:compile`.
+Compile as traduções em `mobile/`: `npm run i18n:compile`.
 Publique em `mobile/`: `eas update --channel preview --message "Descrição da correção" --environment preview` (troque ambos para `production` no outro canal).
 Uma OTA que o aparelho baixa a cada abertura (`Update available` no logcat de `dev.expo.updates`) e
 nunca aplica falhou ao abrir: publique de novo, depois de corrigir, que ela ganha outro ID.
@@ -120,6 +121,19 @@ Dev build: instala uma vez e depois cada edição aparece na hora, pelo Metro.
 
 Limites do Apple ID gratuito: a assinatura vale 7 dias (o SideStore renova), no máximo 3 apps
 instalados assim e sem push da Apple.
+
+## Emulador Android com o app de desenvolvimento
+
+O "Hangar Dev" (`com.hangar.mobile.dev`) fica instalado ao lado do app normal e carrega o JS do
+Metro de qualquer worktree: mudança só de JavaScript aparece sem compilar nada.
+
+1. Uma vez, e de novo só quando mudar algo nativo (dependência com código nativo, plugin, `app.json`),
+   com o emulador aberto: `(cd mobile && HANGAR_DEV_CLIENT=1 npx expo prebuild --clean --platform android && HANGAR_DEV_CLIENT=1 npx expo run:android --variant debug --no-bundler)`.
+   O `prebuild` regenera o `android/` com o pacote do Hangar Dev; sem ele, um `android/` antigo instala por cima do app normal.
+2. Para testar: `(cd mobile && npm run i18n:compile && npx expo start --dev-client)` e abra o
+   "Hangar Dev" no emulador; o servidor da máquina, visto de dentro dele, é `http://10.0.2.2:8765`.
+3. Status sem servidor: `EXPO_PUBLIC_STATUS_PREVIEW=http://10.0.2.2:<porta>/status.json` antes do
+   `expo start`; as outras máquinas vêm de `peer-<id>.json` na mesma pasta.
 
 ## Instalar e atualizar mantendo os dados
 

@@ -8,7 +8,7 @@ import { useConnect } from '../src/features/connect/connectStore';
 import { MachinePage } from '../src/features/machines/MachinePage';
 import { Notice } from '../src/features/machines/parts';
 import { useGlassHeader } from '../src/ui/glassHeader';
-import * as m from '../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function ConnectRoute() {
   const router = useRouter();

@@ -1,0 +1,65 @@
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { PairLevel } from '@hangar/core';
+import { Chip } from '../../ui/Chip';
+import { Icon } from '../../ui/Icon';
+import { superficie } from '../../theme/superficie';
+import * as m from '@hangar/core/src/paraglide/messages';
+
+// Só peças de tela, sem loja nem módulo nativo: a animação da novidade importa daqui sem puxar a conversa.
+
+export const levelText = (level: PairLevel) => (level === 'full' ? m.pair_level_full() : m.pair_level_view());
+
+/** Selo do par no cabeçalho: o mesmo na conversa e na animação da novidade. */
+export function PairLevelChip({ owner, level }: { owner: string; level: PairLevel }) {
+  return <Chip tone="accent" icon="Link">{`${owner} · ${levelText(level)}`}</Chip>;
+}
+
+/** Cartão do pedido de acesso completo: o mesmo acima da caixa de texto e na animação da novidade. */
+export function PairRequestCard({ owner, name, disabled, busy, onDecline, onAllow }: {
+  owner: string; name: string; disabled: boolean; busy: boolean; onDecline: () => void; onAllow: () => void;
+}) {
+  const { theme } = useUnistyles();
+  return (
+    <View style={[styles.card, { borderColor: theme.tokens.accent.base, backgroundColor: superficie(theme, 0.8) }]} accessibilityRole="alert">
+      <View style={styles.cardHead}>
+        <Icon name="KeyRound" size={18} color={theme.tokens.accent.base} />
+        <View style={styles.flex}>
+          <Text style={[styles.cardTitle, { color: theme.tokens.text.primary }]}>{m.pair_access_request_title({ dono: owner })}</Text>
+          <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>{m.pair_access_request_body({ sessao: name })}</Text>
+        </View>
+      </View>
+      <View style={styles.buttons}>
+        <PairButton label={m.pair_access_decline()} onPress={onDecline} disabled={disabled} />
+        <PairButton label={m.pair_access_allow()} onPress={onAllow} disabled={disabled} primary busy={busy} />
+      </View>
+    </View>
+  );
+}
+
+export function PairButton({ label, onPress, disabled, primary = false, busy = false }: {
+  label: string; onPress: () => void; disabled: boolean; primary?: boolean; busy?: boolean;
+}) {
+  const { theme } = useUnistyles();
+  const color = primary ? theme.tokens.text.inverse : theme.tokens.text.primary;
+  return (
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, busy }}
+      style={[styles.button, primary ? { backgroundColor: theme.tokens.accent.base } : { borderWidth: 1, borderColor: theme.tokens.border.default },
+        disabled && !busy && { opacity: 0.5 }]}>
+      {busy ? <ActivityIndicator color={color} /> : <Text style={[styles.buttonText, { color }]}>{label}</Text>}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  hint: { fontSize: theme.base.text.xs },
+  card: { marginHorizontal: theme.base.space[2], marginBottom: theme.base.space[2], borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[2] },
+  cardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[2] },
+  cardTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  flex: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
+  buttons: { flexDirection: 'row', gap: theme.base.space[2] },
+  button: { flex: 1, minHeight: 44, borderRadius: theme.base.radius.md, alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[3] },
+  buttonText: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+}));
+
+export { styles as pairCardStyles };

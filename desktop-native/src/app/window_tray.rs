@@ -144,8 +144,8 @@ impl Hangar {
         self.pages.hide_all();
         self.client_telemetry.hidden(Instant::now());
         self.presence_leave();
-        // Na bandeja ninguém lê a página: a conexão do retrato fecha já, sem esperar o próximo evento.
-        self.status_left();
+        // Na bandeja ninguém lê o ícone nem a página: a conexão do retrato fecha já, sem esperar o próximo evento.
+        self.status_ensure();
         // Pausa SSEs de UI (conversa e servidores remotos) e timers periódicos; mantém o SSE loopback
         // vivo para pedidos de navegador (`nav` / `cdp`) sem trabalho de UI.
         self.suspend_background_for_tray();
@@ -169,6 +169,7 @@ impl Hangar {
         if was_hidden {
             window.set_hidden(false);
             self.window_tray.hidden = false;
+            self.status_ensure();
             self.client_telemetry.shown(Instant::now());
             self.presence_beat();
             self.resume_background_from_tray(window, cx);

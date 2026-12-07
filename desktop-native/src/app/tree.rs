@@ -1,4 +1,4 @@
-//! Árvore de arquivos da sessão no painel direito, no molde do `files/` do Zeron (MIT, ver `LICENSE-ZERON`):
+//! Árvore de arquivos da sessão no painel direito, no molde do `files/` do Zeron (MIT, ver `licenses/Zeron-MIT.txt`):
 //! busca por nome ou conteúdo no topo, pastas com seta, ícone por tipo, o nome na cor do estado no git e o clique abrindo o arquivo
 //! no visor. Servidor nesta máquina lê o disco e acompanha as mudanças com um vigia; servidor de fora, pelas rotas.
 mod cited;

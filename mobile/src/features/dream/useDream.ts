@@ -5,7 +5,7 @@ import { dreamFailure, dreamFirstMatch, getDreamConfig, getDreamStatus, openDrea
 import { ownServers, useServers } from '../../stores/servers';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** `events`: quantos eventos ao vivo tinham chegado quando a leitura começou; o andamento dela só vale se nenhum chegou depois. */
 type Data = { dreamerId: string; status: DreamStatus; events: number };

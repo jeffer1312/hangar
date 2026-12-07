@@ -1,5 +1,5 @@
 import { motivoDoServidor } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 function serverError(error: Error): boolean {
   const fields = error as Error & { status?: unknown; envelope?: unknown };

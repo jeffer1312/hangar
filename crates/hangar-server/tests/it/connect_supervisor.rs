@@ -39,11 +39,13 @@ pub(crate) fn linked() -> Linked {
         host: "pc1.acme.hangar.dev.br".into(),
         guest_host: "pc1--guest.acme.hangar.dev.br".into(),
         preview_host: "pc1--preview.acme.hangar.dev.br".into(),
+        hook_host: Some("pc1--hook.acme.hangar.dev.br".into()),
         frps_addr: "connect.hangar.dev.br:443".into(),
         frps_token: FRPS_TOKEN.into(),
         service_public_key: STANDARD.encode([7u8; 32]),
         guest_published: false,
         preview_published: false,
+        hook_published: false,
     }
 }
 
@@ -295,6 +297,7 @@ type = "https"
 localIP = "127.0.0.1"
 localPort = 18443
 customDomains = ["pc1.acme.hangar.dev.br"]
+transport.proxyProtocolVersion = "v2"
 "#));
     supervisor.stop().await;
 }
@@ -330,6 +333,13 @@ fn caddyfile_binds_loopback_and_disables_http_challenge() {
 \tauto_https disable_redirects
 \tstorage file_system \"/casa/.hangar/connect/caddy\"
 \tservers {
+\t\tlistener_wrappers {
+\t\t\tproxy_protocol {
+\t\t\t\tallow 127.0.0.1/32
+\t\t\t\tfallback_policy ignore
+\t\t\t}
+\t\t\ttls
+\t\t}
 \t\ttimeouts {
 \t\t\tread_header 10s
 \t\t\tread_body 1h
@@ -910,21 +920,55 @@ fn long_runner() -> (PathBuf, Vec<&'static str>) {
 /// estiver no meio de um fork.
 fn spawn_copy(path: &Path, args: &[&str]) -> std::process::Child {
     let mut command = std::process::Command::new(path);
-    command.args(args);
+    command.args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     // O `sleep` multicall (coreutils do Ubuntu 26.04) escolhe o programa pelo argv[0]: chamado de
     // `frpc` ele sai na hora. O exe continua sendo a cópia, que é o que o `kill_leftover` confere.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut command, "sleep");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let (_tx, rx) = std::sync::mpsc::channel::<()>();
+    for _ in 0..500 {
         match command.spawn() {
-            Err(error) if cfg!(unix) && error.raw_os_error() == Some(26) && Instant::now() < deadline =>
-                std::thread::sleep(Duration::from_millis(20)),
+            Err(error) if cfg!(unix) && error.raw_os_error() == Some(26) => {
+                let _ = rx.recv_timeout(Duration::from_millis(10));
+            }
             spawned => return spawned.unwrap(),
         }
     }
+    command.spawn().unwrap()
+}
+
+struct ChildGuard(Option<std::process::Child>);
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+async fn wait_exe_ready(pid: u32, expected: &Path) {
+    let expected_canon = std::fs::canonicalize(expected).unwrap_or_else(|_| expected.to_path_buf());
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let mut sys = sysinfo::System::new();
+            let spid = sysinfo::Pid::from_u32(pid);
+            sys.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[spid]),
+                true,
+                sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
+            );
+            if let Some(exe) = sys.process(spid).and_then(|p| p.exe())
+                && std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf()) == expected_canon
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -940,17 +984,20 @@ async fn leftover_is_killed_only_when_the_executable_is_ours() {
     }
     let pid_path = dir.join("frpc.pid");
 
-    let mut foreign = spawn_copy(&foreign_copy, &args);
-    std::fs::write(&pid_path, foreign.id().to_string()).unwrap();
+    let mut foreign = ChildGuard(Some(spawn_copy(&foreign_copy, &args)));
+    let foreign_pid = foreign.0.as_ref().unwrap().id();
+    wait_exe_ready(foreign_pid, &foreign_copy).await;
+    std::fs::write(&pid_path, foreign_pid.to_string()).unwrap();
     kill_leftover(dir, "frpc").await.unwrap();
-    assert!(foreign.try_wait().unwrap().is_none(), "pid reaproveitado nunca morre");
-    foreign.kill().unwrap();
-    foreign.wait().unwrap();
+    assert!(foreign.0.as_mut().unwrap().try_wait().unwrap().is_none(), "pid reaproveitado nunca morre");
+    drop(foreign);
 
-    let mut own = spawn_copy(&own_copy, &args);
-    std::fs::write(&pid_path, own.id().to_string()).unwrap();
+    let mut own = ChildGuard(Some(spawn_copy(&own_copy, &args)));
+    let own_pid = own.0.as_ref().unwrap().id();
+    wait_exe_ready(own_pid, &own_copy).await;
+    std::fs::write(&pid_path, own_pid.to_string()).unwrap();
     kill_leftover(dir, "frpc").await.unwrap();
-    assert!(!own.wait().unwrap().success(), "o que sobrou de uma vida anterior morre");
+    assert!(!own.0.take().unwrap().wait().unwrap().success(), "o que sobrou de uma vida anterior morre");
 }
 
 /// O "servidor" de `children_die_with_the_server`: só faz algo chamado por ele.

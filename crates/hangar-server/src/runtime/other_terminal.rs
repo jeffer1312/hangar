@@ -1134,7 +1134,22 @@ impl OtherHandle {
                                 confirm(&target, &queue, &receipt, &snapshots, frame.as_deref()).await
                             }
                             "drain" => {
-                                let frame = frames.borrow().clone();
+                                let held = options
+                                    .registry
+                                    .as_ref()
+                                    .and_then(std::sync::Weak::upgrade)
+                                    .is_some_and(|registry| registry.queue_held(&target.name));
+                                let mut frame = frames.borrow().clone();
+                                if !held {
+                                    dismiss_agy_feedback_for_input(
+                                        &target,
+                                        &io,
+                                        &frames,
+                                        &mut frame,
+                                        &mut feedback_dismiss_attempts,
+                                    )
+                                    .await;
+                                }
                                 dispatch::drain(
                                     &target,
                                     &queue,
@@ -1324,12 +1339,10 @@ pub fn queue_identity(
         return Err(failed("runtime_binding"));
     }
     let (state, lease) = super::codex_terminal::queue_files(queue_dir, key);
-    let generation = match super::queue::read_replaced(&state) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 1,
+    let generation = match super::queue::load_state(&state) {
+        Ok(None) => 1,
         Err(_) => return Err(failed("queue_io")),
-        Ok(bytes) => {
-            let state: super::queue::State =
-                serde_json::from_slice(&bytes).map_err(|_| failed("queue_io"))?;
+        Ok(Some(state)) => {
             if state.owner_key != key || state.generation == 0 {
                 return Err(failed("runtime_generation"));
             }

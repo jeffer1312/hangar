@@ -145,6 +145,8 @@ pub struct RuntimeRegistry {
     waking:std::sync::Mutex<BTreeMap<String,String>>,
     /// Sessões que receberam texto enquanto outra tinha a vaga: ao soltar, a vaga acorda de novo.
     rewake:std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// A última linha da tela do Claude que não confirmou a subida, por nome, até o acordar levá-la ao diário.
+    start_screens:std::sync::Mutex<BTreeMap<String,String>>,
 }
 
 /// A vaga de acordar de uma sessão (nome e chave), solta ao sair (também em pânico).
@@ -200,6 +202,8 @@ pub struct LimitHit {
 /// Sessão Claude cuja conta teve o login recusado pela API.
 #[derive(Debug)]
 pub struct AuthHit { pub name:String, pub account:Option<String>, pub code:String }
+/// O acordar achou o login da conta da sessão acabado no disco e não abriu nada.
+pub const WAKE_LOGIN_NEEDED:&str = "wake_login_needed";
 
 /// Intervalo mínimo entre duas reaberturas por entrega sem prova da mesma sessão: a que não resolveu
 /// não vira laço de processos mortos.
@@ -279,11 +283,7 @@ fn session_of_life(list:&str,name:&str,created:u64) -> bool {
 
 /// Fila com mensagem ainda não entregue. Ilegível conta como pendente: abrir é o que mostra a recusa dela.
 pub(super) fn pending(state_path:&std::path::Path) -> bool {
-    match super::queue::read_replaced(state_path) {
-        Err(error) if error.kind()==std::io::ErrorKind::NotFound=>false,
-        Err(_)=>true,
-        Ok(raw)=>serde_json::from_slice::<Value>(&raw).map_or(true,|state|state["rows"].as_array().is_some_and(|rows|rows.iter().any(|row|row["delivered"]!=true))),
-    }
+    super::queue::has_pending_rows(state_path).unwrap_or(true)
 }
 
 /// O cano gravado é desta vida (ou já saiu): só esse o Rust pode matar.
@@ -314,8 +314,8 @@ async fn reconcile_sidecar_account(policy:&PolicyClient,metadata:&Value,cwd:&std
 /// guardado): o Codex por `codex_launch`, o Claude pelo spec da sessão (`claude_launch`).
 pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path) -> Result<Option<process::Cano>,RuntimeError> {
     let recorded = target.binding.pid;
-    let (key,probe) = (target.key.clone(),target.metadata.clone());
-    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&probe)))
+    let (key,probe,home) = (target.key.clone(),target.metadata.clone(),policy.codex_environment().home);
+    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&home,&probe)))
         .await.map_err(|_|failure("launch_job"))?;
     if state == Some(process::Liveness::Ours) {
         // Processo de antes de reiniciar o servidor: o ator manda a pasta em uso, não a da worktree apagada.
@@ -411,10 +411,15 @@ pub(super) fn sidecar_service(provider:&str,dir:&std::path::Path,name:&str,key:&
         (false,false)=>super::codex_sidecar::patch_headless(dir,name,key,payload,view),
     }
 }
-/// `runtime_state.view` do arquivo da fila, lido como o `session.patch_meta` do Python lia.
+/// `runtime_state.view` do estado da fila, lido como o `session.patch_meta` do Python lia.
 fn saved_view(state_path:&std::path::Path) -> Result<Value,RuntimeError> {
+    match super::queue::load_state_sqlite(state_path) {
+        Ok(Some(state)) => return Ok(match &state.runtime_state["view"] { Value::Null=>json!({}), view=>view.clone() }),
+        Err(_) => return Err(failure("queue_state_read")),
+        Ok(None) => {}
+    }
     let state:Value = super::queue::read_replaced(state_path).ok().and_then(|raw|serde_json::from_slice(&raw).ok()).ok_or_else(||failure("queue_state_read"))?;
-    Ok(match &state["runtime_state"]["view"] { Value::Null=>json!({}),view=>view.clone() })
+    Ok(match &state["runtime_state"]["view"] { Value::Null=>json!({}), view=>view.clone() })
 }
 async fn clear_cano(target:&RuntimeTarget,sidecar_dir:&std::path::Path,pid:u32) {
     if let Err(error) = launch_sidecar(target,sidecar_dir,"session.clear_cano",json!({"pid":pid})).await {
@@ -458,7 +463,7 @@ impl RuntimeRegistry {
         Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,terminal_pool:None,events:broadcast::channel(1024).0,
             policy:PolicyClient::new().with_preparation(preparation),instance,lifecycle:Mutex::new(BTreeMap::new()),revisions:Mutex::new(BTreeMap::new()),mods:None,plugin:None,ingress:Default::default(),
             respawn_base:Duration::from_secs(5),reconnect_waits:Default::default(),permissions:None,processes:Arc::new(crate::list::procs::SystemProcs::default()),live:Default::default(),codex_owned:Default::default(),hubs:std::sync::OnceLock::new(),self_ref:std::sync::OnceLock::new(),
-            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default() }
+            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default(),start_screens:Default::default() }
     }
     /// Prova de vida para o watchdog do systemd: o mapa das entradas não está preso por ninguém.
     pub async fn responsive(&self) {
@@ -590,6 +595,17 @@ impl RuntimeRegistry {
     pub fn handoff_view(&self,name:&str) -> Option<hangar_api::session::Handoff> {
         self.handoffs.lock().unwrap_or_else(|e|e.into_inner()).get(name).map(|p|p.view.clone())
     }
+    /// A geração da linha que a mudança de máquina `move_id` segura nesta sessão.
+    pub fn move_hold(&self,name:&str,move_id:&str) -> Option<u64> {
+        self.handoffs.lock().unwrap_or_else(|e|e.into_inner()).get(name).filter(|p|p.view.move_id.as_deref()==Some(move_id)).map(|p|p.generation)
+    }
+    /// A vista inteira da linha desta geração: a mudança de máquina a reescreve a cada fase.
+    pub fn handoff_update(&self,name:&str,generation:u64,view:hangar_api::session::Handoff) -> bool {
+        let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
+        let Some(pending)=all.get_mut(name).filter(|p|p.generation==generation) else { return false };
+        pending.view=view;
+        true
+    }
     /// Fim da troca (feita ou não): a fila volta a entregar, a começar pelo recado de continuar.
     /// A drenagem corre à parte: ela só responde quando a entrega termina, e a troca não espera o turno.
     pub fn release_limit(&self,name:&str) {
@@ -597,6 +613,7 @@ impl RuntimeRegistry {
         self.drain_later(name,"fila solta depois do limite não drenou agora");
     }
     pub fn request_reopen(&self,name:&str) {
+        if self.moving_away(name).is_some() { return; }
         let Some(registry) = self.self_ref.get().and_then(std::sync::Weak::upgrade) else { return };
         if !self.reopening.lock().unwrap_or_else(|e|e.into_inner()).insert(name.to_owned()) { return; }
         let name = name.to_owned();
@@ -678,6 +695,8 @@ impl RuntimeRegistry {
     /// `ensure_running` do Python antes de toda operação) e, com a vigia ligada, o Codex é adotado agora.
     /// `None` = não é sessão sem ator do Rust.
     pub async fn adopt_now(&self,name:&str) -> Option<Result<(),RuntimeError>> {
+        // Parada para ir a outra máquina: abrir ou adotar aqui deixaria duas vivas.
+        if self.moving_away(name).is_some() { return Some(Err(crate::machine_move::guard::busy())); }
         if let Some(opened)=self.adopt_other(name).await {return Some(opened);}
         if let Err(error) = self.retire_other_life(name).await { return Some(Err(error)); }
         // Antes da porta: o acordar a fecha, e quem chega no meio dele espera o mesmo acordar.
@@ -717,6 +736,11 @@ impl RuntimeRegistry {
             meta.get("key").and_then(Value::as_str).filter(|key|!key.is_empty()).map(str::to_owned)
         }).await.ok().flatten()
     }
+    pub(super) fn put_start_screen(&self,name:&str,screen:Option<String>) {
+        let mut screens=self.start_screens.lock().unwrap_or_else(|e|e.into_inner());
+        match screen { Some(screen)=>{screens.insert(name.to_owned(),screen);}, None=>{screens.remove(name);} }
+    }
+    fn take_start_screen(&self,name:&str) -> Option<String> { self.start_screens.lock().unwrap_or_else(|e|e.into_inner()).remove(name) }
     /// Acordar em curso na sessão: a chave da fila dela.
     pub fn waking_key(&self,name:&str) -> Option<String> { self.waking.lock().unwrap_or_else(|e|e.into_inner()).get(name).cloned() }
     fn claim_waking(&self,name:&str,key:&str) -> bool {
@@ -738,6 +762,15 @@ impl RuntimeRegistry {
         self.rewake.lock().unwrap_or_else(|e|e.into_inner()).insert(name.to_owned());
         Some(key)
     }
+    /// A sessão pode estar viva na outra máquina: nada a revive aqui. `Some` traz a chave da fila dela
+    /// quando o registro a diz.
+    pub(crate) fn moving_away(&self,name:&str) -> Option<Option<String>> {
+        let moving = crate::machine_move::guard::blocking(&self.policy.codex_environment().home,name);
+        if moving.is_some() { tracing::warn!(session=%name,code=crate::machine_move::guard::BUSY,"a sessão está mudando de máquina; não revive aqui"); }
+        moving
+    }
+    /// Para onde a sessão foi, se ela saiu daqui para outra máquina.
+    pub(crate) fn moved_to(&self,name:&str) -> Option<String> { crate::machine_move::guard::moved(&self.policy.codex_environment().home,name) }
     /// Acorda a sessão adormecida numa tarefa própria e volta na hora: quem escreveu pode desistir sem
     /// interromper. Um acordar por sessão; o segundo pedido no meio dele não faz nada.
     pub fn wake(&self,name:&str,key:&str) {
@@ -746,11 +779,14 @@ impl RuntimeRegistry {
             self.diag.report("runtime.wake_failed",name,"runtime_unbound","a sessão adormecida não pôde acordar");
             return;
         };
+        // O texto fica na fila e vai junto para a outra máquina.
+        if self.moving_away(name).is_some() { return; }
         if !self.claim_waking(name,key) { return; }
         let (name,key) = (name.to_owned(),key.to_owned());
         tokio::spawn(async move {
             // Solta a vaga mesmo se a tarefa cair no meio: senão a sessão nunca mais acordaria.
             let slot = WakingSlot(registry.as_ref(),name.clone(),key);
+            registry.put_start_screen(&name,None);
             let (provider,result) = match registry.asleep(&name).await {
                 None=>("",Ok(false)),
                 Some(mark) if mark.provider=="claude"=>("claude",registry.wake_claude(&name,mark.wake_surface).await),
@@ -768,10 +804,18 @@ impl RuntimeRegistry {
                     json!({"evento":"sessao.acordada","nivel":"ok","sessao":name,"provider":provider})
                 },
                 Err(error)=>{
-                    // A pessoa mandou e o texto não foi entregue: a sessão mostra o erro, e a próxima mensagem tenta de novo.
+                    let screen=registry.take_start_screen(&name);
                     tracing::warn!(session=%name,code=%error.code,"a sessão adormecida não acordou");
+                    // A pessoa mandou e o texto não foi entregue: a sessão mostra o erro, e a próxima mensagem tenta de novo.
                     super::actor::mark_live_error(&registry.live_sender(&name),&error.code,&error.message);
-                    json!({"evento":"sessao.acordada","nivel":"erro","sessao":name,"provider":provider,"codigo":error.code})
+                    if provider=="claude" && crate::session_write::limit_switch::login_refusal(&error.code) {
+                        // Login acabado não volta com outra mensagem: o vigia troca para a conta logada de mais folga ou avisa.
+                        let dir=match registry.claude_spec(&name).await { Some(Ok(spec))=>spec.account.config_dir().map(std::path::PathBuf::from), _=>None };
+                        registry.auth_failed(&name,dir,&error.code);
+                    }
+                    let mut event=json!({"evento":"sessao.acordada","nivel":"erro","sessao":name,"provider":provider,"codigo":error.code});
+                    if let Some(screen)=screen { event["screen"]=json!(screen); }
+                    event
                 },
             };
             crate::diag::record(crate::diag::diary_dir_in(&registry.policy.codex_environment()),vec![event],"acordar");
@@ -809,14 +853,16 @@ impl RuntimeRegistry {
         let key = key.to_owned();
         tokio::task::spawn_blocking(move || -> Result<usize,RuntimeError> {
             let (state_path,lease_path) = super::codex_terminal::queue_files(&queue_dir,&key);
-            if !state_path.exists() { return Ok(0); }
+            if !super::queue::try_state_exists(&state_path).map_err(|_|failure("queue_io"))? { return Ok(0); }
             let _lease = acquire_lease_within(&lease_path,Duration::from_secs(3)).map_err(|_|RuntimeError::new("runtime_lease","a fila da sessão já tem dono"))?;
             let mut store = open_observed_store(&state_path,&queue_dir,QueueState::new(&key,1,"",Vec::new())).map_err(|_|failure("queue_io"))?;
             let generation = store.state().generation;
             let rows:Vec<Value> = store.state().rows.iter()
                 .filter(|row|super::queue::row_waits(row) && row["ts"].as_f64().is_some_and(|ts|ts >= since)).cloned().collect();
             let clock = || ClockSample { monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64()) };
-            restamp_rows(&mut store,rows,carried,&mut |store:&mut Store,call:&str,action:Action|store.exec(generation,call,clock(),action))
+            let count = restamp_rows(&mut store,rows,carried,&mut |store:&mut Store,call:&str,action:Action|store.exec(generation,call,clock(),action))?;
+            store.flush().map_err(|_|failure("queue_io"))?;
+            Ok(count)
         }).await.map_err(|_|failure("queue_job"))?
     }
 
@@ -1107,7 +1153,8 @@ impl RuntimeRegistry {
             },
             Err(_)=>return,
         };
-        let opens = listed.into_iter().filter(|(_,alive,pending)|*alive || *pending).map(|(name,_,pending)| {
+        // A que muda de máquina fica parada: a fila dela vai no pacote ou no repasse do fechamento.
+        let opens = listed.into_iter().filter(|(name,alive,pending)|(*alive || *pending) && self.moving_away(name).is_none()).map(|(name,_,pending)| {
             let registry = self.clone();
             async move {
                 // A adormecida com fila esperando acorda com terminal, à parte: não é falha da subida.
@@ -1300,6 +1347,7 @@ impl RuntimeRegistry {
     /// Claude sem terminal sem ator aqui: o Rust o abre pelo sidecar dele, adotando o cano vivo da chave
     /// ou, com `launch`, subindo um pelo spec. `None`: não há sessão Claude sem terminal com esse nome.
     pub async fn open_claude_headless(&self,name:&str,launch:bool) -> Option<Result<(),RuntimeError>> {
+        if self.moving_away(name).is_some() { return Some(Err(crate::machine_move::guard::busy())); }
         let (dir,queue_dir) = self.claude_dirs();
         let path = super::codex_sidecar::path(&dir,name);
         let meta = match tokio::task::spawn_blocking(move||super::codex_sidecar::read(&path)).await {
@@ -1332,14 +1380,9 @@ impl RuntimeRegistry {
         // toda); quem decide entre as duas é a barreira do `open_attempt`, que acha a sessão já aberta.
         let generation = {
             let state_path = state_path.clone();
-            let read = tokio::task::spawn_blocking(move || match super::queue::read_replaced(&state_path) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(1),
-                Err(error) => Err(error),
-                Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().and_then(|state|state["generation"].as_u64())
-                    .ok_or_else(||std::io::Error::from(std::io::ErrorKind::InvalidData)),
-            }).await;
+            let read = tokio::task::spawn_blocking(move || super::queue::state_generation(&state_path)).await;
             match read {
-                Ok(Ok(generation))=>generation,
+                Ok(Ok(generation))=>generation.unwrap_or(1),
                 failed=>{
                     let error = match failed { Ok(Err(error))=>RuntimeError::new("queue_io",&format!("fila da sessão inacessível: {:?}",error.kind())),_=>failure("queue_job") };
                     super::actor::mark_live_error(&self.live_sender(name),&error.code,&error.message);
@@ -1380,6 +1423,10 @@ impl RuntimeRegistry {
     /// Alguma entrada aberta com esta chave ou este nome, de qualquer provedor.
     pub async fn has_entry(&self,key:Option<&str>,name:&str) -> bool {
         self.entries.lock().await.iter().any(|(k,entry)|Some(k.as_str()) == key || entry.name == name)
+    }
+    /// Provedor da entrada mais nova aberta para `name`; `None` quando não há entrada.
+    pub async fn entry_provider(&self,name:&str) -> Option<String> {
+        self.entries.lock().await.values().filter(|entry|entry.name == name).max_by_key(|entry|entry.generation).map(|entry|entry.provider.clone())
     }
     /// Sessão sem entrada aqui que nunca foi do Rust (o `claude` aberto à mão, que só entra no primeiro envio
     /// pelo app). A que o Rust não abriu (erro no canal da sessão) ou fechou com o processo ainda vivo não é:
@@ -1829,7 +1876,7 @@ impl RuntimeRegistry {
     /// O plugin do Claude com terminal sem ator pede (`/pull`) com a conversa dele: sem o registro nativo, é
     /// ela que prova a vida na adoção. Pela porta, como as escritas. `Ok(false)`: não há Claude no pane.
     pub async fn adopt_claude_by_plugin(&self,name:&str,claim:super::claude_terminal::PluginClaim)->Result<bool,RuntimeError> {
-        if self.has_entry(None,name).await {return Ok(true);}
+        if let Some(provider)=self.entry_provider(name).await {return Ok(provider=="claude");}
         let watcher=self.watcher.get().cloned().ok_or_else(||failure("runtime_binding"))?;
         let _pass=self.ingress.enter(name,Duration::ZERO).await
             .map_err(|_|RuntimeError::new("session_transfer_busy","a sessão está trocando de agente"))?;
@@ -2449,6 +2496,7 @@ impl RuntimeRegistry {
                     let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
                     store.exec(generation,&format!("close-clear:{key}:{generation}"),clock,Action::Clear)?;
                     store.exec(generation,&format!("close-record:{key}:{generation}"),clock,Action::AdvanceLifecycle {generation,state:json!({"terminal_lifecycle":{"closed":true,"conversation":closed.binding.conversation},"view":{"alive":false,"conversation":closed.binding.conversation}})})?;
+                    store.flush()?;
                     Ok(Some(store))
                 })();
                 // Recusa da própria fila (outro dono, outra geração) não é falha de disco: não se libera a entrada.
@@ -2557,9 +2605,6 @@ impl RuntimeRegistry {
         Some(handle.view().await.map(|view| (metadata,view)))
     }
 
-    pub(crate) async fn catalog_provider(&self,name:&str) -> Option<String> {
-        self.entries.lock().await.values().filter(|entry| entry.name == name).max_by_key(|entry| entry.generation).map(|entry| entry.provider.clone())
-    }
     /// `session_key` é a conversa, como na descoberta: o hub a compara com o `conversation` do vínculo.
     pub async fn claude_info(&self,name:&str)->Option<crate::transcript::InternalInfo> {
         let entries=self.entries.lock().await;
@@ -2966,8 +3011,8 @@ impl RuntimeRegistry {
             Arc::new(recipe)
         };
         let sidecar_dir=self.policy.claude_sidecar_dir()?;
-        let probe=target.metadata.clone();
-        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
+        let (probe,home)=(target.metadata.clone(),self.policy.codex_environment().home);
+        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&home,&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
         reconcile_sidecar_account(&self.policy,&target.metadata,&cwd).await?;
         // A vida nova sai do spec da sessão com a configuração de agora, nunca da receita do processo que
         // morre: a mesma conversa, o modo pedido e o modelo e o esforço que ela usava.
@@ -3175,6 +3220,7 @@ impl RuntimeRegistry {
             let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
             if gone {store.exec(generation,&format!("dead-clear:{key}:{generation}",key=target.key),clock,Action::Clear).map_err(|_|failure("queue_io"))?;}
             store.exec(generation,&format!("dead-state:{key}:{generation}",key=target.key),clock,Action::AdvanceLifecycle {generation,state:json!({"terminal_lifecycle":{"closed":true,"conversation":target.binding.conversation}})}).map_err(|_|failure("queue_io"))?;
+            store.flush().map_err(|_|failure("queue_io"))?;
             Ok::<_,RuntimeError>(())
         }).await.map_err(|_|failure("lifecycle_worker"))??;
         Ok(Dead::Ok)
@@ -3716,7 +3762,7 @@ pub(crate) fn inject_inline_into_queue_file(
         return Ok(false);
     };
     let (state_path, lease_path) = super::codex_terminal::queue_files(queue_dir, key);
-    if !state_path.exists() {
+    if !super::queue::try_state_exists(&state_path).map_err(|_| failure("queue_io"))? {
         return Ok(false);
     }
     let _lease = acquire_lease_within(&lease_path, Duration::from_secs(3))
@@ -3763,7 +3809,7 @@ pub(crate) mod tests {
 
     fn handoff_view() -> hangar_api::session::Handoff {
         hangar_api::session::Handoff { state: HandoffState::Waiting, provider: "codex".into(), model: Some("gpt-6.2-sol".into()),
-            effort: Some("low".into()), account: "codex:a".into(), code: None }
+            effort: Some("low".into()), account: "codex:a".into(), code: None, ..Default::default() }
     }
 
     #[test]
@@ -3890,23 +3936,32 @@ pub(crate) mod tests {
         use tokio::io::{AsyncBufReadExt,AsyncWriteExt,BufReader};
         let home=tempfile::tempdir().unwrap();
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let address=listener.local_addr().unwrap();
+        let opened=Arc::new(tokio::sync::Notify::new());
+        let opened_srv=opened.clone();
         let server=tokio::spawn(async move {
             let (socket,_)=listener.accept().await.unwrap();let mut socket=BufReader::new(socket);let mut line=String::new();socket.read_line(&mut line).await.unwrap();
             let snapshot=json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,"pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
             socket.get_mut().write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
-            // O `/clear` chega com a sessão já aberta.
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            socket.get_mut().flush().await.unwrap();
+            // Aguarda o ator concluir a escrita inicial de boot no cano e `open_claude_headless` terminar
+            // antes de enviar o `init` do `/clear`.
+            line.clear();
+            let _ = socket.read_line(&mut line).await;
+            opened_srv.notified().await;
             let init=json!({"type":"cano_output","frame":json!({"type":"system","subtype":"init","session_id":"b"}).to_string()});
             socket.get_mut().write_all(format!("{init}\n").as_bytes()).await.unwrap();
+            socket.get_mut().flush().await.unwrap();
             loop {line.clear();if socket.read_line(&mut line).await.unwrap_or(0)==0 {break;}}
         });
+        struct AbortGuard(tokio::task::JoinHandle<()>);
+        impl Drop for AbortGuard { fn drop(&mut self) { self.0.abort(); } }
+        let _server_guard = AbortGuard(server);
         let key="cd".repeat(16);
         let meta=json!({"name":"cl-rebind","key":key,"cwd":home.path(),"session_id":"a","headless":true,
             "permission_mode":"manual","cano":{"pid":42,"escuta":format!("tcp:{address}"),"token":"fixture","versao":2}}).to_string();
-        // A troca de conversa grava o sidecar na pasta do ciclo de vida (a temporária, nos testes).
-        for dir in [home.path().join(".hangar/claude-headless"),super::super::lifecycle::claude_sidecar_dir().unwrap()] {
-            std::fs::create_dir_all(&dir).unwrap();std::fs::write(dir.join("cl-rebind.json"),&meta).unwrap();
-        }
+        let sidecar_dir = home.path().join(".hangar/claude-headless");
+        std::fs::create_dir_all(&sidecar_dir).unwrap();
+        std::fs::write(sidecar_dir.join("cl-rebind.json"), &meta).unwrap();
         let env=crate::accounts::environment::AccountEnvironment::from_map([("HOME".to_owned(),home.path().to_string_lossy().into_owned())].into());
         let plugin=Arc::new(crate::plugin::Store::new(Arc::new(crate::interactions::InteractionStore::default())));
         let registry=Arc::new(RuntimeRegistry::new("instance".into())
@@ -3914,6 +3969,7 @@ pub(crate) mod tests {
         registry.bind_lifecycle();
         let hubs=crate::side::Hubs::default();registry.bind_hubs(hubs.downgrade());
         registry.open_claude_headless("cl-rebind",false).await.expect("é dela").expect("abriu");
+        opened.notify_one();
         // Teto só contra travamento: no Windows do CI, com a bateria em paralelo, a troca passou de 5 s.
         let waited=tokio::time::timeout(Duration::from_secs(60),async {
             loop {
@@ -3927,7 +3983,7 @@ pub(crate) mod tests {
             panic!("a conversa nova não chegou à entrada: entrada {entry:?}, live {live:?}");
         };
         assert!(plugin.facts(&binding,std::time::Instant::now()).is_ok(),"a loja do plugin segue a conversa nova");
-        registry.close(&key,binding.generation).await.unwrap();server.abort();
+        registry.close(&key,binding.generation).await.unwrap();
     }
 
     /// A escrita (ou a subida) acha a sessão parada pelo sidecar: o Rust a abre sozinho, administrada, sem
@@ -4915,7 +4971,7 @@ pub(crate) mod tests {
         first.0.wait().unwrap();
         assert!(!process::probe_alive(first.0.id()),"o processo da sessão morreu");
         assert_eq!(std::fs::read(dir.join("cl.json")).unwrap(),before,"o arquivo da sessão fica igual");
-        assert!(state_path.exists(),"a fila fica");
+        assert!(super::super::queue::state_exists(&state_path),"a fila fica");
         assert!(registry.runtime_lost("cl").await.is_none(),"estacionada não é sessão perdida");
         assert_eq!(crate::state::parked::parked_state_at("cl",home.path()).map(|state|state.state),Some("idle".into()),"a lista mostra a parada");
         let diary=home.path().join(".hangar/logs/diario/servidor-rust");
@@ -5390,5 +5446,93 @@ pub(crate) mod tests {
         assert_eq!(error.code, "transfer_record_unreadable");
         // Registro ausente continua sendo "sem dossiê".
         assert!(!inject_inline_into_queue_file(&queue_dir, home, "k", "66666666-6666-4666-8666-666666666666", 0.0).unwrap());
+    }
+
+    /// Sessão Antigravity/Codex/Kimi já registrada no `RuntimeRegistry` não é Claude: `adopt_claude` e
+    /// `claude_spec` devolvem `None`, deixando `session_spec_for_transfer` ler o spec do provedor real
+    /// (necessário para a troca pelo seletor de modelos com `when_idle: true`).
+    #[tokio::test]
+    async fn session_spec_for_transfer_skips_claude_adoption_for_antigravity_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(), home.to_string_lossy().into_owned())].into());
+        let registry = Arc::new(RuntimeRegistry::new("instance".into()).with_codex_environment(env));
+        let watcher = Arc::new(crate::runtime::codex_terminal::Watcher::new(crate::runtime::codex_terminal::WatchConfig {
+            home: home.to_path_buf(),
+            queue_dir: home.join(".claude/.hangar-queue"),
+            mux: crate::list::mux::Mux::with_program("false", Duration::from_secs(1)),
+            mux_program: "false".into(),
+        }).with_scope_probe(Vec::new));
+        registry.bind_watcher(watcher.clone());
+
+        let agy_key = "691586c0a84e5556ef9791b00847adf5";
+        let agy_spec = crate::session_open::SessionSpec {
+            version: crate::session_open::SPEC_VERSION,
+            key: agy_key.into(),
+            name: "agy-session".into(),
+            cwd: home.to_string_lossy().into_owned(),
+            provider: crate::session_open::AgentProvider::Antigravity,
+            surface: crate::session_open::Surface::Terminal,
+            account: crate::session_open::Account::Antigravity { gemini_home: None },
+            account_source: crate::session_open::AccountSource::Default,
+            model: None, effort: None, service_tier: None,
+            permission_mode: Some(crate::session_open::PermissionMode::BypassPermissions),
+            subagent_model: None, customizations: None, jev: true, code_mode: false, read_only: false,
+            worktree: None, creator: None, created_at: 1.0, conversation: None, name_auto: None,
+            rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+            description: None, description_suggestion: None, description_auto_done: false,
+            hooks_off: false, auto_continue_off: false, scheduled_task: None,
+        };
+        crate::session_open::record::write(home, &agy_spec).unwrap();
+
+        let (agy_handle, _) = super::super::actor::RuntimeHandle::counting_wakes(agy_key, 1);
+        let agy_binding = crate::interactions::InteractionBinding { key: agy_key.into(), conversation: "conv-1".into(), generation: 1 };
+        registry.entries.lock().await.insert(agy_key.into(), Entry {
+            generation: 1, handle: EntryHandle::Headless(agy_handle), lease_path: home.join("agy.lock"),
+            name: "agy-session".into(), mods_life: 0, provider: "antigravity".into(),
+            account_key: None, relaunch: None, settings_owner: None,
+            mode_source: crate::terminal_facts::ModeSource { binding: agy_binding, transcript: home.join("t.jsonl"), confirmed: None },
+            live: registry.live_sender("agy-session"), runtime_target: None, cano_birth: None, auto_respawn: None, respawn_inflight: false,
+        });
+
+        let claude_key = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (claude_handle, _) = super::super::actor::RuntimeHandle::counting_wakes(claude_key, 1);
+        let claude_binding = crate::interactions::InteractionBinding { key: claude_key.into(), conversation: "conv-2".into(), generation: 1 };
+        registry.entries.lock().await.insert(claude_key.into(), Entry {
+            generation: 1, handle: EntryHandle::Headless(claude_handle), lease_path: home.join("cl.lock"),
+            name: "claude-session".into(), mods_life: 0, provider: "claude".into(),
+            account_key: None, relaunch: None, settings_owner: None,
+            mode_source: crate::terminal_facts::ModeSource { binding: claude_binding, transcript: home.join("c.jsonl"), confirmed: None },
+            live: registry.live_sender("claude-session"), runtime_target: None, cano_birth: None, auto_respawn: None, respawn_inflight: false,
+        });
+
+        // Sidecar Claude residual (ex.: transferência cujo cleanup falhou) não pode sobrepor entrada viva não-Claude.
+        let residual_dir = home.join(".hangar/claude-headless");
+        std::fs::create_dir_all(&residual_dir).unwrap();
+        std::fs::write(
+            residual_dir.join("agy-session.json"),
+            json!({"name": "agy-session", "key": "old-key", "cwd": home, "session_id": "old-sid", "headless": true}).to_string(),
+        ).unwrap();
+
+        let make_claim = || crate::runtime::claude_terminal::PluginClaim { key: "old-key".into(), conversation: "old-sid".into() };
+        assert!(watcher.adopt_claude(&registry, "agy-session").await.is_none(), "entrada Antigravity não deve ser tratada como Claude");
+        assert_eq!(registry.adopt_claude_by_plugin("agy-session", make_claim()).await.unwrap(), false, "plugin /pull atrasado não adota entrada não-Claude");
+        assert!(registry.claude_spec("agy-session").await.is_none(), "claude_spec deve devolver None para entrada não-Claude mesmo com sidecar residual");
+        let resolved = registry.session_spec_for_transfer("agy-session").await
+            .expect("session_spec_for_transfer deve encontrar o spec Antigravity")
+            .expect("leitura do spec Antigravity deve ter sucesso");
+        assert_eq!(resolved.provider, crate::session_open::AgentProvider::Antigravity);
+        assert_eq!(resolved.key, agy_key);
+        assert!(matches!(watcher.adopt_claude(&registry, "claude-session").await, Some(Ok(()))), "entrada Claude continua sendo reconhecida");
+        assert_eq!(registry.adopt_claude_by_plugin("claude-session", make_claim()).await.unwrap(), true, "entrada Claude continua reconhecida em adopt_claude_by_plugin");
+
+        // Durante troca de provedor (entrada já publicada como Antigravity/Codex, registro ainda Claude), recusar leitura em vez de devolver spec obsoleto.
+        let mut stale_spec = agy_spec;
+        stale_spec.provider = crate::session_open::AgentProvider::Claude;
+        crate::session_open::record::write(home, &stale_spec).unwrap();
+        let mismatch = registry.session_spec_for_transfer("agy-session").await
+            .expect("session_spec_for_transfer deve retornar erro quando o registro pertence a outro provedor")
+            .expect_err("spec com provedor divergente deve ser recusado");
+        assert_eq!(mismatch.code, "session_spec_provider_mismatch");
     }
 }

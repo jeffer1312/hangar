@@ -6,7 +6,7 @@ import { confirmMachineRoute, discover, ensureActive, normalizeUrl, readReach, r
 import { MachineField, MachineGroup, MachineHelp, MachineRow, type MachineView } from './MachineRows';
 import { MachinePage } from './MachinePage';
 import { Notice, useMachineAction } from './parts';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 function saveRemote(server: Server, remote: LanInfo) {
   const store = useServers.getState();

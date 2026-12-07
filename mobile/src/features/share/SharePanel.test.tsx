@@ -9,12 +9,13 @@ const api = vi.hoisted(() => ({ createShare: vi.fn(), listShares: vi.fn(), revok
 const platform = vi.hoisted(() => ({ copy: vi.fn(), share: vi.fn(), open: vi.fn() }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), ...api }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: platform.copy }));
+vi.mock('../company/OrgColleaguePicker', () => ({ OrgColleaguePicker: () => null }));
 vi.mock('react-native', async (original) => ({
   ...await original<typeof import('react-native')>(), Share: { share: platform.share }, Linking: { openURL: platform.open },
 }));
 import { SharePrerequisiteError, ShareReachError, tailscaleEnableUrl } from '@hangar/core';
-import { overwriteGetLocale } from '../../paraglide/runtime';
-import * as m from '../../paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { SharePanel } from './SharePanel';
 
 const server: Server = { id: 's1', label: 'casa', baseUrl: 'http://casa:8765', token: 'owner-token' };

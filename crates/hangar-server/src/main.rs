@@ -43,6 +43,10 @@ fn main() -> std::process::ExitCode {
     if args.first().map(String::as_str) == Some("connectors") {
         return hangar_server::connectors_cli::cli(&args[1..]);
     }
+    // Diagnóstico: o /history e o SSE /events que o servidor em execução devolve para uma conversa.
+    if args.first().map(String::as_str) == Some("history") {
+        return hangar_history_cli::cli(&args[1..], hangar_server::connectors_cli::local_server);
+    }
     if args.first().map(String::as_str) == Some("peers") {
         return hangar_server::machine_peers::cli::cli(&args[1..]);
     }
@@ -382,6 +386,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     state.front = hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen);
     state.connect = hangar_server::config::connect_listen(state.cfg.listen);
     state.preview = hangar_server::config::preview_listen(state.cfg.listen);
+    state.webhook = hangar_server::config::webhook_listen(state.cfg.listen);
     state.telemetry = opening.await.unwrap_or_else(|_| {
         tracing::warn!(code = "telemetry_unavailable", "telemetria desligada nesta vida: a abertura não terminou");
         state.diag.report("telemetry.unavailable", "", "telemetry_open_failed", "telemetria desligada nesta vida: a abertura não terminou");

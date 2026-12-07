@@ -149,10 +149,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   build da plataforma, mantém o app e avisa na página Sobre, nunca cai na main calada. Trocar de
   canal aceita versão de contagem menor porque o CI embute a branch (`HANGAR_NATIVE_CHANNEL`); build
   local não tem canal e só troca por versão mais nova. Os `install-native.*` seguem na `native-latest`.
-- **O botão Atualizar NÃO roda o instalador.** Sozinho ele faz dist do CI, `uv sync`, `npm ci` por
+- **O botão Atualizar NÃO roda o instalador.** Sozinho ele faz dist do CI, `npm ci` por
   hash do lock, restart e prova de vida por **pid** (HTTP o processo velho também responde).
   Wrapper/tarefa/statusline só chegam por passo em `docs/atualizacoes/` — o pre-commit e o CI
-  recusam commit em `install.*`/`scripts/`/`hooks/` sem passo (`HANGAR_SEM_PASSO=1` é o escape).
+  recusam commit em `install.*`/`scripts/`/`hooks/` sem passo (`HANGAR_SEM_PASSO=1` é o escape); no
+  pre-commit, o merge de uma única branch já num remoto só é cobrado pelo que difere do merge automático
+  do git (a resolução), e o CI pula commits de merge.
   Falha do instalador vai pra tela pela marca `##HANGAR-FALHA##`, nunca pela cauda.
   O `install-native` roda na etapa `nativo`, como o `install-chromium`: script estreito, só com a
   marca, na main e com a API que cabe; falha é aviso. Roda depois da prova de vida, inclusive na
@@ -196,20 +198,18 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Commit cujo ancestral (até 30 na linha principal) já passou em todo o plano dele roda só o plano do
   que mudou desde esse ancestral, e grava o plano inteiro. O padrão é o rápido: só o ligado aos arquivos mudados
   (de Rust, `cargo check` do workspace com testes e exemplos, e `cargo test` dos crates mudados e dos
-  que dependem deles, menos o `hangar-server`, pela conta do `scripts/gate-areas.py`; pytest dos testes
-  mudados e dos que citam o módulo mudado, a suíte inteira quando muda dependência, conftest ou
-  helper; `vitest related` e typecheck só com `.ts`/`.svelte`/mensagens no diff, tudo quando muda
+  que dependem deles, menos o `hangar-server`, pela conta do `scripts/gate-areas.py`; `vitest related` e typecheck só com `.ts`/`.svelte`/mensagens no diff, tudo quando muda
   dependência ou configuração; o nativo inteiro, num target próprio da árvore fixa, porque o custo é
   compilar e o target global da máquina fazia o passo esperar a trava dos builds de quem programa);
-  Windows só com `.ps1`, `procinfo.py` ou `atomico.py` no diff, e a VM nunca passa de 10 min
+  Windows só com `.ps1` ou `crates/hangar-core/src/fs.rs` no diff, e a VM nunca passa de 10 min
   (`HANGAR_VERIFICAR_WINDOWS_MAX`). O passo completo gravado cobre o rápido da mesma área; o rápido
   só vale para base igual ou mais velha que a pedida. Medido no PR da voz (`639c486a79`): 454 s
   (rust 453 s, sendo 297 s de compilação; nativo 356 s, ~150 s esperando a trava; front 246 s),
   contra ~33 min do Linux completo.
   `--completo` roda o que o CI rodaria para o que o commit muda, num clone fixo por máquina (`~/.cache/hangar-verificacao/arvore`), em fila
   única (`flock`) e prioridade baixa, com HOME vazio e o `omp` fixo do CI; Windows por SSH na VM
-  de `git config hangar.verificarWindows`, com mutex. O registro é pelo tree sha. Na VM roda só o que o CI roda no Windows (Rust e os 6
-  `test_runtime_*`), nunca o pytest inteiro. O passo `mobile` só entra quando muda `mobile/`; mudança no
+  de `git config hangar.verificarWindows`, com mutex. O registro é pelo tree sha. Na VM roda só o que o CI roda no Windows (Rust e as provas de
+  troca e trava de arquivo do `hangar-core`). O passo `mobile` só entra quando muda `mobile/`; mudança no
   core ou nas mensagens passa pelo `front` aqui e pelo app inteiro no push da main (`gate.yml`) (à mão:
   `--tudo --passos mobile`). Evidência em
   [Verificação local antes do push](#verificação-local-antes-do-push-06102026).
@@ -222,7 +222,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   mexer no próprio portão aciona todas. No PR rodam os testes dos crates mudados e dos que dependem
   deles, o desktop inteiro e os testes do Expo ligados aos arquivos mudados, com o `check:app`.
   O job `server` roda os testes de unidade do `hangar-server`. Ao lado dele, `server-prepare` compila
-  a integração uma vez e envia os executáveis para três fatias (`scripts/rust-pr-tests.py`).
+  a integração uma vez e envia os executáveis para cinco fatias (`scripts/rust-pr-tests.py`).
   As fatias dividem o executável `it` pelo CRC32 do nome de cada teste e distribuem os outros
   executáveis inteiros. As suítes inteiras do servidor (Linux e
   Windows) e do Expo rodam no push da main e do canal. Mudança no próprio Portão também exercita
@@ -233,7 +233,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **O workflow `CI` cancela o run substituído no PR e seleciona os jobs pelo diff com a base.**
   A seleção mora no `scripts/gate-areas.py --ci`; base ilegível aciona todos os jobs.
   O `ci-gate` confere a conclusão de cada job selecionado e o skip dos outros. Os pushes da
-  `main` e da `beta` mantêm todos os jobs, inclusive o `backend` que libera o pacote do commit
+  `main` e da `beta` mantêm todos os jobs, inclusive o `omp` que libera o pacote do commit
   e o `dist` que alimenta a tela publicada. Web e Expo dividem a suíte inteira do Vitest em duas
   fatias. Os testes relacionados do Expo rodam num job. Evidência em
   [CI seleciona os jobs pelo diff e reaproveita a compilação](#ci-seleciona-os-jobs-pelo-diff-e-reaproveita-a-compilação-29112026).
@@ -241,12 +241,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   registro é por passo.** Faixa que abre com a memória disponível abaixo de
   `HANGAR_VERIFICAR_MEM_GB` (padrão 6) espera a anterior terminar, com os mesmos passos. Quando o
   core muda, o rápido do front roda os testes dos arquivos do front que importam um nome que o diff
-  do core mudou, direto ou por quem o usa dentro do core (`scripts/core-front-tests.mjs`); o do
-  backend escolhe os testes por quem importa o módulo. O preparo é o único que compila e instala, e o pytest roda com `pytest-xdist`, um arquivo
-  por processo (`git config hangar.verificarProcessos`, padrão 4; `1` = em fila). Um passo que passou
+  do core mudou, direto ou por quem o usa dentro do core (`scripts/core-front-tests.mjs`). O preparo
+  é o único que compila e instala; os passos rodam em faixas paralelas (`git config
+  hangar.verificarProcessos`, padrão 4; `1` = em fila). Um passo que passou
   fica gravado para a árvore, e a rodada seguinte só repete o que falta. O Node é o do `.node-version`
-  da árvore verificada. Teste do backend não pode deixar timer, thread que age, `sys.modules`,
-  módulo recarregado ou tratador de sinal alterado para o arquivo seguinte: com a suíte repartida, quem paga é o vizinho. Evidência em
+  da árvore verificada. Evidência em
   [Verificação local em paralelo](#verificação-local-em-paralelo-09102026).
 - **A verificação não compila sem memória, nem as duas versões do `hangar_server` juntas.** A
   biblioteca do servidor compila e é conferida duas vezes (normal e de teste): primeiro as de teste
@@ -279,7 +278,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Com wrapper do usuário, fontes substituídas, dependência local fora do workspace ou Cargo anterior
   à 1.100, continua valendo a invalidação de fingerprints na troca de árvore. O script pega a
   trava `/tmp/hangar-build.lock` e copia os executáveis para o `crates/target` do checkout na mesma
-  trava. O pytest e `CP_RUST_SERVER_BIN` rodam essa cópia. No `test`, que não gera a biblioteca dinâmica do
+  trava. O `CP_RUST_SERVER_BIN` roda essa cópia. No `test`, que não gera a biblioteca dinâmica do
   `hangar-auth`, o script a compila antes num `build -p hangar-auth --lib` com o mesmo perfil e target. A trava deixa um build por vez na
   máquina. Dentro dele, com o wrapper das worktrees, o cargo usa um job por GB livre além da folga,
   até o número de núcleos, e o wrapper põe o `rustc` do `hangar_server` numa segunda trava
@@ -334,10 +333,9 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
 
 - **Uma versão é uma pasta que nunca muda depois de extraída.** `~/.hangar/versions/<versao>/`
   com `manifest.json` (`version`, `commit`, `channel`, `protocol`, `api`, `os`, `dist_key`, sha256
-  por arquivo); `~/.hangar/current` aponta para a versão em uso. O pacote leva os `.pyc` de todo
-  `.py` em `unchecked-hash`, e o Python só os lê: um `__pycache__` dentro da versão faz a
-  reextração recusar a pasta (`package_existing_differs`). Nada define `PYTHONPYCACHEPREFIX`: com
-  ele o Python ignora esses `.pyc` e recompila tudo no cache a cada versão.
+  por arquivo); `~/.hangar/current` aponta para a versão em uso. O pacote não leva Python
+  (nem `python/`, nem `backend/`, nem `.pyc`); arquivo a mais dentro da versão faz a reextração
+  recusar a pasta (`package_existing_differs`).
 - **Dados do usuário moram em `~/.hangar/config/`** (`.env`, `peers.json`, `projects.json`,
   `launchers/`). Quem lê procura lá primeiro e só então em `backend/` (máquina não migrada);
   quem grava grava no caminho que leu. Instaladores e `services-setup.sh` seguem a mesma regra.
@@ -363,8 +361,8 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   versão (`hangar-hooks.version` ao lado). [Motivo](#a-cópia-dos-hooks-sobrevive-à-volta-de-versão-18112026).
 - **Instaladores sem Python nem `uv`.** `install.sh` e `install.ps1` não instalam nem exigem
   Python, `uv` ou `uv sync`, e não criam atalho de Python (`hangar-python`, `python3`,
-  `hangar-python.cmd`); os antigos ficam (a versão anterior, na volta, usa) e saem com a `python/`
-  do pacote, no PR seguinte. Chaves do
+  `hangar-python.cmd`); os antigos ficam (a versão anterior, na volta, usa), e o pacote não leva
+  mais a `python/`. Chaves do
   push (`vapid-setup`, depois dos binários Rust), token sem `openssl` (`install-token`, senão o
   `/dev/urandom`; nenhum gerador = a instalação para), nome do Tailscale (`tailscale-dns-name`) e a
   fumaça 8/8 (o `hangar-server` executa) são do `hangar-server`, achado por
@@ -376,9 +374,10 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   a skill `orquestrar`, os instaladores avisam que a orquestração não roda até o PR dela.
 - **`backend/` continua no pacote por uma versão, e duas coisas ainda dependem dela.** O lançador
   põe o servidor na `backend/` da versão quando ela existe (a versão anterior, na volta, só acha o
-  `backend/.env` da máquina não migrada pelo cwd), senão na raiz; e a tarefa do Windows nasce com
-  `Dir = "$raiz\backend"` (`install.ps1`). O PR que tirar `backend/` do pacote troca a pasta de
-  trabalho da tarefa para a raiz junto.
+  `backend/.env` da máquina não migrada pelo cwd), senão na raiz. A tarefa do Windows instalada por
+  pacote abre em `~\.hangar` (`Pasta` em `install.ps1`), nunca numa pasta de versão, que a limpeza
+  apaga; o `Start-HangarTask` troca para `~\.hangar` a pasta registrada antes que não existe ou fica
+  em `versions`/`current` ([windows.md](windows.md#tarefa-do-backend-com-a-pasta-de-trabalho-apagada-pelo-pacote-sem-o-python-07122026)).
 - **O pacote só sai de commit com o `ci.yml` (job `backend`) e os testes do workflow do servidor daquele
   sistema verdes** (`server.yml` no Linux, `server-windows.yml` no Windows). O `package.yml` publica em `package-latest` (main) ou `package-<branch>`, com o
   índice `package-<canal>.json` por último; sistema não pronto fica com a entrada anterior.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
@@ -11,16 +11,15 @@ import { QueuedBubble } from './QueuedBubble';
 import { AssistantBubble } from './AssistantBubble';
 import { OrqTimelineEntry } from './OrqTimelineEntry';
 import { ClaudeNotice } from './ClaudeNotice';
-import { fixTracker, isFixRunningNote, isNoticeLine } from '../features/notices/notices';
+import { fixTracker, isFixRunningNote, isNoticeLine, type FixState } from '../features/notices/notices';
 import { PreviewBubble } from './PreviewBubble';
 import { ToolGroup } from './tools/ToolGroup';
 import { ToolCard } from './tools/ToolCard';
 import { AgentesRodando, PensamentoVivo, WorkingLine } from './LiveWork';
 import type { AgentSubagents } from '../features/activity/useAgentSubagents';
-import { projectConversation, type ConversationProjection, type MessageRow } from './conversationProjection';
+import { placeVisualRows, projectConversation, type ConversationProjection, type ListRow } from './conversationProjection';
 import { conversationInset } from './conversationColumn';
 import { ToolDetailSheet, type ToolDetailHandle } from './tools/ToolDetailSheet';
-import type { ConversationRow } from './tools/fold';
 import { HtmlPageCard } from './tools/HtmlPageCard';
 import { locateInMarkdown, modelDisplay, type QuoteRef } from '@hangar/core';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
@@ -30,12 +29,15 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent } from '@hangar/core';
+import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent, type VisualPair } from '@hangar/core';
+import { VisualTurnCard } from '../features/visual/VisualCard';
+import { dismissVisualPairs } from '../features/visual/store';
+import { LazyVisualCompareSheet } from '../features/visual/LazyCompareSheet';
 import { useAparencia } from '../stores/aparencia';
 import { TaskList } from './TaskList';
 import { sameMessage, type PendingMsg } from './pending';
 import { FlightDestination, flightRoute } from './SendFlight';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Lista de bolhas do chat. A janela de render da PWA (WINDOW=120 eventos montados) aqui é
 // a virtualização nativa do LegendList: ele só monta o visível + buffer, então o store
@@ -43,6 +45,32 @@ import * as m from '../paraglide/messages';
 //
 // onStartReached dispara loadOlder (busca o histórico anterior sob demanda); os avisos
 // olderFailed ficam no rodapé da lista (réguas: falha não some calada).
+
+// O LegendList só redesenha a linha quando o item muda: o estado da conversa que muda sem mudar a linha
+// (fim do turno, campo de mensagem, aviso, conserto) chega às bolhas por aqui.
+interface RowLive {
+  letteredId: string | null;
+  working: boolean;
+  canQuote: boolean;
+  problem: StateEvent['problema'];
+  fixes: ReadonlyMap<string, FixState>;
+}
+const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, fixes: new Map() });
+
+function LiveAssistant(props: Omit<ComponentProps<typeof AssistantBubble>, 'canQuote' | 'lettered'>) {
+  const live = useContext(RowLiveContext);
+  return <AssistantBubble {...props} canQuote={live.canQuote} lettered={props.eventId === live.letteredId} />;
+}
+
+function LiveQueued(props: Omit<ComponentProps<typeof QueuedBubble>, 'working' | 'problem'>) {
+  const live = useContext(RowLiveContext);
+  return <QueuedBubble {...props} working={live.working} problem={live.problem} />;
+}
+
+function LiveNotice(props: Omit<ComponentProps<typeof ClaudeNotice>, 'fix'>) {
+  const { fixes } = useContext(RowLiveContext);
+  return <ClaudeNotice {...props} fix={fixes.get(props.event.id)} />;
+}
 
 interface Props {
   events: ChatEvent[];
@@ -77,6 +105,8 @@ interface Props {
   queuePanel?: QueuePanel;
   // Páginas do SSE `page` ainda sem a chamada no transcript (script que não terminou): cartão no fim da conversa.
   livePages?: readonly LivePage[];
+  // Prints de antes e depois da sessão (só do dono): um cartão no fim de cada turno que os tirou.
+  visualPairs?: readonly VisualPair[];
   // A tela tem campo de mensagem: só então o menu da seleção oferece "Citar" (sem campo, a citação
   // iria para uma bandeja que ninguém envia).
   canQuote?: boolean;
@@ -84,8 +114,9 @@ interface Props {
 
 const SEM_AGENTES: AgentRun[] = [];
 const SEM_PAGINAS: readonly LivePage[] = [];
+const SEM_PARES: readonly VisualPair[] = [];
 
-const keyOf = (row: ConversationRow) => row.id;
+const keyOf = (row: ListRow) => row.id;
 
 export function MessageList({
   events,
@@ -114,6 +145,7 @@ export function MessageList({
   onAbrirAgentes,
   queuePanel,
   livePages = SEM_PAGINAS,
+  visualPairs = SEM_PARES,
   canQuote = false,
 }: Props) {
   const codex = session?.provider === 'codex';
@@ -154,7 +186,20 @@ export function MessageList({
   const waitingPages = useMemo(() => (sessionName && turnState ? unseenLivePages(livePages, events, turnState) : SEM_PAGINAS), [sessionName, livePages, events, turnState]);
   // Render descartado ou repetido não publica o seu cache nem modifica o snapshot anterior.
   useLayoutEffect(() => { previous.current = projection; }, [projection]);
-  const data = projection.data;
+  // O cartão de antes e depois entra depois da projeção: os pares mudam sem a conversa mudar.
+  const previousList = useRef<ListRow[] | undefined>(undefined);
+  const data = useMemo<ListRow[]>(() => (sessionName && serverId ? placeVisualRows(projection.data, visualPairs, previousList.current) : projection.data),
+    [projection.data, visualPairs, sessionName, serverId]);
+  useLayoutEffect(() => { previousList.current = data; }, [data]);
+  // Só o cartão mais novo leva a dica do tour.
+  const lastVisualId = useMemo(() => data.findLast((row) => row.type === 'visual')?.id ?? null, [data]);
+  const [visualOpen, setVisualOpen] = useState<{ ids: string[]; index: number } | null>(null);
+  const openVisual = useCallback((ids: string[], index: number) => setVisualOpen({ ids, index }), []);
+  const dismissVisual = useCallback((ids: string[]) => {
+    if (serverId && sessionName) dismissVisualPairs(serverId, sessionName, ids);
+  }, [serverId, sessionName]);
+  const closeVisual = useCallback(() => setVisualOpen(null), []);
+  const stepVisual = useCallback((index: number) => setVisualOpen((open) => (open ? { ...open, index } : open)), []);
   // Linha que chega com a conversa aberta entra esmaecendo, uma vez; a resposta que toma o lugar da
   // prévia continua o mesmo texto e aparece direto. Quem entrou fica com o invólucro: tirá-lo
   // remontaria a bolha.
@@ -280,13 +325,18 @@ export function MessageList({
     return null;
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
   }, [events, eventsRevision, canQuote, working]);
+  const problem = stateEvent?.problema;
+  const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, fixes }), [letteredId, working, canQuote, problem, fixes]);
   const ferramentaEv = useMemo<ChatEvent | null>(
     () => (ferramenta ? { kind: 'tool_use', id: 'ferramenta-viva', tool_name: ferramenta.nome, tool_input: ferramenta.input } : null),
     [ferramenta],
   );
 
-  const renderRow = useCallback((item: MessageRow) => {
+  const renderRow = useCallback((item: ListRow) => {
     switch (item.type) {
+      case 'visual':
+        return <VisualTurnCard pairs={item.pairs} serverId={serverId ?? ''} sessionName={sessionName ?? ''} onOpen={openVisual}
+          onDismiss={dismissVisual} tour={item.id === lastVisualId} />;
       case 'fold':
         return <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
       case 'tasks':
@@ -297,18 +347,18 @@ export function MessageList({
         const ev = item.ev;
         if (ev.kind === 'user_msg') {
           if (ev.id.startsWith('queued-') || ev.id.startsWith('held:') || ev.desistiu || ev.hook_error != null) {
-            return <QueuedBubble event={ev} working={working} problem={stateEvent?.problema}
+            return <LiveQueued event={ev}
               provider={session?.provider} headless={session?.headless} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />;
           }
           return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} />;
         }
         if (isNoticeLine(ev) && (ev.kind === 'assistant_msg' || ev.kind === 'notice')) {
           if (isFixRunningNote(ev)) return null;
-          return <ClaudeNotice event={ev} serverId={serverId} sessionName={sessionName} fix={fixes.get(ev.id)} />;
+          return <LiveNotice event={ev} serverId={serverId} sessionName={sessionName} />;
         }
         if (ev.kind === 'handoff') return <HandoffLine event={ev} />;
         if (ev.kind === 'assistant_msg') {
-          return <AssistantBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} canQuote={canQuote} lettered={ev.id === letteredId} />;
+          return <LiveAssistant text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} />;
         }
         if (ev.kind === 'notice') {
           if (ev.orq) return <OrqTimelineEntry event={ev} serverId={serverId} sessionName={sessionName} dayTs={item.dayTs} />;
@@ -330,8 +380,8 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, working, session?.provider, session?.headless, session?.plugin_tool_servers, stateEvent?.problema, goToQuote, canQuote, letteredId, preserveExpansion, pauseForToolGroup, fixes, taskColsCap]);
-  const renderItem = useCallback(({ item }: { item: MessageRow }) => {
+  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, session?.headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId]);
+  const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
     if (arrived === undefined || !row) return row;
@@ -473,6 +523,7 @@ export function MessageList({
 
   return (
     <GalleryContext.Provider value={jumpRoute ? openGallery : null}>
+    <RowLiveContext.Provider value={rowLive}>
     <View style={styles.area} onLayout={(e) => setBoxWidth(e.nativeEvent.layout.width)}>
     {/* Leitura Folha: a folha atrás da conversa; a Solidez da folha diz quanto ela tapa o fundo. */}
     {folha !== null && elevado ? (
@@ -561,10 +612,15 @@ export function MessageList({
       </Pressable>
     ) : null}
     <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} />
+    {visualOpen && sessionName && serverId ? (
+      <LazyVisualCompareSheet serverId={serverId} name={sessionName} ids={visualOpen.ids} index={visualOpen.index}
+        onIndex={stepVisual} onClose={closeVisual} />
+    ) : null}
     {sessionName && serverId ? (
       <ConversationGallery ref={gallery} events={events} serverId={serverId} sessionName={sessionName} onShowInChat={goToEvent} />
     ) : null}
     </View>
+    </RowLiveContext.Provider>
     </GalleryContext.Provider>
   );
 }

@@ -2,7 +2,9 @@
 //! As leituras e a lista de atenção são do crate `hangar-status`; aqui ficam as rotas, o hub e a coleta
 //! das fontes que só o servidor tem (lista, registro, peers, presença, atualização).
 //!
-//! O hub segue o `ListHub`: um produtor por servidor, ligado só enquanto há tela aberta. Servidor e
+//! O hub segue o `ListHub`: um produtor por servidor, ligado enquanto há assinante (a tela ou o ícone de saúde) e por
+//! `STOP_GRACE` depois do último, para quem volta logo manter as séries. Com `?light=1`
+//! (quem não mostra a tela) o retrato sai sem as séries longas das faixas e das partes. Servidor e
 //! máquina a cada 5 s, processos e sessões a cada 15 s, peers e atualização a cada 30 s; diário e
 //! pastas pelos caches do crate. O amostrador do processo roda sempre (`spawn_sampler`). Bloco que
 //! falha sai ausente e vai ao diário uma vez por episódio (`rust.status_bloco_falhou`), nunca à tela.
@@ -16,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, Path as UrlPath, Request, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
@@ -24,9 +26,10 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use futures_util::future::BoxFuture;
 use hangar_api::session::SessionRow;
 use hangar_api::status::{
-    ConnectState, ExitsBlock, HostBlock, LeftoversBlock, Machine, MachineState, OutsideBlock, ServerBlock, SessionsBlock,
-    SlowBlock, StatusSnapshot, UpdateBlock, UpdateResult,
+    BandPoint, ConnectState, ExitsBlock, HostBlock, LeftoversBlock, Machine, MachineState, NamedUse, OutsideBlock, Part, PcBlock,
+    ServerBlock, SessionsBlock, SlowBlock, StatusSnapshot, UpdateBlock, UpdateResult,
 };
+use hangar_status::history::{BAND_POINTS, Ring, SESSION_POINTS, Series};
 use hangar_status::leftovers::MuxSession;
 use hangar_status::process::ProcessSampler;
 use hangar_status::sessions::{Children, ProcessGroup, QueueWait, Root};
@@ -45,9 +48,14 @@ const PING_EVERY: Duration = Duration::from_secs(10);
 const COMMENT_EVERY: Duration = Duration::from_secs(15);
 /// Envio preso por 30 s fecha a conexão, como na lista.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Sem assinante, o produtor espera isto antes de parar: a troca leve↔completo e o `GET` seguido do SSE soltam
+/// e reassinam em seguida, e parar ali zeraria as séries.
+const STOP_GRACE: Duration = Duration::from_secs(30);
 /// Quanto o `GET` espera o primeiro retrato quando o produtor estava parado (peers levam até 3 s).
 const FIRST_WAIT: Duration = Duration::from_secs(20);
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+/// O repasse do retrato de outra máquina: o primeiro retrato dela (FIRST_WAIT) e a rede.
+const PEER_WAIT: Duration = Duration::from_secs(25);
 /// Diário e discos: um ponto de montagem de rede travado prende o `statvfs` e a leitura da pasta.
 const DIARY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Teto do corpo da saúde de um peer.
@@ -83,6 +91,12 @@ pub(crate) struct Reading {
     pub host: Option<Block<HostBlock>>,
     pub outside: Option<Block<OutsideBlock>>,
     pub leftovers: Option<Block<LeftoversBlock>>,
+    /// Programas de fora do Hangar que mais gastam, da mesma leitura de processos das sessões.
+    pub rest_top: Vec<NamedUse>,
+    /// O que o Hangar abriu fora das sessões, da mesma leitura.
+    pub helpers: Option<Part>,
+    /// CPU da máquina na mesma janela da leitura de processos: as faixas somam sobre ela, não sobre a do `host`.
+    pub machine_cpu: Option<f64>,
 }
 
 /// Quem lê as fontes; o teste troca por um roteiro.
@@ -96,12 +110,31 @@ pub(crate) type Report = Arc<dyn Fn(&'static str, &'static str) + Send + Sync>;
 #[derive(Default)]
 struct Refs { subscribers: u32, running: bool }
 
-/// O produtor único e o último retrato publicado (JSON pronto).
+/// O retrato publicado, em JSON pronto: inteiro e leve (sem `pc.cpu_history` nem a série de cada parte).
+#[derive(Clone)]
+pub(crate) struct Frames { full: Arc<str>, light: Arc<str> }
+
+impl Frames {
+    /// `full` é o `snapshot` já serializado.
+    fn of(full: String, snapshot: &StatusSnapshot) -> serde_json::Result<Self> {
+        let Some(pc) = &snapshot.pc else { let full: Arc<str> = full.into(); return Ok(Self { light: full.clone(), full }) };
+        let mut light = snapshot.clone();
+        light.pc = Some(PcBlock { cpu_history: Vec::new(),
+            hangar_parts: pc.hangar_parts.iter().map(|part| Part { cpu_series: Vec::new(), ..part.clone() }).collect(), ..pc.clone() });
+        Ok(Self { full: full.into(), light: serde_json::to_string(&light)?.into() })
+    }
+
+    fn pick(&self, light: bool) -> Arc<str> { if light { self.light.clone() } else { self.full.clone() } }
+}
+
+/// O produtor único e o último retrato publicado.
 pub(crate) struct Hub {
-    tx: watch::Sender<Option<Arc<str>>>,
+    tx: watch::Sender<Option<Frames>>,
     refs: Mutex<Refs>,
     /// Acorda o produtor quando a última tela fecha, sem esperar a cadência.
     idle: Notify,
+    /// Acorda o produtor parado no prazo de graça quando alguém volta a assinar.
+    back: Notify,
     /// Blocos em falha agora: um aviso por episódio, não por rodada.
     failing: Mutex<HashSet<&'static str>>,
     reported: AtomicU64,
@@ -109,12 +142,12 @@ pub(crate) struct Hub {
 
 impl Default for Hub {
     fn default() -> Self {
-        Self { tx: watch::channel(None).0, refs: Mutex::default(), idle: Notify::new(), failing: Mutex::default(), reported: AtomicU64::new(0) }
+        Self { tx: watch::channel(None).0, refs: Mutex::default(), idle: Notify::new(), back: Notify::new(), failing: Mutex::default(), reported: AtomicU64::new(0) }
     }
 }
 
-/// Uma tela aberta (ou um `GET` esperando o retrato); solta a contagem ao cair.
-pub(crate) struct Subscription { hub: Arc<Hub>, rx: watch::Receiver<Option<Arc<str>>> }
+/// Uma tela aberta (ou um `GET` esperando o retrato); solta a contagem ao cair. `light`: recebe a versão leve.
+pub(crate) struct Subscription { hub: Arc<Hub>, rx: watch::Receiver<Option<Frames>>, light: bool }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
@@ -127,19 +160,22 @@ impl Drop for Subscription {
 impl Subscription {
     /// O retrato atual, ou o primeiro que o produtor publicar.
     async fn first(&mut self) -> Option<Arc<str>> {
-        self.rx.wait_for(Option::is_some).await.ok().and_then(|current| (*current).clone())
+        let light = self.light;
+        self.rx.wait_for(Option::is_some).await.ok().and_then(|current| current.as_ref().map(|frames| frames.pick(light)))
     }
+
+    fn current(&mut self) -> Option<Arc<str>> { self.rx.borrow_and_update().as_ref().map(|frames| frames.pick(self.light)) }
 }
 
 impl Hub {
-    pub(crate) fn subscribe(self: &Arc<Self>, make: impl FnOnce() -> Arc<dyn Collect>, report: Report) -> Subscription {
+    pub(crate) fn subscribe(self: &Arc<Self>, make: impl FnOnce() -> Arc<dyn Collect>, report: Report, light: bool) -> Subscription {
         let start = {
             let mut refs = lock(&self.refs);
             refs.subscribers += 1;
             !std::mem::replace(&mut refs.running, true)
         };
-        if start { tokio::spawn(supervise(self.clone(), make(), report)); }
-        Subscription { hub: self.clone(), rx: self.tx.subscribe() }
+        if start { tokio::spawn(supervise(self.clone(), make(), report)); } else { self.back.notify_one(); }
+        Subscription { hub: self.clone(), rx: self.tx.subscribe(), light }
     }
 
     #[cfg(test)]
@@ -165,16 +201,46 @@ impl Hub {
     }
 }
 
-/// Os blocos da última leitura de cada um, guardados no próprio retrato: publicar não copia nada.
-#[derive(Default)]
+/// Os blocos da última leitura de cada um, guardados no próprio retrato: publicar não copia nada. As
+/// séries vivem e morrem com o produtor (só memória, sem amostrador sempre ligado).
 struct Parts {
     package_version: Option<String>,
     snapshot: StatusSnapshot,
+    rest_top: Vec<NamedUse>,
+    helpers: Option<Part>,
+    machine_cpu: Option<f64>,
+    /// Rodadas publicadas, a rodada da última leitura de processos e a rodada em que a memória passou do aviso.
+    rounds: u64,
+    processes_round: u64,
+    memory_high_since: Option<u64>,
+    /// A rodada leu sessões: as séries ganham um ponto no próximo retrato.
+    sessions_fresh: bool,
+    session_series: Series,
+    part_series: Series,
+    bands: Ring<BandPoint>,
+}
+
+impl Default for Parts {
+    fn default() -> Self {
+        Self { package_version: None, snapshot: StatusSnapshot::default(), rest_top: Vec::new(), helpers: None, machine_cpu: None,
+            rounds: 0, processes_round: 0, memory_high_since: None, sessions_fresh: false,
+            session_series: Series::new(SESSION_POINTS), part_series: Series::new(BAND_POINTS), bands: Ring::new(BAND_POINTS) }
+    }
 }
 
 impl Parts {
     fn absorb(&mut self, hub: &Hub, reading: Reading, report: &Report) {
         self.package_version = reading.package_version;
+        let sessions_read = matches!(reading.sessions, Some(Ok(Some(_))));
+        if reading.sessions.is_some() { self.sessions_fresh = sessions_read; }
+        // Vêm da mesma leitura de processos: leitura que falhou não apaga os da última boa.
+        if sessions_read {
+            self.rest_top = reading.rest_top;
+            self.helpers = reading.helpers;
+            self.processes_round = self.rounds;
+        }
+        // A CPU da máquina vem mesmo com a lista fora; rodada sem ela não apaga a última.
+        if reading.machine_cpu.is_some() { self.machine_cpu = reading.machine_cpu; }
         let s = &mut self.snapshot;
         hub.settle(&mut s.server, reading.server, "server", report);
         hub.settle(&mut s.exits, reading.exits, "exits", report);
@@ -185,16 +251,61 @@ impl Parts {
         hub.settle(&mut s.host, reading.host, "host", report);
         hub.settle(&mut s.outside, reading.outside, "outside", report);
         hub.settle(&mut s.leftovers, reading.leftovers, "leftovers", report);
+        if let Some(host) = &mut s.host { host.cpu_pct = host.cpu_pct.map(round1); }
+        for item in s.sessions.iter_mut().flat_map(|s| s.items.iter_mut().flatten()) { item.cpu_pct = item.cpu_pct.map(round1); }
     }
 
     /// O retrato com a hora e os pontos de atenção desta rodada.
     fn snapshot(&mut self, now: DateTime<Utc>) -> &StatusSnapshot {
         self.snapshot.generated_at = stamp(now);
+        self.snapshot.pc = self.pc(now);
+        // O maior programa só entra no aviso de memória lido com ela já alta: lido antes, pode ser um que já fechou.
+        let high = self.snapshot.host.as_ref().is_some_and(|host| hangar_status::attention::memory_pct(host) >= hangar_status::attention::MEM_WARN_PCT);
+        self.memory_high_since = high.then(|| self.memory_high_since.unwrap_or(self.rounds));
+        let before = self.memory_high_since.is_some_and(|since| self.processes_round < since);
+        let held = if before { self.snapshot.pc.as_mut().map(|pc| std::mem::take(&mut pc.rest_top)) } else { None };
         self.snapshot.attention = Vec::new();
         self.snapshot.attention = hangar_status::attention::attention(&self.snapshot, self.package_version.as_deref());
+        if let (Some(top), Some(pc)) = (held, self.snapshot.pc.as_mut()) { pc.rest_top = top; }
+        self.rounds += 1;
         &self.snapshot
     }
 }
+
+impl Parts {
+    /// As faixas do retrato atual, com as séries; ausente sem máquina ou sem sessões. As séries das
+    /// sessões andam mesmo sem a máquina.
+    fn pc(&mut self, now: DateTime<Utc>) -> Option<PcBlock> {
+        let fresh = std::mem::take(&mut self.sessions_fresh);
+        let s = &mut self.snapshot;
+        let sessions = s.sessions.as_mut()?;
+        if fresh && let Some(items) = &sessions.items {
+            self.session_series.round(items.iter().map(|i| (i.name.as_str(), i.cpu_pct)));
+        }
+        for item in sessions.items.iter_mut().flatten() { item.cpu_series = self.session_series.get(&item.name); }
+        // O `host` é lido a cada 5 s; os processos, a cada 15 s: o resto desconta sobre a CPU da mesma janela deles.
+        // Antes da primeira leitura de processos, a do `host`.
+        let host = s.host.clone()?;
+        let host = HostBlock { cpu_pct: self.machine_cpu.or(host.cpu_pct), ..host };
+        let app = s.machines.iter().flatten().find(|m| m.this_machine).and_then(|m| m.app.as_ref());
+        let mut pc = hangar_status::pc::bands(&host, s.server.as_ref(), app, self.helpers.as_ref(), &sessions.by_provider, &sessions.by_process);
+        for share in [&mut pc.hangar, &mut pc.agents, &mut pc.rest] { share.cpu_pct = share.cpu_pct.map(round1); }
+        for part in &mut pc.hangar_parts { part.cpu_pct = part.cpu_pct.map(round1); }
+        if fresh {
+            if let (Some(hangar), Some(agents), Some(rest)) = (pc.hangar.cpu_pct, pc.agents.cpu_pct, pc.rest.cpu_pct) {
+                self.bands.push(BandPoint { ts: stamp(now), hangar, agents, rest });
+            }
+            self.part_series.round(pc.hangar_parts.iter().map(|p| (p.key.as_str(), p.cpu_pct)));
+        }
+        for part in &mut pc.hangar_parts { part.cpu_series = self.part_series.get(&part.key); }
+        pc.rest_top = self.rest_top.clone();
+        pc.cpu_history = self.bands.to_vec();
+        Some(pc)
+    }
+}
+
+/// Uma casa decimal: o retrato vai a cada 5 s para cada tela, e a segunda casa não se vê.
+fn round1(value: f64) -> f64 { (value * 10.0).round() / 10.0 }
 
 /// Pânico na coleta não deixa a tela aberta sem retrato: o produtor recomeça.
 async fn supervise(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
@@ -209,25 +320,42 @@ async fn supervise(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
     }
 }
 
-/// O laço único. Para quando a última tela fecha; quem abrir depois religa.
+/// Sem assinante, espera `STOP_GRACE` por um que volte, sem coletar; `false` = parou. Decidir parar e marcar
+/// `running` sob a mesma trava: quem assina nesse instante religa outro produtor ou acorda este. As partes ficam,
+/// mas o retrato publicado sai: quem assina na graça espera a coleta nova, não recebe o de quando a tela fechou.
+async fn keep_running(hub: &Hub) -> bool {
+    let deadline = tokio::time::Instant::now() + STOP_GRACE;
+    loop {
+        {
+            let mut refs = lock(&hub.refs);
+            if refs.subscribers > 0 { return true; }
+            hub.tx.send_replace(None);
+            if tokio::time::Instant::now() >= deadline {
+                refs.running = false;
+                return false;
+            }
+        }
+        tokio::select! {
+            () = hub.back.notified() => {}
+            () = tokio::time::sleep_until(deadline) => {}
+        }
+    }
+}
+
+/// O laço único. Para `STOP_GRACE` depois da última tela fechar; quem abrir depois religa.
 async fn produce(hub: Arc<Hub>, collect: Arc<dyn Collect>, report: Report) {
     let mut parts = Parts::default();
     let mut round: u64 = 0;
     loop {
-        {
-            let mut refs = lock(&hub.refs);
-            if refs.subscribers == 0 {
-                refs.running = false;
-                // Quem abrir depois não recebe primeiro o retrato de quando esta fechou.
-                hub.tx.send_replace(None);
-                return;
-            }
-        }
+        if !keep_running(&hub).await { return; }
         let due = Due { medium: round % MEDIUM_EVERY == 0, slow: round % SLOW_EVERY == 0 };
         let reading = collect.collect(due).await;
         parts.absorb(&hub, reading, &report);
         match serde_json::to_string(parts.snapshot(Utc::now())) {
-            Ok(json) => { hub.tx.send_replace(Some(json.into())); }
+            Ok(json) => match Frames::of(json, &parts.snapshot) {
+                Ok(frames) => { hub.tx.send_replace(Some(frames)); }
+                Err(_) => report("snapshot", "status_unserializable"),
+            },
             Err(_) => report("snapshot", "status_unserializable"),
         }
         round = round.wrapping_add(1);
@@ -269,14 +397,19 @@ impl Status {
         }
     }
 
-    fn subscribe(&self, st: &Arc<AppState>) -> Subscription {
+    fn subscribe(&self, st: &Arc<AppState>, light: bool) -> Subscription {
         let diag = st.diag.clone();
         let report: Report = Arc::new(move |block, code| {
             diag.report_episode("rust.status_bloco_falhou", block, code, "bloco da tela Status sem leitura", json!({}), true);
         });
         let (make, st) = (self.make.clone(), st.clone());
-        self.hub.subscribe(move || make(st), report)
+        self.hub.subscribe(move || make(st), report, light)
     }
+}
+
+/// `?light=1`: o cliente não está com a tela de Status aberta.
+fn wants_light(req: &Request) -> bool {
+    req.uri().query().is_some_and(|query| query.split('&').any(|pair| matches!(pair, "light=1" | "light=true")))
 }
 
 /// O amostrador do processo, ligado desde a subida: uma leitura agora e uma por minuto.
@@ -315,17 +448,13 @@ fn admit(st: &AppState, peer: SocketAddr, req: &Request) -> impl Future<Output =
 /// `GET /api/status`: o retrato atual; com a tela fechada, liga o produtor até o primeiro.
 pub async fn snapshot(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
+    let light = wants_light(&req);
     let mut response = match admit(&st, peer, &req).await {
         Err(response) => response,
         Ok(()) => {
-            let mut subscription = st.status.subscribe(&st);
+            let mut subscription = st.status.subscribe(&st, light);
             match tokio::time::timeout(FIRST_WAIT, subscription.first()).await {
-                Ok(Some(json)) => {
-                    let mut response = Response::new(Body::from(json.to_string()));
-                    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                    response
-                }
+                Ok(Some(json)) => json_no_store(json.to_string()),
                 _ => crate::session_write::detail(StatusCode::SERVICE_UNAVAILABLE, "status_unavailable",
                     "o retrato do status não ficou pronto", json!({})),
             }
@@ -335,15 +464,72 @@ pub async fn snapshot(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
     response
 }
 
+/// `GET /api/status/peer/{id}`: o retrato de outra máquina do `peers.json`, pedido por esta (o cliente não sabe qual
+/// servidor dele é cada máquina da lista). Repassa o `?light=1`; nunca a lista inteira, só a máquina pedida.
+pub async fn peer(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInfo<SocketAddr>, UrlPath(id): UrlPath<String>,
+    req: Request) -> Response {
+    let headers = req.headers().clone();
+    let path = if wants_light(&req) { "/api/status?light=1" } else { "/api/status" };
+    let mut response = match admit(&st, addr, &req).await {
+        Err(response) => response,
+        // A outra máquina pode esperar até FIRST_WAIT pelo primeiro retrato: o prazo de leitura comum (8 s) cortaria antes.
+        Ok(()) => match tokio::time::timeout(PEER_WAIT, st.peers.call_opening(&id, reqwest::Method::GET, path, None)).await {
+            Ok(Ok(Some(body))) if answered_by(&body, &local_machine_id(&st)) => crate::session_write::detail(StatusCode::BAD_GATEWAY,
+                "status_peer_identity", "quem respondeu pela máquina foi esta mesma", json!({})),
+            Ok(Ok(Some(body))) => json_no_store(body.to_string()),
+            Ok(Ok(None)) => peer_failed(None),
+            Ok(Err(error)) => peer_failed(Some(&error)),
+            Err(_) => crate::session_write::detail(StatusCode::BAD_GATEWAY, "status_peer_unreachable",
+                "a máquina não mandou o status", json!({"cause": "peer_timeout"})),
+        },
+    };
+    cors(&headers, response.headers_mut());
+    response
+}
+
+/// O id desta máquina no bloco `machines`: o do servidor, ou o nome do host sem `CP_SERVER_ID`.
+fn local_machine_id(st: &AppState) -> String {
+    Some(st.current_server_id()).filter(|id| !id.is_empty()).or_else(sysinfo::System::host_name).unwrap_or_default()
+}
+
+/// O retrato que voltou se diz desta máquina: o `peers.json` aponta a outra para cá (loopback), e o retrato dela
+/// apareceria com o nome da outra, somando os problemas daqui em dobro no ícone.
+fn answered_by(body: &Value, own: &str) -> bool {
+    body["machines"].as_array().into_iter().flatten()
+        .any(|m| m["this_machine"].as_bool() == Some(true) && m["id"].as_str() == Some(own))
+}
+
+/// O retrato em JSON, nunca guardado em cache.
+fn json_no_store(body: String) -> Response {
+    let mut response = Response::new(Body::from(body));
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Máquina fora do `peers.json` é 404; o resto (fora do ar, recusa, versão sem a tela) é 502 com o código da falha.
+fn peer_failed(error: Option<&crate::groups::peers::PeerError>) -> Response {
+    use crate::groups::peers::PeerError;
+    match error {
+        Some(PeerError::Unknown) => crate::session_write::detail(StatusCode::NOT_FOUND, "status_peer_unknown",
+            "a máquina não está no peers.json", json!({})),
+        Some(PeerError::Refused { status, .. }) => crate::session_write::detail(StatusCode::BAD_GATEWAY, "status_peer_refused",
+            "a máquina recusou o pedido do status", json!({"status": status})),
+        other => crate::session_write::detail(StatusCode::BAD_GATEWAY, "status_peer_unreachable",
+            "a máquina não mandou o status", json!({"cause": other.map_or("peer_empty", |e| e.code())})),
+    }
+}
+
 /// `GET /api/status/events`: `status` a cada retrato novo, `ping` a cada 10 s.
 pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
+    let light = wants_light(&req);
     if let Err(mut response) = admit(&st, peer, &req).await {
         cors(&headers, response.headers_mut());
         return response;
     }
     let (tx, rx) = mpsc::channel::<Bytes>(16);
-    tokio::spawn(client_loop(st.status.subscribe(&st), tx));
+    tokio::spawn(client_loop(st.status.subscribe(&st, light), tx));
     let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|b| (Ok::<Bytes, Infallible>(b), rx)) });
     let mut response = Response::new(Body::from_stream(stream));
     let h = response.headers_mut();
@@ -369,7 +555,7 @@ async fn client_loop(mut subscription: Subscription, out: mpsc::Sender<Bytes>) {
     let mut fresh = true;
     loop {
         if std::mem::take(&mut fresh) {
-            let current = subscription.rx.borrow_and_update().clone();
+            let current = subscription.current();
             if let Some(json) = current && !push(&out, sse_frame("status", &json, None)).await { return; }
         }
         tokio::select! {
@@ -406,13 +592,16 @@ struct Live {
     peers_seen: Mutex<Option<Vec<PeerEntry>>>,
     /// Configuração dos peers sem leitura agora: um aviso ao diário por episódio.
     peers_failing: AtomicBool,
+    /// Algum spec de sessão ilegível na última rodada: um aviso ao diário por episódio.
+    specs_failing: AtomicBool,
 }
 
 impl Live {
     fn new(st: Arc<AppState>) -> Self {
         let list = st.hub.subscribe_internal(&st.list, &st.devices, &st.diag);
         Self { st, list, procs: Arc::default(), funnel: Mutex::new(None), tmux_seen: Mutex::new(None), tmux_hangar: Mutex::default(),
-            host: Arc::default(), peers_seen: Mutex::default(), peers_failing: AtomicBool::new(false) }
+            host: Arc::default(), peers_seen: Mutex::default(), peers_failing: AtomicBool::new(false),
+            specs_failing: AtomicBool::new(false) }
     }
 
     fn server(&self) -> Block<ServerBlock> {
@@ -477,14 +666,17 @@ impl Live {
             };
             *lock(&self.funnel) = funnel;
         }
-        // `running` do supervisor é a supervisão ligada pela pessoa; `enabled`, os dois filhos de pé.
-        let connect = self.st.connect_supervisor.status();
+        // `running` do supervisor é a supervisão ligada pela pessoa; `enabled`, os dois filhos de pé. O erro só conta
+        // com a máquina ligada ao Connect: a porta 8768 ocupada sem ligação não atrapalha ninguém.
+        let supervisor = &self.st.connect_supervisor;
+        let mut connect = supervisor.status();
+        if !supervisor.linked_hint() { connect.error = None; }
         let keyring_locked = match self.st.list.keyring.current() {
             crate::keyring::KeyringState::Locked => Some(true),
             crate::keyring::KeyringState::Unlocked => Some(false),
             crate::keyring::KeyringState::Absent => None,
         };
-        OutsideBlock { connect: Some(ConnectState { enabled: connect.running, running: connect.enabled }),
+        OutsideBlock { connect: Some(ConnectState { enabled: connect.running, running: connect.enabled, error: connect.error }),
             funnel: *lock(&self.funnel), keyring_locked }
     }
 
@@ -501,9 +693,10 @@ impl Live {
         self.st.list.snapshot().await.ok().filter(|produced| !produced.facts.unknown).map(|produced| produced.rows)
     }
 
-    async fn sessions_and_leftovers(&self, now: DateTime<Utc>) -> (Block<SessionsBlock>, Block<LeftoversBlock>) {
+    /// Sessões, restos e, da mesma leitura de processos, os programas de fora, os auxiliares e a CPU da máquina.
+    async fn sessions_and_leftovers(&self, now: DateTime<Utc>) -> (Block<SessionsBlock>, Block<LeftoversBlock>, Vec<NamedUse>, Option<Part>, Option<f64>) {
         const NO_LIST: &str = "status_list_unavailable";
-        let Some(rows) = self.rows().await else { return (Err(NO_LIST), Err(NO_LIST)) };
+        let Some(rows) = self.rows().await else { return (Err(NO_LIST), Err(NO_LIST), Vec::new(), None, None) };
         let env = self.st.list.env().clone();
         let panes = match env.mux.shared(PANES_MAX_AGE) {
             Some(panes) => Some(panes),
@@ -533,7 +726,9 @@ impl Live {
         let home = env.dirs.as_ref().map(|dirs| dirs.home.clone());
         let (procs, rows_owned) = (self.procs.clone(), rows.clone());
         let pane_pids: Vec<u32> = panes.iter().flat_map(|panes| panes.iter()).filter_map(|pane| pane.pid).collect();
+        let server_pid = lock(&self.st.status.sampler).pid();
         let counted = tokio::task::spawn_blocking(move || {
+            let (created, specs_unreadable) = created_by_name(&hangar.join("session-specs"));
             let mut all: Vec<SessionRow> = rows_owned.iter().cloned().collect();
             if let Some(home) = &home {
                 let live: Vec<&SessionRow> = rows_owned.iter().collect();
@@ -553,19 +748,46 @@ impl Live {
                 system
             });
             refresh(system);
+            let machine_cpu = (!system.cpus().is_empty()).then(|| f64::from(system.global_cpu_usage()));
             let children = children_of(system);
-            let block = roots.map(|mut roots| {
+            let counted = roots.map(|mut roots| {
                 // Depois dos panes: as raízes das sessões sem terminal e o app-server do Codex com terminal.
                 for (name, list) in headless { roots.entry(name).or_default().extend(list); }
-                let facts = hangar_status::sessions::Facts { rows: &all, pids: &roots, tmux_server: tmux_server(system, &pane_pids),
-                    children: &children, queues: &queues, now: now.timestamp_millis() as f64 / 1000.0 };
+                let facts = hangar_status::sessions::Facts { rows: &all, created: &created, pids: &roots,
+                    tmux_server: tmux_server(system, &pane_pids), children: &children, queues: &queues,
+                    now: now.timestamp_millis() as f64 / 1000.0 };
                 hangar_status::sessions::sessions_block(&facts, &*system)
             });
+            // Sem as sessões contadas, tudo delas pareceria programa de fora.
+            let (rest_top, helpers) = counted.as_ref().map(|(_, seen)| {
+                let procs: Vec<_> = system.processes().iter().filter(|(_, p)| p.thread_kind().is_none()).collect();
+                // Só os do nosso usuário: o Hangar de outro usuário da máquina não é deste servidor.
+                let own_user = system.process(sysinfo::Pid::from_u32(server_pid)).and_then(|p| p.user_id().cloned());
+                let ours: Vec<(u32, String)> = procs.iter().filter(|(_, p)| own_user.is_some() && p.user_id() == own_user.as_ref())
+                    .map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned())).collect();
+                let parent = |pid: u32| system.process(sysinfo::Pid::from_u32(pid)).and_then(sysinfo::Process::parent).map(sysinfo::Pid::as_u32);
+                let roots = hangar_status::pc::helper_roots(server_pid, parent, ours.iter().map(|(pid, name)| (*pid, name.as_str())), &bound);
+                let mut taken = seen.clone();
+                let helpers = hangar_status::pc::helpers(&roots, &children, &mut taken, &*system);
+                let named: Vec<(u32, String, u64)> = procs.iter().map(|(pid, p)| (pid.as_u32(), p.name().to_string_lossy().into_owned(), p.memory())).collect();
+                (hangar_status::pc::rest_top(named.iter().map(|(pid, name, rss)| (*pid, name.as_str(), *rss)), &taken, server_pid), helpers)
+            }).unwrap_or_default();
+            let block = counted.map(|(block, _)| block);
             let canos = hangar_status::leftovers::canos_in(system, u64::try_from(now.timestamp()).unwrap_or(0));
             let listed: HashSet<String> = all.iter().map(|row| row.name.clone()).collect();
-            (block, canos, bound, listed)
+            (block, canos, bound, listed, rest_top, helpers, specs_unreadable, machine_cpu)
         }).await;
-        let Ok((block, canos, bound, listed)) = counted else { return (Err("status_task_failed"), Err("status_task_failed")) };
+        let Ok((block, canos, bound, listed, rest_top, helpers, specs_unreadable, machine_cpu)) = counted else {
+            return (Err("status_task_failed"), Err("status_task_failed"), Vec::new(), None, None);
+        };
+        // Spec ilegível só deixa a sessão sem "aberta há": um aviso ao diário por episódio.
+        if !specs_unreadable {
+            self.specs_failing.store(false, Ordering::Relaxed);
+        } else if !self.specs_failing.swap(true, Ordering::Relaxed) {
+            tracing::warn!(code = "status_spec_unreadable", "tela Status: spec de sessão ilegível");
+            self.st.diag.report_episode("rust.status_spec_unreadable", "sessions", "status_spec_unreadable",
+                "spec de sessão ilegível na tela Status", json!({}), true);
+        }
         let tmux = self.tmux_orphans(&listed).await;
         let tmux = {
             let mut seen = lock(&self.tmux_seen);
@@ -576,7 +798,7 @@ impl Live {
         if canos.is_none() { tracing::warn!(code = "status_own_user_unread", "tela Status: canos sem o usuário deste processo"); }
         // Na subida, cano de sessão que ainda vai ser religada não é resto.
         let canos = canos.filter(|_| self.st.startup.is_ready()).map(|canos| hangar_status::leftovers::cano_orphans(&canos, &bound));
-        (block.map(Some), Ok(hangar_status::leftovers::block(tmux, canos)))
+        (block.map(Some), Ok(hangar_status::leftovers::block(tmux, canos)), rest_top, helpers, machine_cpu)
     }
 
     /// Sessões do multiplexador abertas pelo Hangar sem linha na lista, com a hora em que nasceram.
@@ -650,8 +872,7 @@ impl Live {
         })).await;
         let mut apps = crate::presence::apps(std::time::Instant::now());
         let mut take_app = |id: &str| apps.iter().position(|app| app.machine_id.as_deref() == Some(id)).map(|i| apps.remove(i).report);
-        let this_id = Some(self.st.current_server_id()).filter(|id| !id.is_empty())
-            .or_else(sysinfo::System::host_name).unwrap_or_default();
+        let this_id = local_machine_id(&self.st);
         let mut machines = vec![Machine { id: this_id.clone(), label: this_id.clone(), this_machine: true, state: MachineState::Ok,
             down_since: None, latency_ms: None, server_version: ours.map(str::to_owned), outdated: false, lan: false,
             app: take_app(this_id.as_str()) }];
@@ -697,11 +918,12 @@ impl Collect for Live {
             let ((diary, outside), medium, slow) =
                 tokio::join!(async { tokio::join!(self.diary_and_host(now), self.outside(due.slow)) }, medium, slow);
             let (exits, slow_requests, host) = diary.map_or((None, None, None), |(e, s, h)| (Some(e), Some(s), Some(h)));
-            let (sessions, leftovers) = medium.map_or((None, None), |(s, l)| (Some(s), Some(l)));
+            let (sessions, leftovers, rest_top, helpers, machine_cpu) =
+                medium.map_or((None, None, Vec::new(), None, None), |(s, l, r, h, c)| (Some(s), Some(l), r, h, c));
             let (machines, update) = slow.map_or((None, None), |(m, u)| (Some(m), Some(u)));
             Reading {
                 package_version: package_version.clone(), server: Some(self.server()), exits, update, machines, sessions,
-                slow: slow_requests, host, outside: Some(Ok(Some(outside))), leftovers,
+                slow: slow_requests, host, outside: Some(Ok(Some(outside))), leftovers, rest_top, helpers, machine_cpu,
             }
         })
     }
@@ -825,6 +1047,8 @@ fn refresh(system: &mut sysinfo::System) {
     // O usuário de cada processo: sem ele, o cano de outro usuário da máquina entraria nos restos.
     let kind = sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory().with_user(sysinfo::UpdateKind::OnlyIfNotSet);
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, kind);
+    // Junto dos processos: a CPU da máquina na mesma janela que a deles.
+    system.refresh_cpu_usage();
 }
 
 fn children_of(system: &sysinfo::System) -> Children {
@@ -932,327 +1156,39 @@ fn prewarm_canos(dir: &Path, bound: &mut HashSet<u32>) {
     }
 }
 
-/// Quantas esperam e desde quando, pelo arquivo de estado da fila; ilegível fica de fora.
+/// Criação de cada sessão pelo nome, em RFC 3339: o spec mais novo do nome, no critério da descoberta
+/// (`runtime/other_terminal/targets.rs`). `true` quando algum spec não pôde ser lido; ele fica de fora.
+fn created_by_name(dir: &Path) -> (HashMap<String, String>, bool) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return (HashMap::new(), error.kind() != std::io::ErrorKind::NotFound),
+    };
+    let mut newest: HashMap<String, f64> = HashMap::new();
+    let mut unreadable = false;
+    for entry in entries {
+        // Entrada que não se lista é como spec ilegível: a sessão dela fica sem data.
+        let Ok(entry) = entry else { unreadable = true; continue };
+        let path = entry.path();
+        if !path.extension().is_some_and(|x| x == "json") { continue; }
+        let spec = crate::runtime::queue::read_replaced(&path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let Some(spec) = spec else { unreadable = true; continue };
+        let (Some(name), Some(created)) = (spec["name"].as_str(), spec["created_at"].as_f64()) else { continue };
+        let slot = newest.entry(name.to_owned()).or_insert(created);
+        if created > *slot { *slot = created; }
+    }
+    let created = newest.into_iter().filter_map(|(name, secs)| {
+        let at = (secs.is_finite() && secs > 0.0).then(|| DateTime::from_timestamp_millis((secs * 1000.0) as i64)).flatten()?;
+        Some((name, stamp(at)))
+    }).collect();
+    (created, unreadable)
+}
+
+/// Quantas esperam e desde quando, pelo estado durável da fila; ilegível fica de fora.
 fn queue_wait(path: &Path, created: f64) -> Option<QueueWait> {
-    let bytes = crate::runtime::queue::read_replaced(path).ok()?;
-    let (state, _) = crate::runtime::queue::State::load(&bytes).ok()?;
+    let state = crate::runtime::queue::load_state(path).ok()??;
     let waiting = crate::runtime::queue::waiting_ids(&state, created).len();
     Some(QueueWait { waiting: u32::try_from(waiting).unwrap_or(u32::MAX), oldest_ts: crate::runtime::queue::oldest_waiting(&state, created) })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::AtomicUsize;
-
-    /// Roteiro: a rodada `n` falha o bloco Máquina quando `fails[n]`; o resto vem com um Servidor fixo.
-    struct Script { rounds: AtomicUsize, fails: Vec<bool> }
-
-    impl Script {
-        fn new(fails: Vec<bool>) -> Arc<Self> { Arc::new(Self { rounds: AtomicUsize::new(0), fails }) }
-        fn rounds(&self) -> usize { self.rounds.load(Ordering::SeqCst) }
-    }
-
-    fn server_block() -> ServerBlock {
-        ServerBlock { version: "0.1.0.10824".into(), commit: None, pid: 7, started_at: "2026-11-17T10:00:00Z".into(), rss_bytes: 1,
-            cpu_pct: None, rss_series: vec![], cpu_series: vec![], rss_avg_bytes: None, cpu_avg_pct: None }
-    }
-
-    impl Collect for Script {
-        fn collect(&self, _due: Due) -> BoxFuture<'_, Reading> {
-            let round = self.rounds.fetch_add(1, Ordering::SeqCst);
-            let fail = self.fails.get(round).copied().unwrap_or(false);
-            Box::pin(async move {
-                Reading { package_version: Some("0.1.0.10824".into()), server: Some(Ok(Some(server_block()))),
-                    host: Some(if fail { Err("status_test_failed") } else { Ok(None) }), ..Reading::default() }
-            })
-        }
-    }
-
-    fn quiet() -> Report { Arc::new(|_, _| {}) }
-
-    async fn settle_tasks() {
-        for _ in 0..20 { tokio::task::yield_now().await; }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn status_hub_runs_only_while_someone_watches() {
-        let hub = Arc::new(Hub::default());
-        let script = Script::new(vec![true, true, true, false, true]);
-        assert!(!hub.running(), "sem tela, sem produtor");
-
-        let make = { let script = script.clone(); move || script as Arc<dyn Collect> };
-        let mut first = hub.subscribe(make, quiet());
-        assert!(hub.running(), "liga com o primeiro assinante");
-        assert!(first.first().await.is_some());
-        let second = hub.subscribe(|| unreachable!("o produtor já está ligado"), quiet());
-
-        while script.rounds() < 5 { tokio::time::sleep(Duration::from_secs(1)).await; }
-        assert_eq!(hub.reported.load(Ordering::Relaxed), 2, "três rodadas em falha são um episódio; a quinta abre outro");
-
-        drop(first);
-        settle_tasks().await;
-        assert!(hub.running(), "ainda há uma tela aberta");
-        drop(second);
-        settle_tasks().await;
-        assert!(!hub.running(), "para com o último, sem esperar a cadência");
-        let stopped_at = script.rounds();
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        assert_eq!(script.rounds(), stopped_at, "parado não coleta");
-        assert!(hub.tx.borrow().is_none(), "quem abrir depois não recebe o retrato antigo");
-
-        let again = Script::new(vec![]);
-        let mut back = hub.subscribe({ let again = again.clone(); move || again as Arc<dyn Collect> }, quiet());
-        assert!(back.first().await.is_some());
-        assert!(hub.running() && again.rounds() >= 1, "quem abre depois religa");
-    }
-
-    #[tokio::test]
-    async fn status_snapshot_keeps_the_last_reading_and_drops_a_failing_block() {
-        let hub = Hub::default();
-        let mut parts = Parts::default();
-        let host = Some(Ok(Some(hangar_api::status::HostBlock {
-            mem_total: 1, mem_available: 1, swap_total: 0, swap_used: 0, load: None, cpus: 1,
-            disk_home: hangar_api::status::DiskUse { used: 95, total: 100 }, disk_tmp: None,
-            dir_hangar: hangar_api::status::DirSize { bytes: None, computing: true },
-            dir_build_cache: hangar_api::status::DirSize { bytes: None, computing: true },
-        })));
-        parts.absorb(&hub, Reading { host, server: Some(Ok(Some(server_block()))), ..Reading::default() }, &quiet());
-        let snapshot = parts.snapshot(Utc::now());
-        assert!(snapshot.host.is_some() && snapshot.server.is_some());
-        assert_eq!(snapshot.attention.iter().map(|a| a.code.as_str()).collect::<Vec<_>>(), vec!["disk_full"]);
-
-        parts.absorb(&hub, Reading::default(), &quiet());
-        assert!(parts.snapshot(Utc::now()).host.is_some(), "bloco não lido na rodada fica como estava");
-        parts.absorb(&hub, Reading { host: Some(Err("status_test_failed")), ..Reading::default() }, &quiet());
-        let snapshot = parts.snapshot(Utc::now());
-        assert!(snapshot.host.is_none() && snapshot.attention.is_empty(), "bloco que falha sai ausente, sem ponto inventado");
-        assert!(snapshot.server.is_some());
-    }
-
-    #[test]
-    fn lan_comes_from_the_probed_address() {
-        for url in ["http://192.168.1.20:8765", "http://10.0.0.5:8765", "http://172.20.1.1", "http://169.254.3.4:8765",
-            "http://[fd12::1]:8765", "http://notebook.local:8765"] {
-            assert!(lan_address(url), "{url}");
-        }
-        for url in ["http://100.64.0.2:8765", "https://maquina.exemplo.ts.net", "https://casa.exemplo.hangar.dev.br",
-            "http://127.0.0.1:8765", "http://8.8.8.8", "não é url"] {
-            assert!(!lan_address(url), "{url}");
-        }
-    }
-
-    #[test]
-    fn status_update_block_comes_from_the_update_screen_body() {
-        let body = json!({"modo": "pacote", "canal": "latest", "versoes": {"repo": "0.1.0.10824", "backend": "0.1.0.10824"},
-            "versao_legivel": {"repo": "0.1.0.10824", "backend": "0.1.0.10824", "remoto": "0.1.0.10833"},
-            "atualizacao_disponivel": true,
-            "estado": {"fase": "pronto", "ok": false, "etapa": "baixar", "ts": "2026-11-17T09:40:00-03:00"}});
-        let checked = DateTime::parse_from_rfc3339("2026-11-17T14:11:05Z").unwrap().with_timezone(&Utc);
-        assert_eq!(update_block(&body, Some(checked)), Some(UpdateBlock { channel: "latest".into(), installed: "0.1.0.10824".into(),
-            available: Some("0.1.0.10833".into()), last_check: Some("2026-11-17T14:11:05Z".into()),
-            last_result: Some(UpdateResult { ts: "2026-11-17T12:40:00Z".into(), ok: false, step: Some("baixar".into()) }) }));
-
-        let running = json!({"canal": "latest", "versao_legivel": {"repo": "0.1.0.10824", "remoto": "0.1.0.10824"},
-            "atualizacao_disponivel": false, "estado": {"fase": "rodando", "ok": null}});
-        let block = update_block(&running, None).unwrap();
-        assert_eq!((block.available, block.last_check, block.last_result), (None, None, None));
-
-        // Sem saber se há versão nova, ou sem canal, o bloco falta em vez de dizer "nada novo" ou canal vazio.
-        let mut unknown = running.clone();
-        unknown.as_object_mut().unwrap().remove("atualizacao_disponivel");
-        assert_eq!(update_block(&unknown, None), None);
-        let mut no_channel = running.clone();
-        no_channel.as_object_mut().unwrap().remove("canal");
-        assert_eq!(update_block(&no_channel, None), None);
-        // Índice fora do ar (pacote) ou checkout ilegível (desenvolvedor): nunca "versão mais recente".
-        let mut index_down = running.clone();
-        index_down["pre_voo"] = json!({"erro": "indice_indisponivel"});
-        index_down["atualizacao_disponivel"] = true.into();
-        index_down["versao_legivel"]["remoto"] = Value::Null;
-        assert_eq!(update_block(&index_down, None), None);
-        let mut not_repo = running.clone();
-        not_repo["pre_voo"] = json!({"erro": "nao_e_repo"});
-        assert_eq!(update_block(&not_repo, None), None);
-        let mut no_number = running;
-        no_number["atualizacao_disponivel"] = true.into();
-        no_number["versao_legivel"]["remoto"] = Value::Null;
-        assert_eq!(update_block(&no_number, None), None, "versão nova sem número");
-    }
-
-    #[test]
-    fn status_peers_without_an_address_are_left_out_and_disabled_ones_are_not_probed() {
-        let book = json!({
-            "vps": {"base_url": "https://vps.example/", "token": "t", "enabled": false},
-            "casa": {"base_url": "http://100.64.0.2:8765", "token": "t", "label": "Casa"},
-            "app-only": {"app": {}},
-        });
-        let peers = peer_entries(book.as_object().unwrap());
-        let seen: Vec<(&str, &str, &str, bool)> = peers.iter().map(|p| (p.id.as_str(), p.label.as_str(), p.base_url.as_str(), p.enabled)).collect();
-        assert_eq!(seen, vec![("casa", "Casa", "http://100.64.0.2:8765", true), ("vps", "vps", "https://vps.example", false)]);
-    }
-
-    fn pane(session: &str, pid: u32) -> crate::list::mux::Pane {
-        crate::list::mux::Pane { session: session.into(), pid: Some(pid), ..Default::default() }
-    }
-
-    #[test]
-    fn status_sessions_fail_instead_of_undercounting() {
-        let agent = |name: &str, read: Result<Option<u32>, ()>| (name.to_owned(), "claude".to_owned(), read);
-        assert_eq!(terminal_roots(None, &[agent("a", Ok(Some(11)))]), Err("status_mux_unavailable"),
-            "sem panes, nenhuma sessão com terminal entra");
-        assert_eq!(terminal_roots(None, &[]), Ok(HashMap::new()), "só sessões sem terminal: os sidecars bastam");
-        assert_eq!(terminal_roots(Some(&[pane("a", 10)]), &[agent("a", Ok(Some(11))), agent("b", Err(()))]),
-            Err("status_agent_unread"), "um agente sem leitura derruba o bloco");
-
-        let roots = terminal_roots(Some(&[pane("a", 10)]), &[agent("a", Ok(Some(11))), agent("b", Ok(None))]).unwrap();
-        assert_eq!(roots["a"], vec![Root { pid: 10, group: None }, Root { pid: 11, group: Some(ProcessGroup::Claude) }],
-            "o agente vem depois do pane");
-        assert!(!roots.contains_key("b"), "sessão sem agente achado não inventa raiz");
-    }
-
-    #[test]
-    fn status_queue_age_only_counts_for_a_stopped_session() {
-        let wait = QueueWait { waiting: 1, oldest_ts: Some(1_000.0) };
-        let working = HashSet::from(["ocupada".to_owned()]);
-        let queues = without_working_age(vec![("ocupada".into(), wait), ("parada".into(), wait)], &working);
-        assert_eq!(queues, vec![QueueWait { waiting: 1, oldest_ts: None }, wait], "a mensagem conta, a idade não");
-
-        let rows: Vec<SessionRow> = ["ocupada", "parada"].iter().map(|name| serde_json::from_value(json!({
-            "name": name, "provider": "claude", "state": if *name == "ocupada" { "working" } else { "idle" }})).unwrap()).collect();
-        struct Nothing;
-        impl hangar_status::sessions::ProcessReading for Nothing {
-            fn read(&self, _pid: u32) -> Option<hangar_status::sessions::ProcStat> { None }
-        }
-        let facts = hangar_status::sessions::Facts { rows: &rows, pids: &HashMap::new(), tmux_server: None,
-            children: &HashMap::new(), queues: &queues[..1], now: 1_000.0 + 3_600.0 };
-        let block = hangar_status::sessions::sessions_block(&facts, &Nothing);
-        assert_eq!((block.queued, block.oldest_queued_secs), (1, None), "rodada longa não acende fila parada");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn status_events_send_the_snapshot_only_when_it_changes() {
-        let hub = Arc::new(Hub::default());
-        hub.tx.send_replace(Some(Arc::from("{\"a\":1}")));
-        let subscription = Subscription { hub: hub.clone(), rx: hub.tx.subscribe() };
-        let (tx, mut rx) = mpsc::channel::<Bytes>(64);
-        let task = tokio::spawn(client_loop(subscription, tx));
-        let statuses = |rx: &mut mpsc::Receiver<Bytes>| {
-            let mut n = 0;
-            while let Ok(frame) = rx.try_recv() { n += usize::from(String::from_utf8_lossy(&frame).contains("event: status")); }
-            n
-        };
-        // Três pings e dois comentários depois, o mesmo retrato saiu uma vez só.
-        tokio::time::sleep(Duration::from_secs(35)).await;
-        assert_eq!(statuses(&mut rx), 1);
-        hub.tx.send_replace(Some(Arc::from("{\"a\":2}")));
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(statuses(&mut rx), 1, "a mudança sai");
-        task.abort();
-    }
-
-    #[tokio::test]
-    async fn status_stuck_blocking_read_times_out_and_does_not_pile_up() {
-        let busy = Arc::new(AtomicBool::new(false));
-        let (unblock, wait) = std::sync::mpsc::channel::<()>();
-        let stuck = bounded_blocking(&busy, Duration::from_millis(50), move || wait.recv().is_ok()).await;
-        assert_eq!(stuck, Some(Err("status_read_timeout")), "presa, a rodada sai sem ela");
-        assert_eq!(bounded_blocking(&busy, Duration::from_secs(5), || true).await, None, "não empilha outra");
-        unblock.send(()).unwrap();
-        while busy.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(5)).await; }
-        assert_eq!(bounded_blocking(&busy, Duration::from_secs(5), || 7).await, Some(Ok(7)), "solta, volta a ler");
-    }
-
-    #[tokio::test]
-    async fn status_peer_version_ignores_an_oversized_health_body() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let big = format!("{{\"package_version\":\"0.1.0.1\",\"pad\":\"{}\"}}", "x".repeat(PEER_HEALTH_MAX));
-        tokio::spawn(async move {
-            for body in [big, "{\"package_version\":\"0.1.0.2\"}".to_owned()] {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut request = [0u8; 4096];
-                let _ = socket.read(&mut request).await;
-                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
-                let _ = socket.write_all(head.as_bytes()).await;
-                let _ = socket.write_all(body.as_bytes()).await;
-            }
-        });
-        let base = format!("http://{address}");
-        assert_eq!(peer_version(&base, "").await, None, "corpo acima do teto");
-        assert_eq!(peer_version(&base, "").await.as_deref(), Some("0.1.0.2"));
-    }
-
-    #[test]
-    fn status_tmux_leftover_needs_two_rounds() {
-        let s = |name: &str, created: &str| (name.to_owned(), created.to_owned());
-        assert_eq!(confirmed_orphans(None, &[s("x", "100")]), None, "primeira rodada ainda não sabe");
-        let previous = HashSet::from([s("x", "100"), s("y", "100"), s("w", "100"), s("n", "")]);
-        assert_eq!(confirmed_orphans(Some(&previous), &[s("x", "100"), s("z", "100"), s("w", "200"), s("n", "")]),
-            Some(vec!["x".to_owned()]), "outra sessão com o mesmo nome, ou sem hora, não confirma");
-    }
-
-    #[test]
-    fn status_diary_unreadable_is_a_failure_and_off_is_not() {
-        let base = tempfile::tempdir().unwrap();
-        assert_eq!(diary_readable(None, None), Err("status_diary_dir_unknown"));
-        assert_eq!(diary_readable(None, Some(base.path())), Ok(()), "desligado");
-        assert_eq!(diary_readable(Some(&base.path().join("ainda-nao-existe")), Some(base.path())), Ok(()));
-        let file = base.path().join("arquivo");
-        std::fs::write(&file, b"").unwrap();
-        assert_eq!(diary_readable(Some(&file), Some(base.path())), Err("status_diary_unreadable"), "pasta que não abre");
-    }
-
-    fn route_state(script: Arc<Script>) -> Arc<AppState> {
-        let mut state = AppState::new(crate::config::Config {
-            listen: "127.0.0.1:0".parse().unwrap(),
-            internal_secret: "fixture-internal".into(),
-            auth_token: "fixture-owner".into(),
-            log_path: None,
-            trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
-        });
-        state.status = Arc::new(Status::with_collector(Arc::new(move |_: Arc<AppState>| script.clone() as Arc<dyn Collect>)));
-        Arc::new(state)
-    }
-
-    fn get(path: &str, token: Option<&str>) -> Request {
-        let mut builder = Request::builder().uri(path);
-        if let Some(token) = token { builder = builder.header("authorization", format!("Bearer {token}")); }
-        builder.body(Body::empty()).unwrap()
-    }
-
-    #[tokio::test]
-    async fn status_route_owner_gets_c1_guest_is_refused_and_failure_is_reported_once() {
-        let st = route_state(Script::new(vec![true, true, true]));
-        let peer: SocketAddr = "127.0.0.1:0".parse().unwrap();
-
-        let response = snapshot(State(st.clone()), ConnectInfo(peer), get("/api/status", Some("fixture-owner"))).await;
-        assert_eq!(response.status(), StatusCode::OK);
-        let raw = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let parsed: StatusSnapshot = serde_json::from_slice(&raw).expect("o corpo é o contrato C1");
-        assert!(parsed.server.is_some(), "bloco lido sai");
-        assert!(parsed.host.is_none(), "bloco que falha sai ausente");
-        assert_eq!(st.status.hub.reported.load(Ordering::Relaxed), 1);
-
-        let again = snapshot(State(st.clone()), ConnectInfo(peer), get("/api/status", Some("fixture-owner"))).await;
-        assert_eq!(again.status(), StatusCode::OK);
-        assert_eq!(st.status.hub.reported.load(Ordering::Relaxed), 1, "a mesma falha não vai ao diário de novo");
-
-        let mut guest = get("/api/status", Some("guest-token"));
-        guest.extensions_mut().insert(crate::share::caller::Caller::Guest(Arc::new(crate::share::caller::GuestGrant {
-            token: "guest-token".into(), token_hash: String::new(), sessions: HashMap::new(), pair_roots: vec![], invite: true })));
-        let refused = snapshot(State(st.clone()), ConnectInfo(peer), guest).await;
-        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-        let raw = axum::body::to_bytes(refused.into_body(), usize::MAX).await.unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&raw).unwrap()["detail"]["code"], "status_owner_only");
-
-        let mut guest_events = get("/api/status/events", Some("guest-token"));
-        guest_events.extensions_mut().insert(crate::share::caller::Caller::Guest(Arc::new(crate::share::caller::GuestGrant {
-            token: "guest-token".into(), token_hash: String::new(), sessions: HashMap::new(), pair_roots: vec![], invite: false })));
-        assert_eq!(events(State(st.clone()), ConnectInfo(peer), guest_events).await.status(), StatusCode::FORBIDDEN);
-
-        let anonymous = snapshot(State(st), ConnectInfo(peer), get("/api/status", None)).await;
-        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
-    }
-}
+mod tests;

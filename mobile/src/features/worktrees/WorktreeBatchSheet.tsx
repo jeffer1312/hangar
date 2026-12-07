@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { basename, deleteWorktreeBatchForServer, fmtBytes, worktreeReady, type Server, type WorktreeBatchProgress,
          type WorktreeStatus } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { dropWorktreeStatus } from './worktreeStatus';
 import { sizeSumLabel } from './worktreeUi';
 

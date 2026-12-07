@@ -22,7 +22,7 @@ import { AccountRow, type AccountRowData, type AccountRowHandlers } from '../../
 import { AccountSearch, FilterChips, SortControl, type SortOption } from '../../src/features/accounts/AccountsToolbar';
 import { useServers } from '../../src/stores/servers';
 import { prefs } from '../../src/stores/prefs';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type CredentialGroup = ReturnType<typeof credentialGroup>;
 type Subject = Pick<Credencial, 'tipo' | 'nome' | 'nome_natural' | 'login' | 'cota' | 'ativa'>;

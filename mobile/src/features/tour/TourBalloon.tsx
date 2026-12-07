@@ -2,7 +2,7 @@ import { useContext, useEffect } from 'react';
 import { Pressable, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 
 export type BalloonAction = { label: string; primary?: boolean; onPress: () => void };
@@ -29,6 +29,17 @@ export function tourText(id: string): { title: string; body: string } {
     case 'week-limit': return { title: m.mobile_tour_tip_costs_week_title(), body: m.mobile_tour_tip_costs_week_body() };
     case 'lettered-answers': return { title: m.mobile_tour_tip_lettered_answers_title(), body: m.mobile_tour_tip_lettered_answers_body() };
     case 'agy-account': return { title: m.mobile_tour_tip_agy_account_title(), body: m.mobile_tour_tip_agy_account_body() };
+    case 'health-icon': return { title: m.status_tip_health_title(), body: m.status_tip_health_body() };
+    case 'company': return { title: m.mobile_tour_tip_company_title(), body: m.mobile_tour_tip_company_body() };
+    case 'visual-card': return { title: m.mobile_tour_tip_visual_title(), body: m.mobile_tour_tip_visual_body() };
+    case 'company-invites': return { title: m.native_tour_tip_company_invites_title(), body: m.mobile_tour_tip_company_invites_body() };
+    case 'pair-access': return { title: m.native_tour_tip_pair_access_title(), body: m.mobile_tour_tip_pair_access_body() };
+    case 'webhooks': return { title: m.mobile_tour_tip_webhooks_title(), body: m.mobile_tour_tip_webhooks_body() };
+    case 'scheduled-badge': return { title: m.mobile_tour_tip_scheduled_badge_title(), body: m.mobile_tour_tip_scheduled_badge_body() };
+    case 'scheduled-machines': return { title: m.mobile_tour_tip_scheduled_machines_title(), body: m.mobile_tour_tip_scheduled_machines_body() };
+    case 'session-machine-move': return { title: m.machine_move_tip_title(), body: m.machine_move_tip_body() };
+    case 'status-machines': return { title: m.mobile_tour_tip_status_machines_title(), body: m.mobile_tour_tip_status_machines_body() };
+    case 'integrations-found': return { title: m.mobile_tour_tip_integrations_found_title(), body: m.mobile_tour_tip_integrations_found_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }

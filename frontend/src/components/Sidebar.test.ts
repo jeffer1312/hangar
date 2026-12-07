@@ -123,7 +123,10 @@ import type { AggSession } from '@hangar/core';
 // O body-scroll-lock do bits-ui agenda um cleanup de 24ms ao desmontar um dialog/sheet; sem
 // esperar, o timer dispara DEPOIS do teardown do happy-dom ("document is not defined" — erro
 // não tratado que faz a suite inteira sair com exit 1 mesmo com todos os testes verdes).
-afterEach(() => new Promise((r) => setTimeout(r, 30)));
+afterEach(() => {
+  vi.useRealTimers();
+  return new Promise((r) => setTimeout(r, 30));
+});
 
 beforeEach(() => {
   overwriteGetLocale(() => 'pt');   // textos dos menus e dialogs sao mensagens agora
@@ -554,17 +557,23 @@ describe('Sidebar — trilho original no modo rail', () => {
   });
 
   it('EXPANDIDA: sessão parada mostra a última resposta e o tempo na linha secundária', async () => {
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(fixedNow);
     navMode.mode = 'rail';
     sidebarPin.setUser(false);
     comStore([{ id: 'srv-a', label: 'Servidor A', sessions: [sess('hangar', 'srv-a', 'idle', {
       last_reply: 'A causa estava no listener desmontado.',
-      last_reply_at: Date.now() / 1000 - 2 * 60,
+      last_reply_at: fixedNow / 1000 - 2 * 60,
     })] }]);
     const t = montar();
-    await tick();
-    expect(t.el.querySelector('.status-sub.reply')?.textContent).toContain('A causa estava no listener desmontado.');
-    expect(t.el.querySelector('.reply-time')?.textContent).toContain('2');
-    unmount(t.comp);
+    try {
+      await tick();
+      expect(t.el.querySelector('.status-sub.reply')?.textContent).toContain('A causa estava no listener desmontado.');
+      expect(t.el.querySelector('.reply-time')?.textContent).toContain('2');
+    } finally {
+      unmount(t.comp);
+    }
   });
 
   it('EXPANDIDA: navegador aberto e sem terminal aparecem junto ao nome', async () => {

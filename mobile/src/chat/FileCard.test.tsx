@@ -10,8 +10,7 @@ const deliver = vi.hoisted(() => vi.fn());
 const share = vi.hoisted(() => vi.fn());
 vi.mock('../features/attachments/mediaCache', () => ({ deliverFile: deliver, shareFile: share }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../paraglide/messages', () => ({
-  file_card_open: () => 'open',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), file_card_open: () => 'open',
   file_card_download: () => 'download',
   file_card_downloading: () => 'downloading',
   file_card_saved: () => 'saved',
@@ -24,8 +23,7 @@ vi.mock('../paraglide/messages', () => ({
   file_card_progress: ({ pct, size }: { pct: string; size: string }) => `progress ${pct}% of ${size}`,
   file_card_progress_unknown: ({ size }: { size: string }) => `progress ${size}`,
   file_card_cancel: ({ nome }: { nome: string }) => `cancel ${nome}`,
-  attachment_share: ({ nome }: { nome: string }) => `share ${nome}`,
-}));
+  attachment_share: ({ nome }: { nome: string }) => `share ${nome}` }));
 
 import { FileCard } from './FileCard';
 
@@ -83,6 +81,7 @@ describe('FileCard', () => {
   });
 
   it('mostra a porcentagem e o tamanho; sem tamanho, só o que já chegou', async () => {
+    vi.useFakeTimers();
     const p = pending<'opened'>();
     deliver.mockImplementation(p.fn);
     const c = await mount();
@@ -90,7 +89,7 @@ describe('FileCard', () => {
     await act(async () => p.opts().onProgress!({ written: 10 * 1024 * 1024, total: 24 * 1024 * 1024 }));
     expect(c.textContent).toContain('progress 41% of 24 MB');
     // Atualizações mais rápidas que um quadro são descartadas; a seguinte, um quadro depois, aparece.
-    await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+    await act(async () => { vi.advanceTimersByTime(120); });
     await act(async () => p.opts().onProgress!({ written: 3 * 1024 * 1024, total: null }));
     expect(c.textContent).toContain('progress 3 MB');
     await act(async () => p.done('opened'));

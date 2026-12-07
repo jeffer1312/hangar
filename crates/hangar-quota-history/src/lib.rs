@@ -1,0 +1,137 @@
+//! As leituras da cota de 7 dias guardadas ao longo da semana, para a tela desenhar a curva do uso. O arquivo fica
+//! ao lado do cache de cotas: `{"<id da linha de cota>": [[ts, pct, reset_ts], ...]}`, só da janela em curso.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+
+pub const WEEK_SECS: f64 = 7.0 * 86400.0;
+/// Uma leitura por intervalo do cache de cotas durante a semana inteira.
+const MAX_POINTS: usize = 2016;
+/// O `reset_ts` do Codex sai de "segundos até renovar" e varia alguns segundos entre leituras da mesma janela.
+const SAME_WINDOW_SECS: f64 = 3600.0;
+
+type Doc = BTreeMap<String, Vec<[f64; 3]>>;
+
+pub fn path(quota_cache: &Path) -> PathBuf {
+    quota_cache.with_file_name("quota-history.json")
+}
+
+/// A janela de 7 dias da conta inteira numa linha de cota: `(pct, reset_ts)`. A janela por modelo fica de fora.
+pub fn week_window(row: &Value) -> Option<(f64, f64)> {
+    let week = row["janelas"].as_array()?.iter()
+        .find(|w| w["rotulo"] == "7d" && !w["por_modelo"].as_bool().unwrap_or(false))?;
+    Some((week["pct"].as_f64()?, week["reset_ts"].as_f64()?)).filter(|(pct, reset)| pct.is_finite() && reset.is_finite())
+}
+
+/// Arquivo ausente é histórico vazio; conteúdo que não decodifica é `InvalidData`, falha de leitura é o erro dela.
+fn load(path: &Path) -> io::Result<Doc> {
+    match hangar_core::fs::read_replaced(path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Doc::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// O histórico lido uma vez, para várias contas.
+pub struct History(Doc);
+
+impl History {
+    pub fn load(path: &Path) -> io::Result<Self> { load(path).map(Self) }
+
+    /// As leituras `(ts, pct)` da janela que renova em `reset_ts`, juntando as linhas de cota da mesma conta (duas
+    /// pastas logadas nela), em ordem e sem repetir o instante.
+    pub fn series(&self, ids: &[String], reset_ts: f64) -> Vec<(f64, f64)> {
+        let mut points: Vec<(f64, f64)> = ids.iter().filter_map(|id| self.0.get(id)).flatten()
+            .filter(|p| (p[2] - reset_ts).abs() < SAME_WINDOW_SECS && p[0] >= reset_ts - WEEK_SECS)
+            .map(|p| (p[0], p[1]))
+            .collect();
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        points.dedup_by(|a, b| a.0 == b.0);
+        points
+    }
+}
+
+/// Acrescenta as leituras novas (`(id, ts, pct, reset_ts)`) e tira as das janelas que já renovaram. Leitura com o
+/// mesmo `ts` da última é a mesma leitura guardada no cache e não entra de novo. Um arquivo que não decodifica vai
+/// para `.bad` e a gravação recomeça do zero, devolvendo o erro para o log: senão o gráfico ficaria preso para sempre.
+// ponytail: sem trava de arquivo, o único escritor é o servidor com a trava do cache de cotas.
+pub fn record(path: &Path, readings: &[(String, f64, f64, f64)], now: f64) -> io::Result<()> {
+    let (mut doc, broken) = match load(path) {
+        Ok(doc) => (doc, None),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            hangar_core::fs::replace(path, &path.with_extension("json.bad"))?;
+            (Doc::new(), Some(error))
+        }
+        Err(error) => return Err(error),
+    };
+    let mut changed = false;
+    for (id, ts, pct, reset_ts) in readings {
+        if ![*ts, *pct, *reset_ts].iter().all(|v| v.is_finite()) { continue; }
+        let points = doc.entry(id.clone()).or_default();
+        if points.last().is_some_and(|last| last[0] >= *ts) { continue; }
+        points.push([*ts, *pct, *reset_ts]);
+        changed = true;
+    }
+    for points in doc.values_mut() {
+        let before = points.len();
+        points.retain(|p| p[2] > now);
+        if points.len() > MAX_POINTS { points.drain(..points.len() - MAX_POINTS); }
+        changed |= points.len() != before;
+    }
+    let before = doc.len();
+    doc.retain(|_, points| !points.is_empty());
+    changed |= doc.len() != before;
+    if changed {
+        let bytes = serde_json::to_vec(&doc).map_err(io::Error::other)?;
+        hangar_core::fs::atomic_write(path, &bytes)?;
+    }
+    broken.map_or(Ok(()), Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn keeps_each_reading_once_and_drops_renewed_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("quota-history.json");
+        record(&file, &[("claude:/a".into(), 100.0, 10.0, 1000.0), ("claude:/b".into(), 100.0, 5.0, 150.0)], 120.0).unwrap();
+        record(&file, &[("claude:/a".into(), 100.0, 10.0, 1000.0), ("claude:/a".into(), 200.0, 12.0, 1000.5)], 160.0).unwrap();
+        let history = History::load(&file).unwrap();
+        let a = |reset: f64| history.series(&["claude:/a".into()], reset);
+        assert_eq!(a(1000.0), vec![(100.0, 10.0), (200.0, 12.0)]);
+        assert!(history.series(&["claude:/b".into()], 150.0).is_empty(), "a janela de /b renovou em 150");
+        assert!(a(1000.0 + WEEK_SECS).is_empty(), "outra janela não mistura");
+    }
+
+    #[test]
+    fn two_folders_of_the_same_account_make_one_curve() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("quota-history.json");
+        record(&file, &[("claude:/a".into(), 300.0, 30.0, 1000.0), ("claude:/b".into(), 100.0, 10.0, 1000.0), ("claude:/b".into(), 300.0, 30.0, 1000.0)], 0.0).unwrap();
+        let ids = ["claude:/a".to_owned(), "claude:/b".to_owned()];
+        assert_eq!(History::load(&file).unwrap().series(&ids, 1000.0), vec![(100.0, 10.0), (300.0, 30.0)]);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_set_aside_and_the_history_starts_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("quota-history.json");
+        std::fs::write(&file, b"{").unwrap();
+        assert!(History::load(&file).is_err());
+        assert!(record(&file, &[("x".into(), 1.0, 1.0, 9.0)], 0.0).is_err(), "o erro ainda vai para o log");
+        assert_eq!(std::fs::read(file.with_extension("json.bad")).unwrap(), b"{");
+        assert_eq!(History::load(&file).unwrap().series(&["x".into()], 9.0), vec![(1.0, 1.0)]);
+    }
+
+    #[test]
+    fn picks_the_whole_account_week() {
+        let row = json!({"janelas": [{"rotulo":"7d","pct":40.0,"reset_ts":9.0,"por_modelo":true}, {"rotulo":"5h","pct":1.0,"reset_ts":2.0}, {"rotulo":"7d","pct":30.0,"reset_ts":9.0}]});
+        assert_eq!(week_window(&row), Some((30.0, 9.0)));
+    }
+}

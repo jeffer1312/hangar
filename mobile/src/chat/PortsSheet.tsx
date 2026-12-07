@@ -4,14 +4,16 @@ import { useRef, useState, type ReactNode } from 'react';
 import { Alert, Linking } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useShallow } from 'zustand/react/shallow';
-import { openPortPreview, PortNotPageError, stopPortServer, type PortEntry } from '@hangar/core';
+import { createWebhook, openPortPreview, PortNotPageError, stopPortServer, type PortEntry } from '@hangar/core';
+import * as Clipboard from 'expo-clipboard';
+import { toast } from '../ui/Toast';
 import { portTunnelSupported } from '../../modules/port-tunnel/support';
 import { Sheet } from '../ui/Sheet';
 import { haptic } from '../ui/haptics';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { PortRow, PortsBody, PortsLoading, PortsStatus } from './PortsPieces';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const reason = (e: unknown) => (e instanceof Error ? e.message.replace(/^\d{3}: /, '') : String(e));
 
@@ -77,6 +79,32 @@ export function PortsSheet({ open, onClose, serverId, name }: { open: boolean; o
     }
   };
 
+  const createPortWebhook = async (p: PortEntry) => {
+    if (!server || busy !== null) return;
+    setBusy(p.port);
+    setFailure(null);
+    try {
+      const { webhook } = await createWebhook(server, {
+        name: p.process ? `${p.process} :${p.port}` : `Porta ${p.port}`,
+        port: p.port,
+        scope: 'session',
+        session_name: name,
+      });
+      if (webhook.url) {
+        await Clipboard.setStringAsync(webhook.url);
+      }
+      haptic.success();
+      toast.ok(m.webhooks_copied());
+      afterDismiss.current = () => router.push('/config/webhooks' as never);
+      onClose();
+    } catch (e) {
+      haptic.error();
+      setFailure({ port: p.port, text: reason(e) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const confirmStop = (p: PortEntry) => {
     Alert.alert(m.ports_stop_server_title({ port: String(p.port) }), m.ports_stop_server_desc(), [
       { text: m.comum_cancelar(), style: 'cancel' },
@@ -96,6 +124,7 @@ export function PortsSheet({ open, onClose, serverId, name }: { open: boolean; o
     body = list.ports.map((p) => (
       <PortRow key={p.port} port={p} busy={busy} failure={failure?.port === p.port ? failure.text : null}
         onPress={() => (inApp ? openInApp(p) : void openPort(p))} onLink={inApp ? () => void openPort(p) : undefined}
+        onWebhook={server && !server.invite ? () => void createPortWebhook(p) : undefined}
         onStop={() => confirmStop(p)} stopping={stopping} />
     ));
   }

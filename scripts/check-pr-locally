@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# As travas de diff do portão num comando só, para o autor rodar antes do push e do `gh pr create`, em qualquer
+# harness. O job `regras` do gate.yml chama este mesmo script: a lista e a ordem das travas moram aqui.
+# Nada compila nem roda suíte: só os checks que leem o diff.
+#
+# Uso:  check-pr-locally [--base <ref>] [--head <ref>] [--body-file <arquivo> | --pr <N>] [--quiet]
+#   --base       padrão origin/HEAD (ou origin/main); cada trava compara a ponta com ela como o portão faz com a base
+#                do PR
+#   --head       padrão HEAD
+#   --body-file  confere também a descrição do PR ("## Revisão local"), lida do arquivo
+#   --pr         idem, com a descrição do PR <N> lida pelo gh (as travas do diff seguem no --head, não na ponta do PR)
+#   --quiet      mostra só a saída das travas que falharam
+# Saída 0 = todas passaram; 1 = alguma falhou; 2 = uso errado ou sem base comparável.
+set -uo pipefail
+
+SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+base="" head=HEAD body_file="" pr="" quiet=""
+
+usage() { echo "uso: $0 [--base <ref>] [--head <ref>] [--body-file <arquivo> | --pr <N>] [--quiet]" >&2; exit 2; }
+while (( $# )); do
+    case "$1" in
+        --base|--head|--body-file|--pr)
+            (( $# >= 2 )) || usage
+            case "$1" in --base) base="$2" ;; --head) head="$2" ;; --body-file) body_file="$2" ;; --pr) pr="$2" ;; esac
+            shift 2 ;;
+        --quiet) quiet=1; shift ;;
+        *) usage ;;
+    esac
+done
+[[ -n "$body_file" && -n "$pr" ]] && usage
+if [[ -n "$body_file" && ! -r "$body_file" ]]; then
+    echo "descrição ilegível: $body_file" >&2
+    exit 2
+fi
+
+[[ -n "$base" ]] || base="$(git rev-parse -q --abbrev-ref origin/HEAD 2>/dev/null)" || base=origin/main
+base_sha="$(git rev-parse -q --verify "$base^{commit}")" &&
+    head_sha="$(git rev-parse -q --verify "$head^{commit}")" &&
+    git merge-base "$base_sha" "$head_sha" >/dev/null 2>&1 || {
+    echo "sem base comparável entre $base e $head" >&2
+    exit 2
+}
+
+failures=()
+# $1 = nome no resumo, resto = comando. A saída de quem passou some com --quiet.
+run() {
+    local name="$1" out rc
+    shift
+    out="$("$@" 2>&1)"; rc=$?
+    if (( rc )); then
+        failures+=("$name")
+        printf '== %s: falhou (saída %s)\n%s\n' "$name" "$rc" "$out"
+    elif [[ -z "$quiet" ]]; then
+        printf '== %s: ok\n%s\n' "$name" "$out"
+    fi
+}
+
+range="$base_sha..$head_sha"
+run "regras do diff" python3 -I "$SCRIPTS/check-rules.py" "$base_sha" "$head_sha"
+run "passo de atualização" bash "$SCRIPTS/check-passo-de-atualizacao.sh" "$range"
+run "CLIENT_API" bash "$SCRIPTS/check-client-api.sh" "$range"
+run "novidade" bash "$SCRIPTS/check-novidade.sh" "$range"
+
+description() {
+    local body
+    if [[ -n "$body_file" ]]; then
+        body="$(cat "$body_file")"
+    else
+        body="$(gh pr view "$pr" --json body --jq .body 2>&1)" || { printf 'o gh não leu o PR %s\n%s\n' "$pr" "$body"; return 1; }
+    fi
+    PR_BODY="$body" python3 -I "$SCRIPTS/check-local-review.py"
+}
+[[ -n "$body_file$pr" ]] && run "descrição" description
+
+if (( ${#failures[@]} )); then
+    printf 'falhou: %s\n' "${failures[@]}"
+    printf 'check-pr-locally: %d trava(s) falharam em %s\n' "${#failures[@]}" "$range"
+    exit 1
+fi
+echo "check-pr-locally: todas as travas passaram em $range"

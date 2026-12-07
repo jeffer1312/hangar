@@ -11,7 +11,7 @@ import { Notice } from '../machines/parts';
 import { UpdateRow, UpdateSummary, checkText, checkTone } from '../machines/UpdateAllRows';
 import { NewsSections, PrimaryButton, SheetHeader, styles, useNewsTones, useSmallMarkdown } from './WhatsNewSheet';
 import { type ConfirmRequest, type MachineChecks, type UpdateAcceptances } from './pending';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // `title` só no "Atualizar todas": os avisos vêm agrupados por máquina.
 // `incomplete`: o servidor não leu os avisos da versão nova; o aceite vai sem `iniciar`.

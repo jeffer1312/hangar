@@ -34,7 +34,7 @@ import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../.
 import { CwdPicker } from './CwdPicker';
 import { MachineMenu, MachineTile } from './MachineMenu';
 import { isDemoUrl } from '../../net/demo';
-import { recentCwds, recentProjects, samePath } from './folderGroups';
+import { recentCwds, recentProjects, recentWorktreeCwds, samePath } from './folderGroups';
 import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
 import { ProviderLogoTabs, ProviderTrack } from './ProviderChoice';
@@ -48,7 +48,7 @@ import { RowGroup, SettingRow } from './SettingRow';
 import { readMachine, rememberMachine } from './choicesPrefs';
 import { superficie } from '../../theme/superficie';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** As máquinas próprias, fora a demonstração, entre as quais o balanceamento escolhe. */
 const placementMachines = (list: readonly Server[]) => ownUpdatableServers(list).filter((s) => !isDemoUrl(`${s.baseUrl}/`));
@@ -254,10 +254,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const cotaSelecionada = selectedConfig ? cotaDaConta(cotas, selectedConfig) : undefined;
   // Só a escolha à mão no menu de conta desliga a troca automática por cota esgotada.
   const accountTouched = useRef(false);
-  // D-003: só vai no pedido a conta que a pessoa escolheu nesta tela. A ativa sem escolha não vai, e o
-  // servidor troca a que estiver a 95% ou mais. A que a tela trocou por cota esgotada vai como a que a
-  // tela mostra: a regra é a mesma do servidor.
+  // D-003: só vai no pedido a conta que a pessoa escolheu nesta tela. A que a tela sugeriu ou trocou por
+  // cota esgotada vai como a que a tela mostra: a regra é a mesma do servidor.
   const [accountChosen, setAccountChosen] = useState(false);
+  const [accountSuggested, setAccountSuggested] = useState(false);
+  // A conta que o servidor sugere (`/api/cotas/sugestao`): a de mais folga por hora até o reset semanal.
+  const [suggestedConfig, setSuggestedConfig] = useState<string | null>(null);
+  const suggestionApplied = useRef(false);
   // Conta (caminho) que a troca por cota deixou para trás; a linha acima da pílula oferece abrir nela.
   const [switchedFrom, setSwitchedFrom] = useState('');
   // A conta a 95% ou mais em que a pessoa mandou abrir: vai `force_account` enquanto ela for a escolhida.
@@ -374,6 +377,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setSelectedConfig(null);
     accountTouched.current = false;
     setAccountChosen(false);
+    setAccountSuggested(false);
+    setSuggestedConfig(null);
+    suggestionApplied.current = false;
     providerTouched.current = false;
     setSwitchedFrom('');
     setForcedPath('');
@@ -482,6 +488,17 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         if (alive) setCotas(cs);
       })
       .catch(() => {});
+    // 404 = nenhuma conta com cota lida: fica a ativa, sem aviso.
+    void probeServerResponse(active, '/api/cotas/sugestao')
+      .then((response) => {
+        if (response.status === 404) return null;
+        if (!response.ok) throw new Error(String(response.status));
+        return response.json() as Promise<{ path?: string }>;
+      })
+      .then((suggestion) => {
+        if (alive) setSuggestedConfig(suggestion?.path ?? null);
+      })
+      .catch((error: unknown) => console.warn('new_chat_account_suggestion_unread', error));
     return () => { alive = false; };
   }, [enabled, active]);
 
@@ -671,6 +688,19 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     AccessibilityInfo.announceForAccessibility(m.new_chat_account_switched({ conta: contaLabel(from) }));
   }, [provider, engine, configs, cotas, selectedConfig, configsLoading]);
 
+  // Sem escolha, a tela mostra a conta que o servidor sugere, uma vez só: a pessoa não vê a conta trocar debaixo dela.
+  // Só a que troca a conta mostrada vai no pedido; igual à mostrada, o servidor decide na hora de criar.
+  useEffect(() => {
+    if (suggestionApplied.current || provider !== 'claude' || engine || accountTouched.current || switchedFrom || configsLoading) return;
+    if (!suggestedConfig || !configs.some((c) => c.path === suggestedConfig)) return;
+    suggestionApplied.current = true;
+    // Trocar a conta relê o catálogo e limpa modelo e subagente: com a escolha feita, a sugestão chegou tarde.
+    if (choiceTouched.current || subagente) return;
+    if (suggestedConfig === selectedConfig) return;
+    setSelectedConfig(suggestedConfig);
+    setAccountSuggested(true);
+  }, [provider, engine, configs, suggestedConfig, selectedConfig, configsLoading, switchedFrom, subagente]);
+
   // A lista de máquinas muda de identidade a cada leitura: dependência dela refaria a varredura do seletor de pasta.
   const machinesRef = useRef(machines);
   machinesRef.current = machines;
@@ -756,8 +786,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       permission_mode: agyPermission || null, ...headlessField }
     : {
       provider,
-      // A conta trocada pela cota também vai: é a que a tela mostra.
-      config_dir: provider === 'claude' && (accountChosen || !!switchedFrom) ? selectedConfig : null,
+      // A conta sugerida ou trocada pela cota também vai: é a que a tela mostra.
+      config_dir: provider === 'claude' && (accountChosen || accountSuggested || !!switchedFrom) ? selectedConfig : null,
       ...(provider === 'claude' && !engine && forceAccount ? { force_account: true } : {}),
       engine: provider === 'claude' ? engine || null : null,
       ...(engineAccount ? { engine_account: engineAccount, engine_binding: engineConfig?.cliproxy_binding } : {}),
@@ -1345,7 +1375,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // Atalho, não essencial: sem lista ainda (carregando, falha) a linha só não aparece. Só as pastas
   // mudam o resultado, então a lista ao vivo não redesenha a tela a cada evento.
   const lastCwds = useSessions(useShallow((s) => recentCwds(s.byServerRecord?.[active.id], Infinity)));
-  const recents = active.invite ? [] : recentProjects(lastCwds, repos, picked, 3);
+  const worktreeCwds = useSessions(useShallow((s) => recentWorktreeCwds(s.byServerRecord?.[active.id])));
+  const recents = active.invite ? [] : recentProjects(lastCwds, repos, picked, 3, worktreeCwds);
   const pickRecent = (path: string) => {
     void pickByHand(path);
     const generation = pickGeneration.current;
@@ -1650,7 +1681,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       commandSource={provider === 'claude' ? {
         // A mesma conta que vai no corpo da criação; sem pasta, a lista traz o que é da conta.
         cwd: picked,
-        configDir: accountChosen || !!switchedFrom ? selectedConfig : null,
+        configDir: accountChosen || accountSuggested || !!switchedFrom ? selectedConfig : null,
         headless: canHeadless && headless,
       } : null}
       keyboardOffset={keyboardOffset}

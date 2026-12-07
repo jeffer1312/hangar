@@ -7,7 +7,7 @@ import { mkMarkdownStyle } from './AssistantBubble';
 import { onOrqLinkPress, OrqDocument } from '../features/orchestration/OrqDocument';
 import { Icon } from '../ui/Icon';
 import { superficie } from '../theme/superficie';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const BADGES: Record<string, (input: { p: string; category: string }) => string> = {
   orq_badge_rule_mark: m.orq_badge_rule_mark,

@@ -5,6 +5,7 @@
 # No Linux também garante o Chromium do navegador do painel (scripts/install-chromium.sh), e nos dois a libmpv do
 # player de vídeo (scripts/install-libmpv.sh).
 # Uso: scripts/install-native.sh [--forcar]   (sem --forcar, pula quando a versão instalada já é a da release)
+#      scripts/install-native.sh --licenses  (só copia as licenças de terceiros desta versão para o app instalado)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,6 +13,7 @@ RELEASE=${HANGAR_NATIVE_UPDATE_URL:-https://github.com/jeffer1312/hangar/release
 MARCA_DIR="$HOME/.hangar/native"
 MARCA="$MARCA_DIR/release.json"
 FORCAR=0; [ "${1:-}" = --forcar ] && FORCAR=1
+LICENSES_ONLY=0; [ "${1:-}" = --licenses ] && LICENSES_ONLY=1
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) PACOTE=Hangar-linux-x86_64.tar.gz; APP="$HOME/.local/bin/hangar-native" ;;
@@ -24,6 +26,33 @@ marca() { mkdir -p "$MARCA_DIR"; printf '%s\n' "$1" > "$MARCA"; }
 # Prova do passo do link hangar://: aqui (sem build, macOS) não há o que registrar, então a marca só diz "passo feito nesta máquina".
 marca_esquema() { mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/scheme-hangar"; }
 versao_de() { grep -o '"version": *"[^"]*"' "$1" 2>/dev/null | grep -o '[0-9][0-9.]*' || true; }
+
+# Passo de atualização: as licenças saem desta versão (checkout ou pacote), sem depender da release nativa,
+# que sai depois e às vezes sem algum sistema. Sem app instalado só fica a marca: passo de máquina sem prova
+# desfaz a atualização, e a instalação futura do app já traz as licenças no pacote.
+if [ "$LICENSES_ONLY" = 1 ]; then
+  SOURCE=desktop-native/licenses
+  FONTS=desktop-native/assets/fonts/LICENSES
+  for d in "$SOURCE/rust-crates.txt" "$FONTS"; do
+    [ -e "$d" ] || { echo "licenças de terceiros: $d não está nesta versão" >&2; exit 1; }
+  done
+  INSTALLED=0
+  case "$PACOTE" in
+    # O .deb e o .rpm põem o app em /usr/bin; o texto vai para a pasta do usuário, sem tocar em /usr.
+    *.tar.gz) TARGET="${XDG_DATA_HOME:-$HOME/.local/share}/doc/hangar"
+              { [ -e "$APP" ] || [ -e /usr/bin/hangar-native ]; } && INSTALLED=1 ;;
+    *.zip) TARGET="$APP/Contents/Resources/licenses"; [ -e "$APP" ] && INSTALLED=1 ;;
+    *) TARGET= ;;
+  esac
+  if [ "$INSTALLED" = 1 ]; then
+    mkdir -p "$TARGET/fonts"
+    cp "$SOURCE"/*.txt "$TARGET"/
+    cp "$FONTS"/*.txt "$TARGET/fonts"/
+  fi
+  # Uma marca por passo que roda este modo: o das fontes e o das demais licenças.
+  mkdir -p "$MARCA_DIR"; : > "$MARCA_DIR/font-licenses"; : > "$MARCA_DIR/third-party-licenses"
+  exit 0
+fi
 
 if [ -z "$PACOTE" ]; then
   echo "app nativo: a release não tem build para $(uname -s) $(uname -m); use o Hangar pelo navegador"

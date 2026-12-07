@@ -880,6 +880,22 @@ impl Hangar {
         true
     }
 
+    pub(super) fn set_capsule_filter_in_search_preview(&mut self, row: String, filter: capsule_look::CapsuleFilter, cx: &mut Context<Self>) -> bool {
+        let owned = self.search.chat.as_ref().and_then(|c| c.slot.as_ref()).is_some_and(|slot| slot.owns(&row));
+        if self.in_tab_preview || !owned { return false; }
+        self.with_search_slot(cx, |this, cx| this.set_capsule_filter_here(row, filter, cx));
+        true
+    }
+
+    pub(super) fn capsule_reasoning_in_search_preview(&mut self, row: &str, cx: &mut Context<Self>) -> Option<String> {
+        let owned = self.search.chat.as_ref().and_then(|c| c.slot.as_ref()).is_some_and(|slot| slot.owns(row));
+        if self.in_tab_preview || !owned { return None; }
+        let row = row.to_owned();
+        let mut out = String::new();
+        self.with_search_slot(cx, |this, _| out = this.capsule_reasoning_here(&row));
+        Some(out)
+    }
+
     /// A prévia acompanha a escolha: conversa nova monta o pacote e lê o histórico depois da espera; a mesma conversa só
     /// rola até a mensagem nova.
     fn search_sync_chat(&mut self, hit: Option<Hit>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1238,8 +1254,11 @@ impl Hangar {
                                 .text_size(px(10.5)).text_color(theme::muted()).child(tr("sidebar_hidden_badge"))))
                             .when(s.asleep, |el| el.child(div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::inset())
                                 .text_size(px(10.5)).text_color(theme::muted()).child(tr_shared("session_asleep_badge", &[]))))
+                            .children(s.scheduled.as_ref().map(|mark| super::row_pieces::scheduled_badge(format!("search-scheduled-{}", target.id()), mark)))
                             .children(self.work_review_chip(&target.server, &target.name)))
-                        .children(place.map(|c| div().truncate().text_size(px(11.5)).text_color(theme::faint()).child(c)))
+                        // A fase da mudança de máquina no lugar da máquina e da pasta.
+                        .children(self.move_phase(&s).map(|p| self.move_phase_line(&target, p, 11.5, cx))
+                            .or_else(|| place.map(|c| div().truncate().text_size(px(11.5)).text_color(theme::faint()).child(c).into_any_element())))
                         // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
                         .when_some(s.orphaned_from.as_deref(), |el, parent| el.child(div().flex().min_w_0().child(div().min_w_0().truncate().px(px(6.))
                             .rounded_full().bg(theme::inset()).text_size(px(10.5)).text_color(theme::muted())

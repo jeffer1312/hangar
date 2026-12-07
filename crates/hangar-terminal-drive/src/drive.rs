@@ -1664,6 +1664,23 @@ async fn generic_select(
             frame = control.frame(false, false).await?;
             continue;
         }
+        // Pesquisa de feedback inline (`[1] Good  [2] Fine  [3] Bad  [0] Skip`) usa atalho numérico direto.
+        if let Some(selected) = option
+            && control.target.provider == hangar_transcript::Provider::Antigravity
+            && let Some(survey) = hangar_core::terminal_state::agy_inline_feedback_survey(&frame.text)
+            && let Some((key, _)) = survey.options.get(selected - 1)
+        {
+            let key = key.to_string();
+            control.write(&key, true, true).await?;
+            control.pause(SETTLE, true).await?;
+            let after = control.frame(false, true).await?;
+            if after.text.trim().is_empty()
+                || hangar_core::terminal_state::agy_inline_feedback_survey(&after.text).is_some()
+            {
+                return Ok(control.unknown("erro_sem_confirmacao_resposta"));
+            }
+            return Ok(control.reply(RuntimeDisposition::Accepted, json!({"ok":true})));
+        }
         if submit {
             if !multiple_choice(&frame.text) {
                 return Err(failure("other_terminal_submit_unavailable"));

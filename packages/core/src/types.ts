@@ -98,6 +98,8 @@ export interface SessionInfo {
   hidden_from_list?: boolean;
   /** Sem processo vivo; acorda na próxima mensagem. O servidor só manda quando é `true`. */
   asleep?: boolean;
+  /** Tarefa agendada que abriu a sessão ou manda pedidos a ela; só na lista do dono. `next_run_at` nulo: tarefa sem próxima execução. */
+  scheduled?: { task: string; name: string; next_run_at: string | null } | null;
   /** Troca de agente pedida e ainda não concluída; o servidor só manda enquanto existe. */
   handoff?: SessionHandoff | null;
   /** Portas TCP em LISTEN dos processos da sessão, por porta; só na lista do dono, e ausente quando não há. */
@@ -195,6 +197,8 @@ export interface SessionInfo {
   owner?: string | null;
   // Linha vista por convite: `share` = acesso completo, `pair` = par externo só leitura.
   guest_kind?: 'share' | 'pair' | null;
+  // Linha de fora em `pair`: o pedido de acesso completo que eu fiz ao dono.
+  access_request?: 'pending' | 'declined' | null;
   // Pares de fora do grupo desta sessão: `pair_externals` é a lista; `pair_external` é só o
   // primeiro, mantido para cliente antigo. Leia por `pairExternals()`.
   pair_externals?: PairExternal[] | null;
@@ -203,8 +207,8 @@ export interface SessionInfo {
 
 export type PairLevel = 'full' | 'view';
 // `level`: o que esta sessão dá à de fora; `pending`: o par está em `full` e esta sessão ainda
-// não foi liberada (entrou no grupo por agente).
-export interface PairExternal { alias: string; owner: string; session: string; address: string; level: PairLevel; pending: boolean }
+// não foi liberada (entrou no grupo por agente); `requested`: a outra pessoa pediu acesso completo.
+export interface PairExternal { alias: string; owner: string; session: string; address: string; level: PairLevel; pending: boolean; requested?: boolean }
 export type LegacyPairExternal = Pick<PairExternal, 'alias' | 'owner' | 'session'> & Partial<PairExternal>;
 
 // Detalhe do plano (GET /api/sessions/{name}/plan, Task 5): granularidade de Task/Step que o
@@ -326,7 +330,18 @@ export interface SessionHandoff {
   account: string;
   /** Código do motivo, só em `failed`. */
   code?: string | null;
+  /** Presente = mudança de máquina (id que a máquina de destino informa), não troca de agente. */
+  machine?: string | null;
+  move_id?: string | null;
+  move_phase?: MachineMovePhase | null;
+  /** O que a falha não conseguiu desfazer. */
+  not_undone?: string[];
+  /** A máquina de destino não responde durante a abertura: a sessão fica parada aqui. */
+  uncertain?: boolean;
 }
+
+export type MachineMovePhase = 'checking' | 'waiting_idle' | 'parked' | 'packed' | 'sent' | 'opening'
+  | 'closing_source' | 'complete' | 'restoring' | 'rolled_back' | 'failed';
 
 export interface CodexCommand {
   id: string;
@@ -705,6 +720,8 @@ export interface CostsWeekAccount {
   reset_ts: number;
   inicio_ts: number;
   lido_ts: number | null;
+  // Leituras da cota ao longo da semana, [ts, pct]; ausente em servidor antigo.
+  history?: [number, number][];
   uso: CostsWeekSpent;
 }
 

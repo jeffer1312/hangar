@@ -560,7 +560,7 @@ pub fn resolved_for(home: &Path, server_projects: &Path, key: &str, entry: &Entr
         return Err("restore_transcript_missing".into());
     }
     Ok(super::Resolved { spec, warnings: Vec::new(), provider_source: None, initial_prompt: None, remember_provider: false, previous_non_plan: None,
-        resume: Some(conversation), restore: true })
+        resume: Some(conversation), fork: None, restore: true })
 }
 
 pub(super) fn resolve_orphan(home: &Path, projects: &Path, key: &str, entry: &Entry) -> Result<super::Resolved, String> {
@@ -1056,6 +1056,10 @@ pub(crate) const ALREADY_OPEN: &str = "restore_already_open";
 /// O agente que demora fica para a reconferência; a continuação do turno cortado é de quem chama (`continue_later`).
 pub(crate) async fn restore_one(host: &super::server::ServerHost, st: &crate::routes::AppState, program: &std::ffi::OsStr, key: &str, entry: &Entry,
                                 orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
+    // A sessão pode estar viva na outra máquina: nunca as duas.
+    if crate::machine_move::guard::blocks(super::open::OpenHost::home(host), &entry.name) {
+        return Err(crate::machine_move::guard::BUSY.into());
+    }
     let mut result = match release_conversation(st, program, entry).await {
         Ok(()) => reopen(host, st, key, entry, orphan).await,
         Err(code) => Err(code),
@@ -1329,7 +1333,7 @@ mod tests {
             service_tier: None, permission_mode: Some(mode), subagent_model: None, customizations: None, jev: false, code_mode: false, read_only: false,
             worktree: None, creator: None, created_at: 1.0, conversation: Some("c1".into()),
             name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
-            auto_continue_off: false };
+            auto_continue_off: false, scheduled_task: None };
         super::super::record::write(home, &spec).unwrap();
     }
 

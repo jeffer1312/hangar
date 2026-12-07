@@ -11,7 +11,7 @@ import { useCanceledLoadRetry } from './useCanceledLoadRetry';
 import { Icon } from '../../ui/Icon';
 import { INK } from '../../theme/scale';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 function scanMessage(error: FsScanError): string {
   return ({

@@ -11,7 +11,7 @@ import { useSettingsColors } from '../config/colors';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { ACCOUNT_ICON_LABEL, ACCOUNT_ICON_NAME, COLOR_LABEL, MACHINE_ICON_LABEL, MACHINE_ICON_NAME } from './tagVisuals';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type TagTarget =
   | { kind: 'machine'; server: Server }

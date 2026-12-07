@@ -1,13 +1,9 @@
 //! Leitura em voz alta, narração e os consumidores do cliente externo de texto.
-pub use hangar_speech::{SpeechError, config, tts};
+pub use hangar_speech::{
+    SpeechError, body, config, narration, suggestion, text_client, thought, translations, tts,
+};
 pub mod http;
-mod body;
 pub(crate) mod history;
-pub mod text_client;
-pub mod narration;
-pub mod thought;
-pub mod translations;
-pub mod suggestion;
 
 #[derive(Default)]
 pub struct Service {

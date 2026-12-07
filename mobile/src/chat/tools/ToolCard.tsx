@@ -7,7 +7,7 @@ import type { Ferramentas } from '../../stores/aparencia';
 import { Icon } from '../../ui/Icon';
 import { TerminalTool } from './TerminalTool';
 import { DesktopToolCall } from './DesktopToolGroup';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Uma chamada como linha, no desenho escolhido em Aparência › Chamadas de ferramenta:
 // - Árvore: verbo apagado + alvo em mono. Rodando, o nome cru em destaque com "· em execução";

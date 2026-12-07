@@ -12,6 +12,8 @@ pub struct QuotaCache {
     entries: Map<String, Value>,
     /// Só grava o que mudou: cada gravação sincroniza arquivo e pasta, e a consulta comum não muda nada.
     dirty: bool,
+    /// O `ts` da última leitura semanal já gravada no histórico, por linha: gravação sem leitura nova não relê o arquivo.
+    recorded: std::collections::HashMap<String, f64>,
 }
 
 impl QuotaCache {
@@ -23,7 +25,7 @@ impl QuotaCache {
             .unwrap_or_default();
         Self {
             entries,
-            dirty: false,
+            ..Self::default()
         }
     }
 
@@ -224,7 +226,25 @@ impl QuotaCache {
         }
         crate::runtime::queue::atomic_write(path, &serde_json::to_vec(&self.entries)?)?;
         self.dirty = false;
+        // O histórico é só para o gráfico da semana: falhar nele não pode impedir o cache de cotas.
+        let fresh: Vec<_> = self.week_readings().into_iter()
+            .filter(|(id, ts, ..)| self.recorded.get(id).is_none_or(|last| ts > last)).collect();
+        if fresh.is_empty() { return Ok(()); }
+        match hangar_quota_history::record(&hangar_quota_history::path(path), &fresh, super::now()) {
+            Ok(()) => self.recorded.extend(fresh.into_iter().map(|(id, ts, ..)| (id, ts))),
+            Err(error) => tracing::warn!(code = "quota_history_write_failed", %error, "histórico da cota semanal não gravado"),
+        }
         Ok(())
+    }
+
+    /// As leituras boas da janela de 7 dias: `(id, ts, pct, reset_ts)`.
+    fn week_readings(&self) -> Vec<(String, f64, f64, f64)> {
+        self.entries.iter().filter_map(|(id, entry)| {
+            let quota = &entry["cota"];
+            if quota["estado"] != "lida" { return None; }
+            let (pct, reset_ts) = hangar_quota_history::week_window(quota)?;
+            Some((id.clone(), quota["ts"].as_f64()?, pct, reset_ts))
+        }).collect()
     }
 }
 

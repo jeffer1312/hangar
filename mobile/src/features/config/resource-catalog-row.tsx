@@ -2,7 +2,7 @@ import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { ResourceCatalogItem } from '@hangar/core';
 import { useSettingsColors } from './colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function catalogSummary(item: ResourceCatalogItem) {
   const key = ('resource_summary_' + item.name.replaceAll('-', '_')) as keyof typeof m;

@@ -8,6 +8,7 @@
 mod account;
 mod client;
 mod error;
+mod orgs;
 mod redeem;
 mod sync_login;
 mod transport;
@@ -21,10 +22,14 @@ mod tests;
 
 pub use account::{
     AccountDevice, AccountEmail, AccountSession, ConnectMachine, DeviceKey, DeviceStatus, MachineRegistration, NameLookup, SignInResult,
-    install_code, normalize_name, valid_guest_user,
+    derive_hook_host, install_code, normalize_name, valid_guest_user,
 };
 pub use client::{CONNECT_SERVICE_URL, ConnectClient};
 pub use error::{Code, Error};
+pub use orgs::{
+    CreatedOrgSessionInvite, NewOrgSessionInvite, OrgInfo, OrgJoinInvite, OrgMember, OrgMembersResponse,
+    OrgProfile, OrgSessionInvite, OrgSessionInviteLink, OrgSessionInvitesResponse, OrgSummary,
+};
 pub use redeem::MachineEntry;
 pub use sync_login::VaultServer;
 pub use transport::{Method, ReqwestTransport, Request, Response, Transport};

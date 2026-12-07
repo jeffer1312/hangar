@@ -1,21 +1,21 @@
 // @vitest-environment happy-dom
-import { act, createElement, useImperativeHandle, type ComponentProps, type ReactNode, type Ref } from 'react';
+import { act, createElement, memo, useImperativeHandle, type ComponentProps, type ReactNode, type Ref } from 'react';
 import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import type { LegendListRef } from '@legendapp/list/react-native';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, configureLocale, type ChatEvent, type OrqEntry, type SessionInfo } from '@hangar/core';
-import { overwriteGetLocale } from '../paraglide/runtime';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { MessageList } from './MessageList';
 import { chatStore, _resetChatsForTests } from '../stores/chat';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 overwriteGetLocale(() => 'pt');
 configureLocale({ getLocale: () => 'pt' });
-vi.mock('../paraglide/messages', async (original) => ({
-  ...await original<typeof import('../paraglide/messages')>(),
+vi.mock('@hangar/core/src/paraglide/messages', async (original) => ({
+  ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
   ...Object.fromEntries(
     ('native_delivery_failed native_delivery_unproved native_queue_held native_no_safe_delivery native_delivering native_queued '
       + 'native_queue_discard msg_nao_chegou_reenvie msg_aria_mensagens chat_servidor_removido')
@@ -68,10 +68,13 @@ type ListProps = {
   onContentSizeChange?: (width: number, height: number) => void;
   onStartReached?: () => void;
 };
-const list = vi.hoisted(() => ({ render: vi.fn(), data: vi.fn(), alignment: vi.fn(), props: vi.fn<(props: ListProps) => void>(),
+const list = vi.hoisted(() => ({ memoRows: false, render: vi.fn(), data: vi.fn(), alignment: vi.fn(), props: vi.fn<(props: ListProps) => void>(),
   scrollToEnd: vi.fn<LegendListRef['scrollToEnd']>(), geometry: {} as Partial<ReturnType<LegendListRef['getState']>> }));
-vi.mock('@legendapp/list/react-native', () => ({
-  LegendList: (props: ListProps) => {
+vi.mock('@legendapp/list/react-native', () => {
+  // Como o real, com `list.memoRows`: a linha só é redesenhada quando o item muda.
+  type RowProps = { item: { id: string }; renderItem: ListProps['renderItem'] };
+  const Row = memo(({ item, renderItem }: RowProps) => renderItem({ item }), (a, b) => a.item === b.item);
+  return { LegendList: (props: ListProps) => {
     const { data, renderItem, ListFooterComponent, alignItemsAtEnd, ref } = props;
     useImperativeHandle(ref, () => ({ scrollToEnd: list.scrollToEnd, getState: () => list.geometry }));
     list.props(props);
@@ -79,9 +82,11 @@ vi.mock('@legendapp/list/react-native', () => ({
     list.data(data);
     list.alignment(alignItemsAtEnd);
     return createElement('div', null,
-      ...data.map((item) => createElement('div', { key: item.id, 'data-row': item.id }, renderItem({ item }))), ListFooterComponent);
-  },
-}));
+      ...data.map((item) => createElement('div', { key: item.id, 'data-row': item.id },
+        list.memoRows ? createElement(Row, { item, renderItem }) : renderItem({ item }))),
+      ListFooterComponent);
+  } };
+});
 
 type Props = ComponentProps<typeof MessageList>;
 const session = { name: 'sess', provider: 'claude', headless: false } as SessionInfo;
@@ -102,6 +107,7 @@ const discardButtons = (container: HTMLElement) => [...container.querySelectorAl
 
 beforeEach(() => {
   appearance.ferramentas = undefined;
+  list.memoRows = false;
   list.render.mockClear();
   list.data.mockClear();
   list.alignment.mockClear();
@@ -716,4 +722,29 @@ it('letras só na última resposta, com o turno encerrado e campo para responder
   expect(lettered({ canQuote: true, stateEvent: { session: 'sess', state: 'idle' } })).toEqual(['a2']);
   expect(lettered({ canQuote: true })).toEqual([]);
   expect(lettered({ canQuote: false, stateEvent: { session: 'sess', state: 'idle' } })).toEqual([]);
+});
+
+it('letras aparecem quando o turno acaba ou o campo chega com a lista já montada', () => {
+  list.memoRows = true;
+  const events: ChatEvent[] = [{ id: 'a1', kind: 'assistant_msg', text: 'Qual?\nA) Um\nB) Dois' }];
+  const idle = { session: 'sess', state: 'idle' } as const;
+  const shown = (container: HTMLElement) => [...container.querySelectorAll('[data-lettered]')].map((el) => el.getAttribute('data-lettered'));
+  const { container, root } = mount(createElement(MessageList, props(events, { canQuote: true })));
+  expect(shown(container)).toEqual([]);
+  act(() => root.render(createElement(MessageList, props(events, { canQuote: true, stateEvent: idle }))));
+  expect(shown(container)).toEqual(['a1']);
+  act(() => root.render(createElement(MessageList, props(events, { canQuote: false, stateEvent: idle }))));
+  expect(shown(container)).toEqual([]);
+  act(() => root.render(createElement(MessageList, props(events, { canQuote: true, stateEvent: idle }))));
+  expect(shown(container)).toEqual(['a1']);
+});
+
+it('aviso da fila acompanha o problema da sessão com a linha já desenhada', () => {
+  list.memoRows = true;
+  const events = [event()];
+  const working = (problema?: string) => props(events, { stateEvent: { session: 'sess', state: 'working', problema } });
+  const { container, root } = mount(createElement(MessageList, working()));
+  expect(container.textContent).not.toContain('native_no_safe_delivery');
+  act(() => root.render(createElement(MessageList, working('terminal_input_no_safe_delivery'))));
+  expect(container.textContent).toContain('native_no_safe_delivery');
 });

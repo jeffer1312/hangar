@@ -98,7 +98,7 @@ impl Request {
     }
 }
 
-fn current_source(current:&Current,env:&crate::accounts::environment::AccountEnvironment) -> PathBuf {
+pub(super) fn current_source(current:&Current,env:&crate::accounts::environment::AccountEnvironment) -> PathBuf {
     match &current.life {
         Life::Terminal {target} => PathBuf::from(&target.transcript),
         Life::Antigravity {transcript,..} => transcript.clone(),
@@ -470,6 +470,7 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         description_auto_done: false,
         hooks_off: false,
         auto_continue_off: false,
+        scheduled_task: None,
     }
 }
 
@@ -513,6 +514,7 @@ pub(super) fn kimi_spec_from_info(
         description_auto_done: false,
         hooks_off: false,
         auto_continue_off: false,
+        scheduled_task: None,
     }
 }
 
@@ -1397,25 +1399,41 @@ impl RuntimeRegistry {
     async fn transfer_queue_empty(&self, name: &str, key: &str, held: bool) -> Result<(), TransferError> {
         let queue = self.codex_environment().claude_base.join(".hangar-queue");
         let (state, _) = super::super::codex_terminal::queue_files(&queue, key);
-        let rows = match super::super::queue::read_replaced(&state) {
-            Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
-                .map_err(|_| error("session_transfer_queue_pending"))?["rows"]
-                .clone(),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let path = queue.join(format!("{name}.jsonl"));
-                match std::fs::read_to_string(path) {
-                    Ok(raw) => Value::Array(
-                        raw.lines()
-                            .map(serde_json::from_str)
-                            .collect::<Result<Vec<Value>, _>>()
-                            .map_err(|_| error("session_transfer_queue_pending"))?,
-                    ),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!([]),
-                    Err(_) => return Err(error("session_transfer_queue_pending")),
-                }
+        let name = name.to_owned();
+        let rows = tokio::task::spawn_blocking(move || {
+            match super::super::queue::load_state_sqlite(&state) {
+                Ok(Some(loaded)) => return Ok(Value::Array(loaded.rows)),
+                Err(_) => return Err(error("session_transfer_queue_pending")),
+                Ok(None) => {}
             }
-            Err(_) => return Err(error("session_transfer_queue_pending")),
-        };
+            // Ausência confirmada no SQLite: tenta o JSON legado (completo ou parcial com `rows`) e só então a projeção.
+            match super::super::queue::read_replaced(&state) {
+                Ok(raw) => {
+                    let parsed: Value = serde_json::from_slice(&raw)
+                        .map_err(|_| error("session_transfer_queue_pending"))?;
+                    parsed
+                        .get("rows")
+                        .cloned()
+                        .ok_or_else(|| error("session_transfer_queue_pending"))
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let path = queue.join(format!("{name}.jsonl"));
+                    match std::fs::read_to_string(path) {
+                        Ok(raw) => Ok(Value::Array(
+                            raw.lines()
+                                .map(serde_json::from_str)
+                                .collect::<Result<Vec<Value>, _>>()
+                                .map_err(|_| error("session_transfer_queue_pending"))?,
+                        )),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!([])),
+                        Err(_) => Err(error("session_transfer_queue_pending")),
+                    }
+                }
+                Err(_) => Err(error("session_transfer_queue_pending")),
+            }
+        })
+        .await
+        .map_err(|_| error("session_transfer_queue_pending"))??;
         if rows
             .as_array()
             .ok_or_else(|| error("session_transfer_queue_pending"))?
@@ -1651,7 +1669,7 @@ impl RuntimeRegistry {
 }
 
 impl RuntimeRegistry {
-    async fn transfer_current(&self, name:&str) -> Result<Current,RuntimeError> {
+    pub(super) async fn transfer_current(&self, name:&str) -> Result<Current,RuntimeError> {
         use super::super::gateway::EntryHandle;
         let Some(open) = self.writable(name).await else {
             return self.claude_current(name,BusyCheck::Refuse,false).await;

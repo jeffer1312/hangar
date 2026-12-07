@@ -6,7 +6,7 @@ use axum::{Router, body::Body, extract::{Path as UrlPath, RawQuery}, http::Heade
 use futures_util::future::BoxFuture;
 use remote::{Remote, RemoteError, UseStart, WaitStatus};
 use serde_json::{Value, json};
-use std::{net::SocketAddr, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Instant};
+use std::{net::SocketAddr, sync::{Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
 use wire::{AskReq, UseKind, UseReq, WAIT_HOLD};
 
 const VALUE: &str = "valor-da-dona-K7q";
@@ -34,10 +34,9 @@ async fn serve_app(app: Router) -> SocketAddr {
     addr
 }
 
-/// Porta que ninguém escuta: a dona fora do ar.
+/// Porta que ninguém escuta: a porta 1 não é sorteada em bind `:0`, sem corrida TOCTOU.
 fn closed_port() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap()
+    SocketAddr::from(([127, 0, 0, 1], 1))
 }
 
 fn peers_file(dir: &std::path::Path, addr: SocketAddr) -> std::path::PathBuf {
@@ -55,6 +54,9 @@ fn use_req(entry: &str) -> UseReq {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn wait_rides_a_real_25s_hold_then_gets_the_value() {
+    assert!(crate::groups::peers::LONG_POLL_TIMEOUT > WAIT_HOLD,
+        "prazo longo do peer ({:?}) precisa passar do WAIT_HOLD ({WAIT_HOLD:?})", crate::groups::peers::LONG_POLL_TIMEOUT);
+    let hold = Duration::from_millis(200);
     let calls = Arc::new(AtomicU32::new(0));
     let seen = calls.clone();
     let app = Router::new().route("/api/vault/requests/{id}/wait", get(move |UrlPath(id): UrlPath<String>, headers: HeaderMap| {
@@ -62,7 +64,7 @@ async fn wait_rides_a_real_25s_hold_then_gets_the_value() {
         async move {
             if id != "abc123" || !authorized(&headers) { return js(400, json!({"detail": {"code": "teste_pedido_errado"}})); }
             if calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                tokio::time::sleep(WAIT_HOLD).await;
+                let _ = tokio::time::timeout(hold, std::future::pending::<()>()).await;
                 return js(200, json!({"status": "pending"}));
             }
             js(200, json!({"status": "allowed", "value": VALUE}))
@@ -70,12 +72,11 @@ async fn wait_rides_a_real_25s_hold_then_gets_the_value() {
     }));
     let addr = serve_app(app).await;
     let dir = tempfile::tempdir().unwrap();
-    let peers = peers_for(dir.path(), addr);
+    // Prazo curto (80 ms) < espera da dona (200 ms) < prazo longo (5 s): prova que `wait` usa o cliente longo.
+    let peers = peers_for(dir.path(), addr).with_secret_timeouts(Duration::from_millis(80), Duration::from_secs(5));
     let remote = Remote { peers: &peers, owner: "lab" };
-    let start = Instant::now();
     let first = remote.wait("abc123").await;
     assert!(matches!(first, Ok(WaitStatus::Pending)), "{:?}", first.err());
-    assert!(start.elapsed() >= WAIT_HOLD, "a dona segurou de verdade e o cliente não desistiu antes");
     match remote.wait("abc123").await {
         Ok(WaitStatus::Allowed(value)) => assert_eq!(value.as_str(), VALUE),
         other => panic!("esperava allowed: {:?}", other.err()),

@@ -10,7 +10,7 @@ import { Screen } from '../src/ui/Screen';
 import { HeaderBack, useGlassHeader } from '../src/ui/glassHeader';
 import { AssistantBubble } from '../src/chat/AssistantBubble';
 import { UserBubble } from '../src/chat/UserBubble';
-import * as m from '../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const EDGES: Edge[] = ['bottom', 'left', 'right'];
 const IOS = Platform.OS === 'ios';

@@ -26,11 +26,23 @@ pub const COMPOSER_GIT: &str = "composer-git";
 pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
 pub const LIMIT_SWITCH: &str = "settings-limit-switch";
 pub const SCHEDULED_TASKS: &str = "scheduled-tasks";
+/// O selo de relógio da linha ou aba de sessão de tarefa agendada (o da última desenhada).
+pub const SCHEDULED_BADGE: &str = "scheduled-badge";
+/// O filtro de máquina da tela Tarefas agendadas; só existe com mais de uma máquina.
+pub const SCHEDULED_MACHINES: &str = "scheduled-machine-filter";
 pub const PICK_ELEMENT: &str = "browser-pick";
 /// A faixa de abas do navegador da sessão.
 pub const BROWSER_TABS: &str = "browser-tabs";
 /// O botão de downloads da barra do navegador.
 pub const BROWSER_DOWNLOADS: &str = "browser-downloads";
+/// A linha "O agente usa" da aba Navegador, em sessão de outra máquina.
+pub const BROWSER_USE: &str = "browser-use";
+/// O botão de destacar o navegador em janela própria.
+pub const BROWSER_POPOUT: &str = "browser-popout";
+/// O ícone de convites da Empresa na barra do topo (só com convite pendente).
+pub const TOPBAR_COMPANY_INVITES: &str = "topbar-company-invites";
+/// O selo "pessoa · nível" do par de fora no cabeçalho da conversa.
+pub const PAIR_ACCESS: &str = "pair-access";
 /// O ícone de Revisões (PR e MR) na barra do topo.
 pub const TOPBAR_REVIEWS: &str = "topbar-reviews";
 /// A aba Revisão do painel lateral: só existe na sessão com revisão do trabalho.
@@ -58,11 +70,30 @@ pub const CODEX_HOOKS: &str = "codex-hooks";
 pub const COSTS_WEEK: &str = "costs-week-limit";
 /// A pílula da conta do Google na conversa nova do Antigravity; só existe com uma conta adicional.
 pub const CREATE_AGY_ACCOUNT: &str = "create-agy-account";
+/// O ícone vivo da marca do Hangar (anéis de memória e CPU do PC), que abre o popover de saúde.
+pub const HEALTH_ICON: &str = "hangar-health";
+/// O trilho das máquinas à esquerda do popover de saúde; só existe com duas máquinas ou mais.
+pub const HEALTH_MACHINES: &str = "hangar-health-machines";
+/// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
+pub const COMPANY: &str = "settings-company";
+/// A entrada Webhooks em Configurações (URLs públicas fixas pelo Hangar Connect e inspetor ao vivo).
+pub const WEBHOOKS: &str = "settings-webhooks";
+/// "Telas · N" com o interruptor dos prints de antes e depois, no painel Contexto › Repositório.
+pub const VISUAL_SCREENS: &str = "visual-screens";
+/// O primeiro cartão de mod da aba Contexto que abre a tela grande.
+pub const CONTEXT_CARD: &str = "context-card";
+/// A fase da mudança de máquina na linha da sessão; só existe enquanto uma sessão muda de máquina.
+pub const MACHINE_MOVE: &str = "session-machine-move";
 
+/// A galeria de temas da Aparência.
+pub const THEMES_GALLERY: &str = "settings-themes";
+/// A seção "Encontradas nos seus agentes" da página Integrações; só registra com algum MCP achado.
+pub const INTEGRATIONS_FOUND: &str = "settings-integrations-found";
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, TOPBAR_REVIEWS,
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
-    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK];
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, WEBHOOKS, CONTEXT_CARD, VISUAL_SCREENS, THEMES_GALLERY,
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

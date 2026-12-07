@@ -2738,6 +2738,15 @@ impl Window {
         for refinement in &self.text_style_stack {
             style.refine(refinement);
         }
+        // Ajuste do Hangar: o texto da janela inteira cresce o mesmo tanto, com a entrelinha fixa junto.
+        let offset = text_offset();
+        if offset != 0. {
+            let rem = self.rem_size();
+            style.font_size = crate::AbsoluteLength::Pixels(style.font_size.to_pixels(rem) + crate::px(offset));
+            if let crate::DefiniteLength::Absolute(length) = style.line_height {
+                style.line_height = crate::DefiniteLength::Absolute(crate::AbsoluteLength::Pixels(length.to_pixels(rem) + crate::px(offset)));
+            }
+        }
         style
     }
 
@@ -10930,3 +10939,16 @@ mod inspector_tests {
         .expect("closed inspector has no bookkeeping and no style overrides");
     }
 }
+
+/// Ajuste do Hangar: pixels somados a todo texto (`Window::text_style`), com a entrelinha fixa junto.
+static TEXT_OFFSET: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Pixels somados a todo texto de todas as janelas; vale no próximo quadro.
+pub fn set_text_offset(offset: f32) { TEXT_OFFSET.store(offset.to_bits(), std::sync::atomic::Ordering::Relaxed); }
+
+/// O deslocamento em uso.
+pub fn text_offset() -> f32 { f32::from_bits(TEXT_OFFSET.load(std::sync::atomic::Ordering::Relaxed)) }
+
+/// Um tamanho lido de `text_style()` (já com o deslocamento) devolvido a `with_text_style`/`text_size`: sem tirar o
+/// deslocamento, a próxima leitura o soma de novo e o texto fica maior que a medida feita com ele.
+pub fn without_text_offset(size: Pixels) -> Pixels { size - px(text_offset()) }

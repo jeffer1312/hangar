@@ -9,7 +9,7 @@ import { Pill } from '../../src/features/config/PageHeader';
 import { Segmented } from '../../src/features/config/Segmented';
 import { useSettingsColors } from '../../src/features/config/colors';
 import { FIELDS, textOf, useServerConfig, type ServerConfig } from '../../src/features/config/serverConfig';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const message = (e: unknown) => (e instanceof Error && e.message ? e.message : m.erro_desconhecido());
 

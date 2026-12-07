@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { VoiceBars } from './VoiceBars';
 import type { LiveVoiceView } from './LiveVoiceSheet';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface LiveVoiceButtonProps {
   phase: LiveVoiceView['phase'];

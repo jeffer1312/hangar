@@ -77,6 +77,7 @@ named_enum!(Event {
     SendAck => "send_ack",
     ServerStartupStep => "server_startup_step",
     LinkReturn => "link_return",
+    MachineMove => "machine_move",
 });
 
 named_enum!(
@@ -217,15 +218,15 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 /// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
 pub const MOBILE_SCREENS: &[&str] = &[
     "archive", "config", "config.advanced", "config.aparencia", "config.attachments", "config.atualizacoes",
-    "config.cofre", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
+    "config.cofre", "config.company", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
     "config.jev", "config.limit-switch", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
     "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
     "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
-    "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.whatsapp",
+    "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.webhooks", "config.whatsapp",
     "config.worktrees", "connect", "convite", "costs", "create", "home", "importar", "login", "reviews",
     "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
-    "s.files", "s.git", "s.loop", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
+    "s.files", "s.git", "s.loop", "s.machine-move", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
     "s.terminal", "s.work-review", "search", "search-point", "startup", "stats", "update-confirm", "whats-new",
 ];
 
@@ -250,6 +251,30 @@ pub const LINK_RETURNS: &[&str] = &[
     "delivered", "maybe_delivered", "notice_rate_limited", "notice_no_answer", "notice_unchecked", "turn_unknown", "too_old",
     "api_error", "no_transcript", "history_failed", "refused", "unreachable",
 ];
+
+dim_enum!(
+    /// Como andou uma mudança de sessão para outra máquina (`machine_move`), contada em A.
+    MoveResult {
+        Requested => "requested", Completed => "completed", Refused => "refused", Failed => "failed", Undone => "undone",
+        BackHere => "back_here",
+    }
+);
+
+/// Etapa em que a mudança falhou: as fases de A e as etapas de B que voltam no erro dele.
+pub const MOVE_STAGES: &[&str] = &[
+    "checking", "waiting_idle", "parked", "packed", "sent", "opening", "restoring", "recovery", "target",
+    "package", "clone", "name", "git", "resolve", "conversation", "open", "envelope", "queue",
+];
+/// Como a conversa foi: inteira (`native`) ou só o resumo (`summary`).
+pub const MOVE_CONVERSATIONS: &[&str] = &["native", "summary"];
+/// Códigos da mudança fora do `machine_move_*` de `SERVER_CODES`.
+const MOVE_CODES: &[&str] = &["session_transfer_busy", "session_transfer_gate_unavailable"];
+
+/// O código de recusa ou falha da mudança; fora das listas sai `other`.
+pub fn move_code(code: &str) -> Code {
+    let listed = Code::known(code, SERVER_CODES);
+    if listed == Code::OTHER { Code::known(code, MOVE_CODES) } else { listed }
+}
 
 dim_enum!(PeerKind {
     Lan => "lan", Tailscale => "tailscale", Connect => "connect", Public => "public", Disabled => "disabled",
@@ -864,7 +889,7 @@ pub const MCP_CAUSES: &[&str] = &[
     "desktop_registry_unreadable", "desktop_app_restarting", "desktop_app_closed", "desktop_app_dead", "desktop_app_unreachable",
     "desktop_app_timeout", "browser_not_open", "browser_not_ready", "browser_paused", "browser_verb_refused", "jev_off", "jev_unconfigured",
     "browser_host_none", "browser_host_stale", "browser_host_not_allowed", "browser_host_gone", "browser_host_timeout",
-    "browser_host_verb_unsupported", "browser_host_app_outdated",
+    "browser_host_verb_unsupported", "browser_host_app_outdated", "browser_host_lost", "browser_host_pinned",
     "page_gone", "browser_starting", "browser_start_failed", "app_closing", "app_no_answer", "cdp_closed", "dialog_open",
     "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
     "browser_picking", "cdp_error", "input_not_delivered", "focus_not_editable", "eval_timeout", "eval_exception", "navigation_failed", "no_frame",
@@ -903,7 +928,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
-    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception",
+    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
@@ -1121,6 +1146,20 @@ mod tests {
     }
 
     #[test]
+    fn machine_move_values_pass_only_through_their_lists() {
+        assert_eq!(Event::parse("machine_move"), Some(Event::MachineMove));
+        assert_eq!(MoveResult::parse("back_here"), Some(MoveResult::BackHere));
+        assert_eq!(Code::known("opening", MOVE_STAGES).as_str(), "opening");
+        assert_eq!(Code::known("clone", MOVE_STAGES).as_str(), "clone", "etapa de B que volta no erro dele");
+        assert_eq!(Code::known("/home/x/projeto", MOVE_STAGES), Code::OTHER);
+        assert_eq!(Code::known("summary", MOVE_CONVERSATIONS).as_str(), "summary");
+        assert_eq!(Code::known("resumo", MOVE_CONVERSATIONS), Code::OTHER);
+        assert_eq!(move_code("machine_move_package_too_big").as_str(), "machine_move_package_too_big");
+        assert_eq!(move_code("session_transfer_busy").as_str(), "session_transfer_busy");
+        assert_eq!(move_code("nb recusou: nome em uso"), Code::OTHER);
+    }
+
+    #[test]
     fn open_steps_follow_the_diary_names() {
         assert_eq!(OpenStep::from_diary("criar_terminal"), OpenStep::CreateTerminal);
         assert_eq!(OpenStep::from_diary("confiar_pasta"), OpenStep::TrustFolder);
@@ -1186,6 +1225,8 @@ mod tests {
         names.extend(API_ROUTES.iter().map(|(_, code)| *code));
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);
+        names.extend(MoveResult::ALL.iter().map(|v| v.as_str()));
+        names.extend([MOVE_STAGES, MOVE_CONVERSATIONS, MOVE_CODES].concat());
         names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS, VOICE_ENDS, MOBILE_SCREENS, PSMUX_MISMATCHES, BROWSER_VERBS].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));

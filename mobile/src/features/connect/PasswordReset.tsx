@@ -7,7 +7,7 @@ import { Notice, useMachineAction } from '../machines/parts';
 import { useConnect } from './connectStore';
 import { validCode } from './EmailCodeStep';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** "Esqueci a senha": pede o código pelo nome ou e-mail e troca a senha com ele; a conta abre como num login. */
 export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: string; onBack: () => void; onDone: () => void }) {

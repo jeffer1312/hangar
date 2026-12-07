@@ -20,7 +20,7 @@ import { chatStore } from '../stores/chat';
 import { useServers } from '../stores/servers';
 import { useMods } from '../stores/mods';
 import { toast } from '../ui/Toast';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface PluginTreeProps {
   node: Node;

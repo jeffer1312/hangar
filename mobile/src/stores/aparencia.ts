@@ -276,6 +276,43 @@ function reaplicarMaterial() {
   aplicarMaterial(useAparencia.getState(), { reduzir: reduzirTransparencia, escalaTexto: tabletTextScale });
 }
 
+function readInitialState() {
+  return {
+    tema: ler(),
+    idioma: lerIdioma(),
+    pensamentoTools: lerPensamento(),
+    agrupar: lerAgrupar(),
+    organizar: lerOpcao(K_ORGANIZAR, ORGANIZAR, 'sessions'),
+    sessionOrder: lerOpcao(K_SESSION_ORDER, SESSION_ORDERS, 'auto'),
+    manualOrder: readManualOrder(),
+    homeScreen: lerOpcao(K_HOME_SCREEN, HOME_SCREENS, 'sessions'),
+    fundo: lerFundo(),
+    imagemUri: papelNaPastaAtual(prefs.getString(K_IMAGEM) ?? null),
+    panelAlpha: lerAlpha(K_PANEL, PANEL_PADRAO, PANEL_MIN),
+    surfaceAlpha: lerAlpha(K_SURFACE, 1, 0),
+    acento: lerAcento(),
+    efeito: lerEfeito(),
+    efeitoImagem: null,
+    efeitoProcessando: false,
+    paleta: lerOpcao(K_PALETA, PALETAS, 'classic'),
+    tinta: lerFaixa(K_TINTA, 0, 3, 0),
+    forcaTinta: lerFaixa(K_FORCA_TINTA, 0.05, 1, FORCA_TINTA_PADRAO),
+    leitura: lerOpcao(K_LEITURA, LEITURAS, 'auto'),
+    solidezFolha: lerFaixa(K_SOLIDEZ_FOLHA, 0, 1, SOLIDEZ_FOLHA_PADRAO),
+    contraste: lerFaixa(K_CONTRASTE, 0, 1, CONTRASTE_PADRAO),
+    conversa: lerConversa(),
+    ferramentas: lerOpcao(K_FERRAMENTAS, FERRAMENTAS, 'tree'),
+    tarefas: lerBool(K_TAREFAS, false),
+    graficoTabela: lerBool(K_GRAFICO, true),
+    destaquePergunta: lerOpcao(K_DESTAQUE_PERGUNTA, DESTAQUES, 'accent'),
+    answerButtons: lerOpcao(K_ANSWER_BUTTONS, ANSWER_BUTTONS, 'prominent'),
+  };
+}
+
+let resetAparenciaImpl: () => void = () => {};
+/** Relê as preferências do MMKV em testes, cancelando qualquer escrita coalescida pendente. */
+export function _reloadAparenciaForTests(): void { resetAparenciaImpl(); }
+
 export const useAparencia = create<Aparencia>((set, get) => {
   // Um apply por tick: arrastar um slider dispara um setter por quadro, e cada apply é uma escrita
   // no MMKV mais dois updateTheme (re-render da árvore inteira). O estado muda na hora — a tela
@@ -283,6 +320,11 @@ export const useAparencia = create<Aparencia>((set, get) => {
   // levanta deixa a fila intacta pro tick seguinte, em vez de persistir o que não pintou.
   const aGravar: Array<() => void> = [];
   let agendado: ReturnType<typeof setTimeout> | null = null;
+  resetAparenciaImpl = () => {
+    if (agendado) { clearTimeout(agendado); agendado = null; }
+    aGravar.length = 0;
+    set(readInitialState());
+  };
   const material = (patch: Partial<Aparencia>, gravar: () => void) => {
     set(patch);
     aGravar.push(gravar);
@@ -332,7 +374,7 @@ export const useAparencia = create<Aparencia>((set, get) => {
         material({ imagemUri: destino, fundo: 'image' }, () => { prefs.set(K_IMAGEM, destino); prefs.set(K_FUNDO, 'image'); });
       } catch {
         // Imports tardios: o store roda em teste de node, e Toast + mensagens arrastam a UI inteira.
-        const [{ toast }, m] = await Promise.all([import('../ui/Toast'), import('../paraglide/messages')]);
+        const [{ toast }, m] = await Promise.all([import('../ui/Toast'), import('@hangar/core/src/paraglide/messages')]);
         toast.erro(m.aparencia_fundo_erro_copia());
       }
     },

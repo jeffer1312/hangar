@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { SettingsList } from '../../ui/SettingsList';
 import { Icon, type IconName } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { PillAction } from './QuietPill';
 import { superficie } from '../../theme/superficie';
 

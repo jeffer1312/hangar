@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Cartão informativo da telemetria ligada pelo padrão: aparece uma vez, na abertura, e as duas
 // respostas marcam o cartão como visto. Fechar sem tocar (voltar do Android) não grava: ele volta.

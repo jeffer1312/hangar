@@ -9,7 +9,7 @@ import { Notice } from '../../src/features/machines/parts';
 import { ReopenBanner, shortDate, useLiveClaudeCount } from '../../src/features/plugins/parts';
 import { pluginsErrorText, runPluginAction, usePlugins } from '../../src/features/plugins/store';
 import { useServers } from '../../src/stores/servers';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const fmt = (n: number) => n.toLocaleString(intlLocale());
 

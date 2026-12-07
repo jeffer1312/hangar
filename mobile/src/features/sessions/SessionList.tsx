@@ -31,6 +31,7 @@ import {
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
+import { beginVisualRename } from '../visual/entries';
 import { HangarMark } from '../../ui/HangarMark';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
@@ -58,7 +59,8 @@ import { OutboxRequests } from '../whatsapp/OutboxRequests';
 import { useNoticeClock } from './useNoticeClock';
 import { RenameSheet } from './RenameSheet';
 import { WorktreeSheet } from '../worktrees/WorktreeSheet';
-import * as m from '../../paraglide/messages';
+import { moveMachines } from '../machineMove/machines';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
 import { anchorsScrolled, reportTourAction, setHomeRows } from '../tour/anchors';
 import { superficie } from '../../theme/superficie';
@@ -171,10 +173,20 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     onClose();
     router.push(`/s/${s.serverId}/${s.name}/git` as never);
   }, [router, onClose]);
+  const abrirMudanca = useCallback((s: AggSession) => {
+    onClose();
+    router.push(`/s/${encodeURIComponent(s.serverId)}/${encodeURIComponent(s.name)}/machine-move` as never);
+  }, [router, onClose]);
+  // Mudar de máquina pede outra máquina do dono no app.
+  const temOutraMaquina = useMemo(() => moveMachines(savedTodos).length > 1, [savedTodos]);
   // O chip da revisão decide pelo celular, sem abrir a conversa.
   const openReview = useCallback((s: AggSession) => {
     onClose();
     router.push(`/s/${encodeURIComponent(s.serverId)}/${encodeURIComponent(s.name)}/work-review` as never);
+  }, [router, onClose]);
+  const openScheduled = useCallback((s: AggSession) => {
+    onClose();
+    router.push(`/config/scheduled-tasks?server=${encodeURIComponent(s.serverId)}` as never);
   }, [router, onClose]);
   // Convite fica de fora: o backend recusa worktrees ao convidado.
   const proprios = useMemo(() => new Set(servers.filter((x) => !x.invite).map((x) => x.id)), [servers]);
@@ -278,13 +290,16 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       setRenomeando(null);
       if (!s) return;
       comServidor(s, () => {
+        const finishVisualRename = beginVisualRename(s.serverId, s.name);
         // o backend sanitiza o nome — mostra o que ficou, não o que foi digitado
         renameSession(s.name, novo)
           .then((r) => {
             toast.ok(r.name);
             useAparencia.getState().renameInOrder(pickKey(s.serverId, s.name), pickKey(s.serverId, r.name));
+            finishVisualRename(r.name);
           })
-          .catch((e: unknown) => toast.erro(mensagemDe(e)));
+          .catch((e: unknown) => toast.erro(mensagemDe(e)))
+          .finally(() => finishVisualRename());
       });
     },
     [comServidor, renomeando],
@@ -479,6 +494,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     }
     return null;
   }, [conversas, sections, proprios]);
+  // A dica do relógio aponta só a primeira linha de tarefa agendada desenhada.
+  const firstScheduled = useMemo(() => {
+    for (const s of sections) for (const r of s.data) if (r.scheduled) return pickKey(r.serverId, r.name);
+    return null;
+  }, [sections]);
   // O tour conta as linhas que esta lista desenha: as seções já trazem só o que aparece (grupo recolhido é a cabeça dele).
   const drawnRows = useMemo(() => sections.reduce((n, section) => n + section.data.length, 0), [sections]);
   useEffect(() => {
@@ -661,7 +681,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         </Pressable>
       ) : <View style={styles.ativo} />}
       <Pressable onPress={openCosts} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.nav_custos()}>
-        <Icon name="ChartNoAxesCombined" size={20} color={theme.tokens.text.secondary} />
+        <Icon name="CircleDollarSign" size={20} color={theme.tokens.text.secondary} />
       </Pressable>
       <Pressable onPress={() => router.push('/reviews' as never)} style={styles.icone} accessibilityRole="button" accessibilityLabel={m.native_review_title()}>
         <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />
@@ -750,6 +770,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               mostrarServidor={todos.length > 1 && (modo !== 'server' || section.id.startsWith('state:') || item.serverId !== section.id)}
               onPress={abrir}
               onGit={abrirGit}
+              onMachineMove={temOutraMaquina && proprios.has(item.serverId) && !item.outside ? abrirMudanca : undefined}
               onWorkReview={proprios.has(item.serverId) && !item.outside ? openReview : undefined}
               onExcluir={excluir}
               onRenomear={setRenomeando}
@@ -763,6 +784,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               onPair={proprios.has(item.serverId) || item.outside ? fazerPar : undefined}
               onHidden={proprios.has(item.serverId) && !item.outside ? toggleHidden : undefined}
               onAutoContinue={proprios.has(item.serverId) && !item.outside ? toggleAutoContinue : undefined}
+              onScheduled={proprios.has(item.serverId) && !item.outside ? openScheduled : undefined}
+              scheduledAnchor={home && key === firstScheduled}
               crossBadgeText={crossBadges.get(pickKey(item.serverId, item.name))?.text}
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
               inGroup={!!inGroup}

@@ -38,6 +38,12 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
         tracing::warn!(code = "session_spec_reread_failed", key = %spec.key, %error, "registro da sessão ilegível ao regravar");
         None
     });
+    // O spec remontado (troca de agente, sidecar) não sabe da tarefa agendada que abriu a sessão.
+    let kept;
+    let spec = match recorded.as_ref().and_then(|r| r.scheduled_task.clone()) {
+        Some(task) if spec.scheduled_task.is_none() => { kept = SessionSpec { scheduled_task: Some(task), ..spec.clone() }; &kept }
+        _ => spec,
+    };
     match recorded {
         Some(recorded) if recorded.auto_continue_off != spec.auto_continue_off || recorded.description != spec.description
             || recorded.description_auto_done != spec.description_auto_done => {
@@ -103,6 +109,42 @@ pub(crate) fn write_auto_continue(home: &Path, key: &str, off: bool) -> io::Resu
         write_at(home, &path, &spec)?;
     }
     Ok(true)
+}
+
+/// Os registros legíveis da pasta; o ilegível fica de fora.
+pub(crate) fn all(home: &Path) -> Vec<SessionSpec> {
+    std::fs::read_dir(dir(home)).into_iter().flatten().flatten().filter_map(|entry| {
+        let path = entry.path();
+        if path.extension()?.to_str()? != "json" { return None; }
+        read(home, path.file_stem()?.to_str()?).ok().flatten()
+    }).collect()
+}
+
+/// Sessão aberta antes de `worktree.origin`: com a worktree ainda no disco, a origem sai do git dela e fica
+/// gravada para quando ela for apagada. Devolve quantas ganharam a origem.
+pub(crate) fn fill_worktree_origins(home: &Path) -> usize {
+    let mut filled = 0;
+    for spec in all(home) {
+        let Some(worktree) = spec.worktree.as_ref().filter(|w| w.origin.is_none()) else { continue };
+        let tree = worktree.path.clone().unwrap_or_else(|| spec.cwd.clone());
+        if !Path::new(&tree).is_dir() { continue; }
+        let main = hangar_workspace::worktrees::main_repo_of(&tree);
+        if main == tree { continue; }
+        // A trava só na gravação, relendo: a varredura não segura as outras escritas do registro.
+        let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let written = path(home, &spec.key).and_then(|path| {
+            let Some(mut spec) = read(home, &spec.key)? else { return Ok(false) };
+            let Some(worktree) = spec.worktree.as_mut().filter(|w| w.origin.is_none()) else { return Ok(false) };
+            worktree.origin = Some(main);
+            write_at(home, &path, &spec).map(|()| true)
+        });
+        match written {
+            Ok(true) => filled += 1,
+            Ok(false) => {},
+            Err(error) => tracing::warn!(code = "worktree_origin_unwritten", key = %spec.key, %error, "origem da worktree não gravada no registro"),
+        }
+    }
+    filled
 }
 
 pub(crate) fn confirm_binding(home: &Path, spec: &SessionSpec) -> io::Result<()> {
@@ -176,12 +218,9 @@ fn save_binding_history(home: &Path, spec: &SessionSpec, conversation: &str) -> 
 }
 
 pub(crate) fn archived_claude(home: &Path, conversation: &str) -> Option<SessionSpec> {
-    let active_record = std::fs::read_dir(dir(home)).ok().into_iter().flatten().flatten().filter_map(|entry| {
-        let path = entry.path();
-        if path.extension()?.to_str()? != "json" { return None; }
-        let spec = read(home, path.file_stem()?.to_str()?).ok().flatten()?;
-        (spec.provider == AgentProvider::Claude && spec.conversation.as_deref() == Some(conversation)).then_some(spec)
-    }).max_by(|a, b| a.created_at.total_cmp(&b.created_at));
+    let active_record = all(home).into_iter()
+        .filter(|spec| spec.provider == AgentProvider::Claude && spec.conversation.as_deref() == Some(conversation))
+        .max_by(|a, b| a.created_at.total_cmp(&b.created_at));
     active_record.or_else(|| serde_json::from_slice(&std::fs::read(binding_history_path(home, conversation)?).ok()?).ok())
 }
 
@@ -269,6 +308,7 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         // O sidecar guarda o settings da conversa: a sessão sem hooks continua sem hooks reconstruída por ele.
         hooks_off: meta["claude_settings"]["disableAllHooks"] == true,
         auto_continue_off: false,
+        scheduled_task: None,
     })
 }
 
@@ -307,6 +347,7 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
         description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         auto_continue_off: false,
+        scheduled_task: None,
     }))
 }
 

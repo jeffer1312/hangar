@@ -12,7 +12,7 @@ import { setHiddenSectionOpen } from '../../src/features/sessions/hiddenSectionP
 import { useServers } from '../../src/stores/servers';
 import { useSessions } from '../../src/stores/sessions';
 import { haptic } from '../../src/ui/haptics';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Arquivo ausente no servidor = desligada, 3 h.
 const DEFAULT: AutoHideConfig = { enabled: false, after_minutes: 180 };

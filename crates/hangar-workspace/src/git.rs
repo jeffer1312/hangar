@@ -11,10 +11,26 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant},
 };
-const TIMEOUT: Duration = Duration::from_secs(20);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
+#[cfg(test)]
+static TEST_TIMEOUT_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) fn set_command_timeout(timeout: Duration) {
+    TEST_TIMEOUT_MS.store(timeout.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+}
+fn command_timeout() -> Duration {
+    #[cfg(test)]
+    {
+        let ms = TEST_TIMEOUT_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if ms > 0 {
+            return Duration::from_millis(ms);
+        }
+    }
+    TIMEOUT
+}
 const NETWORK: Duration = Duration::from_secs(120);
 pub const DIFF_MAX: usize = 200_000;
-const MAINLINES: &[&str] = &[
+pub(crate) const MAINLINES: &[&str] = &[
     "origin/HEAD",
     "origin/develop",
     "origin/main",
@@ -22,7 +38,7 @@ const MAINLINES: &[&str] = &[
 ];
 
 pub fn command(cwd: &Path, args: &[&str]) -> Result<Output> {
-    run(cwd, args, TIMEOUT)
+    run(cwd, args, command_timeout())
 }
 pub fn checked(cwd: &Path, args: &[&str], status: u16) -> Result<Output> {
     let out = command(cwd, args)?;
@@ -363,7 +379,7 @@ pub fn switch(cwd: &Path, branch: &str) -> Result<Value> {
     invalidate(cwd);
     Ok(json!({"current":branch,"output":out.both()}))
 }
-fn remote_ref(cwd: &Path, branch: &str) -> Result<String> {
+pub(crate) fn remote_ref(cwd: &Path, branch: &str) -> Result<String> {
     let out = checked(
         cwd,
         &["for-each-ref", "--format=%(refname:short)", "refs/remotes"],

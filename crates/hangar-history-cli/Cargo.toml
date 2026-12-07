@@ -1,0 +1,9 @@
+[package]
+name = "hangar-history-cli"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+reqwest.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }

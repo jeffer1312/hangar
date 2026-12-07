@@ -23,7 +23,8 @@ import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { superficie } from '../../theme/superficie';
 import { useWorkReviewSummary } from '../workReview/summaries';
 import { badgeColor } from '../workReview/tones';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { MachineMovePhase } from '../machineMove/MachineMovePhase';
 
 type Props = {
   session: AggSession;
@@ -163,7 +164,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
     : legacy ? { label: legacy.label, color: legacy.color, icon: null } : null;
   const machineLook = lookOf(view, 'machine');
   // Máquina e conta são peças como as outras: na plaquinha, na linha principal ou sob o nome.
-  parts.machine = {
+  // Com a sessão mudando de máquina, a fase ocupa o lugar do nome da máquina.
+  parts.machine = session.handoff?.machine ? { node: <MachineMovePhase session={session} plain />, join: 'gap' } : {
     node: <View style={styles.metaItem} accessible={machineLook === 'icon_only'} accessibilityLabel={machineLook === 'icon_only' ? session.serverLabel : undefined}>
       {/* Nome e cor já vêm da etiqueta da máquina pelo core; o ícone também. */}
       {machineLook === 'name_only' ? null : <View style={styles.iconKeep}>

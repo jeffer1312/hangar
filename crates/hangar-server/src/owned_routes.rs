@@ -16,6 +16,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::session_tools::owns_path(path)
         || crate::costs_routes::usage_path(path) || crate::diag::owns_path(path)
         || crate::plugins::matches(path) || workflow || hangar_desktop_theme::owns_path(path)
+        || crate::themes_routes::owns_path(path)
         || hangar_shortcut_transfer::owns_path(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
@@ -58,9 +59,9 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if *method == Method::POST && path == "/api/ask-history" { return true; }
     // Code Mode já ligado no settings.json principal (`claude_defaults::code_mode`).
     if *method == Method::GET && path == "/api/claude/code-mode" { return true; }
-    // Balanceamento de sessões (`placement`), troca automática por limite e o interromper da filha pedido pelo pai de outra máquina.
-    if (matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/placement/config" | "/api/limit-switch/config"))
-        || (*method == Method::GET && path == "/api/placement/facts")
+    // Balanceamento de sessões (`placement`), frota/perfil da máquina, troca automática por limite e o interromper da filha pedido pelo pai de outra máquina.
+    if (matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/placement/config" | "/api/limit-switch/config" | "/api/machine/profile"))
+        || (*method == Method::GET && matches!(path, "/api/placement/facts" | "/api/fleet"))
         || (*method == Method::POST && matches!(path, "/api/placement/suggest" | "/api/placement/clone")) { return true; }
     if *method == Method::POST && path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).is_some_and(|(_, t)| matches!(t, "linked-interrupt" | "child-answer")) { return true; }
     // `peer-address` saiu: o Rust responde qualquer método com o 404 de rota inexistente.
@@ -71,6 +72,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
             | "/api/search" | "/api/search/context" | "/api/port-tunnel" | "/api/browser-host") {
             return true;
         }
+        if path.strip_prefix("/api/status/peer/").is_some_and(|id| !id.is_empty() && !id.contains('/')) { return true; }
         let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);
         // `term`: o painel e toda recusa do aperto de mão são do Rust, em todas as portas.
         if matches!(tail, Some("history" | "events" | "artifacts" | "cost" | "term" | "nav-remoto" | "models" | "limits" | "commands" | "codex-permissions" | "conta" | "pane" | "permission-modes")) || tail.is_some_and(|t| t.starts_with("pages/")) {
@@ -173,6 +175,11 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if tail.is_some_and(|t| crate::session_write::control::queue_route(method, t).is_some()) {
         return true;
     }
+    // Prints de antes e depois (`visual.rs`).
+    if let Some(rest) = tail.and_then(|t| t.strip_prefix("visual")).filter(|r| r.is_empty() || r.starts_with('/')) {
+        let parts: Vec<&str> = rest.split('/').skip(1).collect();
+        return matches!((method.as_str(), parts.as_slice()), ("GET" | "PUT", []) | ("PUT", [_, "masks"]) | ("GET", [_, _]));
+    }
     // Grupos (`groups::routes`): o convidado é recusado pelo porteiro, antes da rota.
     if matches!((method.as_str(), tail), ("POST", Some("pair" | "group-message" | "pair-remote" | "unpair-remote"))
         | ("DELETE", Some("pair")) | ("GET" | "PUT", Some("pair/contract")) | ("PUT", Some("pair/tag"))) {
@@ -184,6 +191,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::reviews::matches(method, path)
         || crate::dream::routes::matches(method, path)
         || crate::computer_control::matches(method, path)
+        || crate::webhooks::matches(method, path)
+        || crate::machine_move::matches(method, path)
 }
 
 /// Convites e par externo do dono (`share::owner_routes`, `share::pair_routes`).
@@ -191,7 +200,7 @@ fn share_route(method: &Method, path: &str) -> bool {
     let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);
     match method.as_str() {
         "GET" => matches!(path, "/api/share/prereqs" | "/api/external-pairs") || tail == Some("share"),
-        "POST" => path == "/api/external-pairs/send" || matches!(tail, Some("share" | "pair-invite" | "pair-accept" | "pair-access")),
+        "POST" => path == "/api/external-pairs/send" || matches!(tail, Some("share" | "pair-invite" | "pair-accept" | "pair-access" | "pair-access-decline")),
         "DELETE" => tail.is_some_and(|t| t == "share" || t.strip_prefix("share/").is_some_and(|id| !id.is_empty() && !id.contains('/')))
             || path.strip_prefix("/api/external-pairs/").is_some_and(|alias| !alias.is_empty() && !alias.contains('/')),
         _ => false,
@@ -209,7 +218,8 @@ mod tests {
         assert!(get("/api/sessions/a/git/log") && get("/api/worktrees"), "Git e worktrees vêm dos matches");
         assert!(get("/api/sessions/a/pages/p1") && get("/api/sessions/a/pages/p1/shot") && !get("/api/sessions/a/pages"));
         assert!(rust_route(&Method::POST, "/api/mermaid") && !get("/api/mermaid"));
-        assert!(get("/api/status") && get("/api/status/events"), "a tela Status é só do Rust");
+        assert!(get("/api/status") && get("/api/status/events") && get("/api/status/peer/notebook"), "a tela Status é só do Rust");
+        assert!(!get("/api/status/peer/") && !get("/api/status/peer/a/b"));
         assert!(rust_route(&Method::POST, "/api/sessions/a/input") && rust_route(&Method::DELETE, "/api/sessions/a/queue/e1")
             && !rust_route(&Method::POST, "/api/sessions/a/queue/e1") && rust_route(&Method::POST, "/api/sessions/a/queue/e1/steer")
             && rust_route(&Method::PATCH, "/api/sessions/a/queue/e1") && get("/api/cotas") && rust_route(&Method::POST, "/api/worktrees/create"));

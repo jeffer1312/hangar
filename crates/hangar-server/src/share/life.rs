@@ -94,8 +94,12 @@ impl MuxProbe {
         Self { mux: MuxProcess::new(program.clone(), MUX_TIMEOUT), program, home }
     }
 
-    fn sidecar_paths(&self, name: &str) -> [PathBuf; 2] {
-        [sidecar_path(name, &self.home), codex_sidecar_path(name, &self.home)]
+    fn sidecar_paths(&self, name: &str) -> [PathBuf; 3] {
+        [
+            sidecar_path(name, &self.home),
+            codex_sidecar_path(name, &self.home),
+            crate::runtime::codex_sidecar::path(&crate::runtime::antigravity_sidecar::dir(&self.home), name),
+        ]
     }
 }
 

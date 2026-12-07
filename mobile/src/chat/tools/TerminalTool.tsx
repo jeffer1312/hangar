@@ -6,7 +6,7 @@ import {
   summarizeToolInput, summarizeToolResult, terminalFileTool, terminalToolName, toolPhase,
   type ChatEvent, type NumberedDiff, type NumberedLine,
 } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useSelectableToggle } from './useSelectableToggle';
 import { ExitCodeLine } from './ExitCodeLine';
 

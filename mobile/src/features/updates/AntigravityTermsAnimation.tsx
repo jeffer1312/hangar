@@ -7,7 +7,7 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { TermosPainel, type TermosStage } from '../config/AntigravityTermos';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `termos-antigravity`: a folha abre, o agy chega aos Termos com os links e as duas escolhas, e a
 // escolha tocada é confirmada no agy.

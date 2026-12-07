@@ -1,7 +1,7 @@
 import { View } from 'react-native';
 import Svg, { Path, Rect } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Terminal riscado do PWA; não há SF Symbol equivalente.
 export function HeadlessSignal() {

@@ -16,7 +16,7 @@ vi.mock('@hangar/core', async (original) => ({
 vi.mock('../config/colors', () => ({ useSettingsColors: () => ({ text: '#000' }) }));
 
 import { ConnectBoundary } from './ConnectBoundary';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 let broken = true;
 function Area() {

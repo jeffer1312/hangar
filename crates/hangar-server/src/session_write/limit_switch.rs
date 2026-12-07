@@ -15,6 +15,12 @@ use crate::runtime::gateway::{AuthHit,LimitHit,RuntimeRegistry};
 use crate::runtime::protocol::UsageLimit;
 use crate::session_open::{Account,AccountSource,AgentProvider,ChangeReason,SessionChange,SessionSpec};
 
+/// A recusa é do login da conta (refazer o login a resolve), não da conta suspensa ou fora da organização.
+pub(crate) fn login_refusal(code:&str) -> bool {
+    use crate::runtime::{claude_reopen::RELAUNCH_LOGIN_REFUSED,gateway::WAKE_LOGIN_NEEDED};
+    matches!(code,"authentication_failed" | "api_401" | WAKE_LOGIN_NEEDED | RELAUNCH_LOGIN_REFUSED)
+}
+
 /// O que fazer com a sessão que bateu o limite.
 #[derive(Debug,PartialEq)]
 pub enum Decision { Switch { path:String, label:String }, Stay(&'static str) }
@@ -274,7 +280,7 @@ pub fn decide(spec:&SessionSpec,current:&str,catalog:&Value,quotas:&[Value],spen
         let path = resolved_path(path);
         path != current && known.contains(&path) && !spent.blocks(&path,Some(row),now)
     })).cloned().collect();
-    match crate::accounts::quotas::suggestion(&rows) {
+    match crate::accounts::quotas::suggestion(&rows,now) {
         Some(best) if best["folga"].as_f64().is_some_and(|room|room > 100.0 - super::account::FULL_PCT) =>
             Decision::Switch { path:best["path"].as_str().unwrap_or_default().to_owned(),label:best["label"].as_str().unwrap_or_default().to_owned() },
         _=>Decision::Stay("limit_switch_no_room"),
@@ -295,7 +301,7 @@ fn no_room(current:&str,catalog:&Value,quotas:&[Value],logged_in:impl Fn(&str)->
         if !logged_in(path) { no_login += 1; }
         else if spent.blocks(path,row,now) { gasta += 1; }
         else { match row {
-            Some(row) if row["estado"] == "lida" => if crate::accounts::quotas::suggestion(std::slice::from_ref(row)).is_some() { full += 1 } else { no_window += 1 },
+            Some(row) if row["estado"] == "lida" => if crate::accounts::quotas::suggestion(std::slice::from_ref(row),now).is_some() { full += 1 } else { no_window += 1 },
             _ => unread += 1,
         } }
     }
@@ -620,6 +626,9 @@ impl Switcher {
                     });
                     let spent = self.spent.blocks(&cred_id, row, now);
                     let max_pct = row.and_then(quota_max_pct);
+                    // Só a conta Claude troca pela folga por hora até o reset; as outras seguem pelo uso.
+                    let priority = row.filter(|row| acc.harness == hangar_limit_switch::Harness::Claude && row["estado"] == "lida")
+                        .and_then(|row| hangar_quota_priority::claude_priority(row["janelas"].as_array()?, now));
                     hangar_limit_switch::Candidate {
                         credential_id: cred_id,
                         harness: acc.harness,
@@ -627,6 +636,7 @@ impl Switcher {
                         logged_in: acc.logged_in,
                         spent,
                         max_pct,
+                        priority,
                     }
                 })
                 .collect()
@@ -760,7 +770,7 @@ impl Switcher {
         // Reabrir no Claude levaria a fila que a troca de agente segurou para outro destino. A conta fica gasta para as outras
         // sessões, salvo token velho na memória com login bom no disco, que a reabertura resolveria.
         if host.handoff_held(&hit.name) {
-            let recoverable = matches!(hit.code.as_str(),"authentication_failed" | "api_401") && host.logged_in(&current)
+            let recoverable = login_refusal(&hit.code) && host.logged_in(&current)
                 && self.retry_open(&hit.name,&current,now);
             if !recoverable { self.mark_refused(hit,&current_id,now); }
             return Some(Outcome::Stayed("limit_switch_handoff"));
@@ -781,7 +791,7 @@ impl Switcher {
 
     fn mark_refused(&self,hit:&AuthHit,current:&str,now:f64) {
         // Conta suspensa ou fora da organização não volta com login refeito nem com token renovado.
-        if matches!(hit.code.as_str(),"authentication_failed" | "api_401") {
+        if login_refusal(&hit.code) {
             self.spent.mark_login(current,now + LOGIN_SPENT_S,now);
         } else {
             self.spent.mark(current,now + LOGIN_SPENT_S,now);
@@ -1379,7 +1389,8 @@ impl Host for Native {
         })
     }
     fn logged_in(&self,path:&str) -> bool { crate::accounts::claude_refresh::has_login(std::path::Path::new(path)) }
-    fn handoff_held(&self,name:&str) -> bool { self.runtime.handoff_held(name) }
+    // A mudança de máquina também segura: trocar de conta aqui reviveria a sessão que pode estar viva lá.
+    fn handoff_held(&self,name:&str) -> bool { self.runtime.handoff_held(name) || self.runtime.moving_away(name).is_some() }
     fn turn_auto_continued<'a>(&'a self,name:&'a str) -> BoxFuture<'a,Option<bool>> {
         Box::pin(async move {
             let spec_provider = self
@@ -1530,7 +1541,7 @@ mod tests {
             surface:Surface::Headless,account,account_source:AccountSource::Default,model:None,effort:None,service_tier:None,
             permission_mode:None,subagent_model:None,customizations:None,jev:false,code_mode:false,read_only:false,worktree:None,creator:None,
             created_at:1.0,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,
-            auto_continue_off:false }
+            auto_continue_off:false,scheduled_task:None }
     }
     fn catalog(paths:&[&str]) -> Value { Value::Array(paths.iter().map(|p|json!({"path":p,"label":p.trim_start_matches('/')})).collect()) }
     fn quota(path:&str,pct:f64) -> Value { json!({"provedor":"claude","id":format!("claude:{path}"),"label":path.trim_start_matches('/'),"estado":"lida","janelas":[{"pct":pct},{"pct":pct/2.0}]}) }
@@ -1595,7 +1606,7 @@ mod tests {
     fn telemetry_no_room_ignores_accounts_the_config_excludes() {
         use hangar_limit_switch::{Candidate,Harness,LimitSwitchConfig};
         let cand = |id:&str,harness:Harness,logged_in:bool,max_pct:Option<f64>| Candidate {
-            credential_id:id.to_owned(),harness,label:id.to_owned(),logged_in,spent:false,max_pct,
+            credential_id:id.to_owned(),harness,label:id.to_owned(),logged_in,spent:false,max_pct,priority:None,
         };
         let candidates = [cand("claude:/a",Harness::Claude,true,Some(100.0)),cand("kimi:b",Harness::Kimi,true,Some(10.0))];
         let same_only = LimitSwitchConfig { allow_cross_harness:false,..LimitSwitchConfig::default() };
@@ -2209,6 +2220,22 @@ mod tests {
             assert_eq!(switcher.spent.is_spent("/a",1500.0),spent,"{code} login no disco={disk_login} recarga usada={retry_used}");
             assert_eq!(fake.log(),vec!["release"],"{code}: nada reabre");
             assert_eq!(fake.diary(),vec!["limit_switch_handoff"],"{code}");
+        }
+    }
+
+    /// O login acabado no acordar ou recusado na subida gasta a conta como login recusado: refeito o login, ela volta.
+    #[tokio::test]
+    async fn a_login_refused_at_wake_or_start_frees_the_account_with_the_next_login() {
+        for code in [crate::runtime::gateway::WAKE_LOGIN_NEEDED,crate::runtime::claude_reopen::RELAUNCH_LOGIN_REFUSED] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().to_string_lossy().into_owned();
+            let fake = Fake::new(&dir,vec![quota(&dir,10.0)]);
+            fake.no_login.lock().unwrap().push(dir.clone());
+            let switcher = Switcher::default();
+            switcher.handle_auth(&fake,AuthHit { code:code.into(),..refused(&dir) }).await;
+            assert!(switcher.spent.is_spent(&dir,fake.now()),"{code}: gasta enquanto o login não volta");
+            std::fs::write(home.path().join(".credentials.json"),r#"{"claudeAiOauth":{"accessToken":"novo","refreshToken":"novo"}}"#).unwrap();
+            assert!(!switcher.spent.is_spent(&dir,fake.now()),"{code}: o login refeito libera a conta");
         }
     }
 

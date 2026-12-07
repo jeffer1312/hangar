@@ -57,6 +57,20 @@ pub struct Handoff {
     pub account: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// Mudança de máquina: o id da máquina de destino. Presente = não é troca de agente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_id: Option<String>,
+    /// A fase da mudança em A (`checking` … `failed`), em snake_case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_phase: Option<String>,
+    /// O que não voltou quando a mudança falhou.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_undone: Vec<String>,
+    /// A outra máquina não respondeu no `opening`: a sessão fica parada aqui.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uncertain: bool,
 }
 
 /// Etiqueta do grupo da sessão: texto curto e chave de cor das etiquetas (`slate`…`violet`), nunca valor de cor.
@@ -105,7 +119,8 @@ pub struct CurrentTool {
 }
 
 /// Par de fora do grupo da sessão. `level` é o acesso DESTA sessão sob ele (`full`/`view`);
-/// `pending` = o par tem acesso completo e esta sessão ainda não (espera o "Liberar").
+/// `pending` = o par tem acesso completo e esta sessão ainda não (espera o "Liberar");
+/// `requested` = a outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairExternal {
     pub alias: String,
@@ -114,6 +129,8 @@ pub struct PairExternal {
     pub address: String,
     pub level: String,
     pub pending: bool,
+    #[serde(default)]
+    pub requested: bool,
 }
 
 /// Campos na ordem de models.py, para o JSON sair igual ao `model_dump_json`. `state` e `provider`
@@ -213,6 +230,9 @@ pub struct SessionRow {
     pub shared: bool,
     #[serde(default)]
     pub guest_kind: Option<String>,
+    /// Só na lista do convidado de par: o pedido de acesso completo dele (`pending`/`declined`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_request: Option<String>,
     #[serde(default)]
     pub owner: Option<String>,
     #[serde(default)]
@@ -319,6 +339,17 @@ pub struct SessionRow {
     /// Portas TCP em LISTEN dos processos da sessão, por porta; só a lista do dono as leva.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<PortEntry>,
+    /// A tarefa agendada da sessão (a que a abriu ou a que manda nela); só a lista do dono a leva.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<ScheduledMark>,
+}
+
+/// A marca de agendamento da linha. `next_run_at` (RFC 3339) é `null` com a tarefa desligada ou sem próxima execução.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScheduledMark {
+    pub task: String,
+    pub name: String,
+    pub next_run_at: Option<String>,
 }
 
 /// Um servidor da sessão: a porta e quem escuta nela (`process` = nome curto do executável).

@@ -45,9 +45,9 @@ async fn echo() -> (u16, Arc<AtomicUsize>) {
     (port, accepted)
 }
 
-/// Porta em que nada escuta: aberta e largada na hora.
+/// Porta em que nada escuta: porta 1 conferida por `refused_address`, sem corrida TOCTOU.
 fn closed_port() -> u16 {
-    std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port()
+    crate::refused_address().port()
 }
 
 async fn owner_server() -> (Arc<Fake>, SocketAddr) {
@@ -228,7 +228,7 @@ async fn guest_port_has_no_tunnel() {
     let dir = tempfile::tempdir().unwrap();
     let facts = Arc::new(LifeFacts::default());
     facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
-    let share = Arc::new(ShareState {
+    let share = Arc::new(ShareState { access_requests: Default::default(),
         store: ShareStore::open(dir.path().join("shares.json"), Arc::new(|| 100.0)),
         pairs: PairStore::open(dir.path().join("external_pairs.json")),
         lives: Lives::new(Arc::new(Alive), facts),

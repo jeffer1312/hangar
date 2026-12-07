@@ -241,6 +241,10 @@ a{color:var(--text);text-decoration:none}
 .foot-info{display:flex;flex-direction:column;gap:8px;max-width:520px}
 .foot-info .brand{font-size:16px}
 .foot-info p{font-size:12px;line-height:16px;color:var(--secondary)}
+.foot-sponsor{display:flex;align-items:center;gap:10px;margin-top:8px}
+.sponsor-logo{display:inline-flex;color:inherit;opacity:.75}
+.sponsor-logo:hover{opacity:1}
+.sponsor-mark{display:block;width:96px;height:26px;background:currentColor;forced-color-adjust:none;-webkit-mask:url(/sponsor.svg) no-repeat left center/contain;mask:url(/sponsor.svg) no-repeat left center/contain}
 .foot-links{display:flex;gap:4px;flex-wrap:wrap}
 
 @keyframes lights{0%,28%{filter:brightness(.22)}36%{filter:brightness(.6)}44%{filter:brightness(.34)}58%{filter:brightness(.78)}100%{filter:brightness(1)}}

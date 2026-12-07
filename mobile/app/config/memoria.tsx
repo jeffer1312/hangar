@@ -12,7 +12,7 @@ import { Notice } from '../../src/features/machines/parts';
 import { ActionRow, FieldRow, PickerRow, SwitchRow, TapRow } from '../../src/features/dream/rows';
 import { useDream } from '../../src/features/dream/useDream';
 import { toast } from '../../src/ui/Toast';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function Memoria() {
   const router = useRouter();

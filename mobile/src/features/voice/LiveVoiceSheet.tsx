@@ -13,7 +13,7 @@ import { Segmented } from '../config/Segmented';
 import { QuietPill } from '../create/QuietPill';
 import { VoiceBars, type VoiceBarsMode } from './VoiceBars';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface LiveVoiceView {
   phase: 'idle' | 'connecting' | 'live' | 'closed';

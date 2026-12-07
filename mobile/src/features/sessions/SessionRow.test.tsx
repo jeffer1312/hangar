@@ -39,6 +39,12 @@ vi.mock('react-native', async (original) => {
 vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, getString: () => undefined, set: () => {} } }));
 vi.mock('../../stores/aparencia', () => ({ useAparencia: (select: (s: { destaquePergunta: string }) => unknown) => select({ destaquePergunta: 'amber' }) }));
 vi.mock('expo-haptics', () => ({ impactAsync: () => Promise.resolve(), ImpactFeedbackStyle: { Medium: 'medium' } }));
+// A fase da mudança de máquina lê o nome da máquina de destino nas máquinas do app.
+const stores = vi.hoisted(() => ({ servers: [] as { id: string; label: string; baseUrl: string; token: string; lan?: { url: string; id: string } }[] }));
+vi.mock('../../stores/servers', () => ({ useServers: Object.assign((pick: (s: { servers: typeof stores.servers }) => unknown) => pick({ servers: stores.servers }),
+  { getState: () => ({ servers: stores.servers }) }) }));
+vi.mock('../../stores/sessions', () => ({ useSessions: Object.assign((pick: (s: { tags: Record<string, never> }) => unknown) => pick({ tags: {} }),
+  { getState: () => ({ tags: {} }) }) }));
 
 vi.mock('react-native-svg', async (original) => ({
   ...await original<typeof import('react-native-svg')>(),
@@ -46,7 +52,7 @@ vi.mock('react-native-svg', async (original) => ({
   default: ({ children, ...props }: { children?: ReactNode }) => createElement('svg', props, children),
   Path: (props: { d: string }) => createElement('path', props),
 }));
-vi.mock('../../paraglide/messages', async (importOriginal) => ({
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
   ...await importOriginal<object>(),
   criar_modo_exec_headless: () => 'Sem terminal',
   ask_perguntas: () => 'ask_perguntas',
@@ -81,10 +87,11 @@ import { useUnistyles } from 'react-native-unistyles';
 import { SessionRow } from './SessionRow';
 import { clearKeptRowSummaries, trackSessionSummaries } from './keptSummary';
 import { useRowOptions } from '../../stores/rowOptions';
-import { ROW_OPTIONS, type RowOption } from '@hangar/core';
-import * as msg from '../../paraglide/messages';
+import { ROW_OPTIONS, scheduledBadgeTime, type RowOption } from '@hangar/core';
+import * as msg from '@hangar/core/src/paraglide/messages';
 import { HANGAR_MARK_ARCS } from '../../ui/HangarMark';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
+import { useVisualStore, visualKey } from '../visual/entries';
 
 // O tema de teste não traz as pílulas de estado, que pintam a marca da linha.
 useUnistyles().theme.tokens.pill = {
@@ -457,6 +464,41 @@ describe('SessionRow', () => {
     expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename delete');
     expect(container.querySelector('[aria-label="sessao_excluir_curto"]')).toBeNull();
     act(() => root.unmount());
+  });
+
+  it('tarefa agendada: selo com a hora, rótulo para o leitor de tela e item que abre as tarefas', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-03-10T12:00:00Z'));
+    try {
+      const onScheduled = vi.fn();
+      const at = '2027-03-11T15:00:00Z';
+      const time = scheduledBadgeTime(at)!;
+      const { container, root } = await render({ ...base, name: 'api', provider: 'claude', scheduled: { task: 't1', name: 'Resumo', next_run_at: at } }, { onScheduled });
+      expect(time).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+      expect(container.textContent).toContain(time);
+      expect(container.querySelector('button[aria-label^="api,"]')?.getAttribute('aria-label')).toContain(msg.scheduled_row_badge_next({ name: 'Resumo', time }));
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename scheduled delete');
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="scheduled"]')!.click(); });
+      expect(onScheduled).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
+      act(() => root.unmount());
+      // Sem próxima execução fica só o ícone; sem dono da sessão, o menu não oferece a tela.
+      const paused = await render({ ...base, name: 'api', provider: 'claude', scheduled: { task: 't1', name: 'Resumo', next_run_at: null } });
+      expect(paused.container.querySelector('button[aria-label^="api,"]')?.getAttribute('aria-label')).toContain(msg.scheduled_row_badge({ name: 'Resumo' }));
+      expect(paused.container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename delete');
+      act(() => paused.root.unmount());
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('interruptor das telas desligado, sem revisão do conector: o menu ainda abre a folha', async () => {
+    const onWorkReview = vi.fn();
+    useVisualStore.setState({ entries: { [visualKey('s1', 'api')]: { listing: { enabled: false, session: false, pairs: [] }, error: null, loading: false } } });
+    try {
+      const { container, root } = await render({ ...base, name: 'api', provider: 'claude' }, { onWorkReview });
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename visual delete');
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
+      expect(onWorkReview).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
+      act(() => root.unmount());
+    } finally { useVisualStore.setState({ entries: {} }); }
   });
 
   it.each([
@@ -835,5 +877,50 @@ describe('melhorias opcionais da linha', () => {
     try { expect(here.container.textContent).not.toContain(base.serverLabel); } finally { act(() => here.root.unmount()); }
     const away = await render({ ...base, name: 'api' }, { mostrarServidor: true, hereServerId: 'outra' });
     try { expect(away.container.textContent).toContain(base.serverLabel); } finally { act(() => away.root.unmount()); }
+  });
+});
+
+describe('SessionRow · mudança de máquina', () => {
+  afterEach(() => { stores.servers = []; });
+  const move = (extra: Record<string, unknown>) =>
+    ({ state: 'running' as const, provider: 'claude', account: '', machine: 'nb', move_id: 'mv1', ...extra });
+
+  it('a fase aparece com o nome da máquina de destino, também na linha compacta', async () => {
+    stores.servers = [{ id: 'nb-app', label: 'Notebook', baseUrl: 'https://nb.test', token: 't', lan: { url: '', id: 'nb' } }];
+    for (const compact of [false, true]) {
+      const { container, root } = await render({ ...base, name: 'api', handoff: move({ move_phase: 'sent' }) }, { compact });
+      try {
+        const text = msg.machine_move_line({ machine: 'Notebook', phase: msg.machine_move_phase_sending() });
+        expect(container.textContent).toContain(text);
+        expect(container.querySelector('button[aria-label^="api,"]')?.getAttribute('aria-label')).toContain(text);
+      } finally { act(() => root.unmount()); }
+    }
+  });
+
+  it('o menu oferece a mudança só com o caminho dado pela lista e sem outra em curso', async () => {
+    Platform.OS = 'android';
+    const onMachineMove = vi.fn();
+    const idle = await render({ ...base, name: 'api' }, { onMachineMove });
+    try {
+      await act(async () => { idle.container.querySelector<HTMLButtonElement>('[data-action="machine-move"]')!.click(); });
+      expect(onMachineMove).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
+    } finally { act(() => idle.root.unmount()); }
+    const moving = await render({ ...base, name: 'api', handoff: move({ move_phase: 'opening' }) }, { onMachineMove });
+    const without = await render({ ...base, name: 'api' });
+    try {
+      expect(moving.container.querySelector('[data-action="machine-move"]')).toBeNull();
+      expect(without.container.querySelector('[data-action="machine-move"]')).toBeNull();
+    } finally { act(() => { moving.root.unmount(); without.root.unmount(); }); }
+  });
+
+  it('destino mudo na abertura mostra Voltar aqui; a falha diz o motivo', async () => {
+    const quiet = await render({ ...base, name: 'api', handoff: move({ move_phase: 'opening', uncertain: true }) });
+    const failed = await render({ ...base, name: 'api', handoff: move({ state: 'failed', move_phase: 'rolled_back', code: 'codigo_xyz' }) });
+    try {
+      expect(quiet.container.textContent).toContain(msg.machine_move_uncertain({ machine: 'nb' }));
+      expect(quiet.container.querySelector(`button[aria-label="${msg.machine_move_back()}"]`)).not.toBeNull();
+      expect(failed.container.textContent).toContain(msg.machine_move_failed({ reason: 'codigo_xyz' }));
+      expect(failed.container.querySelector(`button[aria-label="${msg.machine_move_back()}"]`)).toBeNull();
+    } finally { act(() => { quiet.root.unmount(); failed.root.unmount(); }); }
   });
 });

@@ -11,7 +11,7 @@ import { InfoNotice } from '../src/features/config/InfoNotice';
 import { useSettingsColors } from '../src/features/config/colors';
 import { Screen } from '../src/ui/Screen';
 import { toast } from '../src/ui/Toast';
-import * as m from '../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { SPACE } from '../src/theme/scale';
 
 export default function ImportMachinesRoute() {

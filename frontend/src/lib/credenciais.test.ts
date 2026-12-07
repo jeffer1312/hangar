@@ -22,7 +22,10 @@ describe('comTeto', () => {
     AbortSignal.any = undefined;
     const sinal = comTeto(new AbortController().signal, 30);
     expect(sinal.aborted).toBe(false);
-    await new Promise((r) => setTimeout(r, 80));  // AbortSignal.timeout do happy-dom não obedece fake timers
+    await new Promise<void>((resolve) => {
+      if (sinal.aborted) { resolve(); return; }
+      sinal.addEventListener('abort', () => resolve(), { once: true });
+    });
     expect(sinal.aborted).toBe(true);
   });
 

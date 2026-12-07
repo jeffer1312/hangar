@@ -122,16 +122,21 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
     div().flex_shrink_0().w(px(if roomy { BETA_TAB_WIDTH } else { TAB_WIDTH })).h(px(tab_height())).px(px(8.))
         .when(roomy, |el| el.pr(px(12.)))
         .when(compact, |el| el.pl(px(20.)))
-        .flex().items_center().gap(px(if compact { 4. } else if roomy { 10. } else { 6. })).rounded(px(if roomy { 10. } else { 6. })).border_1()
+        .flex().items_center().gap(px(if compact { 4. } else if roomy { 10. } else { 6. })).rounded(px(theme::tab_radius(if roomy { 10. } else { 6. }, tab_height()))).border_1()
         .map(|el| if beta && on {
-            el.relative().bg(theme::text().alpha(0.08)).border_color(transparent_black()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD)
+            let active_bg = theme::tab_active_bg(if theme::legacy() { theme::text().alpha(0.08) } else { theme::selected_row() });
+            let active_border = theme::tab_active_border(transparent_black());
+            el.relative().bg(active_bg).border_color(active_border).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD)
                 .child(div().absolute().left(px(4.)).right(px(4.)).bottom(px(-1.)).h(px(2.)).rounded_full().bg(theme::accent()))
         } else if beta && waiting { el.bg(theme::waiting().alpha(0.10)).border_color(theme::waiting().alpha(0.55)).text_color(theme::text()) }
-            else if roomy { el.border_color(theme::border()).text_color(theme::text()) }
-            else if on { el.bg(theme::accent_dim()).border_color(theme::accent()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
-            else if grouped { el.bg(theme::raised()).border_color(theme::border()).text_color(theme::muted()) }
+            else if roomy {
+                let default_border = if theme::legacy() { theme::border() } else { theme::control_border().opacity(0.62) };
+                el.bg(theme::tab_inactive_bg(transparent_black())).border_color(theme::tab_inactive_border(default_border)).text_color(theme::tab_text(theme::text()))
+            }
+            else if on { el.bg(theme::tab_active_bg(theme::accent_dim())).border_color(theme::tab_active_border(theme::accent())).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
+            else if grouped { el.bg(theme::tab_inactive_bg(theme::raised())).border_color(theme::tab_inactive_border(theme::border())).text_color(theme::tab_text(theme::muted())) }
             // Toda aba tem a borda à vista; a solta fica sem fundo, o que a separa da de grupo.
-            else { el.border_color(theme::border_strong()).text_color(theme::muted()) })
+            else { el.bg(theme::tab_inactive_bg(transparent_black())).border_color(theme::tab_inactive_border(theme::border_strong())).text_color(theme::tab_text(theme::muted())) })
 }
 
 /// Conversa nova: o fim da aba, com o ícone do estado; a que espera resposta diz isso em ciano ao lado dele.
@@ -232,7 +237,72 @@ pub(super) fn groups(entries: Vec<(Target, &SessionInfo)>, ids: &HashMap<String,
     out
 }
 
+/// A sessão de outra pessoa entra no grupo da sessão daqui que tem o par com ela, depois dos membros daqui; sem isso o grupo
+/// que só tem o par de fora ficava com um membro e virava aba solta. `outside`: (sessão de fora, rótulo do grupo).
+pub(super) fn with_outside(mut out: Vec<TabGroup>, outside: &HashMap<Target, Vec<(Target, String)>>) -> Vec<TabGroup> {
+    if outside.is_empty() { return out }
+    let mut joined: HashMap<Target, usize> = HashMap::new();
+    for (index, group) in out.iter_mut().enumerate() {
+        let extra: Vec<(Target, String)> = group.members.iter().flat_map(|t| outside.get(t).into_iter().flatten().cloned()).collect();
+        let mut label = None;
+        for (target, text) in extra {
+            if group.members.contains(&target) { continue }
+            joined.entry(target.clone()).or_insert(index);
+            group.members.push(target);
+            label.get_or_insert(text);
+        }
+        if let Some(label) = label.filter(|_| !group.mother) {
+            group.mother = true;
+            group.label = Some(label);
+        }
+    }
+    // A mesma sessão de fora já com aba própria (entrada de convite salva) fica só no grupo que a trouxe.
+    for (index, group) in out.iter_mut().enumerate() {
+        group.members.retain(|t| joined.get(t).is_none_or(|owner| *owner == index));
+    }
+    out.retain(|group| !group.members.is_empty());
+    out.sort_by_key(|group| !group.mother);
+    out
+}
+
 impl Hangar {
+    /// Sessões de outra pessoa pareadas com cada aba, com a lista da máquina dela já lida.
+    fn outside_members(&self, entries: &[(Target, &SessionInfo)]) -> HashMap<Target, Vec<(Target, String)>> {
+        entries.iter().filter_map(|(t, s)| {
+            let outside: Vec<(Target, String)> = s.outside_pairs().iter().filter(|p| !p.address.is_empty())
+                .map(|p| (Target::new(&servers::norm(&p.address), &p.session), tr_shared("pair_tab_with", &[("dono", &p.owner)])))
+                .filter(|(target, _)| self.target_session(target).is_some()).collect();
+            (!outside.is_empty()).then(|| (t.clone(), outside))
+        }).collect()
+    }
+
+    /// A sessão de outra pessoa na janela do grupo: "dono · sessão" e o acesso que eu tenho a ela.
+    fn render_outside_tab(&self, target: &Target, session: &SessionInfo, owner: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (pick, key) = (target.clone(), target.clone());
+        let id = SharedString::from(format!("tab-outside-{}", target.id()));
+        let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
+        let key_focus = focus.clone();
+        let level = super::pair_access::level_text(session.guest_kind.as_deref() == Some("share"));
+        let label = format!("{owner} · {}", session.name);
+        let below = tr_shared("pair_tab_outside_level", &[("dono", owner), ("nivel", &level)]);
+        div().id(id).track_focus(&focus).when(focus.is_focused(window), |el| el.focus_ring_style(window, cx)).flex_shrink_0().w(px(260.)).h(px(tab_height())).px(px(8.))
+            .flex().items_center().gap(px(8.)).rounded(px(theme::tab_radius(6., tab_height()))).border_1().border_color(theme::accent())
+            .bg(theme::tab_inactive_bg(theme::raised())).cursor_pointer().hover(|el| el.bg(theme::hover()))
+            .role(Role::Tab).aria_label(format!("{label} · {below}"))
+            .child(chrome::small_icon(IconName::Link, 14., theme::accent()))
+            .child(div().min_w_0().flex_1().flex().flex_col()
+                .child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::text()).child(label))
+                .child(div().min_w_0().truncate().text_size(px(10.)).text_color(theme::muted()).child(below)))
+            .on_click(cx.listener(move |this, _, window, cx| { this.tab_group_open = None; this.open_target(&pick, window, cx) }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if !matches!(event.keystroke.key.as_str(), "enter" | "space") || !key_focus.is_focused(window) { return }
+                this.tab_group_open = None;
+                this.open_target(&key, window, cx);
+                cx.stop_propagation();
+            }))
+            .into_any_element()
+    }
+
     /// Lido por barra, e não por aba: `machine_api` clona a conexão.
     fn plate_machines(&self, cx: &App) -> PlateMachines {
         let layout = crate::row_layout::shared();
@@ -301,8 +371,12 @@ impl Hangar {
         let recent_first = order.tabs_recent_first && rank.is_none();
         // A ordem por data também separa as que trabalham: assim a aba só muda de lugar quando o turno acaba.
         let split = (order.tabs_working_first || recent_first) && rank.is_none();
+        let outside = self.outside_members(&entries);
         let mut hasher = DefaultHasher::new();
         self.hash_identities(&mut hasher);
+        let mut seen: Vec<_> = outside.iter().collect();
+        seen.sort_by(|a, b| a.0.id().cmp(&b.0.id()));
+        seen.hash(&mut hasher);
         (split, recent_first, rank.is_some()).hash(&mut hasher);
         let mut chosen: Vec<_> = self.sidebar.group_leads.iter().collect();
         chosen.sort_by(|a, b| a.0.cmp(b.0));
@@ -320,7 +394,7 @@ impl Hangar {
             let waiting: std::collections::HashSet<Target> = entries.iter().filter(|(_, s)| waits(s)).map(|(t, _)| t.clone()).collect();
             let at: HashMap<Target, f64> = entries.iter().map(|(t, s)| (t.clone(), s.last_reply_at.unwrap_or(0.))).collect();
             let place: HashMap<Target, usize> = entries.iter().enumerate().map(|(i, (t, _))| (t.clone(), i)).collect();
-            let mut out = groups(entries, &self.identities(), &self.sidebar.group_leads);
+            let mut out = with_outside(groups(entries, &self.identities(), &self.sidebar.group_leads), &outside);
             if rank.is_some() { out.sort_by_key(|g| g.members.iter().filter_map(|t| place.get(t)).min().copied()); }
             if split {
                 // Como a lista lateral: grupos, as que esperam a pessoa, as que trabalham, depois as paradas; sem a ordem
@@ -534,7 +608,11 @@ impl Hangar {
         parts.put(ItemKind::Number, self.session_number_badge(target));
         parts.put(ItemKind::NoTerminal, session.headless.then(|| div().flex_shrink_0().flex().opacity(0.72).child(chrome::no_terminal_mark(11., theme::muted()))));
         // A aba-mãe não tinha selo nem revisão: a largura fixa dela fica para o nome e o contador das filhas.
-        parts.put(ItemKind::Badges, (session.asleep && !mother).then(|| badge(tr_shared("session_asleep_badge", &[]), theme::muted())));
+        let badges: Vec<AnyElement> = [
+            session.asleep.then(|| badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()),
+            session.scheduled.as_ref().map(|mark| popup::anchor(row_pieces::scheduled_badge(format!("tab-scheduled-{id}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element()),
+        ].into_iter().flatten().filter(|_| !mother).collect();
+        parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(4.)).children(badges)));
         parts.put(ItemKind::Review, (!mother).then(|| self.work_review_badge(&target.server, &target.name).and_then(|_| self.work_review_chip_button(target, false, cx))).flatten());
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning()).child(format!("? {questions}"))));
         parts.put(ItemKind::Group, session.pair_task.as_deref().filter(|t| !t.trim().is_empty() && trim.is_none())
@@ -546,7 +624,7 @@ impl Hangar {
         let (ahead, behind) = (session.git_ahead.filter(|n| *n > 0), session.git_behind.filter(|n| *n > 0));
         // Na aba as peças seguem o tamanho da linha de baixo, não o do nome.
         parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().flex_shrink_0().flex().gap(px(3.)).text_size(px(10.))
-            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
+            .when_some(ahead, |el, n| el.child(div().text_color(if theme::before_themes() { theme::accent() } else { theme::accent_text() }).child(format!("↑{n}"))))
             .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))));
         let (added, removed) = (session.git_added.filter(|n| *n > 0), session.git_removed.filter(|n| *n > 0));
         parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(4.)).text_size(px(10.))
@@ -583,6 +661,11 @@ impl Hangar {
         let below = lines.iter().position(|l| l.slot == Slot::Below).map(|at| lines.remove(at))
             .map(|line| div().min_w_0().overflow_hidden().flex().items_center().gap(px(8.)).text_size(px(10.)).line_height(px(12.))
                 .text_color(theme::faint()).children(line.elements));
+        // A fase da mudança de máquina toma a linha de baixo, também na aba compacta.
+        let below = match self.move_phase(session) {
+            Some(phase) => Some(div().min_w_0().overflow_hidden().flex().items_center().line_height(px(12.)).child(self.move_phase_line(target, phase, 10., cx))),
+            None => below,
+        };
         let Some(mut main) = lines.into_iter().find(|l| l.slot == Slot::Main) else { return vec![title(below)] };
         match main.name_at { Some(at) => main.elements[at] = title(below), None => main.elements.insert(0, title(below)) }
         main.elements
@@ -623,10 +706,15 @@ impl Hangar {
         let mut chips = kids.iter().take(KID_CHIPS).map(|(target, kid, text)| {
             let pick = target.clone();
             let kid_on = selected.as_ref() == Some(target);
+            let outside = self.outside_owner(&target.server, &target.name);
             // O avatar animado é o mesmo da aba: pintado fora da faixa guardada, o giro não a redesenha.
-            let mark = self.avatar_slot(panes::Area::Nav, format!("tab-kid-mark-{}", target.id()), sidebar::session_look(kid), 10.);
-            chip().id(SharedString::from(format!("tab-kid-{}", target.id()))).min_w_0().max_w(px(76.)).cursor_pointer()
-                .border_color(if kid_on { theme::accent() } else { theme::border_strong() }).hover(|el| el.border_color(theme::accent()))
+            let mark = match &outside {
+                Some(_) => chrome::small_icon(IconName::Link, 9., theme::accent()).into_any_element(),
+                None => self.avatar_slot(panes::Area::Nav, format!("tab-kid-mark-{}", target.id()), sidebar::session_look(kid), 10.),
+            };
+            let text = outside.as_ref().map_or_else(|| text.clone(), |owner| format!("{} · {text}", owner.split_whitespace().next().unwrap_or(owner)));
+            chip().id(SharedString::from(format!("tab-kid-{}", target.id()))).min_w_0().max_w(px(if outside.is_some() { 120. } else { 76. })).cursor_pointer()
+                .border_color(if kid_on || outside.is_some() { theme::accent() } else { theme::border_strong() }).hover(|el| el.border_color(theme::accent()))
                 .role(Role::Button).aria_label(format!("{} · {} · {}", kid.name, machine(target), state(kid)))
                 // A etiqueta corta o nome; parado sobre ela, o nome inteiro com a máquina e o estado.
                 .tooltip({
@@ -634,7 +722,7 @@ impl Hangar {
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
                 .child(mark)
-                .child(div().min_w_0().truncate().text_color(if kid_on { theme::text() } else { theme::muted() }).child(text.clone()))
+                .child(div().min_w_0().truncate().text_color(if kid_on { theme::text() } else if outside.is_some() { theme::accent_text() } else { theme::tab_text(theme::muted()) }).child(text))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.tab_group_open = None;
                     this.open_target(&pick, window, cx);
@@ -695,8 +783,10 @@ impl Hangar {
                 .children(below).into_any_element()
         }, cx);
         let window_tabs = was_open.then(|| {
-            let tabs = kids.iter().enumerate().filter_map(|(i, (t, _, _))| self.render_session_tab(t, None, None, true, tab_index + 1 + i, machines, window, cx))
-                .collect::<Vec<_>>();
+            let tabs = kids.iter().enumerate().filter_map(|(i, (t, s, _))| match self.outside_owner(&t.server, &t.name) {
+                Some(owner) => Some(self.render_outside_tab(t, s, &owner, window, cx)),
+                None => self.render_session_tab(t, None, None, true, tab_index + 1 + i, machines, window, cx),
+            }).collect::<Vec<_>>();
             // O nome do grupo numa linha própria, inteiro, e as filhas embaixo: ao lado delas ele saía cortado.
             let body = div().id("tab-group-window").p(px(6.)).flex().flex_col().gap(px(4.))
                 .child(div().px(px(4.)).max_w(px(560.)).flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
@@ -716,11 +806,14 @@ impl Hangar {
         let weak = cx.entity().downgrade();
         let tooltip = aria.clone();
         let tab = div().id(SharedString::from(format!("tab-{}", mother.id()))).relative().track_focus(&focus)
-            .flex_shrink_0().w(px(TAB_WIDTH)).h(px(tab_height())).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(6.)).border_1().cursor_pointer()
-            .map(|el| if on { el.bg(theme::accent_dim()).border_color(theme::accent()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
+            .flex_shrink_0().w(px(TAB_WIDTH)).h(px(tab_height())).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(theme::tab_radius(6., tab_height()))).border_1().cursor_pointer()
+            .map(|el| if on { el.bg(theme::tab_active_bg(theme::accent_dim())).border_color(theme::tab_active_border(theme::accent())).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
                 // Fundo e borda sempre à vista: a aba de grupo se distingue das soltas sem precisar do mouse.
-                else { el.bg(theme::text().alpha(0.07)).border_color(if waiting > 0 { theme::warning() } else if was_open { theme::accent() } else { theme::border_strong() })
-                    .text_color(theme::muted()).hover(|el| el.border_color(theme::accent())) })
+                else {
+                    let group_bg = theme::tab_inactive_bg(if theme::legacy() { theme::text().alpha(0.07) } else { theme::raised() });
+                    el.bg(group_bg).border_color(if waiting > 0 { theme::warning() } else if was_open { theme::accent() } else { theme::tab_inactive_border(theme::border_strong()) })
+                        .text_color(theme::tab_text(theme::muted())).hover(|el| el.border_color(theme::accent()))
+                })
             .when_some(row_pieces::ask_fill(frame.options.row_ask_fill, session, on), |el, fill| el.bg(fill))
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .role(Role::Tab).aria_selected(on).aria_label(aria)
@@ -758,7 +851,7 @@ impl Hangar {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.start_menu(menu_target.clone(), cx)))
             .when(!self.invite_target(mother) && !session.read_only(), |el| {
-                self.group_row(el, session, remote.then_some(mother.server.as_str()), 6., false, &machines.frame, cx).ml(px(0.))
+                self.group_row(el, session, remote.then_some(mother.server.as_str()), theme::tab_radius(6., tab_height()), false, &machines.frame, cx).ml(px(0.))
             })
             .children(window_tabs);
         // As filhas montadas na borda de baixo, a partir do canto esquerdo, e a máquina na de cima. Fora da aba e depois
@@ -791,6 +884,7 @@ impl Hangar {
         if session.pending_questions > 0 { label.push_str(&format!(" · ? {}", session.pending_questions)); }
         let asleep = tr_shared("session_asleep_badge", &[]);
         if session.asleep { label.push_str(&format!(" · {asleep}")); }
+        if let Some(mark) = &session.scheduled { label.push_str(&format!(" · {}", row_pieces::scheduled_text(mark))); }
         if let Some(parent) = &session.orphaned_from { label.push_str(&format!(" · {}", tr_shared("session_orphaned_from", &[("name", parent)]))); }
         let review = self.work_review_badge(&target.server, &target.name);
         if let Some((text, _)) = &review { label.push_str(&format!(" · {text}")); }
@@ -865,7 +959,7 @@ impl Hangar {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.start_menu(menu_target.clone(), cx)))
             .when(!self.invite_target(target) && !session.read_only(), |el| {
-                self.group_row(el, session, remote.then_some(target.server.as_str()), 6., false, &machines.frame, cx).ml(px(0.))
+                self.group_row(el, session, remote.then_some(target.server.as_str()), theme::tab_radius(6., tab_height()), false, &machines.frame, cx).ml(px(0.))
             });
         let tab = popup::anchor(tab, crate::tour::anchors::session_row(&target.server, &target.name))
             .context_menu(sidebar::session_menu(weak, target.server.clone(), session.clone()));
@@ -990,5 +1084,23 @@ mod tests {
         assert_eq!(reveal_offset(0., (100., 400.), (700., 778.)), -378.);
         assert_eq!(reveal_offset(-400., (100., 400.), (700., 778.)), -400.);
         assert_eq!(reveal_offset(-400., (100., 400.), (100., 284.)), 0.);
+    }
+
+    #[test]
+    fn a_session_paired_only_with_someone_else_becomes_a_group_tab_with_their_session() {
+        use super::with_outside;
+        let mine = SessionInfo { name: "api".into(), ..Default::default() };
+        let solo = SessionInfo { name: "solo".into(), ..Default::default() };
+        let theirs = Target::new("par", "checkout");
+        let outside = HashMap::from([(Target::new("s", "api"), vec![(theirs.clone(), "par com Ana".to_owned())])]);
+        let out = with_outside(groups(vec![(Target::new("s", "solo"), &solo), (Target::new("s", "api"), &mine)], &HashMap::new(), &HashMap::new()), &outside);
+        assert_eq!(out[0].members, vec![Target::new("s", "api"), theirs.clone()]);
+        assert!(out[0].mother);
+        assert_eq!(out[0].label.as_deref(), Some("par com Ana"));
+        assert_eq!(out[1].members, vec![Target::new("s", "solo")], "a aba sem par fica solta");
+        assert!(!out[1].mother);
+        let loose = SessionInfo { name: "checkout".into(), ..Default::default() };
+        let twice = with_outside(groups(vec![(Target::new("s", "api"), &mine), (theirs.clone(), &loose)], &HashMap::new(), &HashMap::new()), &outside);
+        assert_eq!(twice.len(), 1, "a sessão de fora com aba própria não aparece duas vezes");
     }
 }

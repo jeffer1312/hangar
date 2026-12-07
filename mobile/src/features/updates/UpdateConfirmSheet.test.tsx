@@ -22,6 +22,13 @@ vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
 vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => null }));
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
 vi.mock('./WeekLimitAnimation', () => ({ WeekLimitAnimation: () => null }));
+vi.mock('./VisualScreensAnimation', () => ({ VisualScreensAnimation: () => null }));
+vi.mock('./VisualCardDismissAnimation', () => ({ VisualCardDismissAnimation: () => null }));
+vi.mock('./MachineMoveAnimation', () => ({ MachineMoveAnimation: () => null }));
+vi.mock('./MachineRailAnimation', () => ({ MachineRailAnimation: () => null }));
+vi.mock('./AgentMcpsAnimation', () => ({ AgentMcpsAnimation: () => null }));
+vi.mock('./ScheduledSessionAnimation', () => ({ ScheduledSessionAnimation: () => null }));
+vi.mock('./ScheduledMachinesAnimation', () => ({ ScheduledMachinesAnimation: () => null }));
 vi.mock('./RowLayoutAnimation', () => ({ RowLayoutAnimation: () => null }));
 vi.mock('./GroupTagsAnimation', () => ({ GroupTagsAnimation: () => null }));
 vi.mock('./ConnectEmailAnimation', () => ({ ConnectEmailAnimation: () => null }));
@@ -54,19 +61,21 @@ vi.mock('./DesktopToolLookAnimation', () => ({ DesktopToolLookAnimation: () => n
 vi.mock('./ClaudeNoticesAnimation', () => ({ ClaudeNoticesAnimation: () => null }));
 vi.mock('./NoticeActionsAnimation', () => ({ NoticeActionsAnimation: () => null }));
 vi.mock('./StatusAnimation', () => ({ StatusAnimation: () => null }));
+vi.mock('./HealthIconAnimation', () => ({ HealthIconAnimation: () => null }));
 vi.mock('./WhatsAppReadonlyAnimation', () => ({ WhatsAppReadonlyAnimation: () => null }));
 vi.mock('./AntigravityTermsAnimation', () => ({ AntigravityTermsAnimation: () => null }));
 vi.mock('./AutoContinueAnimation', () => ({ AutoContinueAnimation: () => null }));
 vi.mock('./LinkedChildrenAnimation', () => ({ LinkedChildrenAnimation: () => null }));
 vi.mock('./resource-catalog-animation', () => ({ ResourceCatalogAnimation: () => null }));
 vi.mock('./TourAnimation', () => ({ TourAnimation: () => null }));
+vi.mock('./CompanyConnectAnimation', () => ({ CompanyConnectAnimation: () => null }));
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 import { UpdateConfirmSheet } from './UpdateConfirmSheet';
 import { WhatsNewSheet } from './WhatsNewSheet';
 import { createMachineChecks, loadArrivedNews, type ConfirmRequest } from './pending';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'srv', label: 'fixture-machine', baseUrl: 'https://notes.test', token: 'fixture-token' };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });

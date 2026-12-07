@@ -8,7 +8,7 @@ import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { loadErrorText } from './loadError';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** O escopo do padrão de criação: agente, motor e conta do motor; `key` muda junto com eles. */
 export interface DefaultScope { key: string; provider: Provider; engine: string | null; engineAccount: string | null }

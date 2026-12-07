@@ -61,6 +61,22 @@ impl StripSpec {
     }
 }
 
+/// A linha cede ao cartão de contexto que a substitui (`replaces_strip` igual ao `lead.pane_prefix` dela): somem o
+/// abridor, os grupos, os selos e a nota, e ficam o alerta e as ações com rótulo. Sem nada disso, a linha some (`None`).
+pub(super) fn yield_to_cards(spec: StripSpec, replaced: &[String]) -> Option<StripSpec> {
+    let prefix = spec.lead.as_ref().and_then(|lead| lead.pane_prefix.as_deref());
+    if !prefix.is_some_and(|prefix| replaced.iter().any(|r| r == prefix)) { return Some(spec); }
+    let kept = StripSpec {
+        lead: None,
+        groups: Vec::new(),
+        badges: Vec::new(),
+        note: None,
+        actions: spec.actions.into_iter().filter(|action| !action.icon_only).collect(),
+        alert: spec.alert,
+    };
+    (!kept.is_empty()).then_some(kept)
+}
+
 /// Lê o primeiro marcador `hangar:strip:v1:` filho direto de um `Box` visível que pertença a um
 /// único mod (recusa wrapper que envolve `{next}` com nó `engine`, evitando engolir outros mods).
 pub(super) fn parse_direct(host: &Value) -> Option<StripSpec> {
@@ -203,7 +219,7 @@ fn render_lead(lead: &LeadSpec, buttons: &ButtonIndex<'_>, view: &View<'_>, id_p
         .h(px(24.)).px(px(8.)).rounded(px(6.)).border_1()
         .text_size(px(12.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD)
         .when(lead.mono, |d| d.font_family(theme::CODE_MONO))
-        .when(!lead.mono, |d| d.font_family(theme::SANS))
+        .when(!lead.mono, |d| d.font_family(theme::ui_font()))
         .when(expanded, |d| d.bg(theme::accent_dim()).border_color(theme::accent().alpha(0.45)).text_color(theme::accent_text()))
         .when(!expanded, |d| d.bg(theme::raised()).border_color(theme::border()).text_color(theme::text()))
         .child(chevron)

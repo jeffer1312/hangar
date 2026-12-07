@@ -8,10 +8,8 @@ const picker = vi.hoisted(() => ({
 }));
 vi.mock('expo-image-picker', () => picker);
 vi.mock('expo-document-picker', () => ({ getDocumentAsync: vi.fn() }));
-vi.mock('../paraglide/messages', () => ({
-  composer_sem_acesso_fotos: () => 'sem-fotos',
-  composer_sem_acesso_camera: () => 'sem-camera',
-}));
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), composer_sem_acesso_fotos: () => 'sem-fotos',
+  composer_sem_acesso_camera: () => 'sem-camera' }));
 
 import { pickCamera, pickImages } from './attachmentPicker';
 

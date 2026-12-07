@@ -26,6 +26,8 @@ pub struct LocalFacts {
     mux: crate::list::mux::Mux,
     procs: std::sync::Arc<dyn ProcessView>,
     serverless: bool,
+    /// A mudança de máquina que abre agora: a reserva do nome por ela não conta contra ela mesma.
+    machine_move_in: Option<String>,
 }
 
 impl LocalFacts {
@@ -40,7 +42,13 @@ impl LocalFacts {
 
     fn with_service(accounts: AccountService, runtime: tokio::runtime::Handle) -> Self {
         Self { accounts, runtime, models: Default::default(), slots: tokio::sync::Semaphore::new(4),
-            mux: Default::default(), procs: std::sync::Arc::new(SystemProcs::default()), serverless: false }
+            mux: Default::default(), procs: std::sync::Arc::new(SystemProcs::default()), serverless: false, machine_move_in: None }
+    }
+
+    /// A abertura da mudança de máquina `id`, que já segura o nome pela própria reserva.
+    pub(crate) fn moving_in(mut self, id: &str) -> Self {
+        self.machine_move_in = Some(id.to_owned());
+        self
     }
 
     /// O comando do terminal com o servidor fora: ninguém limpa o que a sessão antiga deixou no nome.
@@ -145,10 +153,15 @@ impl LocalFacts {
         let provider = pane.provider.as_deref().and_then(AgentProvider::parse).unwrap_or(AgentProvider::Claude);
         let procs = &*self.procs;
         let pid = pane.pid.filter(|pid| *pid != 0).map(i64::from);
-        // `_caller_config_dir`: pane sem pid ou ambiente ilegível não confirmam a conta.
-        let config_dir = match pid.map(|pid| procs.env_var(pid, "CLAUDE_CONFIG_DIR")) {
-            Some(Ok(value)) => Ok(value.map(|v| v.to_string_lossy().into_owned()).filter(|v| !v.is_empty())),
-            _ => Err(()),
+        // `_caller_config_dir`: só criadora Claude/Pi/Omp tem conta Claude em `CLAUDE_CONFIG_DIR`.
+        // Antigravity com terminal sempre roda na conta padrão (`~/.gemini`), mesmo com `CLAUDE_CONFIG_DIR` no pane.
+        let config_dir = if matches!(provider, AgentProvider::Claude | AgentProvider::Pi | AgentProvider::Omp) {
+            match pid.map(|pid| procs.env_var(pid, "CLAUDE_CONFIG_DIR")) {
+                Some(Ok(value)) => Ok(value.map(|v| v.to_string_lossy().into_owned()).filter(|v| !v.is_empty())),
+                _ => Err(()),
+            }
+        } else {
+            Ok(None)
         };
         let account = config_dir.clone().ok().flatten().map(PathBuf::from).unwrap_or_else(|| self.env().claude_base.clone());
         let transcript = procs.children(std::time::Duration::ZERO).ok().and_then(|children| {
@@ -432,6 +445,17 @@ impl OpenFacts for LocalFacts {
             .filter(|row| matches!(row["provedor"].as_str(), Some("claude" | "codex"))).cloned().collect()
     }
 
+    fn limit_switch_off(&self) -> Option<Vec<String>> {
+        match hangar_limit_switch::Store::for_home(&self.env().home).load() {
+            Ok(config) => Some(config.disabled_accounts),
+            Err(error) => {
+                tracing::warn!(code = "open_limit_switch_config_unreadable", error = &error as &dyn std::error::Error,
+                    "configuração da troca automática ilegível na abertura; a conta que ninguém escolheu não gira");
+                None
+            }
+        }
+    }
+
     fn spent_accounts(&self) -> crate::session_write::limit_switch::SpentAccounts {
         // O mesmo arquivo da troca automática por limite (`limit_switch::Spent`); ilegível = nenhuma.
         let spent = crate::session_write::limit_switch::without_relogged(
@@ -538,6 +562,7 @@ impl OpenFacts for LocalFacts {
 
     fn name_in_use(&self, name: &str) -> Result<bool, OpenError> {
         if super::orphans::holds(name) { return Ok(true); }
+        if crate::machine_move::incoming::reserves(&self.env().home, name, self.machine_move_in.as_deref()) { return Ok(true); }
         if self.headless_sidecar(name).exists() || self.codex_sidecar(name).exists() || self.antigravity_sidecar(name).exists() { return Ok(true); }
         // Sem resposta do multiplexador o nome não está livre: só a ausência conhecida (sem servidor ou
         // sem o programa) é "nenhum pane".

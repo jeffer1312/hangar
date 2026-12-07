@@ -96,14 +96,12 @@ vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('
 vi.mock('expo-intent-launcher', () => ({ startActivityAsync: fs.intent }));
 vi.mock('expo-sharing', () => ({ shareAsync: async (url: string, options: Record<string, string>) => { fs.shared.push({ url, options }); } }));
 vi.mock('expo-video', () => ({ clearVideoCacheAsync: fs.clearVideo, getCurrentVideoCacheSize: () => 7 }));
-vi.mock('../../paraglide/messages', () => ({
-  file_card_failed: () => 'failed',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), file_card_failed: () => 'failed',
   native_pdf_download_failed: ({ reason }: { reason: string }) => reason,
   native_pdf_reader_failed: ({ reason }: { reason: string }) => reason,
   arq_pdf_sem_leitor: () => 'no-reader',
   composer_sem_acesso_fotos: () => 'no-photos',
-  media_changed_during_download: () => 'changed',
-}));
+  media_changed_during_download: () => 'changed' }));
 
 import {
   cacheUsage, clearMediaCache, deliverFile, deliverLocalFile, downloadKept, evict, isAbort, isMissing, keptCopy, keyHash, localCopy,

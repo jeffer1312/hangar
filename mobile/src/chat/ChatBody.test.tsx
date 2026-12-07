@@ -112,6 +112,7 @@ vi.mock('../features/sessions/DrawerMenu', () => ({ DrawerMenu: () => null }));
 vi.mock('../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../features/tablet/SessionsBar', () => ({ SessionsBar: () => createElement('nav', { 'data-tablet-bar': true }) }));
 vi.mock('../features/tablet/ContextPanel', () => ({ ContextPanel: () => createElement('aside', null, 'session-context') }));
+vi.mock('../features/visual/store', () => ({ useVisual: () => ({ listing: null, error: null, loading: false }) }));
 vi.mock('../ui/HangarMark', () => ({ HangarMark: () => null }));
 vi.mock('../stores/tabletPrefs', () => {
   const useTabletPrefs = create(() => ({ placement: 'bottom', panelOpen: true,
@@ -154,6 +155,10 @@ vi.mock('./PluginUi', () => ({ PluginUi: () => null }));
 vi.mock('../features/vault/VaultRequests', () => ({ SessionVaultRequests: () => null, VaultRequestSheet: () => null }));
 vi.mock('../features/integrations/IntegrationRequests', () => ({ SessionIntegrationRequests: () => null, IntegrationRequestSheet: () => null }));
 vi.mock('../features/whatsapp/OutboxRequests', () => ({ SessionOutboxRequests: () => null, OutboxRequestSheet: () => null }));
+vi.mock('../features/pair/PairAccess', () => ({
+  PairAccessChips: () => null, PairAccessRequestBanner: () => null, PairAccessNotices: () => null,
+  PairGuestCard: ({ fallback }: { fallback: unknown }) => fallback,
+}));
 vi.mock('./OptionButtons', () => ({ OptionButtons: () => null }));
 vi.mock('./PendingPlan', () => ({ PendingPlan: () => null }));
 vi.mock('./SessionPickerSheet', () => ({ SessionPickerSheet: () => null }));
@@ -169,7 +174,7 @@ vi.mock('./ChatBody', async (original) => {
 
 import ChatScreen from '../../app/s/[server]/[name]/index';
 import { ChatBody } from './ChatBody';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useTabletPrefs } from '../stores/tabletPrefs';
 import Layout from '../../app/_layout';
 

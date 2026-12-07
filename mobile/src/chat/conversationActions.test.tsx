@@ -29,11 +29,11 @@ vi.mock('../ui/Sheet', () => ({
   }),
 }));
 vi.mock('./tools/EditDiff', () => ({ EditDiff: () => null }));
-vi.mock('../paraglide/messages', () => Object.fromEntries(
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries(
   ('navbar_mais_acoes bubble_copiar bolha_compartilhar bubble_ouvir toast_copiado chat_servidor_removido '
     + 'tool_saida tool_saida_ao_vivo quiet_erro_carregar formato_rodando erro_desconhecido')
     .split(' ').map((key) => [key, () => key]),
-));
+) }));
 
 import { BubbleActions, pararTts } from './BubbleActions';
 import { setLiveVoiceAudioActive, useVoiceAudioState } from '../features/voice/audioSession';

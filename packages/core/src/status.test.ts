@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { configureApi, _resetApiEnvForTests, type ApiEnv, type EventSourceLike } from './apiEnv';
 import { configureDiag, _resetDiagForTests } from './diag';
 import {
-  _resetStatusEventRejectsForTests, getStatus, openStatusStream, parseStatusEvent,
+  _resetStatusEventRejectsForTests, fitBands, getStatus, healthOf, statusBands, openStatusStream, parseStatusEvent, type StatusBandPoint, type StatusHealth,
+  type StatusNamedUse, type StatusPart, type StatusPcBlock, type StatusSessionUse, type StatusShare,
   type StatusAppReport, type StatusAttention, type StatusAttentionTarget, type StatusConnectState, type StatusDeadSession,
   type StatusDirSize, type StatusDiskUse, type StatusExit, type StatusExitKind, type StatusExitsBlock, type StatusHostBlock,
   type StatusHourBucket, type StatusLeftoversBlock, type StatusMachine, type StatusMachineState, type StatusOutsideBlock,
@@ -16,6 +17,9 @@ import {
 // O contrato é o Rust: a fixture que o `hangar-api` serializa é lida daqui, sem cópia.
 const FIXTURE = join(import.meta.dirname, '..', '..', '..', 'crates/hangar-api/tests/fixtures/status.json');
 const fixture = (): Record<string, unknown> => JSON.parse(readFileSync(FIXTURE, 'utf8'));
+// Os mesmos casos do resumo do ícone valem para a cópia em Rust do nativo.
+const HEALTH_CASES = join(import.meta.dirname, 'statusHealth.fixtures.json');
+type HealthCase = { name: string; snapshot: StatusSnapshot; expected: StatusHealth };
 
 // Conferência em tempo de execução presa aos tipos: o `Shape<T>` obriga uma entrada por campo do tipo
 // (e só eles), e campo opcional no tipo exige `opt(...)`. Assim um campo renomeado em qualquer dos
@@ -54,6 +58,7 @@ const point = obj<StatusPoint>({ ts: str, v: num });
 const usage = obj<StatusUsage>({ key: str, count: num, rss_bytes: opt(num), cpu_pct: opt(num) });
 const disk = obj<StatusDiskUse>({ used: num, total: num });
 const dir = obj<StatusDirSize>({ bytes: opt(num), computing: bool });
+const share = obj<StatusShare>({ rss_bytes: num, cpu_pct: opt(num) });
 const snapshot = obj<StatusSnapshot>({
   generated_at: str,
   server: opt(obj<StatusServerBlock>({
@@ -80,6 +85,10 @@ const snapshot = obj<StatusSnapshot>({
     open: num, by_provider: list(usage), by_process: list(usage),
     dead: list(obj<StatusDeadSession>({ name: str, cause: str })),
     asleep: num, queued: num, oldest_queued_secs: opt(num),
+    items: opt(list(obj<StatusSessionUse>({
+      name: str, provider: str, headless: bool, asleep: bool, state: str, rss_bytes: opt(num), cpu_pct: opt(num),
+      created_at: opt(str), cpu_series: list(num),
+    }))),
   })),
   slow: opt(obj<StatusSlowBlock>({
     hours: list(obj<StatusHourBucket>({ hour_start: str, slow: num, errors: num })),
@@ -90,12 +99,18 @@ const snapshot = obj<StatusSnapshot>({
   })),
   host: opt(obj<StatusHostBlock>({
     mem_total: num, mem_available: num, swap_total: num, swap_used: num, load: opt(triple), cpus: num,
-    disk_home: disk, disk_tmp: opt(disk), dir_hangar: dir, dir_build_cache: dir,
+    disk_home: disk, disk_tmp: opt(disk), dir_hangar: dir, dir_build_cache: dir, cpu_pct: opt(num),
   })),
   outside: opt(obj<StatusOutsideBlock>({
-    connect: opt(obj<StatusConnectState>({ enabled: bool, running: bool })), funnel: opt(bool), keyring_locked: opt(bool),
+    connect: opt(obj<StatusConnectState>({ enabled: bool, running: bool, error: opt(str) })), funnel: opt(bool), keyring_locked: opt(bool),
   })),
   leftovers: opt(obj<StatusLeftoversBlock>({ tmux_orphans: opt(list(str)), cano_orphans: opt(num) })),
+  pc: opt(obj<StatusPcBlock>({
+    hangar: share, agents: share, rest: share,
+    hangar_parts: list(obj<StatusPart>({ key: str, count: num, rss_bytes: opt(num), cpu_pct: opt(num), cpu_series: list(num) })),
+    rest_top: list(obj<StatusNamedUse>({ name: str, rss_bytes: num })),
+    cpu_history: list(obj<StatusBandPoint>({ ts: str, hangar: num, agents: num, rest: num })),
+  })),
   attention: list(obj<StatusAttention>({
     severity: enumOf<StatusSeverity>({ bad: true, warn: true }),
     code: str,
@@ -107,7 +122,7 @@ const snapshot = obj<StatusSnapshot>({
 });
 
 const MINIMAL = { generated_at: '2026-11-17T14:23:05Z', attention: [] };
-const BLOCKS = ['server', 'exits', 'update', 'machines', 'sessions', 'slow', 'host', 'outside', 'leftovers'] as const;
+const BLOCKS = ['server', 'exits', 'update', 'machines', 'sessions', 'slow', 'host', 'outside', 'leftovers', 'pc'] as const;
 
 const target = { id: 'b', label: 'Servidor B', baseUrl: 'https://b.test', token: 'token-b' };
 function stubSource(): EventSourceLike {
@@ -175,6 +190,24 @@ describe('retrato de status: contrato C1', () => {
   });
 });
 
+describe('healthOf: resumo do ícone', () => {
+  const cases = JSON.parse(readFileSync(HEALTH_CASES, 'utf8')) as HealthCase[];
+
+  it('os casos compartilhados são retratos válidos', () => {
+    expect(cases.length).toBeGreaterThan(0);
+    for (const c of cases) expect(snapshot(c.snapshot, c.name)).toEqual([]);
+  });
+
+  it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    expect(healthOf(c.snapshot)).toEqual(c.expected);
+  });
+
+  it('a queda passada nunca entra no número, mesmo sozinha entre avisos sérios', () => {
+    const crash: StatusAttention = { severity: 'bad', code: 'exits_crash', target: 'exits', args: ['3'] };
+    expect(healthOf({ ...MINIMAL, attention: [crash, crash] })).toEqual({ bad: 0, warn: 2, glow: 'ok' });
+  });
+});
+
 describe('getStatus e openStatusStream', () => {
   it('getStatus pede /api/status no servidor escolhido com o token dele', async () => {
     setup(null);
@@ -186,6 +219,21 @@ describe('getStatus e openStatusStream', () => {
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer token-b');
     expect(snap).toEqual(MINIMAL);
     expect(snap.server).toBeUndefined();
+  });
+
+  it('a versão leve pede ?light=1 no retrato e no stream', async () => {
+    let create = setup(null);
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify(MINIMAL)));
+    await getStatus(target, { light: true });
+    expect(fetch.mock.calls[0][0]).toBe('https://b.test/api/status?light=1');
+    openStatusStream(target, 'diag-x', { light: true });
+    const parsed = new URL(create.mock.calls[0][0]);
+    expect(parsed.searchParams.get('light')).toBe('1');
+    expect(parsed.searchParams.get('token')).toBe('token-b');
+
+    create = setup('https://b.test');
+    openStatusStream(target, '', { light: true });
+    expect(create.mock.calls[0][0]).toBe('https://b.test/api/status/events?light=1');
   });
 
   it('fora da origem, o stream leva token e diag_req; na mesma origem, vai com cookie', () => {
@@ -202,5 +250,46 @@ describe('getStatus e openStatusStream', () => {
     openStatusStream(target, '');
     expect(create.mock.calls[0][0]).toBe('https://b.test/api/status/events');
     expect(create.mock.calls[0][1].withCredentials).toBe(true);
+  });
+});
+
+// Os mesmos casos de `bands_round_to_half_a_percent_and_never_pass_one_turn` (desktop-native/src/app/status/model.rs).
+describe('fitBands', () => {
+  it('bordas em passos de 0,5 % e nunca mais de uma volta', () => {
+    const thirds = fitBands([0.6, 0.6, 0.6]);
+    [0.335, 0.33, 0.335].forEach((v, i) => expect(thirds[i]).toBeCloseTo(v, 9));
+    expect(thirds.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(1 + 1e-9);
+    // O ruído abaixo de meio ponto dá as mesmas frações: o anel não reanima.
+    expect(fitBands([0.101, 0.25, 0.15])).toEqual(fitBands([0.1, 0.25, 0.15]));
+    expect(fitBands([0.11, 0.25, 0.15])).not.toEqual(fitBands([0.1, 0.25, 0.15]));
+  });
+
+  it('valor não finito ou negativo vira zero', () => {
+    expect(fitBands([Number.NaN, -0.2, Number.POSITIVE_INFINITY])).toEqual([0, 0, 0]);
+    [0, 0.25, 0.1].forEach((v, i) => expect(fitBands([Number.NaN, 0.25, 0.1])[i]).toBeCloseTo(v, 9));
+  });
+});
+
+describe('statusBands', () => {
+  const host = (total: number, available: number, cpu?: number) => ({ mem_total: total, mem_available: available, cpu_pct: cpu }) as StatusHostBlock;
+  const share = (rss_bytes: number, cpu_pct?: number): StatusShare => ({ rss_bytes, cpu_pct });
+
+  it('faixas sobre a memória total e a CPU da máquina', () => {
+    const pc = { hangar: share(100, 2), agents: share(250, 20), rest: share(150, 8) } as StatusPcBlock;
+    const bands = statusBands({ host: host(1000, 500, 30), pc })!;
+    [0.1, 0.25, 0.15].forEach((v, i) => expect(bands.mem[i]).toBeCloseTo(v, 9));
+    [0.02, 0.2, 0.08].forEach((v, i) => expect(bands.cpu[i]).toBeCloseTo(v, 9));
+  });
+
+  it('passou da volta: encolhe na proporção; sem faixas, o uso todo em Resto; sem máquina, null', () => {
+    const pc = { hangar: share(600), agents: share(600, 90), rest: share(600, 50) } as StatusPcBlock;
+    const over = statusBands({ host: host(1000, 0), pc })!;
+    [0.335, 0.33, 0.335].forEach((v, i) => expect(over.mem[i]).toBeCloseTo(v, 9));
+    [0, 0.645, 0.355].forEach((v, i) => expect(over.cpu[i]).toBeCloseTo(v, 9));
+    const old = statusBands({ host: host(1000, 400, 33.3) })!;
+    [0, 0, 0.6].forEach((v, i) => expect(old.mem[i]).toBeCloseTo(v, 9));
+    [0, 0, 0.335].forEach((v, i) => expect(old.cpu[i]).toBeCloseTo(v, 9));
+    expect(statusBands({ host: host(0, 0) })).toBeNull();
+    expect(statusBands({})).toBeNull();
   });
 });

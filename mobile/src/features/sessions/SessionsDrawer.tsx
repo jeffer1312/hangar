@@ -12,7 +12,7 @@ import ReanimatedDrawerLayout, {
   DrawerType,
   type DrawerLayoutMethods,
 } from 'react-native-gesture-handler/ReanimatedDrawerLayout';
-import { Glass } from '../../ui/Glass';
+import { Background } from '../../ui/Background';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { DrawerMenu } from './DrawerMenu';
 
@@ -23,8 +23,9 @@ import { DrawerMenu } from './DrawerMenu';
 // `openOnBack` (Início): o Back do Android abre a gaveta fechada; com ela aberta, segue o sistema
 // e sai do app, senão o Back nunca sairia dali.
 // `enabled`: desliga a navegação sem remontar os filhos quando o tablet gira.
-export function SessionsDrawer({ ref, edgeStart, openOnBack, onClose, onOpenServers, children, enabled = true }: {
+export function SessionsDrawer({ ref, edgeStart, openOnBack, onClose, onOpenServers, children, enabled = true, home = false }: {
   enabled?: boolean;
+  home?: boolean;
   ref?: Ref<DrawerLayoutMethods>;
   edgeStart?: number;
   openOnBack?: boolean;
@@ -71,7 +72,8 @@ export function SessionsDrawer({ ref, edgeStart, openOnBack, onClose, onOpenServ
       onDrawerOpen={() => setOpen(true)}
       onDrawerClose={() => setOpen(false)}
       drawerType={DrawerType.FRONT}
-      drawerWidth={Math.min(width * 0.85, 360)}
+      // Tela cheia: com a foto da Aparência por baixo, a gaveta é a mesma tela, não um vidro por cima dela.
+      drawerWidth={width}
       edgeWidth={enabled ? EDGE_WIDTH : 0}
       drawerLockMode={enabled && edgeStart == null ? DrawerLockMode.UNLOCKED : DrawerLockMode.LOCKED_CLOSED}
       overlayColor="rgba(0,0,0,0.3)"
@@ -79,7 +81,7 @@ export function SessionsDrawer({ ref, edgeStart, openOnBack, onClose, onOpenServ
       keyboardDismissMode={DrawerKeyboardDismissMode.ON_DRAG}
       renderNavigationView={(progress) => enabled ? (
         <DrawerPanel progress={progress}>
-          <DrawerMenu open={open} onClose={onClose} onOpenServers={onOpenServers} />
+          <DrawerMenu open={open} home={home} onClose={onClose} onDismiss={() => inner.current?.closeDrawer()} onOpenServers={onOpenServers} />
         </DrawerPanel>
       ) : null}
     >
@@ -116,7 +118,7 @@ function DrawerContent({ progress, children, enabled }: { progress?: SharedValue
 }
 
 // A sombra acompanha a abertura: fixa, ela vazaria na borda esquerda com a gaveta fechada. Anima só
-// a opacidade de uma sombra pronta; o vidro só existe com a gaveta aberta. A lista nasce na primeira
+// a opacidade de uma sombra pronta; o fundo só existe com a gaveta aberta. A lista nasce na primeira
 // abertura e fica (guarda busca, seções recolhidas e rolagem), com as marcas paradas enquanto fechada.
 function DrawerPanel({ progress, children }: { progress: SharedValue<number>; children: ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -131,7 +133,7 @@ function DrawerPanel({ progress, children }: { progress: SharedValue<number>; ch
     <View style={styles.content}>
       <Animated.View style={[StyleSheet.absoluteFill, styles.shadow, shadow]} pointerEvents="none" />
       <View style={styles.panel}>
-        {open ? <Glass variant="panel" style={[StyleSheet.absoluteFill, styles.drawer]} pointerEvents="none" /> : null}
+        {open ? <Background passive /> : null}
         {opened ? <WorkingMarkPaused.Provider value={paused || !open}>{children}</WorkingMarkPaused.Provider> : null}
       </View>
     </View>
@@ -143,6 +145,4 @@ const styles = StyleSheet.create(() => ({
   // O recorte fica dentro: a sombra é de fora da caixa.
   panel: { flex: 1, overflow: 'hidden' },
   shadow: { boxShadow: '0px 0px 28px rgba(0,0,0,0.35)' },
-  // Altura toda e colada na borda: só o fio do lado que fica sobre a tela.
-  drawer: { flex: 1, borderRadius: 0, borderWidth: 0, borderRightWidth: StyleSheet.hairlineWidth },
 }));

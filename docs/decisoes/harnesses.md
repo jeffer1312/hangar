@@ -190,9 +190,23 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Sessão sem terminal com a worktree apagada sobe na pasta de onde ela saiu.** A abertura grava
   essa pasta em `worktree.origin` do spec e em `worktree_origin` do sidecar, e a subida e a religação
   (`runtime/launch_cwd.rs`) a usam quando a pasta da sessão sumiu; o ator recebe a mesma pasta,
-  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Sem ela, a recusa é
+  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Para a sessão aberta antes do campo, a
+  subida do servidor grava no spec a origem lida do git da worktree que ainda existe
+  (`record::fill_worktree_origins`). Com a worktree já apagada, a ordem é a origem do spec, o registro de
+  remoções do Hangar e o repositório que ainda lista a worktree (`main_of_missing`). Por último, só para a
+  pasta no formato `<pasta de worktrees>/<repo>/<nome>`, vale o único repositório de mesmo nome que as outras
+  sessões usam e que resolve a `base` gravada da worktree. Dois de mesmo nome, ou nenhum, dão
   `launch_cwd_missing`, definitiva. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
+- **O acordar não abre o Claude numa conta sem login, e a subida que não confirma guarda o que a tela dizia.**
+  O acordar (`ParkWake`) confere o login no disco (`LoginFacts::needs_login`): acabado, nada abre e a sessão
+  vai ao vigia de login (`wake_login_needed`). Na subida com terminal o pane fica com `remain-on-exit` até a
+  confirmação; o Claude que sai antes desiste na hora (`relaunch_exited`). As últimas linhas da tela, passadas
+  pelo `scrub`, vão ao log; ao `screen` do `sessao.acordada` só a mensagem conhecida da CLI (login ou política),
+  nunca texto de conversa. Tela de login recusado é `relaunch_login_refused`, também levada ao vigia; a de
+  política ilegível só com o login acabado no disco, porque sem isso pode ser a rede. Os dois códigos gastam a
+  conta como login recusado. Ver
+  [acordar com o login vencido](#acordar-com-o-login-vencido-07122026).
 - **Claude com terminal segue o transcript que mudou de pasta.** `EnterWorktree` e `ExitWorktree`
   movem o `.jsonl` sem trocar a conversa. Com o arquivo do alvo ausente, a reconciliação do ator
   acha o novo pela pasta de `sessions/<pid>.json` e avisa o ator vivo; só sem esse registro a busca
@@ -649,6 +663,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
   nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
   Ver [seleção da versão instalada](#skills-seguem-a-versão-instalada-28112026).
+- **Com a cópia do pmedico feita pelo PPC no cliente, a ponte do Antigravity e a do Kimi não ligam as
+  skills que a cópia já traz.** A marca é `.pmedico-copia.json` em `~/.gemini/config/plugins/pmedico`
+  e em `~/.kimi-code/plugins/managed/pmedico`; o filtro é pelo nome das pastas de `skills/` da cópia.
+  Pi e Codex seguem com todas. Ver [cópia do PPC](#pontes-sem-as-skills-que-a-cópia-do-ppc-já-traz-06122026).
 - **Motor de modelo: `engines.py` é stdlib-only**, é `ANTHROPIC_AUTH_TOKEN` (nunca `_API_KEY`),
   o env entra por `execvpe` dentro do pane (nunca `tmux -e`, que expõe a chave no `cmdline`), e a
   janela é `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
@@ -1420,6 +1438,69 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   vazio: o resultado sai do `toolUseResult`. Os aparelhos não sabem de Code Mode, só chamam o `REPL`
   de "Script". Ver [Code Mode](#code-mode-do-claude-code-script-entrega-e-página-20112026).
 
+## Conversa levada para outra máquina (06/12/2026)
+
+Medição da Task 1 do #788 numa máquina só: a troca de máquina foi simulada levando a conversa para
+outra conta (outra pasta de configuração) e para outro cwd absoluto. Conversas descartáveis, modelo
+mais barato, uma palavra-chave para conferir a memória. CLIs: Claude Code 2.1.337, Codex 0.172.0,
+Pi 0.84.2, agy 1.5.24, git 2.55.0.
+
+- **Claude, cwd diferente: inteira.** Copiado só o `<sid>.jsonl` para
+  `<outra conta>/projects/<cwd B codificado>/`; `claude --resume <sid>` (com `-p` e na TUI) achou
+  e lembrou a palavra. Com o arquivo deixado na pasta do cwd antigo, o `--resume` rodado no cwd
+  novo também achou (busca em todos os projetos) e continuou gravando lá.
+- **O prompt de sistema não prende o cwd antigo.** O 2.1.337 grava o prompt uma vez
+  (`--system-prompt-snapshot on`, padrão) e o ambiente como anexo `environment`; na retomada em
+  outro cwd a própria CLI acrescenta o lembrete "Environment update - Primary working directory:
+  <B> (was <A>)", e o modelo respondeu o cwd novo, com o snapshot ligado e desligado. Os caminhos
+  antigos ficam nas linhas velhas (`cwd`, `file_path` das ferramentas, bloco de ambiente gravado).
+- **Conta de origem no transcript não atrapalha.** O arquivo guarda `session-owner` (id da conta e
+  da organização) e o e-mail da conta de origem no contexto gravado; a retomada na outra conta
+  funcionou e passou a gravar o e-mail da conta nova ao lado.
+- **`/rewind` com cwd diferente volta só a conversa.** O `-p` não grava `file-history`; a TUI grava
+  `file-history-delta` com `trackingPath` relativo e `realParentDir` absoluto. Na outra pasta o
+  `/rewind` mostrou "Code changes unknown" e, ao restaurar o código, pulou o arquivo ("its
+  directory changed since the checkpoint") sem tocar nem em A nem em B. Levar `file-history/<sid>/`
+  não traz de volta o desfazer de código.
+- **Codex: inteira, com o cwd passado na retomada.** Rollout copiado para
+  `<outro CODEX_HOME>/sessions/AAAA/MM/DD/` com o mesmo nome, sem tocar no sqlite de lá, e em outra
+  conta ChatGPT (o `session_meta` traz `account_scoped: true` e a conta criadora; não impediu).
+  `codex exec resume <id>` achou e lembrou, mas rodou no cwd gravado, não no da pasta de onde foi
+  chamado; com `codex exec -C <B> resume <id>` rodou em B. A conta de destino criou sozinha a
+  linha em `threads` (cwd B, caminho do rollout copiado) e o histórico paginado
+  (`thread_history_1.sqlite`: `thread_turns` e `thread_history_projection_state`). O
+  `thread/resume` do app-server não foi chamado direto; rollout comprimido não havia para testar.
+- **Pi, mesmo caminho: inteira.** Basta o arquivo na pasta do cwd
+  (`sessions/--<cwd codificado>--/`) e `pi --session-id <id>`. Sem o arquivo lá, o `--session-id`
+  avisa "No project session found" e cria uma conversa nova com o mesmo id, vazia.
+- **Pi, caminho diferente: inteira pelo `--fork`.** Com a pasta antiga ausente,
+  `pi --session <arquivo>` no `-p` recusa ("Stored session working directory does not exist") e na
+  TUI abre a escolha "continue in current cwd / Cancel". `pi --fork <arquivo>` no cwd novo criou
+  outra conversa (id novo, cabeçalho com o cwd novo, `parentSession` apontando o arquivo copiado),
+  lembrou a palavra e o `pwd` da ferramenta saiu no cwd novo. Com o arquivo posto na pasta do cwd
+  novo e a pasta antiga existindo, o `--session-id` lembrou, mas o agente se declarou no cwd antigo
+  (o do cabeçalho).
+- **Não medido:** omp e Kimi Code (não instalados nesta máquina), Antigravity (só uma conta aqui;
+  segue resumo) e o git do Windows (sem acesso à VM nesta medição).
+
+## Acordar com o login vencido (07/12/2026)
+
+Uma sessão Claude com terminal e Code Mode ligado, na conta padrão, estava adormecida. O login OAuth da
+conta tinha vencido sem poder ser renovado ("this login reached its time limit and cannot be renewed"), e o
+CLI tinha apagado `accessToken` e `refreshToken` do `.credentials.json`. A mensagem seguinte acordou a
+sessão: o pane abriu, e o Claude saiu sozinho em cerca de 2 s, com código 1 e a tela "This session was
+started in Code Mode (experimental), which isn't available because Claude Code couldn't read your
+organization's settings or policy". Sem login, o CLI não lê a política e desliga o Code Mode.
+
+O Hangar esperou 5 min no laço de confirmação, devolveu `relaunch_confirmation` e pôs a sessão de volta a
+dormir. Isso se repetiu 3 vezes, uma a cada mensagem. Com `remain-on-exit` desligado e o `exec claude` como
+processo do pane, a sessão do tmux sumiu junto com o Claude, e o motivo mostrado na tela se perdeu. O diário
+só guardou o código. O vigia de login nunca foi acionado, porque só recebia a recusa da API durante um turno,
+e aqui o Claude morria antes de qualquer turno.
+
+O Claude que morre dentro da janela de nascimento do `spawn` (500 ms no Linux) continua saindo como
+`reopen_terminal_spawn`, sem a tela: o `remain-on-exit` só é ligado depois que o `new-session` volta.
+
 ## Sessão sem terminal com a worktree apagada (04/12/2026)
 
 Uma sessão Claude sem terminal aberta com `branch` nasce com a pasta da worktree como cwd. Depois do
@@ -1432,6 +1513,13 @@ Medido com o Claude Code 2.1.334: `claude -p --resume <id>` aberto noutra pasta 
 continua gravando no arquivo original, também com a pasta original apagada. Por isso a subida usa a
 pasta de origem e não recria a worktree. Sessão aberta antes do campo não tem a origem: recebe
 `launch_cwd_missing` com o caminho, em vez do erro do sistema, e a religação não insiste.
+
+Em 07/12, uma sessão aberta em 03/12 com worktree (`branch`, `base` e `path` em
+`~/.hangar/worktrees/<repo>/<branch>`, sem `origin`) ficou em `launch_cwd_missing` depois que o fluxo de
+finalização do ticket apagou a worktree pelo `git`, fora do Hangar. O registro de remoções do Hangar não tinha
+a pasta, e o repositório principal já não a listava. A origem só aparecia nas outras sessões: quatro specs com
+`cwd` no clone principal de mesmo nome, e nenhum outro repositório com esse nome. Daí a passada da subida,
+enquanto a worktree existe, e o candidato único de mesmo nome depois que ela some.
 
 ## Continuar sozinho depois de parada passageira (27/11/2026)
 
@@ -2980,6 +3068,20 @@ A regressão verifica uma versão instalada menor que a do cache, dois plugins d
 (incluindo revisão com hash), a troca de links antigos e a remoção de skills obsoletas nas pontes
 Kimi/Antigravity e no Codex. A CLI de sincronização é conferida com diretórios isolados.
 
+## Pontes sem as skills que a cópia do PPC já traz (06/12/2026)
+
+O PPC (programa do plugin pmedico) instala no Antigravity e no Kimi uma cópia adaptada do plugin
+(caminhos de skill e de plugin resolvidos, prefixo `pmedico:` retirado, hooks próprios) e a marca
+com `.pmedico-copia.json`. A ponte também ligava as skills cruas do plugin: cada uma aparecia duas
+vezes, e o modelo abria a do atalho, sem as adaptações. Numa máquina, os atalhos ainda apontavam para
+a versão anterior do plugin depois da atualização, e uma sessão do Antigravity usou a skill antiga.
+Com a marca presente, a ponte daquele cliente deixa de ligar as skills cujo nome existe em
+`skills/<nome>/SKILL.md` da cópia, qualquer que seja a fonte que ganhou o nome; os atalhos gerenciados
+que já existiam saem na mesma passada. O filtro é pelo conteúdo da cópia, não pelo plugin de origem:
+skill nova do plugin que a cópia ainda não recebeu continua pela ponte até o PPC atualizá-la.
+Na reconstrução medida, cada ponte passou de 167 para 99 atalhos (68 removidos), sem perder nenhum
+atalho de outra fonte.
+
 ## Preparo parcial abre a sessão (31/10/2026)
 
 Motivo: um único plugin cujo marketplace sumiu da configuração do Codex deixava o preparo
@@ -3965,7 +4067,7 @@ atravessa `import` — cada arquivo lê o ambiente e chama `$.http.fetch` sozinh
 | token | sorteado em memória, todo restart do backend deixava a sessão viva em 403 para sempre. É HMAC do segredo do servidor + nome: refaz igual |
 | `AskUserQuestion` (`ask.ts`) | hook de `tool.call`; os argumentos vêm direto em `e` (`e.questions`), não em `e.input`. `next(e)` abre o diálogo do terminal e corre contra o app: devolver `{ result: { questions, answers } }` antes fecha o diálogo. Resposta pelo app em 16 ms, inclusive com o painel de terminal aberto (onde a tecla responde 409). O resultado gravado tem a mesma forma do respondido no terminal. Backend reiniciado no meio: o hook volta a bater e a pergunta segue respondível |
 | hook que lança | o engine pula o hook, escreve uma linha (`hangar: tool.call hook skipped: threw …`) e o diálogo abre normal |
-| `classic.*` | Stop, Notification e PermissionRequest NÃO são entregues a plugin de `--plugin-dir`. Registrar não dá erro; o hook só nunca roda. `classic.PreToolUse` chega (2.1.291), mas com o envelope do `tool.call` (`tool`, argumentos, `tool_use_id`), sem os campos do hook clássico. Fim de turno é `turn.complete` (traz `reason`: answer/aborted/refusal/error) |
+| `classic.*` | Notification e PermissionRequest NÃO são entregues a plugin de `--plugin-dir` (2.1.291). Registrar não dá erro; o hook só nunca roda. O Stop chega desde então: em 2.1.337 (06/12/2026, `claude -p` com `--plugin-dir`) o `classic.Stop` rodou e o `block` dele voltou ao modelo, que respondeu ao texto. `classic.PreToolUse` chega (2.1.291), mas com o envelope do `tool.call` (`tool`, argumentos, `tool_use_id`), sem os campos do hook clássico. Fim de turno é `turn.complete` (traz `reason`: answer/aborted/refusal/error) |
 | permissão (`perm.ts`) | só `tool.check` alcança o pedido, e ele roda ANTES do diálogo: enquanto o hook segura o `ask`, o terminal não mostra nada (12 s segurados = 12 s sem diálogo). Aprovar pelo app: 8–11 ms, sem tecla. Por isso o backend só manda segurar com SSE do app aberto E nenhum cliente tmux preso, reperguntado a cada 5 s: prender um terminal no meio devolveu o diálogo a ele em 4 s, e o card do app trocou sozinho para o menu real. `AskUserQuestion`, `ExitPlanMode` e `EnterPlanMode` ficam FORA: o `ask` deles é o próprio diálogo, e segurá-lo escondeu a pergunta do terminal e do `ask.ts` (a resposta do app esperou 5 s por um aviso que não vinha). Modo auto (06/10/2026, Claude Code 2.1.291): o `next(e)` do `tool.check` devolve `ask` ("This command requires approval") também no modo auto, porque o classificador só decide DEPOIS do hook. Solto, o comando rodou sem diálogo em ~1 s; segurado, virou cartão "Escolha uma opção" no app para um subagente em background, sem nada no terminal, até alguém clicar. O plugin não enxerga o modo atual: o `classic.PreToolUse` traz só o envelope do `tool.call` (sem `permission_mode`) e o `permissionMode` do `$.config.list()` é o padrão das configurações ("default" com a sessão em auto). Por isso quem decide é o backend, pelo rodapé do pane (`permission_mode.ler_modo`) |
 | estado (`state.ts`) | aviso do plugin ACORDA o `StateMonitor`: `awaiting_input` em 90 ms (o pane viu o menu 0,9 s depois), `dead` 41 ms depois do `kill-session`. `session.end` não dispara em `kill -9` e dispara em `/clear`, então quem declara a morte continua sendo o tmux. A âncora `working`/`idle` do plugin NÃO chega à tela: o marcador de hook logo abaixo dela vence — e o registro nativo (entrada anterior) já cobre esse estado |
 | sugestão (`suggest.ts`) | `prompt.suggest` com `origin.kind = suggestion` traz a frase cinza do composer. Não vem todo turno (só quando o modelo consegue inferir o próximo pedido) e não há evento de descarte: quem apaga é o começo do turno seguinte |

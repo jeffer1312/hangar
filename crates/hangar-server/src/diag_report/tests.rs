@@ -1,9 +1,12 @@
 use super::collect::{self, AccountFact, Diary, DiaryEntry, Sessions, Versions};
 use super::*;
-use chrono::{Local, TimeDelta, Utc};
+use chrono::{DateTime, Local, TimeDelta, TimeZone, Utc};
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::Path;
+
+fn fixed_utc() -> DateTime<Utc> { Utc.with_ymd_and_hms(2026, 10, 30, 12, 0, 0).unwrap() }
+fn fixed_local() -> DateTime<Local> { fixed_utc().with_timezone(&Local) }
 
 fn scrubber() -> Scrubber { Scrubber::new(Some("/home/fulano".into()), Some(r"C:\Users\Fulano\AppData\Local".into())) }
 
@@ -102,8 +105,8 @@ fn scrub_is_idempotent() {
 #[test]
 fn server_line_keeps_the_fields_that_explain_the_failure() {
     let s = scrubber();
-    let since = Utc::now() - TimeDelta::hours(24);
-    let ts = (Utc::now() - TimeDelta::minutes(5)).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
+    let since = fixed_utc() - TimeDelta::hours(24);
+    let ts = (fixed_utc() - TimeDelta::minutes(5)).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
     let line = format!(r#"{ts}  WARN estado: permission.observe falhou session="sessao-a" code="permission_observe_failed" detail="permission_capture_stale""#);
     let out = collect::reduce_server_line(&line, since, &s).unwrap();
     assert!(out.ends_with(" WARN estado: permission.observe falhou code=permission_observe_failed session=sessao-a detail=permission_capture_stale"), "{out}");
@@ -148,9 +151,9 @@ fn server_line_free_text_fields_keep_codes_and_drop_conversation() {
 
 #[test]
 fn server_line_outside_window_or_info_is_dropped() {
-    let since = Utc::now() - TimeDelta::hours(24);
-    let old = (Utc::now() - TimeDelta::hours(25)).format("%Y-%m-%dT%H:%M:%S%.6fZ");
-    let new = (Utc::now() - TimeDelta::minutes(1)).format("%Y-%m-%dT%H:%M:%S%.6fZ");
+    let since = fixed_utc() - TimeDelta::hours(24);
+    let old = (fixed_utc() - TimeDelta::hours(25)).format("%Y-%m-%dT%H:%M:%S%.6fZ");
+    let new = (fixed_utc() - TimeDelta::minutes(1)).format("%Y-%m-%dT%H:%M:%S%.6fZ");
     let s = scrubber();
     assert!(collect::reduce_server_line(&format!("{old}  WARN velho code=x"), since, &s).is_none());
     assert!(collect::reduce_server_line(&format!("{new}  INFO hangar-server de pé listen=0.0.0.0:8765"), since, &s).is_none());
@@ -160,8 +163,8 @@ fn server_line_outside_window_or_info_is_dropped() {
 #[test]
 fn server_line_scrubs_before_cutting_and_shortens_paths() {
     let s = scrubber();
-    let since = Utc::now() - TimeDelta::hours(24);
-    let ts = (Utc::now() - TimeDelta::minutes(5)).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
+    let since = fixed_utc() - TimeDelta::hours(24);
+    let ts = (fixed_utc() - TimeDelta::minutes(5)).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
     // O segredo atravessa o limite de 120 do valor: cortado antes, sobrariam 19 caracteres que nenhuma regra pega.
     let hex = "0123456789abcdef0123456789abcdef01234567";
     let line = format!("{ts}  WARN x reason={} {hex}", "r".repeat(100));
@@ -175,10 +178,10 @@ fn server_line_scrubs_before_cutting_and_shortens_paths() {
 #[test]
 fn server_log_reads_rotated_files_oldest_first() {
     let dir = tempfile::tempdir().unwrap();
-    let ts = |m: i64| (Utc::now() - TimeDelta::minutes(m)).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
+    let ts = |m: i64| (fixed_utc() - TimeDelta::minutes(m)).format("%Y-%m-%dT%H:%M:%S%.6fZ").to_string();
     write(&dir.path().join("privado/hangar-server.log.1"), &format!("{}  WARN primeiro code=a\n", ts(30)));
     write(&dir.path().join("privado/hangar-server.log"), &format!("{}  WARN segundo code=b\n", ts(10)));
-    let lines = collect::read_server_log(dir.path(), Local::now(), &scrubber());
+    let lines = collect::read_server_log(dir.path(), fixed_local(), &scrubber());
     assert_eq!(lines.len(), 2);
     assert!(lines[0].contains("primeiro") && lines[1].contains("segundo"));
 }
@@ -188,7 +191,7 @@ fn server_log_reads_rotated_files_oldest_first() {
 #[test]
 fn diary_keeps_problems_and_restarts_of_the_last_day_only() {
     let dir = tempfile::tempdir().unwrap();
-    let now = Local::now();
+    let now = fixed_local();
     let ts = |h: i64| (now - TimeDelta::hours(h)).to_rfc3339();
     let rows = [
         json!({"ts": ts(2), "evento": "api.servidor", "nivel": "ok", "codigo": "200"}),
@@ -221,7 +224,7 @@ fn diary_keeps_problems_and_restarts_of_the_last_day_only() {
 #[test]
 fn launcher_failure_is_listed_among_the_restarts() {
     let dir = tempfile::tempdir().unwrap();
-    let now = Local::now();
+    let now = fixed_local();
     let ts = |h: i64| (now - TimeDelta::hours(h)).to_rfc3339();
     write(&dir.path().join(format!("diario/servidor-rust/uso-{}.jsonl", day(now))), &format!("{}\n", json!({"ts": ts(1),
         "evento": "lancador.falhou", "nivel": "erro", "codigo": "launch_no_server", "detalhe": "/home/fulano/.hangar/versions/v1/bin/hangar-server"})));
@@ -236,7 +239,7 @@ fn launcher_failure_is_listed_among_the_restarts() {
 #[test]
 fn launcher_relaunch_is_listed_among_the_restarts() {
     let dir = tempfile::tempdir().unwrap();
-    let now = Local::now();
+    let now = fixed_local();
     let ts = |h: i64| (now - TimeDelta::hours(h)).to_rfc3339();
     write(&dir.path().join(format!("diario/servidor-rust/uso-{}.jsonl", day(now))), &format!("{}\n", json!({"ts": ts(1),
         "evento": "lancador.queda", "nivel": "erro", "codigo": "server_exited", "saida": "0xC0000409", "vida_s": 3, "queda": 2, "espera_ms": 4000})));
@@ -250,7 +253,7 @@ fn launcher_relaunch_is_listed_among_the_restarts() {
 #[test]
 fn python_log_is_only_counted() {
     let dir = tempfile::tempdir().unwrap();
-    let now = Local::now();
+    let now = fixed_local();
     let at = |h: i64| (now - TimeDelta::hours(h)).format("%Y-%m-%d %H:%M:%S,123").to_string();
     write(&dir.path().join("privado/backend.log.1"), &format!("{} WARNING [app.connect] connect: segredo\n", at(2)));
     write(&dir.path().join("privado/backend.log"), &format!("{} ERROR [hangar.sse] x\n{} WARNING [hangar.sse] y\n{} INFO [hangar.sse] z\n{} ERROR [velho] w\n",
@@ -349,7 +352,7 @@ fn entry(at: chrono::DateTime<Local>, n: usize) -> DiaryEntry {
 }
 
 fn facts(problems: Vec<DiaryEntry>, sessions: Vec<collect::SessionFact>, accounts: Vec<AccountFact>) -> Facts {
-    Facts { now: Local::now(), versions: versions(), sessions: Sessions { list_error: None, facts: sessions }, accounts: Ok(accounts),
+    Facts { now: fixed_local(), versions: versions(), sessions: Sessions { list_error: None, facts: sessions }, accounts: Ok(accounts),
         diary: Diary { problems, restarts: Vec::new() }, server_log: vec!["10:00:00 WARN x code=y".into()],
         python: [("hangar.sse".to_owned(), [2, 1])].into(), updates: Vec::new(), boot: Vec::new() }
 }
@@ -384,7 +387,7 @@ fn report(body: &[u8]) -> (Value, String) {
 
 #[test]
 fn report_has_the_summary_first_and_the_sections_in_order() {
-    let body = assemble(&facts(vec![entry(Local::now(), 1)], Vec::new(), Vec::new()), &input(), &scrubber(), BODY_MAX);
+    let body = assemble(&facts(vec![entry(fixed_local(), 1)], Vec::new(), Vec::new()), &input(), &scrubber(), BODY_MAX);
     let (value, text) = report(&body);
     assert_eq!((value["v"].as_u64(), value["kind"].as_str(), value["outcome"].as_str()), (Some(1), Some("diagnostico"), Some("aberto")));
     assert_eq!(value["app"], "hangar-server 0.1.0.8380");
@@ -405,7 +408,7 @@ fn report_has_the_summary_first_and_the_sections_in_order() {
 
 #[test]
 fn oversized_diary_loses_only_its_oldest_lines() {
-    let now = Local::now();
+    let now = fixed_local();
     let lines: Vec<_> = (0..2000).map(|n| entry(now - TimeDelta::seconds(4000 - n as i64), n)).collect();
     let body = assemble(&facts(lines, Vec::new(), Vec::new()), &input(), &scrubber(), 40 * 1024);
     assert!(body.len() <= 40 * 1024);
@@ -421,7 +424,7 @@ fn oversized_diary_loses_only_its_oldest_lines() {
 
 #[test]
 fn huge_diary_still_fits_the_body_cap() {
-    let now = Local::now();
+    let now = fixed_local();
     let lines: Vec<_> = (0..20_000).map(|n| entry(now, n)).collect();
     let body = assemble(&facts(lines, Vec::new(), Vec::new()), &input(), &scrubber(), BODY_MAX);
     assert!(body.len() <= BODY_MAX, "{}", body.len());
@@ -452,7 +455,7 @@ fn private_fields_never_reach_the_report() {
     }), &[("/home/fulano/.claude-x".to_owned(), 4_000_000_000.0.into())].into(), &s, 1_793_150_000.0);
     let mut input = input();
     input.text = Some(concat!("veja /home/fulano/x com Bearer abc123 e sk-", "ant-api03-AAAABBBBCCCC1234").into());
-    let body = assemble(&facts(vec![entry(Local::now(), 1)], vec![session], vec![account]), &input, &scrubber(), BODY_MAX);
+    let body = assemble(&facts(vec![entry(fixed_local(), 1)], vec![session], vec![account]), &input, &scrubber(), BODY_MAX);
     let raw = String::from_utf8(body).unwrap();
     for secret in ["RESPOSTA_SECRETA", "PERGUNTA_SECRETA", "OPCAO_SECRETA", "ROTULO_SECRETO", "FORM_SECRETO", "STATUS_SECRETO",
         "CONVERSA_SECRETA", "projeto-secreto", "CREDITO_SECRETO", "TOKEN_SECRETO", "/home/fulano", "fulano@", "abc123", "AAAABBBB"] {

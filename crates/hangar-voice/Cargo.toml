@@ -1,0 +1,32 @@
+[package]
+name = "hangar-voice"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server para não duplicar dependências no target.
+[dependencies]
+async-channel = "=2.5.0"
+chrono.workspace = true
+futures-util.workspace = true
+hangar-api.workspace = true
+hangar-codex.workspace = true
+hangar-core.workspace = true
+hangar-peer-store.workspace = true
+hangar-telemetry.workspace = true
+percent-encoding.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+ring.workspace = true
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+axum = { workspace = true, features = ["matched-path"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

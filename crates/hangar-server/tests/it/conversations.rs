@@ -49,18 +49,19 @@ async fn events_open_with_ping_headers_and_backfill_of_200() {
 }
 
 #[tokio::test]
-async fn events_resume_query_beats_header_and_bad_cursor_falls_back_to_tail() {
+async fn events_resume_header_beats_query_and_bad_cursor_falls_back_to_tail() {
     let (_dir, _jsonl, offs, _fake, srv) = setup(0..250, "sess-b").await;
 
-    let q = format!("last_event_id=sess-b:{}", offs[240]);
-    let header = format!("sess-b:{}", offs[10]);
+    // A reconexão automática do EventSource repete a URL de quando nasceu e manda o id novo no cabeçalho.
+    let q = format!("last_event_id=sess-b:{}", offs[10]);
+    let header = format!("sess-b:{}", offs[240]);
     let mut es = sse(open_events(srv, "s", &q, &[("last-event-id", header.as_str())]).await);
     let msgs = messages(&mut es, 10).await;
     assert_eq!(id_of(&msgs[0]), "u240");
     assert_eq!(id_of(&msgs[9]), "u249");
 
-    let mut so_header = sse(open_events(srv, "s", "", &[("last-event-id", header.as_str())]).await);
-    assert_eq!(id_of(&messages(&mut so_header, 1).await[0]), "u10");
+    let mut so_query = sse(open_events(srv, "s", &q, &[]).await);
+    assert_eq!(id_of(&messages(&mut so_query, 1).await[0]), "u10");
 
     let mut outro = sse(open_events(srv, "s", "last_event_id=outro:0", &[]).await);
     assert_eq!(id_of(&messages(&mut outro, 1).await[0]), "u50");

@@ -3,8 +3,11 @@ import { describe, test, expect, vi, beforeEach } from 'vitest';
 const vault = vi.hoisted(() => new Map<string, string>());
 const diag = vi.hoisted(() => vi.fn());
 const probe = vi.hoisted(() => vi.fn());
-const realCore = await vi.importActual<typeof import('@hangar/core')>('@hangar/core');
-vi.mock('@hangar/core', () => ({ ...realCore, registrarDiag: diag, probeServerResponse: probe }));
+vi.mock('@hangar/core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@hangar/core')>()),
+  registrarDiag: diag,
+  probeServerResponse: probe,
+}));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: vi.fn(),
   setItemAsync: vi.fn(),
@@ -12,18 +15,16 @@ vi.mock('expo-secure-store', () => ({
 }));
 
 import * as SecureStore from 'expo-secure-store';
-let useServers: typeof import('./servers').useServers;
-let ownServers: typeof import('./servers').ownServers;
+import { _resetServersForTests, ownServers, useServers } from './servers';
 
-beforeEach(async () => {
-  vi.resetModules();
+beforeEach(() => {
+  _resetServersForTests();
   vault.clear();
   diag.mockClear();
   probe.mockReset().mockImplementation(async () => new Response(JSON.stringify({ identificador: '', lan_url: '' })));
   vi.mocked(SecureStore.getItemAsync).mockReset().mockImplementation(async (k) => vault.get(k) ?? null);
   vi.mocked(SecureStore.setItemAsync).mockReset().mockImplementation(async (k, v) => { vault.set(k, v); });
   vi.mocked(SecureStore.deleteItemAsync).mockReset().mockImplementation(async (k) => { vault.delete(k); });
-  ({ useServers, ownServers } = await import('./servers'));
 });
 
 function deferred<T>() {
@@ -644,7 +645,7 @@ describe('label no add', () => {
     await useServers.getState().load();
     const response = deferred<Response>();
     probe.mockReturnValueOnce(response.promise);
-    const m = await import('../paraglide/messages');
+    const m = await import('@hangar/core/src/paraglide/messages');
 
     const added = useServers.getState().add({ baseUrl: 'http://10.0.2.2:8765', token: 'abc' });
 
@@ -754,7 +755,7 @@ describe('label no add', () => {
 
   test.each(['resposta vazia', 'HTTP recusado', 'rede indisponível'])('identificação falha mantém rótulo neutro e mostra a causa: %s', async (failure) => {
     await useServers.getState().load();
-    const m = await import('../paraglide/messages');
+    const m = await import('@hangar/core/src/paraglide/messages');
     if (failure === 'HTTP recusado') probe.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'identity-refused' }), { status: 503 }));
     if (failure === 'rede indisponível') probe.mockRejectedValueOnce(new Error('identity-offline'));
 

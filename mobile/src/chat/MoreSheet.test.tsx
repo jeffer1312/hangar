@@ -6,12 +6,13 @@ import { MoreSheet } from './MoreSheet';
 import { _resetChatsForTests } from '../stores/chat';
 import { useMods } from '../stores/mods';
 import { useServers } from '../stores/servers';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const boundary = vi.hoisted(() => ({ push: vi.fn(), finishDismiss: null as (() => void) | null }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: boundary.push }) }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, set: () => {} }) }));
 vi.mock('expo-blur', async () => ({ BlurView: (await import('react-native')).View }));
 vi.mock('expo-glass-effect', async () => ({ GlassView: (await import('react-native')).View, isLiquidGlassAvailable: () => false }));
@@ -288,4 +289,17 @@ test('Adicionar descrição só aparece com a ação e a chama depois do fechame
   await finishDismiss();
   expect(onAddDescription).toHaveBeenCalledOnce();
   expect(boundary.push).not.toHaveBeenCalled();
+});
+
+test('mudar de máquina aparece só com outra máquina do dono no app e abre a folha da sessão', async () => {
+  const label = () => `[aria-label="${m.machine_move_menu()}"]`;
+  const alone = await render(own.id);
+  expect(alone.container.querySelector(label())).toBeNull();
+  useServers.setState({ servers: [own, guest, removed, { id: 'nb', label: 'notebook', baseUrl: 'http://nb.test:8765', token: 'nb-token' }] });
+  const { container, finishDismiss } = await render(own.id);
+  await act(async () => { container.querySelector<HTMLButtonElement>(label())!.click(); });
+  await finishDismiss();
+  expect(boundary.push).toHaveBeenCalledExactlyOnceWith('/s/own/conversation/machine-move');
+  const asGuest = await render(guest.id);
+  expect(asGuest.container.querySelector(label())).toBeNull();
 });

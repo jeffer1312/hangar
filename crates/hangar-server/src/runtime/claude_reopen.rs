@@ -6,6 +6,7 @@
 //! código. O modo vem do spec e do que o Rust observou da sessão, nunca de uma leitura do rodapé feita na
 //! hora: sem modo conhecido, recusa.
 pub(crate) mod transfer;
+mod machine_move;
 
 use super::gateway::RuntimeRegistry;
 use super::protocol::RuntimeError;
@@ -37,12 +38,14 @@ const EFFORTS:[&str;5] = ["low","medium","high","xhigh","max"];
 const EXIT_WAIT:Duration = Duration::from_secs(15);
 /// Quanto se espera o Claude reaberto subir. Máquina carregada leva minutos; passado isso, ele travou.
 pub(crate) const STARTUP_WAIT:Duration = Duration::from_secs(300);
+/// O Claude da reabertura saiu ou não subiu, e a tela dizia login recusado ou política da organização ilegível.
+pub const RELAUNCH_LOGIN_REFUSED:&str = "relaunch_login_refused";
 /// A vida nova que falhou e não saiu: nada volta por cima dela.
 const NEW_ALIVE:&str = "reopen_new_alive";
 
 /// Onde o encerramento da vida antiga parou: antes do processo sair (nada mudou), com ele vivo depois
 /// de pedido o fim (não se reabre por cima), ou depois de ele sair (a sessão volta pelo spec antigo).
-enum Stop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
+pub(crate) enum Stop { Before(RuntimeError), Alive(RuntimeError), After(RuntimeError) }
 
 /// A vida que roda agora.
 enum Life {
@@ -188,6 +191,63 @@ fn failed_terminal_pid(output: &MuxOutput) -> Result<Option<i64>, RuntimeError> 
         _ => Err(cleanup_uncertain("o multiplexador não confirmou se o terminal saiu")),
     }
 }
+
+/// Liga ou desliga o `remain-on-exit` da janela da sessão; falhar só tira a tela do diagnóstico.
+async fn remain_on_exit(mux:&dyn crate::session_open::terminal::Mux,program:&str,window:&str,on:bool) {
+    let argv:Vec<String>=if on { [program,"set-option","-w","-t",window,"remain-on-exit","on"].map(str::to_owned).into() }
+        else { [program,"set-option","-wu","-t",window,"remain-on-exit"].map(str::to_owned).into() };
+    let out=mux.run(argv).await;
+    if out.code!=Some(0) { tracing::warn!(code="reopen_remain_on_exit",on,"o multiplexador não confirmou o remain-on-exit da tentativa"); }
+}
+
+/// O Claude saiu: o pane morto (com `remain-on-exit`) ou a sessão do multiplexador que sumiu. Resposta que não
+/// prova nem um nem outro conta como vivo, e o prazo da subida decide.
+fn pane_exited(out:&MuxOutput) -> bool {
+    match out.code {
+        Some(0)=>out.stdout.starts_with('1'),
+        Some(1)=>crate::list::mux::is_absence(&out.stderr),
+        _=>false,
+    }
+}
+
+/// O erro da tentativa que não confirmou, com o que a tela dizia.
+fn start_failure(exited:bool,login_refused:bool,screen:Option<&str>) -> RuntimeError {
+    let (code,what)=match (login_refused,exited) {
+        (true,_)=>(RELAUNCH_LOGIN_REFUSED,"o Claude não subiu sem login válido"),
+        (false,true)=>("relaunch_exited","o Claude saiu antes de voltar na conversa"),
+        (false,false)=>("relaunch_confirmation","o Claude não voltou no terminal na conversa e no modo pedidos em 5 minutos"),
+    };
+    refused(code,&screen.map_or_else(||what.to_owned(),|screen|format!("{what}; a tela dizia: {screen}")))
+}
+
+/// A pasta de login da conta Claude da sessão; motor e outros provedores não têm login do Claude.
+fn login_dir(account:&Account,env:&crate::accounts::environment::AccountEnvironment) -> Option<PathBuf> {
+    match account {
+        Account::Default=>Some(env.claude_base.clone()),
+        Account::Claude { config_dir }=>Some(PathBuf::from(config_dir)),
+        _=>None,
+    }
+}
+
+/// As últimas cinco linhas com texto da tela, de baixo para cima, sem o aviso do tmux sobre o pane morto, em até
+/// 300 caracteres cada.
+fn screen_tail(screen:&str) -> Vec<String> {
+    screen.lines().map(str::trim).rev().filter(|line|!line.is_empty() && !line.starts_with("Pane is dead"))
+        .take(5).map(|line|line.chars().take(300).collect()).collect()
+}
+
+fn says(line:&str,signs:&[&str]) -> bool {
+    let line=line.to_lowercase().replace('\u{2019}',"'");
+    signs.iter().any(|sign|line.contains(sign))
+}
+
+/// A linha diz que o Claude ficou sem login.
+fn refuses_login(line:&str) -> bool {
+    says(line,&["not logged in","run /login","cannot be renewed","oauth token has expired","invalid api key","authentication_error"])
+}
+
+/// A linha diz que o Claude não leu a política da organização: sem login, ou numa falha de rede que passa.
+fn policy_unread(line:&str) -> bool { says(line,&["organization's settings or policy"]) }
 
 async fn wait_gone(lives:Vec<(i64,f64)>,limit:Duration) -> Result<(),RuntimeError> {
     let deadline=tokio::time::Instant::now()+limit;
@@ -463,7 +523,7 @@ fn spec_of(procs:&dyn ProcessView,pid:i64,key:&str,name:&str,cwd:String,created:
         subagent_model:if engine {None} else {env("CLAUDE_CODE_SUBAGENT_MODEL")},customizations:None,
         jev:env("HANGAR_JEV").as_deref()==Some("on"),code_mode:env(crate::session_open::claude::CODE_MODE_ENV).is_some_and(|v|crate::config_sync::runtime::env_value_on(&Value::from(v))),
         read_only:env("HANGAR_ORQ_READ_ONLY").as_deref()==Some("1"),
-        worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false };
+        worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None };
     Ok((spec,settings))
 }
 
@@ -583,8 +643,9 @@ pub fn settle_switches(env:&crate::accounts::environment::AccountEnvironment) {
 fn provider_switch_recovery(env: &crate::accounts::environment::AccountEnvironment, record: ProviderSwitchRecord) -> std::io::Result<Option<(SessionSpec, bool)>> {
     crate::session_open::record::path(&env.home, &record.spec.key)?;
     let (state, _) = super::codex_terminal::queue_files(&env.claude_base.join(".hangar-queue"), &record.spec.key);
-    let state = super::queue::read_replaced(&state)?;
-    let (state, _) = super::queue::State::load(&state)?;
+    let Some(state) = super::queue::load_state(&state)? else {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "estado da fila ausente"));
+    };
     if state.owner_key != record.spec.key || state.name != record.spec.name || state.runtime_state["terminal_lifecycle"]["closed"] == true {
         return Ok(None);
     }
@@ -653,6 +714,7 @@ impl RuntimeRegistry {
     /// O spec que a sessão Claude `name` roda agora (gravado ⊕ observado), sem conferir se está parada.
     /// `None` = não é sessão Claude daqui.
     pub async fn claude_spec(&self,name:&str) -> Option<Result<SessionSpec,RuntimeError>> {
+        if self.entry_provider(name).await.is_some_and(|provider| provider != "claude") { return None; }
         match self.claude_sidecar(name).await {
             Err(error)=>return Some(Err(error)),
             Ok(Some(_))=>{},
@@ -679,7 +741,13 @@ impl RuntimeRegistry {
                 .await
                 .map_err(|_| refused("session_spec_read", "a leitura do registro da sessão foi interrompida"));
             match read {
-                Ok(Ok(Some(spec))) => return Some(Ok(spec)),
+                Ok(Ok(Some(spec))) if spec.provider.name() == provider => return Some(Ok(spec)),
+                Ok(Ok(Some(_))) => {
+                    return Some(Err(refused(
+                        "session_spec_provider_mismatch",
+                        "o registro da sessão pertence a outro provedor",
+                    )));
+                }
                 Ok(Err(_)) | Err(_) => return Some(Err(refused("session_spec_read", "o registro da sessão não foi lido"))),
                 Ok(Ok(None)) => {}
             }
@@ -929,7 +997,9 @@ impl RuntimeRegistry {
         let transfer=|| {
             // A troca de agente à espera também conta: a vida nova do Claude levaria a fila que ela segurou para o Codex.
             let open=self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home,name,None,None);
-            if open {Err(ReopenFailure::refused(RuntimeError::new("session_transfer_busy","a sessão está trocando de agente")))} else {Ok(())}
+            if open {return Err(ReopenFailure::refused(RuntimeError::new("session_transfer_busy","a sessão está trocando de agente")));}
+            if self.moving_away(name).is_some() {return Err(ReopenFailure::refused(crate::machine_move::guard::busy()));}
+            Ok(())
         };
         transfer()?;
         let _ingress = if provider_source.is_some() {
@@ -971,6 +1041,12 @@ impl RuntimeRegistry {
         }
         if engine_source.is_some_and(|source| !source.matches(&current)) {
             return Err(ReopenFailure::refused(engine_source_changed()));
+        }
+        // Sem login a CLI não lê a política e sai antes de qualquer turno: o acordar não abre nessa conta.
+        if change.reason==ChangeReason::ParkWake && let Some(dir)=login_dir(&current.spec.account,&self.codex_environment()) {
+            let now=crate::state::monitor::wall_now();
+            let over=tokio::task::spawn_blocking(move||crate::accounts::claude_refresh::login_facts(&dir).needs_login(now)).await.unwrap_or(false);
+            if over { return Err(ReopenFailure::refused(refused(super::gateway::WAKE_LOGIN_NEEDED,"o login da conta da sessão acabou; ela segue adormecida até o vigia de login trocar de conta"))); }
         }
         // A vida nova só entrega o que tem até 15 min antes de nascer: o texto guardado no sono vem com ela.
         if let Some(meta)=meta.as_ref().filter(|meta|asleep_of(meta).is_some()) && let Some(key)=meta["key"].as_str() {
@@ -1166,7 +1242,7 @@ impl RuntimeRegistry {
                 }
             }
             // Na troca por limite ou de agente a fila foi segurada para ir com a conversa ao destino novo.
-            if checks_busy && !self.queue_held(name) && self.queue_pending(&spec.key).await {return Err(busy("erro_fila_pendente"));}
+            if checks_busy && !self.queue_held(name) && self.queue_pending(&spec.key).await? {return Err(busy("erro_fila_pendente"));}
             if spec.permission_mode.is_none() {
                 spec.permission_mode=Some(super::claude_launch::account_mode(&env,spec.account.config_dir())?);
             }
@@ -1426,23 +1502,54 @@ impl RuntimeRegistry {
                     return Err(refused("reopen_terminal_spawn",&format!("o terminal não abriu: {}",error.stderr)));
                 }
                 let io=crate::terminal_input::ProcessIo::default();
+                let (mux,program)=(watcher.spawn_mux(),watcher.mux_program());
+                let session=crate::session_open::terminal::target(cfg!(windows),name);
+                let window=if cfg!(windows) {session.clone()} else {format!("{session}:")};
+                // O pane fica com a tela depois que o Claude sai, até esta tentativa fechá-lo: sem isso o motivo some com ele.
+                let keep_screen=!cfg!(windows);
+                if keep_screen { remain_on_exit(&mux,&program,&window,true).await; }
                 let deadline=tokio::time::Instant::now()+STARTUP_WAIT;
+                let mut turn=0u32;
                 loop {
+                    turn+=1;
                     if let Some(Ok(()))=watcher.adopt_claude(self,name).await
                         && let Some((target,_))=self.claude_terminal_entry(name).await
                         && target.binding.conversation==sid
                         && super::lifecycle::permission_mode(&io,&target.binding).await.is_ok_and(|shown|shown==mode) {
                         let pid=i64::from(target.metadata.agent_pid);
                         let running=process_spec(pid,&next.key,name,next.cwd.clone(),0.0).map(|(spec,_)|identity(&env,&spec));
-                        if running.as_ref().is_ok_and(|running|*running==identity(&env,next)) {return Ok(());}
+                        if running.as_ref().is_ok_and(|running|*running==identity(&env,next)) {
+                            if keep_screen { remain_on_exit(&mux,&program,&window,false).await; }
+                            return Ok(());
+                        }
                         if running.is_ok() {
+                            if keep_screen { remain_on_exit(&mux,&program,&window,false).await; }
                             self.drop_failed_terminal(name,&next.key).await?;
                             return Err(refused("reopen_identity","o Claude reabriu com uma identidade diferente da escolhida (conta, motor ou Fast)"));
                         }
                     }
-                    if tokio::time::Instant::now()>=deadline {
+                    // Uma consulta por segundo basta: saber da saída um segundo depois não muda nada.
+                    let exited=turn%5==0 && pane_exited(&mux.run(vec![program.clone(),"display-message".into(),"-p".into(),"-t".into(),session.clone(),"#{pane_dead}".into()]).await);
+                    if exited || tokio::time::Instant::now()>=deadline {
+                        let captured=mux.run(vec![program.clone(),"capture-pane".into(),"-p".into(),"-J".into(),"-t".into(),window.clone(),"-S".into(),"-60".into()]).await;
+                        // Desligado antes de fechar: se o fechamento falhar, o pane que sair depois não fica com o nome.
+                        if keep_screen { remain_on_exit(&mux,&program,&window,false).await; }
+                        let tail=if captured.code==Some(0) {screen_tail(&captured.stdout)} else {Vec::new()};
+                        let known=tail.iter().find(|line|refuses_login(line) || policy_unread(line)).cloned();
+                        // Com o Claude vivo a tela pode ser conversa, e a política ilegível pode ser a rede: os dois só valem
+                        // como login perdido com o login acabado no disco.
+                        let disk_over=||login_dir(&next.account,&env)
+                            .is_some_and(|dir|crate::accounts::claude_refresh::login_facts(&dir).needs_login(crate::state::monitor::wall_now()));
+                        let login_refused=(exited && tail.iter().any(|line|refuses_login(line))) || (known.is_some() && disk_over());
+                        let scrubber=crate::diag_report::Scrubber::for_env(&env);
+                        let clean=|line:&String|scrubber.scrub(line).into_owned();
+                        let shown=known.as_ref().or(tail.first()).map(clean);
+                        // Ao diário só vai a mensagem conhecida da CLI; texto de conversa fica no log.
+                        self.put_start_screen(name,known.as_ref().map(clean));
                         self.drop_failed_terminal(name,&next.key).await?;
-                        return Err(refused("relaunch_confirmation","o Claude não voltou no terminal na conversa e no modo pedidos em 5 minutos"));
+                        let error=start_failure(exited,login_refused,shown.as_deref());
+                        tracing::warn!(session=%name,code=%error.code,screen=shown.as_deref().unwrap_or_default(),"o Claude da reabertura não confirmou a subida");
+                        return Err(error);
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
@@ -1626,18 +1733,23 @@ impl RuntimeRegistry {
             let mut requeued=0;
             for row in rows {
                 let (text,id)=(row["text"].as_str().unwrap_or("").trim().to_owned(),row["id"].as_str().unwrap_or("").to_owned());
+                let confirm_call=format!("requeue-confirm:{}",crate::mods::state::random_hex(8));
+                let confirm_action=super::queue::Action::Confirm { entry_ids:vec![id] };
                 if !text.is_empty() && !committed.contains(&text) {
                     let entry=crate::mods::state::random_hex(16);
                     let pre_transcript=row["pre_transcript"]==true;
                     // A "Na conversa" volta marcada: segue entrando no turno, sem esperar o fim dele no painel.
                     let action=if row["conversation"]==true {super::queue::Action::AppendConversation { text,pre_transcript,entry_id:Some(entry.clone()) }}
                         else {super::queue::Action::Append { text,delivered:false,ts:None,pre_transcript,entry_id:Some(entry.clone()) }};
-                    store.exec(generation,&format!("requeue:{entry}"),clock(),action).map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
+                    store.exec_batch(generation,clock(),vec![(format!("requeue:{entry}"),action),(confirm_call,confirm_action)])
+                        .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
                     requeued+=1;
+                } else {
+                    store.exec(generation,&confirm_call,clock(),confirm_action)
+                        .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
                 }
-                store.exec(generation,&format!("requeue-confirm:{}",crate::mods::state::random_hex(8)),clock(),super::queue::Action::Confirm { entry_ids:vec![id] })
-                    .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
             }
+            store.flush().map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
             if requeued>0 {tracing::info!(requeued,"mensagens sem confirmação voltaram à fila");}
             Ok(requeued)
         }).await.map_err(|_|refused("queue_job","a fila da sessão não respondeu"))?
@@ -1645,20 +1757,31 @@ impl RuntimeRegistry {
 
     async fn queue_generation(&self,key:&str) -> Result<u64,RuntimeError> {
         let (state,_)=super::codex_terminal::queue_files(&self.codex_environment().claude_base.join(".hangar-queue"),key);
-        tokio::task::spawn_blocking(move||match super::queue::read_replaced(&state) {
-            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Ok(1),
+        tokio::task::spawn_blocking(move||match super::queue::state_generation(&state) {
+            Ok(None)=>Ok(1),
+            Ok(Some(generation))=>Ok(generation),
             Err(_)=>Err(refused("queue_io","fila da sessão inacessível")),
-            Ok(raw)=>serde_json::from_slice::<Value>(&raw).ok().and_then(|s|s["generation"].as_u64()).ok_or_else(||refused("queue_io","fila da sessão ilegível")),
         }).await.map_err(|_|refused("queue_job","a fila da sessão não respondeu"))?
     }
 
-    /// Só a linha não entregue segura a troca (`_motivo_ocupada`).
-    async fn queue_pending(&self,key:&str) -> bool {
+    /// Só a linha não entregue segura a troca (`_motivo_ocupada`). Fila ilegível recusa como `queue_io`.
+    async fn queue_pending(&self,key:&str) -> Result<bool,RuntimeError> {
         let (state,_)=super::codex_terminal::queue_files(&self.codex_environment().claude_base.join(".hangar-queue"),key);
-        tokio::task::spawn_blocking(move||match super::queue::read_replaced(&state) {
-            Err(_)=>false,
-            Ok(raw)=>serde_json::from_slice::<Value>(&raw).is_ok_and(|s|s["rows"].as_array().is_some_and(|rows|rows.iter().any(|r|r["delivered"]==false))),
-        }).await.unwrap_or(false)
+        tokio::task::spawn_blocking(move||{
+            match super::queue::load_state_sqlite(&state) {
+                Ok(Some(loaded)) => return Ok(loaded.rows.iter().any(|r|r["delivered"]==false)),
+                Err(_) => return Err(refused("queue_io","fila da sessão inacessível")),
+                Ok(None) => {}
+            }
+            let raw = match super::queue::read_replaced(&state) {
+                Ok(raw) => raw,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(_) => return Err(refused("queue_io","fila da sessão inacessível")),
+            };
+            let parsed: Value = serde_json::from_slice(&raw)
+                .map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
+            Ok(parsed["rows"].as_array().is_some_and(|rows|rows.iter().any(|r|r["delivered"]==false)))
+        }).await.map_err(|_|refused("queue_job","a fila da sessão não respondeu"))?
     }
 }
 
@@ -1678,6 +1801,31 @@ mod tests {
         }
     }
 
+    const CODE_MODE:&str = "This session was started in Code Mode (experimental), which isn't available because Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed.";
+
+    #[test]
+    fn the_screen_tail_skips_blanks_and_the_dead_pane_notice() {
+        let screen = format!("a\nb\nc\nd\n{CODE_MODE}   \n\nResume this session with: claude --resume x\n\nPane is dead (status 1, Mon Dec  7 08:00:00 2026)\n\n");
+        assert_eq!(screen_tail(&screen), ["Resume this session with: claude --resume x", CODE_MODE, "d", "c", "b"]);
+        assert!(screen_tail("\n  \n\n").is_empty());
+        assert_eq!(screen_tail(&"x".repeat(500))[0].chars().count(), 300);
+    }
+
+    #[test]
+    fn a_login_line_is_a_refusal_and_the_policy_line_only_a_policy_one() {
+        for line in ["Not logged in · Run /login", "Invalid API key · Please run /login",
+            "OAuth token has expired. Please obtain a new token or refresh your existing token.",
+            "This login reached its time limit and cannot be renewed"] {
+            assert!(refuses_login(line) && !policy_unread(line), "{line}");
+        }
+        for line in [CODE_MODE, "couldn’t read your organization’s settings or policy"] {
+            assert!(policy_unread(line) && !refuses_login(line), "{line}");
+        }
+        for line in ["Error: ENOENT: no such file or directory", "❯ ", "o teste de login passou"] {
+            assert!(!refuses_login(line) && !policy_unread(line), "{line}");
+        }
+    }
+
     /// Sessão adotada do terminal (`terminal_<hex>`) não tem registro: a troca de conta segue sem marca;
     /// a do lançador fica marcada até a vida nova ser gravada.
     #[test]
@@ -1687,7 +1835,7 @@ mod tests {
             provider:crate::session_open::AgentProvider::Claude,surface:Surface::Terminal,account:Account::Default,
             account_source:crate::session_open::AccountSource::Explicit,model:None,effort:None,service_tier:None,permission_mode:None,
             subagent_model:None,customizations:None,jev:false,code_mode:false,read_only:false,worktree:None,creator:None,created_at:0.0,conversation:None,
-            name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false };
+            name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,description:None,description_suggestion:None,description_auto_done:false,hooks_off:false,auto_continue_off:false,scheduled_task:None };
         let adopted = format!("terminal_{}", "e6".repeat(32));
         assert!(SwitchMark::write(home.path(),&spec(&adopted)).unwrap().is_none());
         let key = "0123456789abcdef0123456789abcdef";

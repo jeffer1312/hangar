@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { prefs } from './prefs';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const attachmentSchema = z.object({
   uri: z.string().min(1),

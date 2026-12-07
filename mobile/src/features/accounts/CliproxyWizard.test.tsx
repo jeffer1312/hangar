@@ -3,8 +3,8 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CliproxyDeteccao, CliproxyInstall, CliproxyJob, Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
-import { overwriteGetLocale } from '../../paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { CliproxyWizard } from './CliproxyWizard';
 
 const calls = vi.hoisted(() => ({

@@ -19,7 +19,7 @@ import { effortLabel, semEsforco } from '../features/pills/pills';
 import { toast } from '../ui/Toast';
 import { SessionAccountCard } from './SessionAccountCard';
 import type { AccountSession } from './sessionAccountOptions';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type DestinationAccount = { credential: Credencial; harness: LimitSwitchHarness };
 type Catalog = { account: string; models: ModelOption[]; loading: boolean; error: string };

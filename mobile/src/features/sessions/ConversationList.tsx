@@ -22,7 +22,7 @@ import { pickKey } from '../pair/groupPairs';
 import { useRowOptions } from '../../stores/rowOptions';
 import { groupHex } from './SessionSection';
 import type { ListGroup } from './sessionSections';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const PILL_DO_ESTADO: Record<State, 'working' | 'idle' | 'input' | 'dead'> = {
   working: 'working',

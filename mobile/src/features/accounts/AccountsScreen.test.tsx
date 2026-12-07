@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Alert } from 'react-native';
 import type { Credencial, EnginesResponse, Motor, Server } from '@hangar/core';
 import { configureLocale } from '@hangar/core';
-import { overwriteGetLocale } from '../../paraglide/runtime';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { useServers } from '../../stores/servers';
 import Contas from '../../../app/config/contas';
 

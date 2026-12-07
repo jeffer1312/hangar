@@ -5,9 +5,13 @@ source_dir=$(cd "$(dirname "$0")" && pwd)
 if [[ -f "$source_dir/hangar" && -f "$source_dir/icon.png" ]]; then
     binary="$source_dir/hangar"
     icon="$source_dir/icon.png"
+    licenses="$source_dir/licenses"
+    fonts="$source_dir/licenses/fonts"
 else
     binary="$source_dir/../target/release/hangar-native"
     icon="$source_dir/../assets/brand/icon.png"
+    licenses="$source_dir/../licenses"
+    fonts="$source_dir/../assets/fonts/LICENSES"
 fi
 [[ -f "$binary" && -f "$icon" ]] || { echo 'binário ou ícone do Hangar não encontrado' >&2; exit 1; }
 
@@ -15,6 +19,9 @@ data_dir=${XDG_DATA_HOME:-$HOME/.local/share}
 binary_target="$HOME/.local/bin/hangar-native"
 desktop_target="$data_dir/applications/com.hangar.native.desktop"
 install -Dm755 "$binary" "$binary_target"
+# Licenças de terceiros (crates, código adaptado, ícones e cada fonte embutida); pacote antigo sem elas segue sem elas.
+if [[ -f "$licenses/rust-crates.txt" ]]; then install -Dm644 -t "$data_dir/doc/hangar" "$licenses"/*.txt; fi
+if [[ -d "$fonts" ]]; then install -Dm644 -t "$data_dir/doc/hangar/fonts" "$fonts"/*.txt; fi
 install -Dm644 "$icon" "$data_dir/icons/hicolor/512x512/apps/com.hangar.native.png"
 # Um icon-theme.cache antigo nessa pasta esconde o ícone novo: o menu mostra o de "não encontrado".
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then gtk-update-icon-cache -f -t "$data_dir/icons/hicolor" >/dev/null 2>&1 || echo 'aviso: o cache de ícones não foi atualizado; o menu pode mostrar o ícone antigo' >&2; fi

@@ -10,7 +10,7 @@ import { SessionSectionCard } from '../sessions/SessionSection';
 import { superficie } from '../../theme/superficie';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `continuar-depois-da-queda`: a conexão cai no meio do turno e a nota espera a rede, com o Cancelar;
 // quando ela volta, a mesma nota diz a hora em que continuou e a sessão volta a trabalhar.

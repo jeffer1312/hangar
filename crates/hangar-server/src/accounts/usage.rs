@@ -11,9 +11,12 @@ use std::{
     time::Duration,
 };
 
-const CLIENTS: [&str; 4] = ["claude", "codex", "pi", "omp"];
 const HOSTS: [&str; 13] = ["node", "bun", "python", "python3", "python3.14", "hangar-cano",
     "bash", "sh", "zsh", "fish", "cmd", "powershell", "pwsh"];
+
+fn clients_for(provider: Provider) -> &'static [&'static str] {
+    if provider == Provider::Codex { &["codex"] } else { &["claude", "pi", "omp"] }
+}
 
 /// Nome da sessão do multiplexador → `pid:$id:criação` do servidor que a hospeda.
 pub(crate) type Instances = BTreeMap<String, String>;
@@ -66,11 +69,13 @@ fn holds(procs: &dyn ProcessView, pid: i64, key: &AccountKey, home: &Path) -> bo
     !value.is_empty() && owner(key.provider, &value, || procs.cwd(pid), home).as_ref() == Some(key)
 }
 
-/// `Ok(true)` = o CLI usa a conta. Só o CLI conta: palavra solta no argv de um MCP ou shell, não.
+/// `Ok(true)` = o CLI usa a conta. Só o CLI do provider alvo conta: palavra solta no argv de um MCP
+/// ou shell, ou o binário de outro provider, não.
 fn uses(procs: &dyn ProcessView, pid: i64, key: &AccountKey, home: &Path) -> Result<bool, Skip> {
     let name = procs.name(pid)?.to_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
-    if !CLIENTS.contains(&name) && !HOSTS.contains(&name) {
+    let clients = clients_for(key.provider);
+    if !clients.contains(&name) && !HOSTS.contains(&name) {
         return Ok(false);
     }
     let before = procs.start_time(pid).ok_or(Skip::Gone)?;
@@ -80,30 +85,45 @@ fn uses(procs: &dyn ProcessView, pid: i64, key: &AccountKey, home: &Path) -> Res
         return Err(Skip::Gone);
     }
     let (names, parts) = argv_parts(&argv);
-    let pertinent = CLIENTS.contains(&name) || CLIENTS.iter().any(|c| names.contains(*c))
-        || parts.contains("claude-code") || argv.iter().any(|a| a.contains("cano.py") || a.contains("hangar-cano"));
+    let pertinent = clients.contains(&name)
+        || clients.iter().any(|c| names.contains(*c))
+        || (key.provider == Provider::Claude && parts.contains("claude-code"))
+        || argv.iter().any(|a| a.contains("cano.py") || a.contains("hangar-cano"));
     if !pertinent {
         return Ok(false);
     }
-    let mut value = procs.env_var(pid, variable(key.provider))?.map(|v| v.to_string_lossy().into_owned());
+    // `--codex-home` em argv prevalece sobre `CODEX_HOME` e funciona mesmo quando `/proc/<pid>/environ`
+    // não é legível (ex.: processo de outro usuário do SO).
+    let mut argv_home: Option<String> = None;
     if key.provider == Provider::Codex {
         for (index, argument) in argv.iter().enumerate() {
             if argument == "--codex-home" {
-                value = Some(argv.get(index + 1).ok_or(Skip::Unknown)?.clone());
+                argv_home = Some(argv.get(index + 1).ok_or(Skip::Unknown)?.clone());
             } else if let Some(rest) = argument.strip_prefix("--codex-home=") {
-                value = Some(rest.to_owned());
+                argv_home = Some(rest.to_owned());
             }
         }
-        if value.as_deref() == Some("") {
+        if argv_home.as_deref() == Some("") {
             return Err(Skip::Unknown);
         }
+    }
+    let value = match argv_home {
+        Some(v) => Some(v),
+        None => match procs.env_var(pid, variable(key.provider)).map_err(Skip::from) {
+            Ok(v) => v.map(|v| v.to_string_lossy().into_owned()),
+            // Processo comprovadamente de outro usuário do SO com `/proc/<pid>/environ` ilegível (EACCES).
+            Err(Skip::Unknown) if procs.other_user(pid) => return Ok(false),
+            Err(err) => return Err(err),
+        },
+    };
+    if key.provider == Provider::Codex && value.as_deref() == Some("") {
+        return Err(Skip::Unknown);
     }
     let value = match value.filter(|v| !v.is_empty()) {
         Some(value) => value,
         None => {
             // O ambiente pode conter as duas contas herdadas; só o provider pertinente usa o padrão.
-            let expected: &[&str] = if key.provider == Provider::Codex { &["codex"] } else { &["claude", "pi", "omp"] };
-            if !expected.contains(&name) && !expected.iter().any(|e| names.contains(*e)) {
+            if !clients.contains(&name) && !clients.iter().any(|e| names.contains(*e)) {
                 return Ok(false);
             }
             // Sem variável porque o título cobriu o ambiente: app Chromium/Electron (o Claude Desktop se
@@ -112,8 +132,11 @@ fn uses(procs: &dyn ProcessView, pid: i64, key: &AccountKey, home: &Path) -> Res
                 return Ok(false);
             }
             // O padrão é o da casa do processo: o CLI resolve `~` pelo ambiente dele.
-            let own = procs.env_var(pid, if cfg!(windows) { "USERPROFILE" } else { "HOME" })?
-                .filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.to_owned());
+            let own = match procs.env_var(pid, if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map_err(Skip::from) {
+                Ok(v) => v.filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.to_owned()),
+                Err(Skip::Unknown) if procs.other_user(pid) => return Ok(false),
+                Err(err) => return Err(err),
+            };
             own.join(if key.provider == Provider::Codex { ".codex" } else { ".claude" }).to_string_lossy().into_owned()
         }
     };
@@ -386,6 +409,8 @@ mod tests {
         gone: bool,
         /// Título escrito por cima do ambiente (Chromium/Electron).
         erased: bool,
+        /// Processo de outro usuário do SO (ex.: `root`).
+        other_user: bool,
     }
 
     #[derive(Default)]
@@ -420,6 +445,7 @@ mod tests {
         }
         fn name(&self, pid: i64) -> io::Result<String> { Ok(self.get(pid)?.name.clone()) }
         fn environ_erased(&self, pid: i64) -> bool { self.get(pid).is_ok_and(|p| p.erased) }
+        fn other_user(&self, pid: i64) -> bool { self.get(pid).is_ok_and(|p| p.other_user) }
     }
 
     fn proc(name: &str, argv: &[&str], env: &[(&str, &Path)]) -> Proc {
@@ -430,6 +456,7 @@ mod tests {
             starts: vec![1.0],
             gone: false,
             erased: false,
+            other_user: false,
         }
     }
 
@@ -478,6 +505,51 @@ mod tests {
         let facts = inspect_processes(&Fake::with(vec![(71, codex)]), &key, tmp.path());
         assert!(facts.complete && facts.pids == [71]);
         assert_eq!(facts.ensure_unused(), Err("account_in_use"));
+    }
+
+    #[test]
+    fn other_provider_and_other_user_unreadable_processes_do_not_block_account_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let claude_dir = tmp.path().join(".claude-jr-3");
+        let codex_dir = tmp.path().join(".codex-2");
+        std::fs::create_dir(&claude_dir).unwrap();
+        std::fs::create_dir(&codex_dir).unwrap();
+        let claude_key = AccountKey::new(Provider::Claude, &claude_dir).unwrap();
+        let codex_key = AccountKey::new(Provider::Codex, &codex_dir).unwrap();
+
+        // Um `codex` ilegível (mesmo do usuário atual) não pode travar exclusão de conta Claude.
+        let unreadable_codex = Proc { env: None, ..proc("codex", &["codex", "app-server"], &[]) };
+        let facts = inspect_processes(&Fake::with(vec![(52, unreadable_codex.clone())]), &claude_key, tmp.path());
+        assert!(facts.complete && facts.pids.is_empty(), "codex não usa conta Claude: {facts:?}");
+
+        // Um `claude` ilegível não pode travar exclusão de conta Codex.
+        let unreadable_claude = Proc { env: None, ..proc("claude", &["claude", "--session-id", "x"], &[]) };
+        let facts = inspect_processes(&Fake::with(vec![(53, unreadable_claude)]), &codex_key, tmp.path());
+        assert!(facts.complete && facts.pids.is_empty(), "claude não usa conta Codex: {facts:?}");
+
+        // Um daemon do próprio provider rodando como outro usuário do SO (ex.: `root`) com ambiente
+        // ilegível não bloqueia.
+        let root_codex = Proc { other_user: true, ..unreadable_codex };
+        let facts = inspect_processes(&Fake::with(vec![(54, root_codex)]), &codex_key, tmp.path());
+        assert!(facts.complete && facts.pids.is_empty(), "processo de outro usuário com env ilegível não bloqueia: {facts:?}");
+
+        // Mas um processo de outro usuário cujo ambiente É legível e aponta para a conta continua bloqueando.
+        let root_using_codex = Proc {
+            other_user: true,
+            ..proc("codex", &["codex", "app-server"], &[("CODEX_HOME", &codex_dir)])
+        };
+        let facts = inspect_processes(&Fake::with(vec![(55, root_using_codex)]), &codex_key, tmp.path());
+        assert!(facts.complete && facts.pids == [55] && facts.holders == [55], "ambiente legível de outro usuário deve bloquear: {facts:?}");
+
+        // Mesmo com ambiente ilegível, `--codex-home` no argv identifica a conta e bloqueia a remoção.
+        let codex_home_str = codex_dir.to_string_lossy().into_owned();
+        let root_codex_argv = Proc {
+            other_user: true,
+            env: None,
+            ..proc("codex", &["codex", "--codex-home", &codex_home_str, "app-server"], &[])
+        };
+        let facts = inspect_processes(&Fake::with(vec![(56, root_codex_argv)]), &codex_key, tmp.path());
+        assert!(facts.complete && facts.pids == [56] && facts.ensure_unused() == Err("account_in_use"), "--codex-home em argv deve bloquear mesmo sem ler environ: {facts:?}");
     }
 
     #[tokio::test(start_paused = true)]

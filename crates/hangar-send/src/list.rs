@@ -8,6 +8,15 @@ use serde_json::{Map, Value};
 use crate::http::Endpoint;
 use crate::{Ctx, fields, identity, missing, parse, peer_reach, text, truthy, unreadable};
 
+pub const PEER_SCAN_TIMEOUT: f64 = 8.0;
+
+fn peer_scan_timeout(cx: &Ctx) -> f64 {
+    cx.inv.vars.get("HANGAR_SEND_PEER_SCAN_TIMEOUT")
+        .and_then(|v| v.parse::<f64>().ok())
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(PEER_SCAN_TIMEOUT)
+}
+
 const SESSIONS: &str = "/api/sessions";
 const EXTERNAL: &str = "/api/external-pairs";
 
@@ -81,6 +90,7 @@ fn scan_peers(cx: &Ctx, all: bool, out: &mut dyn Write, err: &mut dyn Write) {
         let _ = writeln!(err, "{path} inválido — servidores remotos ignorados");
         String::new()
     };
+    let scan_timeout = peer_scan_timeout(cx);
     let peers: Vec<Endpoint> = rows.lines().filter_map(|row| {
         let mut parts = row.trim_matches('\t').splitn(3, '\t');
         let id = parts.next().filter(|id| !id.is_empty())?;
@@ -88,7 +98,7 @@ fn scan_peers(cx: &Ctx, all: bool, out: &mut dyn Write, err: &mut dyn Write) {
             base: parts.next().unwrap_or("").to_owned(),
             token: parts.next().unwrap_or("").trim_start_matches('\t').to_owned(),
             connect: cx.connect(),
-            total: 8.0,
+            total: scan_timeout,
             peer: Some(id.to_owned()),
         })
     }).collect();

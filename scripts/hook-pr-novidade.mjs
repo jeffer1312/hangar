@@ -1,8 +1,7 @@
 #!/usr/bin/env node
-// Hook (PreToolUse, Bash) — antes de `gh pr create`: recusa o PR cuja descrição não tem "## Revisão local" e
-// lembra a novidade quando o PR muda tela do app ou traz commit feat sem arquivo em docs/novidades/ (a novidade
-// não bloqueia: quem barra é o portão).
-// O check é scripts/check-novidade.sh, o mesmo que o CI roda.
+// Hook (PreToolUse, Bash) — antes de `gh pr create`: recusa o PR cuja descrição não tem "## Revisão local" e o PR
+// que falha nas travas de diff do portão (scripts/check-pr-locally, o mesmo comando do job `regras` do gate.yml).
+// É o aviso antecipado no Claude Code; quem barra em qualquer harness é o portão.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -60,7 +59,9 @@ try {
   const topo = execFileSync('git', ['-C', pasta, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   raizHangar = existsSync(join(topo, 'scripts', 'hook-pr-novidade.mjs'));
 } catch {}
+const reasons = [];
 if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
+  reasons.push(...diffChecks());
   let corpo = dados?.tool_input?.command ?? '';
   let corpoVisto = true;
   const arquivo = achado[2].match(/(?:^|\s)(?:-F|--body-file)(?:\s+|=)(?:'([^']*)'|"([^"]*)"|(\S+))/);
@@ -72,65 +73,52 @@ if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
       corpoVisto = false;
     }
   }
+  // A mesma regra do título está em scripts/check-local-review.py, que o portão roda; aqui o texto é o comando cru.
   if (corpoVisto && !/(?:^|["']|\\n)[ \t]*##[ \t]+Revisão local\b/m.test(corpo)) {
-    console.log(JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'deny',
-        permissionDecisionReason:
-          '[revisão] PR recusado: a descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
-          'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
-          'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
-          'que achar. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
-          'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo. ' +
-          '--fill e --web não levam essa seção.',
-      },
-    }));
-    process.exit(0);
+    reasons.push(
+      '[revisão] A descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
+        'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
+        'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
+        'que achar. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
+        'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo. ' +
+        '--fill e --web não levam essa seção.',
+    );
   }
 }
-
-function avisar(novidade) {
-  if (novidade) {
-    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: novidade } }));
-  }
-  process.exit(0);
+if (reasons.length) {
+  console.log(JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: `PR recusado.\n${reasons.join('\n\n')}`,
+    },
+  }));
 }
 
-const git = (cwd, ...args) =>
-  execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-
-let raiz, ponta, origem;
-try {
-  raiz = git(pasta, 'rev-parse', '--show-toplevel');
-  const head = opcao('-H', '--head');
+// As mesmas travas do job regras do gate.yml; sem script (worktree antiga) ou sem base comparável, o portão confere.
+function diffChecks() {
+  const git = (cwd, ...args) =>
+    execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  let raiz, ponta;
+  try {
+    raiz = git(pasta, 'rev-parse', '--show-toplevel');
+    // `--head usuario:branch` (fork) vira só o branch; o branch do checkout atual é o próprio HEAD.
+    const branch = opcao('-H', '--head')?.split(':').pop();
+    const atual = git(raiz, 'rev-parse', '--abbrev-ref', 'HEAD');
+    ponta = git(raiz, 'rev-parse', '--verify', `${branch && branch !== atual ? `origin/${branch}` : 'HEAD'}^{commit}`);
+  } catch {
+    return [];
+  }
+  const script = join(raiz, 'scripts', 'check-pr-locally');
+  if (!existsSync(script)) return [];
   const base = opcao('-B', '--base');
-  let alvo = 'origin/main';
-  try { alvo = git(raiz, 'rev-parse', '--abbrev-ref', 'origin/HEAD'); } catch {}
-  if (base) alvo = `origin/${base}`;
-  // `--head usuario:branch` (fork) vira só o branch; o branch do checkout atual é o próprio HEAD.
-  const branch = head?.split(':').pop();
-  const atual = git(raiz, 'rev-parse', '--abbrev-ref', 'HEAD');
-  ponta = git(raiz, 'rev-parse', '--verify', `${branch && branch !== atual ? `origin/${branch}` : 'HEAD'}^{commit}`);
-  origem = git(raiz, 'merge-base', alvo, ponta);
-} catch {
-  // Sem base resolvível a novidade se cala; quem confere o PR é o portão do CI.
-  avisar('');
+  const env = { ...process.env };
+  delete env.GITHUB_ACTIONS;
+  const r = spawnSync('bash', [script, '--quiet', '--head', ponta, ...(base ? ['--base', `origin/${base}`] : [])],
+    { cwd: raiz, encoding: 'utf8', env });
+  if (r.status !== 1) return [];
+  return [
+    '[portão] As travas de diff do portão falham (scripts/check-pr-locally, o mesmo comando do job regras do ' +
+      `gate.yml). Corrija; cada trava diz o próprio escape.\n${`${r.stdout || ''}${r.stderr || ''}`.trim()}`,
+  ];
 }
-const script = join(raiz, 'scripts', 'check-novidade.sh');
-if (!existsSync(script)) avisar('');
-
-const env = { ...process.env };
-delete env.GITHUB_ACTIONS;
-const r = spawnSync('bash', [script, `${origem}..${ponta}`], { cwd: raiz, encoding: 'utf8', env });
-const aviso = (r.stderr || '').trim();
-// Worktree de branch antiga ainda tem o check que só avisava (saída 0, "aviso:").
-const falta = (r.status === 1 && aviso.startsWith('falta:')) || (r.status === 0 && aviso.startsWith('aviso:'));
-if (!falta) avisar('');
-
-avisar(
-  `[novidade] O portão do PR falha sem ela. ${aviso.replace(/^(falta|aviso):\s*/, '')}\n` +
-    'Antes de abrir o PR, invoque a skill hangar-novidade (escreve docs/novidades/<data>-<nome>.md e, ' +
-    'se for recurso novo visível, a animação e a dica do tour). Se a pessoa não percebe nada, siga com o PR e ' +
-    "registre 'HANGAR_SEM_NOVIDADE: <motivo>' num commit.",
-);

@@ -21,6 +21,11 @@ export const modsCelular = {
   },
 };
 
+/** Relê o estado inicial do localStorage em testes, sem precisar recarregar o grafo de módulos. */
+export function _reloadModsCelularForTests(): void {
+  ligado = ler();
+}
+
 /** Faixa e painéis dos mods aparecem? No desktop sempre; no celular, só com a preferência ligada. */
 export function modsNaTela(desktop: boolean, ligadoNoCelular: boolean): boolean {
   return desktop || ligadoNoCelular;

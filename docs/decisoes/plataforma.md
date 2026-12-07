@@ -3,6 +3,62 @@
 Decisões medidas, com data e número. O `CLAUDE.md` carrega a regra;
 a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 
+## Continuar a sessão em outra máquina (06/12/2026)
+
+Pedido #788. Uma sessão aberta muda para outra máquina do dono levando a conversa, a branch, os commits
+locais, o stage, as mudanças e os arquivos novos, pelo canal dos peers; nada é publicado no remoto do git.
+Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
+
+- **Decisões do dono.** (1) Conversa inteira onde dá, resumo no resto. (2) A worktree do Hangar na origem
+  sai depois da confirmação; a branch fica; a pasta principal nunca é apagada. (3) Grupo, pai e filhas
+  ligadas vão junto. (4) A worktree sai mesmo com ignorados dentro (`.env`, banco local), listados na
+  prévia antes do "Continuar lá".
+- **Medição (06/12, entrada "Conversa levada para outra máquina" em harnesses.md).** Claude e Codex
+  retomam inteiros noutra conta e noutro cwd (o Codex com o cwd passado explícito); o Pi em outra pasta
+  retoma pelo `pi --fork <arquivo> --session-id <novo>`, e a sessão passa a seguir o id novo; omp e Kimi
+  só com o mesmo caminho absoluto, senão resumo; Antigravity sempre resumo. O `file-history` do Claude não
+  vai: com outro cwd o `/rewind` pula o código de qualquer jeito.
+- **Pacote do git.** Um `git bundle` com a ref `refs/hangar/machine-move/<id>` de dois commits de retrato
+  (índice e pasta, com os arquivos novos), `--not --remotes=origin`; a origem não muda (refs, índice,
+  pasta e stash). B importa sempre numa worktree nova, confere HEAD, índice e pasta, e desfaz só o que
+  criou, gravando cada efeito antes de fazê-lo (`on_effect`). O `origin` do manifesto sai sem credencial.
+  Recusados na v1: merge/rebase em andamento, submódulo, LFS, sparse, repositório sem `origin` buscado,
+  pacote acima de 100 MiB. Crate `hangar-machine-move`.
+- **Duas fases.** Registro durável dos dois lados (`~/.hangar/machine-moves/`), fase gravada antes de
+  cada chamada à outra máquina, rotas de B repetíveis pelo id. Com registro entre `parked` e
+  `closing_source`, nada revive a sessão em A (`machine_move/guard.rs`); a recuperação roda antes do
+  restore; B sem resposta nunca vale como desfeito; depois de `opened` em B só se anda para frente.
+- **Envio.** O pacote vai em fluxo do disco, com prazo pelo tamanho, rede local e endereço salvo antes
+  do Connect.
+- **Grupo.** `OutboxItem::Move` aplicado pela dona como o rename; dona antiga recusa já no `checking`;
+  ida e volta (A→B→A) resolvida pelo `since` e pelo 409 `group_move_pending`.
+- **Fora da v1.** `.env`, dependências, banco local e servidores rodando; LFS; várias sessões de uma vez;
+  sessão de convidado.
+
+## Empresa no Hangar Connect (05/12/2026)
+
+- **Regra.** A empresa reúne contas do Hangar Connect com visibilidade mínima: o diretório exibe
+  apenas pessoas (`account`, `display_name` opcional, `role` e presença `online`/`offline`), nunca
+  máquinas, IPs ou sessões antes do convite. Toda entrega de sessão reaproveita a porta `8766`
+  (`Share` e `Pair` existentes) através de uma caixa efêmera no `hangar-connect` (TTL de 30 min,
+  posse estrita do link `<máquina>--guest.<from_account>.<domain>/(convite|par)/<código>`).
+- **Por quê sem mexer no Traefik nem em nova porta.** O Traefik da VPS só roteia `/v1` para a API
+  do `hangar-connect`. Convites de entrada usam `hangar://org/ORG-...` (código normalizado sem
+  diferenciar maiúsculas) e o compartilhamento/pareamento reaproveita integralmente o caminho já
+  auditado da porta `8766` com revogação local quando o remetente cancela.
+- **Rotas e isolamento.** Todas as rotas `/api/orgs*`, `/api/sessions/{name}/org-share`,
+  `/api/sessions/{name}/org-pair` e `/api/sessions/{name}/org-pair-request` moram em
+  `crates/hangar-server/src/orgs/mod.rs` sob `owner_only` (fora da porta `8766`; convidado nunca
+  enxerga). O cliente compartilhado fica em `crates/hangar-connect-client/src/orgs.rs`, as regras
+  puras em `crates/hangar-org` e os helpers TS em `packages/core/src/orgs.ts`.
+- **Agentes (MCP e `hangar-send`).** `org_members` / `hangar-send --empresa` listam colegas;
+  `org_pair_request` / `hangar-send --pedir-par` batem em `/api/sessions/{name}/org-pair-request`,
+  que trava `level = "view"` na borda HTTP (recusando `full` com `403 erro_org_agente_so_view`) e
+  passa por `shared_guard::ensure_unshared(..., ORGS)` (fail-closed em sessão compartilhada ou com
+  par externo). O aceite é sempre manual na UI (Desktop Nativo e Mobile Expo), com escolha de sessão
+  aberta de qualquer máquina própria ou abertura de nova sessão local (`open_local_for_owner` recusa
+  `machine` remota ou `"auto"`).
+
 ## Etiqueta do grupo (30/11/2026)
 
 - **Regra.** A etiqueta do grupo (`GroupTag { label, color }`: texto de até 12 caracteres Unicode, sem controle, e
@@ -143,8 +199,8 @@ a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 - **Filha ligada entre máquinas.** Com `link`, a ligação é feita pela máquina do pai depois da
   abertura lá; o vínculo, o retorno e o `interrupt` estão em
   [Sessão filha ligada a quem a abriu](#sessão-filha-ligada-a-quem-a-abriu).
-- **Fora do escopo.** Mover sessão já aberta, favoritos de projeto e levar `.env`, dependências e
-  banco local junto.
+- **Fora do escopo.** Favoritos de projeto e levar `.env`, dependências e banco local junto. Mover sessão
+  já aberta é a [continuação em outra máquina](#continuar-a-sessão-em-outra-máquina-06122026).
 - **Emenda de 28/11/2026: sessões abertas e a pasta na Nova conversa.** Em uso, nenhuma sessão saiu
   do notebook: com 30 abertas, só 2 trabalhavam e a memória livre estava em 56%, então ele seguia
   dentro dos três limites; e a Nova conversa pedia a sugestão com `cwd: "~"`, só ao abrir e sem trocar
@@ -353,7 +409,23 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
     lá) e, sem `seen`, `ok: host 0` quando um app ligado tem a sessão em foco. O `seen` só sai do
     uso e só vive na memória do servidor: reiniciado o servidor, ou só com a sessão na tela, a
     pergunta ficava sem resposta. Com o app de lá já desligado a hora segue, como `ok: host <ms> detached`:
-    ela ainda vence o foco do app daqui vivo, e o verbo recusa em vez de cair no navegador daqui.
+    ela ainda vence o foco do app daqui vivo, e o verbo recusa (`browser_host_lost`) em vez de cair no navegador daqui,
+    até passar o prazo abaixo.
+  - **Troca de navegador (#714).** O app de lá que caiu (tampa, rede, app fechado) tem 20 s (`GRACE`) para voltar
+    com a sessão em foco; passado isso, e só com o app desta máquina aberto (`_srv.json` com pid vivo), a sessão fica
+    presa ao navegador daqui. Na aba Navegador de sessão de outra máquina, o nativo mostra "O agente usa: Este
+    computador | Máquina da sessão" (mensagem `use` pelo canal anfitrião) e, depois da troca automática, o aviso com
+    "Trazer para cá". Presa aqui, o clique no app de lá não puxa o navegador de volta: só o botão. Quando o app volta, o
+    navegador fica onde está, porque pular de volta cortaria o teste de novo. O estado vai ao app pela mensagem `pin`,
+    só para quem anuncia `browser_pin` no `caps` do `focus`; o verbo `host` responde `ok: host session`. Cada troca
+    que o agente ainda não soube sai uma vez, na resposta do comando seguinte (MCP, linha `aviso:` ou `avisos` no
+    `browser_open`) ou no stderr do CLI (linha depois da resposta do `host`): a página e o login de antes ficaram no
+    outro navegador. Vale a troca mais nova, para nenhuma ficar sem aviso; o app de lá que volta dentro dos 20 s também
+    avisa, porque pode ser outro app. O `vault_fill` com troca não avisada recusa em vez de digitar no navegador novo.
+    O `pin` diz a cada app onde o agente está de verdade, pela mesma regra do MCP: `here` (este app), `other` (outro
+    app de lá) ou `session` (o app desta máquina, presa ou com uso mais recente aqui). Presa aqui com o app daqui fechado, o verbo recusa com
+    `browser_host_pinned`. O estado vive só na memória do servidor, como o `seen`, e sai quando a sessão fecha. O celular não ganha o botão: ele
+    não empresta navegador, e a troca automática cobre a queda do computador.
   - App daqui caído (`_srv.json` presente com o pid sem processo) e outro app ligado com a sessão em
     foco: o CLI e o MCP usam o de lá, sem olhar o `_focus.json` que o caído deixou. Ninguém ligado
     lá: fica a recusa "o app daqui está reiniciando". O `seen` de um app que desligou não conta aqui:
@@ -366,6 +438,8 @@ dele foi lido (github.com/pingdotgg/t3code, `main` em `99041246`); a comparaçã
   | Caso | Resposta |
   |---|---|
   | Nenhum app com foco na sessão | 409 `browser_host_none` |
+  | App do último uso caiu, sem app aqui para assumir (ou dentro dos 20 s) | 409 `browser_host_lost` |
+  | Sessão presa ao navegador daqui | 409 `browser_host_pinned` |
   | App recusou o servidor (o atual nunca manda) | 403 `browser_host_not_allowed` |
   | Canal caiu com o pedido em curso | 502 `browser_host_gone`, "pode ter sido executado" |
   | Prazo (`deadline_ms`, padrão 45 s, teto 10 min) | 504 `browser_host_timeout` |
@@ -4485,6 +4559,38 @@ defeitos achados nele (todos consertados no Rust, decisão do usuário) estão n
 
   Nos testes, a leitura pela rede é desligada (`disable_open_network_read`, `HANGAR_QUOTA_NETWORK=0`).
 
+## Conta Claude não escolhida vai para a de mais folga por hora até o reset (05/12/2026)
+
+O usuário notou que as sessões novas nasciam na conta cujo reset semanal estava a três dias, com
+outra virando em nove horas: a escolha olhava só a folga (`100 − janela mais cheia`), e a folga da
+conta que vira logo se perdia sem uso. Exemplo dele: conta A a 70% virando em 9 h, conta B a 40%
+virando em 3 dias; a regra antiga escolhia B.
+
+- A ordem é `hangar_quota_priority::Priority`, num crate folha para o app nativo usar a mesma função
+  (a cópia em TypeScript fica em `packages/core/src/cotaResumo.ts` e muda junto): abaixo de 95% em todas as janelas gerais, vale
+  a folga dos 7 dias dividida pelas horas até o reset (mínimo 1 h, máximo 168 h; reset desconhecido
+  ou já passado conta como 168 h). No exemplo, A = 30/9 ≈ 3,3 e B = 60/72 ≈ 0,8. A 95% ou mais,
+  a conta vem depois de todas abaixo, ordenadas só pela folga. Na abertura a conta atual só cede a vez
+  a uma de prioridade estritamente maior; entre as outras candidatas, e na sugestão, o empate fica com
+  a ativa; na troca por limite, com a primeira da lista.
+- Vale para as contas Claude, nos três pontos: a sugestão da nova conversa (`/api/cotas/sugestao`,
+  `--conta auto`), a abertura sem conta escolhida (omitida ou herdada da criadora, inclusive MCP e
+  `hangar-send`, e o `claude` digitado num terminal sem `CLAUDE_CONFIG_DIR`) e o destino da troca ao
+  bater o limite. Codex e os outros agentes seguem pelo uso.
+- Conta desligada da troca automática (`disabled_accounts` de `limit-switch.json`) também não recebe
+  sessão nova pela rotação nem aparece na sugestão: quem a desliga quer guardá-la. `/api/cotas` a marca
+  com `limit_switch_off`, para as telas não a escolherem no lugar de uma conta a 95% ou mais. Com o
+  arquivo ilegível, a abertura não gira a conta e a sugestão responde 404 `troca-automatica-ilegivel`.
+- Rotação não é aviso de tela: a abertura grava no log, e a resposta diz `account_source` `quota`.
+- A janela de 5h só pesa a partir de 95%, decisão do usuário: abaixo disso a conta com reset semanal
+  próximo ganha mesmo com as 5h quase cheias, e a troca por limite resolve quando elas enchem.
+- A conta escolhida (`config_dir` no pedido) fica enquanto estiver abaixo de 95%; a 95% ou mais vale
+  a regra de 28/10 acima (sai para outra com menos uso, salvo `force_account`). A retomada
+  (`resume_existing`) fica na dona da conversa. As telas só mandam `config_dir` quando a pessoa escolheu, a sugestão trocou ou a cota
+  tirou a conta; sem ele, quem decide é o servidor.
+- Custo aceito: a conta escolhida pode bater o limite semanal antes do reset; a troca por limite
+  leva a sessão para a próxima.
+
 ## WebSocket do dono com token não confere Origin (17/10/2026)
 
 - Regra: a conexão WebSocket autenticada pelo token do dono na query (`?token=`) não consulta a
@@ -5690,7 +5796,7 @@ não usa nada de dentro do `hangar-server`; o servidor só o liga (rota, estado)
 plano. Com o `hangar-core` criado (PR #330), todo módulo novo nasce como crate próprio sobre ele, e
 o que precisar do `hangar-server` desce antes para o `hangar-core` ou vira trait no core que o
 servidor implementa. Exceções registradas como crates folha sem `hangar-core`: `hangar-connect-client`,
-`hangar-local-server` (compartilhados com o `desktop-native`) e `hangar-terminal-shadow` (encapsula
+`hangar-local-server`, `hangar-quota-priority` (compartilhados com o `desktop-native`) e `hangar-terminal-shadow` (encapsula
 apenas o modelo VT100 puro sobre `alacritty_terminal`, sem domínio do servidor). Nenhum crate depende do `hangar-server`: ele é
 o topo, que monta o `AppState`, as rotas e o `main.rs`. Crate novo entra em `members` e em
 `[workspace.dependencies]` de `crates/Cargo.toml`, herda `version`/`edition` do workspace e repete
@@ -6278,7 +6384,7 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   SSE `/api/status/events` (evento `status`), só do dono. Bloco ausente = sem fonte; o cliente
   esconde ou mostra "—", nunca zero. A lista de atenção é montada no servidor
   (`hangar-status/attention.rs`); o texto sai no cliente por `status_attention_<code>`.
-- **Produtor só com assinante**, no molde do `ListHub`: servidor e máquina a cada 5 s, processos e
+- **Produtor só com assinante** (a tela; desde 04/12/2026 também o ícone, ver abaixo), no molde do `ListHub`: servidor e máquina a cada 5 s, processos e
   sessões a cada 15 s, peers a cada 30 s. O amostrador do processo roda sempre (60 pontos, um por
   minuto) para a média da última hora existir. As rotas da tela não entram na linha `api.servidor`
   do diário: a espera dela não pode aparecer como lentidão nos números que ela mesma mostra.
@@ -6322,6 +6428,54 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   mais cheio que antes.
 - **Fora:** "Python vivo" (o Python não sobe mais), `lan` dos peers (o servidor só chama o
   `base_url`), limpar restos pela tela (só conta).
+
+### Status v3: ícone vivo e tela em blocos (04/12/2026)
+
+Mock aprovado pelo Jefferson em 04/12/2026 (`docs/superpowers/specs/2026-12-04-status-v3-mock.html`):
+a marca do Hangar na barra vira um ícone com dois anéis e um popover rápido, e a tela passa a mostrar o
+consumo sessão por sessão, no nativo e no Expo.
+
+- **Produtor com assinante: a tela OU o ícone.** O ícone assina o mesmo SSE da tela, então com o app
+  aberto o produtor fica ligado; antes ele só ligava com a tela aberta. Custo: a leitura dos processos a
+  cada 15 s, que é a mesma da tela.
+- **Versão leve (`?light=1`).** Quem não mostra a tela (o ícone, o Expo na tela inicial) pede o retrato
+  leve: `pc.cpu_history` e o `cpu_series` de cada parte do Hangar vêm vazios; a série de cada sessão
+  fica, porque o popover desenha as que mais gastam. O hub serializa as duas versões uma vez por rodada
+  (`Frames`), e cada conexão só escolhe qual lê. Abrir ou fechar a tela troca a conexão entre as duas.
+- **Três faixas, calculadas no servidor** (`hangar-status/src/pc.rs`, função pura), em todo número de
+  consumo (anéis, popover, gráfico de CPU e treemap):
+  - **Hangar** = servidor + app nativo desta máquina (`AppReport` com o `machine_id` daqui) + canos +
+    tmux + auxiliares: os processos do Hangar do mesmo usuário, achados pelo nome do executável (o app
+    não manda pid), e tudo o que descende deles e do servidor fora das sessões (Chromium, WebView2,
+    reservas). Servidor e app já têm parte própria e só emprestam os filhos; o que entra nos auxiliares
+    sai dos programas de fora.
+  - **Agentes** = soma de `by_provider` − canos.
+  - **Resto do PC** = memória usada da máquina − Hangar − Agentes, com piso zero: o RSS somado conta
+    memória compartilhada e passaria do total.
+- **Unidades de CPU fixas no contrato.** Faixas (`Share.cpu_pct`, `BandPoint`) e `HostBlock.cpu_pct` em
+  porcentagem da máquina (0–100); sessões e partes do Hangar (`SessionUse.cpu_pct`, os `cpu_series`) em
+  porcentagem de um núcleo. A faixa amarela da tabela é 50 % de um núcleo. Uma casa decimal: o retrato vai
+  a cada 5 s, e a segunda casa não aparece.
+- **Histórico só em memória, guardado em `Parts`**, que nasce e morre com o produtor: um ponto por rodada
+  de sessões (15 s), até 1 h (240 pontos) das faixas e das partes, e 5 min (20 pontos) por sessão. Sem
+  24 h: precisaria de um amostrador de processos sempre ligado, com o custo de varrer os processos mesmo
+  com o app fechado; a tela oferece "5 min" e "1 h". Tela fechada e ícone fechado = histórico perdido.
+- **Memória do PC quase no fim** (`host_memory_full`, alvo `Host`): aviso a partir de 85 % de memória
+  usada, problema sério a partir de 93 %, com o programa de fora que mais gasta (o maior de `rest_top`).
+  O brilho amarelo do ícone acende a partir de 85 % de memória ou de CPU da máquina.
+- **O número vermelho do ícone conta só problema sério de agora** (`severity: bad`). A queda do servidor
+  que já passou (`exits_crash`) nunca acende o número: fica no popover e na tela. Máquina remota fora
+  (`machine_down`) é aviso, não problema sério: daqui não há como religá-la (decisão do dono em 05/12/2026). Servidor fora mostra
+  "!" com o anel de choque; aviso leve só aparece dentro do popover. A regra é uma só no core
+  (`healthOf`) e no nativo (`pulse::health`), presas aos mesmos casos (`statusHealth.fixtures.json`).
+- **"Corrigir com agente" só com o servidor caído.** Com ele de pé, o aviso traz "Ver no Status", que abre
+  a tela no bloco do problema. Exceção: `connect_failed` no desktop traz "Abrir Connect" e abre a página do Connect
+  das Configurações; no Expo vai ao bloco "Acesso de fora", porque a tela `/connect` dele é a da conta, não a do servidor.
+- **Erro do Connect só com a máquina ligada e o Connect parado (07/12/2026).** `ConnectState.error` (opcional) leva
+  o último erro do supervisor só quando `Supervisor::linked_hint` diz que a máquina está ligada (sem ler disco: o
+  retrato roda a cada 5 s); a 8768 ocupada numa máquina sem Connect não avisa. `connect_failed` é sério e só sai com
+  o Connect fora de pé; erro com os dois programas de pé (login que volta sozinho, quedas superadas) é passageiro e
+  fica no log, pela regra "Aviso na tela só para ação que falhou ou bloqueio real". O quadro do Connect segue a mesma regra.
 
 ## Revisão do trabalho (`work_review/v1`): capacidade do conector, releitura no fim do turno (18/11/2026)
 
@@ -6707,6 +6861,34 @@ Os cinco achados deixados pelo PR #406 eram reais no código de 29/11. As regras
   dono; `hangar-send --tasks` é a reserva para sessão sem a tool. Criar sem `target` agenda na
   própria sessão de quem chama. Antes, o dono criava à mão o que um agente pedia.
 
+## Tarefas agendadas: nome da conversa, marca na lista e destino que segue a sessão (06/12/2026)
+
+Issue #728. Antes, a conversa nova se chamava `task-<id>-<tentativa>` e o destino Sessão parava em
+409 `scheduled_session_changed` ("Escolha o destino novamente") depois de `/clear`, de fechar ou de
+recriar a sessão. As regras de agora:
+
+- **A conversa nova leva o nome da tarefa.** `scheduled_base` (`hangar-session-open-policy`) saneia
+  o nome (sem acento, minúsculas, `-` no lugar do resto, 64 bytes; vazio vira `tarefa`), e a abertura
+  acrescenta `-2`, `-3`… pela mesma regra do nome da pasta (`name_in_use`, `name_claimed`,
+  `name_has_leftovers`). O pedido leva isso em campos só do servidor (`name_base`, `branch_from_name`,
+  `scheduled_task`, `#[serde(skip)]`), fora da tabela de `hangar-session-open-fields`. Com worktree, a
+  branch nova é o nome decidido; a que já existe ganha `-2`… no `create_branch_worktree`.
+- **A sessão aberta guarda a tarefa.** `SessionSpec::scheduled_task` atravessa reabertura, troca de
+  conta e renomeação (o `record::write` conserva o do disco quando o spec remontado vem sem ele).
+- **A linha do dono mostra `scheduled` (`{task, name, next_run_at}`).** Vale para a sessão que a tarefa
+  abriu (chave do spec) e para a sessão em que ela manda (nome do destino); com várias, a de próxima
+  execução mais cedo; desligada, `next_run_at` nulo. A lista lê a cópia que o motor publica a cada
+  mudança (`Engine::published`), nunca o SQLite no tique, e o índice chave → tarefa é lido dos specs uma
+  vez e acrescido a cada abertura. Entra na assinatura; convidado não recebe.
+- **O destino Sessão segue a sessão.** A execução manda na vida que atende o nome agora, sem conferir a
+  conversa gravada (o `/clear` muda só a conversa); sem sessão no nome, procura a renomeada pela chave
+  gravada; sem nenhuma, retoma pelo Arquivo a conversa gravada (a da tarefa ou a do spec) com o mesmo
+  nome e manda depois. Convidado não retoma: falha como sessão que não existe. Enviado, o vínculo
+  (`name`, `session_key`, `conversation`) é regravado por `Store::rebind`, só se o destino ainda é o
+  que a execução leu e sem subir a revisão. A edição também vincula a vida viva em vez de recusar;
+  sessão inexistente continua 404 `scheduled_session_missing`. O `write_bound_input` segue estrito
+  (`scheduled_session_changed`) para quem o usa com vínculo fixo, como o aviso da missão.
+
 ## Tarefas agendadas do convidado com login (30/11/2026)
 
 O convidado com login (`login_guests`) usa as tarefas agendadas, mas só as dele.
@@ -6810,13 +6992,133 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
 - **Regra.** A revisão local é do autor e roda antes do `gh pr create`: mesclar a `origin/main`, `simplify`,
   `code-review high` no diff e conferência das regras do `CLAUDE.md` e de `docs/decisoes/` que o diff toca.
   Regra alterada muda no próprio PR e aparece em `## Regras alteradas` na descrição; `## Revisão local` diz o
-  commit em que a revisão rodou. O hook do `gh pr create` (`scripts/hook-pr-novidade.mjs`) recusa o PR cuja
-  descrição (`--body`, heredoc ou `--body-file`) não tem `## Revisão local`, e a recusa repete os passos. Só
-  lembrar não bastava: o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
-- **Quem mescla não muda código.** A rodada do dono só confere, mescla a `origin/main` quando ela andou e mescla
-  o PR. Achado vira comentário no PR para o autor; mudança de regra listada em `## Regras alteradas` é a única
-  coisa que sobe ao dono.
-- **Por quê:** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
+  commit em que a revisão rodou. Quem barra é o portão do CI: o job `description` do `gate.yml`
+  (`scripts/check-local-review.py`, casos em `scripts/rule-tests.py local_review`) falha sem a linha
+  `## Revisão local`, e o `merge-gate` exige esse job no PR. O hook do `gh pr create`
+  (`scripts/hook-pr-novidade.mjs`) fica como aviso antes de abrir no Claude Code: recusa a abertura cuja
+  descrição (`--body`, heredoc ou `--body-file`) não tem a seção e repete os passos. Só lembrar não bastava:
+  o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
+- **Por que no CI (05/12/2026).** A trava só existia no hook do Claude Code: PR aberto pelo Codex, pelo
+  Antigravity ou à mão passava sem a seção.
+- **As travas do diff antes do PR (07/12/2026).** `scripts/check-pr-locally` roda, na ordem do portão, o
+  `check-rules.py`, o passo de atualização, o `CLIENT_API` e a novidade contra a `origin/main` (ou `--base`), e
+  a descrição com `--body-file` ou `--pr`; junta as falhas num resumo e sai com 1. O job `regras` do `gate.yml`
+  chama o mesmo script, então a lista mora num lugar só; o job `description` segue no `check-local-review.py`, que o
+  script também chama. O hook do `gh pr create` recusa a abertura quando uma trava falha. O pre-push só avisa:
+  branch em andamento pode ainda não ter a novidade, o `CLIENT_API` ou a marca de escape que um commit seguinte
+  traz, e a descrição nem existe no push. **Por quê:** as travas só rodavam juntas no CI, e o autor descobria a
+  falha depois do PR aberto; no Codex, no Antigravity ou à mão nada as rodava antes.
+- **Seção acrescentada depois.** O `pr-description.yml` roda quando a descrição muda e reexecuta só o job
+  `description` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
+  atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
+  jobs pesados ficam com o resultado que tinham. Por isso o job lê o corpo pela API, não do evento: a
+  reexecução repete o evento antigo. Não é o `gate.yml` rodando em `edited`: o `merge-gate` desse run, com os
+  jobs pesados pulados, substituiria o verdadeiro no mesmo commit, e a proteção da branch vale pelo check mais
+  recente de mesmo nome. Rodar tudo de novo custaria de 15 a 18 min por edição. PR de fork tem token só de
+  leitura e não reexecuta: precisa de commit novo ou de reexecução pela tela. A reexecução entra num grupo de
+  concorrência próprio, porque no grupo do PR cancelaria o run de um commit mais novo. PR aberto antes do check
+  não tem o job no run e precisa de um push.
+- **Quem mescla corrige (06/12/2026).** A rodada do dono corrige na branch do PR o que achar com razão
+  (conversa do CodeRabbit, CI que falha por causa do PR, conflito com a `main`), publica e mescla. Só decisão
+  de produto ou de rumo vira comentário para o autor; mudança de regra listada em `## Regras alteradas` continua
+  subindo ao dono. A regra anterior está em [superado.md](superado.md#quem-mescla-não-muda-código-0412-a-06122026).
+- **Por quê (revisão local do autor):** nos PRs #733 e #747 a revisão do dono achou e corrigiu na branch defeitos que o autor não ficou
   sabendo (tela-sombra desligada que ainda acordava os consumidores, clique "Outra" sem vaga no segundo plano,
   frase de abertura do modelo gravada como descrição) e duas regras mudadas sem o texto delas, que pararam o
   merge até o dono decidir. O CI verde não pegava nada disso: o portão só barra o que a máquina confere.
+- **CodeRabbit sem cota (06/12/2026).** Check NEUTRAL por falta de cota não segura o merge: a revisão local do head
+  vale no lugar dele, sem esperar a cota voltar. A espera anterior está em
+  [superado.md](superado.md#espera-pela-cota-do-coderabbit-05-a-06122026).
+- **Por quê (quem mescla corrige):** com o achado virando comentário, PRs prontos ficavam parados de madrugada
+  esperando o autor responder a achado que o revisor podia corrigir.
+
+## Prints de antes e depois da tela (05/12/2026)
+
+Issue #771. Quando a sessão muda um front, o Hangar guarda um print de antes e um de depois da página aberta no
+navegador da sessão e mostra a diferença na conversa (cartão no fim do turno), no Contexto › Repositório do nativo
+e na Revisão do celular.
+
+- **Quem tira o print é o app que tem o navegador** (nativo ou o de outra máquina pelo `browser-host`); o servidor
+  só pede os verbos `url`, `eval`, `reload`/`goto` e `shot`. Sem app aberto não há print automático: o hook
+  segue calado e a tool `visual_check` devolve o motivo.
+- **Gatilho do Claude pelo plugin, não por hook de `settings.json`.** O `tool.call` de Edit, Write, MultiEdit e
+  NotebookEdit chama `/api/plugin/visual` (`moment` `before`) antes da primeira edição do turno, com prazo de 12 s (sem resposta, a
+  edição segue). O `classic.Stop` chama o depois, com prazo de 60 s, e devolve o relatório como `block`: o modelo
+  continua o mesmo turno, lê a imagem da diferença e confere. Outro Stop só pede depois de nova edição, no máximo 3
+  avisos por turno; bloqueio de outro hook recebe o aviso junto, nunca é trocado. Quando a captura automática dá 0%
+  (sem regiões mudadas), o par é descartado sem gravar, sem anunciar aos apps e sem bloquear o Stop; na tool
+  `visual_check`, o retorno de 0% é mantido. O servidor desiste do antes em 10 s
+  (o plugin em 12 s): um antes tirado com a edição já aplicada mostraria 0%. O `turn.start` descarta o antes de um
+  turno interrompido. O estilo que congela animações sai da página logo depois de cada print.
+- **Os prints seguem a sessão:** renomear move a pasta; fechar ou reaproveitar o nome apaga. Nome de pasta com
+  caractere trocado leva o hash do nome original, para "web.1" e "web-1" não dividirem pares.
+- **Página local** é `localhost`, `*.localhost`, loopback ou `0.0.0.0`, ou uma porta em que um processo da sessão
+  escuta (aba Portas). Outra página não é fotografada sozinha.
+- **Diferença falsa.** Antes de cada print o servidor injeta um estilo que desliga animação, transição e cursor
+  piscando, e mede a posição do selo flutuante de dev do Next.js (`#__next-build-watcher`, `[data-nextjs-toast]`,
+  `[data-next-badge-root]` e `[data-next-badge]`, inclusive dentro do shadow DOM de `<nextjs-portal>`, sem tocar em
+  diálogos de erro em tela cheia) para gerar máscaras automáticas (unidas entre antes e depois, com folga para sombra)
+  ignoradas no cálculo da diferença — mantendo o selo visível em `before.png` e `after.png` (o app não emula
+  `prefers-reduced-motion`; seria um verbo novo no nativo). Depois do `reload` espera
+  as fontes, dois quadros e 400 ms, e volta à rolagem do antes. Canal que difere até 24 (de 255) conta como igual;
+  pixels mudados se juntam em células de 8 px, regiões a menos de 40 px viram uma (com 16 ou 32 px, uma tabela que só desceu
+  virava uma caixa por palavra), e região com menos de 16 pixels
+  é ruído. Máscaras (retângulos em pixels do print) tiram áreas da conta; mudar as máscaras refaz `diff.png`.
+- **Registro:** `~/.hangar/visual/<sessão>/<id>/` com `before.png`, `after.png`, `diff.png` e `pair.json`; 30 pares
+  por sessão. Sem interruptor geral (decisão do dono, 05/12/2026): o recurso é sempre ligado e só o interruptor da
+  conversa, no Contexto, desliga (`settings.json` da pasta da sessão; ausente = ligado). Nada abre sozinho: o
+  resultado aparece no cartão do fim do turno e no item do Contexto. Rotas só do dono; o evento `visual` do chat só
+  avisa que a lista mudou.
+- **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; edição por Bash ou pelo Code Mode
+  não dispara o antes; o desktop nativo como tela a fotografar fica para outra etapa.
+
+## Temas do nativo como dado (05/12/2026)
+
+**Regra.** A aparência do app nativo vem de um arquivo de tema (`theme.json`, `format: 1`, crate `hangar-themes`):
+paleta por modo (todos os tokens de `theme::Colors`, os do modo flutuante, cores de ok/erro/aviso/info com texto e
+fundo, sintaxe de código), fontes (interface, leitura e código), raios (painel, controles, pílula), origem do destaque
+(fixo ou do sistema) e os ajustes de Aparência que o tema liga. Clássico e Neutro são temas embutidos com as cores
+exatas das constantes de antes (teste `classic_and_neutral_files_keep_the_old_colors`); Noite, Claro, Claude, Fiorde e
+Vidro vêm da referência aprovada. Pacote `.hangar-theme` = zip com `theme.json` e `fonts/`; importar aceita o
+`.json` puro.
+
+**Por que crate folha.** O `desktop-native` não depende do `hangar-core` (mesma razão do `hangar-connect-client`), e o
+formato, a validação, o pacote e a pasta precisam ser os mesmos no app e no servidor, que instala pelo MCP.
+
+**Aplicar ao vivo.** O servidor grava o tema na pasta do app (`<config do nativo>/themes/<id>/`) e deixa
+`apply-request.json`; o laço de 3 s da Aparência relê a pasta pelo mtime, carrega as fontes novas e aplica o pedido. A
+rota espera até 7 s e diz `applied: false` quando nenhum app aberto pegou (o pedido fica para quando abrir). Sem canal
+novo entre servidor e app: o laço já existia para o `appearance.json`.
+
+**Contraste.** A validação recusa `text` e `text_muted` abaixo de 4,5:1 sobre fundo, barra lateral e superfície (e
+`text` sobre o popover); `text_faint` abaixo de 3:1; o texto sobre o destaque do sistema é escolhido por luminância
+(branco quando dá 4,5:1, senão o de maior contraste entre branco e quase preto).
+
+**Cor do sistema.** Linux: `org.freedesktop.appearance accent-color` do portal; sem ela, `AccentColor` do
+`kdeglobals` e o `accent-color` do GNOME. Windows: `AccentColor` do DWM, depois `ColorizationColor`. Relida a cada 30 s.
+### Status das outras máquinas: trilho no popover (07/12/2026)
+
+Mock escolhido pelo dono em 07/12/2026 (#793), entre quatro formas de trocar a máquina (abas, seletor, setas e
+trilho): o popover de saúde ganha um trilho na esquerda, um item por máquina do bloco `machines`, com os anéis e o
+número vermelho de cada uma; tocar troca o popover inteiro para aquela máquina, no mesmo formato. A tela de Status
+ganha a mesma escolha no topo.
+
+- **O servidor local repassa o retrato** (`GET /api/status/peer/{id}`, `?light=1` repassado, só do dono). Nem o
+  nativo nem o Expo sabem qual servidor deles é cada máquina: o id do bloco `machines` é a chave do `peers.json`,
+  e o `id` do servidor no cliente é local. Pelo servidor o pedido usa o `PeerClient` (rede local, Connect, endereço
+  salvo), e máquina que o cliente nunca cadastrou também aparece. 404 `status_peer_unknown` = fora do
+  `peers.json`; 502 `status_peer_unreachable`/`status_peer_refused` = fora do ar, recusou ou sem a tela.
+- **Quem puxa é o cliente, nunca o produtor.** O produtor de uma máquina buscando o das outras faria cada uma manter
+  a outra ligada para sempre (assinante cruzado), contra "produtor só com assinante". O cliente pede com o ícone
+  ativo: a cada 10 s com o popover aberto, 25 s fechado (para o número; abaixo dos 30 s em que o produtor de lá para sem
+  assinante, senão cada pedido o religaria do zero), 5 s com a tela aberta naquela máquina. O repasse espera até 25 s:
+  o primeiro retrato de uma máquina com o produtor parado leva até o FIRST_WAIT dela, e o prazo comum do `PeerClient` (8 s)
+  cortaria antes. Retrato que volta dizendo ser desta máquina (`peers.json` em loopback) é recusado com
+  `status_peer_identity`, para não somar os problemas daqui em dobro. Custo:
+  enquanto um app está aberto, o produtor de cada máquina ligada fica de pé, como o desta.
+- **O número do ícone soma os problemas sérios das outras máquinas**; os anéis seguem sendo desta. Retrato de outra
+  máquina com mais de 90 s não conta.
+- **Na outra máquina nada age**: sem reiniciar, atualizar, corrigir com agente nem limpar sobras, e as sessões que mais
+  gastam não abrem a conversa (o cliente pode não conhecer aquele servidor).
+
+

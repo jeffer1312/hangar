@@ -808,6 +808,39 @@ impl RuntimeRegistry {
     }
 }
 
+impl RuntimeRegistry {
+    /// Primeiro turno da sessão que chegou de outra máquina: o envelope (nota, ou nota com resumo) fica pendente
+    /// num registro marcado como mudança de máquina e entra na primeira linha da fila; sem linha esperando, vai
+    /// com a próxima mensagem. O registro não tem origem nem vida de destino: não é troca de agente.
+    pub(crate) async fn deliver_machine_move_envelope(
+        &self,
+        name: &str,
+        provider: AgentProvider,
+        key: &str,
+        envelope: String,
+    ) -> Result<String, TransferError> {
+        let id = crate::session_open::open::uuid4(&crate::mods::state::random_hex(16));
+        let meta = json!({"name": name, "provider": provider.name(), "key": key});
+        super::store(&self.codex_environment().home).save(&TransferRecord {
+            id: id.clone(),
+            name: name.into(),
+            source_life: format!("{}{id}", hangar_conversation_transfer::MACHINE_MOVE_LIFE),
+            phase: TransferPhase::Complete,
+            source: None,
+            origin_meta: meta.clone(),
+            destination_meta: Some(meta),
+            boundary: None,
+            error_code: None,
+            inline_pending: Some(envelope),
+        })?;
+        // Sem a injeção o envelope segue pendente e vai na próxima mensagem direta; a falha fica no log.
+        if let Err(cause) = self.inject_inline_pending_into_queue(name, key, &id).await {
+            tracing::warn!(session = %name, code = %cause.code, "envelope da mudança de máquina não entrou na fila");
+        }
+        Ok(id)
+    }
+}
+
 async fn check_antigravity_target(
     service: &AccountService,
     id: &str,
@@ -1033,6 +1066,29 @@ mod tests {
         );
         let refused = kimi_transfer_model(&service, "kimi:managed:outro", None).await.unwrap_err();
         assert_eq!((refused.status, refused.code.as_str()), (400, "session_transfer_unknown_account"));
+    }
+
+    #[tokio::test]
+    async fn a_machine_move_envelope_waits_in_a_marked_record_for_the_first_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(
+            crate::accounts::environment::AccountEnvironment::from_map(
+                [("HOME".into(), home.to_string_lossy().into_owned())].into(),
+            ),
+        );
+        let note = "<hangar-handoff-context kind=\"machine_move\" move_id=\"m\">\nnota\n</hangar-handoff-context>";
+        let id = runtime
+            .deliver_machine_move_envelope("session", AgentProvider::Pi, "key-pi", note.into())
+            .await
+            .expect("sem fila esperando o envelope fica pendente");
+        let record = super::super::store(home).load(&id).unwrap().expect("registro gravado");
+        assert!(record.is_machine_move());
+        assert_eq!(record.phase, TransferPhase::Complete);
+        assert_eq!(record.inline_pending.as_deref(), Some(note));
+        let meta = record.destination_meta.unwrap();
+        assert_eq!((meta["provider"].as_str(), meta["key"].as_str()), (Some("pi"), Some("key-pi")));
+        assert!(meta["lifecycle_id"].is_null(), "sem vida de destino a lista não o toma por troca de agente");
     }
 
     /// Sem a vigia do terminal a limpeza não comprova a saída: quando roda, falha; quando é pulada, passa.

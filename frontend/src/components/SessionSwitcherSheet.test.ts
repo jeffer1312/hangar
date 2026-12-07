@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // Busca de conteúdo: cada servidor entra na lista quando responde, resposta de termo velho é
 // descartada, servidor marcado fora do ar é consultado por último e falha pode ser refeita.
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mount, unmount, tick } from 'svelte';
 import * as m from '../paraglide/messages';
 import type { SearchHit } from '@hangar/core';
@@ -65,14 +65,15 @@ function setInput(v: string) {
 }
 async function digitar(v: string) {
   setInput(v);
-  await new Promise((r) => setTimeout(r, 300)); // debounce de 250 ms
+  await vi.advanceTimersByTimeAsync(300); // debounce de 250 ms
   await tick();
 }
-const settle = async () => { await new Promise((r) => setTimeout(r, 0)); await tick(); };
+const settle = async () => { await vi.advanceTimersByTimeAsync(0); await tick(); };
 const text = () => document.body.textContent ?? '';
 const nenhum = () => m.busca_nenhum_todas({ termos: 'foo' });
 
 beforeEach(() => {
+  vi.useFakeTimers();
   calls = [];
   active = 'a';
   offline.clear();
@@ -80,6 +81,9 @@ beforeEach(() => {
   all = servers;
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   document.body.innerHTML = '';
+});
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('SessionSwitcherSheet: busca de conteúdo', () => {

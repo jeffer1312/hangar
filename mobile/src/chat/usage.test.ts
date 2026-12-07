@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { overwriteGetLocale } from '../paraglide/runtime';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { agyUsageWindows, composerStatus, fitComposerItems, linhaStats, settingsLabel, spacedModel, usageWindows } from './usage';
 
 // O baseLocale do projeto é `en`; os rótulos esperados aqui são os de pt-BR.

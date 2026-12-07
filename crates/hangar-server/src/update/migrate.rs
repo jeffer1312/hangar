@@ -1118,7 +1118,11 @@ fn interrupted() -> Pin<Box<dyn Future<Output = ()> + Send>> {
     }
 }
 
-pub(crate) fn is_checkout(dir: &Path) -> bool { dir.join(".git").exists() && dir.join("backend").join("app").is_dir() }
+pub(crate) fn is_checkout(dir: &Path) -> bool {
+    dir.join(".git").exists()
+        && (dir.join("crates").join("hangar-server").join("Cargo.toml").is_file()
+            || dir.join("backend").join("app").is_dir())
+}
 
 /// `hangar-server migrate-package …`: `args` sem o nome do programa nem o subcomando.
 pub fn cli(args: &[String]) -> ExitCode {

@@ -3,8 +3,8 @@ import { router } from 'expo-router';
 import { SETTINGS_CONSENT_SCOPE, TELEMETRY_CONSENT_SCOPE, putAutoReportEm, putTelemetry, registrarDiag, type PendingTelemetry, type Server } from '@hangar/core';
 import { onTelemetrySaved } from '../../net/telemetrySaved';
 import { toast } from '../../ui/Toast';
-import * as m from '../../paraglide/messages';
-import { getLocale } from '../../paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { getLocale } from '@hangar/core/src/paraglide/runtime';
 
 // As perguntas da abertura ficam fora das linhas das Configurações: o `_layout` não carrega a folha nativa.
 

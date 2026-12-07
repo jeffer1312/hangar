@@ -52,6 +52,7 @@ vi.mock('react-native-gesture-handler/ReanimatedDrawerLayout', () => ({
 }));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@lodev09/react-native-true-sheet', () => ({ TrueSheet: () => null }));
+vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } } }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn(async () => null), setItemAsync: vi.fn(async () => {}), deleteItemAsync: vi.fn(async () => {}) }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => {
   const values = new Map<string, string | number | boolean>();
@@ -77,13 +78,15 @@ vi.mock('react-native-keyboard-controller', async () => ({
   useKeyboardState: (select: (state: { isVisible: boolean; height: number }) => unknown) => select({ isVisible: false, height: 0 }),
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn(), success: vi.fn() }, Toaster: () => null }));
+// O ícone de saúde lê /api/status por conta própria; aqui só contam as leituras da Home.
+vi.mock('../status/HealthIcon', () => ({ HealthIcon: () => null }));
 
 import Home from '../../../app/index';
 import { useServers } from '../../stores/servers';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
 import { _resetCarriedForTests } from './NewConversation';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const initialGetLocale = getLocale;
 
@@ -147,7 +150,7 @@ beforeEach(() => {
     if (path.startsWith('/api/sessions/prewarm/')) return new Response(null, { status: 204 });
     const payloads: Record<string, unknown> = {
       '/api/sessions': [session(url.startsWith(healthy.baseUrl) ? 'healthy-before' : 'pending-new')],
-      '/api/claude-configs': [], '/api/cotas': [], '/api/providers': {}, '/api/engines': { motores: {} },
+      '/api/claude-configs': [], '/api/cotas': [], '/api/cotas/sugestao': {}, '/api/providers': {}, '/api/engines': { motores: {} },
       '/api/external-pairs': [], '/api/config': {}, '/api/voice/settings': { codex: false },
       '/api/model-options': { models: [], reduced: false }, '/api/fs/roots': [], '/api/worktrees': { repos: [] },
       '/api/session-defaults': { configured: false, defaults: null },

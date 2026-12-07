@@ -113,7 +113,7 @@ pub use hangar_api::chat::{ChatEvent, PatchHunk};
 pub use hangar_api::preview::PreviewEvent as Preview;
 pub use hangar_api::state::{ShellVivo as ShellAlive, StateEvent as SessionState};
 /// `pair_tag` e `current_tool` da linha, os tipos do servidor.
-pub use hangar_api::session::{CurrentTool, PairTag as GroupTag, ToolFamily};
+pub use hangar_api::session::{CurrentTool, PairTag as GroupTag, ScheduledMark, ToolFamily};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct ContextUse {
@@ -215,6 +215,8 @@ pub struct SessionInfo {
     #[serde(default)] pub hidden_from_list: bool,
     /// Oculta e parada, com o processo fechado pelo servidor; a próxima mensagem a reabre na mesma conversa.
     #[serde(default)] pub asleep: bool,
+    /// Tarefa agendada que abriu esta sessão ou manda pedidos para ela; servidor antigo não manda.
+    #[serde(default)] pub scheduled: Option<ScheduledMark>,
     /// Troca de agente pedida pelo seletor de modelos, esperando o turno acabar, em curso ou que falhou.
     #[serde(default)] pub handoff: Option<hangar_api::session::Handoff>,
     /// Portas em LISTEN dos processos da sessão; só a lista do dono as traz.
@@ -231,6 +233,8 @@ pub struct SessionInfo {
     pub plan_total: Option<u32>,
     /// Como o convidado vê esta sessão: "pair" = só leitura.
     #[serde(default)] pub guest_kind: Option<String>,
+    /// Só na sessão de outra pessoa: o meu pedido de acesso completo (`pending`/`declined`).
+    #[serde(default)] pub access_request: Option<String>,
     /// Par com a sessão de outra pessoa (outra máquina, outro usuário).
     #[serde(default)] pub pair_external: Option<PairExternal>,
     /// Todos os pares de fora do grupo, com o nível desta sessão sob cada um.
@@ -260,6 +264,9 @@ pub struct PairExternalEntry {
     pub address: String,
     pub level: String,
     pub pending: bool,
+    /// A outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu.
+    #[serde(default)]
+    pub requested: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

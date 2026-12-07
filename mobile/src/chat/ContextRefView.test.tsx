@@ -6,9 +6,9 @@ import { composeWithContextRefs, type ContextRef } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('../paraglide/messages', () => Object.fromEntries(
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries(
   'cite_quoted cite_go_to_source cite_element cite_element_html cite_code'.split(' ').map((k) => [k, () => k]),
-));
+) }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('./AssistantBubble', () => ({ mkMarkdownStyle: () => ({ paragraph: {} }), mkMutedMarkdownStyle: () => ({ paragraph: {} }) }));
 vi.mock('react-native-enriched-markdown', () => ({

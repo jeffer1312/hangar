@@ -3,11 +3,14 @@
 mod account_tags;
 mod agy_account;
 mod agent_fix;
+mod agent_mcps;
 mod agy_terms;
 mod antigravity;
 mod auto_continue;
 mod auto_report;
 mod browser_downloads;
+mod browser_popout;
+mod browser_use;
 mod browser_tabs;
 mod claude_notices;
 mod cliproxy_wizard;
@@ -15,12 +18,17 @@ mod notice_actions;
 mod codex_activity;
 mod code_comments;
 mod compact_idle;
+mod context_chips;
 mod composer_history;
 mod connect_approval;
 mod connect_devices;
 mod connect_email;
 mod connect_remove_computer;
 mod connect_sign_in;
+mod company_connect;
+mod company_invites_bar;
+mod pair_access_level;
+mod webhooks_connect;
 mod conversation_gallery;
 mod desktop_tool_look;
 mod dictation_pill;
@@ -35,16 +43,22 @@ mod password_vault;
 mod placement_suggest;
 mod plugins;
 mod questions_panel;
+mod ready_themes;
 mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
 mod scheduled_tasks;
+mod scheduled_machines;
+mod scheduled_session;
 mod hide_from_list;
 mod group_tags;
+mod health_icon;
+mod health_machines;
 mod image_reveal;
 mod linked_children;
 mod lettered_answers;
 mod limit_switch;
+mod machine_move;
 mod kimi_permissions;
 mod rename_suggestion;
 mod row_layout;
@@ -60,6 +74,8 @@ mod session_vault;
 mod telemetry_consent;
 mod tour;
 mod updates_manual;
+mod visual_card_dismiss;
+mod visual_screens;
 mod worktree_fresh;
 mod reviews;
 mod tickets;
@@ -99,6 +115,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "navegador-da-sessao" => Some(browser_use::render),
         "codex-atividade" => Some(codex_activity::render),
         "etiquetas-maquina-conta" => Some(account_tags::render),
         "sugestao-de-nome" => Some(rename_suggestion::render),
@@ -122,6 +139,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "revisoes-pr-mr" => Some(reviews::render),
         "tickets-board" => Some(tickets::render),
         "scheduled-tasks" => Some(scheduled_tasks::render),
+        "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
+        "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),
@@ -158,11 +177,24 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "grupos-cores-etiquetas" => Some(group_tags::render),
         "navegador-abas" => Some(browser_tabs::render),
         "navegador-downloads" => Some(browser_downloads::render),
+        "destacar-navegador" => Some(browser_popout::render),
         "descricao-da-sessao" => Some(session_description::render),
         "troca-automatica-agentes" => Some(limit_switch::render),
         "perguntas-no-painel" => Some(questions_panel::render),
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
+        "saude-do-hangar" => Some(health_icon::render),
+        "saude-outras-maquinas" => Some(health_machines::render),
+        "empresa-connect" => Some(company_connect::render),
+        "company-invites-bar" => Some(company_invites_bar::render),
+        "pair-access-level" => Some(pair_access_level::render),
+        "antes-e-depois-da-tela" => Some(visual_screens::render),
+        "dispensar-cartao-visual" => Some(visual_card_dismiss::render),
+        "cartao-em-chips" => Some(context_chips::render),
+        "temas-prontos" => Some(ready_themes::render),
+        "webhooks-connect" => Some(webhooks_connect::render),
+        "mcps-dos-agentes" => Some(agent_mcps::render),
+        "continuar-em-outra-maquina" => Some(machine_move::render),
         _ => None,
     }
 }

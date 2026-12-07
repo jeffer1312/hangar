@@ -9,6 +9,7 @@ use tokio::{io::{AsyncWrite, AsyncWriteExt}, time::timeout};
 
 use super::*;
 use super::ports_panel::owner_server;
+use super::browser_use_view::{Place, browser_use_labels, browser_use_moved, browser_use_row_with, browser_use_take};
 use crate::browser::control::{Reply, Secret};
 use crate::{api::route::blocked_url, ws};
 
@@ -52,6 +53,11 @@ pub(super) struct Hosts {
     seen: Option<(String, Instant)>,
     /// Sessão à vista na janela ativa no quadro anterior.
     pub(super) shown: Option<String>,
+    /// Pela chave `servidor::sessão`. Sem entrada, o servidor é de antes da troca e a linha não aparece.
+    pub(super) pins: HashMap<String, Pin>,
+    /// Sessões que acabaram de passar ao navegador da máquina delas: a aba abre a tela de lá uma vez, sem desfazer
+    /// depois uma página que a pessoa abrir aqui (Portas).
+    pub(super) remote_due: HashSet<String>,
 }
 
 /// O que o quadro faz com o canal que já existe; `[identidade, rota, token]` de antes e de agora.
@@ -64,8 +70,26 @@ pub(super) fn link_change(have: [&str; 3], have_focus: Option<&str>, want: [&str
 
 fn lock(conn: &Mutex<Conn>) -> std::sync::MutexGuard<'_, Conn> { conn.lock().unwrap_or_else(|e| e.into_inner()) }
 
-/// `caps`: o que este app sabe fazer além dos verbos de sempre. Sem `fill_secret`, o servidor não manda o valor do cofre.
-fn focus_text(session: &str) -> String { json!({"type": "focus", "session": session, "caps": ["fill_secret"]}).to_string() }
+/// `caps`: o que este app sabe fazer além dos verbos de sempre. Sem `fill_secret`, o servidor não manda o valor do cofre;
+/// sem `browser_pin`, não manda o estado da troca de navegador.
+fn focus_text(session: &str) -> String { json!({"type": "focus", "session": session, "caps": ["fill_secret", "browser_pin"]}).to_string() }
+
+/// Em qual navegador o agente da sessão trabalha, como o servidor dela disse (`pin`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Pin {
+    pub(super) place: Place,
+    /// Foi a queda deste app, não a pessoa.
+    pub(super) auto: bool,
+    /// A máquina da sessão tem app aberto para assumir o navegador.
+    pub(super) local_app: bool,
+}
+
+pub(super) fn pin_of(request: &Value) -> Option<(String, Pin)> {
+    let session = request["session"].as_str().filter(|s| !s.is_empty())?;
+    let place = match request["where"].as_str()? { "session" => Place::Session, "here" => Place::Here, "other" => Place::Other, _ => return None };
+    Some((session.to_owned(), Pin { place, auto: request["auto"].as_bool().unwrap_or(false),
+        local_app: request["local_app"].as_bool().unwrap_or(false) }))
+}
 
 impl Hosts {
     fn out(&self, server: &str) -> Option<async_channel::Sender<Out>> { self.links.get(server).map(|l| l.out.clone()) }
@@ -327,6 +351,44 @@ impl Hangar {
         }
     }
 
+    /// A troca da sessão aberta, quando ela é de outra máquina e o servidor dela a informou.
+    pub(super) fn session_pin(&self) -> Option<Pin> {
+        if !self.session_is_remote() { return None; }
+        self.browser_hosts.pins.get(&self.side_key()?).copied()
+    }
+
+    /// O "O agente usa" da aba Navegador: `session_machine` prende a sessão ao navegador da máquina dela; senão, o traz
+    /// para este app. A tela só troca com o `pin` do servidor: escolha que não chegou lá não aparece como feita.
+    pub(super) fn browser_use(&mut self, session_machine: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(server), Some(name)) = (self.session_server().map(|s| servers::norm(&s)), self.selected.as_ref().map(|s| s.name.clone()))
+            else { return };
+        let place = if session_machine { "session" } else { "here" };
+        let sent = self.browser_hosts.out(&server)
+            .is_some_and(|out| out.try_send(Out::Text(json!({"type": "use", "session": name, "where": place}).to_string())).is_ok());
+        // Sem canal com o servidor da sessão a troca não sai: a tela fica como está e diz por quê.
+        if !sent { return window.push_notification(Notification::error(tr("browser_use_offline")), cx); }
+        self.show_browser_tab(window, cx);
+    }
+
+    /// A linha "O agente usa" e, depois da troca automática, o aviso com "Trazer para cá". Só em sessão de outra máquina
+    /// cujo servidor conhece a troca.
+    pub(super) fn render_browser_use(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(pin) = self.session_pin() else { return Vec::new() };
+        let session = pin.place == Place::Session;
+        // Outro app de lá com o navegador: nenhuma das duas opções é a verdade deste app.
+        let selected = match pin.place { Place::Here => 0, Place::Session => 1, Place::Other => usize::MAX };
+        let picker = super::settings::segments_where("browser-use", &browser_use_labels(),
+            &[tr("browser_use_here_hint"), tr("browser_use_session_hint")], selected, &[true, pin.local_app || session], false,
+            tr("browser_use_session_off"), |this: &mut Hangar, n, window, cx| this.browser_use(n == 1, window, cx), cx);
+        let label = tr(if pin.place == Place::Other { "browser_use_label_other" } else { "browser_use_label" });
+        let mut out = vec![popup::anchor(browser_use_row_with(label, picker), crate::tour::anchors::BROWSER_USE).into_any_element()];
+        if session && pin.auto {
+            out.push(browser_use_moved(browser_use_take().on_click(cx.listener(|this, _, window, cx| this.browser_use(false, window, cx))))
+                .into_any_element());
+        }
+        out
+    }
+
     /// A cada quadro, o canal de servidor que saiu do app ou virou convite fecha (o `Drop` do `Link` derruba o socket).
     fn browser_host_prune(&mut self) {
         let servers = &self.servers;
@@ -343,6 +405,17 @@ impl Hangar {
     }
 
     fn host_execute(&mut self, server: String, mut request: Value, window: &mut Window, cx: &mut Context<Self>) {
+        if request["type"] == "pin" {
+            if let Some((session, pin)) = pin_of(&request) {
+                let key = format!("{server}::{session}");
+                let before = self.browser_hosts.pins.insert(key.clone(), pin);
+                // Só a troca de verdade abre a tela de lá: o primeiro estado não cobre uma página aberta aqui (Portas).
+                if pin.place != Place::Session { self.browser_hosts.remote_due.remove(&key); }
+                else if before.is_some_and(|b| b.place != Place::Session) { self.browser_hosts.remote_due.insert(key); }
+                if before != Some(pin) { cx.notify(); }
+            }
+            return;
+        }
         // O prazo de quem pediu corre desde aqui, não desde a vez do verbo no navegador.
         let arrived = Instant::now();
         let Some(id) = request["id"].as_u64() else { return };
@@ -470,13 +543,18 @@ impl Hangar {
     /// motor nasce aqui com `url`.
     fn host_open_panel(&mut self, key: &str, url: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // A aba Navegador da sessão remota mostrava a tela do app de lá; agora a página é a deste app.
+        self.close_detached_if_remote(key, cx);
         if let Some(remote) = self.side.remote_browsers.remove(key) { remote.update(cx, |view, cx| view.set_shown(false, cx)); }
         let browser = self.browser_for(key.to_owned(), window, cx);
         #[cfg(target_os = "linux")]
         self.arm_agent(&browser, key, cx);
         // Página aberta pela pessoa não está pronta para o agente: o `go` dele troca o motor pelo do contexto dele.
         let ready = agent_ready(browser.read(cx));
-        if !ready { browser.update(cx, |panel, cx| panel.go(url.to_owned(), super::browser::By::Agent, window, cx)); }
+        if !ready {
+            super::browser::update_browser_in_window(&browser, window, cx, |panel, window, cx| {
+                panel.go(url.to_owned(), super::browser::By::Agent, window, cx);
+            });
+        }
         if self.browser_key().as_deref() == Some(key) { self.show_browser_tab(window, cx); } else {
             self.side.browser_open.insert(key.to_owned());
             self.side.tabs.insert(key.to_owned(), crate::appearance::SideTab::Browser);
@@ -529,7 +607,7 @@ mod tests {
     #[test]
     fn the_focus_announces_fill_secret() {
         let focus: Value = serde_json::from_str(&focus_text("s")).unwrap();
-        assert_eq!(focus, json!({"type": "focus", "session": "s", "caps": ["fill_secret"]}));
+        assert_eq!(focus, json!({"type": "focus", "session": "s", "caps": ["fill_secret", "browser_pin"]}));
     }
 
     #[test]

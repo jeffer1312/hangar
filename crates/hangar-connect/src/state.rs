@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
-use hangar_connect_client::{AccountSession, Code, ConnectClient, ReqwestTransport};
+use hangar_connect_client::{AccountSession, Code, ConnectClient, ReqwestTransport, derive_hook_host};
 
 use super::ConnectError;
 use super::config::{frps_endpoint, valid_host, valid_label, valid_secret};
@@ -44,6 +44,9 @@ pub struct Linked {
     pub host: String,
     pub guest_host: String,
     pub preview_host: String,
+    /// Ausente em ligações antigas gravadas no disco: deriva de `host` em [`Self::resolved_hook_host`].
+    #[serde(default)]
+    pub hook_host: Option<String>,
     pub frps_addr: String,
     pub frps_token: String,
     /// Base64, como veio do serviço.
@@ -54,11 +57,19 @@ pub struct Linked {
     /// Como `guest_published`, para o site da prévia de porta.
     #[serde(default)]
     pub preview_published: bool,
+    /// Como `guest_published`, para o site de webhooks (`--hook`).
+    #[serde(default)]
+    pub hook_published: bool,
 }
 
 impl Linked {
     pub(super) fn invalid() -> ConnectError {
         ConnectError::new(StatusCode::BAD_GATEWAY, "connect_service_invalid", "o serviço do Connect devolveu uma ligação inválida")
+    }
+
+    /// Host público de webhooks desta máquina: usa o salvo ou deriva `<máquina>--hook.<conta>.<domínio>` de `host`.
+    pub fn resolved_hook_host(&self) -> Option<String> {
+        self.hook_host.clone().or_else(|| derive_hook_host(&self.host)).filter(|host| valid_host(host))
     }
 
     fn public_key(&self) -> Option<[u8; 32]> {
@@ -67,9 +78,10 @@ impl Linked {
 
     /// Vale também para o que veio do disco: tudo aqui acaba cru no TOML e no Caddyfile.
     pub fn validate(&self) -> Result<(), ConnectError> {
+        let hook_ok = self.hook_host.as_deref().is_none_or(valid_host) && self.resolved_hook_host().is_some();
         let names = valid_label(&self.account) && valid_label(&self.machine_id)
             && self.host.matches('.').count() >= 2 && valid_host(&self.host)
-            && valid_host(&self.guest_host) && valid_host(&self.preview_host)
+            && valid_host(&self.guest_host) && valid_host(&self.preview_host) && hook_ok
             && frps_endpoint(&self.frps_addr).is_some();
         let secrets = valid_secret(&self.machine_key) && valid_secret(&self.frps_token);
         if names && secrets && self.public_key().is_some() { Ok(()) } else { Err(Self::invalid()) }
@@ -181,7 +193,7 @@ pub(super) fn service_base(raw: &str) -> Result<reqwest::Url, ConnectError> {
 
 /// Um `reqwest` para todos os pedidos desta máquina ao serviço, que guarda as conexões abertas. Sem seguir
 /// redirecionamento: a senha da conta e a chave da máquina iriam junto para outro endereço. `None`: TLS indisponível.
-pub(super) fn service_client(timeout: Duration) -> Option<ConnectClient<ReqwestTransport>> {
+pub fn service_client(timeout: Duration) -> Option<ConnectClient<ReqwestTransport>> {
     static TRANSPORT: OnceLock<Option<ReqwestTransport>> = OnceLock::new();
     let transport = TRANSPORT.get_or_init(|| {
         ReqwestTransport::new(hangar_core::net::http_client()).ok().map(|transport| transport.with_max_body(SERVICE_MAX_BODY))
@@ -190,7 +202,7 @@ pub(super) fn service_client(timeout: Duration) -> Option<ConnectClient<ReqwestT
 }
 
 /// Base do serviço já conferida por [`service_base`], com a chave desta máquina no lugar da sessão da conta.
-pub(super) fn machine_session(linked: &Linked) -> Result<AccountSession, ConnectError> {
+pub fn machine_session(linked: &Linked) -> Result<AccountSession, ConnectError> {
     let base = service_base(&linked.service_url)?;
     Ok(AccountSession { service_url: base.as_str().trim_end_matches('/').to_owned(), token: linked.machine_key.clone(), device: None })
 }
@@ -251,6 +263,7 @@ pub async fn register(request: &LinkRequest) -> Result<Linked, ConnectError> {
         .map_err(|error| if request.create_account {
             ConnectError::new(error.status, "connect_account_created_link_failed", format!("conta criada; entre com ela para ligar este computador ({})", error.msg))
         } else { error })?;
+    let hook_host = machine.hook_host.or_else(|| derive_hook_host(&machine.host));
     let linked = Linked {
         service_url,
         account: request.account.clone(),
@@ -259,11 +272,13 @@ pub async fn register(request: &LinkRequest) -> Result<Linked, ConnectError> {
         host: machine.host,
         guest_host: machine.guest_host,
         preview_host: machine.preview_host,
+        hook_host,
         frps_addr: machine.frps_addr,
         frps_token: machine.frps_token,
         service_public_key: machine.service_public_key,
         guest_published: false,
         preview_published: false,
+        hook_published: false,
     };
     linked.validate()?;
     Ok(linked)

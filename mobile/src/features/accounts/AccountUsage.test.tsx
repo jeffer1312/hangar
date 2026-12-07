@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { overwriteGetLocale } from '../../paraglide/runtime';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { type Credencial, configureLocale } from '@hangar/core';
 import { AccountUsage } from './AccountUsage';
 

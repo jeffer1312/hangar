@@ -9,7 +9,7 @@ import { useIdentities } from '../pair/identities';
 import { composerStatus, usageWindows } from '../../chat/usage';
 import { ActionsGrid } from './ActionsGrid';
 import { isWorking } from './barRows';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { groupLookOf, groupTagEditor } from '../sessions/sessionSections';
 import { Icon } from '../../ui/Icon';
 import { groupHex } from '../sessions/SessionSection';

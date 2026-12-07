@@ -346,6 +346,7 @@ def build(out: pathlib.Path) -> list[pathlib.Path]:
         shutil.copy(SITE / "src" / name, out / "assets" / asset_name(name))
     for f in (SITE / "static").iterdir():
         shutil.copy(f, out / f.name)
+    shutil.copy(SITE.parent / "assets" / "brand" / "sponsor.svg", out / "sponsor.svg")
     pages = []
     for i, lang in enumerate(S.LANGS):
         dest = out / ("index.html" if lang == "pt" else "en/index.html")

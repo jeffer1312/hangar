@@ -1,5 +1,6 @@
 //! Seção Portas da aba Contexto: os servidores que a sessão abriu, para abrir no navegador embutido, encaminhar a
 //! este computador ou mandar para fora pela prévia do Connect.
+use std::net::IpAddr;
 use super::*;
 use crate::port_forward::{ForwardError, OpenError, Opening, PortForwards};
 
@@ -19,6 +20,15 @@ struct Listed {
     opening: Vec<u16>,
 }
 
+/// Formulário compacto de criação rápida de webhook para uma porta da aba Contexto › Portas.
+pub(super) struct QuickWebhookPop {
+    pub port: u16,
+    pub api: Api,
+    pub name: Entity<InputState>,
+    pub target_path: Entity<InputState>,
+    pub session_scope: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Ports {
     /// Um registro para o app inteiro, pela identidade de cada servidor.
@@ -31,6 +41,7 @@ pub(super) struct Ports {
     /// "Link de fora" em voo, um por vez.
     link_busy: Option<(String, u16)>,
     pub link: Option<PortLink>,
+    pub(super) webhook_pop: Option<QuickWebhookPop>,
     other: Option<(Entity<InputState>, Subscription)>,
     other_error: Option<String>,
     /// A última porta digitada em "Outra porta…" (servidor, porta): vira linha mesmo sem a sessão listar (container,
@@ -57,7 +68,7 @@ pub(crate) fn port_actions() -> Div { div().flex().flex_wrap().gap_1() }
 
 /// Os botões de uma porta, sem ação: quem desenha liga os cliques.
 /// `stop` para o encaminhamento; `stop_server`, o processo da porta. `open_system` abre no navegador do computador.
-pub(crate) struct PortButtons { pub open: Button, pub open_system: Button, pub forward: Button, pub stop: Button, pub copy: Button, pub link: Button, pub stop_server: Button }
+pub(crate) struct PortButtons { pub open: Button, pub open_system: Button, pub forward: Button, pub stop: Button, pub copy: Button, pub link: Button, pub webhook: Button, pub stop_server: Button }
 
 pub(crate) fn port_buttons(port: u16) -> PortButtons {
     let id = |what: &str| SharedString::from(format!("ports-{what}-{port}"));
@@ -68,6 +79,7 @@ pub(crate) fn port_buttons(port: u16) -> PortButtons {
         stop: Button::new(id("stop")).xsmall().ghost().label(tr("ports_stop")),
         copy: Button::new(id("copy")).xsmall().ghost().label(tr("ports_copy")),
         link: Button::new(id("link")).xsmall().ghost().label(tr("ports_link")).tooltip(tr("ports_link_tip")),
+        webhook: Button::new(id("webhook")).xsmall().ghost().label(tr("ports_webhook")).tooltip(tr("ports_webhook_tip")),
         stop_server: Button::new(id("stop-server")).xsmall().ghost().label(tr_shared("ports_stop_server", &[])),
     }
 }
@@ -89,7 +101,7 @@ pub(crate) fn port_link_view(url: String, copy: Button, open: Button) -> Div {
         .child(port_note(tr("ports_link_one"), theme::faint()))
 }
 
-fn forward_text(error: ForwardError) -> String {
+pub(super) fn forward_text(error: ForwardError) -> String {
     match error {
         ForwardError::Blocked => tr("ports_err_blocked"),
         ForwardError::NothingListening => tr("ports_err_nothing"),
@@ -103,7 +115,7 @@ fn forward_text(error: ForwardError) -> String {
     }
 }
 
-fn open_text(error: OpenError) -> String {
+pub(super) fn open_text(error: OpenError) -> String {
     match error {
         OpenError::SameMachine => tr("ports_err_same_machine"),
         OpenError::Unavailable(Some(reason)) => forward_text(reason),
@@ -128,38 +140,79 @@ impl Hangar {
         self.ports.origin.insert((server, port), session);
     }
 
-    /// A sonda e a busca de porta livre rodam no runtime; enquanto isso a linha diz "abrindo…".
-    fn forward_port(&mut self, port: u16, cx: &mut Context<Self>) -> Option<Opening> {
-        let Some(api) = self.session_api() else {
+    /// Remove o registro de origem de `(server, port)` quando não resta nenhum encaminhamento ativo nessa porta.
+    pub(super) fn clear_forward_origin_if_unused(&mut self, server: &str, port: u16) {
+        if !self.ports.forwards.has_port(server, port) {
+            self.ports.origin.remove(&(server.to_owned(), port));
+        }
+    }
+
+    /// Encaminha `port` (e opcionalmente o loopback `host`) da máquina `server` para este computador (usado pela aba
+    /// Portas e pelo "Abrir no navegador do sistema" de sessões remotas). Quando `record_same_machine` é `false`,
+    /// `OpenError::SameMachine` não suja `failed`.
+    pub(super) fn forward_port_for(
+        &mut self,
+        server: &str,
+        port: u16,
+        host: Option<IpAddr>,
+        session_key: Option<String>,
+        record_same_machine: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Opening> {
+        let Some(api) = self.machine_api(server) else {
             self.no_connection(port);
             return None;
         };
         let key = (api.identity(), port);
-        // O token vai na URL do túnel: é o da máquina da sessão.
-        let token = self.server_token(&self.open_server());
-        self.ports.failed.remove(&key);
-        self.ports.failed.remove(&(String::new(), port));
-        if let Some(session) = self.side_key() { self.note_forward_origin(key.0.clone(), port, session); }
-        let opening = self.ports.forwards.open(self.runtime.handle(), &api, &token, port);
+        let token = self.server_token(server);
+        if record_same_machine {
+            self.ports.failed.remove(&key);
+            self.ports.failed.remove(&(String::new(), port));
+        }
+        if let Some(session) = session_key { self.note_forward_origin(key.0.clone(), port, session); }
+        let opening = self.ports.forwards.open_host(self.runtime.handle(), &api, &token, port, host);
         let result = opening.clone();
         cx.spawn(async move |this, cx| {
             let result = result.wait().await;
             let _ = this.update(cx, |this, cx| {
-                // Parado antes de abrir (`None`) não é falha.
-                if let Some(Err(error)) = result { this.ports.failed.insert(key, open_text(error)); }
+                // Parado antes de abrir (`None`) não é falha; quando `record_same_machine` é `false`,
+                // `SameMachine` preserva `ports.failed` intacto e sucesso/erro real atualiza só após a sonda.
+                match result {
+                    Some(Ok(_)) if !record_same_machine => {
+                        this.ports.failed.remove(&key);
+                        this.ports.failed.remove(&(String::new(), port));
+                    }
+                    Some(Err(error)) if record_same_machine || !matches!(error, OpenError::SameMachine) => {
+                        this.ports.failed.insert(key, open_text(error));
+                    }
+                    _ => {}
+                }
                 cx.notify();
             });
         }).detach();
         Some(opening)
     }
 
-    /// Servidor desta máquina: a página direto; de outra, pelo encaminhamento até este computador.
-    fn open_port(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
+    /// A sonda e a busca de porta livre rodam no runtime; enquanto isso a linha diz "abrindo…".
+    fn forward_port(&mut self, port: u16, cx: &mut Context<Self>) -> Option<Opening> {
+        self.forward_port_with_host(port, None, cx)
+    }
+
+    /// Igual a [`Self::forward_port`], reutilizando o mesmo `host` de um encaminhamento já exibido na linha (o que
+    /// também renova `(api, token)`, reabre escuta encerrada e limpa `ports.failed`).
+    fn forward_port_with_host(&mut self, port: u16, host: Option<IpAddr>, cx: &mut Context<Self>) -> Option<Opening> {
+        let server = self.open_server();
+        let session = self.side_key();
+        self.forward_port_for(&server, port, host, session, true, cx)
+    }
+
+    /// Servidor desta máquina: a página direto; de outra, pelo encaminhamento (reutilizando o `host` da linha).
+    fn open_port(&mut self, port: u16, host: Option<IpAddr>, window: &mut Window, cx: &mut Context<Self>) {
         // No Linux o navegador da sessão remota tem o SOCKS do servidor (`session_proxy`): o `localhost` dele já é o de
         // lá, com a mesma porta e a mesma origem, sem encaminhar.
         if !self.session_is_remote() || cfg!(target_os = "linux") {
             self.open_port_page(format!("http://localhost:{port}"), window, cx);
-        } else if let Some(opening) = self.forward_port(port, cx) {
+        } else if let Some(opening) = self.forward_port_with_host(port, host, cx) {
             cx.spawn_in(window, async move |this, cx| {
                 let Some(Ok(local)) = opening.wait().await else { return };
                 let _ = this.update_in(cx, |this, window, cx| this.open_port_page(format!("http://localhost:{local}"), window, cx));
@@ -168,11 +221,12 @@ impl Hangar {
         cx.notify();
     }
 
-    /// No navegador do sistema, que não tem o SOCKS da sessão: de outra máquina, pelo encaminhamento até este computador.
-    fn open_port_outside(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
+    /// No navegador do sistema, que não tem o SOCKS da sessão: de outra máquina, passa por `forward_port_with_host`
+    /// preservando o `host` exibido na linha (para reutilizar o mesmo encaminhamento e renovar `(api, token)`).
+    fn open_port_outside(&mut self, port: u16, host: Option<IpAddr>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.session_is_remote() {
             super::links::open_link(&format!("http://localhost:{port}"), true, window, cx);
-        } else if let Some(opening) = self.forward_port(port, cx) {
+        } else if let Some(opening) = self.forward_port_with_host(port, host, cx) {
             cx.spawn_in(window, async move |_, cx| {
                 let Some(Ok(local)) = opening.wait().await else { return };
                 let _ = cx.update(|window, cx| super::links::open_link(&format!("http://localhost:{local}"), true, window, cx));
@@ -184,8 +238,11 @@ impl Hangar {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn open_port_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         // A aba Navegador de sessão remota mostra a tela do app de lá; o localhost encaminhado só existe aqui.
-        if self.session_is_remote() && let Some(remote) = self.side_key().and_then(|key| self.side.remote_browsers.remove(&key)) {
-            remote.update(cx, |view, cx| view.set_shown(false, cx));
+        if self.session_is_remote() && let Some(key) = self.side_key() {
+            self.close_detached_if_remote(&key, cx);
+            if let Some(remote) = self.side.remote_browsers.remove(&key) {
+                remote.update(cx, |view, cx| view.set_shown(false, cx));
+            }
         }
         self.open_in_browser_panel(url, window, cx);
     }
@@ -322,6 +379,29 @@ impl Hangar {
         let Some(Listed { remote, server, loaded, list_error, own, ports, forwards, opening }) = self.listed_ports() else {
             return port_note(tr("ports_guest"), theme::muted()).into_any_element();
         };
+        let session_api = self.session_api();
+        let active_hooks: Vec<crate::api::webhooks::WebhookBridge> = match session_api.as_ref() {
+            Some(api) => {
+                self.load_webhooks_for_session_api(api, cx);
+                self.webhooks_for_session_api(api)
+            }
+            None => Vec::new(),
+        };
+        let same_as_main = session_api.as_ref().is_some_and(|s| self.api.as_ref().is_some_and(|m| m.identity() == s.identity()));
+        let active_session = self.selected.as_ref().map(|s| s.name.clone());
+        let webhook_busy = self.webhooks.busy;
+        let pop_port = self
+            .ports
+            .webhook_pop
+            .as_ref()
+            .filter(|p| session_api.as_ref().is_some_and(|api| p.api.same_credential(api)))
+            .map(|p| p.port);
+        let pop_inputs = self
+            .ports
+            .webhook_pop
+            .as_ref()
+            .filter(|p| session_api.as_ref().is_some_and(|api| p.api.same_credential(api)))
+            .map(|p| (p.name.clone(), p.target_path.clone(), p.session_scope));
         // O erro da lista vai acima das linhas: as que estão à vista podem ser de antes dele.
         let error = list_error.map(|error| port_note(tr("ports_error").replace("{error}", &error), theme::warning()));
         let note = match (loaded, ports.is_empty()) {
@@ -331,8 +411,9 @@ impl Hangar {
         };
         let body = div().flex().flex_col().gap(px(10.)).children(error).children(note).children(ports.into_iter().map(|(port, process, shared)| {
                 let forward = forwards.iter().find(|f| f.port == port);
+                let forward_host = forward.and_then(|f| f.host);
                 let is_opening = opening.contains(&port);
-                let local =forward.map(|f| f.local).or((!remote).then_some(port));
+                let local = forward.map(|f| f.local).or((!remote).then_some(port));
                 let failure = self.ports.failed.get(&(server.clone(), port))
                     .or_else(|| self.ports.failed.get(&(String::new(), port))).cloned()
                     .or_else(|| forward.and_then(|f| f.error).map(forward_text));
@@ -343,9 +424,9 @@ impl Hangar {
                 let buttons = port_buttons(port);
                 port_row_view(label, forward.filter(|f| f.local != port).map(|f| f.local))
                     .child(port_actions()
-                        .child(buttons.open.on_click(cx.listener(move |this, _, window, cx| this.open_port(port, window, cx))))
+                        .child(buttons.open.on_click(cx.listener(move |this, _, window, cx| this.open_port(port, forward_host, window, cx))))
                         .child(buttons.open_system.loading(is_opening).disabled(is_opening)
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_port_outside(port, window, cx))))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_port_outside(port, forward_host, window, cx))))
                         .when(remote, |el| el.child(match forward {
                             Some(_) => buttons.stop
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -362,11 +443,166 @@ impl Hangar {
                         .child(buttons.link.loading(busy)
                             .disabled(self.ports.link_busy.is_some())
                             .on_click(cx.listener(move |this, _, _, cx| this.request_port_link(port, cx))))
+                        .child(buttons.webhook
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let Some(api) = this.session_api() else { return };
+                                if this.ports.webhook_pop.as_ref().is_some_and(|p| p.port == port && p.api.same_credential(&api)) {
+                                    this.ports.webhook_pop = None;
+                                } else {
+                                    let default_name = if process.is_empty() { format!("Porta {port}") } else { process.clone() };
+                                    let name = cx.new(|cx| InputState::new(window, cx).default_value(default_name));
+                                    let target_path = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("webhooks_field_path_ph", &[])));
+                                    this.ports.webhook_pop = Some(QuickWebhookPop { port, api, name, target_path, session_scope: true });
+                                }
+                                cx.notify();
+                            })))
                         // Só a porta da sessão: a digitada em "Outra porta…" não é dela.
                         .when(own.contains(&port), |el| el.child(buttons.stop_server
                             .loading(self.ports.stopping.as_ref().is_some_and(|(s, p)| *s == server && *p == port))
                             .disabled(self.ports.stopping.is_some())
                             .on_click(cx.listener(move |this, _, window, cx| this.confirm_stop_server(port, window, cx))))))
+                    .when(pop_port == Some(port), |el| {
+                        let Some((ref q_name, ref q_path, session_scope)) = pop_inputs else { return el };
+                        let sess = active_session.clone();
+                        el.child(
+                            div()
+                                .mt_1()
+                                .p_2()
+                                .rounded(px(8.))
+                                .bg(theme::chrome())
+                                .border_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(tr_shared("ports_webhook_create_title", &[("port", &port.to_string())])))
+                                .child(Input::new(q_name).small().disabled(webhook_busy))
+                                .child(Input::new(q_path).small().disabled(webhook_busy))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_1()
+                                        .child(
+                                            Button::new(("port-wh-scope-sess", port as usize))
+                                                .xsmall()
+                                                .when(session_scope, |b| b.primary())
+                                                .when(!session_scope, |b| b.outline())
+                                                .label(tr_shared("webhooks_scope_session", &[]))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(p) = &mut this.ports.webhook_pop { p.session_scope = true; }
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(("port-wh-scope-mach", port as usize))
+                                                .xsmall()
+                                                .when(!session_scope, |b| b.primary())
+                                                .when(session_scope, |b| b.outline())
+                                                .label(tr_shared("webhooks_scope_machine", &[]))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(p) = &mut this.ports.webhook_pop { p.session_scope = false; }
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_end()
+                                        .gap_1()
+                                        .child(
+                                            Button::new(("port-wh-cancel", port as usize))
+                                                .ghost()
+                                                .xsmall()
+                                                .label(tr_shared("comum_cancelar", &[]))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.ports.webhook_pop = None;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(("port-wh-submit", port as usize))
+                                                .primary()
+                                                .xsmall()
+                                                .loading(webhook_busy)
+                                                .disabled(webhook_busy)
+                                                .label(tr_shared("webhooks_create", &[]))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let Some(pop) = this.ports.webhook_pop.as_ref() else { return };
+                                                    let api = pop.api.clone();
+                                                    let name = pop.name.read(cx).value().trim().to_owned();
+                                                    let target_path = pop.target_path.read(cx).value().trim().to_owned();
+                                                    let session_name = if pop.session_scope { sess.clone() } else { None };
+                                                    this.create_webhook_quick(api, name, port, target_path, session_name, cx);
+                                                })),
+                                        ),
+                                ),
+                        )
+                    })
+                    .children(active_hooks.iter().filter(|h| h.port == port).cloned().enumerate().map(|(hi, hook)| {
+                        let url = hook.url.clone().unwrap_or_else(|| format!("/{}", hook.token));
+                        let url_copy = url.clone();
+                        let id_insp = hook.id.clone();
+                        let id_pause = hook.id.clone();
+                        let paused = hook.paused;
+                        let target_txt = tr_shared("ports_webhook_target", &[("port", &hook.port.to_string()), ("path", &hook.target_path)]);
+                        div()
+                            .mt_1()
+                            .p_2()
+                            .rounded(px(8.))
+                            .bg(theme::inset())
+                            .border_1()
+                            .border_color(theme::accent().opacity(0.35))
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).child(hook.name.clone()))
+                                    .child(super::webhooks::status_pill(hook.last_status)),
+                            )
+                            .child(div().text_xs().font_family(crate::theme::MONO).text_color(theme::muted()).truncate().child(url))
+                            .child(div().text_xs().font_family(crate::theme::MONO).text_color(theme::faint()).child(target_txt))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_1()
+                                    .child(
+                                        Button::new((SharedString::from(format!("port-wh-copy-{port}")), hi))
+                                            .outline()
+                                            .xsmall()
+                                            .label(tr_shared("webhooks_copy_url", &[]))
+                                            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url_copy.clone()))),
+                                    )
+                                    .when(same_as_main, |el| {
+                                        el.child(
+                                            Button::new((SharedString::from(format!("port-wh-insp-{port}")), hi))
+                                                .primary()
+                                                .xsmall()
+                                                .label(tr_shared("webhooks_inspect", &[]))
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.open_webhook_inspector(id_insp.clone(), window, cx);
+                                                })),
+                                        )
+                                    })
+                                    .when_some(session_api.clone(), |el, api_pause| {
+                                        el.child(
+                                            Button::new((SharedString::from(format!("port-wh-pause-{port}")), hi))
+                                                .ghost()
+                                                .xsmall()
+                                                .label(if paused { tr_shared("webhooks_resume", &[]) } else { tr_shared("webhooks_pause", &[]) })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.toggle_webhook_pause_on(api_pause.clone(), id_pause.clone(), paused, cx);
+                                                })),
+                                        )
+                                    }),
+                            )
+                    }))
                     .when(shared, |el| el.child(port_note(tr("ports_shared"), theme::muted())))
                     .when(is_opening, |el| el.child(port_note(tr("ports_opening"), theme::muted())))
                     .when_some(failure, |el, text| el.child(port_note(text, theme::warning())))

@@ -16,7 +16,7 @@ import { runtimeVersion } from 'expo-updates';
 import { useSharedValue } from 'react-native-reanimated';
 import { novoEstadoVad, passoVad, registrarDiag } from '@hangar/core';
 import type { EstadoVad, MotivoFim, Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { dictationStyleStore } from './ditadoEstiloStore';
 import { beginVoiceDictation } from '../voice/audioSession';
 import { toast } from '../../ui/Toast';

@@ -396,6 +396,8 @@ export const CAUSES: Record<string, string> = {
   browser_host_timeout: "o navegador emprestado demorou demais",
   browser_host_verb_unsupported: "o navegador emprestado não conhece esse comando",
   browser_host_app_outdated: "o app que empresta o navegador está desatualizado",
+  browser_host_lost: "o app que emprestava o navegador caiu e o da máquina da sessão ainda não assumiu",
+  browser_host_pinned: "o navegador passou para a máquina da sessão, mas o app de lá está fechado",
   page_gone: "a página fechou",
   browser_starting: "o navegador ainda estava abrindo",
   browser_start_failed: "o navegador não conseguiu abrir",
@@ -620,6 +622,7 @@ export const CLIENT_CODE_LABEL: Record<string, string> = {
   asset_failed_after_retry: "um arquivo da revisão não carregou nem na segunda tentativa",
   media_services_reset: "o sistema reiniciou o áudio do aparelho no meio da gravação",
   recording_error: "a gravação falhou",
+  company_inbox_poll_failed: "não foi possível atualizar os convites da empresa",
 };
 
 // Passos da trilha que vêm da tela dos apps (SCREEN_EVENTS de hangar-telemetry/src/diary.rs).

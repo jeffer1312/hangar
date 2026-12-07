@@ -18,7 +18,7 @@ vi.mock('../features/attachments/useAttachmentMeta', () => ({
   useGalleryMeta: () => ({ uploads: new Map([['a.png', { filename: 'a.png', size: 300, mtime: 1, expires_in_days: 2 }]]), cited: new Map() }),
 }));
 vi.mock('../stores/servers', () => ({ useServers: (select: (s: { servers: Server[] }) => unknown) => select({ servers: [server] }) }));
-vi.mock('../paraglide/messages', () => ({ anexos_imagem_enviada: () => 'sent image', gallery_jump_not_found: () => 'not_found' }));
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), anexos_imagem_enviada: () => 'sent image', gallery_jump_not_found: () => 'not_found' }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: h.toast, ok: () => {} } }));
 
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';

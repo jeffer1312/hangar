@@ -4,7 +4,7 @@ import Animated, { FadeIn } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { SettingsList } from '../../ui/SettingsList';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { usePressScale } from '../../ui/pressScale';
 

@@ -80,7 +80,7 @@ impl Hangar {
         let settings_open = self.settings.is_some() && !self.settings_live();
         let search = Button::new("topbar-search")
             .custom(ButtonCustomVariant::new(cx).color(theme::inset()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-            .w(px(420.)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::border()).disabled(!online)
+            .w(px(420.)).max_w_full().min_w_0().h(px(26.)).px(px(10.)).rounded(px(8.)).border_1().border_color(theme::control_border()).disabled(!online)
             .accessibility_label(web("lista_buscar"))
             .child(div().w_full().flex().items_center().gap(px(8.))
                 .child(chrome::small_icon(IconName::Search, 14., theme::faint()))
@@ -153,6 +153,7 @@ impl Hangar {
             }));
         let voice = self.render_voice_pill(cx);
         let presence = self.render_presence_button(cx);
+        let invites = self.render_company_invites_button(online, cx);
         let cleanup = self.render_worktree_cleanup_trigger(cx);
         let cleaning = cleanup.is_some();
         let updater = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone());
@@ -197,13 +198,14 @@ impl Hangar {
             })
             // Com abas não há barra lateral para levar a marca: ela fica no canto da barra de cima, como no topo da lateral.
             .when(appearance::get().navigation.tabs(), |el| el.child(div().flex_shrink_0().pl(px(4.)).flex().items_center().gap_2()
-                .child(chrome::hangar_mark(20., theme::accent()))
+                .child(control(self.render_health_icon(30., true, cx)))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("brand")))))
             .map(|el| {
                 let controls = div().flex().justify_end().gap(px(6.))
                     .children(cleanup.map(control))
                     .children(account.map(|account| shrinking(popup::anchor(div().min_w_0(), "topbar-account").child(account))))
                     .children(presence.map(|presence| popup::anchor(control(presence), crate::tour::anchors::TOPBAR_PRESENCE)))
+                    .children(invites.map(|invites| popup::anchor(control(invites), crate::tour::anchors::TOPBAR_COMPANY_INVITES)))
                     .child(control(Button::new("topbar-orq-history").ghost().icon(IconName::Clock).size(px(28.)).disabled(!online)
                         .tooltip(tr_shared("orq_history_title", &[])).accessibility_label(tr_shared("orq_history_title", &[]))
                         .on_click(cx.listener(|this, _, window, cx| this.open_orq_history(window, cx)))))

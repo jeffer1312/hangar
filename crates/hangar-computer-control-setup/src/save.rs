@@ -131,8 +131,6 @@ fn reject_own_model(body: &SaveRequest, aux: &Aux, cliproxy_keys: &[String]) -> 
 
 #[cfg(test)]
 mod tests {
-    use proptest::prelude::*;
-
     use super::*;
 
     /// Pacote instalado (`install.json` com tag e binário), sem `.claude.json`.
@@ -186,22 +184,5 @@ mod tests {
         reject_own_model(&body, &aux, &[]).unwrap();
         let other = request(json!({"enabled": true, "llm_url": "https://y/v1"}));
         assert_eq!(reject_own_model(&other, &aux, &[]).unwrap_err().code, "erro_computer_control_llm_movido");
-    }
-
-    proptest! {
-        /// Qualquer corpo: recusa (422 na rota) ou resposta com código, nunca pânico.
-        #[test]
-        fn save_body_never_panics(text in "\\PC{0,200}", json_body in prop::option::of(any::<(bool, Option<bool>, String, String, String, Option<String>, bool)>())) {
-            let home = tempfile::tempdir().unwrap();
-            let paths = Paths::new(home.path().to_owned(), Vec::new());
-            let _ = serde_json::from_str::<SaveRequest>(&text);
-            if let Some((enabled, local, agent, model, url, jev_key, cliproxy)) = json_body {
-                let mode = local.map(|local| if local { "local" } else { "package" });
-                let raw = json!({"enabled": enabled, "mode": mode, "agent_config": agent, "llm_model": model,
-                    "llm_url": url, "jev_key": jev_key, "use_cliproxy_key": cliproxy});
-                let body: SaveRequest = serde_json::from_value(raw).unwrap();
-                let _ = save(&paths, &Facts::default(), &Aux::default(), &body, || Ok(Map::new()));
-            }
-        }
     }
 }

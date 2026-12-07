@@ -4,6 +4,8 @@
 //!    pasta própria porque o servidor regrava o `.hangar-state` sem campos extras.
 //!  - `.hangar-active/<boot_id>.json` `{jsonl, ts, cwd, pid}`: o transcript ATIVO. Sessão aberta com
 //!    `--session-id X` que retomou Y escreve em Y.jsonl e X.jsonl nunca nasce; só o hook conhece o par.
+//!  - `.hangar-writes/<session_id>.json` `{roots}`: os repositórios em que a sessão escreveu, para o painel
+//!    achar o que fica fora da pasta dela sem reler o transcript.
 use crate::input::{self, file_key};
 use crate::tree::{Processes, boot_claude};
 use crate::{Context, Outcome};
@@ -12,6 +14,11 @@ use serde_json::{Map, Value, json};
 use std::path::Path;
 
 pub const LOG: &str = "state_hook-falhas.log";
+const WRITES: &str = ".hangar-writes";
+/// Ferramentas de escrita do Claude Code e o campo do caminho escrito.
+const WRITE_TOOLS: &[(&str, &str)] = &[("Edit", "file_path"), ("Write", "file_path"), ("MultiEdit", "file_path"), ("NotebookEdit", "notebook_path")];
+/// Uma sessão longa não faz o marcador crescer sem fim: sai a raiz gravada primeiro.
+const WRITES_KEPT: usize = 32;
 
 fn state_of(event: &str) -> Option<&'static str> {
     Some(match event {
@@ -44,6 +51,13 @@ fn write_markers(stdin: &[u8], context: &Context, processes: &impl Processes, pa
     {
         marker(context, &base, ".hangar-state", sid, &json!({"state": state, "ts": input::now()}))?;
     }
+    if name == "PostToolUse"
+        && truthy(sid)
+        && let Some(root) = written_root(event)
+    {
+        // Falha aqui não tira os marcadores de estado e ativo, que a lista precisa.
+        let _ = remember_write(context, &base, sid, &root);
+    }
     if name == "UserPromptSubmit"
         && truthy(sid)
         && let Some(prompt) = event.get("prompt").and_then(Value::as_str)
@@ -73,6 +87,45 @@ fn write_markers(stdin: &[u8], context: &Context, processes: &impl Processes, pa
     Some(())
 }
 
+/// A raiz git do arquivo que uma ferramenta de escrita gravou, pelo `.git` em disco: sem processo, a cada escrita.
+fn written_root(event: &Map<String, Value>) -> Option<String> {
+    let tool = event.get("tool_name")?.as_str()?;
+    let field = WRITE_TOOLS.iter().find(|(name, _)| *name == tool)?.1;
+    let path = Path::new(event.get("tool_input")?.get(field)?.as_str()?);
+    if !path.is_absolute() {
+        return None;
+    }
+    // A parte que existe sai resolvida antes de subir: a escrita por um link mora no repositório do destino dele.
+    let dir = path.ancestors().find_map(|dir| std::fs::canonicalize(dir).ok())?;
+    dir.ancestors().find(|dir| dir.join(".git").exists()).map(|root| root.to_string_lossy().into_owned())
+}
+
+/// `roots` com `root` no fim; `None` quando já estava (nada a regravar).
+fn with_root(mut roots: Vec<Value>, root: &str) -> Option<Vec<Value>> {
+    if roots.iter().any(|r| r.as_str() == Some(root)) {
+        return None;
+    }
+    roots.push(json!(root));
+    let extra = roots.len().saturating_sub(WRITES_KEPT);
+    roots.drain(..extra);
+    Some(roots)
+}
+
+fn remember_write(context: &Context, base: &Path, sid: &Value, root: &str) -> Option<()> {
+    let file = base.join(WRITES).join(format!("{}.json", file_key(sid)?));
+    let read = || std::fs::read(&file).ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|v| v.get("roots")?.as_array().cloned())
+        .unwrap_or_default();
+    // Escritas em paralelo da mesma sessão regravam o arquivo inteiro: a que perdeu a corrida confere e grava de novo.
+    // ponytail: sem trava, três tentativas; arquivo por raiz se a disputa crescer.
+    for _ in 0..3 {
+        let Some(roots) = with_root(read(), root) else { return Some(()) };
+        marker(context, base, WRITES, sid, &json!({"roots": roots}))?;
+    }
+    Some(())
+}
+
 /// A pasta nasce antes de conferir a chave, como no Python (chave que não é texto deixava a pasta).
 /// Falha de disco segue sem saída e com 0, mas deixa a linha no log privado: sem ela, a lista ficava
 /// sem estado e sem pista.
@@ -86,4 +139,46 @@ fn marker(context: &Context, base: &Path, folder: &str, key: &Value, payload: &V
     crate::marker::write(&dir, key, pyjson::dumps(payload, false).as_bytes())
         .inspect_err(|error| crate::log::record(context, LOG, &format!("{folder} não gravado ({error})")))
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WRITES_KEPT, with_root, written_root};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_write_records_the_git_root_of_the_file_once() {
+        let base = tempfile::tempdir().unwrap();
+        let repo = base.path().join("repo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let event = |tool: &str, field: &str, path: &str| json!({"tool_name": tool, "tool_input": {field: path}});
+        let file = repo.join("src/novo.rs").to_string_lossy().into_owned();
+        let root = Some(std::fs::canonicalize(&repo).unwrap().to_string_lossy().into_owned());
+        assert_eq!(written_root(event("Write", "file_path", &file).as_object().unwrap()), root, "arquivo novo também");
+        assert_eq!(written_root(event("NotebookEdit", "notebook_path", &file).as_object().unwrap()), root);
+        assert_eq!(written_root(event("Read", "file_path", &file).as_object().unwrap()), None, "leitura não altera");
+        assert_eq!(written_root(event("Edit", "file_path", "src/novo.rs").as_object().unwrap()), None, "caminho relativo não tem raiz certa");
+        let outside = base.path().join("solto.txt").to_string_lossy().into_owned();
+        assert_eq!(written_root(event("Edit", "file_path", &outside).as_object().unwrap()), None, "fora de repositório");
+
+        assert_eq!(with_root(vec![json!("/a")], "/a"), None, "já gravada não regrava");
+        assert_eq!(with_root(vec![json!("/a")], "/b"), Some(vec![json!("/a"), json!("/b")]));
+        let full: Vec<Value> = (0..WRITES_KEPT).map(|n| json!(format!("/r{n}"))).collect();
+        let kept = with_root(full, "/novo").unwrap();
+        assert_eq!((kept.len(), kept[0].clone(), kept.last().cloned()), (WRITES_KEPT, json!("/r1"), Some(json!("/novo"))));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_write_through_a_link_records_the_repo_the_file_lands_in() {
+        let base = tempfile::tempdir().unwrap();
+        let (outer, inner) = (base.path().join("outer"), base.path().join("inner"));
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        std::fs::create_dir_all(inner.join(".git")).unwrap();
+        std::fs::create_dir_all(inner.join("src")).unwrap();
+        std::os::unix::fs::symlink(inner.join("src"), outer.join("link")).unwrap();
+        let file = outer.join("link/novo.rs").to_string_lossy().into_owned();
+        let event = json!({"tool_name": "Write", "tool_input": {"file_path": file}});
+        assert_eq!(written_root(event.as_object().unwrap()), Some(std::fs::canonicalize(&inner).unwrap().to_string_lossy().into_owned()));
+    }
 }

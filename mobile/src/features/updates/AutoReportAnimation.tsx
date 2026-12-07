@@ -6,7 +6,7 @@ import { SettingsRow } from '../config/SettingsRow';
 import { MachineRow } from '../machines/MachineRows';
 import { Notice } from '../machines/parts';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `relatorio-automatico`: o interruptor é ligado, a atualização da máquina falha, o relatório sai sozinho e
 // o código aparece na linha dela.

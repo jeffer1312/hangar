@@ -1,6 +1,6 @@
 import { syncSignIn, type Server } from '@hangar/core';
 import { syncCrypto } from './syncCrypto';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const TEXT: Record<string, () => string> = {
   credentials_mismatch: m.sync_credenciais_invalidas,

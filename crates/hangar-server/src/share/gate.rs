@@ -42,7 +42,8 @@ pub struct Watcher {
 
 #[derive(Clone)]
 enum Source {
-    Guest { share: Arc<ShareState>, token: String, session: Option<String> },
+    /// A rota do canal é reconferida a cada volta: o dono baixar o par para "ver" fecha o que escreve.
+    Guest { share: Arc<ShareState>, token: String, session: Option<String>, method: Method, path: String },
     Device { store: Arc<crate::connect::devices::Store>, id: String },
 }
 
@@ -56,9 +57,11 @@ impl Watcher {
     pub async fn until_ended(&self) {
         loop {
             let ended = match &self.source {
-                Source::Guest { share, token, session } => match share.store.lookup_token(token) {
+                Source::Guest { share, token, session, method, path } => match share.store.lookup_token(token) {
                     None => true,
-                    Some(guest) => verdict(&guest, session.as_deref(), &share.lives).await == Verdict::Ended,
+                    // O nível é trocado no lugar, sob a trava da loja: nenhuma leitura vê o registro pela metade.
+                    Some(guest) => !allowed(method, path, SessionPath::parse(path).as_ref(), &GuestGrant::new(token, &guest))
+                        || verdict(&guest, session.as_deref(), &share.lives).await == Verdict::Ended,
                 },
                 Source::Device { store, id } => !store.is_active(id),
             };
@@ -66,6 +69,16 @@ impl Watcher {
                 return;
             }
             tokio::time::sleep(self.every).await;
+        }
+    }
+
+    /// O acesso ainda permite este canal agora, sem esperar a volta do vigia: o terminal confere antes de cada escrita,
+    /// para o dono baixar o par para "ver" valer já na tecla seguinte.
+    pub fn allows_now(&self) -> bool {
+        match &self.source {
+            Source::Guest { share, token, method, path, .. } => share.store.lookup_token(token)
+                .is_some_and(|guest| allowed(method, path, SessionPath::parse(path).as_ref(), &GuestGrant::new(token, &guest))),
+            Source::Device { store, id } => store.is_active(id),
         }
     }
 
@@ -187,7 +200,7 @@ pub async fn guard(State(gate): State<Arc<Gate>>, ConnectInfo(conn): ConnectInfo
     }
     // Stream e WebSocket passam pelo porteiro uma vez só: sem o vigia, revogar não derrubaria
     // um terminal ou uma lista já abertos.
-    let watcher = Watcher { source: Source::Guest { share: gate.share.clone(), token, session }, every: gate.watch_every };
+    let watcher = Watcher { source: Source::Guest { share: gate.share.clone(), token, session, method, path }, every: gate.watch_every };
     if websocket {
         req.extensions_mut().insert(watcher);
         return next.run(req).await;

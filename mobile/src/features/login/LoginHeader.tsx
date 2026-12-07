@@ -1,7 +1,7 @@
 import { Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { ConnectMark } from '../connect/ConnectHero';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Topo do "Entrar no Hangar": a marca, o título e a frase que explica o campo único. */
 export function LoginHeader({ markSize = 64 }: { markSize?: number }) {

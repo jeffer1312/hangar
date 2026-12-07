@@ -12,7 +12,7 @@ import { useTabletLandscape } from '../tablet/layout';
 import { dropStalledStep, planTour, setTipsOff, syncTour, tipSeen, tourChoice, useTour } from './store';
 import { anchorNode, useAnchors } from './anchors';
 import { TourBalloon, tourText, type BalloonAction } from './TourBalloon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Rect = { x: number; y: number; width: number; height: number };
 

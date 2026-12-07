@@ -10,7 +10,7 @@ import { InfoNotice } from './InfoNotice';
 import { Segmented } from './Segmented';
 import { useSettingsColors, withAlpha } from './colors';
 import { FIELDS, VERDICTS, textOf, type ServerConfig } from './serverConfig';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O controle de baixo recua até o texto: caixa do ícone + o vão da linha.
 const ICON_BOX = 36;

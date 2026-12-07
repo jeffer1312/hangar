@@ -21,7 +21,7 @@ use super::devices::Store;
 use super::peers::Links;
 use super::preview::PREVIEW_PORT;
 use super::state::{self, LinkRequest, Linked};
-use super::{CONNECT_PORT, ConnectError, GUEST_PORT, binaries, config};
+use super::{CONNECT_PORT, ConnectError, GUEST_PORT, WEBHOOK_PORT, binaries, config};
 use hangar_core::terminal_process::{CommandTree, OwnedTree, PRIVATE_ENV_KEYS};
 
 const FRPC_WAITS: [u64; 5] = [1, 2, 5, 10, 30];
@@ -68,6 +68,7 @@ struct Live {
     /// `connect.json` existe e não se leu; sai na próxima leitura que der certo.
     state_error: Option<String>,
     preview_port_error: Option<String>,
+    hook_port_error: Option<String>,
 }
 
 type Shared = Arc<Mutex<Live>>;
@@ -108,12 +109,16 @@ pub struct Supervisor {
     guest_port: watch::Sender<bool>,
     /// A porta da prévia aberta por este servidor.
     preview_port: watch::Sender<bool>,
+    /// A porta dos webhooks aberta por este servidor.
+    hook_port: watch::Sender<bool>,
     /// A subida do servidor e um pedido da tela podem chegar juntos: sem fila, nasceriam dois de cada.
     run: tokio::sync::Mutex<Option<Run>>,
     linking: tokio::sync::Mutex<()>,
     peer_links: Links,
     /// O site da prévia já respondeu de fora: antes disso, publicado não quer dizer alcançável.
     preview_reached: AtomicBool,
+    /// O site de webhooks (`--hook`) já respondeu de fora.
+    hook_reached: AtomicBool,
     account_sync: AccountSync,
 }
 
@@ -202,8 +207,9 @@ impl Supervisor {
         let live = Live { port_error: (main_port == CONNECT_PORT).then(main_port_message), ..Live::default() };
         let account_sync = AccountSync { devices: devices.clone(), failing: Arc::default(), read: watch::channel(false).0 };
         Self { dir, log_dir, main_port, devices, account_sync, programs: None, live: Arc::new(Mutex::new(live)), bound: watch::channel(false).0,
-            guest_port: watch::channel(false).0, preview_port: watch::channel(false).0, run: tokio::sync::Mutex::new(None), linking: tokio::sync::Mutex::new(()), peer_links: Links::default(),
-            preview_reached: AtomicBool::new(false) }
+            guest_port: watch::channel(false).0, preview_port: watch::channel(false).0, hook_port: watch::channel(false).0,
+            run: tokio::sync::Mutex::new(None), linking: tokio::sync::Mutex::new(()), peer_links: Links::default(),
+            preview_reached: AtomicBool::new(false), hook_reached: AtomicBool::new(false) }
     }
 
     pub fn dir(&self) -> &Path {
@@ -251,6 +257,29 @@ impl Supervisor {
         self.preview_port.send_replace(false);
     }
 
+    pub fn hook_port_opened(&self) {
+        lock(&self.live).hook_port_error = None;
+        self.hook_port.send_replace(true);
+    }
+
+    /// A causa vai junto da recusa ao publicar webhooks.
+    pub fn hook_port_failed(&self, error: String) {
+        lock(&self.live).hook_port_error = Some(error);
+        self.hook_port.send_replace(false);
+    }
+
+    pub fn hook_port_open(&self) -> bool {
+        *self.hook_port.borrow()
+    }
+
+    pub fn hook_port_error(&self) -> Option<String> {
+        lock(&self.live).hook_port_error.clone()
+    }
+
+    pub fn hook_reached(&self) -> bool {
+        self.hook_reached.load(Ordering::Relaxed)
+    }
+
     /// Ilegível é erro, nunca "não ligado": a causa também fica em `status().error`.
     pub async fn read_linked(&self) -> Result<Option<Linked>, ConnectError> {
         let dir = self.dir.clone();
@@ -276,6 +305,13 @@ impl Supervisor {
             .or_else(|| live.start_error.clone()).or_else(|| live.proxy_error.clone()).or_else(|| live.login_error.clone())
             .or_else(|| (!falling.is_empty()).then(|| format!("{}; veja connect-<nome>.log na pasta de logs do Hangar", falling.join("; "))));
         Status { enabled: live.frpc.running && live.caddy.running && live.proxy_error.is_none(), running: live.active, host: live.host.clone(), error }
+    }
+
+    /// A máquina está ligada ao Connect ou deveria estar: supervisão de pé, subida já tentada nesta vida (o `host` sai
+    /// só no `forget`) ou `connect.json` ilegível. Sem disco: quem pergunta a cada poucos segundos não relê o arquivo.
+    pub fn linked_hint(&self) -> bool {
+        let live = lock(&self.live);
+        live.active || live.host.is_some() || live.state_error.is_some()
     }
 
     async fn halt(&self, run: &mut Option<Run>) {
@@ -319,7 +355,8 @@ impl Supervisor {
         let caddy_text = config::render_caddyfile(linked, &self.dir)?;
         let sites = Sites { file: caddyfile.clone(), owner: caddy_text.clone(),
             guest: linked.guest_published.then(|| Site::new(self.guest_port.subscribe(), config::render_guest_site(linked))),
-            preview: linked.preview_published.then(|| Site::new(self.preview_port.subscribe(), config::render_preview_site(linked))) };
+            preview: linked.preview_published.then(|| Site::new(self.preview_port.subscribe(), config::render_preview_site(linked))),
+            hook: linked.hook_published.then(|| config::render_hook_site(linked).map(|text| Site::new(self.hook_port.subscribe(), text))).flatten() };
         let (toml_path, caddy_path) = (frpc_config.clone(), caddyfile.clone());
         off_thread(move || {
             state::write_private(&toml_path, frpc_text.as_bytes())?;
@@ -452,9 +489,9 @@ impl Supervisor {
         Ok((linked, true))
     }
 
-    pub async fn publish_guest(&self) -> Result<(), ConnectError> {
+    pub async fn publish_guest(&self) -> Result<Linked, ConnectError> {
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_guest_port_closed", format!("a porta do convite ({GUEST_PORT}) não abriu neste servidor"));
-        self.publish(&self.guest_port, closed, |linked| &mut linked.guest_published).await.map(|_| ())
+        self.publish(&self.guest_port, closed, |linked| &mut linked.guest_published).await.map(|(linked, _)| linked)
     }
 
     /// Devolve o host da prévia e se quem chama ainda precisa esperar o site abrir de fora. Vale até a primeira
@@ -496,6 +533,23 @@ impl Supervisor {
         self.preview_reached.store(true, Ordering::Relaxed);
     }
 
+    /// Devolve o host `--hook` e se quem chama ainda precisa esperar o site abrir de fora.
+    pub async fn publish_hook(&self) -> Result<(String, bool), ConnectError> {
+        let cause = lock(&self.live).hook_port_error.clone().map(|error| format!(": {error}")).unwrap_or_default();
+        let closed = ConnectError::new(StatusCode::CONFLICT, "connect_hook_port_closed", format!("a porta de webhooks ({WEBHOOK_PORT}) não abriu neste servidor{cause}"));
+        let (linked, first) = self.publish(&self.hook_port, closed, |linked| &mut linked.hook_published).await?;
+        let host = linked.resolved_hook_host().ok_or_else(Linked::invalid)?;
+        if !first && !self.until_enabled().await {
+            let cause = self.status().error.map(|error| format!(": {error}")).unwrap_or_default();
+            return Err(ConnectError::new(StatusCode::CONFLICT, "connect_not_running", format!("o Connect não está de pé nesta máquina{cause}")));
+        }
+        Ok((host, !self.hook_reached.load(Ordering::Relaxed)))
+    }
+
+    pub fn hook_answered(&self) {
+        self.hook_reached.store(true, Ordering::Relaxed);
+    }
+
     /// Credencial de aparelho fica: ela vale também no Tailscale.
     pub async fn forget(&self) -> Result<(), ConnectError> {
         let _linking = self.linking.lock().await;
@@ -504,6 +558,7 @@ impl Supervisor {
         let dir = self.dir.clone();
         off_thread(move || state::remove(&dir)).await?;
         self.preview_reached.store(false, Ordering::Relaxed);
+        self.hook_reached.store(false, Ordering::Relaxed);
         // A próxima ligação avisa de novo na primeira leitura boa.
         self.account_sync.read.send_replace(false);
         self.devices.set_identity(None);
@@ -607,12 +662,13 @@ struct Sites {
     owner: String,
     guest: Option<Site>,
     preview: Option<Site>,
+    hook: Option<Site>,
 }
 
 impl Sites {
     fn write(&mut self) -> Result<(), ConnectError> {
         let mut text = self.owner.clone();
-        for site in [self.guest.as_mut(), self.preview.as_mut()].into_iter().flatten() {
+        for site in [self.guest.as_mut(), self.preview.as_mut(), self.hook.as_mut()].into_iter().flatten() {
             site.served = *site.open.borrow();
             if site.served {
                 text.push('\n');
@@ -626,6 +682,7 @@ impl Sites {
         tokio::select! {
             () = until_changed(self.guest.as_mut()) => {}
             () = until_changed(self.preview.as_mut()) => {}
+            () = until_changed(self.hook.as_mut()) => {}
         }
     }
 }

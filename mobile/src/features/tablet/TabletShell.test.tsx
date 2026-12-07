@@ -13,6 +13,7 @@ const h = vi.hoisted(() => ({
   dimensionsListener: vi.fn(), removeDimensionsListener: vi.fn(),
   router: { replace: vi.fn(), push: vi.fn(), dismissTo: vi.fn(), setParams: vi.fn(), canGoBack: () => true, back: vi.fn() },
 }));
+vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));
 vi.mock('expo-router', () => ({
   useRouter: () => h.router, useIsFocused: () => true, useLocalSearchParams: () => h.params,
   useGlobalSearchParams: () => h.params, usePathname: () => h.pathname,
@@ -73,6 +74,8 @@ vi.mock('../files/FilesPanel', () => ({ FilesPanel: () => null }));
 vi.mock('../vault/VaultRequests', () => ({ VaultRequestsButton: () => null, VaultRequestSheet: () => null }));
 vi.mock('../integrations/IntegrationRequests', () => ({ IntegrationRequestsButton: () => null, IntegrationRequestSheet: () => null }));
 vi.mock('../whatsapp/OutboxRequests', () => ({ OutboxRequestsButton: () => null, OutboxRequestSheet: () => null }));
+vi.mock('../company/CompanyInvites', () => ({ CompanyInvitesButton: () => null, CompanyInvitesSheet: () => null }));
+vi.mock('../company/CompanyInvitesBanner', () => ({ CompanyInvitesButton: () => null, CompanyInvitesBanner: () => null }));
 vi.mock('../activity/ActivityPanel', () => ({ ActivityPanel: () => null }));
 vi.mock('../git/GitPanel', () => ({ GitPanel: ({ name }: { name: string }) => createElement('section', { 'data-git-session': name }) }));
 vi.mock('./ContextTab', () => ({ ContextTab: ({ name }: { name: string }) => createElement('section', { 'data-context-session': name }) }));
@@ -108,7 +111,7 @@ import { usePanelTabRequest } from './panelTab';
 import Index from '../../../app/index';
 import ChatScreen from '../../../app/s/[server]/[name]/index';
 import Layout from '../../../app/_layout';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {

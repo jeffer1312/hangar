@@ -4,8 +4,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { useIsFocused, useRouter } from 'expo-router';
 import { custoDesconhecido, custoSemCacheDe, equivalenteDe, fillDayGaps, intlLocale, isFree, mergeReports, mergeUso, partirOcultos, precoParcial, tarifasPorModelo, type DimBucket } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
-import { Action, axisNumber, Bar, Card, Choice, Columns, compactNumber, Composition, Copy, dollars, Grid, number, Paged, percent, ReportFrame, ReportStatus, useChartColors, useReportSelection, useUsagePreferences } from './ReportUI';
-import { comparison, compactMoney, costView, dimensionBuckets, dimensions, filterCombos, groupCombos, monthForecast, outlierDays, rawTokens, setCostFilter, sumCombos, type CostFilter, type Dimension } from './costs-model';
+import { Action, axisNumber, Bar, Card, Choice, Columns, compactNumber, Composition, Copy, Grid, number, Paged, percent, ReportFrame, ReportStatus, useChartColors, useReportSelection, useUsagePreferences } from './ReportUI';
+import { comparison, compactMoney, costView, dollars, dimensionBuckets, dimensions, filterCombos, groupCombos, monthForecast, outlierDays, rawTokens, setCostFilter, sumCombos, type CostFilter, type Dimension } from './costs-model';
 import { ForecastLine, KpiTile, Panel, RiseNumber, Ring, Segmented, SourceChips, SourceMark } from './CostsVisuals';
 import { useReports } from './useReports';
 import { WeekLimit } from './WeekLimit';
@@ -13,7 +13,7 @@ import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
 import { DEMO_BASE_URL } from '../../net/demo';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
 
 const dimensionNames = () => ({ provider: m.custos_dim_provedor(), source: m.custos_dim_fonte(), project: m.custos_dim_projeto(), model: m.custos_dim_modelo(), servidor: m.custos_dim_maquina() });
@@ -349,7 +349,7 @@ export function CostsScreen() {
         <KpiTile index={4} icon="Gauge" color={theme.tokens.status.warning} label={m.custos_custo_por_milhao()} value={raw && !unknownCost(total) ? money(total.cost / raw * 1e6) : '—'} caption={m.custos_por_milhao_novos({ valor: newTokens && !unknownCost(total) ? money(total.cost / newTokens * 1e6) : '—' })} />
         <KpiTile index={5} icon="Hourglass" color={theme.tokens.status.error} label={m.custos_cache_perdido()} value={report.cache_detalhado && !unknownCost(total) ? money(total.custo_regravado ?? 0) : '—'} caption={report.cache_detalhado ? m.custos_cache_perdido_pe({ tokens: compactNumber(total.regravado ?? 0) }) : m.custos_cache_sem_dado()} exact={<Copy muted>{m.custos_cache_perdido_ajuda()}</Copy>} />
       </View>
-      <WeekLimit server={weekServer} money={money} focused={focused} />
+      <WeekLimit server={weekServer} rate={brl && validRate ? report.usd_brl : null} focused={focused} />
       {raw === 0 && <Copy>{activeFilter ? m.custos_sem_dados_recorte() : m.custos_sem_dados_periodo()}</Copy>}
       {renderDaily()}
       <Panel title={m.custos_para_onde_dolar()} icon="CircleDollarSign"><Copy muted>{m.custos_tipo_token_conta()}</Copy><Composition label={m.custos_para_onde_dolar()} items={costParts(total)} />{renderTypes(total)}{!!labelPrice(total) && <Copy muted>{labelPrice(total)}</Copy>}</Panel>

@@ -259,6 +259,10 @@ scripts/podar-target crates/target desktop-native/target
 Contributor notes, architecture rules and the decisions behind them are in
 [`CLAUDE.md`](CLAUDE.md) and [`docs/decisoes/`](docs/decisoes/).
 
+## Sponsor
+
+Hangar is sponsored by [Promedico](https://pmedico.com).
+
 ## License
 
 [MIT](LICENSE)

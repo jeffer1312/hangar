@@ -1,10 +1,10 @@
 ---
 name: hangar-preview
 description: |
-  Navegador embutido da sessão (`hangar-preview` / MCP `browser_*`). Use sempre para ver, ler,
-  clicar, testar, ler console ou tirar screenshot de página web (inclusive em subagente e mesmo sem
-  mencionar preview/navegador); vence agent-browser e ver-front. Não usar quando o `open` responder
-  que o app desktop está fechado (use agent-browser avisando uma vez), nem para gravar vídeo,
+  Navegador embutido da sessão (`hangar-preview` / MCP `browser_*` e `visual_check`). Use sempre para ver, ler,
+  clicar, testar, ler console, tirar screenshot ou comparar antes e depois de mudanças de front com diff de pixels
+  (inclusive em subagente e mesmo sem mencionar preview/navegador); vence agent-browser e ver-front. Não usar quando
+  o `open` responder que o app desktop está fechado (use agent-browser avisando uma vez), nem para gravar vídeo,
   múltiplos navegadores, navegador isolado ou túnel de porta do celular (PreviewSheet).
 allowed-tools: Bash(hangar-preview:*)
 ---
@@ -13,7 +13,7 @@ allowed-tools: Bash(hangar-preview:*)
 
 Com o MCP `hangar` na sessão, prefira as tools (sem Bash; `erro:` volta como erro da tool e `shot`
 retorna imagem + caminho): `browser_open`=`open`, `browser`=`<verbo>`, `browser_batch`=`batch`,
-`browser_goal`=`objetivo`, `browser_check`=`confere`.
+`browser_goal`=`objetivo`, `browser_check`=`confere`, `visual_check` = comparação visual antes/depois com diff de pixels.
 
 No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transporte); `snapshot`,
 `text`, `console` e `network` vêm em várias linhas.
@@ -32,6 +32,12 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 - **`objetivo`** — sequência de várias ações numa tela desconhecida (Jev).
 - **`confere "<estado>"`** — verifica se a tela já mostra o estado (use antes do `shot` ou para
   confirmar uma ação; Jev).
+- **`visual_check`** (MCP) — comparação visual antes/depois com diff de pixels (`state: "before"`
+  **antes** de editar o front, `state: "after"` depois; `url` opcional). Como `after` recarrega a
+  página e restaura só a rolagem, use para telas/URLs que sobrevivem ao reload (abrir a tela antes da
+  edição, comparar várias telas ou em agentes sem captura automática; para estados transitórios como
+  modais abertos, use `shot`). No Claude, com o interruptor da conversa ligado e página local aberta,
+  editar sem chamar `visual_check` tira o par automaticamente no fim do turno.
 - **`batch`** — várias ações com refs já conhecidas (linhas no stdin; para no 1º erro; ignora
   vazias e `#`; `fill`, `type`, `eval` e `wait` tomam o resto da linha como 1 arg sem aspas).
 
@@ -40,7 +46,8 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 1. O CLI acha o navegador da sua sessão sozinho (sidecar sem terminal, tmux com terminal).
    `open <url>` (nasce em 1280×800 mesmo fora da tela; passa ao tamanho do painel quando o usuário
    abre a sessão) → agir/ler → `close` (**feche ao terminar**; deixe aberto só se continuar usando
-   ou se o usuário for testar, informando isso).
+   ou se o usuário for testar, informando isso). Num turno que editou arquivo com página local aberta,
+   não feche antes de o turno acabar: o print de depois sai dessa página no fim do turno.
 2. Com navegador já aberto, prefira `goto <url>`, `back` (`Alt+ArrowLeft` não volta) ou `reload`
    (`open` traz o painel à frente se a sessão estiver na tela).
 3. O painel só aparece na tela do usuário quando ele abre a sessão: diga sempre que a página está

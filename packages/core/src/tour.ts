@@ -95,6 +95,28 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' },
   // A conta do Google adicional só se escolhe ao abrir a sessão: a dica aponta a escolha na criação.
   { id: 'agy-account', anchor: 'create-agy-account', need: 'none', screen: 'home' },
+  // Os anéis parecem enfeite da marca: a dica diz o que medem e que tocar abre o resumo.
+  { id: 'health-icon', anchor: 'health-icon', need: 'none', screen: 'home' },
+  // A Empresa fica em Configurações › Empresa para convidar colegas sem copiar links.
+  { id: 'company', anchor: 'settings-company', need: 'none', screen: 'settings' },
+  // O cartão de antes e depois parece só um resumo: a dica diz que tocar abre a comparação.
+  { id: 'visual-card', anchor: 'visual-card', need: 'none', screen: 'chat' },
+  // O ícone de pessoas no topo só aparece com convite: a dica diz que o número vermelho espera resposta.
+  { id: 'company-invites', anchor: 'company-invites', need: 'none', screen: 'home' },
+  // O selo do par parece só um rótulo: ninguém adivinha que tocar troca o acesso.
+  { id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' },
+  // Webhooks pelo Hangar Connect: URL pública fixa para portas locais sem ngrok.
+  { id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' },
+  // O relógio na linha parece só a hora: a dica diz que é a tarefa agendada e onde abri-la.
+  { id: 'scheduled-badge', anchor: 'scheduled-badge', need: 'none', screen: 'home' },
+  // O filtro de máquina só aparece com mais de uma máquina ligada.
+  { id: 'scheduled-machines', anchor: 'scheduled-machines', need: 'none', screen: 'settings' },
+  // Mudar de máquina mora no ⋯ da conversa: só aparece para quem tem outra máquina no app.
+  { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
+  // As pílulas no topo do Status parecem só o nome desta máquina: a dica diz que tocar mostra a saúde da outra.
+  { id: 'status-machines', anchor: 'status-machines', need: 'none', screen: 'settings' },
+  // Os MCPs que os agentes já usam ficam numa seção que ninguém procura dentro de Integrações.
+  { id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

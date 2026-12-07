@@ -17,7 +17,7 @@ import { toast } from '../ui/Toast';
 import { useServers } from '../stores/servers';
 import { PortTabs } from './PortsPieces';
 import { useSessions } from '../stores/sessions';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const EDGES: Edge[] = ['bottom', 'left', 'right'];
 

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import * as SecureStore from 'expo-secure-store';
 import { esquecerRota, mergeImportedMachines, reconcilePairEntries, registrarDiag } from '@hangar/core';
 import type { ExternalPair, InviteRedeemResult, LanInfo, PairAttach, Server } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { readIdentifier } from '../features/machines/api';
 
 const KEY = 'cp_servers_v1';
@@ -94,6 +94,10 @@ export interface ServersState {
 // Máquinas desta pessoa: a entrada de convite é da máquina de outra pessoa e não vira escolha.
 export const ownServers = (list: Server[]) => list.filter((s) => !s.invite);
 
+let resetServersImpl: () => void = () => {};
+/** Zera o estado em memória do store em testes, sem reavaliar o grafo inteiro com vi.resetModules(). */
+export function _resetServersForTests(): void { resetServersImpl(); }
+
 export const useServers = create<ServersState>((set, get) => {
   let lastOwnActive: string | null = null;
   let reading: Promise<void> | null = null;
@@ -108,6 +112,22 @@ export const useServers = create<ServersState>((set, get) => {
   const naming = new Map<string, AbortController>();
   const revertedUntil = new Map<string, number>();
   const resolveId = (id: string) => ids.get(id) ?? id;
+  resetServersImpl = () => {
+    for (const ctrl of naming.values()) ctrl.abort();
+    naming.clear();
+    ids.clear();
+    revertedUntil.clear();
+    lastOwnActive = null;
+    reading = null;
+    readingUserAction = false;
+    writing = null;
+    retriedBeforeWrite = false;
+    vaultFailed = false;
+    writeFailed = false;
+    pending = [];
+    warnings = [];
+    set({ servers: [], activeId: null, ready: false, vaultReadable: false, aviso: null });
+  };
 
   // Nunca apaga: o 401 pode ser o Python atendendo a porta, `devices.json` ilegível ou um backup
   // restaurado. Sem senha guardada, ou com a guardada também recusada, fica desligada até uma

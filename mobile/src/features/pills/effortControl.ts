@@ -3,7 +3,7 @@ import { parseStatusLine, getPiModels, getKimiModels, getCodexModels, setModelEf
 import { chatStore } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { PillMenuItem } from './PillMenu';
 import { claudeEfforts, pillLabels, semEsforco, type Chosen } from './pills';
 

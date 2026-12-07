@@ -1,5 +1,7 @@
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
+import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
+import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
@@ -17,6 +19,7 @@ import { CodexActivityAnimation } from './CodexActivityAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
+import { DrawerRedoAnimation } from './DrawerRedoAnimation';
 import { ConnectSignInAnimation } from './ConnectSignInAnimation';
 import { ConnectEmailAnimation } from './ConnectEmailAnimation';
 import { ConnectRemoveComputerAnimation } from './ConnectRemoveComputerAnimation';
@@ -38,6 +41,8 @@ import { VaultAnimation } from './VaultAnimation';
 import { WorktreeFreshAnimation } from './WorktreeFreshAnimation';
 import { SessionSettingsAnimation } from './SessionSettingsAnimation';
 import { StatusAnimation } from './StatusAnimation';
+import { HealthIconAnimation } from './HealthIconAnimation';
+import { MachineRailAnimation } from './MachineRailAnimation';
 import { WorkReviewAnimation } from './WorkReviewAnimation';
 import { WhatsAppReadonlyAnimation } from './WhatsAppReadonlyAnimation';
 import { WhatsAppDraftAnimation } from './WhatsAppDraftAnimation';
@@ -55,6 +60,14 @@ import { LimitSwitchAnimation } from './LimitSwitchAnimation';
 import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
+import { CompanyConnectAnimation } from './CompanyConnectAnimation';
+import { VisualCardDismissAnimation } from './VisualCardDismissAnimation';
+import { VisualScreensAnimation } from './VisualScreensAnimation';
+import { CompanyInvitesBarAnimation } from './CompanyInvitesBarAnimation';
+import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
+import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
+import { MachineMoveAnimation } from './MachineMoveAnimation';
+import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -67,6 +80,8 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'provedores-do-claude': ClaudeProvidersAnimation,
   'revisoes-mobile': ReviewsAnimation,
   'scheduled-tasks': ScheduledTasksAnimation,
+  'sessao-da-tarefa-agendada': ScheduledSessionAnimation,
+  'tarefas-de-todas-as-maquinas': ScheduledMachinesAnimation,
   'adormecer-ocultas': SleepHiddenAnimation,
   'avisos-do-claude': ClaudeNoticesAnimation,
   'acoes-dos-avisos': NoticeActionsAnimation,
@@ -83,6 +98,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'etiquetas-maquina-conta': TagsPlateAnimation,
   'galeria-da-conversa': ConversationGalleryAnimation,
   'hangar-connect': ConnectAnimation,
+  'gaveta-do-celular': DrawerRedoAnimation,
   'entrar-pelo-connect': ConnectSignInAnimation,
   'email-do-connect': ConnectEmailAnimation,
   'connect-remover-computador': ConnectRemoveComputerAnimation,
@@ -98,6 +114,8 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'sonho-da-memoria': DreamAnimation,
   'sugestao-de-nome': RenameSuggestionAnimation,
   'tela-de-status': StatusAnimation,
+  'saude-do-hangar': HealthIconAnimation,
+  'saude-outras-maquinas': MachineRailAnimation,
   'worktree-atualizada': WorktreeFreshAnimation,
   'whatsapp-somente-leitura': WhatsAppReadonlyAnimation,
   'whatsapp-draft': WhatsAppDraftAnimation,
@@ -114,6 +132,14 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'troca-automatica-agentes': LimitSwitchAnimation,
   'letras-clicaveis': LetteredAnswersAnimation,
   'ordem-manual': SessionOrderAnimation,
+  'empresa-connect': CompanyConnectAnimation,
+  'antes-e-depois-da-tela': VisualScreensAnimation,
+  'dispensar-cartao-visual': VisualCardDismissAnimation,
+  'company-invites-bar': CompanyInvitesBarAnimation,
+  'pair-access-level': PairAccessLevelAnimation,
+  'webhooks-connect': WebhooksConnectAnimation,
+  'continuar-em-outra-maquina': MachineMoveAnimation,
+  'mcps-dos-agentes': AgentMcpsAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

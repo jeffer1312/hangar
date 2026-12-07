@@ -1,5 +1,6 @@
 //! Convites, chaves de convidado, porteiro da 8766 e par externo: o Rust é o único dono.
 pub mod store;
+pub mod access_requests;
 pub mod pairs;
 pub mod tunnel;
 pub mod life;
@@ -20,6 +21,7 @@ pub struct ShareState {
     pub tailscale: Arc<dyn tunnel::Tailscale>,
     pub tunnel: tunnel::Memo,
     pub connect: Option<Arc<crate::connect::supervisor::Supervisor>>,
+    pub access_requests: access_requests::AccessRequests,
 }
 
 impl ShareState {
@@ -56,12 +58,28 @@ impl ShareState {
 
     /// `public_guest_url` com a entrada aberta: só para rota do dono.
     pub async fn open_guest_url(&self) -> Result<String, tunnel::TunnelError> {
-        let (Some(supervisor), Some(linked)) = (self.connect.clone(), self.connect_entrance().await) else {
+        let (Some(supervisor), Some(_)) = (self.connect.clone(), self.connect_entrance().await) else {
             return self.ensure_on().await;
         };
         // Tarefa própria: quem vem pelo Connect perde a conexão na troca dos filhos, e o pedido cancelado os deixaria parados.
         match tokio::spawn(async move { supervisor.publish_guest().await }).await {
-            Ok(Ok(())) => Ok(format!("https://{}", linked.guest_host)),
+            Ok(Ok(linked)) => Ok(format!("https://{}", linked.guest_host)),
+            Ok(Err(error)) => Err(tunnel::TunnelError::plain(error.msg)),
+            Err(error) => Err(tunnel::TunnelError::plain(error.to_string())),
+        }
+    }
+
+    /// Abre sempre a entrada `--guest` do Connect (mesmo com Tailscale ativo): usado pelos convites de empresa,
+    /// onde o serviço do Connect confere posse do host da própria conta.
+    pub async fn open_connect_guest_url(&self) -> Result<String, tunnel::TunnelError> {
+        let Some(supervisor) = self.connect.clone() else {
+            return Err(tunnel::TunnelError::plain("esta máquina não está ligada ao Connect"));
+        };
+        if supervisor.linked().await.is_none() {
+            return Err(tunnel::TunnelError::plain("esta máquina não está ligada ao Connect"));
+        }
+        match tokio::spawn(async move { supervisor.publish_guest().await }).await {
+            Ok(Ok(linked)) => Ok(format!("https://{}", linked.guest_host)),
             Ok(Err(error)) => Err(tunnel::TunnelError::plain(error.msg)),
             Err(error) => Err(tunnel::TunnelError::plain(error.to_string())),
         }
@@ -94,6 +112,7 @@ pub fn from_env(shares_file: Option<std::path::PathBuf>, dirs: Option<&crate::li
             tailscale: Arc::new(tunnel::Real),
             tunnel: tunnel::Memo::default(),
             connect,
+            access_requests: Default::default(),
         }
     }))
 }

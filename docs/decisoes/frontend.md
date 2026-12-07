@@ -136,8 +136,8 @@ prova fica em `desktop-native/tools/plugin_ui_fixture.py`; ele não abre agentes
 
 ## Paraglide compila um módulo por idioma (11/10/2026)
 
-Regra: toda compilação do Paraglide (`i18n:compile` do core, do front e o `i18n:compile:core` do
-mobile, e o plugin do `vite.config.ts`) usa `locale-modules`. As duas formas escrevem na mesma pasta;
+Regra: toda compilação do Paraglide (`i18n:compile` do core, do front e do mobile, que escreve na
+pasta do core, e o plugin do `vite.config.ts`) usa `locale-modules`. As duas formas escrevem na mesma pasta;
 misturar faz uma desfazer a outra.
 
 Medido na árvore do `verificar-local`, `vitest --maxWorkers=4`, Node 22:
@@ -301,10 +301,13 @@ não foi executada em um aparelho Android físico.
     que um que não roda. Complementos: um hook em `.claude/settings.json`
     (versionado, vale para quem clonar) avisa ao editar `packages/core`, e o CI segue compilando só
     front e backend, por decisão — o build do app é no Expo.
-  - **Texto de interface é um `project.inlang` só, compilado três vezes** (`frontend/src/paraglide`,
-    `packages/core/src/paraglide`, `mobile/src/paraglide`, todos gerados e gitignored). Chave nova
-    nasce nos dois `messages/*.json` da raiz e já vale para as duas interfaces; o que muda é só quem
-    a compila.
+  - **Texto de interface é um `project.inlang` só, compilado duas vezes** (`frontend/src/paraglide`
+    e `packages/core/src/paraglide`, gerados e gitignored). Chave nova nasce nos dois
+    `messages/*.json` da raiz e já vale para as duas interfaces. O app Expo não compila cópia
+    própria: importa `@hangar/core/src/paraglide/{messages,runtime}`, e o `i18n:compile` dele gera a
+    pasta do core. Com duas cópias o `tsc` do app lia as duas e passava do heap padrão do Node
+    (medido em 06/12/2026 com `tsc --extendedDiagnostics`: 4,27 GB e 140 s com as duas, 3,29 GB e
+    30 s com uma).
   Dentro do front web, a divisão continua sendo esta:
 
 ## Two views: mobile & desktop (820px breakpoint).

@@ -19,6 +19,7 @@ on:
       - "crates/hangar-api/**"
       - "crates/hangar-workspace/**"
       - "crates/hangar-local-server/**"
+      - "crates/hangar-quota-priority/**"
       - "crates/hangar-video/**"
       # As versões do hangar-api vêm do [workspace.dependencies] daqui.
       - "crates/Cargo.toml"
@@ -41,6 +42,7 @@ jobs:
   # Build e testes em debug, no native-check.yml.
   check:
     uses: ./.github/workflows/native-check.yml
+    secrets: inherit
     permissions:
       contents: read
       actions: write
@@ -49,6 +51,7 @@ jobs:
   build:
     if: github.ref_name == 'main' || github.ref_name == 'beta' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/native-build.yml
+    secrets: inherit
     permissions:
       contents: read
       actions: write

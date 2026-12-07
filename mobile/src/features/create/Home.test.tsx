@@ -10,6 +10,8 @@ const calls = vi.hoisted(() => ({
   params: {} as { compose?: string | string[] }, setParams: vi.fn(),
   pan: null as null | { onMoveShouldSetPanResponder: (e: unknown, g: { dx: number; dy: number }) => boolean; onPanResponderRelease: (e: unknown, g: { dy: number }) => void },
 }));
+const menu = vi.hoisted(() => ({ last: null as null | { actions: { id: string }[]; onPressAction: (e: { nativeEvent: { event: string } }) => void } }));
+vi.mock('@react-native-menu/menu', () => ({ MenuView: (props: { children: ReactNode; actions: { id: string }[]; onPressAction: (e: { nativeEvent: { event: string } }) => void }) => { menu.last = props; return props.children; } }));
 vi.mock('react-native', async (original) => ({
   ...await original<typeof import('react-native')>(),
   Keyboard: { dismiss: calls.dismiss },
@@ -41,6 +43,8 @@ vi.mock('../../ui/Screen', () => ({ Screen: ({ children }: { children: ReactNode
 vi.mock('../tablet/TabletShell', () => ({ TabletShell: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../../ui/Icon', () => ({ Icon: ({ name }: { name: string }) => React.createElement('span', { 'data-icon': name }) }));
 vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null }));
+// O ícone tem testes próprios em Status; aqui só a navegação da inicial.
+vi.mock('../status/HealthIcon', () => ({ HealthIcon: () => null }));
 vi.mock('../sessions/SessionList', () => ({ SessionList: ({ variant }: { variant?: string }) => React.createElement('div', { 'data-list': variant }) }));
 vi.mock('../sessions/ServerSheet', () => ({ ServerSheet: () => null }));
 vi.mock('../sessions/SessionsDrawer', () => ({
@@ -55,10 +59,8 @@ vi.mock('./CreateSessionSheet', () => ({
       React.createElement('button', { 'aria-label': 'open-text', onClick: () => home?.onNewConversation(true) }),
       React.createElement('button', { 'aria-label': 'open-mic', onClick: () => home?.onNewConversation(false) })),
 }));
-vi.mock('../../paraglide/messages', () => ({
-  native_sessions: () => 'Sessões', maquinas_este_aparelho: () => 'machines', config_modal_titulo: () => 'settings', nav_custos: () => 'costs',
-  native_review_title: () => 'reviews', native_settings_row_layout_open: () => 'row-layout',
-}));
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), native_sessions: () => 'Sessões', maquinas_este_aparelho: () => 'machines', config_modal_titulo: () => 'settings', nav_custos: () => 'costs',
+  native_review_title: () => 'reviews', native_settings_row_layout_open: () => 'row-layout', maquinas_titulo: () => 'servers', mobile_machines_more: () => 'more' }));
 
 import Index from '../../../app/index';
 import { useAparencia } from '../../stores/aparencia';
@@ -79,17 +81,23 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); });
 
 describe('inicial Expo', () => {
-  it('Custos abre pela barra em sessões e Nova conversa sem alterar a criação', async () => {
+  it('Custos abre pelo menu ⋯ em sessões e Nova conversa sem alterar a criação; a engrenagem fica na barra', async () => {
     await act(async () => root.render(React.createElement(Index)));
-    const button = () => container.querySelector<HTMLButtonElement>('button[aria-label="costs"]');
-    expect(button()).not.toBeNull();
-    await act(async () => button()!.click());
+    expect(container.querySelector('[aria-label="more"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label="settings"]')).not.toBeNull();
+    expect(menu.last!.actions.map((a) => a.id)).toEqual(['costs', 'reviews', 'servers', 'row-layout']);
+    const pick = (event: string) => act(async () => menu.last!.onPressAction({ nativeEvent: { event } }));
+    await pick('costs');
     expect(calls.push).toHaveBeenLastCalledWith('/costs');
     expect(mode()).toBe('sessions');
     await act(async () => click('open-text'));
-    await act(async () => button()!.click());
+    await pick('costs');
     expect(calls.push).toHaveBeenLastCalledWith('/costs');
     expect(mode()).toBe('newConversation');
+    await pick('reviews');
+    expect(calls.push).toHaveBeenLastCalledWith('/reviews');
+    await pick('row-layout');
+    expect(calls.push).toHaveBeenLastCalledWith('/row-layout');
   });
 
   it('retorno explícito do chat abre criação na mesma inicial só ao ganhar foco e consome compose', async () => {

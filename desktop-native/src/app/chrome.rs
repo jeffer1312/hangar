@@ -24,6 +24,9 @@ thread_local! {
 pub fn set_window_active(active: bool) { WINDOW_ACTIVE.set(active); }
 pub fn window_active() -> bool { WINDOW_ACTIVE.get() }
 pub fn set_software_gpu(software: bool) { SOFTWARE_GPU.set(software); }
+
+/// Animação pode andar: sem movimento reduzido, com a janela em foco e com desenho por GPU.
+pub fn motion_allowed(cx: &App) -> bool { !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() }
 /// Resposta que chega antes disso não mostra esqueleto: o espaço fica vazio e a lista entra direto.
 const SKELETON_DELAY: Duration = Duration::from_millis(150);
 
@@ -48,7 +51,7 @@ fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>
             let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
             cx.background_executor().timer(PULSE_TICK - into).await;
             let Ok(moving) = view.update(cx, |view, cx| {
-                let moving = !cx.reduce_motion() && WINDOW_ACTIVE.get() && !SOFTWARE_GPU.get() && awake(view);
+                let moving = motion_allowed(cx) && awake(view);
                 if moving { cx.notify() }
                 moving
             }) else { break };
@@ -56,6 +59,75 @@ fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>
             if !moving { cx.background_executor().timer(PULSE_PAUSED_CHECK).await; }
         }
     }).detach();
+}
+
+/// Ciclo do balanço da antena do robô e a abertura dele para cada lado.
+const ANTENNA_SWING: Duration = Duration::from_millis(1200);
+const ANTENNA_DEGREES: f32 = 15.;
+
+/// Ângulo da antena, em graus, no ponto `phase` (0 a 1) do ciclo: vai a um lado, volta e vai ao outro.
+fn antenna_angle(phase: f32) -> f32 { ANTENNA_DEGREES * (phase * std::f32::consts::TAU).sin() }
+
+/// O robô dos agentes rodando, com a antena balançando; com movimento reduzido ou sem foco ela fica em pé, como o
+/// ícone do kit.
+#[derive(IntoElement)]
+pub struct BotMark { key: ElementId, size: f32, color: Hsla }
+
+impl BotMark {
+    pub fn new(key: impl Into<ElementId>, size: f32, color: Hsla) -> Self { Self { key: key.into(), size, color } }
+}
+
+struct BotMarkView { size: f32, color: Hsla }
+
+impl Render for BotMarkView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let swinging = motion_allowed(cx);
+        let angle = if swinging { antenna_angle(pulse_phase(ANTENNA_SWING)) } else { 0. };
+        let size = self.size;
+        div().relative().size(px(size))
+            .child(svg().path(crate::BOT_BODY).absolute().top_0().left_0().size(px(size)).text_color(self.color))
+            .child(svg().path(crate::BOT_ANTENNA).absolute().top_0().left_0().w(px(size)).h(px(size * 16. / 24.))
+                .text_color(self.color).with_transformation(Transformation::rotate(radians(angle.to_radians()))))
+    }
+}
+
+impl RenderOnce for BotMark {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (size, color) = (self.size, self.color);
+        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |_: &BotMarkView| true, cx); BotMarkView { size, color } });
+        view.update(cx, |view, cx| {
+            if view.size != size || view.color != color { (view.size, view.color) = (size, color); cx.notify(); }
+        });
+        view.cached(StyleRefinement::default().size(px(size)))
+    }
+}
+
+/// Barra de etapa rodando que pulsa numa view própria: a batida redesenha só ela, não a área ou a raiz que a contém.
+#[derive(IntoElement)]
+pub struct PulseBar { key: ElementId, color: Hsla }
+
+impl PulseBar {
+    pub fn new(key: impl Into<ElementId>, color: Hsla) -> Self { Self { key: key.into(), color } }
+}
+
+const PULSE_BAR: Duration = Duration::from_millis(1400);
+
+struct PulseBarView { color: Hsla }
+
+impl Render for PulseBarView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wave = if motion_allowed(cx) { 0.5 - 0.5 * (pulse_phase(PULSE_BAR) * std::f32::consts::TAU).cos() } else { 1. };
+        div().w_full().h(px(6.)).rounded(px(3.)).bg(self.color).opacity(0.35 + 0.65 * wave)
+    }
+}
+
+impl RenderOnce for PulseBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let color = self.color;
+        let view = keyed_view(self.key, window, cx, |cx| { pulse(Duration::ZERO, |_: &PulseBarView| true, cx); PulseBarView { color } });
+        view.update(cx, |view, cx| if view.color != color { view.color = color; cx.notify(); });
+        view.cached(StyleRefinement::default().w_full().h(px(6.)))
+    }
 }
 
 /// A view da animação, guardada pela chave enquanto for desenhada em quadros seguidos. Sem o `use_keyed_state`, que
@@ -415,9 +487,12 @@ pub fn thinking_focus_layout(origin: Point<Pixels>) -> (Bounds<Pixels>, Point<Pi
 /// O brilho do "Pensando" como no T3: a linha acesa por cima da apagada, vista só pela faixa que anda em degraus.
 /// Pintada direto, sem elementos: as 24 cópias não entram na árvore de acessibilidade, e a linha da área continua
 /// sendo a única que o leitor de tela lê.
+// Mantido para compatibilidade com o cálculo `thinking_focus_layout` coberto pelos testes unitários de `chrome`.
+#[allow(dead_code)]
 #[derive(IntoElement)]
 pub struct ThinkingFocus { key: ElementId, label: SharedString }
 
+#[allow(dead_code)]
 impl ThinkingFocus {
     pub fn new(key: impl Into<ElementId>, label: SharedString) -> Self { Self { key: key.into(), label } }
 }
@@ -462,6 +537,83 @@ impl RenderOnce for ThinkingFocus {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<ThinkingFocus>(self.key, self.label, window, cx) }
 }
 
+/// Período da animação "Pulso + Halo" do cérebro na cápsula ao vivo.
+const BRAIN_PULSE_PERIOD: f32 = 1.85;
+
+/// Badge do cérebro (`IconName::Brain`) em alto contraste: parado quando concluído, ou recebe o slot animado
+/// (`Floating::BrainPulse`) enquanto o turno pensa ao vivo.
+pub fn brain_badge(size_px: f32, icon_size: f32, live: Option<AnyElement>) -> Div {
+    let base = div().flex_none().size(px(size_px)).rounded(px(7.)).flex().items_center().justify_center();
+    match live {
+        Some(slot) => base.child(slot),
+        // Parado acompanha a superfície do tema (sem tingir de azul no Neutro); ao vivo o pulso ganha a cor de destaque.
+        None if theme::before_themes() => base.bg(theme::accent().alpha(0.16)).border_1().border_color(theme::accent().alpha(0.24))
+            .child(small_icon(IconName::Brain, icon_size, theme::accent_text())),
+        None => base.bg(theme::raised()).border_1().border_color(theme::border_strong())
+            .child(small_icon(IconName::Brain, icon_size, theme::muted())),
+    }
+}
+
+/// Cérebro animado ("Pulso + Halo"): anel suave expandindo ao redor do badge enquanto o fundo e o `IconName::Brain`
+/// respiram em brilho. Só pede quadros enquanto visível na tela; com movimento reduzido fica parado em alto contraste.
+#[derive(IntoElement)]
+pub struct BrainPulse { key: ElementId, icon_size: f32 }
+
+impl BrainPulse {
+    pub fn new(key: impl Into<ElementId>, icon_size: f32) -> Self { Self { key: key.into(), icon_size } }
+}
+
+struct BrainPulseView { icon_size: f32, born: Instant, visible: Rc<Cell<bool>> }
+
+impl Render for BrainPulseView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (visible, icon_size, born) = (self.visible.clone(), self.icon_size, self.born);
+        canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)),
+            move |bounds, _, window, cx| {
+                let accent = theme::accent();
+                let accent_ink = theme::accent_text();
+                let reduced = cx.reduce_motion();
+                let (bg_alpha, border_alpha, ink) = if reduced {
+                    (0.16, 0.24, accent_ink)
+                } else {
+                    let phase = (born.elapsed().as_secs_f32() / BRAIN_PULSE_PERIOD).fract();
+                    let wave = crate::motion::pulse_wave(phase);
+                    if phase < 0.72 {
+                        let t = crate::motion::ease_out(phase / 0.72);
+                        let expand = -0.5 + 3.2 * t;
+                        let ring = Bounds {
+                            origin: point(bounds.origin.x - px(expand), bounds.origin.y - px(expand)),
+                            size: size(bounds.size.width + px(expand * 2.), bounds.size.height + px(expand * 2.)),
+                        };
+                        window.paint_quad(outline(ring, accent_ink.alpha(0.55 * (1. - t)), BorderStyle::Solid)
+                            .border_widths(px(1.5)).corner_radii(px(7. + expand.max(0.))));
+                    }
+                    let ink = accent_ink.blend(theme::text().alpha(0.55 * wave));
+                    (0.14 + 0.12 * wave, 0.24 + 0.14 * wave, ink)
+                };
+                window.paint_quad(fill(bounds, accent.alpha(bg_alpha)).corner_radii(px(7.)));
+                window.paint_quad(outline(bounds, accent.alpha(border_alpha), BorderStyle::Solid)
+                    .border_widths(px(1.)).corner_radii(px(7.)));
+                let center = bounds.center();
+                let half = px(icon_size / 2.);
+                let icon_bounds = Bounds { origin: point(center.x - half, center.y - half), size: size(px(icon_size), px(icon_size)) };
+                let _ = window.paint_svg(icon_bounds, IconName::Brain.path(), None, TransformationMatrix::unit(), ink, cx);
+            }).size_full()
+    }
+}
+
+impl RenderOnce for BrainPulse {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let icon_size = self.icon_size;
+        let view = keyed_view(self.key, window, cx, |cx| {
+            pulse(Duration::ZERO, |view: &BrainPulseView| view.visible.get(), cx);
+            BrainPulseView { icon_size, born: Instant::now(), visible: Rc::new(Cell::new(true)) }
+        });
+        view.update(cx, |view, cx| if (view.icon_size - icon_size).abs() > 0.01 { view.icon_size = icon_size; cx.notify(); });
+        view.cached(StyleRefinement::default().size_full())
+    }
+}
+
 pub fn format_elapsed(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     match secs {
@@ -490,12 +642,15 @@ pub fn icon_button(id: impl Into<ElementId>, icon: IconName, tip: String, cx: &A
         .w(px(28.)).h(px(28.)).rounded(px(6.))
 }
 
-/// Pílula de seletor do compositor: 26 de altura; só a caixa solta tem fundo de destaque, colado é texto quieto.
+/// Pílula de seletor do compositor: 26 de altura; respeita `composer_pills: "ghost"` (sem caixa/borda em repouso,
+/// mantendo o hover) e, fora dele, usa destaque suave na caixa solta e contorno a 3:1 nos temas novos.
 pub fn pill_button(id: impl Into<ElementId>, cx: &App) -> Button {
-    let fill = if theme::is_floating() { theme::accent_dim() } else { transparent_black() };
+    let ghost = appearance::get().composer_pills == appearance::ComposerPills::Ghost;
+    let fill = if !ghost && theme::is_floating() { theme::accent_dim() } else { transparent_black() };
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(fill).foreground(theme::text())
         .hover(theme::hover()).active(theme::hover()))
         .bg(fill).h(px(26.)).px(px(8.)).rounded(px(6.)).text_size(px(12.5))
+        .when(!ghost && !theme::legacy(), |el| el.border_1().border_color(theme::control_border()))
 }
 
 /// Tecla de atalho mostrada ao lado de uma ação.
@@ -894,9 +1049,9 @@ pub fn meter(pct: f64) -> AnyElement {
         .into_any_element()
 }
 
-/// Anel de uso do rodapé (caixa de 16 px, anel de 14, traço 2), com a cor do `meter`. Só quads: o `PathBuilder` soma
-/// alfa na janela transparente. O trilho é um quad só de borda, na tinta do texto para aparecer sobre qualquer fundo; o
-/// arco, pontos redondos opacos que se cobrem. Sem dado, só o trilho.
+/// Anel de uso do rodapé (caixa de 16 px, anel de 14, traço 2), com a cor do `meter`. O trilho é um quad SDF só de
+/// borda na tinta do texto; o arco usa `PathBuilder::stroke` com ponta redonda (ou quad SDF quando fecha a volta)
+/// para antialiasing contínuo sem serrilhado. Sem dado, só o trilho.
 pub fn ring(pct: Option<f64>) -> AnyElement { ring_sized(pct, 16., 14., 2.) }
 
 /// O mesmo anel em outra medida: `side` é a caixa, `diameter` o anel e `stroke` o traço.
@@ -920,22 +1075,54 @@ pub fn progress_ring(id: impl Into<ElementId>, share: Option<f32>, side: f32, st
     }
 }
 
-/// O trilho e o arco `(início em voltas, fração, cor)`.
-fn ring_canvas(side: f32, diameter: f32, stroke: f32, arc: Option<(f32, f32, Hsla)>) -> Div {
-    let track = theme::text().opacity(0.16);
-    div().size(px(side)).flex_shrink_0().child(canvas(|_, _, _| (), move |bounds, _, window, _| {
-        let ring = Bounds::centered_at(bounds.center(), size(px(diameter), px(diameter)));
-        window.paint_quad(outline(ring, track, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
-        let Some((start, share, color)) = arc.filter(|(_, share, _)| *share > 0.) else { return };
-        let (center, radius) = (bounds.center(), (diameter - stroke) / 2.);
-        // Um ponto a cada meio pixel de arco, do topo em sentido horário.
-        let steps = (std::f32::consts::TAU * radius * share / 0.5).ceil().max(1.) as usize;
-        for step in 0..=steps {
-            let angle = std::f32::consts::TAU * (start + share * step as f32 / steps as f32) - std::f32::consts::FRAC_PI_2;
-            let at = point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
-            window.paint_quad(fill(Bounds::centered_at(at, size(px(stroke), px(stroke))), color).corner_radii(px(stroke / 2.)));
+/// O trilho e os arcos `(início em voltas, fração, cor)`, na ordem: cada um cobre a ponta do anterior.
+pub(crate) fn ring_canvas(side: f32, diameter: f32, stroke: f32, arcs: impl IntoIterator<Item = (f32, f32, Hsla)>) -> Div {
+    let arcs: Vec<_> = arcs.into_iter().collect();
+    div().size(px(side)).flex_shrink_0()
+        .child(canvas(|_, _, _| (), move |bounds, _, window, _| paint_ring(bounds, diameter, stroke, &arcs, window)).size_full())
+}
+
+/// O anel do `ring_canvas` no centro de `bounds`, para quem pinta vários anéis no mesmo canvas.
+pub(crate) fn paint_ring(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, arcs: &[(f32, f32, Hsla)], window: &mut Window) {
+    paint_ring_on(bounds, diameter, stroke, theme::text().opacity(0.16), arcs, window);
+}
+
+/// O mesmo anel com outro trilho: os anéis das faixas usam um trilho mais apagado que o cinza do resto do PC.
+pub(crate) fn paint_ring_on(bounds: Bounds<Pixels>, diameter: f32, stroke: f32, track: Hsla, arcs: &[(f32, f32, Hsla)], window: &mut Window) {
+    let ring = Bounds::centered_at(bounds.center(), size(px(diameter), px(diameter)));
+    window.paint_quad(outline(ring, track, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
+    let (center, radius) = (bounds.center(), (diameter - stroke) / 2.);
+    if theme::before_themes() {
+        for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {
+            // Um ponto a cada meio pixel de arco, do topo em sentido horário.
+            let steps = (std::f32::consts::TAU * radius * share / 0.5).ceil().max(1.) as usize;
+            for step in 0..=steps {
+                let angle = std::f32::consts::TAU * (start + share * step as f32 / steps as f32) - std::f32::consts::FRAC_PI_2;
+                let at = point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()));
+                window.paint_quad(fill(Bounds::centered_at(at, size(px(stroke), px(stroke))), color).corner_radii(px(stroke / 2.)));
+            }
         }
-    }).size_full())
+        return;
+    }
+    if radius <= 0. { return; }
+    let options = StrokeOptions::default().with_line_width(stroke).with_line_cap(LineCap::Round);
+    for &(start, share, color) in arcs.iter().filter(|(_, share, _)| *share > 0.) {
+        let share = share.min(1.);
+        if share >= 0.999 {
+            window.paint_quad(outline(ring, color, BorderStyle::Solid).border_widths(px(stroke)).corner_radii(px(diameter / 2.)));
+            continue;
+        }
+        // Arco único vetorizado do topo em sentido horário: antialiasing contínuo de GPU, sem carimbar micro-quads.
+        let at = |frac: f32| {
+            let angle = std::f32::consts::TAU * frac - std::f32::consts::FRAC_PI_2;
+            point(center.x + px(radius * angle.cos()), center.y + px(radius * angle.sin()))
+        };
+        let steps = (share * 96.).ceil().max(3.) as usize;
+        let mut path = PathBuilder::stroke(px(stroke)).with_style(PathStyle::Stroke(options));
+        path.move_to(at(start));
+        for step in 1..=steps { path.line_to(at(start + share * step as f32 / steps as f32)); }
+        if let Ok(path) = path.build() { window.paint_path(path, color); }
+    }
 }
 
 fn meter_color(pct: f64) -> Hsla {
@@ -966,6 +1153,14 @@ mod tests {
     use super::*;
     // O glob pode trazer o `test` da gpui, que colide com o atributo padrão; o nome explícito vence o glob.
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_antenna_swings_to_each_side_and_comes_back_upright() {
+        assert_eq!(antenna_angle(0.), 0.);
+        assert!((antenna_angle(0.25) - 15.).abs() < 1e-3);
+        assert!(antenna_angle(0.5).abs() < 1e-3);
+        assert!((antenna_angle(0.75) + 15.).abs() < 1e-3);
+    }
 
     #[test]
     fn avatar_shows_the_agent_behind_the_engine_and_the_app_states() {

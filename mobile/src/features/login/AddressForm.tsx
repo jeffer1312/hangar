@@ -9,7 +9,7 @@ import { signInAtAddress } from './addressSignIn';
 import { useServers } from '../../stores/servers';
 import { tailscaleFailure } from '../machines/api';
 import { verifyLoginMachine } from '../machines/loginMachine';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Endereço e token, ou endereço com usuário e senha de sincronização: o caminho de quem já sabe a máquina. */
 export function AddressForm({ base: initialBase = '', token: initialToken = '' }: { base?: string; token?: string }) {

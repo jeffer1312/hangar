@@ -1,15 +1,19 @@
-//! Sair, morrer e renomear em grupo entre máquinas (sidecar com `fed`). A máquina do membro grava
+//! Sair, morrer, renomear e mudar de máquina em grupo entre máquinas (sidecar com `fed`). A máquina do membro grava
 //! na hora e põe o `Leave`/`Rename` na fila no mesmo passo, sob o lock, sem esperar a dona; a dona
 //! aplica (`remove_members`) e, quando sobra uma máquina só com membros, dissolve: o registro sai e
 //! a máquina que ficou fica com grupo local comum, mesmo gid, com os pares de fora que já tinha.
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::federation::{Refusal, need_server_id, of, read, remove_members, restore_tags, store_refusal};
+use super::exit::segment;
+use super::federation::{JoinAsk, Refusal, need_server_id, no, of, owner_join, read, remove_members, restore_tags, store_refusal};
 use super::local::{self, Snapshot, is_remote};
 use super::model::{Fed, GroupRecord, Member, PROTOCOL, Sidecar};
-use super::outbox::{Fan, Outbox, OutboxItem, fan_out, remote_servers};
+use super::outbox::{Fan, MOVE_PENDING, Outbox, OutboxItem, fan_out, remote_servers};
+use super::peers::PeerError;
 use super::routes::{PREFIX, outside_addresses};
 use super::service::{GroupError, GroupService, apply, restore_logged};
 use super::store::{PairDir, StoreError};
@@ -140,6 +144,198 @@ fn owner_rename(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, from: &Memb
     }
     outbox.enqueue(fan_out(remote_servers(&record, me), gid, record.version, me, Fan::Push)).map_err(store_refusal)?;
     Ok(record.version)
+}
+
+// --- mudança de máquina ----------------------------------------------------------------------
+
+/// A sessão `name` daqui continua em `to`, já aberta lá: no grupo, `me::name` vira `to::name`, com os
+/// vínculos. `None` = sem grupo. Grupo só desta máquina entra antes no grupo entre máquinas pela entrada
+/// de sempre (`owner_join`), com a dona aqui.
+pub async fn move_member(st: &Arc<AppState>, groups: &Arc<GroupService>, name: &str, to: &str) -> Option<Result<(), GroupError>> {
+    let link = match groups.link(name).await { Ok(link) => link?, Err(error) => return Some(Err(error)) };
+    let me = groups.server_id().to_owned();
+    if let Err(r) = need_server_id(&me) { return Some(Err(refused(r))); }
+    if link.orq {
+        return Some(Err(refused(no(StatusCode::CONFLICT, "erro_grupo_orq_entre_maquinas", "grupo de orquestração não se estende a outra máquina", json!({})))));
+    }
+    let from = Member::new(&me, name, "");
+    Some(match link.fed.clone() {
+        Some(fed) if fed.owner != me => enqueue_move(st, groups, name, to, fed.owner).await,
+        Some(_) => apply_move(st, groups, &link.gid, from, to).await.map(drop).map_err(refused),
+        None => match local_join_ask(groups, &me, name, to, &link).await {
+            Ok(ask) => match owner_join(st, groups, ask, None).await {
+                Ok(_) => apply_move(st, groups, &link.gid, from, to).await.map(drop).map_err(refused),
+                Err(r) => Err(refused(r)),
+            },
+            Err(error) => Err(error),
+        },
+    })
+}
+
+/// A entrada de `to::name` no grupo local de `link`, com os vínculos de filha daqui já apontando para lá:
+/// sem eles no registro, a máquina nova não saberia das filhas que ficam.
+async fn local_join_ask(groups: &GroupService, me: &str, name: &str, to: &str, link: &Sidecar) -> Result<JoinAsk, GroupError> {
+    let key = |n: &str| if n == name { Member::new(to, n, "").key() } else { Member::new(me, n, "").key() };
+    let mut links = BTreeMap::new();
+    for peer in std::iter::once(name).chain(link.peers.iter().map(String::as_str).filter(|p| !is_remote(p))) {
+        let s = if peer == name { Some(link.clone()) } else { groups.link(peer).await? };
+        if let Some(parent) = s.as_ref().and_then(Sidecar::linked_parent).filter(|p| !is_remote(p)) { links.insert(key(peer), key(parent)); }
+    }
+    let provider = link.harness.get(name).cloned().unwrap_or_default();
+    Ok(JoinAsk { gid: link.gid.clone(), members: vec![Member::new(to, name, &provider)], task: String::new(), replace_task: false,
+        expected: BTreeMap::new(), links })
+}
+
+/// Na participante: a sessão sai daqui e os companheiros daqui já a veem em `to`; o `Move` vai à dona no
+/// mesmo passo. Fila que recusa desfaz o disco.
+async fn enqueue_move(st: &AppState, groups: &GroupService, name: &str, to: &str, owner: String) -> Result<(), GroupError> {
+    let me = groups.server_id().to_owned();
+    let outbox = of(st, groups).await.map_err(refused)?.outbox().clone();
+    let (dir, name, to) = (groups.dir(), name.to_owned(), to.to_owned());
+    let done = groups.locked(blocking(move || -> Result<(), GroupError> {
+        let Some(link) = read(&dir, &name) else { return Ok(()) };
+        let new_view = Member::new(&to, &name, "").view(&me);
+        let writes: Vec<(String, Sidecar)> = link.peers.iter().filter(|p| !is_remote(p))
+            .filter_map(|p| read(&dir, p).filter(|s| s.gid == link.gid).map(|mut s| { retarget(&mut s, &name, &new_view); (p.clone(), s) }))
+            .collect();
+        let before: Snapshot = std::iter::once(name.clone()).chain(writes.iter().map(|(n, _)| n.clone())).map(|n| { let s = read(&dir, &n); (n, s) }).collect();
+        let since = link.fed.as_ref().map_or(0, |f| f.version);
+        let item = OutboxItem::Move { owner, gid: link.gid.clone(), member: name.clone(), from: me, to, since };
+        apply_and_enqueue(&dir, &outbox, std::slice::from_ref(&name), &writes, &before, Some(item), "machine_move")
+    })).await.and_then(|r| r);
+    if done.is_ok() { groups.changed(); }
+    done
+}
+
+/// `old` passa a ser `new` em tudo que o sidecar aponta, sem repetir quem já estava lá.
+fn retarget(s: &mut Sidecar, old: &str, new: &str) {
+    for p in s.peers.iter_mut().chain(s.linked_children.iter_mut()).chain(s.linked_by.iter_mut()).chain(s.lead.iter_mut()).filter(|p| p.as_str() == old) {
+        *p = new.to_owned();
+    }
+    let mut seen = HashSet::new();
+    s.peers.retain(|p| seen.insert(p.clone()));
+    seen.clear();
+    s.linked_children.retain(|p| seen.insert(p.clone()));
+    if let Some(provider) = s.harness.remove(old) { s.harness.insert(new.to_owned(), provider); }
+}
+
+/// `owner_move` sob o lock e, com todos os membros numa máquina só, a dissolução, como na saída.
+async fn apply_move(st: &AppState, groups: &GroupService, gid: &str, from: Member, to: &str) -> Result<u64, Refusal> {
+    let me = groups.server_id().to_owned();
+    need_server_id(&me)?;
+    let outbox = of(st, groups).await?.outbox().clone();
+    let gone = from.server.clone();
+    let (dir, g, t) = (groups.dir(), gid.to_owned(), to.to_owned());
+    let record = groups.locked(blocking(move || owner_move(&dir, &outbox, &me, &g, &from, &t))).await.map_err(store_refusal)??;
+    groups.changed();
+    let Some(record) = record else { return Ok(0) };
+    if machines(&record) <= 1 {
+        let dropped = dissolve(st, groups, gid, BTreeSet::from([gone]), "machine_move").await?;
+        tell_dropped(st, &dropped).await;
+    }
+    Ok(record.version)
+}
+
+/// `op: move` na dona.
+pub async fn move_op(st: &AppState, groups: &GroupService, gid: &str, origin: &str, name: &str, to: &str) -> Result<Value, Refusal> {
+    let version = apply_move(st, groups, gid, Member::new(origin, name, ""), to).await?;
+    Ok(json!({"protocol": PROTOCOL, "version": version}))
+}
+
+/// Na dona: `from` passou a viver em `to` com o mesmo nome. Troca o membro e os vínculos do registro,
+/// reescreve os sidecars daqui, cria o de quem chega quando `to` é esta máquina e apaga o de quem saiu
+/// daqui; `to` recebe o membro em `joining` e a máquina velha o envio que tira o sidecar dela. Só vale
+/// com `from` ainda membro: já em `to` (repetido), ou fora do grupo, nada muda; o mesmo nome noutra
+/// máquina é a mudança anterior que ainda não chegou, e a recusa `MOVE_PENDING` deixa o item na fila.
+/// Devolve o registro depois da troca; `None` sem registro desta dona. Falha desfaz o disco.
+fn owner_move(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, from: &Member, to: &str) -> Result<Option<GroupRecord>, Refusal> {
+    let Some(mut record) = dir.record(gid).map_err(store_refusal)?.filter(|r| r.owner == me) else { return Ok(None) };
+    if from.server == to { return Ok(Some(record)) }
+    let Some(at) = record.members.iter().position(|m| m.same(from)) else {
+        // ponytail: sessões homônimas em máquinas diferentes do mesmo grupo passam por mudança pendente.
+        let elsewhere = record.members.iter().find(|m| m.name == from.name && m.server != to).map(|m| m.server.clone());
+        return match elsewhere {
+            Some(server) => Err(no(StatusCode::CONFLICT, MOVE_PENDING, "a mudança anterior desta sessão ainda não chegou à dona",
+                json!({"membro": from.key(), "em": server}))),
+            None => Ok(Some(record)),
+        };
+    };
+    let before_record = record.clone();
+    let moved = Member { server: to.to_owned(), ..record.members[at].clone() };
+    // Já membro em `to`: o grupo local acabou de entrar pela entrada federada, e só o de cá sai.
+    if record.members.iter().any(|m| m.same(&moved)) { record.members.remove(at); } else { record.members[at] = moved.clone(); }
+    let (old_key, new_key) = (from.key(), moved.key());
+    let rekey = |k: String| if k == old_key { new_key.clone() } else { k };
+    record.links = std::mem::take(&mut record.links).into_iter().map(|(c, p)| (rekey(c), rekey(p))).collect();
+    record.version += 1;
+    let (old_view, new_view) = (from.view(me), moved.view(me));
+    let mut clears = Vec::new();
+    let mut writes = Vec::new();
+    let mut before = Snapshot::new();
+    if from.server == me && let Some(s) = read(dir, &from.name).filter(|s| s.gid == gid) {
+        before.insert(from.name.clone(), Some(s));
+        clears.push(from.name.clone());
+    }
+    for m in record.members.iter().filter(|m| m.server == me) {
+        let old = read(dir, &m.name);
+        let mut s = match &old {
+            Some(s) if s.gid == gid => s.clone(),
+            None if m.same(&moved) => arriving(dir, me, &record, &moved),
+            Some(_) if m.same(&moved) => return Err(no(StatusCode::CONFLICT, "erro_grupo_mudou", &format!("'{}' já está em outro grupo", m.name), json!({"membro": m.name}))),
+            _ => continue,
+        };
+        retarget(&mut s, &old_view, &new_view);
+        s.fed = Some(Fed { owner: me.into(), local: true, version: record.version });
+        before.insert(m.name.clone(), old);
+        writes.push((m.name.clone(), s));
+    }
+    let mut servers = remote_servers(&record, me);
+    if from.server != me { servers.insert(from.server.clone()); }
+    let mut items = fan_out(servers, gid, record.version, me, Fan::Push);
+    for item in &mut items {
+        if let OutboxItem::Push { server, joining, .. } = item && *server == moved.server { joining.push(moved.name.clone()); }
+    }
+    // Sidecars antes do registro: a fila reenvia o `Move` que falhou, e o registro velho o aplica de novo.
+    let done = apply(dir, &clears, &writes, "machine_move").map_err(store_refusal)
+        .and_then(|()| dir.write_record(&record).map_err(store_refusal))
+        .and_then(|()| outbox.enqueue(items).map_err(store_refusal));
+    if let Err(refusal) = done {
+        restore_logged(dir, &before);
+        if let Err(error) = dir.write_record(&before_record) {
+            tracing::error!(code = "groups_restore_failed", %gid, error = &error as &dyn std::error::Error, "groups: o registro do grupo não voltou depois da mudança de máquina que falhou");
+        }
+        return Err(refusal);
+    }
+    Ok(Some(record))
+}
+
+/// O sidecar de quem chega à dona: o grupo, a etiqueta e os vínculos do registro.
+fn arriving(dir: &PairDir, me: &str, record: &GroupRecord, member: &Member) -> Sidecar {
+    let key = member.key();
+    let view = |k: &str| Member::parse(me, k).view(me);
+    let mut s = Sidecar {
+        peers: record.members.iter().filter(|m| !m.same(member)).map(|m| m.view(me)).collect(),
+        task: Some(record.task.clone()), gid: record.gid.clone(),
+        harness: record.members.iter().filter(|m| !m.provider.is_empty()).map(|m| (m.view(me), m.provider.clone())).collect(),
+        linked_by: record.links.get(&key).map(|p| view(p)),
+        linked_children: record.links.iter().filter(|(_, p)| **p == key).map(|(c, _)| view(c)).collect(),
+        tag: dir.group_tag(&record.gid).ok().flatten(),
+        ..Sidecar::default()
+    };
+    s.drop_stale_links();
+    s
+}
+
+/// A dona do grupo de `name` aplica o `Move`: a antiga recusaria o item, e o grupo ficaria com o membro
+/// na máquina velha. Sem grupo, grupo só daqui ou dona aqui: sim. `Err` = não deu para perguntar.
+pub async fn owner_supports_move(st: &AppState, groups: &GroupService, name: &str) -> Result<bool, GroupError> {
+    let Some(link) = groups.link(name).await? else { return Ok(true) };
+    let Some(owner) = link.fed.map(|f| f.owner).filter(|o| *o != groups.server_id()) else { return Ok(true) };
+    match st.peers.call_group(&owner, reqwest::Method::GET, &format!("/api/groups/{}?with=move", segment(&link.gid)), None).await {
+        Ok(answer) => Ok(answer["move"] == true),
+        Err(PeerError::OldVersion) => Ok(false),
+        Err(error) => Err(io_error(error.text(&owner))),
+    }
 }
 
 /// `op: leave` na dona: `member` de `origin` saiu. Repetido ou de grupo que não existe mais: nada muda.
@@ -275,5 +471,96 @@ mod tests {
         assert_eq!(dir.group_tag("g").unwrap(), Some(tag), "a etiqueta volta com o registro");
         assert_eq!(read(&dir, "s0").and_then(|s| s.fed), fed);
         assert!(outbox.pending().is_empty());
+    }
+
+    fn fed_sidecar(peers: &[&str], version: u64, owner: &str) -> Sidecar {
+        Sidecar { peers: peers.iter().map(|p| (*p).to_owned()).collect(), gid: "g".into(),
+            fed: Some(Fed { owner: owner.into(), local: true, version }), ..Sidecar::default() }
+    }
+
+    fn move_ok(dir: &PairDir, outbox: &Outbox, me: &str) -> Option<GroupRecord> {
+        owner_move(dir, outbox, me, "g", &Member::new("casa", "s0", ""), "lab").unwrap_or_else(|Refusal(status, body)| panic!("{status} {body}"))
+    }
+
+    fn joining_of(outbox: &Outbox, to: &str) -> Option<Vec<String>> {
+        outbox.pending().into_iter().find_map(|i| match i { OutboxItem::Push { server, joining, .. } if server == to => Some(joining), _ => None })
+    }
+
+    /// Na dona que fica: o pai muda para `lab`; o registro, o vínculo e a filha daqui apontam para
+    /// `lab::s0`, o sidecar dele sai daqui e `lab` o recebe como membro novo.
+    #[tokio::test]
+    async fn move_at_the_owner_retargets_members_and_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = PairDir::new(tmp.path().to_path_buf(), tmp.path().join("archive"));
+        let record = GroupRecord { protocol: PROTOCOL, gid: "g".into(), owner: "casa".into(), version: 3, task: "t".into(),
+            members: vec![Member::new("casa", "s0", "claude"), Member::new("casa", "s1", "codex"), Member::new("vm", "s2", "claude")],
+            outside: Vec::new(), links: [("casa::s1".to_owned(), "casa::s0".to_owned())].into() };
+        dir.write_record(&record).unwrap();
+        dir.write_sidecar("s0", &Sidecar { linked_children: vec!["s1".into()], ..fed_sidecar(&["s1", "vm::s2"], 3, "casa") }).unwrap();
+        dir.write_sidecar("s1", &Sidecar { linked_by: Some("s0".into()), ..fed_sidecar(&["s0", "vm::s2"], 3, "casa") }).unwrap();
+        let outbox = Outbox::open(tmp.path().join("groups"), std::sync::Arc::new(Down)).unwrap();
+        let after = move_ok(&dir, &outbox, "casa").expect("registro desta dona");
+        let mut keys: Vec<String> = after.members.iter().map(Member::key).collect();
+        keys.sort();
+        assert_eq!(keys, ["casa::s1", "lab::s0", "vm::s2"]);
+        assert_eq!(after.members.iter().find(|m| m.name == "s0").unwrap().provider, "claude", "o provedor vai junto");
+        assert_eq!(after.links, [("casa::s1".to_owned(), "lab::s0".to_owned())].into());
+        assert_eq!((after.version, dir.record("g").unwrap()), (4, Some(after.clone())));
+        assert_eq!(read(&dir, "s0"), None, "a sessão não vive mais aqui");
+        let s1 = read(&dir, "s1").unwrap();
+        assert_eq!((s1.peers.clone(), s1.linked_by.clone()), (vec!["lab::s0".to_owned(), "vm::s2".to_owned()], Some("lab::s0".to_owned())));
+        assert_eq!(s1.fed.unwrap().version, 4);
+        assert_eq!(joining_of(&outbox, "lab"), Some(vec!["s0".to_owned()]), "lab cria o sidecar dela");
+        assert_eq!(joining_of(&outbox, "vm"), Some(Vec::new()));
+        // Repetido (a fila reenvia): nada muda.
+        let again = move_ok(&dir, &outbox, "casa").unwrap();
+        assert_eq!(again.version, 4);
+    }
+
+    /// Duas mudanças da mesma sessão (casa → lab → vm) com a segunda chegando primeiro: a dona recusa
+    /// com a recusa que fica na fila, aplica a primeira e depois a segunda, e a sessão termina em vm.
+    #[tokio::test]
+    async fn a_move_ahead_of_the_previous_one_waits_in_the_queue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = PairDir::new(tmp.path().to_path_buf(), tmp.path().join("archive"));
+        let record = GroupRecord { protocol: PROTOCOL, gid: "g".into(), owner: "vm".into(), version: 2, task: String::new(),
+            members: vec![Member::new("vm", "s1", "claude"), Member::new("casa", "s0", "claude")], outside: Vec::new(), links: Default::default() };
+        dir.write_record(&record).unwrap();
+        dir.write_sidecar("s1", &fed_sidecar(&["casa::s0"], 2, "vm")).unwrap();
+        let outbox = Outbox::open(tmp.path().join("groups"), std::sync::Arc::new(Down)).unwrap();
+        let second = owner_move(&dir, &outbox, "vm", "g", &Member::new("lab", "s0", ""), "vm");
+        let Err(Refusal(status, body)) = second else { panic!("a segunda mudança não pode valer antes da primeira") };
+        assert_eq!((status.as_u16(), body["detail"]["code"].clone()), (409, json!(MOVE_PENDING)));
+        let refusal = PeerError::Refused { status: 409, detail: body["detail"].clone() };
+        assert_eq!(crate::groups::outbox::verdict(&refusal), crate::groups::outbox::Verdict::Retry, "fica na fila");
+        assert_eq!(dir.record("g").unwrap(), Some(record));
+        owner_move(&dir, &outbox, "vm", "g", &Member::new("casa", "s0", ""), "lab").ok().flatten().expect("a primeira vale");
+        let after = owner_move(&dir, &outbox, "vm", "g", &Member::new("lab", "s0", ""), "vm").ok().flatten().expect("a segunda vale depois");
+        let mut keys: Vec<String> = after.members.iter().map(Member::key).collect();
+        keys.sort();
+        assert_eq!(keys, ["vm::s0", "vm::s1"]);
+        assert_eq!(read(&dir, "s0").map(|s| s.peers), Some(vec!["s1".to_owned()]));
+    }
+
+    /// A dona é a máquina nova: o sidecar de quem chega nasce aqui com os vínculos do registro, e a
+    /// máquina velha recebe o envio que tira o dela.
+    #[tokio::test]
+    async fn move_into_the_owner_creates_the_arriving_sidecar() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = PairDir::new(tmp.path().to_path_buf(), tmp.path().join("archive"));
+        let record = GroupRecord { protocol: PROTOCOL, gid: "g".into(), owner: "lab".into(), version: 5, task: "t".into(),
+            members: vec![Member::new("casa", "s0", "claude"), Member::new("casa", "s1", "codex"), Member::new("lab", "s2", "claude")],
+            outside: Vec::new(), links: [("casa::s1".to_owned(), "casa::s0".to_owned())].into() };
+        dir.write_record(&record).unwrap();
+        dir.write_sidecar("s2", &fed_sidecar(&["casa::s0", "casa::s1"], 5, "lab")).unwrap();
+        let outbox = Outbox::open(tmp.path().join("groups"), std::sync::Arc::new(Down)).unwrap();
+        move_ok(&dir, &outbox, "lab").unwrap();
+        let s0 = read(&dir, "s0").expect("quem chega ganha sidecar");
+        assert_eq!((s0.peers.clone(), s0.linked_children.clone(), s0.task.clone()),
+            (vec!["casa::s1".to_owned(), "s2".to_owned()], vec!["casa::s1".to_owned()], Some("t".to_owned())));
+        assert_eq!(s0.fed, Some(Fed { owner: "lab".into(), local: true, version: 6 }));
+        assert_eq!(s0.harness.get("casa::s1").map(String::as_str), Some("codex"));
+        assert_eq!(read(&dir, "s2").unwrap().peers, ["s0", "casa::s1"]);
+        assert_eq!(joining_of(&outbox, "casa"), Some(Vec::new()), "casa refaz os sidecars dela sem s0");
     }
 }

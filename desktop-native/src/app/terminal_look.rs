@@ -100,7 +100,7 @@ fn terminal_thinking_text(view: &Entity<TextViewState>, cx: &App) -> Div {
     let dim = theme::muted();
     div().flex().items_start().gap(px(chrome::THINKING_GAP)).pl(px(INDENT - 8.)).text_color(dim)
         .child(div().flex_none().h(px(conversation_line(false))).flex().items_center()
-            .child(chrome::small_icon(IconName::Brain, chrome::THINKING_ICON, dim)))
+            .child(chrome::small_icon(IconName::Brain, chrome::THINKING_ICON, theme::accent_text())))
         .child(div().flex_1().min_w_0()
             // Conversa nova: o rótulo diz que o texto cinza é o raciocínio, não a resposta.
             .when(crate::appearance::conversation_beta(), |el| el.child(div().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD)
@@ -116,7 +116,7 @@ fn terminal_thinking_fold(key: String, summary: String,
         .accessibility_label(format!("{}: {summary}", tr("thinking")))
         .child(div().w_full().flex().items_center().gap(px(chrome::THINKING_GAP)).pl(px(INDENT - 8.)).text_color(dim)
             .child(div().flex_none().h(px(conversation_line(false))).flex().items_center()
-                .child(chrome::small_icon(IconName::Brain, chrome::THINKING_ICON, dim)))
+                .child(chrome::small_icon(IconName::Brain, chrome::THINKING_ICON, theme::accent_text())))
             .child(div().flex_1().min_w_0().truncate().italic().child(summary)))
         .on_click(on_click).into_any_element()
 }

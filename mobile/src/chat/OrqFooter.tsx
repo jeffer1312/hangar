@@ -2,7 +2,7 @@ import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { Icon } from '../ui/Icon';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O orquestrador não recebe mensagem: no lugar do compositor fica o caminho até quem recebe.
 // Sem árbitro registrado o botão fica desligado, como no web e no nativo, para a tela não

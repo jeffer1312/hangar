@@ -223,7 +223,7 @@ impl<T: Clone> Presence<T> {
 
 /// Painel do compositor e a cópia do que ele mostra.
 #[derive(Clone)]
-enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Voice, Machines, Artifacts, WorktreeCleanup }
+enum Floating { Controls(super::controls::Open), Commands, Recent(Recent), NewChat(super::create::Menu), Usage, Context, Hangar, Health, Voice, Machines, Artifacts, WorktreeCleanup }
 
 impl Hangar {
     fn floating(&self) -> Option<Floating> {
@@ -234,8 +234,10 @@ impl Hangar {
         if self.accounts.card && self.accounts.card_top { return Some(Floating::Usage); }
         // A lista do chip "N no Hangar" também vale em qualquer tela: o chip mora na barra de sessões.
         if self.hangar_open { return Some(Floating::Hangar); }
+        // O popover de saúde também: o ícone mora na barra de sessões ou, com abas, na barra do topo.
+        if self.health_open { return Some(Floating::Health); }
         if self.machines_tray.open && appearance::get().navigation.tabs() && !page && self.costs.view.is_none()
-            && self.worktrees.view.is_none() && self.reviews.view.is_none() && !self.files_expanded() { return Some(Floating::Machines); }
+            && self.worktrees.view.is_none() && self.reviews.view.is_none() && !self.main_expanded() { return Some(Floating::Machines); }
         // O painel da voz também: a pílula mora na barra do topo. Sem a pílula, não há onde prendê-lo.
         if self.voice.open && (self.voice.enabled || self.voice.call.is_some()) { return Some(Floating::Voice); }
         if let Some(menu) = self.new_chat_folders.get().filter(|_| !page && self.selected.is_none() && self.api.is_some()) {
@@ -255,11 +257,14 @@ impl Hangar {
     /// Fecha o painel aberto sobre o compositor; diz se havia um.
     pub(super) fn close_popups(&mut self) -> bool {
         let folders = self.new_chat_folders.replace(None).is_some();
+        let picker = self.pair_access.close();
         let open = folders || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
-            || self.hangar_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open;
+            || self.hangar_open || self.health_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open
+            || picker;
         self.worktrees.cleanup_open = false;
         self.close_controls();
         self.hangar_open = false;
+        self.health_open = false;
         self.machines_tray.open = false;
         self.artifacts.open = false;
         self.voice.open = false;
@@ -286,6 +291,8 @@ impl Hangar {
         let filling = card && !still && self.accounts.card_since.is_some_and(|at| at.elapsed() < motion::BAR_FILL.total());
         if visible < 1. || filling { motion::request_frame(window, cx); }
         let mut placement = Placement::Bottom;
+        // O de saúde ganha a largura do trilho das máquinas quando há mais de uma.
+        let health_wide = matches!(shown, Floating::Health) && self.health_wide();
         let (anchor, align, narrow, content) = match shown {
             Floating::WorktreeCleanup => ("topbar-worktree-cleanup".to_owned(), Align::End, true, self.render_worktree_cleanup_panel(cx)),
             Floating::Controls(open) => (open.anchor(), Align::End, true, self.render_ctl_panel_for(open, window, cx)),
@@ -294,6 +301,7 @@ impl Hangar {
                 Some(self.render_usage_card(window, cx))),
             Floating::Context => ("composer-ctx".to_owned(), Align::End, true, Some(self.render_context_card())),
             Floating::Hangar => ("hangar-chip".to_owned(), Align::Start, true, Some(self.render_hangar_popover(window, cx))),
+            Floating::Health => (crate::tour::anchors::HEALTH_ICON.to_owned(), Align::Start, true, Some(self.render_health_popover(window, cx))),
             Floating::Artifacts => {
                 placement = Placement::Top;
                 ("artifacts-toggle".to_owned(), Align::Start, true, Some(self.render_artifacts_panel(window, cx)))
@@ -324,10 +332,11 @@ impl Hangar {
         let trigger = anchor_bounds(&anchor)?;
         // O seletor de modelos tem trilho, lista e coluna de raciocínio lado a lado: mais largo que os outros.
         let picker = anchor == "ctl-model" || anchor == "new-chat-model";
-        let surface = chrome::popover(content?, narrow && !card && !picker && anchor != "machines-tray-toggle");
+        let surface = chrome::popover(content?, narrow && !card && !picker && !health_wide && anchor != "machines-tray-toggle");
         // O de contas é mais largo que os outros: o email inteiro e o reset semanal cabem na linha.
         let surface = if card { div().w(px(480.)).child(surface).into_any_element() }
             else if picker { div().w(px(720.)).max_w(window.viewport_size().width - px(16.)).child(surface).into_any_element() }
+            else if health_wide { div().w(px(super::status::HEALTH_WIDE_WIDTH)).child(surface).into_any_element() }
             else if narrow { surface } else { div().w(trigger.size.width).child(surface).into_any_element() };
         let dismiss = cx.listener(|this, _: &MouseDownEvent, _, cx| {
             this.close_popups();

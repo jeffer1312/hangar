@@ -6,7 +6,7 @@ import { reviewNeedsAttention, type ReviewSummary } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
 import { Chip, type Tone } from '../../ui/Chip';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function pipelineText(state: string | null): string {
   const labels: Record<string, () => string> = { success: m.native_review_pipeline_success, failed: m.native_review_pipeline_failed,

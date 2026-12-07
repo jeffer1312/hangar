@@ -24,6 +24,13 @@ impl Fixture {
         Self::surface(false).await
     }
     async fn surface(connect: bool) -> Self {
+        Self::build(connect, None).await
+    }
+    /// Com sessões vivas no runtime e a conversa atual de cada uma dita pela descoberta.
+    async fn with_runtime(runtime: Arc<hangar_server::runtime::gateway::RuntimeRegistry>, conversation: &'static str) -> Self {
+        Self::build(false, Some((runtime, conversation))).await
+    }
+    async fn build(connect: bool, runtime: Option<(Arc<hangar_server::runtime::gateway::RuntimeRegistry>, &'static str)>) -> Self {
         let home = tempfile::tempdir().unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -44,6 +51,10 @@ impl Fixture {
             ]
             .into(),
         ));
+        if let Some((runtime, conversation)) = runtime {
+            state.side.locate = Arc::new(CurrentConversation(conversation));
+            assert!(state.state.runtime.set(runtime).is_ok());
+        }
         let token = if connect {
             let store =
                 hangar_server::connect::devices::Store::new(home.path().join("devices"), None);
@@ -239,6 +250,53 @@ async fn scheduled_routes_bound_writer_refuses_another_life_before_queueing() {
     )
     .await;
     assert_eq!(status, 200);
+    // A tarefa não para na vida antiga: segue a que atende o nome agora e manda nela.
+    let state = Arc::new(state);
+    let (name, key) = hangar_server::scheduled_tasks::follow(&state, false, "same-name", "previous-life", None)
+        .await
+        .unwrap_or_else(|outcome| panic!("{:?}", outcome.error));
+    assert_eq!((name.as_str(), key.as_str()), ("same-name", "k-same-name"));
+}
+
+/// Sem sessão com o nome nem conversa gravada para retomar, a execução falha sem enviar; o convidado não retoma.
+#[tokio::test]
+async fn scheduled_follow_without_a_session_or_conversation_fails_before_writing() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = crate::session_write_input::registry().await;
+    let mut state = AppState::new(Config {
+        listen: "127.0.0.1:0".parse().unwrap(),
+        internal_secret: "fixture-internal".into(),
+        auth_token: "fixture-owner".into(),
+        log_path: None,
+        trusted: TrustedHosts::parse("127.0.0.1"),
+    });
+    state.accounts = AccountService::new(AccountEnvironment::from_map(
+        [("HOME".into(), directory.path().to_string_lossy().into_owned())].into(),
+    ));
+    assert!(state.state.runtime.set(registry).is_ok());
+    let state = Arc::new(state);
+    for guest in [false, true] {
+        let outcome = hangar_server::scheduled_tasks::follow(&state, guest, "gone", "k-gone", None)
+            .await
+            .unwrap_err();
+        assert_eq!(outcome.status, hangar_scheduled_tasks::Status::Failed, "guest={guest}");
+        assert!(outcome.error.is_some_and(|error| error.contains("não existe")), "guest={guest}");
+    }
+}
+
+/// A edição vincula a vida que atende o nome agora, com a conversa atual, em vez de pedir o destino de novo.
+#[tokio::test]
+async fn scheduled_routes_bind_the_current_life_instead_of_refusing_a_changed_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = crate::session_write_input::registry().await;
+    crate::session_write_input::open_headless(&registry, directory.path(), "same-name", "written").await;
+    let fixture = Fixture::with_runtime(registry, "after-clear").await;
+    let mut input = fixture.input();
+    input["target"] = json!({"kind":"session","name":"same-name","session_key":"previous-life","conversation":"before-clear"});
+    let response = fixture.request(reqwest::Method::POST, "", Some(input)).await;
+    assert_eq!(response.status(), 201);
+    let task: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!(task["target"], json!({"kind":"session","name":"same-name","session_key":"k-same-name","conversation":"after-clear"}));
 }
 
 /// A descoberta diz qual conversa a sessão mostra agora (a do `/clear`, na mesma chave).
@@ -293,6 +351,13 @@ async fn scheduled_routes_bound_writer_refuses_the_conversation_after_clear_in_t
         "Revise.",
     )
     .await;
+    assert_eq!(status, 200);
+    // A tarefa manda sem conferir a conversa gravada: a nova, depois do `/clear`, recebe o pedido.
+    let state = Arc::new(state);
+    let (name, key) = hangar_server::scheduled_tasks::follow(&state, false, "same-name", "k-same-name", Some("before-clear"))
+        .await
+        .unwrap_or_else(|outcome| panic!("{:?}", outcome.error));
+    let (status, _) = hangar_server::session_write::input::write_bound_input(&state, &name, &key, None, "Revise.").await;
     assert_eq!(status, 200);
 }
 

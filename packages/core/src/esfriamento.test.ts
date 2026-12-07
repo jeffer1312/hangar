@@ -19,8 +19,11 @@ describe('servidor desligado', () => {
   });
 
   it('o teste de "Testar e adicionar" nunca é barrado nem deixa marca, nem com marca antiga gravada', () => {
+    vi.useFakeTimers();
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.setSystemTime(fixedNow);
     const dados = new Map([['hangar_servidores_desligados',
-      JSON.stringify({ [SERVIDOR_CANDIDATO]: { failures: 9, retryAt: Date.now() + 1_800_000 } })]]);
+      JSON.stringify({ [SERVIDOR_CANDIDATO]: { failures: 9, retryAt: fixedNow + 1_800_000 } })]]);
     definirArmazem({ getItem: (k) => dados.get(k) ?? null, setItem: (k, v) => { dados.set(k, v); }, removeItem: (k) => { dados.delete(k); } });
     try {
       expect(retryAfterMs(SERVIDOR_CANDIDATO)).toBe(0);
@@ -156,16 +159,16 @@ describe('servidor desligado', () => {
     };
     definirArmazem(falso);
     try {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-06-15T12:00:00Z'));
       registrarFalha('pc');
       expect(guardado.get('hangar_servidores_desligados')).toContain('pc');
       const saved = guardado.get('hangar_servidores_desligados')!;
-      vi.useFakeTimers();
       vi.advanceTimersByTime(1500);
       _limparEsfriamentoParaTestes();          // simula o app subindo de novo…
       guardado.set('hangar_servidores_desligados', saved);
       expect(estaDesligado('pc')).toBe(true);  // …e a marca continua lá
-      expect(retryAfterMs('pc')).toBeGreaterThan(400);
-      expect(retryAfterMs('pc')).toBeLessThanOrEqual(500);
+      expect(retryAfterMs('pc')).toBe(500);
     } finally {
       definirArmazem(null);
     }

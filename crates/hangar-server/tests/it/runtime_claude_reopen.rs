@@ -53,6 +53,8 @@ case "$1" in
     pre=''; [ -f "$S.stubborn" ] && pre='trap "" TERM; ' && rm -f "$S.stubborn"
     # `$S.shell`: o `claude` roda este script (um comando no shell dele).
     run='exec -a claude sleep 120'; [ -f "$S.shell" ] && run="exec -a claude /bin/bash $S.shell"
+    # `$S.dies`: o `claude` sai sozinho com código 1 pouco depois de subir (login vencido), passada a janela de nascimento.
+    [ -f "$S.dies" ] && run="exec -a claude /bin/bash -c 'sleep 1.5; exit 1'"
     env -u CLAUDE_CONFIG_DIR "${{E[@]}}" bash -c "${{pre}}${{run}}" </dev/null >/dev/null 2>&1 &
     pid=$!; for i in $(seq 100); do tr '\0' ' ' < /proc/$pid/cmdline | grep -q '^claude ' && break; sleep 0.01; done
     echo "$4 $pid 1700000100" > "$S"
@@ -80,11 +82,14 @@ case "$1" in
       $'#{{session_name}}\t#{{pane_id}}\t#{{session_created}}') printf '%s\t%%7\t%s\n' "$NAME" "$BORN";;
       '#{{session_name}}'*) printf '%s\t%%7\t%s\t%s\t0\t0\t0\n' "$NAME" "$BORN" "$PID";;
       '#{{pane_pid}}'*) printf '%s\t%s\t%%7\t%s\n' "$PID" "$NAME" "$BORN";;
+      # Com `remain-on-exit`, o pane do processo que saiu fica morto, com a tela.
+      '#{{pane_dead}}'*) if [ -n "$(tr -d '\0' < /proc/$PID/cmdline 2>/dev/null)" ]; then printf '0\t\n'; else printf '1\t1\n'; fi;;
       # `MODS_FORMATS`: fora do modo de cópia, sem tela alternativa.
       '#{{mouse_sgr_flag}}'*) echo '0|0|0|160|45';;
       *) exit 1;;
     esac;;
   capture-pane) cat "$S.screen";;
+  set-option) echo "$@" >> "$S.options";;
   *) exit 1;;
 esac
 "#));
@@ -159,7 +164,7 @@ async fn a_parked_headless_session_goes_to_a_terminal_resuming_the_same_conversa
     assert!(!fx.sidecar_path("s1").exists(),"o sidecar sai: nada sobe o processo sem terminal por cima");
     let (found,_) = registry.terminal_view("s1").await.expect("o terminal novo foi adotado");
     assert_eq!(found,key);
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     assert_eq!(state["generation"],2,"a vida nova é a geração seguinte");
     let spec:Value = serde_json::from_slice(&std::fs::read(fx.home.join(format!(".hangar/session-specs/{key}.json"))).unwrap()).unwrap();
     assert_eq!((spec["surface"].as_str(),spec["permission_mode"].as_str()),(Some("terminal"),Some("acceptEdits")),"o spec gravado é o da vida nova");
@@ -229,8 +234,7 @@ async fn after_a_reopen_the_new_life_delivers_what_arrives_after_it_not_before()
     let append = |id:&str,ts:Option<f64>| Action::Append { text:id.into(),delivered:false,ts,pre_transcript:false,entry_id:Some(id.into()) };
     registry.queue_action("s1","antes".into(),append("antes",Some(target.created - 5.0))).await.unwrap();
     registry.queue_action("s1","depois".into(),append("depois",None)).await.unwrap();
-    let raw = std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap();
-    let (state,_) = hangar_server::runtime::queue::State::load(&raw).unwrap();
+    let state = hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap();
     assert_eq!(hangar_server::runtime::queue::waiting_ids(&state,target.created),vec!["depois".to_owned()]);
     registry.close(&key,2).await.unwrap();
     fx.finish();
@@ -770,7 +774,7 @@ async fn an_unanswered_delivery_goes_back_to_the_queue_on_reopen() {
     }
     let registry = fx.registry().await;
     registry.reopen_claude_session("s1",mode_switch(true),None).await.unwrap().map_err(|f|f.error.code).unwrap();
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     let rows = state["rows"].as_array().unwrap();
     let by_id = |id:&str|rows.iter().find(|r|r["id"]==id).cloned().unwrap_or(Value::Null);
     assert_eq!((by_id("perdida")["confirmed"].as_bool(),by_id("chegou")["confirmed"].as_bool()),(Some(true),Some(true)),"{state}");
@@ -1220,8 +1224,7 @@ async fn terminal_registry(fx:&Fixture) -> Arc<RuntimeRegistry> {
 }
 
 fn generation(fx:&Fixture,key:&str) -> u64 {
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
-    state["generation"].as_u64().unwrap()
+    hangar_server::runtime::queue::state_generation(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()
 }
 
 fn gone(pid:u32) -> bool { std::fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default().is_empty() }
@@ -1273,7 +1276,7 @@ async fn delete_r1_3_headless_claude_whose_agent_outlives_the_cano_is_500() {
     assert!(agent.is_some(),"o agente seguiu vivo depois do cano");
     assert_eq!((status,body["detail"]["code"].as_str()),(500,Some("session_kill_unconfirmed")),"{body}");
     assert!(fx.sidecar_path("s1").exists(),"sidecar conservado");
-    assert!(fx.queue.join(format!("runtime/{key}.json")).exists(),"fila conservada");
+    assert!(hangar_server::runtime::queue::try_state_exists(&fx.queue.join(format!("runtime/{key}.json"))).unwrap(),"fila conservada");
 }
 
 /// R1-01 (decisões 1 e 3): o convidado com conta fecha o Claude sem terminal aberto aqui pelo fechamento
@@ -1296,7 +1299,7 @@ async fn delete_r1_01_login_guest_closes_a_headless_claude_of_the_rust() {
     assert!(!registry.has_entry(None,"s1").await,"a entrada saiu");
     assert!(!fx.sidecar_path("s1").exists(),"sidecar apagado");
     // O fechamento não apaga a fila: esvazia e grava nela o fim da vida, que é o que a encerra.
-    let queue = std::fs::read_to_string(fx.queue.join(format!("runtime/{key}.json"))).expect("fila com o fechamento");
+    let queue = serde_json::to_string(&hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().expect("fila com o fechamento")).unwrap();
     assert!(queue.contains(r#""closed":true"#),"fila sem o fechamento gravado: {queue}");
 }
 
@@ -1736,7 +1739,7 @@ async fn write_to_asleep_queues_text_and_wakes_once() {
     assert_eq!(registry.waking_key("s1"),Some(key.clone()));
     assert_eq!(post(server,"input",json!({"text":"dois"})).await,stored,"a segunda, no meio do acordar, também vai à fila");
     assert_eq!(registry.write_health("s1").await,Some(false),"acordando, o painel fica sem botões");
-    let queued:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let queued:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     let first = queued["rows"][0]["id"].as_str().unwrap().to_owned();
     assert_eq!(queue_panel(server,reqwest::Method::DELETE,&format!("queue/{first}?only_waiting=true"),Value::Null).await,409,"no meio do acordar: recusa, sem mexer");
     std::fs::remove_file(fx.state.with_extension("hold")).unwrap();
@@ -1749,14 +1752,13 @@ async fn write_to_asleep_queues_text_and_wakes_once() {
     assert_eq!(fx.spawns(),1,"um terminal só");
     assert!(command(&fx.args()).contains(&format!("claude --resume {SID}")),"a mesma conversa");
     assert!(!fx.sidecar_path("s1").exists(),"a marca saiu com o sidecar");
-    let raw = std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap();
-    let state:Value = serde_json::from_slice(&raw).unwrap();
+    let loaded = hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap();
+    let state:Value = serde_json::to_value(&loaded).unwrap();
     assert_eq!(state["generation"],2,"a vida nova é a geração seguinte");
     // Em linhas separadas ou no lote que a entrega junta: as duas, na ordem.
     let ours:Vec<&Value> = state["rows"].as_array().unwrap().iter()
         .filter(|r|r["text"].as_str().is_some_and(|text|text.lines().any(|line|line=="um" || line=="dois"))).collect();
     assert_eq!(ours.iter().map(|r|r["text"].as_str().unwrap()).collect::<Vec<_>>().join("\n"),"um\ndois","{state}");
-    let (loaded,_) = hangar_server::runtime::queue::State::load(&raw).unwrap();
     let born_later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()+60.0;
     let waiting = hangar_server::runtime::queue::waiting_ids(&loaded,born_later);
     for row in ours {
@@ -1787,7 +1789,7 @@ async fn write_after_the_new_life_took_the_queue_is_stored_not_refused() {
     std::fs::write(fx.state.with_extension("screen"),FOOTER).unwrap();
     until("acordou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
     assert!(registry.terminal_view("s1").await.is_some(),"acordou com terminal");
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     assert_eq!(state["generation"],2);
     let row = state["rows"].as_array().unwrap().iter().find(|r|r["text"]=="tres").cloned().unwrap_or(Value::Null);
     assert_eq!((row["pre_transcript"].as_bool(),row["desistiu"].as_bool()),(Some(true),None),"na fila da vida nova: {state}");
@@ -1807,18 +1809,18 @@ async fn text_stored_long_before_the_wake_is_still_delivered() {
     let registry = fx.registry().await;
     for text in ["antigo","antigo2"] { registry.queue_asleep("s1",&key,text).await.map_err(|e|e.code).unwrap(); }
     let path = fx.queue.join(format!("runtime/{key}.json"));
-    let mut queued:Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut queued:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&path).unwrap().unwrap()).unwrap();
     for row in queued["rows"].as_array_mut().unwrap() { row["ts"] = json!(now-3600.0); }
+    hangar_server::runtime::queue::discard(&path,&fx.queue,false).unwrap();
     std::fs::write(&path,queued.to_string()).unwrap();
     registry.clone().register_claude_headless().await;
     until("acordou",||{let registry=registry.clone();async move {
         registry.waking_key("s1").is_none() && registry.terminal_view("s1").await.is_some()}}).await;
-    let raw = std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap();
-    let state:Value = serde_json::from_slice(&raw).unwrap();
+    let loaded = hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap();
+    let state:Value = serde_json::to_value(&loaded).unwrap();
     // Em linhas separadas ou no lote que a entrega junta: uma de cada, na ordem.
     let ours:Vec<&Value> = state["rows"].as_array().unwrap().iter().filter(|r|r["text"].as_str().is_some_and(|text|text.contains("antigo"))).collect();
     assert_eq!(ours.iter().map(|r|r["text"].as_str().unwrap()).collect::<Vec<_>>().join("\n"),"antigo\nantigo2","{state}");
-    let (loaded,_) = hangar_server::runtime::queue::State::load(&raw).unwrap();
     let waiting = hangar_server::runtime::queue::waiting_ids(&loaded,now+60.0);
     for row in ours {
         assert!(row["ts"].as_f64().is_some_and(|ts|ts>=now),"com a hora do acordar: {row}");
@@ -1846,7 +1848,7 @@ async fn queue_panel_on_asleep_changes_the_queue_and_wakes_nothing() {
     for text in ["um","dois"] { registry.queue_asleep("s1",&key,text).await.map_err(|e|e.code).unwrap(); }
     assert_eq!(registry.write_health("s1").await,Some(true),"o painel da adormecida tem botões");
     let rows = || -> Vec<Value> {
-        let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+        let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
         state["rows"].as_array().unwrap().clone()
     };
     let texts = || rows().iter().map(|r|r["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
@@ -1897,7 +1899,7 @@ async fn text_stored_while_another_reopen_fails_wakes_the_session_again() {
     assert_eq!(fx.spawns(),2,"o terminal da troca, que falhou, e o do acordar");
     assert!(!fx.sidecar_path("s1").exists(),"acordada");
     let generation = generation(&fx,&key);
-    let state:Value = serde_json::from_slice(&std::fs::read(fx.queue.join(format!("runtime/{key}.json"))).unwrap()).unwrap();
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
     let row = state["rows"].as_array().unwrap().iter().find(|r|r["text"]=="oi").cloned().unwrap_or(Value::Null);
     assert_eq!((row["pre_transcript"].as_bool(),row["desistiu"].as_bool()),(Some(true),None),"na fila que a vida nova assume: {state}");
     registry.close(&key,generation).await.unwrap();
@@ -2003,3 +2005,139 @@ async fn transfer_on_asleep_is_refused() {
 
 #[path = "conversation_transfer.rs"]
 mod conversation_transfer;
+
+/// Mudança de máquina parada: nem a subida nem uma mensagem sobem o Claude sem terminal aqui; o texto
+/// entra na fila dele, que vai no pacote ou no repasse do fechamento, e o resto recusa com 409.
+#[tokio::test]
+async fn a_session_moving_to_another_machine_is_never_raised_here() {
+    use hangar_server::session_open::{AgentProvider as P, Surface as Sf};
+    use hangar_server::machine_move::outgoing::{Origin, Outgoing, save};
+    let fx = fixture();
+    let key = "e7".repeat(16);
+    fx.transcript();
+    fx.put_sidecar(json!({"name":"s1","provider":"claude","headless":true,"key":key,"cwd":fx.cwd,"session_id":SID,"permission_mode":"acceptEdits","cano":null}));
+    let registry = fx.registry().await;
+    registry.queue_asleep("s1",&key,"antes").await.map_err(|e|e.code).unwrap();
+    let origin = Origin { provider:P::Claude,surface:Sf::Headless,key:key.clone(),cwd:fx.cwd.to_string_lossy().into_owned(),
+        git_cwd:fx.cwd.to_string_lossy().into_owned(),repo:None,managed_worktree:false };
+    let mut parked = Outgoing::new("m1","s1","casa",origin,"/b",1.0);
+    parked.record.phase = hangar_machine_move::record::OutgoingPhase::Parked;
+    save(&fx.home,&parked).unwrap();
+    registry.clone().register_claude_headless().await;
+    assert!(registry.handle(&key,1).await.is_err(),"a subida não sobe a sessão com fila");
+    assert_eq!(registry.open_claude_headless("s1",true).await.map(|r|r.map_err(|e|e.code)),Some(Err(hangar_server::machine_move::guard::BUSY.to_owned())));
+    let (_, server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let (status, body) = post(server,"input",json!({"text":"depois"})).await;
+    assert_eq!(status,200,"o texto fica na fila: {body}");
+    assert_eq!(post(server,"interrupt",json!({})).await.0,409);
+    assert!(registry.handle(&key,1).await.is_err(),"a mensagem não sobe a sessão");
+    let state:Value = serde_json::to_value(hangar_server::runtime::queue::load_state(&fx.queue.join(format!("runtime/{key}.json"))).unwrap().unwrap()).unwrap();
+    let texts:Vec<&str> = state["rows"].as_array().unwrap().iter().filter_map(|r|r["text"].as_str()).collect();
+    assert_eq!(texts,vec!["antes","depois"],"{state}");
+    fx.finish();
+}
+
+/// Depois de a sessão ir para outra máquina, escrever aqui no nome dela não cria fila nova que ninguém
+/// leva: a recusa diz para onde ela foi, enquanto o registro existir.
+#[tokio::test]
+async fn writing_to_a_session_that_moved_says_where_it_went() {
+    use hangar_server::session_open::{AgentProvider as P, Surface as Sf};
+    use hangar_server::machine_move::outgoing::{Origin, Outgoing, save};
+    let fx = fixture();
+    let origin = Origin { provider:P::Claude,surface:Sf::Terminal,key:"f1".repeat(16),cwd:fx.cwd.to_string_lossy().into_owned(),
+        git_cwd:fx.cwd.to_string_lossy().into_owned(),repo:None,managed_worktree:false };
+    let mut moved = Outgoing::new("m1","s1","casa",origin,"/b",1.0);
+    moved.record.phase = hangar_machine_move::record::OutgoingPhase::Complete;
+    moved.record.phase_at = 4_000_000_000.0;
+    save(&fx.home,&moved).unwrap();
+    let registry = fx.registry().await;
+    let (_, server) = crate::runtime_codex_watch::serve_owner(registry.clone()).await;
+    let (status, body) = post(server,"input",json!({"text":"tarde"})).await;
+    assert_eq!((status, body["detail"]["code"].as_str()), (409, Some("session_moved")), "{body}");
+    assert_eq!(body["detail"]["params"]["target"], "casa::s1");
+    assert!(!fx.queue.join("runtime").exists(), "nenhuma fila nova");
+    fx.finish();
+}
+
+
+/// A pasta da casa inteira: as linhas `sessao.acordada` que o diário gravou.
+fn wake_lines(dir:&std::path::Path) -> Vec<Value> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() { found.extend(wake_lines(&path)); continue; }
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        found.extend(text.lines().filter_map(|line|serde_json::from_str::<Value>(line).ok()).filter(|line|line["evento"]=="sessao.acordada"));
+    }
+    found
+}
+
+/// Login apagado pelo CLI no disco: o acordar não abre terminal, a sessão segue adormecida e a conta vai ao vigia
+/// de login, que troca para a conta logada de mais folga ou avisa.
+#[tokio::test]
+async fn a_wake_with_the_login_over_opens_nothing_and_goes_to_the_login_watch() {
+    let fx = fixture();
+    let key = "d1".repeat(16);
+    asleep_terminal(&fx,&key);
+    std::fs::write(fx.home.join(".claude/.credentials.json"),
+        json!({"claudeAiOauth":{"accessToken":"","refreshToken":"","expiresAt":0}}).to_string()).unwrap();
+    let registry = fx.registry().await;
+    let (sink,mut refusals) = tokio::sync::mpsc::unbounded_channel();
+    registry.set_auth_sink(sink);
+    registry.wake("s1",&key);
+    let hit = tokio::time::timeout(Duration::from_secs(30),refusals.recv()).await.expect("a recusa chega ao vigia").unwrap();
+    assert_eq!((hit.name.as_str(),hit.code.as_str()),("s1","wake_login_needed"));
+    assert!(hit.account.as_deref().is_some_and(|dir|dir.ends_with(".claude")),"a conta da sessão: {:?}",hit.account);
+    until("o acordar terminou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
+    assert_eq!(fx.spawns(),0,"nenhum terminal");
+    let meta:Value = serde_json::from_slice(&std::fs::read(fx.sidecar_path("s1")).unwrap()).unwrap();
+    assert_eq!(meta["asleep"]["wake_surface"],"terminal","segue adormecida: {meta}");
+}
+
+const CODE_MODE:&str = "This session was started in Code Mode (experimental), which isn't available because Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed.";
+
+/// A sessão `s1` adormecida com um `claude` que sai sozinho deixando `screen` na tela.
+async fn waking_into(key:&str,screen:&str) -> (Fixture,Arc<RuntimeRegistry>,tokio::sync::mpsc::UnboundedReceiver<hangar_server::runtime::gateway::AuthHit>) {
+    let fx = fixture();
+    asleep_terminal(&fx,key);
+    std::fs::write(fx.state.with_extension("dies"),"").unwrap();
+    std::fs::write(fx.state.with_extension("next-screen"),format!("\n{screen}\n\nPane is dead (status 1, Mon Dec  7 08:00:00 2026)\n")).unwrap();
+    let registry = fx.registry().await;
+    let (sink,refusals) = tokio::sync::mpsc::unbounded_channel();
+    registry.set_auth_sink(sink);
+    registry.wake("s1",key);
+    (fx,registry,refusals)
+}
+
+/// A tela de política ilegível com o login bom no disco pode ser a rede: a tentativa desiste na hora, a linha vai
+/// ao diário, e a conta não vai ao vigia de login.
+#[tokio::test]
+async fn a_policy_screen_with_a_good_login_is_not_a_login_refusal() {
+    let (fx,registry,mut refusals) = waking_into(&"d3".repeat(16),CODE_MODE).await;
+    until("o acordar terminou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
+    until("o diário gravou o acordar",||{let home=fx.home.clone();async move {!wake_lines(&home).is_empty()}}).await;
+    let line = wake_lines(&fx.home).pop().unwrap();
+    assert_eq!((line["codigo"].as_str(),line["screen"].as_str()),(Some("relaunch_exited"),Some(CODE_MODE)),"{line}");
+    assert!(refusals.try_recv().is_err(),"nada vai ao vigia de login");
+}
+
+/// O Claude que sai sozinho logo ao acordar: a tentativa desiste na hora (não espera os 5 min), a mensagem de login
+/// da tela vai ao diário mesmo com outra linha depois dela, o terminal fecha, a sessão volta a dormir e a recusa vai
+/// ao vigia de login.
+#[tokio::test]
+async fn a_claude_that_exits_on_wake_gives_up_at_once_and_keeps_what_the_screen_said() {
+    let key = "d2".repeat(16);
+    let (fx,registry,mut refusals) = waking_into(&key,"Not logged in · Run /login\nResume this session with: claude --resume x").await;
+    let hit = tokio::time::timeout(Duration::from_secs(30),refusals.recv()).await.expect("desiste na hora e vai ao vigia").unwrap();
+    assert_eq!((hit.name.as_str(),hit.code.as_str()),("s1","relaunch_login_refused"));
+    until("o acordar terminou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
+    assert_eq!(fx.spawns(),1);
+    assert!(std::fs::read_to_string(fx.state.with_extension("options")).unwrap_or_default().contains("remain-on-exit on"),"a tela sobrevive ao processo");
+    assert!(!fx.state.exists(),"o terminal da tentativa fechou");
+    let meta:Value = serde_json::from_slice(&std::fs::read(fx.sidecar_path("s1")).unwrap()).unwrap();
+    assert_eq!(meta["asleep"]["wake_surface"],"terminal","volta a dormir: {meta}");
+    until("o diário gravou o acordar",||{let home=fx.home.clone();async move {!wake_lines(&home).is_empty()}}).await;
+    let line = wake_lines(&fx.home).pop().unwrap();
+    assert_eq!((line["nivel"].as_str(),line["codigo"].as_str()),(Some("erro"),Some("relaunch_login_refused")),"{line}");
+    assert_eq!(line["screen"].as_str(),Some("Not logged in · Run /login"),"{line}");
+}
