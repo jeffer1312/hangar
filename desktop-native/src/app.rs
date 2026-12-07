@@ -10866,12 +10866,17 @@ impl Hangar {
             if !self.side.open { self.toggle_side(cx); }
             self.choose_side_tab(crate::appearance::SideTab::Context, window, cx);
         }
-        // O destaque mora na barra do navegador (local no Linux, remoto em qualquer sistema).
-        if note.anchor == crate::tour::anchors::BROWSER_POPOUT
-            && self.selected.is_some()
-            && (cfg!(target_os = "linux") || self.session_is_remote())
-        {
+        // O destaque mora na barra do navegador (local no Linux, remoto em qualquer sistema). Sem sessão selecionada
+        // ou quando a aba não abre com o botão disponível, não registra a novidade invisível (evita travar o tour).
+        if note.anchor == crate::tour::anchors::BROWSER_POPOUT {
+            let Some(key) = self.side_key() else { return };
+            if !(cfg!(target_os = "linux") || self.session_is_remote()) { return; }
             self.open_browser(window, cx);
+            let shown = self.side.open
+                && self.side_tab() == crate::appearance::SideTab::Browser
+                && (self.side.remote_browsers.contains_key(&key)
+                    || (cfg!(target_os = "linux") && self.side.browsers.contains_key(&key)));
+            if !shown { return; }
         }
         self.tour.show_news(note);
         cx.notify();

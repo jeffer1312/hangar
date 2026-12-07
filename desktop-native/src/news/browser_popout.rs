@@ -73,7 +73,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         let focus = Button::new("news-popout-focus").primary().xsmall().icon(IconName::Maximize).label(tr("browser_detached_focus")).tab_stop(false);
         let dock = Button::new("news-popout-dock").outline().xsmall().icon(IconName::PanelRight).label(tr("browser_dock")).tab_stop(false);
         let side = div().w(px(215.)).flex_shrink_0().rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::surface()).overflow_hidden()
-            .child(app::detached_placeholder_view(tr("browser_detached_title"), tr("browser_detached_body"), focus, dock));
+            .child(app::detached_placeholder_view(tr("browser_detached_title"), tr("browser_detached_body"), focus, dock, false));
         let popout_win = div().flex_1().min_w_0().rounded(px(8.)).border_1().border_color(theme::accent().opacity(0.6)).bg(theme::surface()).overflow_hidden()
             .flex().flex_col()
             .child(div().px_2().py(px(4.)).bg(theme::chrome()).border_b_1().border_color(theme::border())

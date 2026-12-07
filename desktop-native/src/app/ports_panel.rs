@@ -140,6 +140,13 @@ impl Hangar {
         self.ports.origin.insert((server, port), session);
     }
 
+    /// Remove o registro de origem de `(server, port)` quando não resta nenhum encaminhamento ativo nessa porta.
+    pub(super) fn clear_forward_origin_if_unused(&mut self, server: &str, port: u16) {
+        if !self.ports.forwards.has_port(server, port) {
+            self.ports.origin.remove(&(server.to_owned(), port));
+        }
+    }
+
     /// Encaminha `port` (e opcionalmente o loopback `host`) da máquina `server` para este computador (usado pela aba
     /// Portas e pelo "Abrir no navegador do sistema" de sessões remotas). Quando `record_same_machine` é `false`,
     /// `OpenError::SameMachine` não suja `failed`.
@@ -188,20 +195,24 @@ impl Hangar {
 
     /// A sonda e a busca de porta livre rodam no runtime; enquanto isso a linha diz "abrindo…".
     fn forward_port(&mut self, port: u16, cx: &mut Context<Self>) -> Option<Opening> {
-        let server = self.open_server();
-        let session = self.side_key();
-        self.forward_port_for(&server, port, None, session, true, cx)
+        self.forward_port_with_host(port, None, cx)
     }
 
-    /// Servidor desta máquina: a página direto; de outra, pelo encaminhamento já exibido na linha ou novo túnel.
-    fn open_port(&mut self, port: u16, existing_local: Option<u16>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Igual a [`Self::forward_port`], reutilizando o mesmo `host` de um encaminhamento já exibido na linha (o que
+    /// também renova `(api, token)`, reabre escuta encerrada e limpa `ports.failed`).
+    fn forward_port_with_host(&mut self, port: u16, host: Option<IpAddr>, cx: &mut Context<Self>) -> Option<Opening> {
+        let server = self.open_server();
+        let session = self.side_key();
+        self.forward_port_for(&server, port, host, session, true, cx)
+    }
+
+    /// Servidor desta máquina: a página direto; de outra, pelo encaminhamento (reutilizando o `host` da linha).
+    fn open_port(&mut self, port: u16, host: Option<IpAddr>, window: &mut Window, cx: &mut Context<Self>) {
         // No Linux o navegador da sessão remota tem o SOCKS do servidor (`session_proxy`): o `localhost` dele já é o de
         // lá, com a mesma porta e a mesma origem, sem encaminhar.
         if !self.session_is_remote() || cfg!(target_os = "linux") {
             self.open_port_page(format!("http://localhost:{port}"), window, cx);
-        } else if let Some(local) = existing_local {
-            self.open_port_page(format!("http://localhost:{local}"), window, cx);
-        } else if let Some(opening) = self.forward_port(port, cx) {
+        } else if let Some(opening) = self.forward_port_with_host(port, host, cx) {
             cx.spawn_in(window, async move |this, cx| {
                 let Some(Ok(local)) = opening.wait().await else { return };
                 let _ = this.update_in(cx, |this, window, cx| this.open_port_page(format!("http://localhost:{local}"), window, cx));
@@ -210,14 +221,12 @@ impl Hangar {
         cx.notify();
     }
 
-    /// No navegador do sistema, que não tem o SOCKS da sessão: de outra máquina, reutiliza o encaminhamento exibido
-    /// na linha (quando existe) ou abre um novo encaminhamento automático.
-    fn open_port_outside(&mut self, port: u16, existing_local: Option<u16>, window: &mut Window, cx: &mut Context<Self>) {
+    /// No navegador do sistema, que não tem o SOCKS da sessão: de outra máquina, passa por `forward_port_with_host`
+    /// preservando o `host` exibido na linha (para reutilizar o mesmo encaminhamento e renovar `(api, token)`).
+    fn open_port_outside(&mut self, port: u16, host: Option<IpAddr>, window: &mut Window, cx: &mut Context<Self>) {
         if !self.session_is_remote() {
             super::links::open_link(&format!("http://localhost:{port}"), true, window, cx);
-        } else if let Some(local) = existing_local {
-            super::links::open_link(&format!("http://localhost:{local}"), true, window, cx);
-        } else if let Some(opening) = self.forward_port(port, cx) {
+        } else if let Some(opening) = self.forward_port_with_host(port, host, cx) {
             cx.spawn_in(window, async move |_, cx| {
                 let Some(Ok(local)) = opening.wait().await else { return };
                 let _ = cx.update(|window, cx| super::links::open_link(&format!("http://localhost:{local}"), true, window, cx));
@@ -402,9 +411,9 @@ impl Hangar {
         };
         let body = div().flex().flex_col().gap(px(10.)).children(error).children(note).children(ports.into_iter().map(|(port, process, shared)| {
                 let forward = forwards.iter().find(|f| f.port == port);
-                let forwarded_local = forward.map(|f| f.local);
+                let forward_host = forward.and_then(|f| f.host);
                 let is_opening = opening.contains(&port);
-                let local = forwarded_local.or((!remote).then_some(port));
+                let local = forward.map(|f| f.local).or((!remote).then_some(port));
                 let failure = self.ports.failed.get(&(server.clone(), port))
                     .or_else(|| self.ports.failed.get(&(String::new(), port))).cloned()
                     .or_else(|| forward.and_then(|f| f.error).map(forward_text));
@@ -415,9 +424,9 @@ impl Hangar {
                 let buttons = port_buttons(port);
                 port_row_view(label, forward.filter(|f| f.local != port).map(|f| f.local))
                     .child(port_actions()
-                        .child(buttons.open.on_click(cx.listener(move |this, _, window, cx| this.open_port(port, forwarded_local, window, cx))))
+                        .child(buttons.open.on_click(cx.listener(move |this, _, window, cx| this.open_port(port, forward_host, window, cx))))
                         .child(buttons.open_system.loading(is_opening).disabled(is_opening)
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_port_outside(port, forwarded_local, window, cx))))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_port_outside(port, forward_host, window, cx))))
                         .when(remote, |el| el.child(match forward {
                             Some(_) => buttons.stop
                                 .on_click(cx.listener(move |this, _, _, cx| {

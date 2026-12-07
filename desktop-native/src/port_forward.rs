@@ -94,7 +94,7 @@ impl Opening {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForwardState { pub port: u16, pub local: u16, pub error: Option<ForwardError> }
+pub struct ForwardState { pub port: u16, pub host: Option<IpAddr>, pub local: u16, pub error: Option<ForwardError> }
 
 type Shared = Arc<Mutex<Option<ForwardError>>>;
 /// Rota e senha que as próximas conexões usam: a senha do servidor pode mudar com o encaminhamento de pé.
@@ -152,11 +152,7 @@ impl PortForwards {
     pub fn close(&mut self, server: &str, port: u16) {
         let keys: Vec<_> = self.forwards.keys().filter(|(id, p, _)| id == server && *p == port).cloned().collect();
         if keys.is_empty() { return; }
-        // As que já soltaram a porta não precisam ficar.
-        self.closing.retain(|_, tasks| {
-            tasks.retain(|task| !task.is_finished());
-            !tasks.is_empty()
-        });
+        self.prune_closing();
         let closing = self.closing.entry((server.to_owned(), port)).or_default();
         for key in keys {
             if let Some(mut forward) = self.forwards.remove(&key)
@@ -169,12 +165,45 @@ impl PortForwards {
         if closing.is_empty() { self.closing.remove(&(server.to_owned(), port)); }
     }
 
+    /// Fecha apenas o encaminhamento da variante `(server, port, host)`, mantendo outros hosts da mesma porta.
+    pub fn close_host(&mut self, server: &str, port: u16, host: Option<IpAddr>) {
+        let key = (server.to_owned(), port, host);
+        let Some(mut forward) = self.forwards.remove(&key) else { return };
+        self.prune_closing();
+        if let Some(task) = forward.task.take() {
+            task.abort();
+            self.closing.entry((server.to_owned(), port)).or_default().push(task);
+        }
+    }
+
+    /// Porta local escutando para a variante exata `(server, port, host)`, se a tarefa ainda estiver viva.
+    pub fn local_for_host(&self, server: &str, port: u16, host: Option<IpAddr>) -> Option<u16> {
+        let forward = self.forwards.get(&(server.to_owned(), port, host))?;
+        if forward.task.as_ref().is_some_and(JoinHandle::is_finished) { return None; }
+        forward.local()
+    }
+
+    /// Diz se ainda existe algum encaminhamento ativo ou abrindo para `(server, port)` em qualquer host.
+    pub fn has_port(&self, server: &str, port: u16) -> bool {
+        self.forwards.iter().any(|((id, p, _), f)| {
+            id == server && *p == port && !f.task.as_ref().is_some_and(JoinHandle::is_finished)
+        })
+    }
+
+    fn prune_closing(&mut self) {
+        // As que já soltaram a porta não precisam ficar.
+        self.closing.retain(|_, tasks| {
+            tasks.retain(|task| !task.is_finished());
+            !tasks.is_empty()
+        });
+    }
+
     /// Encaminhamentos já escutando de `server`, por porta remota (com o automático `None` antes de IP explícito).
     pub fn list(&self, server: &str) -> Vec<ForwardState> {
         let mut list: Vec<_> = self.forwards.iter().filter(|((id, _, _), _)| id == server)
-            .filter_map(|((_, port, host), f)| Some((*host, ForwardState { port: *port, local: f.local()?, error: *lock(&f.error) }))).collect();
-        list.sort_by_key(|(host, f)| (f.port, host.is_some(), f.local));
-        list.into_iter().map(|(_, f)| f).collect()
+            .filter_map(|((_, port, host), f)| Some(ForwardState { port: *port, host: *host, local: f.local()?, error: *lock(&f.error) })).collect();
+        list.sort_by_key(|f| (f.port, f.host.is_some(), f.local));
+        list
     }
 
     /// Portas remotas de `server` ainda abrindo.
@@ -662,7 +691,7 @@ mod tests {
         let local = open(&mut forwards, &api, port).await;
         assert_eq!(local, port);
         assert_eq!(open(&mut forwards, &api, port).await, local);
-        assert_eq!(forwards.list(&api.identity()), vec![ForwardState { port, local, error: None }]);
+        assert_eq!(forwards.list(&api.identity()), vec![ForwardState { port, host: None, local, error: None }]);
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, local)).await.unwrap();
         echoes(&mut client).await;
         forwards.close(&api.identity(), port);
@@ -786,8 +815,15 @@ mod tests {
         assert!(lines[1].starts_with(&format!("GET /api/port-tunnel?port={port}&host=127.0.0.1&token=")), "{}", lines[1]);
         assert!(lines[2].starts_with(&format!("GET /api/port-tunnel?port={port}&token=")), "{}", lines[2]);
 
+        assert_eq!(forwards.local_for_host(&api.identity(), port, v6), Some(local_v6));
+        forwards.close_host(&api.identity(), port, v6);
+        assert_eq!(forwards.local_for_host(&api.identity(), port, v6), None, "close_host fecha só a variante pedida");
+        assert_eq!(forwards.local_for_host(&api.identity(), port, v4), Some(local_v4));
+        assert!(forwards.has_port(&api.identity(), port));
+
         forwards.close(&api.identity(), port);
         assert!(forwards.list(&api.identity()).is_empty(), "close encerra todas as variantes de host da porta");
+        assert!(!forwards.has_port(&api.identity(), port));
     }
 
     #[tokio::test]

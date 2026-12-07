@@ -36,15 +36,20 @@ impl Render for BrowserPopoutView {
 }
 
 /// Cartão exibido na aba Navegador enquanto o navegador da sessão está em janela separada.
-/// Compartilhado com a animação da novidade para garantir fidelidade visual.
-pub(crate) fn detached_placeholder_view(title: String, body: String, focus: Button, dock: Button) -> Stateful<Div> {
+/// Compartilhado com a animação da novidade para garantir fidelidade visual (`anchor_dock` só no painel real).
+pub(crate) fn detached_placeholder_view(title: String, body: String, focus: Button, dock: Button, anchor_dock: bool) -> Stateful<Div> {
+    let dock_slot = if anchor_dock {
+        popup::anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_POPOUT).child(dock)
+    } else {
+        div().flex_shrink_0().child(dock)
+    };
     div().id("browser-detached-placeholder").size_full().flex().flex_col().items_center().justify_center().gap_2().p_4()
         .child(div().size(px(34.)).rounded(px(10.)).bg(theme::accent().opacity(0.12))
             .flex().items_center().justify_center()
             .child(chrome::small_icon(IconName::Maximize, 16., theme::accent())))
         .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).text_center().child(title))
         .child(div().max_w(px(280.)).text_size(px(11.5)).text_color(theme::muted()).text_center().whitespace_normal().child(body))
-        .child(div().flex().flex_wrap().items_center().justify_center().gap_2().pt_1().child(focus).child(dock))
+        .child(div().flex().flex_wrap().items_center().justify_center().gap_2().pt_1().child(focus).child(dock_slot))
 }
 
 /// Classificação de URLs loopback para abertura pelo túnel remoto.
@@ -76,7 +81,6 @@ pub(super) fn loopback_open_target(raw: &str) -> Option<LoopbackTarget> {
         url::Host::Ipv4(ip) if ip == Ipv4Addr::LOCALHOST => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
         url::Host::Ipv4(ip) if ip.is_loopback() => return Some(LoopbackTarget::UnsupportedIp),
         url::Host::Ipv6(ip) if ip == Ipv6Addr::LOCALHOST => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
-        url::Host::Ipv6(ip) if ip.is_loopback() => return Some(LoopbackTarget::UnsupportedIp),
         _ => return None,
     };
     let port = url.port_or_known_default()?;
@@ -167,29 +171,51 @@ impl Hangar {
             }
         };
         // No Windows/macOS o navegador embutido local já navega na porta local encaminhada; o remoto mostra a porta de lá.
-        if !from_remote_view && cfg!(not(target_os = "linux")) && already_forwarded_local(&self.ports.forwards.list(&api.identity()), port) {
+        let server_id = api.identity();
+        if !from_remote_view && cfg!(not(target_os = "linux")) && already_forwarded_local(&self.ports.forwards.list(&server_id), port) {
             return cx.open_url(&url);
         }
+        let existed = self.ports.forwards.local_for_host(&server_id, port, host).is_some();
         let Some(opening) = self.forward_port_for(server, port, host, Some(key.to_owned()), false, cx) else {
             return cx.open_url(&url);
         };
         let token = self.server_token(server);
         let runtime = self.runtime.handle().clone();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             match opening.wait().await {
                 Some(Ok(local)) => {
                     // Confirma que o destino remoto `(port, host)` aceita o túnel antes de abrir a aba no navegador do sistema.
                     let check = runtime.spawn(async move { crate::port_forward::tunnel(&api, &token, port, host).await }).await;
                     match check {
                         Ok(Ok(_socket)) => {
-                            let target = replace_port(parsed, local);
-                            let _ = cx.update(|_, cx| cx.open_url(&target));
+                            // Só abre se o encaminhamento não tiver sido parado enquanto o check estava em voo.
+                            let still_active = this.read_with(cx, |this, _| {
+                                this.ports.forwards.local_for_host(&server_id, port, host) == Some(local)
+                            }).unwrap_or(false);
+                            if still_active {
+                                let target = replace_port(parsed, local);
+                                let _ = cx.update(|_, cx| cx.open_url(&target));
+                            }
                         }
                         Ok(Err(error)) => {
+                            if !existed {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.ports.forwards.close_host(&server_id, port, host);
+                                    this.clear_forward_origin_if_unused(&server_id, port);
+                                    cx.notify();
+                                });
+                            }
                             let msg = tr("browser_open_out_failed").replace("{error}", &forward_text(error));
                             notify_browser_error_async(notify_handle, msg, cx);
                         }
                         Err(_) => {
+                            if !existed {
+                                let _ = this.update(cx, |this, cx| {
+                                    this.ports.forwards.close_host(&server_id, port, host);
+                                    this.clear_forward_origin_if_unused(&server_id, port);
+                                    cx.notify();
+                                });
+                            }
                             let msg = tr("browser_open_out_failed").replace("{error}", &forward_text(ForwardError::Network));
                             notify_browser_error_async(notify_handle, msg, cx);
                         }
@@ -414,7 +440,7 @@ impl Hangar {
             .on_click(cx.listener(move |this, _, window, cx| this.focus_detached_browser(&focus_key, remote, window, cx)));
         let dock = Button::new("browser-detached-dock").outline().xsmall().icon(IconName::PanelRight).label(tr("browser_dock"))
             .on_click(cx.listener(move |this, _, window, cx| this.dock_browser(&key, remote, window, cx)));
-        detached_placeholder_view(tr("browser_detached_title"), tr("browser_detached_body"), focus, dock).into_any_element()
+        detached_placeholder_view(tr("browser_detached_title"), tr("browser_detached_body"), focus, dock, true).into_any_element()
     }
 }
 
@@ -452,7 +478,7 @@ mod tests {
 
     #[test]
     fn already_forwarded_local_detects_matching_local_port() {
-        let forwards = vec![ForwardState { port: 3000, local: 3001, error: None }];
+        let forwards = vec![ForwardState { port: 3000, host: None, local: 3001, error: None }];
         assert!(already_forwarded_local(&forwards, 3001));
         assert!(!already_forwarded_local(&forwards, 3000));
     }
