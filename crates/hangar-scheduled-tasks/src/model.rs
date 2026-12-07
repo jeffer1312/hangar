@@ -72,6 +72,7 @@ pub enum Status {
 pub struct Attempt {
     pub task: Task,
     pub id: String,
+    /// A base do nome da conversa nova: o nome da tarefa saneado; a abertura acrescenta `-2`… se estiver em uso.
     pub session_name: String,
     /// Pedida pelo "Executar agora": não é repetida nem pulada.
     pub manual: bool,
@@ -176,5 +177,14 @@ impl Error {
             code: "scheduled_revision_conflict",
             message: "A tarefa mudou. Atualize a lista antes de tentar novamente.".into(),
         }
+    }
+}
+
+/// O `/clear` agendado troca a conversa a cada execução: o vínculo fica só na vida da sessão.
+pub(crate) fn unbind_clear(input: &mut TaskInput) {
+    if input.prompt.split_whitespace().next() == Some("/clear")
+        && let Target::Session { conversation, .. } = &mut input.target
+    {
+        *conversation = None;
     }
 }

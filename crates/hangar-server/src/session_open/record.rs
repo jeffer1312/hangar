@@ -38,6 +38,12 @@ pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
         tracing::warn!(code = "session_spec_reread_failed", key = %spec.key, %error, "registro da sessão ilegível ao regravar");
         None
     });
+    // O spec remontado (troca de agente, sidecar) não sabe da tarefa agendada que abriu a sessão.
+    let kept;
+    let spec = match recorded.as_ref().and_then(|r| r.scheduled_task.clone()) {
+        Some(task) if spec.scheduled_task.is_none() => { kept = SessionSpec { scheduled_task: Some(task), ..spec.clone() }; &kept }
+        _ => spec,
+    };
     match recorded {
         Some(recorded) if recorded.auto_continue_off != spec.auto_continue_off || recorded.description != spec.description
             || recorded.description_auto_done != spec.description_auto_done => {
@@ -269,6 +275,7 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         // O sidecar guarda o settings da conversa: a sessão sem hooks continua sem hooks reconstruída por ele.
         hooks_off: meta["claude_settings"]["disableAllHooks"] == true,
         auto_continue_off: false,
+        scheduled_task: None,
     })
 }
 
@@ -307,6 +314,7 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
         description: None, description_suggestion: None, description_auto_done: false, hooks_off: false,
         auto_continue_off: false,
+        scheduled_task: None,
     }))
 }
 

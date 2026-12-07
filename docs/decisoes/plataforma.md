@@ -6855,6 +6855,34 @@ Os cinco achados deixados pelo PR #406 eram reais no código de 29/11. As regras
   dono; `hangar-send --tasks` é a reserva para sessão sem a tool. Criar sem `target` agenda na
   própria sessão de quem chama. Antes, o dono criava à mão o que um agente pedia.
 
+## Tarefas agendadas: nome da conversa, marca na lista e destino que segue a sessão (06/12/2026)
+
+Issue #728. Antes, a conversa nova se chamava `task-<id>-<tentativa>` e o destino Sessão parava em
+409 `scheduled_session_changed` ("Escolha o destino novamente") depois de `/clear`, de fechar ou de
+recriar a sessão. As regras de agora:
+
+- **A conversa nova leva o nome da tarefa.** `scheduled_base` (`hangar-session-open-policy`) saneia
+  o nome (sem acento, minúsculas, `-` no lugar do resto, 64 bytes; vazio vira `tarefa`), e a abertura
+  acrescenta `-2`, `-3`… pela mesma regra do nome da pasta (`name_in_use`, `name_claimed`,
+  `name_has_leftovers`). O pedido leva isso em campos só do servidor (`name_base`, `branch_from_name`,
+  `scheduled_task`, `#[serde(skip)]`), fora da tabela de `hangar-session-open-fields`. Com worktree, a
+  branch nova é o nome decidido; a que já existe ganha `-2`… no `create_branch_worktree`.
+- **A sessão aberta guarda a tarefa.** `SessionSpec::scheduled_task` atravessa reabertura, troca de
+  conta e renomeação (o `record::write` conserva o do disco quando o spec remontado vem sem ele).
+- **A linha do dono mostra `scheduled` (`{task, name, next_run_at}`).** Vale para a sessão que a tarefa
+  abriu (chave do spec) e para a sessão em que ela manda (nome do destino); com várias, a de próxima
+  execução mais cedo; desligada, `next_run_at` nulo. A lista lê a cópia que o motor publica a cada
+  mudança (`Engine::published`), nunca o SQLite no tique, e o índice chave → tarefa é lido dos specs uma
+  vez e acrescido a cada abertura. Entra na assinatura; convidado não recebe.
+- **O destino Sessão segue a sessão.** A execução manda na vida que atende o nome agora, sem conferir a
+  conversa gravada (o `/clear` muda só a conversa); sem sessão no nome, procura a renomeada pela chave
+  gravada; sem nenhuma, retoma pelo Arquivo a conversa gravada (a da tarefa ou a do spec) com o mesmo
+  nome e manda depois. Convidado não retoma: falha como sessão que não existe. Enviado, o vínculo
+  (`name`, `session_key`, `conversation`) é regravado por `Store::rebind`, só se o destino ainda é o
+  que a execução leu e sem subir a revisão. A edição também vincula a vida viva em vez de recusar;
+  sessão inexistente continua 404 `scheduled_session_missing`. O `write_bound_input` segue estrito
+  (`scheduled_session_changed`) para quem o usa com vínculo fixo, como o aviso da missão.
+
 ## Tarefas agendadas do convidado com login (30/11/2026)
 
 O convidado com login (`login_guests`) usa as tarefas agendadas, mas só as dele.

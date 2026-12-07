@@ -470,6 +470,7 @@ pub(super) fn codex_spec_from_meta(name: &str, key: &str, meta: &Value) -> Sessi
         description_auto_done: false,
         hooks_off: false,
         auto_continue_off: false,
+        scheduled_task: None,
     }
 }
 
@@ -513,6 +514,7 @@ pub(super) fn kimi_spec_from_info(
         description_auto_done: false,
         hooks_off: false,
         auto_continue_off: false,
+        scheduled_task: None,
     }
 }
 

@@ -2284,6 +2284,8 @@ fn fill_menu(menu: PopupMenu, hangar: &WeakEntity<Hangar>, target: &Target, sess
         .when_some(cwd, |menu, cwd| menu
             .item(PopupMenuItem::new(tr("sidebar_copy_cwd")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(cwd.clone()))))
             .when(!invite, |menu| menu.item(item(tr("sidebar_open_editor"), |this, target, _, cx| this.write(target, Write::Editor, cx)))))
+        .when(!invite && session.scheduled.is_some(), |menu| menu.item(item(tr_shared("scheduled_open_task", &[]),
+            |this, target, window, cx| this.open_scheduled_on(&target.server, window, cx))))
         .when(git, |menu| {
             let (weak, target) = (hangar.clone(), target.clone());
             menu.separator()
@@ -2687,6 +2689,7 @@ impl Hangar {
         if questions > 0 { tip.push_str(&format!(" · ? {questions}")); }
         // O trilho não tem largura para o selo: a marca vai na dica e no que o leitor de tela diz.
         if session.asleep { tip.push_str(&format!(" · {}", tr_shared("session_asleep_badge", &[]))); }
+        if let Some(mark) = &session.scheduled { tip.push_str(&format!(" · {}", super::row_pieces::scheduled_text(mark))); }
         if let Some(parent) = &session.orphaned_from { tip.push_str(&format!(" · {}", tr_shared("session_orphaned_from", &[("name", parent)]))); }
         if session.orq() { tip.push_str(&format!(" · {}", tr_shared("orq_row_badge", &[]))); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { tip.push_str(&format!(" · {text}")); }

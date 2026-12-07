@@ -118,7 +118,7 @@ fn scan(dir: &Path) -> io::Result<HashMap<String, String>> {
 }
 
 /// A chave de registro da linha: a da vida `k:`, ou a `CP_SESSION_KEY` do pane na sessão com terminal.
-async fn row_key(mux: &Mux, row: &SessionRow) -> Option<String> {
+pub(crate) async fn row_key(mux: &Mux, row: &SessionRow) -> Option<String> {
     match crate::list::links::runtime_key(row.lifecycle_id.as_deref()) {
         Some(key) => Some(key.to_owned()),
         None if !row.headless => crate::session_visibility::fill::pane_key(mux, row).await,

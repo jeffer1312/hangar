@@ -426,7 +426,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     let model = validate(request, caller, provider, headless, config_dir.as_deref(), codex_account.as_deref(), permission.as_deref(), facts)?;
     let raw = match &request.name {
         Some(raw) => raw.clone(),
-        None => folder_name(&request.cwd, request.take_reserved_name, facts)?,
+        None => unique_name(&request.name_base.clone().unwrap_or_else(|| folder_base(&request.cwd)), request.take_reserved_name, facts)?,
     };
     let name = validate_name(&raw, provider, headless, request, facts)?;
     // As telas mandam o nome da pasta que elas mesmas calculam: vale o formato, não quem mandou.
@@ -490,6 +490,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
             .filter(|tier| tier.is_fast() || facts.supports_fast(request.engine.as_deref(), request.model.as_deref())),
         _ => None,
     };
+    let branch = request.branch.clone().or_else(|| (request.branch_from_name && request.new_branch).then(|| name.clone()));
     let spec = SessionSpec {
         version: SPEC_VERSION, key: facts.new_key(), name, cwd, provider,
         surface: if headless { Surface::Headless } else { Surface::Terminal },
@@ -497,12 +498,12 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         permission_mode, subagent_model: request.subagent_model.clone(), customizations: request.claude_customizations.clone(),
         jev: request.jev.unwrap_or_else(|| facts.defaults().jev),
         code_mode, read_only: request.read_only,
-        worktree: request.branch.clone().map(|branch| WorktreeSpec { branch, new_branch: request.new_branch, base: request.base.clone(), path: None,
+        worktree: branch.map(|branch| WorktreeSpec { branch, new_branch: request.new_branch, base: request.base.clone(), path: None,
             fresh: request.placed && !guest, origin: None }),
         creator: request.creator.clone(), created_at: facts.now(), conversation: None,
         name_auto: Some(name_auto), rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
         description: None, description_suggestion: None, description_auto_done: false,
-        hooks_off: request.disable_hooks, auto_continue_off: false,
+        hooks_off: request.disable_hooks, auto_continue_off: false, scheduled_task: request.scheduled_task.clone(),
     };
     // Nascer já no plano sem terminal deixaria a sessão sem modo de base. O ilegível vale bypass, como o
     // `modo_da_conta` do Python: o modo pedido já está escolhido, só a volta do plano depende dele.
@@ -826,7 +827,7 @@ fn validate(request: &SessionOpenRequest, caller: &OpenCaller, provider: AgentPr
             return Err(error);
         }
     }
-    if request.new_branch && request.branch.is_none() {
+    if request.new_branch && request.branch.is_none() && !request.branch_from_name {
         return Err(OpenError::new(400, "erro_criacao_sessao", "branch nova sem nome").because("branch_name_missing"));
     }
     Ok(model)
@@ -949,12 +950,12 @@ pub fn folder_pattern(name: &str, cwd: &str) -> bool {
     from(folder_base(cwd).as_str()) || from("sessao")
 }
 
-/// O nome que ninguém escolheu, pela regra do `uniqueSessionName` das telas. Com `take_reserved`, o
-/// nome que só uma reserva pré-aquecida segura conta como livre: a pessoa não a vê, e a abertura a descarta.
-fn folder_name(cwd: &str, take_reserved: bool, facts: &dyn OpenFacts) -> Result<String, OpenError> {
-    let base = folder_base(cwd);
+/// O nome que ninguém escolheu (a base da pasta ou a da tarefa agendada), pela regra do `uniqueSessionName`
+/// das telas. Com `take_reserved`, o nome que só uma reserva pré-aquecida segura conta como livre: a pessoa
+/// não a vê, e a abertura a descarta.
+fn unique_name(base: &str, take_reserved: bool, facts: &dyn OpenFacts) -> Result<String, OpenError> {
     // Quem está abrindo agora também ocupa.
-    let fit = |suffix: &str| fit_name(&base, suffix);
+    let fit = |suffix: &str| fit_name(base, suffix);
     let mut name = fit("");
     for n in 2.. {
         if !facts.name_in_use(&name)? && !facts.name_claimed(&name, take_reserved) && !facts.name_has_leftovers(&name)? { break; }

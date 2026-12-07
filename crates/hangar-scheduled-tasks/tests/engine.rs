@@ -294,7 +294,7 @@ async fn dispatcher_panicking_host_releases_the_reservation_as_uncertain() {
         row = engine.list().await.unwrap().remove(0);
     }
     assert_eq!(row.last_status, Status::Uncertain);
-    assert!(row.last_session.is_some_and(|name| name.starts_with("task-")));
+    assert_eq!(row.last_session, None, "sem a abertura, o nome decidido (`-2` se em uso) não é conhecido");
     // Sem reserva presa: a próxima execução manual é aceita.
     handle.run_now(&task.id).await.unwrap();
     worker.abort();

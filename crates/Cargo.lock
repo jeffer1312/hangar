@@ -2788,6 +2788,7 @@ dependencies = [
  "chrono-tz",
  "hangar-core",
  "hangar-session-open-fields",
+ "hangar-session-open-policy",
  "rusqlite",
  "serde",
  "serde_json",

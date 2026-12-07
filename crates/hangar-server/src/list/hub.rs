@@ -885,6 +885,8 @@ fn guest_rows<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, guest: &Guest,
         r.hidden_from_list = false;
         // As portas são da máquina do dono: o túnel não atende convidado.
         r.ports = Vec::new();
+        // As tarefas agendadas são do dono.
+        r.scheduled = None;
         r.guest_kind = guest.kind_of(&r.name).map(|k| match k { Kind::Share => "share", Kind::Pair => "pair" }.to_owned());
         r.access_request = requests.get(&r.name).map(|q| q.wire().to_owned());
         r
@@ -1065,7 +1067,7 @@ pub(crate) fn unavailable_detail(e: &ListError) -> Value {
 }
 
 async fn login_rows(service:Arc<crate::login_guests::Service>,produced:Produced,guest:crate::login_guests::store::Guest)->Result<Vec<SessionRow>,()> {
-    tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|SessionRow{ports:Vec::new(),rename_suggestion:None,rename_weak:false,description_suggestion:None,..row.clone()}).collect()).await.map_err(|_|())
+    tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|SessionRow{ports:Vec::new(),rename_suggestion:None,rename_weak:false,description_suggestion:None,scheduled:None,..row.clone()}).collect()).await.map_err(|_|())
 }
 
 async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Service>,token:String,out:mpsc::Sender<Bytes>) {
@@ -1237,6 +1239,20 @@ mod tests {
             assert_eq!(seen.description_suggestion, None, "invite={invite}");
             assert_eq!(seen.description.is_some(), !invite, "invite={invite}");
             assert_eq!(seen.description.is_some(), seen.pair_task.is_some(), "a descrição segue a tarefa do grupo");
+        }
+    }
+
+    /// A tarefa agendada é do dono: nem o convidado de convite nem o par a recebem.
+    #[test]
+    fn a_guest_row_never_gets_the_scheduled_mark() {
+        let share: crate::share::store::Share = serde_json::from_value(json!({"id": "1", "session": "s", "life": null,
+            "created_at": 0.0, "code_expires_at": 0.0, "code_hash": "h"})).unwrap();
+        let row: SessionRow = serde_json::from_value(json!({"name": "s",
+            "scheduled": {"task": "t1", "name": "Revisão", "next_run_at": null}})).unwrap();
+        assert!(row.scheduled.is_some());
+        for invite in [true, false] {
+            let guest = Guest { token_hash: "t".into(), records: vec![share.clone()], invite };
+            assert_eq!(guest_rows([&row], &guest, &HashMap::new())[0].scheduled, None, "invite={invite}");
         }
     }
 

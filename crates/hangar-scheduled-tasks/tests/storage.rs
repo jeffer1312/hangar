@@ -191,7 +191,7 @@ fn storage_update_refuses_a_new_past_once_but_keeps_editing_the_unchanged_one() 
     };
     assert_eq!(
         store
-            .update(&task.id, past, task.revision, later, &Utc)
+            .update(&task.id, past, false, task.revision, later, &Utc)
             .unwrap_err()
             .status,
         400
@@ -203,7 +203,7 @@ fn storage_update_refuses_a_new_past_once_but_keeps_editing_the_unchanged_one() 
         at: "2026-11-12T10:00:00-03:00".into(),
     };
     let edited = store
-        .update(&task.id, renamed, task.revision, later, &Utc)
+        .update(&task.id, renamed, false, task.revision, later, &Utc)
         .unwrap();
     assert_eq!(edited.input.name, "Histórica");
 }
@@ -246,7 +246,7 @@ fn storage_failed_new_conversation_without_session_drops_the_reserved_name() {
     assert_eq!(store.list().unwrap()[0].last_session, None);
 }
 #[test]
-fn storage_uncertain_result_without_session_keeps_the_reserved_name() {
+fn storage_uncertain_new_conversation_without_session_records_no_name() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
     let now = at("2026-11-12T12:00:00Z");
@@ -266,10 +266,7 @@ fn storage_uncertain_result_without_session_keeps_the_reserved_name() {
         )
             .unwrap()
     );
-    assert_eq!(
-        store.list().unwrap()[0].last_session.as_deref(),
-        Some(attempt.session_name.as_str())
-    );
+    assert_eq!(store.list().unwrap()[0].last_session, None);
 }
 #[test]
 fn storage_repeated_request_id_returns_the_first_task_even_on_an_old_file() {
@@ -350,4 +347,54 @@ fn storage_migration_keeps_old_tasks_as_the_owners() {
     assert_eq!(owners, vec![None, Some("ana".to_owned())]);
     let other = reopened.create_as(input(), Some("req-old"), Some("ana"), now, &Utc).unwrap_err();
     assert_eq!(other.code, "scheduled_request_conflict", "o pedido do dono não volta ao convidado");
+}
+
+/// A conversa nova leva o nome da tarefa saneado (minúsculas, sem acento, hífens, até 64 bytes); sem nada que sobre, `tarefa`.
+#[test]
+fn storage_new_conversation_is_named_after_the_task() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+    let now = at("2026-11-12T12:00:00Z");
+    for (name, expected) in [
+        ("Revisão diária do PR", "revisao-diaria-do-pr".to_owned()),
+        ("!!!", "tarefa".to_owned()),
+        (&"Relatório ".repeat(12), format!("{}rela", "relatorio-".repeat(6))),
+    ] {
+        let task = store.create(TaskInput { name: name.to_owned(), ..input() }, now, &Utc).unwrap();
+        let attempt = store.reserve(&task.id, now, &Utc, true).unwrap();
+        assert_eq!(attempt.session_name, expected, "{name}");
+        assert!(attempt.session_name.len() <= 64 && hangar_core::ids::valid_session_name(&attempt.session_name));
+    }
+}
+
+/// O destino de sessão segue a vida nova sem subir a revisão; a edição feita durante o envio vence.
+#[test]
+fn storage_rebind_follows_the_session_without_touching_the_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+    let now = at("2026-11-12T12:00:00Z");
+    let bound = Target::Session { name: "revisao".into(), session_key: Some("k-old".into()), conversation: Some("c-old".into()) };
+    let task = store.create(TaskInput { target: bound.clone(), ..input() }, now, &Utc).unwrap();
+    let followed = Target::Session { name: "revisao".into(), session_key: Some("k-new".into()), conversation: Some("c-new".into()) };
+    assert!(store.rebind(&task.id, &bound, followed.clone()).unwrap());
+    let row = store.get(&task.id).unwrap();
+    assert_eq!((row.input.target, row.revision), (followed.clone(), task.revision));
+    let other = Target::Session { name: "outra".into(), session_key: Some("k-x".into()), conversation: None };
+    assert!(!store.rebind(&task.id, &bound, other).unwrap(), "o destino já não é o que a execução leu");
+    assert_eq!(store.get(&task.id).unwrap().input.target, followed);
+}
+
+#[test]
+fn storage_edit_without_target_keeps_the_followed_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+    let now = at("2026-11-12T12:00:00Z");
+    let session = |key: &str| Target::Session { name: "api".into(), session_key: Some(key.into()), conversation: None };
+    let mut first = input();
+    first.target = session("k1");
+    let task = store.create(first.clone(), now, &Utc).unwrap();
+    assert!(store.rebind(&task.id, &session("k1"), session("k2")).unwrap());
+    let renamed = TaskInput { name: "Outra".into(), ..first };
+    let saved = store.update(&task.id, renamed, true, task.revision, now, &Utc).unwrap();
+    assert_eq!(saved.input.target, session("k2"), "a edição sem destino não desfaz o destino seguido");
 }
