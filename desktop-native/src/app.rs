@@ -11025,7 +11025,11 @@ impl Hangar {
             });
             match placed {
                 Some((anchor, bounds)) => { surface.anchor = anchor; break (surface, bounds); }
-                None if surface.kind == crate::tour::Kind::Tip && tries > 1 => { self.tour.defer_tip(&surface.id); tries -= 1; }
+                // Com o painel aberto só a dica de dentro dele concorre: adiar não traria outra.
+                None if surface.kind == crate::tour::Kind::Tip && tries > 1 && gate.popup.is_none() => {
+                    self.tour.defer_tip(&surface.id);
+                    tries -= 1;
+                }
                 None => return None,
             }
         };

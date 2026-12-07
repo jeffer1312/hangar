@@ -76,9 +76,11 @@ pub const HEALTH_ICON: &str = "hangar-health";
 pub const HEALTH_MACHINES: &str = "hangar-health-machines";
 /// As peças de dentro do popover de saúde.
 pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
+/// As peças de cada painel suspenso; o painel novo com dica entra aqui e no `popup_tip_anchors`.
+const POPUPS: &[&[&str]] = &[HEALTH_POPOVER];
 
 /// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
-pub fn in_popup(id: &str) -> bool { HEALTH_POPOVER.contains(&id) }
+pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
 /// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
 pub const COMPANY: &str = "settings-company";
 /// A entrada Webhooks em Configurações (URLs públicas fixas pelo Hangar Connect e inspetor ao vivo).

@@ -51,7 +51,7 @@ fn place(target: Bounds<Pixels>, viewport: Size<Pixels>) -> Placed {
     let center = f32::from(target.center().x);
     let left = (center - width / 2.).min(vw - width - MARGIN).max(MARGIN);
     let arrow_x = (center - left - ARROW_W / 2.).clamp(16., width - 16. - ARROW_W);
-    // Peça alta perto do pé da janela (o trilho do popover de saúde): o balão sobe por cima dela em vez de sair da janela.
+    // Peça alta perto do pé da janela: o balão sobe por cima dela em vez de sair da janela.
     if below { Placed { left, width, top: Some((bottom + GAP).min(vh - EST_HEIGHT - MARGIN).max(MARGIN)), bottom: None, arrow_x } }
     else { Placed { left, width, top: None, bottom: Some(vh - top + GAP), arrow_x } }
 }

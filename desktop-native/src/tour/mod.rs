@@ -183,24 +183,20 @@ impl Tour {
             body: crate::i18n::tr(step.body_key), progress: Some((index + 1, self.steps.len())), celebrating }
     }
 
-    /// O balão a que o botão pertence: o passo, a dica da frente ou a novidade.
-    fn owner(&self, choice: Choice) -> Option<&str> {
+    /// O botão pertence ao balão `id`: o passo na tela, uma dica da fila (com um painel suspenso aberto, a de dentro dele
+    /// pode não ser a da frente) ou a novidade.
+    fn owns(&self, id: &str, choice: Choice) -> bool {
         match choice {
-            Choice::Skip | Choice::SkipTour | Choice::Later => self.current.map(|index| self.steps[index].id),
-            Choice::TipOk | Choice::TipsOff => self.tips.front().map(|tip| tip.id.as_str()),
-            Choice::Close => self.news.as_ref().filter(|(_, done)| done.is_none()).map(|(news, _)| news.id.as_str()),
+            Choice::Skip | Choice::SkipTour | Choice::Later => self.current.is_some_and(|index| self.steps[index].id == id),
+            Choice::TipOk | Choice::TipsOff => self.tips.iter().any(|tip| tip.id == id),
+            Choice::Close => self.news.as_ref().is_some_and(|(news, done)| done.is_none() && news.id == id),
         }
     }
 
     /// `id` é o do balão clicado: clique que chega depois de o balão mudar (duplo clique, ação que avançou o passo) não
     /// vale para o seguinte. Diz se o visto mudou e precisa ser gravado.
     pub fn choose(&mut self, id: &str, choice: Choice) -> bool {
-        let owned = match choice {
-            // A dica clicada pode não ser a da frente: com um painel suspenso aberto aparece a de dentro dele.
-            Choice::TipOk | Choice::TipsOff => self.tips.iter().any(|tip| tip.id == id),
-            _ => self.owner(choice) == Some(id),
-        };
-        if !owned { return false; }
+        if !self.owns(id, choice) { return false; }
         match choice {
             Choice::Skip => self.advance(false),
             // Quem já conhece o app encerra de uma vez: não volta sozinho, só por "Ver o tour de novo".
@@ -300,10 +296,12 @@ impl Tour {
     /// O painel suspenso fechou com a dica de uma peça dele à vista no quadro anterior (`shown`): fechar vale o "Entendi",
     /// porque sem o painel a peça não existe e a dica voltaria a cada abertura. Diz se o visto mudou.
     pub fn popup_closed(&mut self, gate: &Gate) -> bool {
-        let Some((id, Kind::Tip)) = self.shown.clone() else { return false };
-        let open = |anchor: &str| gate.popup.is_some_and(|inside| inside.contains(&anchor));
-        let closed = self.tips.iter().any(|tip| tip.id == id && anchors::in_popup(&tip.anchor) && !open(&tip.anchor));
-        closed && self.choose(&id, Choice::TipOk)
+        let Some((id, Kind::Tip)) = &self.shown else { return false };
+        let Some(tip) = self.tips.iter().find(|tip| tip.id == *id) else { return false };
+        let anchor = tip.anchor.as_str();
+        if !anchors::in_popup(anchor) || gate.popup.is_some_and(|inside| inside.contains(&anchor)) { return false; }
+        let id = id.clone();
+        self.choose(&id, Choice::TipOk)
     }
 
     /// "Mostrar no app" de uma novidade: aparece na hora, por cima do tour.
@@ -383,7 +381,11 @@ mod tests {
 
     /// Clique no balão que está na vez.
     pub(crate) fn pick(tour: &mut Tour, choice: Choice) -> bool {
-        let id = tour.owner(choice).unwrap_or_default().to_owned();
+        let id = match choice {
+            Choice::Skip | Choice::SkipTour | Choice::Later => tour.current.map(|index| tour.steps[index].id.to_owned()),
+            Choice::TipOk | Choice::TipsOff => tour.tips.front().map(|tip| tip.id.clone()),
+            Choice::Close => tour.news.as_ref().map(|(news, _)| news.id.clone()),
+        }.unwrap_or_default();
         tour.choose(&id, choice)
     }
 
