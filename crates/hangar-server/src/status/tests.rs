@@ -487,7 +487,8 @@ async fn status_stuck_blocking_read_times_out_and_does_not_pile_up() {
     assert_eq!(stuck, Some(Err("status_read_timeout")), "presa, a rodada sai sem ela");
     assert_eq!(bounded_blocking(&busy, Duration::from_secs(5), || true).await, None, "não empilha outra");
     unblock.send(()).unwrap();
-    while busy.load(Ordering::Acquire) { tokio::time::sleep(Duration::from_millis(5)).await; }
+    // A leitura solta roda numa thread de bloqueio: cede a vez até ela baixar a marca, sem relógio.
+    while busy.load(Ordering::Acquire) { tokio::task::yield_now().await; }
     assert_eq!(bounded_blocking(&busy, Duration::from_secs(5), || 7).await, Some(Ok(7)), "solta, volta a ler");
 }
 
