@@ -70,6 +70,13 @@ com login que a vê, ou par externo no grupo) e não pede a mudança de máquina
     check_failed_suffix: "; a sessão não muda de máquina pelo agente sem saber se é compartilhada",
 };
 
+pub(super) const FLEET: GuardMessages = GuardMessages {
+    shared_refusal: "fleet_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
+com login que a vê, par externo, ou membro de outra máquina ou de fora no grupo) e não lê a frota de máquinas do dono; use uma sessão só sua",
+    check_failed_prefix: "fleet_shared_check_failed",
+    check_failed_suffix: "; a sessão não lê a frota de máquinas do dono sem saber se é compartilhada",
+};
+
 /// A própria sessão e os membros do grupo dela nesta máquina; `srv::nome` é de outra máquina ou de fora.
 pub(super) fn local_members<'a>(me: &'a str, link: Option<&'a Sidecar>) -> Vec<&'a str> {
     let peers = link.into_iter().flat_map(|l| l.peers.iter().map(String::as_str)).filter(|p| !p.contains("::"));

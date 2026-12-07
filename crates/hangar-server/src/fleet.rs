@@ -1,7 +1,7 @@
 //! Catálogo e cache em segundo plano da frota de máquinas do dono (`~/.hangar/fleet-snapshot.json`),
 //! perfil da máquina (`GET`/`PUT /api/machine/profile`) e resumo compacto para injeção nos agentes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
@@ -90,48 +90,90 @@ pub enum ResolveResult {
     NotFound,
 }
 
+/// Estado do cache em memória da frota para evitar leituras bloqueantes repetidas quando ainda não há arquivo.
+#[derive(Default)]
+enum CacheState {
+    #[default]
+    Unloaded,
+    Empty,
+    Loaded(FleetSnapshot),
+}
+
 /// Serviço em memória + disco da frota de máquinas do dono.
 #[derive(Default)]
 pub struct Fleet {
-    cache: RwLock<Option<FleetSnapshot>>,
+    cache: RwLock<CacheState>,
     refresh_lock: tokio::sync::Mutex<()>,
 }
 
 impl Fleet {
-    /// Último retrato em memória (ou carregado do disco sem tocar na rede).
-    pub fn cached(&self, hangar_dir: &Path) -> Option<FleetSnapshot> {
-        if let Some(snap) = self.cache.read().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Some(snap);
+    /// Último retrato em memória (ou carregado uma única vez do disco via `spawn_blocking`, sem tocar na rede).
+    pub async fn cached(&self, hangar_dir: &Path) -> Option<FleetSnapshot> {
+        {
+            let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
+            match &*guard {
+                CacheState::Loaded(snap) => return Some(snap.clone()),
+                CacheState::Empty => return None,
+                CacheState::Unloaded => {}
+            }
         }
-        let disk = load_snapshot(hangar_dir)?;
-        *self.cache.write().unwrap_or_else(|e| e.into_inner()) = Some(disk.clone());
-        Some(disk)
+        let dir = hangar_dir.to_path_buf();
+        let disk = tokio::task::spawn_blocking(move || load_snapshot(&dir)).await.ok().flatten();
+        let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        if let CacheState::Loaded(snap) = &*guard {
+            return Some(snap.clone());
+        }
+        *guard = match &disk {
+            Some(snap) => CacheState::Loaded(snap.clone()),
+            None => CacheState::Empty,
+        };
+        disk
+    }
+
+    /// Atualiza imediatamente o perfil da máquina local no cache em memória após um `PUT /api/machine/profile`.
+    pub fn update_local_profile(&self, profile: MachineProfile) {
+        let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        if let CacheState::Loaded(snap) = &mut *guard
+            && let Some(local) = snap.machines.iter_mut().find(|m| m.this_machine)
+        {
+            local.profile = (!profile.is_empty()).then_some(profile);
+        }
     }
 
     /// Devolve o retrato recente (cache < 60 s) ou atualiza em paralelo com prazo curto por peer.
     pub async fn snapshot(&self, st: &Arc<AppState>, force_refresh: bool) -> FleetSnapshot {
         if !force_refresh
-            && let Some(snap) = self.cached(&st.hangar_dir)
-            && now_secs().saturating_sub(snap.updated_at) < CACHE_TTL_SECS
+            && let Some(snap) = self.cached(&st.hangar_dir).await
+            && is_fresh(&snap)
         {
             return snap;
         }
-        self.refresh(st).await
+        self.refresh_inner(st, force_refresh).await
     }
 
     /// Atualiza a máquina local e todos os peers ativos em paralelo e persiste `~/.hangar/fleet-snapshot.json`.
     pub async fn refresh(&self, st: &Arc<AppState>) -> FleetSnapshot {
+        self.refresh_inner(st, true).await
+    }
+
+    async fn refresh_inner(&self, st: &Arc<AppState>, force: bool) -> FleetSnapshot {
         let _guard = self.refresh_lock.lock().await;
-        let previous = self.cached(&st.hangar_dir);
+        let previous = self.cached(&st.hangar_dir).await;
+        if !force
+            && let Some(snap) = previous.as_ref()
+            && is_fresh(snap)
+        {
+            return snap.clone();
+        }
         let snap = collect_snapshot(st, previous.as_ref()).await;
-        *self.cache.write().unwrap_or_else(|e| e.into_inner()) = Some(snap.clone());
+        *self.cache.write().unwrap_or_else(|e| e.into_inner()) = CacheState::Loaded(snap.clone());
         let dir = st.hangar_dir.clone();
         let to_save = snap.clone();
         let _ = tokio::task::spawn_blocking(move || save_snapshot(&dir, &to_save)).await;
         snap
     }
 
-    /// Resolve `raw` para a máquina local ou para uma chave do `peers.json` (aceita id, server_id, rótulo, apelido e grafia tolerante).
+    /// Resolve `raw` para a máquina local ou para uma chave ativa do `peers.json` (aceita id, server_id, rótulo, apelido e grafia tolerante).
     pub async fn resolve_machine(&self, st: &Arc<AppState>, raw: &str) -> ResolveResult {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -145,16 +187,28 @@ impl Fleet {
         if peer_keys.contains(trimmed) {
             return ResolveResult::Peer(trimmed.to_owned());
         }
-        if let Some(snap) = self.cached(&st.hangar_dir) {
-            let found = resolve_machine_in(&snap, &local_id, trimmed);
+        let cached = self.cached(&st.hangar_dir).await;
+        if let Some(snap) = cached.as_ref() {
+            let found = resolve_machine_in_active(snap, &local_id, trimmed, &peer_keys);
             if found != ResolveResult::NotFound {
                 return found;
             }
+            let has_unseen_peer = peer_keys
+                .iter()
+                .any(|k| !snap.machines.iter().any(|m| !m.this_machine && m.id == *k));
+            if is_fresh(snap) && !has_unseen_peer {
+                return ResolveResult::NotFound;
+            }
         }
-        // Cache vazio ou desatualizado: atualiza uma vez antes de declarar desconhecida.
-        let fresh = self.refresh(st).await;
-        resolve_machine_in(&fresh, &local_id, trimmed)
+        // Cache vazio, expirado ou com peer novo ainda não sondado: atualiza uma vez antes de declarar desconhecida.
+        let fresh = self.refresh_inner(st, true).await;
+        let fresh_keys = st.peers.addressable().await;
+        resolve_machine_in_active(&fresh, &local_id, trimmed, &fresh_keys)
     }
+}
+
+fn is_fresh(snap: &FleetSnapshot) -> bool {
+    now_secs().saturating_sub(snap.updated_at) < CACHE_TTL_SECS
 }
 
 /// Tarefa periódica de atualização da frota na subida do servidor.
@@ -223,6 +277,7 @@ pub async fn profile_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
     };
     match tokio::task::spawn_blocking(move || profile::save_profile(&home, &incoming)).await {
         Ok(Ok(saved)) => {
+            st.fleet.update_local_profile(saved.clone());
             let st_refresh = st.clone();
             tokio::spawn(async move {
                 let _ = st_refresh.fleet.refresh(&st_refresh).await;
@@ -252,6 +307,68 @@ pub fn filter_machines(machines: &[FleetMachine], query: &str) -> Vec<FleetMachi
         .filter(|m| machine_matches(m, &terms, &norm_query))
         .cloned()
         .collect()
+}
+
+/// Indica se `cwd` é um nome curto de repositório (ex.: `acme-api` ou `acme/acme-api`), e não um caminho de arquivo.
+pub fn is_short_repo_name(cwd: &str) -> bool {
+    let trimmed = cwd.trim();
+    !trimmed.is_empty()
+        && !trimmed.starts_with('/')
+        && !trimmed.starts_with('~')
+        && !trimmed.starts_with('\\')
+        && !trimmed.starts_with('.')
+        && !is_windows_drive_path(trimmed)
+}
+
+/// Indica se `cwd` parece um caminho absoluto de outro sistema operacional (ex.: `C:\...` no Linux ou `/...` no Windows).
+pub fn is_foreign_os_path(cwd: &str) -> bool {
+    let trimmed = cwd.trim();
+    if cfg!(windows) {
+        trimmed.starts_with('/')
+    } else {
+        is_windows_drive_path(trimmed) || trimmed.starts_with(r"\\")
+    }
+}
+
+fn is_windows_drive_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+/// Procura em `repos` a raiz do repositório cujo nome curto ou identificador de projeto bate com `name`.
+pub fn find_repo_root(repos: &[KnownRepo], name: &str) -> Option<String> {
+    let needle = name.trim().to_lowercase();
+    if needle.is_empty() {
+        return None;
+    }
+    repos.iter().find_map(|repo| {
+        let root_norm = repo.root.replace('\\', "/");
+        let leaf = root_norm.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_lowercase();
+        let proj = repo.project.0.to_lowercase();
+        let proj_leaf = proj.rsplit('/').next().unwrap_or_default();
+        (leaf == needle || proj == needle || proj_leaf == needle || proj.ends_with(&format!("/{needle}")))
+            .then(|| repo.root.clone())
+    })
+}
+
+/// Resolução pura sobre um [`FleetSnapshot`], considerando apenas a máquina local e os peers ainda presentes em `active_peers`.
+pub fn resolve_machine_in_active(
+    snap: &FleetSnapshot,
+    local_id: &str,
+    raw: &str,
+    active_peers: &HashSet<String>,
+) -> ResolveResult {
+    let filtered = FleetSnapshot {
+        updated_at: snap.updated_at,
+        local_id: snap.local_id.clone(),
+        machines: snap
+            .machines
+            .iter()
+            .filter(|m| m.this_machine || active_peers.contains(&m.id))
+            .cloned()
+            .collect(),
+    };
+    resolve_machine_in(&filtered, local_id, raw)
 }
 
 /// Resolução pura sobre um [`FleetSnapshot`].
@@ -586,7 +703,12 @@ async fn probe_peer(st: &Arc<AppState>, key: String, previous: Option<FleetMachi
                     m.error = None;
                     m
                 }
-                _ => offline_machine(key, previous, error.text("")),
+                Ok(Ok(None)) => offline_machine(key, previous, "resposta vazia".into()),
+                Ok(Err(fallback_err)) => {
+                    let reason = fallback_err.text(&key);
+                    offline_machine(key, previous, reason)
+                }
+                Err(_) => offline_machine(key, previous, format!("sem resposta em {} s", PEER_TIMEOUT.as_secs())),
             }
         }
         Ok(Err(error)) => {
@@ -786,5 +908,62 @@ mod tests {
         assert_eq!(down.services, prev.services);
         assert!(down.open.is_none());
         assert_eq!(down.error.as_deref(), Some("timeout"));
+    }
+
+    #[test]
+    fn resolve_machine_in_active_ignores_removed_peers_and_avoids_false_ambiguity() {
+        let mut snap = sample_snapshot();
+        snap.machines[2].profile = Some(MachineProfile {
+            label: None,
+            aliases: vec!["pc trabalho".into()],
+            notes: None,
+        });
+        let only_ws2: HashSet<String> = ["workstation-02".to_owned()].into();
+        assert_eq!(
+            resolve_machine_in_active(&snap, "laptop-main", "pc trabalho", &only_ws2),
+            ResolveResult::Peer("workstation-02".into())
+        );
+        assert_eq!(
+            resolve_machine_in_active(&snap, "laptop-main", "laptop-home", &only_ws2),
+            ResolveResult::NotFound
+        );
+    }
+
+    #[tokio::test]
+    async fn update_local_profile_immediately_updates_cached_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let snap = sample_snapshot();
+        save_snapshot(dir.path(), &snap).unwrap();
+        let fleet = Fleet::default();
+        assert!(fleet.cached(dir.path()).await.is_some());
+        fleet.update_local_profile(MachineProfile {
+            label: Some("Novo rótulo".into()),
+            aliases: vec!["dev".into()],
+            notes: Some("Atualizado".into()),
+        });
+        let updated = fleet.cached(dir.path()).await.unwrap();
+        let local = updated.machines.iter().find(|m| m.this_machine).unwrap();
+        assert_eq!(local.profile.as_ref().and_then(|p| p.label.as_deref()), Some("Novo rótulo"));
+        assert_eq!(resolve_machine_in(&updated, "laptop-main", "dev"), ResolveResult::Local);
+    }
+
+    #[test]
+    fn short_repo_and_foreign_path_helpers_classify_inputs_cleanly() {
+        assert!(is_short_repo_name("acme-api"));
+        assert!(is_short_repo_name("acme/acme-api"));
+        assert!(!is_short_repo_name("/home/user/acme-api"));
+        assert!(!is_short_repo_name("~/acme-api"));
+        assert!(!is_short_repo_name("./acme-api"));
+        assert!(!is_short_repo_name(r"C:\Projects\acme-api"));
+        assert!(!is_short_repo_name(r"\\server\share"));
+        if !cfg!(windows) {
+            assert!(is_foreign_os_path(r"C:\Projects\acme-api"));
+            assert!(is_foreign_os_path(r"\\server\share"));
+            assert!(!is_foreign_os_path("/home/user/acme-api"));
+        }
+        let snap = sample_snapshot();
+        assert_eq!(find_repo_root(&snap.machines[1].repos, "acme-api").as_deref(), Some(r"C:\Projects\acme-api"));
+        assert_eq!(find_repo_root(&snap.machines[1].repos, "acme/acme-api").as_deref(), Some(r"C:\Projects\acme-api"));
+        assert_eq!(find_repo_root(&snap.machines[1].repos, "missing"), None);
     }
 }

@@ -2075,4 +2075,104 @@ async fn fleet_machines_sessions_and_alias_resolution() {
     assert_eq!(opens.len(), 1, "{opens:?}");
     assert_eq!(opens[0]["cwd"], "C:\\Projects\\acme-api");
     assert_eq!(opens[0]["name"], "nova");
+
+    // 8. MCP `new_session` via `machine: "workstation 2"` + `cwd: "acme-api"` (caminho placement/suggest)
+    // resolve o repositório no destino sem corromper o caminho Windows no host Linux.
+    let placed = mcp.call("new_session", json!({"nome": "filha-win", "machine": "workstation 2", "cwd": "acme-api"})).await;
+    assert!(!failed(&placed), "{placed}");
+    let opens = received_opens.lock().unwrap().clone();
+    assert_eq!(opens.len(), 2, "{opens:?}");
+    assert_eq!(opens[1]["name"], "filha-win");
+    assert_eq!(opens[1]["cwd"], "C:\\Projects\\acme-api");
+    assert_eq!(opens[1]["machine"], "workstation-02");
+    assert_eq!(opens[1]["placed"], true);
+
+    // Repositório curto inexistente no destino recusa claramente com `placement_repo_not_found`.
+    let missing_repo = mcp.call("new_session", json!({"nome": "filha-sumida", "machine": "workstation 2", "cwd": "repo-que-nao-existe"})).await;
+    assert!(failed(&missing_repo), "{missing_repo}");
+    assert!(first_text(&missing_repo).contains("placement_repo_not_found"), "{missing_repo}");
+
+    // 9. Apelido local em `send` (`note::s0`) cai no roteamento local e aciona a recusa de self_target.
+    let self_alias = mcp.call("send", json!({"alvo": "note::s0", "texto": "oi"})).await;
+    assert!(failed(&self_alias), "{self_alias}");
+    assert!(first_text(&self_alias).contains("é esta sessão"), "{self_alias}");
+}
+
+/// Sessão compartilhada (convite ativo) nunca vê a frota do dono em `machines`, `who_am_i` ou `sessions`.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_mcp_tools_enforce_shared_session_guard() {
+    use axum::routing::get;
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+
+    let peer_app = axum::Router::new()
+        .route("/api/placement/facts", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                "server_id": "workstation-02",
+                "version": "1.0.0",
+                "capable": true,
+                "mem_total": 16_000_000_000u64,
+                "mem_available": 8_000_000_000u64,
+                "working": 0,
+                "open": 1,
+                "repos": [],
+                "os": "windows"
+            }))
+        }))
+        .route("/api/sessions", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {"name": "privada-remota", "state": "idle", "cwd": "C:\\Work", "provider": "claude", "headless": true}
+            ]))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let peers_file = dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-ws"}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, isolated_accounts).await;
+    let _ = s.state.fleet.refresh(&s.state).await;
+
+    // Compartilha `s0` com um convite ativo.
+    s.state.share.as_ref().unwrap().store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
+
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+
+    // 1. `machines` recusa com `fleet_shared_session`.
+    let m = mcp.call("machines", json!({})).await;
+    assert!(failed(&m) && first_text(&m).starts_with("fleet_shared_session:"), "{m}");
+
+    // 2. `who_am_i` omite `server_id`, `os`, `arch`, `label`, `notes` e `fleet`.
+    let w = mcp.call("who_am_i", json!({})).await;
+    assert!(!failed(&w), "{w}");
+    let wsc = &w["structuredContent"];
+    assert_eq!(wsc["name"], "s0");
+    assert!(wsc.get("server_id").is_none() && wsc.get("fleet").is_none() && wsc.get("os").is_none(), "{wsc}");
+
+    // 3. `sessions()` sem argumentos devolve só as sessões locais (sem `workstation-02`).
+    let def = mcp.call("sessions", json!({})).await;
+    assert!(!failed(&def), "{def}");
+    let rows = def["structuredContent"]["result"].as_array().unwrap();
+    assert!(rows.iter().all(|r| r["server"] != "workstation-02"), "sessão compartilhada não pode listar peers: {rows:?}");
+
+    // 4. `sessions(all_machines: true)` e `sessions(machine: "workstation-02")` recusam.
+    let all = mcp.call("sessions", json!({"all_machines": true})).await;
+    assert!(failed(&all) && first_text(&all).starts_with("fleet_shared_session:"), "{all}");
+    let rem = mcp.call("sessions", json!({"machine": "workstation-02"})).await;
+    assert!(failed(&rem) && first_text(&rem).starts_with("fleet_shared_session:"), "{rem}");
+}
+
+/// Com `CP_SERVER_ID` vazio, `new_session(machine: "local")` nunca degrada para `"auto"`.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
+    let s = scene_tuned(true, None, false, "", Share::Absent, isolated_accounts).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    // Sem `placement`, `POST /api/sessions` com `machine: "local"` passa direto pelo `choose_step` -> `Step::Here(None)`
+    // e não devolve bloco `placement` (o que ocorreria se tivesse degradado para `"auto"`).
+    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "cwd": s.home.to_string_lossy()})).await;
+    let sc = &res["structuredContent"];
+    assert!(sc.get("placement").is_none(), "machine: local nunca deve virar auto: {res}");
 }

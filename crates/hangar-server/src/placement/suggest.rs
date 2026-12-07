@@ -100,11 +100,20 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
             Err(code) => { skipped(st, code); return here(code) }
         }
     } else { PlacementConfig::default() };
-    let ctx = match context::build(st, &st.placement_reservations, Some(&request.cwd), true).await {
-        Ok(ctx) => ctx,
-        Err(code) if auto => { skipped(st, code); return here(code) }
-        Err(code) => return Step::Refused(OpenError::new(503, "placement_context_unavailable",
-            "não consegui ler a pasta pedida nesta máquina para abri-la na outra").with_params(json!({"detalhe": code}))),
+    let remote_short_repo = !auto
+        && crate::fleet::is_short_repo_name(&request.cwd)
+        && !std::path::Path::new(&request.cwd).exists()
+        && !crate::worktree_context::expanded(&request.cwd, &st.accounts.env).exists();
+    let foreign_os_cwd = !auto && crate::fleet::is_foreign_os_path(&request.cwd);
+    let ctx = if remote_short_repo || foreign_os_cwd {
+        OpenContext { local_id: local.clone(), plain_dir_not_home: true, agent: true, ..Default::default() }
+    } else {
+        match context::build(st, &st.placement_reservations, Some(&request.cwd), true).await {
+            Ok(ctx) => ctx,
+            Err(code) if auto => { skipped(st, code); return here(code) }
+            Err(code) => return Step::Refused(OpenError::new(503, "placement_context_unavailable",
+                "não consegui ler a pasta pedida nesta máquina para abri-la na outra").with_params(json!({"detalhe": code}))),
+        }
     };
     // Repositório sem `origin` de projeto só existe nesta pasta: lá não há o que abrir nem clonar. No `auto` ele
     // já ficou aqui.
@@ -151,7 +160,20 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         };
         dest.repos.push(KnownRepo { project: project.clone(), root });
     }
-    match forward::body(request, &ctx, &dest, &inherited) {
+    let mut forwarded_request = request.clone();
+    if remote_short_repo {
+        match crate::fleet::find_repo_root(&dest.repos, &request.cwd) {
+            Some(root) => forwarded_request.cwd = root,
+            None => {
+                return Step::Refused(OpenError::new(
+                    404,
+                    "placement_repo_not_found",
+                    format!("repositório '{}' não encontrado em {server} (veja os repos na tool `machines`)", request.cwd),
+                ).with_params(json!({"server": server, "repo": request.cwd})));
+            }
+        }
+    }
+    match forward::body(&forwarded_request, &ctx, &dest, &inherited) {
         Some(mut body) => {
             // A sessão do clone novo instala o que o projeto pede antes do resto.
             if cloned {

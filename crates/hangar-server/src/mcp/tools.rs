@@ -77,6 +77,12 @@ const SESSION_TOOLS: [&str; 10] = ["send", "new_session", "close_session", "inte
 /// O que a sessão de convidado com login usa; o resto do catálogo é só do dono.
 fn guest_tool(name: &str) -> bool { SESSION_TOOLS.contains(&name) || matches!(name, "who_am_i" | "sessions" | "html_render") }
 
+/// Destino resolvido para um prefixo `servidor::sessao` (pode ser apelido desta própria máquina ou um peer).
+enum PeerTarget {
+    Local,
+    Remote(String),
+}
+
 /// O que a chamada não deixou saber: quem chama, ou se a sessão dele é de convidado.
 enum Unknown { Caller(String), Guests(String) }
 
@@ -1104,13 +1110,15 @@ impl Tools {
             return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})));
         }
         let mut out = Map::from_iter([("name".into(), json!(name)), ("origem".into(), json!(origin.as_str()))]);
-        if acting_guest().is_none() && matches!(self.login_guest_of(&name).await, Ok(None)) {
+        let can_see_fleet = acting_guest().is_none()
+            && matches!(self.login_guest_of(&name).await, Ok(None))
+            && super::shared_guard::ensure_unshared(&self.st, &self.api, &name, super::shared_guard::FLEET).await.is_ok();
+        if can_see_fleet {
             let sid = self.st.current_server_id();
             if !sid.is_empty() {
                 out.insert("server_id".into(), json!(sid));
             }
             let home = self.home();
-            let hangar_dir = home.join(".hangar");
             if let Ok(Ok(profile)) = tokio::task::spawn_blocking(move || hangar_placement::profile::load_profile(&home)).await {
                 if let Some(label) = profile.label {
                     out.insert("label".into(), json!(label));
@@ -1119,10 +1127,14 @@ impl Tools {
                     out.insert("notes".into(), json!(notes));
                 }
             }
-            if let Some(summary) = self.st.fleet.cached(&hangar_dir).as_ref().and_then(crate::fleet::render_context_summary) {
+            if let Some(summary) = self.st.fleet.cached(&self.st.hangar_dir).await.as_ref().and_then(crate::fleet::render_context_summary) {
                 out.insert("fleet".into(), json!(summary));
             }
-            if out.contains_key("server_id") || out.contains_key("label") || out.contains_key("fleet") {
+            if out.contains_key("server_id")
+                || out.contains_key("label")
+                || out.contains_key("notes")
+                || out.contains_key("fleet")
+            {
                 out.insert("os".into(), json!(std::env::consts::OS));
                 out.insert("arch".into(), json!(std::env::consts::ARCH));
             }
@@ -1131,8 +1143,14 @@ impl Tools {
     }
 
     async fn machines(&self, headers: &HeaderMap, a: MachinesArgs) -> Outcome {
-        let _ = self.caller(headers).await?;
+        let (me, voice) = self.caller(headers).await?;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::FLEET).await?;
+        }
         let snap = self.st.fleet.snapshot(&self.st, a.refresh).await;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::FLEET).await?;
+        }
         let total = snap.machines.len();
         let filtered = match a.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
             Some(q) => crate::fleet::filter_machines(&snap.machines, q),
@@ -1160,61 +1178,68 @@ impl Tools {
         }
     }
 
-    async fn resolve_remote_peer_id(&self, raw: &str) -> Result<String, String> {
+    async fn resolve_peer_target(&self, raw: &str) -> Result<PeerTarget, String> {
         if self.st.peers.addressable().await.contains(raw) {
-            return Ok(raw.to_owned());
+            return Ok(PeerTarget::Remote(raw.to_owned()));
         }
         match self.st.fleet.resolve_machine(&self.st, raw).await {
-            crate::fleet::ResolveResult::Peer(id) => Ok(id),
+            crate::fleet::ResolveResult::Local => Ok(PeerTarget::Local),
+            crate::fleet::ResolveResult::Peer(id) => Ok(PeerTarget::Remote(id)),
             crate::fleet::ResolveResult::Ambiguous(ids) => Err(format!(
                 "máquina '{raw}' é ambígua entre: {} — informe o id exato (tool `machines`)",
                 ids.join(", ")
             )),
-            crate::fleet::ResolveResult::Local | crate::fleet::ResolveResult::NotFound => Ok(raw.to_owned()),
+            crate::fleet::ResolveResult::NotFound => Ok(PeerTarget::Remote(raw.to_owned())),
         }
     }
 
     /// Traduz `cwd` curto (nome de repositório, ex.: `acme-api`) para o caminho real na máquina destino.
     async fn resolve_remote_repo_cwd(&self, server: &str, cwd: &str) -> Option<String> {
-        let trimmed = cwd.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with('/')
-            || trimmed.starts_with('~')
-            || trimmed.starts_with('\\')
-            || (trimmed.len() >= 2 && trimmed.as_bytes()[0].is_ascii_alphabetic() && trimmed.as_bytes()[1] == b':')
-        {
+        if !crate::fleet::is_short_repo_name(cwd) {
             return None;
         }
         let snap = self.st.fleet.snapshot(&self.st, false).await;
         let machine = snap.machines.iter().find(|m| m.id == server || m.server_id.as_deref() == Some(server))?;
-        let needle = trimmed.to_lowercase();
-        machine.repos.iter().find_map(|repo| {
-            let root_norm = repo.root.replace('\\', "/");
-            let leaf = root_norm.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_lowercase();
-            let proj = repo.project.0.to_lowercase();
-            let proj_leaf = proj.rsplit('/').next().unwrap_or_default();
-            (leaf == needle || proj == needle || proj_leaf == needle || proj.ends_with(&format!("/{needle}")))
-                .then(|| repo.root.clone())
-        })
+        crate::fleet::find_repo_root(&machine.repos, cwd)
     }
 
     async fn sessions(&self, headers: &HeaderMap, a: SessionsArgs) -> Outcome {
         const REMOTE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
-        let me = self.caller(headers).await.ok().filter(|(_, voice)| !voice).map(|(name, _)| name);
-        let guest = match &me {
-            Some(name) => self.login_guest_of(name).await?,
-            None => None,
+        let (me, voice) = if identity::presented(headers) {
+            let (name, voice) = self.caller(headers).await?;
+            (Some(name), voice)
+        } else {
+            (None, false)
+        };
+        let me_session = (!voice).then_some(me).flatten();
+        let guest = match acting_guest() {
+            Some(guest) => Some(guest),
+            None => match &me_session {
+                Some(name) => self.login_guest_of(name).await?,
+                None => None,
+            },
         };
         let requested_machine = a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let own_server = self.st.current_server_id();
+        let is_explicit_local = |m: &str| m.eq_ignore_ascii_case("local") || (!own_server.is_empty() && m == own_server);
         if guest.is_some()
-            && (a.all_machines == Some(true) || requested_machine.is_some_and(|m| !m.eq_ignore_ascii_case("local")))
+            && (a.all_machines == Some(true) || requested_machine.is_some_and(|m| !is_explicit_local(m)))
         {
             return Err("erro_fora_do_convidado: a sessão de convidado só alcança esta máquina".into());
         }
-        let own_server = self.st.current_server_id();
+        let fleet_refusal = if guest.is_none() && let Some(name) = me_session.as_deref() {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, name, super::shared_guard::FLEET).await.err()
+        } else {
+            None
+        };
+        if let Some(ref refusal) = fleet_refusal
+            && (a.all_machines == Some(true) || requested_machine.is_some_and(|m| !is_explicit_local(m)))
+        {
+            return Err(refusal.clone());
+        }
         let own_label = (!own_server.is_empty()).then_some(own_server.as_str());
 
-        let (fetch_local, remote_peers): (bool, Vec<String>) = if guest.is_some() {
+        let (fetch_local, remote_peers): (bool, Vec<String>) = if guest.is_some() || fleet_refusal.is_some() {
             (true, Vec::new())
         } else if let Some(machine) = requested_machine {
             match self.resolve_peer_or_local(machine).await? {
@@ -1241,7 +1266,7 @@ impl Tools {
                     .map_err(|_| "sessions_guests_unreadable: a leitura dos convidados foi interrompida".to_owned())?;
             }
             for s in &rows {
-                out_rows.push(format_session_row(s, own_label, me.as_deref(), true));
+                out_rows.push(format_session_row(s, own_label, me_session.as_deref(), true));
             }
         }
 
@@ -1271,6 +1296,9 @@ impl Tools {
                     }
                     _ => {}
                 }
+            }
+            if let Some(name) = me_session.as_deref() {
+                super::shared_guard::ensure_unshared(&self.st, &self.api, name, super::shared_guard::FLEET).await?;
             }
         }
 
@@ -1314,8 +1342,18 @@ impl Tools {
                 return Err(format!("'{}': {}", a.alvo, if msg.is_empty() { detail(status, &value) } else { msg.to_owned() }));
             }
         }
+        let resolved_server = match self.resolve_peer_target(server_id).await? {
+            PeerTarget::Local => {
+                if !voice && session == me {
+                    fail("self_target");
+                    return Err(format!("recusado: '{}' é esta sessão — o recado voltaria pra você. Quem é quem: tool `sessions` (campo `voce`).", a.alvo));
+                }
+                let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
+                return self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/input", segment(session)), Some(body)).await.map(with_target);
+            }
+            PeerTarget::Remote(id) => id,
+        };
         if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
-        let resolved_server = self.resolve_remote_peer_id(server_id).await?;
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
         match self.st.peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
@@ -1395,38 +1433,37 @@ impl Tools {
         if let Some((server, name)) = remote_target(&a.nome)? {
             guest_stays_here()?;
             if a.machine.is_some() { fail("target_conflict"); return Err("use `servidor::nome` ou `machine`, não os dois".into()); }
-            let server = self.resolve_remote_peer_id(&server).await?;
-            a.nome = name;
-            // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
-            if a.link {
-                a.machine = Some(server);
-            } else {
-                if let Some(cwd) = a.cwd.as_deref()
-                    && let Some(resolved_cwd) = self.resolve_remote_repo_cwd(&server, cwd).await
-                {
-                    a.cwd = Some(resolved_cwd);
+            match self.resolve_peer_target(&server).await? {
+                PeerTarget::Local => {
+                    let local = self.st.current_server_id();
+                    a.nome = name;
+                    a.machine = Some(if !local.is_empty() { local } else { "local".into() });
                 }
-                return remote_session(&self.st.peers, &server, a).await;
+                PeerTarget::Remote(server) => {
+                    a.nome = name;
+                    // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
+                    if a.link {
+                        a.machine = Some(server);
+                    } else {
+                        if let Some(cwd) = a.cwd.as_deref()
+                            && let Some(resolved_cwd) = self.resolve_remote_repo_cwd(&server, cwd).await
+                        {
+                            a.cwd = Some(resolved_cwd);
+                        }
+                        return remote_session(&self.st.peers, &server, a).await;
+                    }
+                }
             }
         }
         if let Some(ref raw_machine) = a.machine.clone().filter(|m| !m.is_empty() && m != crate::placement::suggest::AUTO) {
             guest_stays_here()?;
             match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
                 crate::fleet::ResolveResult::Peer(id) => {
-                    if let Some(cwd) = a.cwd.as_deref()
-                        && let Some(resolved_cwd) = self.resolve_remote_repo_cwd(&id, cwd).await
-                    {
-                        a.cwd = Some(resolved_cwd);
-                    }
                     a.machine = Some(id);
                 }
                 crate::fleet::ResolveResult::Local => {
                     let local = self.st.current_server_id();
-                    if !local.is_empty() {
-                        a.machine = Some(local);
-                    } else {
-                        a.machine = None;
-                    }
+                    a.machine = Some(if !local.is_empty() { local } else { "local".into() });
                 }
                 crate::fleet::ResolveResult::Ambiguous(ids) => {
                     return Err(format!(
@@ -1464,9 +1501,10 @@ impl Tools {
         let (server, alvo) = close_target(alvo, &own)?;
         if let Some(server) = server {
             guest_stays_here()?;
-            let server = self.resolve_remote_peer_id(&server).await?;
-            let caller = if own.is_empty() { me } else { format!("{own}::{me}") };
-            return remote_close(&self.st.peers, &server, &alvo, &caller).await;
+            if let PeerTarget::Remote(server) = self.resolve_peer_target(&server).await? {
+                let caller = if own.is_empty() { me } else { format!("{own}::{me}") };
+                return remote_close(&self.st.peers, &server, &alvo, &caller).await;
+            }
         }
         let alvo = alvo.as_str();
         if alvo == me { return Err(format!("recusado: '{alvo}' é esta sessão — peça pra outra fechar")); }
@@ -1486,13 +1524,23 @@ impl Tools {
         let alvo = match remote_target(alvo)? {
             Some((server, name)) if server != sid => {
                 guest_stays_here()?;
-                let server = self.resolve_remote_peer_id(&server).await?;
-                if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra interromper filha noutra máquina".into()); }
-                // Lá é que o vínculo da filha é conferido.
-                let body = json!({"parent": format!("{sid}::{me}")});
-                let path = format!("/api/sessions/{}/linked-interrupt", segment(&name));
-                return self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&body)).await
-                    .map(|answer| dict(answer.unwrap_or_else(|| json!({})))).map_err(|e| peer_failed(&e, &server));
+                match self.resolve_peer_target(&server).await? {
+                    PeerTarget::Local => {
+                        if name == me {
+                            fail("self_target");
+                            return Err(format!("recusado: '{alvo}' é esta sessão"));
+                        }
+                        name
+                    }
+                    PeerTarget::Remote(server) => {
+                        if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra interromper filha noutra máquina".into()); }
+                        // Lá é que o vínculo da filha é conferido.
+                        let body = json!({"parent": format!("{sid}::{me}")});
+                        let path = format!("/api/sessions/{}/linked-interrupt", segment(&name));
+                        return self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&body)).await
+                            .map(|answer| dict(answer.unwrap_or_else(|| json!({})))).map_err(|e| peer_failed(&e, &server));
+                    }
+                }
             }
             Some((_, name)) => name,
             None => alvo.to_owned(),

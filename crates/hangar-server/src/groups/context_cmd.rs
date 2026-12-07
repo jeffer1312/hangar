@@ -2,9 +2,9 @@
 //! do grupo depois de /clear, compactação e retomada (o prompt do `--pair` some; o sidecar fica). Só
 //! disco, sem rede nem token: funciona com o servidor parado. Qualquer falha = sem saída e código 0,
 //! porque o hook roda na abertura de toda sessão; a que não é "fora de grupo" vai ao diário do Hangar.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -40,21 +40,27 @@ fn context(pair_dir: &Path) -> Option<String> {
 pub fn protocol_text(pair_dir: &Path, harness: &str) -> Option<String> {
     let me = session_name()?;
     let path = pair_dir.join(format!("{}.json", file_stem(&me)));
-    let (group_text, has_external) = match std::fs::read_to_string(&path) {
+    let (group_text, local_members) = match std::fs::read_to_string(&path) {
         Ok(raw) => match pyjson::loads_lossless(&raw) {
             Some(Value::Object(sidecar)) => {
-                let external = sidecar_has_external(pair_dir, &me, &sidecar);
-                (protocol(pair_dir, &me, &sidecar, harness), external)
+                let locals = fleet_eligible_locals(&me, &sidecar);
+                (protocol(pair_dir, &me, &sidecar, harness), locals)
             }
-            _ => (failed("pair_context_sidecar_unreadable", format!("{}: não é um objeto JSON", path.display())), true),
+            _ => (failed("pair_context_sidecar_unreadable", format!("{}: não é um objeto JSON", path.display())), None),
         },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, external_registry_mentions(pair_dir, &me)),
-        Err(e) => (failed("pair_context_sidecar_unreadable", format!("{}: {e}", path.display())), true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, Some(vec![me.clone()])),
+        Err(e) => (failed("pair_context_sidecar_unreadable", format!("{}: {e}", path.display())), None),
     };
-    let fleet_text = if !has_external && is_owner_session(pair_dir, &me) {
-        fleet_summary_from_disk()
-    } else {
-        None
+    let fleet_text = match local_members {
+        Some(ref locals) => {
+            let member_refs: Vec<&str> = locals.iter().map(String::as_str).collect();
+            if is_private_owner_group(pair_dir, &member_refs) {
+                fleet_summary_from_disk()
+            } else {
+                None
+            }
+        }
+        None => None,
     };
     match (group_text, fleet_text) {
         (Some(group), Some(fleet)) => Some(format!("{group}\n\n{fleet}")),
@@ -64,39 +70,99 @@ pub fn protocol_text(pair_dir: &Path, harness: &str) -> Option<String> {
     }
 }
 
-fn sidecar_has_external(pair_dir: &Path, me: &str, sidecar: &Map<String, Value>) -> bool {
-    if external_registry_mentions(pair_dir, me) {
-        return true;
-    }
+/// Devolve os membros locais do grupo elegíveis para receber o resumo da frota, ou `None` (fail-closed)
+/// quando o sidecar é ilegível, tem federação ou tem membro remoto (`::`) cuja visibilidade não dá para conferir offline.
+fn fleet_eligible_locals(me: &str, sidecar: &Map<String, Value>) -> Option<Vec<String>> {
     if sidecar.get("orq") == Some(&Value::Bool(true)) {
-        return false;
+        return Some(vec![me.to_owned()]);
     }
-    let Some(parsed) = Sidecar::parse(me, sidecar) else {
-        return true;
-    };
-    !outside_of(pair_dir, me, &parsed.peers).is_empty()
+    let parsed = Sidecar::parse(me, sidecar)?;
+    if parsed.fed.is_some() || parsed.peers.iter().any(|p| p.contains("::")) {
+        return None;
+    }
+    let mut locals = Vec::with_capacity(1 + parsed.peers.len());
+    locals.push(me.to_owned());
+    locals.extend(parsed.peers);
+    Some(locals)
 }
 
-/// Fail-closed: se `external_pairs.json` existe e está ilegível ou cita esta sessão, não injeta frota do dono.
-fn external_registry_mentions(pair_dir: &Path, me: &str) -> bool {
+/// Fail-closed: só injeta o resumo da frota do dono se nenhum membro local do grupo tiver par externo,
+/// convidado com login (incluindo `sees_owner: true`) ou convite ativo em `shares.json`.
+fn is_private_owner_group(pair_dir: &Path, locals: &[&str]) -> bool {
+    if external_registry_mentions(pair_dir, locals) {
+        return false;
+    }
+    let Some(claude_base) = pair_dir.parent() else {
+        return false;
+    };
+    if guests_see_any(claude_base, locals) {
+        return false;
+    }
+    !shares_have_active(claude_base, locals)
+}
+
+/// Fail-closed: se `external_pairs.json` existe e está ilegível ou cita algum membro local, bloqueia.
+fn external_registry_mentions(pair_dir: &Path, locals: &[&str]) -> bool {
     match std::fs::read_to_string(pair_dir.join("external_pairs.json")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
         Ok(raw) => pyjson::loads_lossless(&raw)
-            .and_then(|v| registered(&v, &[me]))
+            .and_then(|v| registered(&v, locals))
             .map_or(true, |found| !found.is_empty()),
         Err(_) => true,
     }
 }
 
-/// Fail-closed: convidado com login (`guests.json`) nunca recebe resumo da frota do dono.
-fn is_owner_session(pair_dir: &Path, me: &str) -> bool {
-    let Some(claude_base) = pair_dir.parent() else {
-        return false;
+/// Fail-closed: lê `guests.json` via `login_guests::store::Store` (sem gravar em disco) e bloqueia se
+/// ilegível, se algum convidado tiver `sees_owner: true`, ou se qualquer membro local for de convidado.
+fn guests_see_any(claude_base: &Path, locals: &[&str]) -> bool {
+    let store = crate::login_guests::store::Store::new(claude_base.join("guests.json"));
+    let Some(doc) = store.snapshot(false) else {
+        return true;
     };
-    match crate::session_open::server::read_guests(claude_base) {
-        Ok(Some(raw)) => raw.get("sessions").and_then(Value::as_object).is_some_and(|s| !s.contains_key(me)),
-        Ok(None) => true,
-        Err(_) => false,
+    for member in locals {
+        if doc["sessions"].get(*member).is_some() {
+            return true;
+        }
+        match store.seen_by_any_guest(member, None) {
+            Ok(false) => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Fail-closed e somente leitura: verifica `shares.json` (sem quarentenar arquivo corrompido) para
+/// qualquer convite ativo de algum membro local do grupo.
+fn shares_have_active(claude_base: &Path, locals: &[&str]) -> bool {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Ok(raw) = std::env::var("HANGAR_SHARES_FILE")
+        && !raw.trim().is_empty()
+    {
+        paths.push(PathBuf::from(raw));
+    }
+    paths.push(claude_base.join("shares.json"));
+    if let Some(home) = std::env::home_dir() {
+        let fallback = home.join(".hangar").join("shares.json");
+        if !paths.contains(&fallback) {
+            paths.push(fallback);
+        }
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    paths.iter().any(|path| shares_file_has_active(path, locals, now))
+}
+
+fn shares_file_has_active(path: &Path, locals: &[&str], now: f64) -> bool {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    match serde_json::from_slice::<Vec<hangar_core::guest::Share>>(&bytes) {
+        Ok(records) => records.iter().any(|s| locals.contains(&s.session.as_str()) && s.active(now)),
+        Err(_) => true,
     }
 }
 
