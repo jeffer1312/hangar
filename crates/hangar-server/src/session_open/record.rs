@@ -111,6 +111,35 @@ pub(crate) fn write_auto_continue(home: &Path, key: &str, off: bool) -> io::Resu
     Ok(true)
 }
 
+/// Os registros legíveis da pasta; o ilegível fica de fora.
+pub(crate) fn all(home: &Path) -> Vec<SessionSpec> {
+    std::fs::read_dir(dir(home)).into_iter().flatten().flatten().filter_map(|entry| {
+        let path = entry.path();
+        if path.extension()?.to_str()? != "json" { return None; }
+        read(home, path.file_stem()?.to_str()?).ok().flatten()
+    }).collect()
+}
+
+/// Sessão aberta antes de `worktree.origin`: com a worktree ainda no disco, a origem sai do git dela e fica
+/// gravada para quando ela for apagada. Devolve quantas ganharam a origem.
+pub(crate) fn fill_worktree_origins(home: &Path) -> usize {
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut filled = 0;
+    for mut spec in all(home) {
+        let Some(worktree) = spec.worktree.as_mut().filter(|w| w.origin.is_none()) else { continue };
+        let tree = worktree.path.clone().unwrap_or_else(|| spec.cwd.clone());
+        if !Path::new(&tree).is_dir() { continue; }
+        let main = hangar_workspace::worktrees::main_repo_of(&tree);
+        if main == tree { continue; }
+        worktree.origin = Some(main);
+        match path(home, &spec.key).and_then(|path| write_at(home, &path, &spec)) {
+            Ok(()) => filled += 1,
+            Err(error) => tracing::warn!(code = "worktree_origin_unwritten", key = %spec.key, %error, "origem da worktree não gravada no registro"),
+        }
+    }
+    filled
+}
+
 pub(crate) fn confirm_binding(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     if let Some(conversation) = &spec.conversation { save_binding_history(home, spec, conversation)?; }
     Ok(())

@@ -314,8 +314,8 @@ async fn reconcile_sidecar_account(policy:&PolicyClient,metadata:&Value,cwd:&std
 /// guardado): o Codex por `codex_launch`, o Claude pelo spec da sessão (`claude_launch`).
 pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path) -> Result<Option<process::Cano>,RuntimeError> {
     let recorded = target.binding.pid;
-    let (key,probe) = (target.key.clone(),target.metadata.clone());
-    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&probe)))
+    let (key,probe,home) = (target.key.clone(),target.metadata.clone(),policy.codex_environment().home);
+    let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&home,&probe)))
         .await.map_err(|_|failure("launch_job"))?;
     if state == Some(process::Liveness::Ours) {
         // Processo de antes de reiniciar o servidor: o ator manda a pasta em uso, não a da worktree apagada.
@@ -3012,8 +3012,8 @@ impl RuntimeRegistry {
             Arc::new(recipe)
         };
         let sidecar_dir=self.policy.claude_sidecar_dir()?;
-        let probe=target.metadata.clone();
-        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
+        let (probe,home)=(target.metadata.clone(),self.policy.codex_environment().home);
+        let cwd=tokio::task::spawn_blocking(move||super::launch_cwd::resolve(&home,&probe)).await.map_err(|_|failure("relaunch_recipe"))??;
         reconcile_sidecar_account(&self.policy,&target.metadata,&cwd).await?;
         // A vida nova sai do spec da sessão com a configuração de agora, nunca da receita do processo que
         // morre: a mesma conversa, o modo pedido e o modelo e o esforço que ela usava.

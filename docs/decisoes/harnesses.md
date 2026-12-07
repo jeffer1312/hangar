@@ -187,8 +187,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Sessão sem terminal com a worktree apagada sobe na pasta de onde ela saiu.** A abertura grava
   essa pasta em `worktree.origin` do spec e em `worktree_origin` do sidecar, e a subida e a religação
   (`runtime/launch_cwd.rs`) a usam quando a pasta da sessão sumiu; o ator recebe a mesma pasta,
-  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Sem ela, a recusa é
-  `launch_cwd_missing`, definitiva. Ver
+  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Para a sessão aberta antes do campo, a
+  subida do servidor grava no spec a origem lida do git da worktree que ainda existe
+  (`record::fill_worktree_origins`). Com a worktree já apagada, a ordem é a origem do spec, o registro de
+  remoções do Hangar e o repositório que ainda lista a worktree (`main_of_missing`). Por último, só para a
+  pasta no formato `<pasta de worktrees>/<repo>/<nome>`, vale o único repositório de mesmo nome que as outras
+  sessões usam. Dois de mesmo nome, ou nenhum, dão `launch_cwd_missing`, definitiva. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
 - **O acordar não abre o Claude numa conta sem login, e a subida que não confirma guarda o que a tela dizia.**
   Antes de acordar a sessão (`ParkWake`), a reabertura confere o login da conta no disco
@@ -1507,6 +1511,13 @@ Medido com o Claude Code 2.1.334: `claude -p --resume <id>` aberto noutra pasta 
 continua gravando no arquivo original, também com a pasta original apagada. Por isso a subida usa a
 pasta de origem e não recria a worktree. Sessão aberta antes do campo não tem a origem: recebe
 `launch_cwd_missing` com o caminho, em vez do erro do sistema, e a religação não insiste.
+
+Em 07/12, uma sessão aberta em 03/12 com worktree (`branch`, `base` e `path` em
+`~/.hangar/worktrees/<repo>/<branch>`, sem `origin`) ficou em `launch_cwd_missing` depois que o fluxo de
+finalização do ticket apagou a worktree pelo `git`, fora do Hangar. O registro de remoções do Hangar não tinha
+a pasta, e o repositório principal já não a listava. A origem só aparecia nas outras sessões: quatro specs com
+`cwd` no clone principal de mesmo nome, e nenhum outro repositório com esse nome. Daí a passada da subida,
+enquanto a worktree existe, e o candidato único de mesmo nome depois que ela some.
 
 ## Continuar sozinho depois de parada passageira (27/11/2026)
 

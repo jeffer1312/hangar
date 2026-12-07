@@ -9,7 +9,7 @@ use super::protocol::RuntimeError;
 /// conversa em qualquer pasta e continua gravando no mesmo arquivo. Sem as duas a recusa é `launch_*`
 /// (definitiva): tentar de novo não traz a pasta de volta. Erro de leitura que não é ausência pode passar
 /// (montagem de rede caída) e fica fora do `launch_*`, para a religação tentar de novo. Bloqueante.
-pub(crate) fn resolve(meta: &Value) -> Result<PathBuf, RuntimeError> {
+pub(crate) fn resolve(home: &Path, meta: &Value) -> Result<PathBuf, RuntimeError> {
     let cwd = meta["cwd"].as_str().filter(|cwd| !cwd.is_empty())
         .ok_or_else(|| RuntimeError::new("launch_cwd", "o arquivo da sessão não diz a pasta dela"))?;
     match std::fs::metadata(cwd) {
@@ -19,8 +19,10 @@ pub(crate) fn resolve(meta: &Value) -> Result<PathBuf, RuntimeError> {
         Err(error) => return Err(RuntimeError::new("session_cwd_unreadable",
             &format!("a pasta da sessão não pôde ser aberta ({:?}): {cwd}", error.kind()))),
     }
-    let origin = meta["worktree_origin"].as_str().filter(|origin| !origin.is_empty());
-    let Some(origin) = origin.filter(|origin| Path::new(origin).is_dir()) else {
+    let origin = meta["worktree_origin"].as_str().filter(|origin| !origin.is_empty()).map(str::to_owned)
+        .or_else(|| recorded_origin(home, meta))
+        .or_else(|| recovered_origin(home, cwd));
+    let Some(origin) = origin.as_deref().filter(|origin| Path::new(origin).is_dir()) else {
         let detail = match origin {
             Some(origin) => format!("a pasta da sessão foi apagada: {cwd}; a de origem também não existe: {origin}"),
             None => format!("a pasta da sessão foi apagada: {cwd}"),
@@ -32,25 +34,134 @@ pub(crate) fn resolve(meta: &Value) -> Result<PathBuf, RuntimeError> {
     Ok(origin.into())
 }
 
+/// A origem gravada no spec da sessão (a passada da subida a preenche nas sessões abertas antes do campo).
+fn recorded_origin(home: &Path, meta: &Value) -> Option<String> {
+    let key = meta["key"].as_str()?;
+    crate::session_open::record::read(home, key).ok()??.worktree?.origin.filter(|origin| !origin.is_empty())
+}
+
+/// Sem origem gravada: o registro de remoções do Hangar, o repositório que ainda lista a worktree e, só
+/// para a pasta no formato `<pasta de worktrees>/<repo>/<nome>`, o único repositório de mesmo nome que as
+/// outras sessões usam. Dois de mesmo nome não escolhem nada.
+fn recovered_origin(home: &Path, cwd: &str) -> Option<String> {
+    use hangar_workspace::worktrees;
+    if let Some(main) = worktrees::removed_at(&home.join(".hangar/worktrees-removidas.json")).remove(cwd).filter(|main| !main.is_empty()) {
+        return Some(main);
+    }
+    let main = worktrees::main_of_missing(cwd);
+    if main != cwd { return Some(main); }
+    let location = hangar_workspace::worktree_settings::WorktreeSettings::load_at(&home.join(".hangar/worktree-settings.json"))
+        .and_then(|settings| settings.location_path(home)).ok()?;
+    let parent = worktrees::normpath(Path::new(cwd)).parent()?.to_owned();
+    if parent.parent() != Some(location.as_path()) { return None; }
+    let name = parent.file_name()?;
+    let found: std::collections::BTreeSet<String> = crate::session_open::record::all(home).into_iter()
+        .filter_map(|spec| match spec.worktree {
+            Some(worktree) => worktree.origin,
+            None => Path::new(&spec.cwd).join(".git").is_dir().then_some(spec.cwd),
+        })
+        .filter(|repo| Path::new(repo).file_name() == Some(name) && Path::new(repo).is_dir())
+        .collect();
+    if found.len() != 1 { return None; }
+    found.into_iter().next()
+}
+
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use std::path::Path;
+
+    use serde_json::{Value, json};
 
     use super::resolve;
+    use crate::session_open::record;
+
+    fn nowhere() -> tempfile::TempDir { tempfile::tempdir().unwrap() }
+
+    /// O registro da sessão `key` com a pasta `cwd` e a worktree pedida.
+    fn spec(home: &Path, key: &str, cwd: &Path, worktree: Value) {
+        let spec = json!({"version": crate::session_open::SPEC_VERSION, "key": key, "name": "s", "cwd": cwd, "provider": "claude",
+            "surface": "terminal", "account": {"kind": "default"}, "account_source": "default", "model": null, "effort": null,
+            "service_tier": null, "permission_mode": "acceptEdits", "subagent_model": null, "customizations": null, "jev": false,
+            "read_only": false, "worktree": worktree, "creator": null, "created_at": 1.0});
+        std::fs::create_dir_all(record::dir(home)).unwrap();
+        std::fs::write(record::dir(home).join(format!("{key}.json")), spec.to_string()).unwrap();
+    }
+
+    fn repo(path: &Path) -> &Path {
+        std::fs::create_dir_all(path.join(".git")).unwrap();
+        path
+    }
+
+    /// Aberta antes do `worktree_origin` no sidecar: a origem vem do spec, senão do registro de remoções do Hangar.
+    #[test]
+    fn an_old_session_takes_the_origin_from_its_spec_or_the_removal_record() {
+        let home = tempfile::tempdir().unwrap();
+        let origin = repo(&home.path().join("repos/app")).to_owned();
+        let gone = home.path().join("soltas/app/PM-1");
+        let key = "a1".repeat(16);
+        spec(home.path(), &key, &gone, json!({"branch": "PM-1", "new_branch": true, "base": null, "path": gone, "origin": origin}));
+        assert_eq!(resolve(home.path(), &json!({"cwd": gone, "key": key})).unwrap(), origin);
+
+        let home = tempfile::tempdir().unwrap();
+        let origin = repo(&home.path().join("repos/app")).to_owned();
+        let gone = home.path().join("soltas/app/PM-2");
+        std::fs::create_dir_all(home.path().join(".hangar")).unwrap();
+        std::fs::write(home.path().join(".hangar/worktrees-removidas.json"), json!({gone.to_str().unwrap(): origin}).to_string()).unwrap();
+        assert_eq!(resolve(home.path(), &json!({"cwd": gone, "key": "b2".repeat(16)})).unwrap(), origin);
+    }
+
+    /// Worktree do Hangar (`<pasta de worktrees>/<repo>/<nome>`) apagada fora dele: o único repositório de mesmo nome
+    /// que as outras sessões usam. Dois de mesmo nome, ou pasta fora desse formato, continuam sem origem.
+    #[test]
+    fn the_only_repo_of_the_same_name_other_sessions_use_is_the_origin() {
+        let home = tempfile::tempdir().unwrap();
+        let origin = repo(&home.path().join("projetos/app")).to_owned();
+        spec(home.path(), &"c3".repeat(16), &origin, Value::Null);
+        spec(home.path(), &"c4".repeat(16), &home.path().join("projetos/outro"), Value::Null);
+        let gone = home.path().join(".hangar/worktrees/app/PM-3");
+        let meta = json!({"cwd": gone, "key": "c5".repeat(16)});
+        assert_eq!(resolve(home.path(), &meta).unwrap(), origin);
+
+        let elsewhere = home.path().join("soltas/app/PM-3");
+        assert_eq!(resolve(home.path(), &json!({"cwd": elsewhere})).unwrap_err().code, "launch_cwd_missing", "fora da pasta de worktrees");
+
+        let twin = repo(&home.path().join("copia/app")).to_owned();
+        spec(home.path(), &"c6".repeat(16), &twin, Value::Null);
+        assert_eq!(resolve(home.path(), &meta).unwrap_err().code, "launch_cwd_missing", "dois repositórios de mesmo nome: nada se chuta");
+    }
+
+    /// Na subida, a sessão antiga cuja worktree ainda existe ganha a origem lida do git dela; a apagada fica como está.
+    #[test]
+    fn startup_records_the_origin_of_a_worktree_still_on_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let main = repo(&home.path().join("projetos/app")).to_owned();
+        std::fs::create_dir_all(main.join(".git/worktrees/PM-4")).unwrap();
+        let tree = home.path().join(".hangar/worktrees/app/PM-4");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/PM-4").display())).unwrap();
+        let (alive, gone) = ("d4".repeat(16), "d5".repeat(16));
+        spec(home.path(), &alive, &tree, json!({"branch": "PM-4", "new_branch": true, "base": null, "path": tree}));
+        let missing = home.path().join(".hangar/worktrees/app/PM-5");
+        spec(home.path(), &gone, &missing, json!({"branch": "PM-5", "new_branch": true, "base": null, "path": missing}));
+        assert_eq!(record::fill_worktree_origins(home.path()), 1);
+        let origin = |key: &str| record::read(home.path(), key).unwrap().unwrap().worktree.unwrap().origin;
+        assert_eq!(origin(&alive).as_deref(), main.to_str());
+        assert_eq!(origin(&gone), None);
+    }
 
     #[test]
     fn an_existing_folder_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let origin = tempfile::tempdir().unwrap();
         let meta = json!({"cwd": dir.path(), "worktree_origin": origin.path()});
-        assert_eq!(resolve(&meta).unwrap(), dir.path());
+        assert_eq!(resolve(nowhere().path(), &meta).unwrap(), dir.path());
     }
 
     #[test]
     fn a_deleted_worktree_goes_back_to_where_it_came_from() {
         let origin = tempfile::tempdir().unwrap();
         let meta = json!({"cwd": origin.path().join("apagada"), "worktree_origin": origin.path()});
-        assert_eq!(resolve(&meta).unwrap(), origin.path());
+        assert_eq!(resolve(nowhere().path(), &meta).unwrap(), origin.path());
     }
 
     #[test]
@@ -58,7 +169,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let gone = dir.path().join("apagada");
         for meta in [json!({"cwd": gone}), json!({"cwd": gone, "worktree_origin": dir.path().join("tambem-apagada")})] {
-            let error = resolve(&meta).unwrap_err();
+            let error = resolve(nowhere().path(), &meta).unwrap_err();
             assert_eq!(error.code, "launch_cwd_missing");
             assert!(error.message.contains(gone.to_str().unwrap()), "{}", error.message);
             assert!(crate::runtime::claude_launch::permanent(&error.code), "a religação não fica tentando");
@@ -73,7 +184,7 @@ mod tests {
         let locked = dir.path().join("trancada");
         std::fs::create_dir(&locked).unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = resolve(&json!({"cwd": locked.join("sessao"), "worktree_origin": dir.path()}));
+        let result = resolve(nowhere().path(), &json!({"cwd": locked.join("sessao"), "worktree_origin": dir.path()}));
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         let error = result.unwrap_err();
         assert_eq!(error.code, "session_cwd_unreadable", "{}", error.message);
