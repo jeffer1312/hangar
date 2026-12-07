@@ -42,6 +42,7 @@ import { WorktreeFreshAnimation } from './WorktreeFreshAnimation';
 import { SessionSettingsAnimation } from './SessionSettingsAnimation';
 import { StatusAnimation } from './StatusAnimation';
 import { HealthIconAnimation } from './HealthIconAnimation';
+import { MachineRailAnimation } from './MachineRailAnimation';
 import { WorkReviewAnimation } from './WorkReviewAnimation';
 import { WhatsAppReadonlyAnimation } from './WhatsAppReadonlyAnimation';
 import { WhatsAppDraftAnimation } from './WhatsAppDraftAnimation';
@@ -113,6 +114,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'sugestao-de-nome': RenameSuggestionAnimation,
   'tela-de-status': StatusAnimation,
   'saude-do-hangar': HealthIconAnimation,
+  'saude-outras-maquinas': MachineRailAnimation,
   'worktree-atualizada': WorktreeFreshAnimation,
   'whatsapp-somente-leitura': WhatsAppReadonlyAnimation,
   'whatsapp-draft': WhatsAppDraftAnimation,

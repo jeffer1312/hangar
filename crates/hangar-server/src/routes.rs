@@ -1220,6 +1220,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Tela Status: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/status", get(crate::status::snapshot))
         .route("/api/status/events", get(crate::status::events))
+        .route("/api/status/peer/{id}", get(crate::status::peer))
         .route("/api/config-sync/manifest", axum::routing::get(crate::config_sync::http::handle))
         .route("/api/config-sync/bundle", axum::routing::get(crate::config_sync::http::handle))
         .route("/api/config-sync/apply", axum::routing::any(crate::config_sync::apply_http::handle))
