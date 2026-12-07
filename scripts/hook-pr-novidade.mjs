@@ -59,6 +59,7 @@ try {
   const topo = execFileSync('git', ['-C', pasta, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   raizHangar = existsSync(join(topo, 'scripts', 'hook-pr-novidade.mjs'));
 } catch {}
+const motivos = [];
 if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
   let corpo = dados?.tool_input?.command ?? '';
   let corpoVisto = true;
@@ -71,66 +72,53 @@ if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
       corpoVisto = false;
     }
   }
-  // A mesma regra do título está em scripts/check-local-review.py, que o portão roda.
+  // A mesma regra do título está em scripts/check-local-review.py, que o portão roda; aqui o texto é o comando cru.
   if (corpoVisto && !/(?:^|["']|\\n)[ \t]*##[ \t]+Revisão local\b/m.test(corpo)) {
-    console.log(JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        permissionDecision: 'deny',
-        permissionDecisionReason:
-          '[revisão] PR recusado: a descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
-          'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
-          'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
-          'que achar. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
-          'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo. ' +
-          '--fill e --web não levam essa seção.',
-      },
-    }));
-    process.exit(0);
+    motivos.push(
+      '[revisão] A descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
+        'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
+        'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
+        'que achar. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
+        'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo. ' +
+        '--fill e --web não levam essa seção.',
+    );
   }
 }
-
-const git = (cwd, ...args) =>
-  execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-
-let raiz, ponta, alvo;
-try {
-  raiz = git(pasta, 'rev-parse', '--show-toplevel');
-  const head = opcao('-H', '--head');
-  const base = opcao('-B', '--base');
-  alvo = 'origin/main';
-  try { alvo = git(raiz, 'rev-parse', '--abbrev-ref', 'origin/HEAD'); } catch {}
-  if (base) alvo = `origin/${base}`;
-  // `--head usuario:branch` (fork) vira só o branch; o branch do checkout atual é o próprio HEAD.
-  const branch = head?.split(':').pop();
-  const atual = git(raiz, 'rev-parse', '--abbrev-ref', 'HEAD');
-  ponta = git(raiz, 'rev-parse', '--verify', `${branch && branch !== atual ? `origin/${branch}` : 'HEAD'}^{commit}`);
-} catch {
-  // Sem base resolvível as travas se calam; quem confere o PR é o portão do CI.
-  process.exit(0);
+motivos.push(...travasDoDiff());
+if (motivos.length) {
+  console.log(JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: `PR recusado.\n${motivos.join('\n\n')}`,
+    },
+  }));
 }
-// Worktree de branch antiga não tem o script: o portão confere.
-const script = join(raiz, 'scripts', 'check-pr-locally');
-if (!existsSync(script)) process.exit(0);
 
-const env = { ...process.env };
-delete env.GITHUB_ACTIONS;
-const r = spawnSync('bash', [script, '--quiet', '--base', alvo, '--head', ponta], { cwd: raiz, encoding: 'utf8', env });
-// Saída 2 é base que não se compara aqui (origin velha, fork): o portão confere.
-if (r.status !== 1) process.exit(0);
-
-const saida = `${r.stdout || ''}${r.stderr || ''}`.trim();
-const novidade = /falhou: novidade/.test(saida)
-  ? '\nNovidade: invoque a skill hangar-novidade (escreve docs/novidades/<data>-<nome>.md e, se for recurso novo ' +
-    "visível, a animação e a dica do tour); se a pessoa não percebe nada, registre 'HANGAR_SEM_NOVIDADE: <motivo>' " +
-    'num commit.'
-  : '';
-console.log(JSON.stringify({
-  hookSpecificOutput: {
-    hookEventName: 'PreToolUse',
-    permissionDecision: 'deny',
-    permissionDecisionReason:
-      '[portão] PR recusado: as travas de diff que o portão do CI roda falham neste PR (scripts/check-pr-locally, ' +
-      `o mesmo comando do job regras do gate.yml). Corrija e abra de novo; cada trava diz o próprio escape.\n${saida}${novidade}`,
-  },
-}));
+// As mesmas travas do job regras do gate.yml; sem script (worktree antiga) ou sem base comparável, o portão confere.
+function travasDoDiff() {
+  const git = (cwd, ...args) =>
+    execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  let raiz, ponta;
+  try {
+    raiz = git(pasta, 'rev-parse', '--show-toplevel');
+    // `--head usuario:branch` (fork) vira só o branch; o branch do checkout atual é o próprio HEAD.
+    const branch = opcao('-H', '--head')?.split(':').pop();
+    const atual = git(raiz, 'rev-parse', '--abbrev-ref', 'HEAD');
+    ponta = git(raiz, 'rev-parse', '--verify', `${branch && branch !== atual ? `origin/${branch}` : 'HEAD'}^{commit}`);
+  } catch {
+    return [];
+  }
+  const script = join(raiz, 'scripts', 'check-pr-locally');
+  if (!existsSync(script)) return [];
+  const base = opcao('-B', '--base');
+  const env = { ...process.env };
+  delete env.GITHUB_ACTIONS;
+  const r = spawnSync('bash', [script, '--quiet', '--head', ponta, ...(base ? ['--base', `origin/${base}`] : [])],
+    { cwd: raiz, encoding: 'utf8', env });
+  if (r.status !== 1) return [];
+  return [
+    '[portão] As travas de diff do portão falham (scripts/check-pr-locally, o mesmo comando do job regras do ' +
+      `gate.yml). Corrija; cada trava diz o próprio escape.\n${`${r.stdout || ''}${r.stderr || ''}`.trim()}`,
+  ];
+}

@@ -79,7 +79,7 @@ check_case "opção desconhecida → 2" 2 "" --qualquer
 
 git checkout -q feature
 out="$(bash "$CHECK" --quiet --base "$base" 2>&1)"
-if grep -q '^ok:' <<<"$out"; then
+if grep -q ': ok$' <<<"$out" || ! grep -qF 'falhou: novidade' <<<"$out"; then
     printf 'FALHOU --quiet mostra só o que falhou\n%s\n' "$out"; failed=1
 else
     printf 'ok --quiet mostra só o que falhou\n'

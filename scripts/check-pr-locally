@@ -4,7 +4,8 @@
 # Nada compila nem roda suíte: só os checks que leem o diff.
 #
 # Uso:  check-pr-locally [--base <ref>] [--head <ref>] [--body-file <arquivo> | --pr <N>] [--quiet]
-#   --base       padrão origin/main; cada trava compara a ponta com ela como o portão faz com a base do PR
+#   --base       padrão origin/HEAD (ou origin/main); cada trava compara a ponta com ela como o portão faz com a base
+#                do PR
 #   --head       padrão HEAD
 #   --body-file  confere também a descrição do PR ("## Revisão local"), lida do arquivo
 #   --pr         idem, com a descrição do PR <N> lida pelo gh
@@ -13,7 +14,7 @@
 set -uo pipefail
 
 SCRIPTS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-base=origin/main head=HEAD body_file="" pr="" quiet=""
+base="" head=HEAD body_file="" pr="" quiet=""
 
 usage() { echo "uso: $0 [--base <ref>] [--head <ref>] [--body-file <arquivo> | --pr <N>] [--quiet]" >&2; exit 2; }
 while (( $# )); do
@@ -32,6 +33,7 @@ if [[ -n "$body_file" && ! -r "$body_file" ]]; then
     exit 2
 fi
 
+[[ -n "$base" ]] || base="$(git rev-parse -q --abbrev-ref origin/HEAD 2>/dev/null)" || base=origin/main
 base_sha="$(git rev-parse -q --verify "$base^{commit}")" &&
     head_sha="$(git rev-parse -q --verify "$head^{commit}")" &&
     git merge-base "$base_sha" "$head_sha" >/dev/null 2>&1 || {
@@ -59,16 +61,16 @@ run "passo de atualização" bash "$SCRIPTS/check-passo-de-atualizacao.sh" "$ran
 run "CLIENT_API" bash "$SCRIPTS/check-client-api.sh" "$range"
 run "novidade" bash "$SCRIPTS/check-novidade.sh" "$range"
 
-if [[ -n "$body_file" ]]; then
-    run "descrição" env PR_BODY="$(cat "$body_file")" python3 -I "$SCRIPTS/check-local-review.py"
-elif [[ -n "$pr" ]]; then
-    if body="$(gh pr view "$pr" --json body --jq .body 2>&1)"; then
-        run "descrição" env PR_BODY="$body" python3 -I "$SCRIPTS/check-local-review.py"
+description() {
+    local body
+    if [[ -n "$body_file" ]]; then
+        body="$(cat "$body_file")"
     else
-        failures+=("descrição")
-        printf '== descrição: falhou (o gh não leu o PR %s)\n%s\n' "$pr" "$body"
+        body="$(gh pr view "$pr" --json body --jq .body 2>&1)" || { printf 'o gh não leu o PR %s\n%s\n' "$pr" "$body"; return 1; }
     fi
-fi
+    PR_BODY="$body" python3 -I "$SCRIPTS/check-local-review.py"
+}
+[[ -n "$body_file$pr" ]] && run "descrição" description
 
 if (( ${#failures[@]} )); then
     printf 'falhou: %s\n' "${failures[@]}"

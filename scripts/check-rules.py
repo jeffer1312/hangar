@@ -4,6 +4,7 @@
 Uso: check-rules.py <base> <head>      (compara head com o ancestral comum)
 Saída 0 = ok; 1 = regra descumprida; 2 = intervalo ilegível.
 """
+import functools
 import re
 import subprocess
 import sys
@@ -168,6 +169,8 @@ def added_lines(base: str, head: str, *paths: str) -> list[tuple[str, str]]:
     return found
 
 
+# Só leitura: a mesma chamada (show, merge-base) se repete entre as regras.
+@functools.cache
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if done.returncode:

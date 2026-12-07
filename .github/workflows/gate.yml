@@ -89,8 +89,7 @@ jobs:
         if: always()
       - run: bash scripts/test-check-pr-locally.sh
         if: always()
-      # Regras do check-rules.py, passo de atualização (o pre-commit faz o mesmo por commit, mas é pulável e some no
-      # clone), CLIENT_API (no PR, contra a base) e novidade. O mesmo comando que o autor roda antes do gh pr create.
+      # As travas listadas em scripts/check-pr-locally, o mesmo comando que o autor roda antes do gh pr create.
       - name: Travas do diff
         if: always() && steps.base.outputs.sha != ''
         run: bash scripts/check-pr-locally --base "${{ steps.base.outputs.sha }}" --head "$HEAD_SHA"
