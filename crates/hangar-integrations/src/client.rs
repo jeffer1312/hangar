@@ -1537,9 +1537,11 @@ async fn connect_transport(
     ),
     ConnectFailure,
 > {
-    let expanded = expand_references(secrets).await.map_err(ConnectFailure::Other)?;
-    let secrets = expanded.as_ref().unwrap_or(secrets);
-    match &config.transport {
+    let resolved = resolve_references(&config.transport, secrets)
+        .await
+        .map_err(ConnectFailure::Other)?;
+    let secrets = resolved.secrets.as_ref().unwrap_or(secrets);
+    match resolved.transport.as_ref().unwrap_or(&config.transport) {
         Transport::LocalStdio { command, cwd, .. } => {
             connect_stdio(command, cwd.as_deref(), secrets, pending_stdio).await
         }
@@ -1550,19 +1552,44 @@ async fn connect_transport(
     }
 }
 
-/// Resolve as referências `${NOME}` dos valores; `None` quando não há nenhuma.
-async fn expand_references(
+/// O transporte e os segredos com as referências `${NOME}` resolvidas; `None` onde não havia nenhuma.
+struct Resolved {
+    transport: Option<Transport>,
+    secrets: Option<IntegrationSecrets>,
+}
+
+/// Valores secretos só se resolvem inteiros (`${NOME}`, `Bearer ${NOME}`); comando, pasta e URL resolvem
+/// cada `${NOME}` no meio do texto, como o Claude Code.
+async fn resolve_references(
+    transport: &Transport,
     secrets: &IntegrationSecrets,
-) -> Result<Option<IntegrationSecrets>, ClientError> {
-    let names: Vec<&str> = secrets
+) -> Result<Resolved, ClientError> {
+    let inline: Vec<&str> = match transport {
+        Transport::LocalStdio { command, cwd, .. } => command
+            .iter()
+            .map(String::as_str)
+            .chain(cwd.iter().filter_map(|dir| dir.to_str()))
+            .collect(),
+        Transport::RemoteHttp { url, .. } => vec![url.as_str()],
+    };
+    let mut names: Vec<&str> = inline.iter().flat_map(|text| crate::env_refs::names_inline(text)).collect();
+    let secret_refs = secrets
         .env
         .values()
         .chain(secrets.headers.values())
         .chain(secrets.bearer_token.iter())
         .filter_map(|value| crate::env_refs::reference(value).map(|found| found.name))
-        .collect();
+        .count();
+    names.extend(
+        secrets
+            .env
+            .values()
+            .chain(secrets.headers.values())
+            .chain(secrets.bearer_token.iter())
+            .filter_map(|value| crate::env_refs::reference(value).map(|found| found.name)),
+    );
     if names.is_empty() {
-        return Ok(None);
+        return Ok(Resolved { transport: None, secrets: None });
     }
     let login = if names.iter().any(|name| std::env::var_os(name).is_none()) {
         crate::env_refs::login_shell_env().await
@@ -1576,10 +1603,27 @@ async fn expand_references(
         }
         std::env::var(name).ok().or_else(|| login.get(name).map(|value| value.as_str().to_owned()))
     };
+    let missing = |missing: crate::env_refs::MissingVariable| ClientError::MissingVariable(missing.0);
+    let inline = |text: &str| crate::env_refs::expand_inline(text, &lookup).map_err(missing);
+    let transport = match transport {
+        Transport::LocalStdio { command, cwd, env_keys } => Transport::LocalStdio {
+            command: command.iter().map(|part| inline(part)).collect::<Result<_, _>>()?,
+            cwd: match cwd.as_deref().and_then(std::path::Path::to_str) {
+                Some(dir) => Some(inline(dir)?.into()),
+                None => cwd.clone(),
+            },
+            env_keys: env_keys.clone(),
+        },
+        Transport::RemoteHttp { url, header_names } => Transport::RemoteHttp {
+            url: inline(url)?,
+            header_names: header_names.clone(),
+        },
+    };
+    if secret_refs == 0 {
+        return Ok(Resolved { transport: Some(transport), secrets: None });
+    }
     let resolve = |value: &mut Zeroizing<String>| -> Result<(), ClientError> {
-        if let Some(resolved) = crate::env_refs::expand(value, &lookup)
-            .map_err(|missing| ClientError::MissingVariable(missing.0))?
-        {
+        if let Some(resolved) = crate::env_refs::expand(value, &lookup).map_err(missing)? {
             *value = Zeroizing::new(resolved);
         }
         Ok(())
@@ -1591,7 +1635,7 @@ async fn expand_references(
     if let Some(bearer) = out.bearer_token.as_mut() {
         resolve(bearer)?;
     }
-    Ok(Some(out))
+    Ok(Resolved { transport: Some(transport), secrets: Some(out) })
 }
 
 async fn connect_stdio(

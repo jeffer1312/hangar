@@ -146,6 +146,77 @@ pub struct ParsedServer {
     pub project: Option<String>,
 }
 
+/// Onde cada agente desta máquina mora; o servidor resolve pelo catálogo de contas e pelo ambiente.
+#[derive(Clone, Debug)]
+pub struct AgentHomes {
+    pub home: PathBuf,
+    /// O `.claude.json` que a conta padrão lê (`CLAUDE_CONFIG_DIR` incluído).
+    pub claude_default_json: PathBuf,
+    pub codex_default: PathBuf,
+    /// Conta e pasta do `mcp_config.json` de cada conta do Antigravity.
+    pub antigravity: Vec<(String, PathBuf)>,
+    pub pi_dir: PathBuf,
+    pub omp_agent_dir: Option<PathBuf>,
+    pub kimi_dir: PathBuf,
+}
+
+const DEFAULT_ACCOUNT: &str = "default";
+
+/// Claude e Codex de todas as pastas `~/.claude-*`/`~/.codex-*` com configuração (com ou sem a marca do Hangar,
+/// como o registro do MCP hangar), Antigravity de cada conta, e Pi, omp e Kimi.
+pub fn config_files(homes: &AgentHomes) -> Vec<AgentConfigFile> {
+    let home = homes.home.as_path();
+    let mut files: Vec<AgentConfigFile> = Vec::new();
+    let mut push = |agent, account: &str, path: PathBuf, format| {
+        if files.iter().any(|file| file.path == path || hangar_core::fs::same_file(&file.path, &path)) {
+            return;
+        }
+        files.push(AgentConfigFile { agent, account: account.to_owned(), display: tilde(home, &path), path, format });
+    };
+    push(Agent::Claude, DEFAULT_ACCOUNT, homes.claude_default_json.clone(), ConfigFormat::ClaudeJson);
+    push(Agent::Claude, DEFAULT_ACCOUNT, home.join(".claude.json"), ConfigFormat::ClaudeJson);
+    push(Agent::Codex, DEFAULT_ACCOUNT, homes.codex_default.join("config.toml"), ConfigFormat::CodexToml);
+    for (prefix, agent, name, format) in [
+        (".claude-", Agent::Claude, ".claude.json", ConfigFormat::ClaudeJson),
+        (".codex-", Agent::Codex, "config.toml", ConfigFormat::CodexToml),
+    ] {
+        for (account, dir) in account_dirs(home, prefix) {
+            push(agent, &account, dir.join(name), format);
+        }
+    }
+    for (account, path) in &homes.antigravity {
+        push(Agent::Antigravity, account, path.clone(), ConfigFormat::McpServersJson);
+    }
+    push(Agent::Pi, DEFAULT_ACCOUNT, homes.pi_dir.join("mcp.json"), ConfigFormat::McpServersJson);
+    if let Some(dir) = &homes.omp_agent_dir {
+        push(Agent::Omp, DEFAULT_ACCOUNT, dir.join("mcp.json"), ConfigFormat::McpServersJson);
+    }
+    push(Agent::Kimi, DEFAULT_ACCOUNT, homes.kimi_dir.join("config.toml"), ConfigFormat::KimiToml);
+    files
+}
+
+fn account_dirs(home: &std::path::Path, prefix: &str) -> Vec<(String, PathBuf)> {
+    let mut dirs: Vec<(String, PathBuf)> = std::fs::read_dir(home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let account = name.strip_prefix(prefix).filter(|rest| !rest.is_empty() && !rest.ends_with(".lock"))?;
+            Some((account.to_owned(), entry.path()))
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+fn tilde(home: &std::path::Path, path: &std::path::Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 /// Lê cada arquivo e junta os servidores iguais. Arquivo ausente não conta; ilegível vai a `unreadable`.
 pub fn scan(files: &[AgentConfigFile], existing: &[IntegrationConfig]) -> AgentScan {
     let mut out = AgentScan::default();
@@ -320,16 +391,21 @@ fn entry_of(name: &str, entry: &Map<String, Value>, project: Option<&String>) ->
         .get("bearer_token_env_var")
         .and_then(Value::as_str)
         .map(|variable| ImportValue { name: "Authorization".into(), value: format!("${{{variable}}}"), to_enter: false });
-    // Só `Bearer` vira o token da integração; `Basic`/`Token` a integração não guarda (Authorization é reservado).
-    if let Some(at) = headers.iter().position(|value| {
-        value.name.eq_ignore_ascii_case("authorization") && (value.value.starts_with("Basic ") || value.value.starts_with("Token "))
-    }) {
-        parsed.dropped.push(headers.remove(at).name);
-    }
+    // Só `Authorization: Bearer …` vira o token da integração. `Basic`/`Token` e a referência que já traz o
+    // cabeçalho inteiro a integração não guarda (Authorization é reservado): ficam de fora pelo nome.
+    let bearer_written = ["headers", "http_headers"].iter().any(|key| {
+        entry.get(*key).and_then(Value::as_object).is_some_and(|map| {
+            map.iter().any(|(name, value)| {
+                name.eq_ignore_ascii_case("authorization") && value.as_str().is_some_and(|v| v.starts_with("Bearer "))
+            })
+        })
+    });
     if let Some(at) = headers.iter().position(|value| value.name.eq_ignore_ascii_case("authorization")) {
         let header = headers.remove(at);
-        if bearer.is_none() {
+        if bearer.is_none() && bearer_written {
             bearer = Some(bearer_of(header));
+        } else if bearer.is_none() {
+            parsed.dropped.push(header.name);
         }
     }
     let oauth = entry.get("oauth").and_then(Value::as_object);

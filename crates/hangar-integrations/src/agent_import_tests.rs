@@ -66,6 +66,52 @@ fn reserved_headers_and_non_bearer_authorization_are_left_out_by_name() {
 }
 
 #[test]
+fn only_a_written_bearer_becomes_the_token_and_whole_header_references_are_left_out() {
+    let text = r#"{"mcpServers": {
+        "basic": {"url": "https://b.example.com/mcp", "headers": {"Authorization": "Basic dXNlcjpwYXNz"}},
+        "whole": {"url": "https://w.example.com/mcp", "headers": {"Authorization": "${AUTH}"}}
+    }}"#;
+    for server in parse(ConfigFormat::McpServersJson, text).unwrap() {
+        let Some(ImportDraft::RemoteHttp { bearer, headers, .. }) = &server.transport else { panic!("http") };
+        assert_eq!((bearer, headers.is_empty()), (&None, true), "{}", server.name);
+        assert!(server.dropped.contains(&"Authorization".to_owned()), "{}", server.name);
+    }
+    let codex = parse(ConfigFormat::CodexToml, "[mcp_servers.gh]\nurl = \"https://g.example.com/mcp\"\nenv_http_headers = { Authorization = \"GH_AUTH\" }\n").unwrap();
+    let Some(ImportDraft::RemoteHttp { bearer, .. }) = &codex[0].transport else { panic!("http") };
+    assert_eq!(bearer, &None);
+    assert!(codex[0].dropped.contains(&"Authorization".to_owned()));
+}
+
+#[test]
+fn config_files_cover_every_agent_account_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    for sub in [".claude-work", ".claude-old.lock", ".codex-team"] {
+        std::fs::create_dir_all(home.join(sub)).unwrap();
+    }
+    let homes = AgentHomes {
+        home: home.to_path_buf(),
+        claude_default_json: home.join(".claude.json"),
+        codex_default: home.join(".codex"),
+        antigravity: vec![("default".into(), home.join(".gemini/config/mcp_config.json"))],
+        pi_dir: home.join(".pi/agent"),
+        omp_agent_dir: None,
+        kimi_dir: home.join(".kimi-code"),
+    };
+    let files = config_files(&homes);
+    let seen: Vec<(Agent, &str, &str)> = files.iter().map(|f| (f.agent, f.account.as_str(), f.display.as_str())).collect();
+    assert_eq!(seen, vec![
+        (Agent::Claude, "default", "~/.claude.json"),
+        (Agent::Codex, "default", "~/.codex/config.toml"),
+        (Agent::Claude, "work", "~/.claude-work/.claude.json"),
+        (Agent::Codex, "team", "~/.codex-team/config.toml"),
+        (Agent::Antigravity, "default", "~/.gemini/config/mcp_config.json"),
+        (Agent::Pi, "default", "~/.pi/agent/mcp.json"),
+        (Agent::Kimi, "default", "~/.kimi-code/config.toml"),
+    ]);
+}
+
+#[test]
 fn codex_passed_through_variables_come_as_references_with_an_empty_default() {
     let text = r#"
 [mcp_servers.tardis]

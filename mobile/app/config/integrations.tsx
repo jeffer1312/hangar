@@ -246,6 +246,23 @@ export default function IntegrationsScreen() {
 
   const sameServerScope = (ownerKey: string) => serverKeyRef.current === ownerKey;
 
+  const foundGroup = (
+    <MachineGroup>
+      {!found && foundError ? (
+        <>
+          <MachineRow title={m.integrations_found_error()} description={foundError} danger />
+          <MachineRow title={m.integrations_retry()} action onPress={() => loadFound()} />
+        </>
+      ) : !found ? (
+        <MachineRow title={m.integrations_found_loading()} />
+      ) : found.servers.length === 0 ? (
+        <MachineRow title={m.integrations_found_empty()} description={m.integrations_found_empty_hint()} />
+      ) : (
+        foundShown.map((item) => <FoundAgentServerRow key={item.suggested_id} server={item} onAdd={addFound} />)
+      )}
+    </MachineGroup>
+  );
+
   return (
     <Pagina
       refreshControl={
@@ -306,22 +323,12 @@ export default function IntegrationsScreen() {
           {found && found.servers.length > 0 && foundShown.length === 0 ? (
             <InfoNotice text={m.native_settings_search_none()} />
           ) : (
-            <TourAnchor id="settings-integrations-found">
-              <MachineGroup>
-                {!found && foundError ? (
-                  <>
-                    <MachineRow title={m.integrations_found_error()} description={foundError} danger />
-                    <MachineRow title={m.integrations_retry()} action onPress={() => loadFound()} />
-                  </>
-                ) : !found ? (
-                  <MachineRow title={m.integrations_found_loading()} />
-                ) : found.servers.length === 0 ? (
-                  <MachineRow title={m.integrations_found_empty()} description={m.integrations_found_empty_hint()} />
-                ) : (
-                  foundShown.map((item) => <FoundAgentServerRow key={item.suggested_id} server={item} onAdd={addFound} />)
-                )}
-              </MachineGroup>
-            </TourAnchor>
+            found && found.servers.length > 0 ? (
+              // A dica diz "toque para adicionar": só aponta a seção quando há o que adicionar.
+              <TourAnchor id="settings-integrations-found">{foundGroup}</TourAnchor>
+            ) : (
+              foundGroup
+            )
           )}
 
           <MachineGroup>

@@ -39,6 +39,57 @@ pub fn reference(value: &str) -> Option<Reference<'_>> {
     valid_var_name(name).then_some(Reference { scheme, name, default })
 }
 
+/// Resolve toda `${...}` dentro do texto (comando, argumento, pasta, URL), como o Claude Code faz.
+/// Trecho que não é referência válida segue literal.
+///
+/// # Errors
+///
+/// [`MissingVariable`] quando uma variável citada não existe e não traz padrão.
+pub fn expand_inline(text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, MissingVariable> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        match tail.find('}').and_then(|end| reference(&tail[..=end]).map(|found| (end, found))) {
+            Some((end, found)) => {
+                let value = match (lookup(found.name), found.default) {
+                    (Some(value), _) => value,
+                    (None, Some(default)) => default.to_owned(),
+                    (None, None) => return Err(MissingVariable(found.name.to_owned())),
+                };
+                out.push_str(&value);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push_str("${");
+                rest = &tail[2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
+/// Nomes citados por `${...}` em qualquer ponto do texto.
+pub fn names_inline(text: &str) -> Vec<&str> {
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        let tail = &rest[start..];
+        match tail.find('}') {
+            Some(end) => {
+                if let Some(found) = reference(&tail[..=end]) {
+                    names.push(found.name);
+                }
+                rest = &tail[end + 1..];
+            }
+            None => break,
+        }
+    }
+    names
+}
+
 /// `Ok(None)`: não é referência, usa-se o valor como está.
 ///
 /// # Errors
@@ -57,9 +108,12 @@ pub fn expand(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<Op
 type LoginEnv = Arc<HashMap<String, Zeroizing<String>>>;
 
 static LOGIN_ENV: Mutex<Option<(Instant, LoginEnv)>> = Mutex::new(None);
+/// Uma leitura do shell por vez: várias integrações subindo juntas esperam a mesma.
+static LOGIN_READ: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// Ambiente do shell de login de quem roda o servidor: o serviço do sistema não vê o `export` do perfil.
 pub async fn login_shell_env() -> LoginEnv {
+    let _reading = LOGIN_READ.lock().await;
     if let Some((at, env)) = LOGIN_ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
         && at.elapsed() < LOGIN_ENV_TTL
     {
@@ -98,6 +152,8 @@ fn parse_env0(bytes: &[u8]) -> HashMap<String, Zeroizing<String>> {
     bytes
         .split(|byte| *byte == 0)
         .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('='))
+        // O perfil do shell pode imprimir algo antes do primeiro par: fica a última linha do nome.
+        .map(|(key, value)| (key.rsplit('\n').next().unwrap_or(key), value))
         .filter(|(key, _)| !hangar_core::terminal_process::PRIVATE_ENV_KEYS.contains(key))
         .map(|(key, value)| (key.to_owned(), Zeroizing::new(value.to_owned())))
         .collect()
@@ -150,6 +206,21 @@ mod tests {
         let env = parse_env0(b"CP_AUTH_TOKEN=x\0OK=1\0");
         assert!(!env.contains_key("CP_AUTH_TOKEN"));
         assert!(env.contains_key("OK"));
+    }
+
+    #[test]
+    fn inline_references_resolve_inside_arguments_and_urls() {
+        assert_eq!(expand_inline("--token=${GITHUB_TOKEN}", &lookup), Ok("--token=ghp-1".into()));
+        assert_eq!(expand_inline("https://x/mcp?key=${NOPE:-k}&a=1", &lookup), Ok("https://x/mcp?key=k&a=1".into()));
+        assert_eq!(expand_inline("${1BAD} e ${", &lookup), Ok("${1BAD} e ${".into()));
+        assert_eq!(expand_inline("a${NOPE}", &lookup), Err(MissingVariable("NOPE".into())));
+        assert_eq!(names_inline("x ${A} y ${env:B:-z}"), vec!["A", "B"]);
+    }
+
+    #[test]
+    fn profile_output_before_the_first_pair_is_ignored() {
+        let env = parse_env0(b"Bem-vindo\nPATH=/bin\0A=1\0");
+        assert_eq!(env.get("PATH").map(|v| v.as_str()), Some("/bin"));
     }
 
     #[test]
