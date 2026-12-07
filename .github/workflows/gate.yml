@@ -85,24 +85,15 @@ jobs:
       - run: python3 -I scripts/test_run_locked.py
       - run: python3 -I scripts/test_montar_pacote.py
       - run: python3 -I scripts/rule-tests.py local_review
-      - name: Regras do diff
+      - run: bash scripts/test-check-novidade.sh
+        if: always()
+      - run: bash scripts/test-check-pr-locally.sh
+        if: always()
+      # Regras do check-rules.py, passo de atualização (o pre-commit faz o mesmo por commit, mas é pulável e some no
+      # clone), CLIENT_API (no PR, contra a base) e novidade. O mesmo comando que o autor roda antes do gh pr create.
+      - name: Travas do diff
         if: always() && steps.base.outputs.sha != ''
-        run: python3 -I scripts/check-rules.py "${{ steps.base.outputs.sha }}" "$HEAD_SHA"
-      # Mudança em instalador/script sem passo declarado em docs/atualizacoes/. O pre-commit faz o mesmo por commit,
-      # mas é pulável e some no clone; aqui é o intervalo inteiro do push.
-      - name: Passo de atualização
-        if: always() && steps.base.outputs.sha != ''
-        run: bash scripts/check-passo-de-atualizacao.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA"
-      # Mudança na API que o app nativo consome sem subir o CLIENT_API (no PR, contra a base).
-      - name: CLIENT_API
-        if: always() && steps.base.outputs.sha != ''
-        run: bash scripts/check-client-api.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA"
-      # Mudança visível no app ou commit feat sem novidade em docs/novidades/ (nem HANGAR_SEM_NOVIDADE).
-      - name: novidade
-        if: always() && steps.base.outputs.sha != ''
-        run: |
-          bash scripts/test-check-novidade.sh
-          bash scripts/check-novidade.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA"
+        run: bash scripts/check-pr-locally --base "${{ steps.base.outputs.sha }}" --head "$HEAD_SHA"
       # Trava de vazamento do pre-commit, inclusive no commit de merge.
       - name: pre-commit
         if: always()

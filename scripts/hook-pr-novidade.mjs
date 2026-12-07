@@ -1,9 +1,7 @@
 #!/usr/bin/env node
-// Hook (PreToolUse, Bash) — antes de `gh pr create`: recusa o PR cuja descrição não tem "## Revisão local" (aviso
-// antecipado no Claude Code; quem barra em qualquer harness é o job `description` do gate.yml) e
-// lembra a novidade quando o PR muda tela do app ou traz commit feat sem arquivo em docs/novidades/ (a novidade
-// não bloqueia: quem barra é o portão).
-// O check é scripts/check-novidade.sh, o mesmo que o CI roda.
+// Hook (PreToolUse, Bash) — antes de `gh pr create`: recusa o PR cuja descrição não tem "## Revisão local" e o PR
+// que falha nas travas de diff do portão (scripts/check-pr-locally, o mesmo comando do job `regras` do gate.yml).
+// É o aviso antecipado no Claude Code; quem barra em qualquer harness é o portão.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -92,47 +90,47 @@ if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
   }
 }
 
-function avisar(novidade) {
-  if (novidade) {
-    console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', additionalContext: novidade } }));
-  }
-  process.exit(0);
-}
-
 const git = (cwd, ...args) =>
   execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 
-let raiz, ponta, origem;
+let raiz, ponta, alvo;
 try {
   raiz = git(pasta, 'rev-parse', '--show-toplevel');
   const head = opcao('-H', '--head');
   const base = opcao('-B', '--base');
-  let alvo = 'origin/main';
+  alvo = 'origin/main';
   try { alvo = git(raiz, 'rev-parse', '--abbrev-ref', 'origin/HEAD'); } catch {}
   if (base) alvo = `origin/${base}`;
   // `--head usuario:branch` (fork) vira só o branch; o branch do checkout atual é o próprio HEAD.
   const branch = head?.split(':').pop();
   const atual = git(raiz, 'rev-parse', '--abbrev-ref', 'HEAD');
   ponta = git(raiz, 'rev-parse', '--verify', `${branch && branch !== atual ? `origin/${branch}` : 'HEAD'}^{commit}`);
-  origem = git(raiz, 'merge-base', alvo, ponta);
 } catch {
-  // Sem base resolvível a novidade se cala; quem confere o PR é o portão do CI.
-  avisar('');
+  // Sem base resolvível as travas se calam; quem confere o PR é o portão do CI.
+  process.exit(0);
 }
-const script = join(raiz, 'scripts', 'check-novidade.sh');
-if (!existsSync(script)) avisar('');
+// Worktree de branch antiga não tem o script: o portão confere.
+const script = join(raiz, 'scripts', 'check-pr-locally');
+if (!existsSync(script)) process.exit(0);
 
 const env = { ...process.env };
 delete env.GITHUB_ACTIONS;
-const r = spawnSync('bash', [script, `${origem}..${ponta}`], { cwd: raiz, encoding: 'utf8', env });
-const aviso = (r.stderr || '').trim();
-// Worktree de branch antiga ainda tem o check que só avisava (saída 0, "aviso:").
-const falta = (r.status === 1 && aviso.startsWith('falta:')) || (r.status === 0 && aviso.startsWith('aviso:'));
-if (!falta) avisar('');
+const r = spawnSync('bash', [script, '--quiet', '--base', alvo, '--head', ponta], { cwd: raiz, encoding: 'utf8', env });
+// Saída 2 é base que não se compara aqui (origin velha, fork): o portão confere.
+if (r.status !== 1) process.exit(0);
 
-avisar(
-  `[novidade] O portão do PR falha sem ela. ${aviso.replace(/^(falta|aviso):\s*/, '')}\n` +
-    'Antes de abrir o PR, invoque a skill hangar-novidade (escreve docs/novidades/<data>-<nome>.md e, ' +
-    'se for recurso novo visível, a animação e a dica do tour). Se a pessoa não percebe nada, siga com o PR e ' +
-    "registre 'HANGAR_SEM_NOVIDADE: <motivo>' num commit.",
-);
+const saida = `${r.stdout || ''}${r.stderr || ''}`.trim();
+const novidade = /falhou: novidade/.test(saida)
+  ? '\nNovidade: invoque a skill hangar-novidade (escreve docs/novidades/<data>-<nome>.md e, se for recurso novo ' +
+    "visível, a animação e a dica do tour); se a pessoa não percebe nada, registre 'HANGAR_SEM_NOVIDADE: <motivo>' " +
+    'num commit.'
+  : '';
+console.log(JSON.stringify({
+  hookSpecificOutput: {
+    hookEventName: 'PreToolUse',
+    permissionDecision: 'deny',
+    permissionDecisionReason:
+      '[portão] PR recusado: as travas de diff que o portão do CI roda falham neste PR (scripts/check-pr-locally, ' +
+      `o mesmo comando do job regras do gate.yml). Corrija e abra de novo; cada trava diz o próprio escape.\n${saida}${novidade}`,
+  },
+}));

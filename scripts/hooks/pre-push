@@ -104,4 +104,17 @@ FIM
     exit 1
 fi
 
+# As travas de diff do portão sobre cada branch que sai, só como aviso: branch em andamento pode ainda não ter a
+# novidade, o CLIENT_API ou a marca de escape que um commit seguinte traz. Quem recusa é o gh pr create e o portão.
+_raiz="$(git rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -f "$_raiz/scripts/check-pr-locally" ]] && git rev-parse -q --verify refs/remotes/origin/main >/dev/null; then
+    while read -r localref localsha _remoteref _remotesha; do
+        [[ "$localref" == refs/heads/* && "$localsha" != "$ZERO" ]] || continue
+        aviso="$(bash "$_raiz/scripts/check-pr-locally" --quiet --head "$localsha" </dev/null 2>&1)"
+        (( $? == 1 )) || continue
+        printf '\n  \033[33maviso do portão em %s (o push segue; o PR vai falhar assim):\033[0m\n' "${localref#refs/heads/}" >&2
+        printf '%s\n' "$aviso" | sed 's/^/    /' >&2
+    done <<< "$ENTRADA"
+fi
+
 exit 0
