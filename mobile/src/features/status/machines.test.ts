@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { StatusMachine, StatusSnapshot } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { healthOf } from '@hangar/core';
-import { PEER_STALE_MS, mergedHealth, peerIds, railItems, railMachines, remoteBad } from './machines';
+import { PEER_STALE_MS, healthOf, peerIds, railMachines, type StatusMachine, type StatusSnapshot } from '@hangar/core';
+import { mergedHealth, railItems, remoteBad } from './machines';
 
 const NOW = 1_000_000_000;
 const machine = (id: string, extra: Partial<StatusMachine> = {}): StatusMachine =>
@@ -33,6 +32,8 @@ describe('trilho de máquinas', () => {
     expect(items.map((it) => [it.id, it.local, it.bad, it.unreachable])).toEqual([['pc', true, 1, false], ['note', false, 1, false], ['vps', false, 0, true]]);
     expect(items[1].bands).not.toBeNull();
     expect(items[2].bands).toBeNull();
+    // A fora nunca mostra retrato guardado.
+    expect(railItems(local, { vps: { snap: snap({ host, attention: [bad()] }), at: NOW } }, NOW)![2]).toMatchObject({ unreachable: true, snap: undefined, bad: 0 });
   });
 
   it('o número do ícone soma as outras máquinas com retrato válido', () => {
@@ -44,15 +45,15 @@ describe('trilho de máquinas', () => {
   it('retrato de outra máquina vence em 90 s: sai dos anéis e do número', () => {
     const old = { snap: snap({ host, attention: [bad()] }), at: NOW - PEER_STALE_MS - 1 };
     const items = railItems(local, { note: old }, NOW)!;
-    expect(items[1]).toMatchObject({ bad: 0, bands: null, unreachable: false });
+    expect(items[1]).toMatchObject({ bad: 0, bands: null, unreachable: false, failed: false });
     expect(remoteBad(items)).toBe(0);
-    // Vencido e com a última leitura falhando: fora do ar.
-    expect(railItems(local, { note: { ...old, failure: { detail: '502' } } }, NOW)![1].unreachable).toBe(true);
+    // Vencido e com a leitura automática falhando: neutro, não "fora do ar" (só a lista local diz que caiu).
+    expect(railItems(local, { note: { ...old, failure: { detail: '502' } } }, NOW)![1]).toMatchObject({ unreachable: false, failed: true });
   });
 
   it('falha com retrato ainda válido segue mostrando o retrato', () => {
     const items = railItems(local, { note: { snap: snap({ attention: [bad()] }), at: NOW - 1000, failure: { detail: '502' } } }, NOW)!;
-    expect(items[1]).toMatchObject({ bad: 1, unreachable: false });
+    expect(items[1]).toMatchObject({ bad: 1, unreachable: false, failed: false });
   });
 
   it('ícone: soma, brilho vermelho e onde estão os problemas', () => {

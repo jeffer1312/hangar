@@ -263,7 +263,7 @@ impl Hangar {
         // Pelos campos, e não pelo `status_peer_reading`, para a página poder ser escrita junto.
         let feed = &self.status_feed;
         let reading = feed.snapshot.as_deref()
-            .map_or((pulse::Reach::Unreachable, None), |local| pulse::peer_view(local, id, feed.peers.reading(id, std::time::Instant::now())));
+            .map_or((pulse::Reach::Unreachable, None), |local| pulse::peer_view(local, id, feed.peers.reading(id, std::time::Instant::now(), true)));
         let page = &mut self.device.status;
         match reading {
             (_, Some(snapshot)) => {
@@ -328,8 +328,9 @@ impl Hangar {
         // A lista desta pode ter ganhado ou perdido a outra máquina de pé que o relógio pede.
         self.status_peers_ensure();
         let page = self.settings == Some(Page::Status);
-        // A outra máquina na página se atualiza pela resposta dela; esta checagem só a tira se saiu da lista.
-        if page && self.status_page_peer().is_none() { self.status_page_sync(cx); }
+        // A outra máquina na página se atualiza pela resposta dela; aqui só quando saiu da lista ou deixou de estar de pé,
+        // para mostrar a falha sem pedir nada.
+        if page && self.status_page_peer().is_none_or(|id| !self.status_peer_up(&id)) { self.status_page_sync(cx); }
         // Fora da página, só o ícone (valor arredondado, selo e brilho) e o popover aberto pedem desenho.
         self.status_redraw(page || down || self.health_open, cx);
     }

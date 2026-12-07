@@ -519,7 +519,7 @@ impl Hangar {
             (self.health_down(wave, cx), wave.is_some())
         } else if let Some(id) = pick.as_deref() {
             let label = self.status_peer_label(id);
-            let body = match self.status_peer_reading(id) {
+            let body = match self.status_peer_reading(id, false) {
                 (_, Some(snapshot)) => {
                     let (panel, (items, uptime)) = (pulse::panel(snapshot), serious(snapshot));
                     self.health_up(panel, items, uptime, Some(label), cx)
@@ -567,10 +567,11 @@ impl Hangar {
     }
 
     /// A outra máquina não mandou o retrato: o cabeçalho com o nome dela e, se ela está de pé na lista desta, o tentar de
-    /// novo (fora do ar, não há o que pedir).
+    /// novo (fora do ar, não há o que pedir). Neutro: é falha de acompanhamento, não ação da pessoa nem este servidor parado.
     fn health_peer_failed(&self, id: &str, label: String, retry: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let id = id.to_owned();
-        let mut out = vec![head(score(1., theme::danger(), div().child("!").into_any_element()), label, tr("status_peer_no_answer"))];
+        let center = chrome::small_icon(IconName::Clock, 16., theme::muted()).into_any_element();
+        let mut out = vec![head(score(1., theme::faint(), center), label, tr("status_peer_no_answer"))];
         if retry {
             out.push(div().flex().justify_end().child(Button::new("health-peer-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
                 .on_click(cx.listener(move |this, _, _, cx| {

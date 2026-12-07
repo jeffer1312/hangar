@@ -61,10 +61,10 @@ export function HealthPanel({ open, anchor, view, serverId, items, onRetry, onRe
   const failed = (sub: string) => <Header score={{ value: 0, color: c.faint, mark: '…' }} title={m.status_error_title()} sub={sub} />;
   const body = remote ? <>
     {remote.snap ? <Summary snap={remote.snap} pills={false} go={go} openStatus={openStatus} />
-      : remote.unreachable ? failed(remote.label) : loading(remote.label)}
+      : remote.unreachable || remote.failed ? failed(remote.label) : loading(remote.label)}
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: SPACE[2] }}>
-      {!remote.unreachable ? <ActionButton primary icon="Activity" label={m.mobile_status_open_on({ name: remote.label })} onPress={() => openStatus()} />
-        : !remote.down && onReload ? <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={() => onReload(remote.id)} /> : null}
+      {remote.failed ? onReload ? <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={() => onReload(remote.id)} /> : null
+        : !remote.unreachable ? <ActionButton primary icon="Activity" label={m.mobile_status_open_on({ name: remote.label })} onPress={() => openStatus()} /> : null}
     </View>
   </> : <>
       {view.kind === 'ok' ? <Summary snap={view.snap} serverId={serverId} pills={!items} go={go} openStatus={openStatus} />

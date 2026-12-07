@@ -3,11 +3,11 @@ import { AppState, View, useWindowDimensions } from 'react-native';
 import { useIsFocused } from 'expo-router/react-navigation';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet } from 'react-native-unistyles';
-import type { StatusMachine, StatusSnapshot } from '@hangar/core';
+import type { PeerState, StatusMachine, StatusSnapshot } from '@hangar/core';
 import { Summary } from '../status/HealthSummary';
 import { MachineRail } from '../status/MachineRail';
 import { ActionButton } from '../status/StatusParts';
-import { railItems, type PeerState } from '../status/machines';
+import { railItems } from '../status/machines';
 import { superficie } from '../../theme/superficie';
 import { withAlpha } from '../config/colors';
 import { useScriptStep } from './scriptStep';
@@ -20,7 +20,9 @@ const CYCLE = 6;
 const TAP = 2;
 const REMOTE = 2.6;
 const BACK = 5;
-const AT = [TAP, REMOTE, BACK];
+// O toque some 0,4 s depois de a outra máquina aparecer.
+const UNTAP = REMOTE + 0.4;
+const AT = [TAP, REMOTE, UNTAP, BACK];
 // Movimento reduzido e fora da tela: o notebook escolhido, com o problema à vista.
 const STILL = 3.5;
 const noop = () => {};
@@ -64,7 +66,7 @@ export function MachineRailAnimation({ width }: { width: number }) {
   const t = useScriptStep(AT, CYCLE, STILL, still);
   const at = reduced || measured ? t : 0;
   const remote = remoteAt(at);
-  const tapping = !still && at >= TAP && at < REMOTE + 0.4;
+  const tapping = !still && at >= TAP && at < UNTAP;
   const items = useMemo(() => { const { local, peers } = samples(); return railItems(local, peers) ?? []; }, []);
   const shown = items[remote ? 1 : 0];
   return <View ref={stage} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.stage, { width }]}>

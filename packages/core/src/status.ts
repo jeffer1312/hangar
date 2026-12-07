@@ -284,6 +284,28 @@ export function statusBands(snap: Pick<StatusSnapshot, 'host' | 'pc'>): { mem: n
   return { mem: fitBands([0, 0, (total - host.mem_available) / total]), cpu: fitBands([0, 0, (host.cpu_pct ?? 0) / 100]) };
 }
 
+/** Falha de uma leitura do retrato: `code` é o HTTP e `reason`, o `code` do erro (ex.: `server_identity_unconfirmed`), quando vêm. */
+export type StatusFailure = { code?: number; reason?: string; detail: string };
+
+/** Retrato de outra máquina sem leitura boa há mais que isto deixa de valer: anéis vazios e fora do número do ícone. */
+export const PEER_STALE_MS = 90_000;
+
+/** O último retrato bom de outra máquina (`at`, a hora dele) e a falha da última leitura, se falhou. */
+export type PeerState = { snap?: StatusSnapshot; at?: number; failure?: StatusFailure };
+
+export const peerSnap = (p: PeerState | undefined, now: number): StatusSnapshot | undefined =>
+  p?.snap && now - (p.at ?? 0) <= PEER_STALE_MS ? p.snap : undefined;
+
+/** As máquinas do retrato local sem os aparelhos (`app:`); com uma só, nada: a tela fica como sem a lista. */
+export function railMachines(snap: StatusSnapshot | undefined): StatusMachine[] | null {
+  const list = (snap?.machines ?? []).filter((mc) => !mc.id.startsWith('app:'));
+  return list.length >= 2 ? list : null;
+}
+
+/** Outras máquinas que o bloco local diz estarem de pé: só elas são lidas. */
+export const peerIds = (machines: StatusMachine[] | undefined): string[] =>
+  (machines ?? []).filter((mc) => !mc.id.startsWith('app:') && !mc.this_machine && mc.state === 'ok').map((mc) => mc.id);
+
 /** Nome do evento do SSE que carrega cada retrato. */
 export const STATUS_EVENT = 'status';
 

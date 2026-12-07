@@ -1,34 +1,17 @@
-import { healthOf, statusBands, type StatusGlow, type StatusHealth, type StatusMachine, type StatusSnapshot } from '@hangar/core';
-import type { StatusFailure } from './useStatus';
+import { healthOf, peerSnap, railMachines, statusBands, type PeerState, type StatusGlow, type StatusHealth, type StatusSnapshot } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-
-/** Retrato de outra máquina sem leitura boa há mais que isto deixa de valer: anéis vazios e fora do número do ícone. */
-export const PEER_STALE_MS = 90_000;
-
-/** O último retrato bom de outra máquina (`at`, a hora dele) e a falha da última leitura, se falhou. */
-export type PeerState = { snap?: StatusSnapshot; at?: number; failure?: StatusFailure };
-
-export const peerSnap = (p: PeerState | undefined, now: number): StatusSnapshot | undefined =>
-  p?.snap && now - (p.at ?? 0) <= PEER_STALE_MS ? p.snap : undefined;
-
-/** As máquinas do retrato local sem os aparelhos (`app:`); com uma só, nada: o painel fica como sem a lista. */
-export function railMachines(snap: StatusSnapshot | undefined): StatusMachine[] | null {
-  const list = (snap?.machines ?? []).filter((mc) => !mc.id.startsWith('app:'));
-  return list.length >= 2 ? list : null;
-}
-
-/** Outras máquinas que o bloco local diz estarem de pé: só elas são lidas. */
-export const peerIds = (machines: StatusMachine[] | undefined): string[] =>
-  (machines ?? []).filter((mc) => !mc.id.startsWith('app:') && !mc.this_machine && mc.state === 'ok').map((mc) => mc.id);
 
 export interface RailItem {
   id: string;
   label: string;
   local: boolean;
-  /** Fora no bloco local: não é lida. */
-  down: boolean;
-  /** Fora, ou a leitura falhou sem retrato que ainda valha. */
+  /** Fora no bloco local: não é lida, aparece apagada e "não responde". */
   unreachable: boolean;
+  /**
+   * A leitura automática falhou sem retrato que ainda valha. É acompanhamento, não bloqueio: fica neutra, com
+   * "Tentar de novo", e a falha vai ao diário.
+   */
+  failed: boolean;
   snap?: StatusSnapshot;
   bands: { mem: number[]; cpu: number[] } | null;
   /** Problemas sérios de agora, a mesma regra do ícone. */
@@ -39,11 +22,11 @@ export function railItems(local: StatusSnapshot, peers: Record<string, PeerState
   const list = railMachines(local);
   if (!list) return null;
   return list.map((mc) => {
-    const down = !mc.this_machine && mc.state !== 'ok';
-    const snap = mc.this_machine ? local : down ? undefined : peerSnap(peers[mc.id], now);
+    const unreachable = !mc.this_machine && mc.state !== 'ok';
+    const snap = mc.this_machine ? local : unreachable ? undefined : peerSnap(peers[mc.id], now);
     return {
-      id: mc.id, label: mc.label, local: mc.this_machine, down,
-      unreachable: down || (!snap && !!peers[mc.id]?.failure),
+      id: mc.id, label: mc.label, local: mc.this_machine, unreachable,
+      failed: !unreachable && !snap && !!peers[mc.id]?.failure,
       snap, bands: snap ? statusBands(snap) : null, bad: snap ? healthOf(snap).bad : 0,
     };
   });

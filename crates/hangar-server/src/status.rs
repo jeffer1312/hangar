@@ -474,7 +474,7 @@ pub async fn peer(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInf
         Err(response) => response,
         // A outra máquina pode esperar até FIRST_WAIT pelo primeiro retrato: o prazo de leitura comum (8 s) cortaria antes.
         Ok(()) => match tokio::time::timeout(PEER_WAIT, st.peers.call_opening(&id, reqwest::Method::GET, path, None)).await {
-            Ok(Ok(Some(body))) if answered_by(&body, &st.current_server_id()) => crate::session_write::detail(StatusCode::BAD_GATEWAY,
+            Ok(Ok(Some(body))) if answered_by(&body, &local_machine_id(&st)) => crate::session_write::detail(StatusCode::BAD_GATEWAY,
                 "status_peer_identity", "quem respondeu pela máquina foi esta mesma", json!({})),
             Ok(Ok(Some(body))) => json_no_store(body.to_string()),
             Ok(Ok(None)) => peer_failed(None),
@@ -485,6 +485,11 @@ pub async fn peer(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInf
     };
     cors(&headers, response.headers_mut());
     response
+}
+
+/// O id desta máquina no bloco `machines`: o do servidor, ou o nome do host sem `CP_SERVER_ID`.
+fn local_machine_id(st: &AppState) -> String {
+    Some(st.current_server_id()).filter(|id| !id.is_empty()).or_else(sysinfo::System::host_name).unwrap_or_default()
 }
 
 /// O retrato que voltou se diz desta máquina: o `peers.json` aponta a outra para cá (loopback), e o retrato dela
@@ -864,8 +869,7 @@ impl Live {
         })).await;
         let mut apps = crate::presence::apps(std::time::Instant::now());
         let mut take_app = |id: &str| apps.iter().position(|app| app.machine_id.as_deref() == Some(id)).map(|i| apps.remove(i).report);
-        let this_id = Some(self.st.current_server_id()).filter(|id| !id.is_empty())
-            .or_else(sysinfo::System::host_name).unwrap_or_default();
+        let this_id = local_machine_id(&self.st);
         let mut machines = vec![Machine { id: this_id.clone(), label: this_id.clone(), this_machine: true, state: MachineState::Ok,
             down_since: None, latency_ms: None, server_version: ours.map(str::to_owned), outdated: false, lan: false,
             app: take_app(this_id.as_str()) }];

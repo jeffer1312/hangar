@@ -4,7 +4,7 @@ import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-rou
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
-import type { StatusAttentionTarget, StatusSnapshot } from '@hangar/core';
+import { peerIds, railMachines, type StatusAttentionTarget, type StatusFailure, type StatusSnapshot } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
 import { InfoNotice } from '../config/InfoNotice';
 import { useSettingsColors, withAlpha } from '../config/colors';
@@ -15,8 +15,8 @@ import { ActionButton } from './StatusParts';
 import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCard, MachinesCard, MemoryCard, OutsideCard, PcCard, ServerTiles,
   SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
 import { bandsOf, duration, memoryGroups } from './format';
-import { usePeerStatus, useStatus, type StatusFailure } from './useStatus';
-import { peerIds, railItems, railMachines } from './machines';
+import { usePeerStatus, useStatus } from './useStatus';
+import { railItems } from './machines';
 import { MachineChips } from './MachineRail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -48,6 +48,8 @@ export default function StatusScreen() {
   const remote = chosen ? items?.find((it) => it.id === chosen.id) : undefined;
   const local = items?.find((it) => it.local);
   const localId = local?.id;
+  // Máquina do pedido que saiu da lista: volta a esta, e a leitura daqui volta a ser completa.
+  useEffect(() => { if (machine && snap && !chosen) router.setParams({ machine: undefined }); }, [machine, snap, chosen, router]);
   const select = useCallback((id: string) => router.setParams({ machine: id === localId ? undefined : id }), [router, localId]);
   return <Pagina scrollRef={scroll}>
     <Stack.Screen options={{ title: m.status_title() }} />
@@ -55,7 +57,7 @@ export default function StatusScreen() {
       {items && local ? <MachineChips items={items} selected={remote?.id ?? local.id} onSelect={select} /> : null}
       <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xs, marginBottom: -SPACE[2] }}>{remote?.label ?? view.label}</Text>
       {remote ? remote.snap ? <Body key={remote.id} snap={remote.snap} scroll={scroll} machine={remote.label} />
-        : remote.unreachable ? <Unreachable label={remote.label} onRetry={remote.down ? undefined : () => reload(remote.id)} /> : <Loading />
+        : remote.unreachable ? <Unreachable label={remote.label} /> : remote.failed ? <Unread onRetry={() => reload(remote.id)} /> : <Loading />
         : view.kind === 'loading' ? <Loading /> : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
         : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body key="local" snap={view.snap} scroll={scroll} serverId={serverId} />}
     </>}
@@ -184,12 +186,20 @@ function Failed({ label, failure, onRetry }: { label: string; failure: StatusFai
   </StateCard>;
 }
 
-/** Outra máquina que não respondeu pela rota desta: o que fazer é com ela, não com o aparelho. */
-function Unreachable({ label, onRetry }: { label: string; onRetry?: () => void }) {
+/** Outra máquina que a lista desta marca fora do ar: o que fazer é com ela, não com o aparelho. */
+function Unreachable({ label }: { label: string }) {
   const c = useSettingsColors();
-  return <StateCard tone={c.muted} icon="X" title={m.mobile_status_machine_unreachable({ name: label })} body={m.mobile_status_machine_unreachable_body({ name: label })}>
-    {onRetry ? <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} /> : null}
-  </StateCard>;
+  return <StateCard tone={c.muted} icon="X" title={m.mobile_status_machine_unreachable({ name: label })} body={m.mobile_status_machine_unreachable_body({ name: label })}>{null}</StateCard>;
+}
+
+/** Leitura automática de outra máquina que falhou: acompanhamento, não alarme; só o texto neutro e o "Tentar de novo". */
+function Unread({ onRetry }: { onRetry: () => void }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <View style={{ padding: SPACE[4], gap: SPACE[3], borderRadius: RADIUS.lg, backgroundColor: c.inset }}>
+    <Text style={{ color: c.muted, fontSize: theme.base.text.sm }}>{m.status_error_title()}</Text>
+    <View style={{ flexDirection: 'row' }}><ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} /></View>
+  </View>;
 }
 
 /** Servidor parado: o celular não sobe nada, só diz onde resolver. */

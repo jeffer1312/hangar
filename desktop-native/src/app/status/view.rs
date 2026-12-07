@@ -265,7 +265,7 @@ impl Hangar {
             _ if agent.is_some() => agent.unwrap_or_default(),
             _ if down.is_some() => down.unwrap_or_default(),
             (_, Some(Ok(blocks))) => self.status_grid(blocks, narrow, still, cx),
-            (_, Some(Err(text))) => vec![self.status_error(text.clone(), page.detail.clone(), retry, cx)],
+            (_, Some(Err(text))) => vec![self.status_error(text.clone(), page.detail.clone(), retry, self.status_feed.peers.page.is_some(), cx)],
             (_, None) => status_loading(narrow),
         };
         if let Some(chips) = chips { body.insert(0, chips); }
@@ -458,7 +458,7 @@ impl Hangar {
     fn status_page_live(&self) -> bool {
         match self.status_feed.peers.page.as_deref() {
             None => self.status_live(),
-            Some(id) => self.status_peer_reading(id).1.is_some(),
+            Some(id) => self.status_peer_reading(id, true).1.is_some(),
         }
     }
 
@@ -468,11 +468,12 @@ impl Hangar {
         self.close_settings(window, cx);
         self.open_target(&target, window, cx);
     }
-    fn status_error(&self, text: String, detail: Option<String>, retry: bool, cx: &mut Context<Self>) -> AnyElement {
-        let color = theme::warning();
+    /// `quiet`: a leitura de outra máquina, que falha sozinha; aparece neutra, sem o amarelo do aviso.
+    fn status_error(&self, text: String, detail: Option<String>, retry: bool, quiet: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (color, icon) = if quiet { (theme::muted(), IconName::Clock) } else { (theme::warning(), IconName::TriangleAlert) };
         settings_box().flex_row().items_start().gap(px(16.)).p(px(16.))
             .child(div().size(px(52.)).flex_shrink_0().rounded_full().bg(color.opacity(0.18)).flex().items_center().justify_center()
-                .child(chrome::small_icon(IconName::TriangleAlert, 24., color)))
+                .child(chrome::small_icon(icon, 24., color)))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                 .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(tr("status_error_title")))
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text))

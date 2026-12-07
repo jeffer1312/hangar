@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useState }
 import { Pressable, View } from 'react-native';
 import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
-import { healthOf } from '@hangar/core';
+import { healthOf, peerIds } from '@hangar/core';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { haptic } from '../../ui/haptics';
 import { useTourAnchor } from '../tour/TourAnchor';
@@ -10,7 +10,7 @@ import { RADIUS, SPACE } from '../../theme/scale';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
 import { bandsOf, healthTitle } from './format';
 import { usePeerStatus, useStatus } from './useStatus';
-import { mergedHealth, peerIds, railItems } from './machines';
+import { mergedHealth, railItems } from './machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Carregado na primeira abertura: o painel (e o teclado do AnchoredPanel) só nasce quando alguém o pede.

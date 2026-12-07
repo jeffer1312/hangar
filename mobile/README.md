@@ -128,7 +128,8 @@ O "Hangar Dev" (`com.hangar.mobile.dev`) fica instalado ao lado do app normal e 
 Metro de qualquer worktree: mudança só de JavaScript aparece sem compilar nada.
 
 1. Uma vez, e de novo só quando mudar algo nativo (dependência com código nativo, plugin, `app.json`),
-   com o emulador aberto: `(cd mobile && HANGAR_DEV_CLIENT=1 npx expo run:android --variant debug --no-bundler)`.
+   com o emulador aberto: `(cd mobile && HANGAR_DEV_CLIENT=1 npx expo prebuild --clean --platform android && HANGAR_DEV_CLIENT=1 npx expo run:android --variant debug --no-bundler)`.
+   O `prebuild` regenera o `android/` com o pacote do Hangar Dev; sem ele, um `android/` antigo instala por cima do app normal.
 2. Para testar: `(cd mobile && npm run i18n:compile && npx expo start --dev-client)` e abra o
    "Hangar Dev" no emulador; o servidor da máquina, visto de dentro dele, é `http://10.0.2.2:8765`.
 3. Status sem servidor: `EXPO_PUBLIC_STATUS_PREVIEW=http://10.0.2.2:<porta>/status.json` antes do

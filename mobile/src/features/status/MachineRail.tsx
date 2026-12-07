@@ -16,6 +16,7 @@ const DIMS: GlyphDims = { size: RING, glow: 0, blur: 0, outer: 10.7, inner: 7.2,
 /** O nome falado da máquina: fora do ar ou com os problemas sérios dela. */
 export function machineLabel(it: RailItem): string {
   if (it.unreachable) return m.mobile_status_machine_unreachable({ name: it.label });
+  if (it.failed) return `${it.label}, ${m.status_error_title()}`;
   if (it.bad === 0) return it.label;
   return `${it.label}, ${it.bad === 1 ? m.status_pop_bad_one() : m.status_pop_bad({ count: String(it.bad) })}`;
 }

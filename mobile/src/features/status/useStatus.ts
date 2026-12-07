@@ -1,13 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AppState } from 'react-native';
 import { STATUS_EVENT, baseOf, getPeerStatus, getStatus, isServerParked, openStatusStream, parseStatusEvent, registrarDiag,
-  type EventSourceLike, type Server, type StatusSnapshot } from '@hangar/core';
+  type EventSourceLike, type PeerState, type Server, type StatusFailure, type StatusSnapshot } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import type { PeerState } from './machines';
-
-/** `reason` é o `code` do erro (ex.: `server_identity_unconfirmed`), quando ele vem. */
-export type StatusFailure = { code?: number; reason?: string; detail: string };
 
 export type StatusView =
   | { kind: 'none' }

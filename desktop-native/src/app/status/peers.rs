@@ -3,15 +3,13 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use hangar_api::status::StatusSnapshot;
 use serde_json::Value;
+
+use hangar_api::status::StatusSnapshot;
 
 use super::*;
 use super::device::DeviceReply;
 use super::pulse::{self, Icon, Reach, RailItem};
-
-/// O ícone da barra: o desta máquina, o com as outras somadas e os problemas de cada outra, pelo nome.
-pub(in crate::app) struct HealthIcon { pub local: Icon, pub icon: Icon, pub remote: Vec<(String, usize)> }
 use super::settings::Page;
 
 /// O relógio que decide quem pede de novo; os prazos abaixo são múltiplos dele.
@@ -25,15 +23,20 @@ const CLOSED_EVERY: Duration = Duration::from_secs(25);
 /// O primeiro pedido a uma máquina espera o produtor dela subir (o servidor desta espera até 25 s pelo retrato).
 const TIMEOUT: u64 = 30;
 
-/// O que o relógio e os pedidos mandam ao `Hangar`.
+/// O que o relógio e os pedidos mandam ao `Hangar`. `full`: o pedido foi do retrato completo, não do leve.
 pub(in crate::app) enum PeerReply {
     Tick,
-    Snapshot { id: String, result: Result<Value, Failure> },
+    Snapshot { id: String, full: bool, result: Result<Value, Failure> },
 }
+
+/// O ícone da barra: o desta máquina, o com as outras somadas e os problemas de cada outra, pelo nome.
+pub(in crate::app) struct HealthIcon { pub local: Icon, pub icon: Icon, pub remote: Vec<(String, usize)> }
 
 #[derive(Default)]
 struct Peer {
     snapshot: Option<(Box<StatusSnapshot>, Instant)>,
+    /// O retrato guardado é o completo: o leve vem sem o histórico da CPU e as séries das partes.
+    full: bool,
     error: Option<Failure>,
     busy: bool,
     tried: Option<Instant>,
@@ -53,11 +56,11 @@ fn look(age: Option<Duration>, failed: bool) -> Reach {
 fn due(busy: bool, since: Option<Duration>, every: Duration) -> bool { !busy && since.is_none_or(|since| since + TICK / 2 >= every) }
 
 impl Peer {
-    /// O estado para a tela e, pronto, o retrato.
-    fn reading(&self, now: Instant) -> (Reach, Option<&StatusSnapshot>) {
-        let age = self.snapshot.as_ref().map(|(_, at)| now.saturating_duration_since(*at));
+    /// O estado para a tela e, pronto, o retrato. `full`: só o completo serve (a página); o leve conta como nenhum.
+    fn reading(&self, now: Instant, full: bool) -> (Reach, Option<&StatusSnapshot>) {
+        let age = self.snapshot.as_ref().filter(|_| self.full || !full).map(|(_, at)| now.saturating_duration_since(*at));
         let reach = look(age, self.error.is_some());
-        (reach, self.snapshot.as_ref().filter(|_| reach == Reach::Ready).map(|(snapshot, _)| &**snapshot))
+        (reach, self.snapshot.as_ref().filter(|_| reach == Reach::Ready && (self.full || !full)).map(|(snapshot, _)| &**snapshot))
     }
 
     fn due(&self, now: Instant, every: Duration) -> bool { due(self.busy, self.tried.map(|at| now.saturating_duration_since(at)), every) }
@@ -82,8 +85,8 @@ impl Drop for Peers {
 }
 
 impl Peers {
-    pub(super) fn reading(&self, id: &str, now: Instant) -> (Reach, Option<&StatusSnapshot>) {
-        self.map.get(id).map_or((Reach::Loading, None), |peer| peer.reading(now))
+    pub(super) fn reading(&self, id: &str, now: Instant, full: bool) -> (Reach, Option<&StatusSnapshot>) {
+        self.map.get(id).map_or((Reach::Loading, None), |peer| peer.reading(now, full))
     }
 
     pub(super) fn error(&self, id: &str) -> Option<&Failure> { self.map.get(id)?.error.as_ref() }
@@ -101,7 +104,7 @@ impl Peers {
         self.preview = true;
         // ponytail: carimbo num ano à frente; a idade satura em zero e o retrato nunca fica velho.
         let at = Instant::now().checked_add(Duration::from_secs(365 * 24 * 3600)).unwrap_or_else(Instant::now);
-        self.map.insert(id.to_owned(), Peer { snapshot: Some((Box::new(snapshot), at)), ..Peer::default() });
+        self.map.insert(id.to_owned(), Peer { snapshot: Some((Box::new(snapshot), at)), full: true, ..Peer::default() });
     }
 
     /// Pede essa máquina no próximo giro, sem esperar o prazo; `retry` também volta ao carregando.
@@ -120,7 +123,7 @@ impl Hangar {
     /// tentar de novo.
     pub(super) fn status_rail_refresh(&mut self) {
         let (peers, now) = (&self.status_feed.peers, Instant::now());
-        let rail = self.status_feed.snapshot.as_deref().map(|local| pulse::rail(local, |id| peers.reading(id, now))).unwrap_or_default();
+        let rail = self.status_feed.snapshot.as_deref().map(|local| pulse::rail(local, |id| peers.reading(id, now, false))).unwrap_or_default();
         self.status_feed.rail = rail;
     }
 
@@ -141,8 +144,8 @@ impl Hangar {
     }
 
     /// O retrato de outra máquina para o corpo do popover e a página, com a mesma regra do trilho.
-    pub(super) fn status_peer_reading(&self, id: &str) -> (Reach, Option<&StatusSnapshot>) {
-        let reading = self.status_feed.peers.reading(id, Instant::now());
+    pub(super) fn status_peer_reading(&self, id: &str, full: bool) -> (Reach, Option<&StatusSnapshot>) {
+        let reading = self.status_feed.peers.reading(id, Instant::now(), full);
         self.status_snapshot().map_or((Reach::Unreachable, None), |local| pulse::peer_view(local, id, reading))
     }
 
@@ -214,7 +217,7 @@ impl Hangar {
             self.runtime.spawn(async move {
                 let query: &[(&str, &str)] = if full { &[] } else { &[("light", "1")] };
                 let result = api.server_read(&["status", "peer", &id], query, TIMEOUT).await;
-                done(DeviceReply::Status(0, Feed::Peer(generation, PeerReply::Snapshot { id, result }))).await;
+                done(DeviceReply::Status(0, Feed::Peer(generation, PeerReply::Snapshot { id, full, result }))).await;
             });
         }
     }
@@ -223,12 +226,25 @@ impl Hangar {
         if generation != self.status_feed.peers.generation { return; }
         let id = match reply {
             PeerReply::Tick => { self.status_peers_poll(); None }
-            PeerReply::Snapshot { id, result } => {
+            PeerReply::Snapshot { id, full, result } => {
+                // A página pede o completo; se o leve estava em curso quando ela abriu, o completo sai logo depois dele.
+                let page_wants_full = self.settings == Some(Page::Status) && self.status_feed.peers.page.as_deref() == Some(id.as_str());
                 let peer = self.status_feed.peers.map.entry(id.clone()).or_default();
                 peer.busy = false;
                 match result.and_then(|value| serde_json::from_value::<StatusSnapshot>(value).map_err(|_| Failure::local("invalid_response"))) {
-                    Ok(snapshot) => (peer.snapshot, peer.error) = (Some((Box::new(snapshot), Instant::now())), None),
-                    Err(error) => peer.error = Some(error),
+                    Ok(snapshot) => (peer.snapshot, peer.full, peer.error) = (Some((Box::new(snapshot), Instant::now())), full, None),
+                    Err(error) => {
+                        // Falha de acompanhamento: vai ao log, não à tela (o pedido HTTP já foi ao diário pela Api).
+                        crate::log_line(&format!("status: status_peer_failed: {id} {} {}",
+                            error.status.map_or_else(|| "-".to_owned(), |s| s.to_string()),
+                            // Sem resposta HTTP, o `detail` já é o código local; com ela, só o código do envelope (o texto fica fora).
+                            if error.status.is_none() { error.detail.as_str() } else { error.code.as_deref().unwrap_or("-") }));
+                        peer.error = Some(error);
+                    }
+                }
+                if page_wants_full && !full {
+                    peer.tried = None;
+                    self.status_peers_poll();
                 }
                 Some(id)
             }
