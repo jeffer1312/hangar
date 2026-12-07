@@ -238,7 +238,14 @@ impl Visual {
             };
             if !local { return Ok(None) }
         }
-        if self.turns().pending.get(name).is_some_and(|p| p.iter().any(|p| p.url == current)) { return Ok(Some(current)) }
+        {
+            let mut turns = self.turns();
+            if let Some(p) = turns.pending.get_mut(name).and_then(|l| l.iter_mut().find(|p| p.url == current)) {
+                // Pedido explícito sobre um antes automático: o par passa a ser da tool e não some com 0% no Stop.
+                if origin == Origin::Tool { p.source = "tool"; }
+                return Ok(Some(current))
+            }
+        }
         let id = format!("{}-{}", now_ms(), self.seq.fetch_add(1, Ordering::Relaxed));
         let path = self.store.file(name, &id, "before").map_err(|e| e.to_string())?;
         let (x, y, masks) = self.frozen(b, name).await?;
@@ -474,6 +481,13 @@ mod tests {
         let pairs = visual.after(&b, "v", Origin::Auto, None).await;
         assert!(matches!(pairs.as_slice(), [Ok(p)] if p.changed == 0.0), "{pairs:?}");
         assert!(visual.report("v", &pairs).is_some());
+
+        // Antes automático que a tool reaproveita com before também é mantido quando o Stop fecha o par.
+        assert_eq!(visual.before(&b, "w", Origin::Auto, None, None).await, Ok(Some(PAGE.to_owned())));
+        assert_eq!(visual.before(&b, "w", Origin::Tool, None, None).await, Ok(Some(PAGE.to_owned())));
+        let pairs = visual.after(&b, "w", Origin::Auto, None).await;
+        assert!(matches!(pairs.as_slice(), [Ok(p)] if p.changed == 0.0), "{pairs:?}");
+        assert!(visual.report("w", &pairs).is_some());
     }
 
     #[tokio::test]
