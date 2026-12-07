@@ -19,9 +19,11 @@ pub(crate) fn resolve(home: &Path, meta: &Value) -> Result<PathBuf, RuntimeError
         Err(error) => return Err(RuntimeError::new("session_cwd_unreadable",
             &format!("a pasta da sessão não pôde ser aberta ({:?}): {cwd}", error.kind()))),
     }
+    let worktree = meta["key"].as_str()
+        .and_then(|key| crate::session_open::record::read(home, key).ok().flatten()).and_then(|spec| spec.worktree);
     let origin = meta["worktree_origin"].as_str().filter(|origin| !origin.is_empty()).map(str::to_owned)
-        .or_else(|| recorded_origin(home, meta))
-        .or_else(|| recovered_origin(home, cwd));
+        .or_else(|| worktree.as_ref().and_then(|w| w.origin.clone()).filter(|origin| !origin.is_empty()))
+        .or_else(|| recovered_origin(home, cwd, worktree.as_ref().and_then(|w| w.base.as_deref())));
     let Some(origin) = origin.as_deref().filter(|origin| Path::new(origin).is_dir()) else {
         let detail = match origin {
             Some(origin) => format!("a pasta da sessão foi apagada: {cwd}; a de origem também não existe: {origin}"),
@@ -34,16 +36,10 @@ pub(crate) fn resolve(home: &Path, meta: &Value) -> Result<PathBuf, RuntimeError
     Ok(origin.into())
 }
 
-/// A origem gravada no spec da sessão (a passada da subida a preenche nas sessões abertas antes do campo).
-fn recorded_origin(home: &Path, meta: &Value) -> Option<String> {
-    let key = meta["key"].as_str()?;
-    crate::session_open::record::read(home, key).ok()??.worktree?.origin.filter(|origin| !origin.is_empty())
-}
-
 /// Sem origem gravada: o registro de remoções do Hangar, o repositório que ainda lista a worktree e, só
 /// para a pasta no formato `<pasta de worktrees>/<repo>/<nome>`, o único repositório de mesmo nome que as
-/// outras sessões usam. Dois de mesmo nome não escolhem nada.
-fn recovered_origin(home: &Path, cwd: &str) -> Option<String> {
+/// outras sessões usam e que conhece a `base` da worktree. Dois de mesmo nome não escolhem nada.
+fn recovered_origin(home: &Path, cwd: &str, base: Option<&str>) -> Option<String> {
     use hangar_workspace::worktrees;
     if let Some(main) = worktrees::removed_at(&home.join(".hangar/worktrees-removidas.json")).remove(cwd).filter(|main| !main.is_empty()) {
         return Some(main);
@@ -61,9 +57,16 @@ fn recovered_origin(home: &Path, cwd: &str) -> Option<String> {
             None => Path::new(&spec.cwd).join(".git").is_dir().then_some(spec.cwd),
         })
         .filter(|repo| Path::new(repo).file_name() == Some(name) && Path::new(repo).is_dir())
+        .filter(|repo| base.is_none_or(|base| knows(repo, base)))
         .collect();
     if found.len() != 1 { return None; }
     found.into_iter().next()
+}
+
+/// O repositório resolve a referência para um commit.
+fn knows(repo: &str, reference: &str) -> bool {
+    hangar_workspace::git::command(Path::new(repo), &["rev-parse", "--verify", "--quiet", &format!("{reference}^{{commit}}")])
+        .is_ok_and(|out| out.code == 0)
 }
 
 #[cfg(test)]
@@ -124,6 +127,18 @@ mod tests {
 
         let elsewhere = home.path().join("soltas/app/PM-3");
         assert_eq!(resolve(home.path(), &json!({"cwd": elsewhere})).unwrap_err().code, "launch_cwd_missing", "fora da pasta de worktrees");
+
+        // Com a `base` gravada, o candidato que não a conhece não serve.
+        spec(home.path(), &"c7".repeat(16), &gone, json!({"branch": "PM-3", "new_branch": true, "base": "origin/develop", "path": gone}));
+        let based = json!({"cwd": gone, "key": "c7".repeat(16)});
+        assert_eq!(resolve(home.path(), &based).unwrap_err().code, "launch_cwd_missing", "candidato sem a base");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(args).current_dir(&origin)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").status().unwrap().success(), "{args:?}");
+        std::fs::remove_dir_all(origin.join(".git")).unwrap();
+        git(&["init", "-q"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]);
+        git(&["update-ref", "refs/remotes/origin/develop", "HEAD"]);
+        assert_eq!(resolve(home.path(), &based).unwrap(), origin, "o candidato que conhece a base");
 
         let twin = repo(&home.path().join("copia/app")).to_owned();
         spec(home.path(), &"c6".repeat(16), &twin, Value::Null);

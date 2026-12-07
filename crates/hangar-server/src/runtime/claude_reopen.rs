@@ -211,8 +211,8 @@ fn pane_exited(out:&MuxOutput) -> bool {
 }
 
 /// O erro da tentativa que não confirmou, com o que a tela dizia.
-fn start_failure(exited:bool,screen:Option<&str>) -> RuntimeError {
-    let (code,what)=match (screen.is_some_and(refuses_login),exited) {
+fn start_failure(exited:bool,login_refused:bool,screen:Option<&str>) -> RuntimeError {
+    let (code,what)=match (login_refused,exited) {
         (true,_)=>(RELAUNCH_LOGIN_REFUSED,"o Claude não subiu sem login válido"),
         (false,true)=>("relaunch_exited","o Claude saiu antes de voltar na conversa"),
         (false,false)=>("relaunch_confirmation","o Claude não voltou no terminal na conversa e no modo pedidos em 5 minutos"),
@@ -229,18 +229,25 @@ fn login_dir(account:&Account,env:&crate::accounts::environment::AccountEnvironm
     }
 }
 
-/// A última linha com texto da tela, sem o aviso do tmux sobre o pane morto, em até 300 caracteres.
-fn last_screen_line(screen:&str) -> Option<String> {
-    let line=screen.lines().map(str::trim).rev().find(|line|!line.is_empty() && !line.starts_with("Pane is dead"))?;
-    Some(line.chars().take(300).collect())
+/// As últimas cinco linhas com texto da tela, de baixo para cima, sem o aviso do tmux sobre o pane morto, em até
+/// 300 caracteres cada.
+fn screen_tail(screen:&str) -> Vec<String> {
+    screen.lines().map(str::trim).rev().filter(|line|!line.is_empty() && !line.starts_with("Pane is dead"))
+        .take(5).map(|line|line.chars().take(300).collect()).collect()
 }
 
-/// A linha diz que o Claude ficou sem login ou não leu a política da organização, que depende dele.
-fn refuses_login(line:&str) -> bool {
+fn says(line:&str,signs:&[&str]) -> bool {
     let line=line.to_lowercase().replace('\u{2019}',"'");
-    ["not logged in","run /login","cannot be renewed","organization's settings or policy","oauth token has expired","invalid api key","authentication_error"]
-        .iter().any(|sign|line.contains(sign))
+    signs.iter().any(|sign|line.contains(sign))
 }
+
+/// A linha diz que o Claude ficou sem login.
+fn refuses_login(line:&str) -> bool {
+    says(line,&["not logged in","run /login","cannot be renewed","oauth token has expired","invalid api key","authentication_error"])
+}
+
+/// A linha diz que o Claude não leu a política da organização: sem login, ou numa falha de rede que passa.
+fn policy_unread(line:&str) -> bool { says(line,&["organization's settings or policy"]) }
 
 async fn wait_gone(lives:Vec<(i64,f64)>,limit:Duration) -> Result<(),RuntimeError> {
     let deadline=tokio::time::Instant::now()+limit;
@@ -1524,12 +1531,22 @@ impl RuntimeRegistry {
                     let exited=turn%5==0 && pane_exited(&mux.run(vec![program.clone(),"display-message".into(),"-p".into(),"-t".into(),session.clone(),"#{pane_dead}".into()]).await);
                     if exited || tokio::time::Instant::now()>=deadline {
                         let captured=mux.run(vec![program.clone(),"capture-pane".into(),"-p".into(),"-J".into(),"-t".into(),window.clone(),"-S".into(),"-60".into()]).await;
-                        let screen=(captured.code==Some(0)).then(||last_screen_line(&captured.stdout)).flatten()
-                            .map(|line|crate::diag_report::Scrubber::for_env(&env).scrub(&line).into_owned());
-                        self.put_start_screen(name,screen.clone());
+                        // Desligado antes de fechar: se o fechamento falhar, o pane que sair depois não fica com o nome.
+                        if keep_screen { remain_on_exit(&mux,&program,&window,false).await; }
+                        let tail=if captured.code==Some(0) {screen_tail(&captured.stdout)} else {Vec::new()};
+                        let known=tail.iter().find(|line|refuses_login(line) || policy_unread(line)).cloned();
+                        // A política ilegível só é login perdido com o login acabado no disco: sem isso pode ser a rede.
+                        let login_refused=tail.iter().any(|line|refuses_login(line))
+                            || (known.as_deref().is_some_and(policy_unread) && login_dir(&next.account,&env)
+                                .is_some_and(|dir|crate::accounts::claude_refresh::login_facts(&dir).needs_login(crate::state::monitor::wall_now())));
+                        let scrubber=crate::diag_report::Scrubber::for_env(&env);
+                        let clean=|line:&String|scrubber.scrub(line).into_owned();
+                        let shown=known.as_ref().or(tail.first()).map(clean);
+                        // Ao diário só vai a mensagem conhecida da CLI; texto de conversa fica no log.
+                        self.put_start_screen(name,known.as_ref().map(clean));
                         self.drop_failed_terminal(name,&next.key).await?;
-                        let error=start_failure(exited,screen.as_deref());
-                        tracing::warn!(session=%name,code=%error.code,tela=screen.as_deref().unwrap_or_default(),"o Claude da reabertura não confirmou a subida");
+                        let error=start_failure(exited,login_refused,shown.as_deref());
+                        tracing::warn!(session=%name,code=%error.code,screen=shown.as_deref().unwrap_or_default(),"o Claude da reabertura não confirmou a subida");
                         return Err(error);
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1785,23 +1802,25 @@ mod tests {
     const CODE_MODE:&str = "This session was started in Code Mode (experimental), which isn't available because Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed.";
 
     #[test]
-    fn the_last_screen_line_skips_blanks_and_the_dead_pane_notice() {
-        let screen = format!("╭─ Claude Code\n\n{CODE_MODE}   \n\n\nPane is dead (status 1, Mon Dec  7 08:00:00 2026)\n\n");
-        assert_eq!(last_screen_line(&screen).as_deref(), Some(CODE_MODE));
-        assert_eq!(last_screen_line("\n  \n\n"), None);
-        let long = "x".repeat(500);
-        assert_eq!(last_screen_line(&long).map(|line| line.chars().count()), Some(300));
+    fn the_screen_tail_skips_blanks_and_the_dead_pane_notice() {
+        let screen = format!("a\nb\nc\nd\n{CODE_MODE}   \n\nResume this session with: claude --resume x\n\nPane is dead (status 1, Mon Dec  7 08:00:00 2026)\n\n");
+        assert_eq!(screen_tail(&screen), ["Resume this session with: claude --resume x", CODE_MODE, "d", "c", "b"]);
+        assert!(screen_tail("\n  \n\n").is_empty());
+        assert_eq!(screen_tail(&"x".repeat(500))[0].chars().count(), 300);
     }
 
     #[test]
-    fn a_line_without_login_or_policy_is_a_login_refusal() {
-        for line in [CODE_MODE, "Not logged in · Run /login", "Invalid API key · Please run /login",
+    fn a_login_line_is_a_refusal_and_the_policy_line_only_a_policy_one() {
+        for line in ["Not logged in · Run /login", "Invalid API key · Please run /login",
             "OAuth token has expired. Please obtain a new token or refresh your existing token.",
-            "This login reached its time limit and cannot be renewed", "couldn’t read your organization’s settings or policy"] {
-            assert!(refuses_login(line), "{line}");
+            "This login reached its time limit and cannot be renewed"] {
+            assert!(refuses_login(line) && !policy_unread(line), "{line}");
+        }
+        for line in [CODE_MODE, "couldn’t read your organization’s settings or policy"] {
+            assert!(policy_unread(line) && !refuses_login(line), "{line}");
         }
         for line in ["Error: ENOENT: no such file or directory", "❯ ", "o teste de login passou"] {
-            assert!(!refuses_login(line), "{line}");
+            assert!(!refuses_login(line) && !policy_unread(line), "{line}");
         }
     }
 

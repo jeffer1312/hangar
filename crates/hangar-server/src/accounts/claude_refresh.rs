@@ -307,8 +307,10 @@ impl LoginFacts {
     /// arquivo legível, e no macOS (chaveiro), nada se prova.
     pub fn needs_login(&self, now: f64) -> bool {
         if cfg!(target_os = "macos") || self.stored != "arquivo" { return false; }
+        if self.cleared { return true; }
+        // Sem token nenhum o arquivo não é de login OAuth (chave de API, Bedrock): nada a provar.
         let live = |has: bool, until: Option<f64>| has && until.is_none_or(|at| at > now);
-        self.dead() || !(live(self.has_access, self.expires_at) || live(self.has_refresh, self.refresh_expires_at))
+        (self.has_access || self.has_refresh) && !(live(self.has_access, self.expires_at) || live(self.has_refresh, self.refresh_expires_at))
     }
 
     /// Só texto e número: o diário descarta booleano e texto vazio.
@@ -776,6 +778,10 @@ mod tests {
         for (auth, needs, what) in cases {
             fs::write(dir.path().join(".credentials.json"), json!({"claudeAiOauth": auth}).to_string()).unwrap();
             assert_eq!(login_facts(dir.path()).needs_login(now), needs, "{what}");
+        }
+        for other in [json!({"mcpOAuth": {}}), json!({"claudeAiOauth": {}})] {
+            fs::write(dir.path().join(".credentials.json"), other.to_string()).unwrap();
+            assert!(!login_facts(dir.path()).needs_login(now), "sem login OAuth no arquivo: {other}");
         }
         fs::write(dir.path().join(".credentials.json"), "{").unwrap();
         assert!(!login_facts(dir.path()).needs_login(now), "ilegível não prova nada");

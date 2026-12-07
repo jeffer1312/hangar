@@ -806,16 +806,15 @@ impl RuntimeRegistry {
                 Err(error)=>{
                     let screen=registry.take_start_screen(&name);
                     tracing::warn!(session=%name,code=%error.code,"a sessão adormecida não acordou");
+                    // A pessoa mandou e o texto não foi entregue: a sessão mostra o erro, e a próxima mensagem tenta de novo.
+                    super::actor::mark_live_error(&registry.live_sender(&name),&error.code,&error.message);
                     if provider=="claude" && crate::session_write::limit_switch::login_refusal(&error.code) {
                         // Login acabado não volta com outra mensagem: o vigia troca para a conta logada de mais folga ou avisa.
                         let dir=match registry.claude_spec(&name).await { Some(Ok(spec))=>spec.account.config_dir().map(std::path::PathBuf::from), _=>None };
                         registry.auth_failed(&name,dir,&error.code);
-                    } else {
-                        // A pessoa mandou e o texto não foi entregue: a sessão mostra o erro, e a próxima mensagem tenta de novo.
-                        super::actor::mark_live_error(&registry.live_sender(&name),&error.code,&error.message);
                     }
                     let mut event=json!({"evento":"sessao.acordada","nivel":"erro","sessao":name,"provider":provider,"codigo":error.code});
-                    if let Some(screen)=screen { event["tela"]=json!(screen); }
+                    if let Some(screen)=screen { event["screen"]=json!(screen); }
                     event
                 },
             };

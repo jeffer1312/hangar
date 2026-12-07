@@ -2094,20 +2094,40 @@ async fn a_wake_with_the_login_over_opens_nothing_and_goes_to_the_login_watch() 
     assert_eq!(meta["asleep"]["wake_surface"],"terminal","segue adormecida: {meta}");
 }
 
-/// O Claude que sai sozinho logo ao acordar: a tentativa desiste na hora (não espera os 5 min), a última linha da
-/// tela vai ao diário, o terminal fecha, a sessão volta a dormir, e a tela de política ilegível vai ao vigia de login.
+const CODE_MODE:&str = "This session was started in Code Mode (experimental), which isn't available because Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed.";
+
+/// A sessão `s1` adormecida com um `claude` que sai sozinho deixando `screen` na tela.
+async fn waking_into(key:&str,screen:&str) -> (Fixture,Arc<RuntimeRegistry>,tokio::sync::mpsc::UnboundedReceiver<hangar_server::runtime::gateway::AuthHit>) {
+    let fx = fixture();
+    asleep_terminal(&fx,key);
+    std::fs::write(fx.state.with_extension("dies"),"").unwrap();
+    std::fs::write(fx.state.with_extension("next-screen"),format!("\n{screen}\n\nPane is dead (status 1, Mon Dec  7 08:00:00 2026)\n")).unwrap();
+    let registry = fx.registry().await;
+    let (sink,refusals) = tokio::sync::mpsc::unbounded_channel();
+    registry.set_auth_sink(sink);
+    registry.wake("s1",key);
+    (fx,registry,refusals)
+}
+
+/// A tela de política ilegível com o login bom no disco pode ser a rede: a tentativa desiste na hora, a linha vai
+/// ao diário, e a conta não vai ao vigia de login.
+#[tokio::test]
+async fn a_policy_screen_with_a_good_login_is_not_a_login_refusal() {
+    let (fx,registry,mut refusals) = waking_into(&"d3".repeat(16),CODE_MODE).await;
+    until("o acordar terminou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
+    until("o diário gravou o acordar",||{let home=fx.home.clone();async move {!wake_lines(&home).is_empty()}}).await;
+    let line = wake_lines(&fx.home).pop().unwrap();
+    assert_eq!((line["codigo"].as_str(),line["screen"].as_str()),(Some("relaunch_exited"),Some(CODE_MODE)),"{line}");
+    assert!(refusals.try_recv().is_err(),"nada vai ao vigia de login");
+}
+
+/// O Claude que sai sozinho logo ao acordar: a tentativa desiste na hora (não espera os 5 min), a mensagem de login
+/// da tela vai ao diário mesmo com outra linha depois dela, o terminal fecha, a sessão volta a dormir e a recusa vai
+/// ao vigia de login.
 #[tokio::test]
 async fn a_claude_that_exits_on_wake_gives_up_at_once_and_keeps_what_the_screen_said() {
-    const CODE_MODE:&str = "This session was started in Code Mode (experimental), which isn't available because Claude Code couldn't read your organization's settings or policy (starting Claude Code again may help), so it can't be resumed.";
-    let fx = fixture();
     let key = "d2".repeat(16);
-    asleep_terminal(&fx,&key);
-    std::fs::write(fx.state.with_extension("dies"),"").unwrap();
-    std::fs::write(fx.state.with_extension("next-screen"),format!("\n{CODE_MODE}\n\nPane is dead (status 1, Mon Dec  7 08:00:00 2026)\n")).unwrap();
-    let registry = fx.registry().await;
-    let (sink,mut refusals) = tokio::sync::mpsc::unbounded_channel();
-    registry.set_auth_sink(sink);
-    registry.wake("s1",&key);
+    let (fx,registry,mut refusals) = waking_into(&key,"Not logged in · Run /login\nResume this session with: claude --resume x").await;
     let hit = tokio::time::timeout(Duration::from_secs(30),refusals.recv()).await.expect("desiste na hora e vai ao vigia").unwrap();
     assert_eq!((hit.name.as_str(),hit.code.as_str()),("s1","relaunch_login_refused"));
     until("o acordar terminou",||{let registry=registry.clone();async move {registry.waking_key("s1").is_none()}}).await;
@@ -2119,5 +2139,5 @@ async fn a_claude_that_exits_on_wake_gives_up_at_once_and_keeps_what_the_screen_
     until("o diário gravou o acordar",||{let home=fx.home.clone();async move {!wake_lines(&home).is_empty()}}).await;
     let line = wake_lines(&fx.home).pop().unwrap();
     assert_eq!((line["nivel"].as_str(),line["codigo"].as_str()),(Some("erro"),Some("relaunch_login_refused")),"{line}");
-    assert_eq!(line["tela"].as_str(),Some(CODE_MODE),"{line}");
+    assert_eq!(line["screen"].as_str(),Some("Not logged in · Run /login"),"{line}");
 }
