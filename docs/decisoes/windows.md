@@ -1448,7 +1448,8 @@ muda sem o instalador. Com o `current` na versão nova, o Agendador recusa o in�
 `wscript.exe`.
 
 Agora o `Start-HangarTask` (`scripts/windows-tasks.ps1`) confere a pasta de trabalho da tarefa
-antes de iniciá-la e, quando ela não existe, troca-a por `~\.hangar` re-registrando o XML (o mesmo
+antes de iniciá-la e, quando ela não existe ou fica dentro de `~\.hangar\versions` ou `~\.hangar\current`
+(pasta de versão: a limpeza das versões a apaga e o logon seguinte falharia), troca-a por `~\.hangar` re-registrando o XML (o mesmo
 caminho do `Suspender-Recuperacao`), com uma linha `hangar-tarefa:` que o atualizador leva ao
 diário. `~\.hangar` e não a raiz recebida: o reinício passa a pasta real da versão, que a limpeza de
 versões apaga. Sem `~\.hangar`, ou com a troca recusada (tarefa com dono Administradores), o início falha dizendo qual

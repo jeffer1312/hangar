@@ -138,7 +138,6 @@ $perfil = Join-Path $env:TEMP "hangar-teste-perfil-$PID"
 $perdida = Join-Path $perfil '.hangar\current\backend'
 $marcadorPasta = Join-Path $env:TEMP "hangar-teste-pasta-$PID.txt"
 $perfilReal = $env:USERPROFILE
-# O LastRunTime tem resolucao de segundo: duas execucoes no mesmo segundo nao se distinguem por ele.
 function Esperar-Ate([scriptblock]$pronto, [string]$motivo) {
     foreach ($i in 1..100) {
         if (& $pronto) { return }
@@ -165,9 +164,10 @@ try {
     Assert ($trocada.Actions.Execute -eq 'cmd.exe' -and $trocada.Settings.RestartCount -eq 3 -and
             $trocada.Settings.MultipleInstances -eq 'IgnoreNew' -and $trocada.Principal.LogonType -eq 'Interactive' -and
             $trocada.Triggers.Count -eq 1) 'Troca da pasta perdeu acao, recuperacao, logon ou gatilho'
-    Assert ("$saida" -like "hangar-tarefa: $nomePasta pasta $perdida nao existe*") "Troca fora do diario: $saida"
+    Assert ("$saida" -like "hangar-tarefa: $nomePasta pasta $perdida trocada por*") "Troca fora do diario: $saida"
     Assert (-not (Repair-HangarTaskDirectory $nomePasta)) 'Pasta existente foi trocada de novo'
 
+    # O LastRunTime tem resolucao de segundo e nao separa esta execucao da anterior: o marcador separa.
     Start-ScheduledTask -TaskName $nomePasta
     Esperar-Ate { (Test-Path -LiteralPath $marcadorPasta) -and (Get-Content -LiteralPath $marcadorPasta -ErrorAction SilentlyContinue) } 'Tarefa com a pasta trocada nao rodou'
     $rodouEm = (Get-Content -LiteralPath $marcadorPasta | Select-Object -First 1).Trim()

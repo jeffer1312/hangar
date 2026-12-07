@@ -174,11 +174,19 @@ try {
         Assert (($script:events -join ',') -eq 'stop:10,stop:11,register,start') "Pasta perdida nao foi trocada antes do inicio: $($script:events -join ',')"
         $pasta = ([xml]$script:registeredXml).Task.Actions.Exec.WorkingDirectory
         Assert ($pasta -eq (Join-Path $perfil '.hangar')) "Tarefa foi para a pasta errada: $pasta"
-        Assert ($saida.Contains("hangar-tarefa: hangar-backend pasta $perdida nao existe")) "Troca da pasta fora do diario: $saida"
+        Assert ($saida.Contains("hangar-tarefa: hangar-backend pasta $perdida trocada por")) "Troca da pasta fora do diario: $saida"
         Reset-State
         $script:task.Actions[0].WorkingDirectory = $perfil
         Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null
         Assert ('register' -notin $script:events) "Pasta existente foi trocada: $($script:events -join ',')"
+        # Pasta de versao ainda de pe: a limpeza das versoes a apaga depois, e o logon seguinte falharia.
+        $versao = Join-Path $perfil '.hangar\versions\0.1.0.1\backend'
+        New-Item -ItemType Directory -Force $versao | Out-Null
+        Reset-State
+        $script:task.Actions[0].WorkingDirectory = $versao
+        $script:taskXml = Task-Xml $versao
+        Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null
+        Assert (($script:events -join ',') -eq 'stop:10,stop:11,register,start') "Pasta de versao nao foi trocada: $($script:events -join ',')"
         # Tarefa com dono Administradores: o usuario comum nao a re-registra, e o erro diz qual pasta falta.
         Reset-State
         $script:task.Actions[0].WorkingDirectory = $perdida
