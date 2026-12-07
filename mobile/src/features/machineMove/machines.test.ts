@@ -7,7 +7,7 @@ vi.mock('../../stores/servers', () => ({ useServers: { getState: () => ({ server
 vi.mock('../../stores/sessions', () => ({ useSessions: { getState: () => ({ tags: {} }) } }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), machineMoveBack: back }));
 
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { cancelMove, moveBackHere } from './machines';
 
 const refusal = (status: number | undefined, params?: Record<string, unknown>) =>

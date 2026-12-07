@@ -2,7 +2,7 @@ import { Alert } from 'react-native';
 import { cancelMachineMove, knownMachineId, machineIdOf, machineLabel, machineMoveBack, machineMoveBackCanForce, machineMoveErrorText,
   ownUpdatableServers, type Server } from '@hangar/core';
 import { isDemoUrl } from '../../net/demo';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 

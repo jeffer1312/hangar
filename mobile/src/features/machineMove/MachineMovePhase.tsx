@@ -2,7 +2,7 @@ import { memo } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { machineMoveLine, type AggSession, type MachineMoveTone } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { moveBackHere, useMachineName } from './machines';
 
 /** A fase da mudança de máquina na linha da sessão; `plain` tira o "Voltar aqui" (aba do tablet, sem toque próprio). */

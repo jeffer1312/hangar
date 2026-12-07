@@ -11,7 +11,7 @@ import { SessionSectionCard } from '../sessions/SessionSection';
 import { superficie } from '../../theme/superficie';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `continuar-em-outra-maquina`: a folha confere as máquinas, a escolhida mostra o que vai junto e o que some,
 // "Continuar lá" é apertado e a linha da sessão passa pelas fases da ida até dizer que continua na outra máquina.

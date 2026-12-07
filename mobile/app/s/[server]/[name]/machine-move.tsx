@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../../../src/ui/Icon';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { MachineMoveSheet } from '../../../../src/features/machineMove/MachineMoveSheet';
 
 export default function MachineMoveRoute() {

@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { machineMoveLine, type AggSession, type MachineMovePhase } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useSessions } from '../../stores/sessions';
 import { cancelMove, moveBackHere, serverOfMachine, useMachineName } from './machines';
 
