@@ -36,7 +36,7 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use crate::model::{AuthConfig, IntegrationConfig, Transport, config_fingerprint};
-use http_client::HttpClient;
+use http_client::McpHttpClient;
 use crate::registry::{IntegrationRegistry, RegistryError};
 use crate::secrets::{IntegrationSecrets, SecretStore, SecretStoreError};
 use crate::tools_cache::{DiscoveredTool, ToolsCache};
@@ -1749,7 +1749,7 @@ async fn connect_http(
         http_config = http_config.auth_header(token);
     }
 
-    let transport = StreamableHttpClientTransport::with_client(HttpClient::new(), http_config);
+    let transport = StreamableHttpClientTransport::with_client(McpHttpClient::new(), http_config);
     let running = client_info()
         .serve(transport)
         .await

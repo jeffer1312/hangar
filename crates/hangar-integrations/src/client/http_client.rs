@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures_util::stream::BoxStream;
+use hangar_core::net::http_client;
 use http::{HeaderName, HeaderValue};
 use rmcp::model::{ClientJsonRpcMessage, JsonRpcMessage, RequestId, ServerJsonRpcMessage};
 use rmcp::transport::streamable_http_client::{
@@ -12,16 +13,16 @@ use rmcp::transport::streamable_http_client::{
 };
 use sse_stream::Sse;
 
-/// `reqwest::Client` com a configuração do cliente padrão do rmcp, mais uma tolerância: o rmcp só
+/// Cliente comum do servidor com as opções do cliente padrão do rmcp, mais uma tolerância: o rmcp só
 /// aproveita corpo de erro JSON-RPC em status HTTP não 2xx, e o MCP do Google responde 403 com
 /// `result` válido (a lista de ferramentas, ou o aviso de API desligada no `tools/call`).
 #[derive(Clone)]
-pub(super) struct HttpClient(reqwest::Client);
+pub(super) struct McpHttpClient(reqwest::Client);
 
-impl HttpClient {
+impl McpHttpClient {
     pub(super) fn new() -> Self {
         Self(
-            reqwest::Client::builder()
+            http_client()
                 .pool_max_idle_per_host(0)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -37,12 +38,9 @@ fn result_behind_error_status(
     error_text: &str,
 ) -> Option<ServerJsonRpcMessage> {
     let (_, body) = error_text.strip_prefix("HTTP ")?.split_once(": ")?;
-    match serde_json::from_str::<ServerJsonRpcMessage>(body).ok()? {
-        JsonRpcMessage::Response(response) if &response.id == request_id => {
-            Some(JsonRpcMessage::Response(response))
-        }
-        _ => None,
-    }
+    let message = serde_json::from_str::<ServerJsonRpcMessage>(body).ok()?;
+    matches!(&message, JsonRpcMessage::Response(response) if &response.id == request_id)
+        .then_some(message)
 }
 
 fn request_id(message: &ClientJsonRpcMessage) -> Option<RequestId> {
@@ -52,7 +50,7 @@ fn request_id(message: &ClientJsonRpcMessage) -> Option<RequestId> {
     }
 }
 
-impl StreamableHttpClient for HttpClient {
+impl StreamableHttpClient for McpHttpClient {
     type Error = reqwest::Error;
 
     async fn post_message(

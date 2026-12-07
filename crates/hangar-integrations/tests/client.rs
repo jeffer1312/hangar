@@ -1807,6 +1807,7 @@ async fn spawn_forbidden_result_server() -> (SocketAddr, tokio::task::JoinHandle
                 StatusCode::FORBIDDEN,
                 json!({"tools": [{
                     "name": "search_threads",
+                    "description": "Busca conversas. ".repeat(40),
                     "inputSchema": {"type": "object"},
                     "annotations": {"readOnlyHint": true}
                 }]}),
