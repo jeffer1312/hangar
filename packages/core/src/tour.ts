@@ -115,6 +115,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
   // As pílulas no topo do Status parecem só o nome desta máquina: a dica diz que tocar mostra a saúde da outra.
   { id: 'status-machines', anchor: 'status-machines', need: 'none', screen: 'settings' },
+  // Os MCPs que os agentes já usam ficam numa seção que ninguém procura dentro de Integrações.
+  { id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

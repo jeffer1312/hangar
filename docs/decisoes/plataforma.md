@@ -6469,7 +6469,13 @@ consumo sessão por sessão, no nativo e no Expo.
   "!" com o anel de choque; aviso leve só aparece dentro do popover. A regra é uma só no core
   (`healthOf`) e no nativo (`pulse::health`), presas aos mesmos casos (`statusHealth.fixtures.json`).
 - **"Corrigir com agente" só com o servidor caído.** Com ele de pé, o aviso traz "Ver no Status", que abre
-  a tela no bloco do problema.
+  a tela no bloco do problema. Exceção: `connect_failed` no desktop traz "Abrir Connect" e abre a página do Connect
+  das Configurações; no Expo vai ao bloco "Acesso de fora", porque a tela `/connect` dele é a da conta, não a do servidor.
+- **Erro do Connect só com a máquina ligada e o Connect parado (07/12/2026).** `ConnectState.error` (opcional) leva
+  o último erro do supervisor só quando `Supervisor::linked_hint` diz que a máquina está ligada (sem ler disco: o
+  retrato roda a cada 5 s); a 8768 ocupada numa máquina sem Connect não avisa. `connect_failed` é sério e só sai com
+  o Connect fora de pé; erro com os dois programas de pé (login que volta sozinho, quedas superadas) é passageiro e
+  fica no log, pela regra "Aviso na tela só para ação que falhou ou bloqueio real". O quadro do Connect segue a mesma regra.
 
 ## Revisão do trabalho (`work_review/v1`): capacidade do conector, releitura no fim do turno (18/11/2026)
 

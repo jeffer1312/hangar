@@ -14,6 +14,7 @@ use super::model;
 use super::pulse::{self, Badge, Glow, Pill, RailItem, Reach, Tile, Top};
 use super::super::settings::Page;
 use super::super::sidebar::Target;
+use crate::i18n::tr_shared;
 use crate::tour::anchors::{HEALTH_ICON, HEALTH_MACHINES};
 
 /// Um quadro do choque e da linha de batimento: o bastante para a onda parecer contínua sem redesenhar a 60 quadros.
@@ -358,7 +359,7 @@ pub(crate) fn rail_item(i: usize, item: &RailItem, on: bool, chip: bool) -> Stat
 }
 
 /// O que um clique do corpo do popover faz; quem desenha só para ver (a animação da novidade) não liga nada.
-pub(crate) enum HealthAct { See(AttentionTarget), Soft, Session(String), Open }
+pub(crate) enum HealthAct { See(AttentionTarget), Connect, Soft, Session(String), Open }
 
 pub(crate) type HealthClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -366,7 +367,7 @@ pub(crate) type HealthClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 /// e "Abrir Status". `remote`: o nome da outra máquina mostrada, cujas sessões não abrem. `keys`: as das barras que andam.
 /// `machines`: as pílulas das máquinas, quando não há trilho.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn health_body(panel: pulse::Panel, items: Vec<(String, AttentionTarget)>, uptime: Option<String>, remote: Option<String>, still: bool,
+pub(crate) fn health_body(panel: pulse::Panel, items: Vec<model::AttentionItem>, uptime: Option<String>, remote: Option<String>, still: bool,
     keys: [&'static str; 2], machines: Option<AnyElement>, mut wire: impl FnMut(HealthAct) -> Option<HealthClick>) -> Vec<AnyElement> {
     let health = panel.health;
     let (share, color, center, title) = match health.glow {
@@ -377,11 +378,14 @@ pub(crate) fn health_body(panel: pulse::Panel, items: Vec<(String, AttentionTarg
     let sessions = panel.sessions.map(|n| if n == 1 { tr("status_pulse_session_one") } else { tr("status_pulse_sessions").replace("{n}", &n.to_string()) });
     let sub = uptime.into_iter().chain(sessions).collect::<Vec<_>>().join(" · ");
     let mut out = vec![head(score(share, color, center), title, sub)];
-    for (i, (text, target)) in items.into_iter().enumerate() {
+    for (i, model::AttentionItem { text, target, connect, .. }) in items.into_iter().enumerate() {
+        // O Connect de outra máquina se vê no Status dela: a página do Connect daqui é a deste servidor.
+        let connect = connect && remote.is_none();
         let see = div().id(SharedString::from(format!("health-see-{i}"))).flex_shrink_0().cursor_pointer().role(Role::Button)
             .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::danger()).whitespace_nowrap()
-            .child(tr("status_pulse_see"));
-        out.push(alert(text, Some(match wire(HealthAct::See(target)) { Some(click) => see.on_click(click), None => see })));
+            .child(if connect { tr_shared("status_open_connect", &[]) } else { tr("status_pulse_see") });
+        let act = if connect { HealthAct::Connect } else { HealthAct::See(target) };
+        out.push(alert(text, Some(match wire(act) { Some(click) => see.on_click(click), None => see })));
     }
     let mut moving = false;
     let tiles: Vec<AnyElement> = [(keys[0], tr("status_pulse_memory"), panel.memory), (keys[1], tr("status_pulse_cpu"), panel.cpu)]
@@ -436,11 +440,11 @@ fn top_block(top: &[Top], clicks: Vec<Option<HealthClick>>) -> AnyElement {
 }
 
 /// Os avisos sérios de agora, com o texto da página e o bloco para onde levam, e o "de pé há".
-pub(crate) fn serious(snapshot: &StatusSnapshot) -> (Vec<(String, AttentionTarget)>, Option<String>) {
+pub(crate) fn serious(snapshot: &StatusSnapshot) -> (Vec<model::AttentionItem>, Option<String>) {
     // Os mesmos textos do bloco de saúde da página, sem montar a página.
     let now = model::snapshot_now(snapshot);
     let items = snapshot.attention.iter().filter(|item| pulse::is_current(item))
-        .map(|item| (model::attention_text(item, now), item.target)).collect();
+        .map(|item| model::attention_item(item, now)).collect();
     (items, model::uptime(snapshot, now))
 }
 
@@ -590,11 +594,12 @@ impl Hangar {
     }
 
     /// `remote`: o nome da outra máquina mostrada; sem as ações deste servidor e sem abrir as sessões dela.
-    fn health_up(&self, panel: pulse::Panel, items: Vec<(String, AttentionTarget)>, uptime: Option<String>, remote: Option<String>,
+    fn health_up(&self, panel: pulse::Panel, items: Vec<model::AttentionItem>, uptime: Option<String>, remote: Option<String>,
         machines: Option<AnyElement>, cx: &mut Context<Self>) -> Vec<AnyElement> {
         health_body(panel, items, uptime, remote, cx.reduce_motion(), ["health-tile-memory", "health-tile-cpu"], machines, |act| {
             let click: HealthClick = match act {
                 HealthAct::See(target) => Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.health_open_status(Some(target), window, cx))),
+                HealthAct::Connect => Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.health_open_connect(window, cx))),
                 HealthAct::Soft | HealthAct::Open => Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.health_open_status(None, window, cx))),
                 HealthAct::Session(name) => Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.health_open_session(&name, window, cx))),
             };
@@ -658,6 +663,11 @@ impl Hangar {
         self.open_settings(Page::Status, window, cx);
         if pick.is_some() { self.status_page_pick(pick, false, cx); }
         if let Some(target) = target { self.status_jump(target, cx); }
+    }
+
+    pub(super) fn health_open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popups();
+        self.open_settings(Page::Connect, window, cx);
     }
 
     fn health_open_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {

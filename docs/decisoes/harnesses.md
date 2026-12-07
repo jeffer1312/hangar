@@ -187,9 +187,23 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Sessão sem terminal com a worktree apagada sobe na pasta de onde ela saiu.** A abertura grava
   essa pasta em `worktree.origin` do spec e em `worktree_origin` do sidecar, e a subida e a religação
   (`runtime/launch_cwd.rs`) a usam quando a pasta da sessão sumiu; o ator recebe a mesma pasta,
-  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Sem ela, a recusa é
+  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Para a sessão aberta antes do campo, a
+  subida do servidor grava no spec a origem lida do git da worktree que ainda existe
+  (`record::fill_worktree_origins`). Com a worktree já apagada, a ordem é a origem do spec, o registro de
+  remoções do Hangar e o repositório que ainda lista a worktree (`main_of_missing`). Por último, só para a
+  pasta no formato `<pasta de worktrees>/<repo>/<nome>`, vale o único repositório de mesmo nome que as outras
+  sessões usam e que resolve a `base` gravada da worktree. Dois de mesmo nome, ou nenhum, dão
   `launch_cwd_missing`, definitiva. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
+- **O acordar não abre o Claude numa conta sem login, e a subida que não confirma guarda o que a tela dizia.**
+  O acordar (`ParkWake`) confere o login no disco (`LoginFacts::needs_login`): acabado, nada abre e a sessão
+  vai ao vigia de login (`wake_login_needed`). Na subida com terminal o pane fica com `remain-on-exit` até a
+  confirmação; o Claude que sai antes desiste na hora (`relaunch_exited`). As últimas linhas da tela, passadas
+  pelo `scrub`, vão ao log; ao `screen` do `sessao.acordada` só a mensagem conhecida da CLI (login ou política),
+  nunca texto de conversa. Tela de login recusado é `relaunch_login_refused`, também levada ao vigia; a de
+  política ilegível só com o login acabado no disco, porque sem isso pode ser a rede. Os dois códigos gastam a
+  conta como login recusado. Ver
+  [acordar com o login vencido](#acordar-com-o-login-vencido-07122026).
 - **Claude com terminal segue o transcript que mudou de pasta.** `EnterWorktree` e `ExitWorktree`
   movem o `.jsonl` sem trocar a conversa. Com o arquivo do alvo ausente, a reconciliação do ator
   acha o novo pela pasta de `sessions/<pid>.json` e avisa o ator vivo; só sem esse registro a busca
@@ -1466,6 +1480,24 @@ Pi 0.84.2, agy 1.5.24, git 2.55.0.
 - **Não medido:** omp e Kimi Code (não instalados nesta máquina), Antigravity (só uma conta aqui;
   segue resumo) e o git do Windows (sem acesso à VM nesta medição).
 
+## Acordar com o login vencido (07/12/2026)
+
+Uma sessão Claude com terminal e Code Mode ligado, na conta padrão, estava adormecida. O login OAuth da
+conta tinha vencido sem poder ser renovado ("this login reached its time limit and cannot be renewed"), e o
+CLI tinha apagado `accessToken` e `refreshToken` do `.credentials.json`. A mensagem seguinte acordou a
+sessão: o pane abriu, e o Claude saiu sozinho em cerca de 2 s, com código 1 e a tela "This session was
+started in Code Mode (experimental), which isn't available because Claude Code couldn't read your
+organization's settings or policy". Sem login, o CLI não lê a política e desliga o Code Mode.
+
+O Hangar esperou 5 min no laço de confirmação, devolveu `relaunch_confirmation` e pôs a sessão de volta a
+dormir. Isso se repetiu 3 vezes, uma a cada mensagem. Com `remain-on-exit` desligado e o `exec claude` como
+processo do pane, a sessão do tmux sumiu junto com o Claude, e o motivo mostrado na tela se perdeu. O diário
+só guardou o código. O vigia de login nunca foi acionado, porque só recebia a recusa da API durante um turno,
+e aqui o Claude morria antes de qualquer turno.
+
+O Claude que morre dentro da janela de nascimento do `spawn` (500 ms no Linux) continua saindo como
+`reopen_terminal_spawn`, sem a tela: o `remain-on-exit` só é ligado depois que o `new-session` volta.
+
 ## Sessão sem terminal com a worktree apagada (04/12/2026)
 
 Uma sessão Claude sem terminal aberta com `branch` nasce com a pasta da worktree como cwd. Depois do
@@ -1478,6 +1510,13 @@ Medido com o Claude Code 2.1.334: `claude -p --resume <id>` aberto noutra pasta 
 continua gravando no arquivo original, também com a pasta original apagada. Por isso a subida usa a
 pasta de origem e não recria a worktree. Sessão aberta antes do campo não tem a origem: recebe
 `launch_cwd_missing` com o caminho, em vez do erro do sistema, e a religação não insiste.
+
+Em 07/12, uma sessão aberta em 03/12 com worktree (`branch`, `base` e `path` em
+`~/.hangar/worktrees/<repo>/<branch>`, sem `origin`) ficou em `launch_cwd_missing` depois que o fluxo de
+finalização do ticket apagou a worktree pelo `git`, fora do Hangar. O registro de remoções do Hangar não tinha
+a pasta, e o repositório principal já não a listava. A origem só aparecia nas outras sessões: quatro specs com
+`cwd` no clone principal de mesmo nome, e nenhum outro repositório com esse nome. Daí a passada da subida,
+enquanto a worktree existe, e o candidato único de mesmo nome depois que ela some.
 
 ## Continuar sozinho depois de parada passageira (27/11/2026)
 

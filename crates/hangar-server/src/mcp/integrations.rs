@@ -1307,6 +1307,11 @@ fn map_client_error(st: &AppState, id: &str, err: ClientError) -> String {
         }
         ClientError::Registry(e) => map_registry_error(e),
         ClientError::Secrets(e) => map_secret_store_error(e),
+        error @ ClientError::MissingVariable(_) => {
+            let msg = error.to_string();
+            st.integrations.record_error(id, msg.clone());
+            format!("integration_missing_variable: {msg}")
+        }
     }
 }
 
