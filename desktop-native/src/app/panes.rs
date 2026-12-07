@@ -79,7 +79,7 @@ pub(super) struct Panes {
 
 /// O que se pinta num lugar: a marca animada, o avatar trabalhando ou os segundos da linha "trabalhando".
 #[derive(Clone)]
-pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString), BrainPulse(f32) }
+pub(super) enum Floating { Mark(Hsla), Avatar(super::chrome::AvatarLook), Elapsed(Instant, Option<SharedString>), Ago(Instant, Option<SharedString>, super::chrome::ElapsedLook), Shimmer(SharedString, super::chrome::ShimmerStyle), BrainPulse(f32) }
 
 /// Um lugar vazio deixado por uma área guardada: posição, recorte dela e quando o lugar nasceu. A área que não repinta
 /// deixa os lugares do último desenho, que continuam certos; a que redesenha apaga os seus e grava os que aparecerem.
@@ -288,9 +288,29 @@ impl Hangar {
     /// O título `text` com o brilho passando, pintado fora da view guardada; na área fica o mesmo texto invisível, que
     /// dá a medida e o corte.
     pub(super) fn shimmer_slot(&self, area: Area, key: impl Into<SharedString>, text: String) -> AnyElement {
+        let style = super::chrome::ShimmerStyle::default();
         let text = SharedString::from(text);
-        div().relative().min_w_0().truncate().text_color(transparent_black()).child(text.clone())
-            .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text))))
+        div().relative().min_w_0().truncate().text_size(px(style.size)).font_weight(style.weight)
+            .text_color(transparent_black()).child(text.clone())
+            .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text, style))))
+            .into_any_element()
+    }
+
+    /// Status vivo em texto cinza com onda de cor de destaque percorrendo as letras (estilo terminal do Antigravity),
+    /// pintado fora da view guardada para não redesenhar a conversa.
+    pub(super) fn accent_shimmer_slot(
+        &self,
+        area: Area,
+        key: impl Into<SharedString>,
+        text: String,
+        size: f32,
+        weight: FontWeight,
+    ) -> AnyElement {
+        let style = super::chrome::ShimmerStyle::accent(size, weight);
+        let text = SharedString::from(text);
+        div().relative().min_w_0().truncate().text_size(px(size)).font_weight(weight)
+            .text_color(transparent_black()).child(text.clone())
+            .child(div().absolute().inset_0().child(mark_place(self.panes.marks.clone(), area, key.into(), Floating::Shimmer(text, style))))
             .into_any_element()
     }
 
@@ -368,7 +388,7 @@ impl Element for FloatingMark {
         places.into_iter().map(|place| {
             // Texto em cache nasce visível: sem foco, o relógio não redesenha depois do primeiro quadro. O avatar já estava
             // parado na linha: entrar com o fade apagaria o logo.
-            let t = if self.reduce_motion || matches!(place.draw, Floating::Avatar(_) | Floating::Elapsed(..) | Floating::Ago(..) | Floating::Shimmer(_) | Floating::BrainPulse(_)) { 1. }
+            let t = if self.reduce_motion || matches!(place.draw, Floating::Avatar(_) | Floating::Elapsed(..) | Floating::Ago(..) | Floating::Shimmer(..) | Floating::BrainPulse(_)) { 1. }
                 else { crate::motion::ease_out((place.born.elapsed().as_secs_f32() / self.fade.as_secs_f32()).min(1.)) };
             let width = f32::from(place.at.size.width);
             let inner = match place.draw {
@@ -376,7 +396,7 @@ impl Element for FloatingMark {
                 Floating::Avatar(look) => super::chrome::LiveAvatar::new(place.key.clone(), look, width).into_any_element(),
                 Floating::Elapsed(since, suffix) => super::chrome::Elapsed::new(place.key.clone(), since).suffix(suffix).into_any_element(),
                 Floating::Ago(since, suffix, look) => super::chrome::Elapsed::new(place.key.clone(), since).suffix(suffix).look(look).into_any_element(),
-                Floating::Shimmer(text) => super::chrome::Shimmer::new(place.key.clone(), text).into_any_element(),
+                Floating::Shimmer(text, style) => super::chrome::Shimmer::new(place.key.clone(), text).with_style(style).into_any_element(),
                 Floating::BrainPulse(icon_size) => super::chrome::BrainPulse::new(place.key.clone(), icon_size).into_any_element(),
             };
             let mut child = div().size_full().opacity(t).child(inner).into_any_element();

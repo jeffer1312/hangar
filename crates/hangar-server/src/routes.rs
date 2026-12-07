@@ -825,6 +825,7 @@ where H: axum::handler::Handler<T, Arc<AppState>>, T: 'static {
         .route("/api/sessions", get(crate::list::hub::list).post(crate::session_open::create).fallback(fallback.clone()))
         .route("/api/sessions/events", get(crate::list::hub::events).fallback(fallback.clone()))
         .route("/api/sessions/{name}/history", get(history).fallback(fallback.clone()))
+        .route("/api/sessions/{name}/peek", get(peek).fallback(fallback.clone()))
         .route("/api/sessions/{name}/events", get(events).fallback(fallback.clone()))
         .route("/api/sessions/{name}/shell", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/shell/", axum::routing::any(crate::session_tools::public))
@@ -1853,8 +1854,12 @@ fn native_history_limit(raw: &str) -> Result<Option<usize>, ()> {
 }
 
 fn invalid_history_limit(raw: String, headers: &axum::http::HeaderMap) -> Response {
+    invalid_query_param("limit", raw, headers)
+}
+
+fn invalid_query_param(param: &str, raw: String, headers: &axum::http::HeaderMap) -> Response {
     let mut response = crate::session_write::json_response(StatusCode::UNPROCESSABLE_ENTITY, serde_json::json!({"detail":[{
-        "type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":raw
+        "type":"int_parsing","loc":["query",param],"msg":"Input should be a valid integer, unable to parse string as an integer","input":raw
     }]}));
     cors(headers, response.headers_mut());
     response
@@ -1891,8 +1896,13 @@ pub(crate) async fn history(
         response
     };
     let Some(info) = info else { return missing(req.headers()) };
-    // Antes de qualquer repasse: sessão em erro ainda sem transcript também é reaberta.
-    st.request_reopen(&name);
+    // Antes de qualquer repasse: sessão em erro ainda sem transcript também é reaberta,
+    // salvo quando o chamador pede leitura silenciosa (`no_reopen=1`, ex.: MCP `session_read`).
+    let no_reopen = auth::query_param(req.uri().query(), "no_reopen")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+    if !no_reopen {
+        st.request_reopen(&name);
+    }
     if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
@@ -1976,6 +1986,179 @@ pub(crate) async fn history(
     }
     cors(req.headers(), resp.headers_mut());
     resp
+}
+
+/// `GET /api/sessions/{name}/peek[?tail=N&max_chars=M]`: leitura somente-leitura e silenciosa das
+/// últimas `tail` mensagens de texto (`user_msg`/`assistant_msg`) de uma sessão viva. Nunca chama
+/// `request_reopen`, lê incrementalmente a partir da cauda (`message_tail`) e aplica `max_chars`
+/// antes de serializar a resposta.
+pub(crate) async fn peek(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    path: Result<Path<String>, PathRejection>,
+    req: Request,
+) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &req).await {
+        return response;
+    }
+    let name = match path {
+        Ok(Path(n)) if req.method() == Method::GET => n,
+        _ => return hangar_core::http::detail(StatusCode::BAD_REQUEST, "erro_corpo_invalido", "sessão inválida", serde_json::json!({})),
+    };
+    let tail = match auth::query_param(req.uri().query(), "tail") {
+        None => 12usize,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) if n > 0 => n.min(50),
+            _ => return invalid_query_param("tail", raw, req.headers()),
+        },
+    };
+    let max_chars = match auth::query_param(req.uri().query(), "max_chars") {
+        None => None,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) if n > 0 => Some(n.min(40_000)),
+            _ => return invalid_query_param("max_chars", raw, req.headers()),
+        },
+    };
+    let Ok(info) = st.info(&name).await else {
+        return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
+    };
+    let missing = |headers: &HeaderMap| {
+        let mut response = hangar_core::http::detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente",
+            "session or transcript not found", serde_json::json!({}));
+        cors(headers, response.headers_mut());
+        response
+    };
+    // Sessão inexistente -> 404 (MCP pode fazer fallback para o Arquivo).
+    let Some(info) = info else { return missing(req.headers()) };
+    let empty_live = |headers: &HeaderMap| {
+        let mut response = crate::session_write::json_response(
+            StatusCode::OK,
+            serde_json::json!({"events": [], "total_messages": 0, "has_more": false, "truncated": false}),
+        );
+        cors(headers, response.headers_mut());
+        response
+    };
+    let want = tail.saturating_add(1);
+    let (raw_events, exact_count) = if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
+        let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
+        let log_name = name.clone();
+        match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, None)).await {
+            Ok(Ok(events)) => (events, true),
+            Ok(Err(e)) => {
+                tracing::warn!(session = %name, kind = ?e.kind(), "peek sem jsonl no Rust falhou");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
+            }
+            Err(e) => {
+                tracing::warn!(session = %name, panic = e.is_panic(), cancelled = e.is_cancelled(), "peek sem jsonl no Rust caiu");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
+            }
+        }
+    } else {
+        // Sessão viva recém-aberta ainda sem transcript: responde 200 vazio (nunca 404, senão o MCP cairia num homônimo arquivado).
+        if info.jsonl.as_ref().is_none_or(|p| p.as_os_str().is_empty()) {
+            return empty_live(req.headers());
+        }
+        let claude = || InternalInfo { provider: "claude".into(), ..info.clone() }.history_request(None);
+        let Some(mut hreq) = info.history_request(None).or_else(claude) else {
+            return empty_live(req.headers());
+        };
+        hreq.queue = None;
+        let fresh = Binding::from_info(&info);
+        if let Some(bound) = st.side.hubs.bound(&name).filter(|b| fresh.as_ref().is_some_and(|f| !b.changes_at_once(f))) {
+            hreq.jsonl = bound.jsonl;
+        }
+        let log_name = name.clone();
+        let handoff_home = history_handoff_home(
+            hreq.provider,
+            st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
+        );
+        match tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<hangar_api::chat::ChatEvent>, bool)> {
+            let mut composed_info = info.clone();
+            composed_info.jsonl = Some(hreq.jsonl.clone());
+            let composed = handoff_home
+                .as_ref()
+                .map(|home| crate::speech::history::transfer_history::published_history(home, &log_name, &composed_info, usize::MAX))
+                .transpose()?
+                .flatten();
+            match composed {
+                Some(events) => Ok((events, true)),
+                // Leitura incremental a partir da cauda: nunca carrega o transcript inteiro para ler poucas mensagens.
+                None => Ok((crate::transcript::history::message_tail(&hreq, want)?, false)),
+            }
+        })
+        .await
+        {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                tracing::warn!(session = %name, kind = ?e.kind(), "peek no Rust falhou");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
+            }
+            Err(e) => {
+                tracing::warn!(session = %name, panic = e.is_panic(), cancelled = e.is_cancelled(), "peek no Rust caiu");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
+            }
+        }
+    };
+    let text_events: Vec<hangar_api::chat::ChatEvent> = raw_events
+        .into_iter()
+        .filter(|e| {
+            crate::mcp::tools::transcript_only(e)
+                && matches!(e.kind, hangar_api::chat::ChatKind::UserMsg | hangar_api::chat::ChatKind::AssistantMsg)
+                && e.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+        })
+        .collect();
+    let count = text_events.len();
+    let has_more = count > tail;
+    let total_messages = if exact_count || !has_more { Some(count) } else { None };
+    let window: Vec<hangar_api::chat::ChatEvent> = text_events
+        .into_iter()
+        .skip(count.saturating_sub(tail))
+        .collect();
+    let (events, char_truncated) = match max_chars {
+        Some(budget) => clip_peek_events(window, budget),
+        None => (window, false),
+    };
+    let mut payload = serde_json::json!({
+        "events": events,
+        "has_more": has_more,
+        "truncated": has_more || char_truncated,
+    });
+    if let Some(total) = total_messages {
+        payload["total_messages"] = serde_json::json!(total);
+    }
+    let mut response = crate::session_write::json_response(StatusCode::OK, payload);
+    cors(req.headers(), response.headers_mut());
+    response
+}
+
+pub(crate) fn clip_peek_events(
+    events: Vec<hangar_api::chat::ChatEvent>,
+    max_chars: usize,
+) -> (Vec<hangar_api::chat::ChatEvent>, bool) {
+    let mut kept_rev: Vec<hangar_api::chat::ChatEvent> = Vec::with_capacity(events.len());
+    let mut used = 0usize;
+    let mut truncated = false;
+    for mut ev in events.into_iter().rev() {
+        let trimmed = ev.text.as_deref().unwrap_or_default().trim().to_owned();
+        let len = trimmed.chars().count();
+        if used + len <= max_chars {
+            used += len;
+            ev.text = Some(trimmed);
+            kept_rev.push(ev);
+        } else if kept_rev.is_empty() {
+            let mut clipped: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+            clipped.push('…');
+            ev.text = Some(clipped);
+            kept_rev.push(ev);
+            truncated = true;
+            break;
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+    kept_rev.reverse();
+    (kept_rev, truncated)
 }
 
 fn history_handoff_home(

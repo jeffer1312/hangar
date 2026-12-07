@@ -459,32 +459,59 @@ impl RenderOnce for Elapsed {
     }
 }
 
-/// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron), numa view própria
-/// no relógio comum; fora da área visível para de pedir quadro, e com movimento reduzido fica parado.
+/// Aparência do brilho que percorre um rótulo ao vivo (`Shimmer`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShimmerStyle {
+    /// Quando verdadeiro, a onda usa a cor de destaque do tema (`accent_text`) sobre texto cinza (`muted`),
+    /// como o status vivo do Antigravity CLI; quando falso, usa `text` sobre `muted`.
+    pub accent: bool,
+    pub size: f32,
+    pub weight: FontWeight,
+}
+
+impl Default for ShimmerStyle {
+    fn default() -> Self { Self { accent: false, size: 14., weight: FontWeight::NORMAL } }
+}
+
+impl ShimmerStyle {
+    pub fn accent(size: f32, weight: FontWeight) -> Self { Self { accent: true, size, weight } }
+}
+
+/// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron, ou a onda de
+/// destaque sobre texto cinza do status vivo), numa view própria no relógio comum; fora da área visível para de pedir
+/// quadro, e com movimento reduzido fica parado.
 #[derive(IntoElement)]
-pub struct Shimmer { key: ElementId, text: SharedString }
+pub struct Shimmer { key: ElementId, text: SharedString, style: ShimmerStyle }
 
 impl Shimmer {
-    pub fn new(key: impl Into<ElementId>, text: SharedString) -> Self { Self { key: key.into(), text } }
+    pub fn new(key: impl Into<ElementId>, text: SharedString) -> Self {
+        Self { key: key.into(), text, style: ShimmerStyle::default() }
+    }
+
+    pub fn with_style(mut self, style: ShimmerStyle) -> Self {
+        self.style = style;
+        self
+    }
 }
 
 /// Rótulo animado no relógio comum, com o desenho dado por `K`: pede quadro só enquanto aparece na área visível, e o
 /// texto trocado o redesenha.
-struct LiveLabel<K> { text: SharedString, born: Instant, visible: Rc<Cell<bool>>, kind: PhantomData<K> }
+struct LiveLabel<K> { text: SharedString, style: ShimmerStyle, born: Instant, visible: Rc<Cell<bool>>, kind: PhantomData<K> }
 
-fn live_label<K: 'static>(key: ElementId, text: SharedString, window: &mut Window, cx: &mut App) -> impl IntoElement + use<K>
+fn live_label<K: 'static>(key: ElementId, text: SharedString, style: ShimmerStyle, window: &mut Window, cx: &mut App) -> impl IntoElement + use<K>
 where LiveLabel<K>: Render {
     let view = keyed_view(key, window, cx, |cx| {
         pulse(Duration::ZERO, |view: &LiveLabel<K>| view.visible.get(), cx);
-        LiveLabel { text: text.clone(), born: Instant::now(), visible: Rc::new(Cell::new(true)), kind: PhantomData }
+        LiveLabel { text: text.clone(), style, born: Instant::now(), visible: Rc::new(Cell::new(true)), kind: PhantomData }
     });
-    view.update(cx, |view, cx| if view.text != text { view.text = text; cx.notify(); });
+    view.update(cx, |view, cx| if view.text != text || view.style != style { view.text = text; view.style = style; cx.notify(); });
     view.cached(StyleRefinement::default().size_full())
 }
 
 impl Render for LiveLabel<Shimmer> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (base, lit) = (theme::muted(), theme::text());
+        let base = theme::muted();
+        let lit = if self.style.accent { theme::accent_text() } else { theme::text() };
         let chars = self.text.chars().count().max(1) as f32;
         // Cor por letra pela posição no título: sem medir glifo, e a faixa anda por fração da largura.
         let highlights: Vec<_> = if cx.reduce_motion() { Vec::new() } else {
@@ -495,7 +522,7 @@ impl Render for LiveLabel<Shimmer> {
             }).collect()
         };
         let visible = self.visible.clone();
-        div().size_full().min_w_0().flex().items_center().text_sm().text_color(base)
+        div().size_full().min_w_0().flex().items_center().text_size(px(self.style.size)).font_weight(self.style.weight).text_color(base)
             .child(div().min_w_0().truncate().child(StyledText::new(self.text.clone()).with_highlights(highlights)))
             .child(canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)), |_, _, _, _| {})
                 .absolute().inset_0())
@@ -503,7 +530,7 @@ impl Render for LiveLabel<Shimmer> {
 }
 
 impl RenderOnce for Shimmer {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<Shimmer>(self.key, self.text, window, cx) }
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<Shimmer>(self.key, self.text, self.style, window, cx) }
 }
 
 /// Medidas da linha "brain + Pensando" da pele Terminal: a linha apagada e a cópia acesa usam as mesmas.
@@ -579,7 +606,7 @@ impl Render for LiveLabel<ThinkingFocus> {
 }
 
 impl RenderOnce for ThinkingFocus {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<ThinkingFocus>(self.key, self.label, window, cx) }
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<ThinkingFocus>(self.key, self.label, ShimmerStyle::default(), window, cx) }
 }
 
 /// Período da animação "Pulso + Halo" do cérebro na cápsula ao vivo.
