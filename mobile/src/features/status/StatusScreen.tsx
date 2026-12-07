@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Platform, ScrollView, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
 import * as Clipboard from 'expo-clipboard';
 import { useUnistyles } from 'react-native-unistyles';
-import type { StatusAttentionTarget, StatusSnapshot } from '@hangar/core';
+import { peerIds, railMachines, type StatusAttentionTarget, type StatusFailure, type StatusSnapshot } from '@hangar/core';
 import { Pagina } from '../config/Pagina';
 import { InfoNotice } from '../config/InfoNotice';
 import { useSettingsColors, withAlpha } from '../config/colors';
@@ -15,7 +15,9 @@ import { ActionButton } from './StatusParts';
 import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCard, MachinesCard, MemoryCard, OutsideCard, PcCard, ServerTiles,
   SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
 import { bandsOf, duration, memoryGroups } from './format';
-import { useStatus, type StatusFailure } from './useStatus';
+import { usePeerStatus, useStatus } from './useStatus';
+import { useRailItems } from './machines';
+import { MachineChips } from './MachineRail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const TARGETS: StatusAttentionTarget[] = ['server', 'exits', 'machines', 'sessions', 'slow', 'host', 'outside'];
@@ -26,21 +28,44 @@ export default function StatusScreen() {
   // A conexão só fica aberta com a tela em foco.
   const [focused, setFocused] = useState(false);
   useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
-  const { view, retry, serverId } = useStatus('screen', focused);
+  // A máquina mostrada vem do pedido (`machine`): o painel do ícone abre direto nela, e as pílulas só trocam o pedido.
+  const { machine } = useLocalSearchParams<{ machine?: string }>();
+  // Com outra máquina na tela, a daqui só alimenta a pílula: basta o retrato leve.
+  const { view, retry, serverId, server, live } = useStatus(machine ? 'icon' : 'screen', focused);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const router = useRouter();
   const scroll = useRef<ScrollView | null>(null);
+  const snap = view.kind === 'ok' ? view.snap : undefined;
+  const chosen = railMachines(snap)?.find((mc) => mc.id === machine && !mc.this_machine);
+  const machines = snap?.machines;
+  const others = useMemo(() => peerIds(machines).filter((id) => id !== chosen?.id), [machines, chosen?.id]);
+  const full = useMemo(() => (chosen?.state === 'ok' ? [chosen.id] : []), [chosen?.state, chosen?.id]);
+  // As pílulas leem as outras leves a cada 25 s; a escolhida vem completa a cada 5 s.
+  const { peers: light } = usePeerStatus(server, others, { light: true, every: 25_000, active: focused && !!live });
+  const { peers: fullPeers, reload } = usePeerStatus(server, full, { light: false, every: 5_000, active: focused && !!live });
+  const merged = useMemo(() => ({ ...light, ...fullPeers }), [light, fullPeers]);
+  const items = useRailItems(snap, merged);
+  const remote = chosen ? items?.find((it) => it.id === chosen.id) : undefined;
+  const local = items?.find((it) => it.local);
+  const localId = local?.id;
+  // Máquina do pedido que saiu da lista: volta a esta, e a leitura daqui volta a ser completa.
+  useEffect(() => { if (machine && snap && !chosen) router.setParams({ machine: undefined }); }, [machine, snap, chosen, router]);
+  const select = useCallback((id: string) => router.setParams({ machine: id === localId ? undefined : id }), [router, localId]);
   return <Pagina scrollRef={scroll}>
     <Stack.Screen options={{ title: m.status_title() }} />
     {view.kind === 'none' ? <InfoNotice text={m.maquinas_vazio()} /> : <>
-      <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xs, marginBottom: -SPACE[2] }}>{view.label}</Text>
-      {view.kind === 'loading' ? <Loading /> : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
-        : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body snap={view.snap} scroll={scroll} serverId={serverId} />}
+      {items && local ? <MachineChips items={items} selected={remote?.id ?? local.id} onSelect={select} /> : null}
+      <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xs, marginBottom: -SPACE[2] }}>{remote?.label ?? view.label}</Text>
+      {remote ? remote.snap ? <Body key={remote.id} snap={remote.snap} scroll={scroll} machine={remote.label} />
+        : remote.unreachable ? <Unreachable label={remote.label} /> : remote.failed ? <Unread onRetry={() => reload(remote.id)} /> : <Loading />
+        : view.kind === 'loading' ? <Loading /> : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
+        : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body key="local" snap={view.snap} scroll={scroll} serverId={serverId} />}
     </>}
   </Pagina>;
 }
 
-function Body({ snap, scroll, serverId }: { snap: StatusSnapshot; scroll: RefObject<ScrollView | null>; serverId?: string }) {
+function Body({ snap, scroll, serverId, machine }: { snap: StatusSnapshot; scroll: RefObject<ScrollView | null>; serverId?: string; machine?: string }) {
   const header = useHeaderHeight();
   const router = useRouter();
   const wide = useWindowDimensions().width >= WIDE;
@@ -94,7 +119,7 @@ function Body({ snap, scroll, serverId }: { snap: StatusSnapshot; scroll: RefObj
   const cpuRow = wide && pc && snap.machines ? 'cpu' : undefined;
   // Servidor antigo (sem faixas ou sem a lista de sessões): os blocos de antes no lugar dos novos.
   // Sem memória total (mem_total 0) não há faixas: os blocos de antes.
-  const pcBlock = host && pc && bandsOf({ host, pc }) ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} />
+  const pcBlock = host && pc && bandsOf({ host, pc }) ? <PcCard host={host} pc={pc} exits={snap.exits} update={snap.update} today={today} machine={machine} {...at('exits', pcRow)} />
     : <>
       {snap.server ? <ServerTiles server={snap.server} onLayout={place('server', pcRow)} /> : null}
       {snap.exits || snap.update ? <DaysCard exits={snap.exits} update={snap.update} today={today} {...at('exits', pcRow)} /> : null}
@@ -160,6 +185,22 @@ function Failed({ label, failure, onRetry }: { label: string; failure: StatusFai
     <ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} />
     <ActionButton icon="Copy" label={m.status_copy_detail()} onPress={copy} />
   </StateCard>;
+}
+
+/** Outra máquina que a lista desta marca fora do ar: o que fazer é com ela, não com o aparelho. */
+function Unreachable({ label }: { label: string }) {
+  const c = useSettingsColors();
+  return <StateCard tone={c.muted} icon="X" title={m.mobile_status_machine_unreachable({ name: label })} body={m.mobile_status_machine_unreachable_body({ name: label })}>{null}</StateCard>;
+}
+
+/** Leitura automática de outra máquina que falhou: acompanhamento, não alarme; só o texto neutro e o "Tentar de novo". */
+function Unread({ onRetry }: { onRetry: () => void }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  return <View style={{ padding: SPACE[4], gap: SPACE[3], borderRadius: RADIUS.lg, backgroundColor: c.inset }}>
+    <Text style={{ color: c.muted, fontSize: theme.base.text.sm }}>{m.status_error_title()}</Text>
+    <View style={{ flexDirection: 'row' }}><ActionButton icon="RefreshCw" label={m.status_retry()} onPress={onRetry} /></View>
+  </View>;
 }
 
 /** Servidor parado: o celular não sobe nada, só diz onde resolver. */

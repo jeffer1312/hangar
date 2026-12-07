@@ -1,0 +1,60 @@
+import { healthOf, peerSnap, railMachines, statusBands, type PeerState, type StatusGlow, type StatusHealth, type StatusSnapshot } from '@hangar/core';
+import { useMemo, useRef } from 'react';
+import * as m from '@hangar/core/src/paraglide/messages';
+
+export interface RailItem {
+  id: string;
+  label: string;
+  local: boolean;
+  /** Fora no bloco local: não é lida, aparece apagada e "não responde". */
+  unreachable: boolean;
+  /**
+   * A leitura automática falhou sem retrato que ainda valha. É acompanhamento, não bloqueio: fica neutra, com
+   * "Tentar de novo", e a falha vai ao diário.
+   */
+  failed: boolean;
+  snap?: StatusSnapshot;
+  bands: { mem: number[]; cpu: number[] } | null;
+  /** Problemas sérios de agora, a mesma regra do ícone. */
+  bad: number;
+}
+
+/** Mesma máquina, mesmo retrato e mesmo estado: a linha de antes serve. */
+const sameRow = (a: RailItem, b: Omit<RailItem, 'bands' | 'bad'>) => a.id === b.id && a.label === b.label && a.local === b.local
+  && a.unreachable === b.unreachable && a.failed === b.failed && a.snap === b.snap;
+
+/** `prev`: a lista anterior; a linha que não mudou mantém o mesmo objeto, e o botão em `memo` não redesenha. */
+export function railItems(local: StatusSnapshot, peers: Record<string, PeerState>, now = Date.now(), prev?: RailItem[] | null): RailItem[] | null {
+  const list = railMachines(local);
+  if (!list) return null;
+  return list.map((mc) => {
+    const unreachable = !mc.this_machine && mc.state !== 'ok';
+    const snap = mc.this_machine ? local : unreachable ? undefined : peerSnap(peers[mc.id], now);
+    const row = { id: mc.id, label: mc.label, local: mc.this_machine, unreachable, failed: !unreachable && !snap && !!peers[mc.id]?.failure, snap };
+    const before = prev?.find((it) => it.id === mc.id);
+    if (before && sameRow(before, row)) return before;
+    return { ...row, bands: snap ? statusBands(snap) : null, bad: snap ? healthOf(snap).bad : 0 };
+  });
+}
+
+/** `railItems` recalculado só com retrato novo, daqui ou de fora, guardando as linhas que não mudaram. */
+export function useRailItems(local: StatusSnapshot | undefined, peers: Record<string, PeerState>): RailItem[] | null {
+  const prev = useRef<RailItem[] | null>(null);
+  return useMemo(() => (prev.current = local ? railItems(local, peers, Date.now(), prev.current) : null), [local, peers]);
+}
+
+/** Problemas sérios das outras máquinas com retrato válido: somam ao número do ícone. */
+export const remoteBad = (items: RailItem[] | null): number =>
+  (items ?? []).reduce((n, it) => (it.local ? n : n + it.bad), 0);
+
+/**
+ * O ícone com as outras máquinas: o número soma os problemas sérios delas, o brilho fica vermelho com problema em
+ * qualquer uma e `where` diz em quais (vazio sem problema fora daqui). Servidor fora (`down`) é o "!".
+ */
+export function mergedHealth(health: StatusHealth | undefined, items: RailItem[] | null, down: boolean): { badge: string | null; glow: StatusGlow | null; where: string } {
+  const elsewhere = remoteBad(items);
+  const bad = (health?.bad ?? 0) + elsewhere;
+  const where = elsewhere > 0 && items ? items.filter((it) => it.bad > 0)
+    .map((it) => (it.bad === 1 ? m.mobile_status_bad_at_one({ name: it.label }) : m.mobile_status_bad_at({ count: String(it.bad), name: it.label }))).join(', ') : '';
+  return { badge: down ? '!' : bad > 0 ? String(bad) : null, glow: down || elsewhere > 0 ? 'bad' : health?.glow ?? null, where };
+}
