@@ -1780,3 +1780,91 @@ async fn oauth_refresh_discards_token_if_integration_target_changed_during_refre
     handle_a.abort();
     handle_b.abort();
 }
+
+
+/// Servidor MCP sem estado que responde com HTTP 403 e corpo JSON-RPC de sucesso, como o MCP do
+/// Gmail quando a API do serviço está desligada no projeto do Google Cloud.
+async fn spawn_forbidden_result_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    async fn handle(req: Request) -> Response {
+        if req.method() != axum::http::Method::POST {
+            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+        }
+        let bytes = axum::body::to_bytes(req.into_body(), usize::MAX).await.unwrap();
+        let msg: Value = serde_json::from_slice(&bytes).unwrap();
+        let Some(id) = msg.get("id").cloned() else {
+            return StatusCode::ACCEPTED.into_response();
+        };
+        let (status, result) = match msg["method"].as_str() {
+            Some("initialize") => (
+                StatusCode::OK,
+                json!({
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {"listChanged": false}},
+                    "serverInfo": {"name": "StatelessServer", "version": "ESF"}
+                }),
+            ),
+            Some("tools/list") => (
+                StatusCode::FORBIDDEN,
+                json!({"tools": [{
+                    "name": "search_threads",
+                    "inputSchema": {"type": "object"},
+                    "annotations": {"readOnlyHint": true}
+                }]}),
+            ),
+            Some("tools/call") => (
+                StatusCode::FORBIDDEN,
+                json!({
+                    "content": [{"type": "text", "text": "Gmail MCP API has not been used in project 1 before or it is disabled."}],
+                    "isError": true
+                }),
+            ),
+            _ => return StatusCode::BAD_REQUEST.into_response(),
+        };
+        let body = json!({"jsonrpc": "2.0", "id": id, "result": result});
+        (
+            status,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            body.to_string(),
+        )
+            .into_response()
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new().fallback(handle);
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    (addr, handle)
+}
+
+#[tokio::test]
+async fn remote_http_accepts_json_rpc_result_sent_with_error_status() {
+    let (addr, server) = spawn_forbidden_result_server().await;
+    let env = TestEnv::new();
+    env.registry
+        .create(http_config(
+            "forbidden-result",
+            format!("http://{addr}/mcp"),
+            AuthConfig::None,
+            vec![],
+        ))
+        .unwrap();
+    let manager = env.manager(ClientConfig::default());
+
+    let tools = manager.list_tools("forbidden-result").await.unwrap();
+    assert_eq!(
+        tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        vec!["search_threads"]
+    );
+
+    let output = manager
+        .call_tool("forbidden-result", "search_threads", json!({}))
+        .await
+        .unwrap();
+    assert!(output.is_error);
+    assert!(output.text.contains("Gmail MCP API has not been used"));
+
+    manager.shutdown().await;
+    server.abort();
+}
