@@ -33,9 +33,11 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
 - **`confere "<estado>"`** — verifica se a tela já mostra o estado (use antes do `shot` ou para
   confirmar uma ação; Jev).
 - **`visual_check`** (MCP) — comparação visual antes/depois com diff de pixels (`state: "before"`
-  **antes** de editar o front, `state: "after"` depois; `url` opcional). Use para abrir a tela antes
-  da edição, comparar várias telas, fixar um estado específico ou em agentes sem captura automática
-  (no Claude, uma página local já aberta também gera par automático no fim do turno).
+  **antes** de editar o front, `state: "after"` depois; `url` opcional). Como `after` recarrega a
+  página e restaura só a rolagem, use para telas/URLs que sobrevivem ao reload (abrir a tela antes da
+  edição, comparar várias telas ou em agentes sem captura automática; para estados transitórios como
+  modais abertos, use `shot`). No Claude, com o interruptor da conversa ligado e página local aberta,
+  editar sem chamar `visual_check` tira o par automaticamente no fim do turno.
 - **`batch`** — várias ações com refs já conhecidas (linhas no stdin; para no 1º erro; ignora
   vazias e `#`; `fill`, `type`, `eval` e `wait` tomam o resto da linha como 1 arg sem aspas).
 

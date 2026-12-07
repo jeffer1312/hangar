@@ -956,7 +956,7 @@
  },
  {
   "name": "visual_check",
-  "description": "Antes de mudar um front, compare a tela antes e depois com diff de pixels. Chame `state=\"before\"` ANTES da edição (abre `url` se não houver navegador aberto; repita para cada tela) e `state=\"after\"` DEPOIS: recarrega cada tela na mesma rolagem e devolve o percentual mudado e `diff.png` (rosa = pixels mudados, caixas = regiões) para conferir regressão visual. Em sessão Claude com página local já aberta, o fim do turno também tira um par automático; use esta tool para abrir a URL antes, comparar várias telas, fixar um estado específico ou em outros agentes. `sessao`: só para a assistente de voz.",
+  "description": "Antes de mudar um front, compare a tela antes e depois com diff de pixels. Chame `state=\"before\"` ANTES da edição (abre `url` se não houver navegador aberto; repita para cada tela) e `state=\"after\"` DEPOIS: recarrega cada tela na mesma rolagem e devolve o percentual mudado e `diff.png` (rosa = pixels mudados, caixas = regiões) para conferir regressão visual. Como `after` recarrega a página e restaura só a rolagem, serve para telas/URLs que sobrevivem ao reload (para estados transitórios como modais, use `browser` `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, editar sem chamar `visual_check` tira o par automaticamente no fim do turno; use esta tool para abrir a URL antes, comparar várias telas ou em outros agentes. `sessao`: só para a assistente de voz.",
   "inputSchema": {
    "properties": {
     "state": {
