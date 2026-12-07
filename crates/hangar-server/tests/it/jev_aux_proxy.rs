@@ -164,3 +164,29 @@ async fn the_proxy_refuses_anything_but_the_internal_password() {
     assert_ne!(status, 200, "a senha do proxy não lê o total: só o dono");
     provider.close().await;
 }
+
+#[tokio::test]
+async fn an_unreadable_config_keeps_the_total_and_refuses_so_the_session_helps() {
+    let provider = Provider::start().await;
+    let s = Scene::new();
+    s.aux(&provider, KEY);
+    let (status, _) = s.call("POST", PROXY, &password(), Some(json!({"model": "m", "messages": []}))).await;
+    assert_eq!(status, 200);
+    let before = s.usage().await;
+
+    std::fs::write(s.home.join(".claude/runtime-config.json"), "{quebrado").unwrap();
+    let (status, _) = s.call("GET", "/api/jev/aux/uso", OWNER, None).await;
+    assert_eq!(status, 409, "sem saber a chave, não lê: a leitura zeraria a soma");
+    let (status, _) = s.call("POST", PROXY, &password(), Some(json!({"model": "m", "messages": []}))).await;
+    assert_eq!(status, 403, "recusa que o hangar-preview devolve à sessão");
+
+    std::fs::write(s.home.join(".claude/runtime-config.json"), json!({"jev_aux_mode": "session",
+        "jev_aux_base_url": format!("http://{}/v1", provider.addr), "jev_aux_api_key": KEY}).to_string()).unwrap();
+    let (status, _) = s.call("POST", PROXY, &password(), Some(json!({"model": "m", "messages": []}))).await;
+    assert_eq!(status, 403, "ajuda pela sessão depois de a sessão abrir: recusa, não erro");
+
+    s.aux(&provider, KEY);
+    assert_eq!(s.usage().await, before, "a soma da chave continua a mesma");
+    assert_eq!(provider.seen().len(), 1, "nenhuma recusa chegou ao provedor");
+    provider.close().await;
+}

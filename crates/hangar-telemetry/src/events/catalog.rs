@@ -81,7 +81,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_imagem_nao_encontrada", "erro_initiator_invalido", "erro_integracao_oauth_invalido", "erro_interacao_",
     "erro_interacao_desatualizada", "erro_interacao_indisponivel", "erro_interacao_sem_identidade",
     "erro_interromper_nao_ligada", "erro_ja_registrado", "erro_jev", "erro_jev_aux_chave_outro_endereco",
-    "erro_jev_aux_cliproxy_key", "erro_jev_aux_models", "erro_jev_aux_pela_sessao", "erro_jev_aux_proxy",
+    "erro_jev_aux_cliproxy_key", "erro_jev_aux_config_ilegivel", "erro_jev_aux_models", "erro_jev_aux_pela_sessao", "erro_jev_aux_proxy",
     "erro_jev_aux_proxy_senha", "erro_jev_aux_url", "erro_jev_aux_uso_ilegivel", "erro_liberar_conta",
     "erro_liberar_sessao", "erro_limits_so_codex", "erro_limpeza_fechamento_falhou", "erro_link_convidado",
     "erro_link_grupo", "erro_link_orq", "erro_link_registro", "erro_link_remoto", "erro_link_sem_criador",

@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn usage_is_found_whatever_the_cut_between_pieces() {
-        let expected = Some(("gpt-x".to_owned(), Counts { entrada: 20, saida: 5, cache_escrita: 0, cache_leitura: 8 }));
+        let expected = Some(("gpt-x".to_owned(), Counts { input: 20, output: 5, cache_write: 0, cache_read: 8 }));
         for size in [1, 3, 7, 64, STREAM.len()] {
             let mut scan = StreamScan::default();
             for piece in STREAM.as_bytes().chunks(size) {
@@ -103,6 +103,6 @@ mod tests {
         scan.feed(b"data: ");
         scan.feed(&vec![b'a'; MAX_LINE + 10]);
         scan.feed(b"\ndata: {\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}\n");
-        assert_eq!(scan.finish(Some("m")), Some(("m".to_owned(), Counts { entrada: 1, saida: 2, cache_escrita: 0, cache_leitura: 0 })));
+        assert_eq!(scan.finish(Some("m")), Some(("m".to_owned(), Counts { input: 1, output: 2, cache_write: 0, cache_read: 0 })));
     }
 }

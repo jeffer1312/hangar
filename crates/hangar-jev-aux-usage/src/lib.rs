@@ -19,18 +19,22 @@ pub use scan::StreamScan;
 /// Os quatro números de um modelo, como o provedor manda: `entrada` é o `prompt_tokens` cru (já inclui o cache lido).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
-    pub entrada: u64,
-    pub saida: u64,
-    pub cache_escrita: u64,
-    pub cache_leitura: u64,
+    #[serde(rename = "entrada")]
+    pub input: u64,
+    #[serde(rename = "saida")]
+    pub output: u64,
+    #[serde(rename = "cache_escrita")]
+    pub cache_write: u64,
+    #[serde(rename = "cache_leitura")]
+    pub cache_read: u64,
 }
 
 impl Counts {
     fn add(&mut self, other: Counts) {
-        self.entrada = self.entrada.saturating_add(other.entrada);
-        self.saida = self.saida.saturating_add(other.saida);
-        self.cache_escrita = self.cache_escrita.saturating_add(other.cache_escrita);
-        self.cache_leitura = self.cache_leitura.saturating_add(other.cache_leitura);
+        self.input = self.input.saturating_add(other.input);
+        self.output = self.output.saturating_add(other.output);
+        self.cache_write = self.cache_write.saturating_add(other.cache_write);
+        self.cache_read = self.cache_read.saturating_add(other.cache_read);
     }
 }
 
@@ -48,10 +52,10 @@ pub(crate) fn counts_of(usage: &Value) -> Option<Counts> {
     let number = |value: &Value| value.as_u64().unwrap_or(0);
     let details = &usage["prompt_tokens_details"];
     Some(Counts {
-        entrada: number(&usage["prompt_tokens"]),
-        saida: number(&usage["completion_tokens"]),
-        cache_escrita: number(&details["cache_write_tokens"]),
-        cache_leitura: number(&details["cached_tokens"]),
+        input: number(&usage["prompt_tokens"]),
+        output: number(&usage["completion_tokens"]),
+        cache_write: number(&details["cache_write_tokens"]),
+        cache_read: number(&details["cached_tokens"]),
     })
 }
 
@@ -78,26 +82,30 @@ fn fingerprint(key: &str) -> String {
 /// O que `GET /api/jev/aux/uso` devolve, no formato combinado com a ferramenta que lê o total.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Report {
-    pub chave_mascara: String,
-    pub inicio_contagem: u64,
-    pub modelos: BTreeMap<String, Counts>,
+    #[serde(rename = "chave_mascara")]
+    pub key_mask: String,
+    #[serde(rename = "inicio_contagem")]
+    pub counting_since: u64,
+    #[serde(rename = "modelos")]
+    pub models: BTreeMap<String, Counts>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 struct Doc {
-    #[serde(default)]
-    chave: String,
-    #[serde(default)]
-    chave_mascara: String,
-    #[serde(default)]
-    inicio_contagem: u64,
-    #[serde(default)]
-    modelos: BTreeMap<String, Counts>,
+    /// Impressão SHA-256 da chave, nunca a chave.
+    #[serde(rename = "chave", default)]
+    key_print: String,
+    #[serde(rename = "chave_mascara", default)]
+    key_mask: String,
+    #[serde(rename = "inicio_contagem", default)]
+    counting_since: u64,
+    #[serde(rename = "modelos", default)]
+    models: BTreeMap<String, Counts>,
 }
 
 impl Doc {
     fn report(self) -> Report {
-        Report { chave_mascara: self.chave_mascara, inicio_contagem: self.inicio_contagem, modelos: self.modelos }
+        Report { key_mask: self.key_mask, counting_since: self.counting_since, models: self.models }
     }
 }
 
@@ -108,7 +116,7 @@ pub fn path(home: &Path) -> PathBuf {
 /// Soma uma resposta à chave `key`; chave diferente da gravada começa a contagem de novo em `now`.
 pub fn record(home: &Path, key: &str, model: &str, counts: Counts, now: u64) -> io::Result<()> {
     update(home, key, now, |doc| {
-        doc.modelos.entry(model.to_owned()).or_default().add(counts);
+        doc.models.entry(model.to_owned()).or_default().add(counts);
         true
     })
     .map(drop)
@@ -132,9 +140,9 @@ fn update(home: &Path, key: &str, now: u64, change: impl FnOnce(&mut Doc) -> boo
         Err(error) if error.kind() == io::ErrorKind::NotFound => Doc::default(),
         Err(error) => return Err(error),
     };
-    let fresh = doc.chave != print;
+    let fresh = doc.key_print != print;
     if fresh {
-        doc = Doc { chave: print, chave_mascara: mask(key), inicio_contagem: now, modelos: BTreeMap::new() };
+        doc = Doc { key_print: print, key_mask: mask(key), counting_since: now, models: BTreeMap::new() };
     }
     if change(&mut doc) || fresh {
         let bytes = serde_json::to_vec(&doc).map_err(io::Error::other)?;
@@ -150,8 +158,8 @@ mod tests {
 
     const KEY: &str = "chave-de-exemplo-0123456789";
 
-    fn counts(entrada: u64, saida: u64, escrita: u64, leitura: u64) -> Counts {
-        Counts { entrada, saida, cache_escrita: escrita, cache_leitura: leitura }
+    fn counts(input: u64, output: u64, write: u64, read: u64) -> Counts {
+        Counts { input, output, cache_write: write, cache_read: read }
     }
 
     #[test]
@@ -186,10 +194,10 @@ mod tests {
         record(home.path(), KEY, "a", counts(5, 1, 0, 2), 200).unwrap();
         record(home.path(), KEY, "b", counts(7, 7, 7, 7), 300).unwrap();
         let report = report(home.path(), KEY, 400).unwrap();
-        assert_eq!(report.inicio_contagem, 100, "o início é o da primeira soma desta chave");
-        assert_eq!(report.chave_mascara, "chav••••••••6789");
-        assert_eq!(report.modelos["a"], counts(15, 3, 1, 6));
-        assert_eq!(report.modelos["b"], counts(7, 7, 7, 7));
+        assert_eq!(report.counting_since, 100, "o início é o da primeira soma desta chave");
+        assert_eq!(report.key_mask, "chav••••••••6789");
+        assert_eq!(report.models["a"], counts(15, 3, 1, 6));
+        assert_eq!(report.models["b"], counts(7, 7, 7, 7));
         let raw = std::fs::read_to_string(path(home.path())).unwrap();
         assert!(!raw.contains(KEY), "a chave inteira nunca vai ao arquivo: {raw}");
     }
@@ -199,10 +207,10 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         record(home.path(), KEY, "a", counts(10, 2, 0, 0), 100).unwrap();
         let fresh = report(home.path(), "outra-chave-de-exemplo-99", 500).unwrap();
-        assert_eq!(fresh.inicio_contagem, 500);
-        assert!(fresh.modelos.is_empty());
-        assert_eq!(report(home.path(), "outra-chave-de-exemplo-99", 900).unwrap().inicio_contagem, 500, "ler de novo não anda o início");
-        assert!(report(home.path(), KEY, 1000).unwrap().modelos.is_empty(), "voltar à chave antiga também começa do zero");
+        assert_eq!(fresh.counting_since, 500);
+        assert!(fresh.models.is_empty());
+        assert_eq!(report(home.path(), "outra-chave-de-exemplo-99", 900).unwrap().counting_since, 500, "ler de novo não anda o início");
+        assert!(report(home.path(), KEY, 1000).unwrap().models.is_empty(), "voltar à chave antiga também começa do zero");
     }
 
     #[test]

@@ -68,16 +68,19 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     };
     let asked = serde_json::from_slice::<Asked>(&body).ok().and_then(|asked| asked.model);
     let (claude_dir, home) = (st.accounts.env.claude_base.clone(), st.accounts.env.home.clone());
-    let read = tokio::task::spawn_blocking(move || {
-        let config = crate::jev_aux::read_runtime(&claude_dir);
-        (crate::jev_aux::session_helps(|k| config[k].clone()), destination(&config))
-    }).await;
-    let (by_session, target) = match read { Ok(read) => read, Err(_) => return failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_proxy", "leitura da configuração falhou") };
+    // Configuração ilegível não cai na chave vazia: a soma dela trocaria a da chave de verdade.
+    let read = tokio::task::spawn_blocking(move || crate::jev_aux::read_runtime_checked(&claude_dir).map(|config|
+        (crate::jev_aux::session_helps(|k| config[k].clone()), destination(&config)))).await;
+    // As recusas são 403: o hangar-preview as lê como recusa da conta e devolve a dúvida à sessão.
+    let (by_session, target) = match read {
+        Ok(Ok(read)) => read,
+        _ => return failure(StatusCode::FORBIDDEN, "erro_jev_aux_config_ilegivel", "a configuração do auxiliar não pôde ser lida"),
+    };
     if by_session {
-        return failure(StatusCode::CONFLICT, "erro_jev_aux_pela_sessao", "o auxiliar está desligado: a ajuda é pela sessão");
+        return failure(StatusCode::FORBIDDEN, "erro_jev_aux_pela_sessao", "o auxiliar está desligado: a ajuda é pela sessão");
     }
     let Some((base, key)) = target else {
-        return failure(StatusCode::BAD_GATEWAY, "erro_jev_aux_url", "o endereço do auxiliar não é http:// nem https://");
+        return failure(StatusCode::FORBIDDEN, "erro_jev_aux_url", "o endereço do auxiliar não é http:// nem https://");
     };
     let client = match client() {
         Ok(client) => client,
@@ -85,11 +88,13 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
     };
     let mut url = base.clone();
     url.set_path(&format!("{}/chat/completions", base.path().trim_end_matches('/')));
-    let mut request = client.post(url).timeout(TIMEOUT).header(header::CONTENT_TYPE, "application/json").body(body);
+    let mut request = client.post(url).header(header::CONTENT_TYPE, "application/json").body(body);
     if !key.is_empty() { request = request.bearer_auth(&key); }
-    let upstream = match request.send().await {
-        Ok(upstream) => upstream,
-        Err(error) => return failure(StatusCode::BAD_GATEWAY, "erro_jev_aux_proxy", &crate::jev_aux::without_key(&error.to_string(), &key)),
+    // O prazo vale até os cabeçalhos: um stream longo não é cortado no meio.
+    let upstream = match tokio::time::timeout(TIMEOUT, request.send()).await {
+        Ok(Ok(upstream)) => upstream,
+        Ok(Err(error)) => return failure(StatusCode::BAD_GATEWAY, "erro_jev_aux_proxy", &crate::jev_aux::without_key(&error.to_string(), &key)),
+        Err(_) => return failure(StatusCode::GATEWAY_TIMEOUT, "erro_jev_aux_proxy", "o provedor do auxiliar não respondeu"),
     };
     let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
     let kind = upstream.headers().get(header::CONTENT_TYPE).cloned();
@@ -136,14 +141,17 @@ pub async fn usage_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     if !owner { return pass(&st, req, &fwd).await; }
     let (claude_dir, home) = (st.accounts.env.claude_base.clone(), st.accounts.env.home.clone());
+    // Sem saber a chave (configuração ilegível, endereço inválido), não há leitura: ela zeraria a soma.
     let read = tokio::task::spawn_blocking(move || {
-        let key = destination(&crate::jev_aux::read_runtime(&claude_dir)).map(|(_, key)| key).unwrap_or_default();
-        usage::report(&home, &key, now())
+        let Ok(config) = crate::jev_aux::read_runtime_checked(&claude_dir) else { return Err("erro_jev_aux_config_ilegivel") };
+        let Some((_, key)) = destination(&config) else { return Err("erro_jev_aux_url") };
+        Ok(usage::report(&home, &key, now()))
     }).await;
     let mut resp = match read {
-        Ok(Ok(report)) => json_response(StatusCode::OK, serde_json::to_value(report).unwrap_or(Value::Null)),
+        Ok(Ok(Ok(report))) => json_response(StatusCode::OK, serde_json::to_value(report).unwrap_or(Value::Null)),
+        Ok(Err(code)) => failure(StatusCode::CONFLICT, code, "a chave do auxiliar não pôde ser lida da configuração"),
         other => {
-            let kind = match other { Ok(Err(error)) => format!("{:?}", error.kind()), _ => "task".to_owned() };
+            let kind = match other { Ok(Ok(Err(error))) => format!("{:?}", error.kind()), _ => "task".to_owned() };
             tracing::warn!(code = "jev_aux_usage_unreadable", kind = %kind, "soma de tokens do auxiliar ilegível");
             failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_uso_ilegivel", "a soma de tokens do auxiliar não pôde ser lida")
         }

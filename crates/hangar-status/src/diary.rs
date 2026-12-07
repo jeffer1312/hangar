@@ -205,7 +205,7 @@ impl Facts {
 
 /// Pedido que fica aberto de propósito (espera do plugin, MCP, SSE de webhooks): demorar não é lentidão.
 pub fn waits_on_purpose(method: &str, path: &str) -> bool {
-    (method == "POST" && matches!(path, "/api/plugin/pull" | "/mcp/"))
+    (method == "POST" && matches!(path, "/api/plugin/pull" | "/mcp/" | "/api/jev/aux/proxy/chat/completions"))
         || (method == "GET" && path.starts_with("/api/webhooks/") && path.ends_with("/events"))
 }
 

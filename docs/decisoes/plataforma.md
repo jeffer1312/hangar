@@ -7110,6 +7110,13 @@ da chave e a máscara, nunca a chave. Chave diferente da gravada zera e começa 
 também na leitura, para o início não andar a cada `GET`. Falha ao gravar vai ao log
 (`jev_aux_usage_record_failed`) e não muda a resposta entregue.
 
+A rota mora nas rotas do plugin, montadas também na ponte de `127.0.0.1`: com a porta pública num IP da
+rede (`CP_LAN_BIND_IP`), é ela que atende o endereço que a sessão recebe. Recusas do proxy (ajuda pela
+sessão escolhida depois da abertura, endereço inválido, configuração ilegível) saem 403, que o
+`hangar-preview` lê como recusa da conta e devolve a dúvida à sessão. Configuração ilegível nunca vira
+chave vazia: nem a chamada nem o `GET` tocam a soma (o `GET` responde 409). O prazo de 300 s vale até os
+cabeçalhos do provedor, e a rota fica fora da contagem de pedidos lentos da tela Status.
+
 O `LLM_PROXY_URL` que aponta para o proxy nunca é lido como auxiliar antigo na migração
 (`legacy_aux_typed`): leria a senha como chave e faria o proxy chamar a si mesmo.
 

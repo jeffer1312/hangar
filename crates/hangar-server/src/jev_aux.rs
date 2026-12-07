@@ -58,14 +58,17 @@ pub(crate) fn cliproxy_keys(home: &Path) -> Vec<String> {
 
 const AUX_FIELDS: [&str; 4] = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"];
 
-/// O `runtime-config.json`; ausente ou ilegível vale vazio (ilegível vai ao log).
-pub(crate) fn read_runtime(claude_dir: &Path) -> Value {
+/// O `runtime-config.json`; ausente vale vazio, ilegível é erro (vai ao log).
+pub(crate) fn read_runtime_checked(claude_dir: &Path) -> Result<Value, ()> {
     match std::fs::read(claude_dir.join("runtime-config.json")) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| { log("runtime-config is not valid json"); Value::Null }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
-        Err(e) => { log(format!("runtime-config unreadable kind={:?}", e.kind())); Value::Null }
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|_| log("runtime-config is not valid json")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => { log(format!("runtime-config unreadable kind={:?}", e.kind())); Err(()) }
     }
 }
+
+/// O `runtime-config.json`; ausente ou ilegível vale vazio.
+fn read_runtime(claude_dir: &Path) -> Value { read_runtime_checked(claude_dir).unwrap_or(Value::Null) }
 
 /// Endereço e chave salvos, pela regra do Python: o `jev_aux_*` assim que algum existe, senão o
 /// `jev_texto_*` de antes da migração.
