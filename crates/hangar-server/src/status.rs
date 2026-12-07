@@ -613,16 +613,11 @@ impl Live {
             };
             *lock(&self.funnel) = funnel;
         }
-        // `running` do supervisor é a supervisão ligada pela pessoa; `enabled`, os dois filhos de pé. Erro com a
-        // supervisão parada só conta com a máquina ligada ao Connect (a porta 8768 ocupada sem ligação não atrapalha
-        // ninguém); `connect.json` ilegível conta como ligado, e a leitura renova o erro dele.
+        // `running` do supervisor é a supervisão ligada pela pessoa; `enabled`, os dois filhos de pé. O erro só conta
+        // com a máquina ligada ao Connect: a porta 8768 ocupada sem ligação não atrapalha ninguém.
         let supervisor = &self.st.connect_supervisor;
         let mut connect = supervisor.status();
-        if connect.error.is_some() && !connect.running {
-            let linked = !matches!(supervisor.read_linked().await, Ok(None));
-            connect = supervisor.status();
-            if !linked { connect.error = None; }
-        }
+        if !supervisor.linked_hint() { connect.error = None; }
         let keyring_locked = match self.st.list.keyring.current() {
             crate::keyring::KeyringState::Locked => Some(true),
             crate::keyring::KeyringState::Unlocked => Some(false),

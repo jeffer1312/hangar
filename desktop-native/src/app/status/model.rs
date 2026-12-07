@@ -808,8 +808,8 @@ fn host_block(host: &HostBlock) -> Host {
 
 fn connect_tile(state: &ConnectState) -> Tile {
     let (tone, value) = match (state.enabled, state.running) {
-        // A mesma regra do aviso `connect_failed`: com os dois filhos de pé o erro é só aviso.
-        (enabled, running) if state.error.is_some() => (if enabled && running { Tone::Warn } else { Tone::Bad }, tr_shared("status_connect_failed", &[])),
+        // A mesma regra do aviso `connect_failed`: com os dois filhos de pé o erro é passageiro.
+        (enabled, running) if state.error.is_some() && !(enabled && running) => (Tone::Bad, tr_shared("status_connect_failed", &[])),
         (true, true) => (Tone::Ok, tr("status_on")),
         (true, false) => (Tone::Warn, tr("status_connect_stopped")),
         (false, _) => (Tone::Faint, tr("status_off")),

@@ -56,9 +56,6 @@ export function attentionText(a: StatusAttention, now = Date.now()): string {
   }
 }
 
-/** O aviso de erro do Connect leva à tela do Connect, não ao bloco do Status. */
-export const opensConnect = (a: StatusAttention) => a.code === 'connect_failed';
-
 export function exitKindText(kind: StatusExit['kind']): string {
   return kind === 'crash' ? m.status_exit_crash() : kind === 'update' ? m.status_exit_update() : m.status_exit_requested();
 }

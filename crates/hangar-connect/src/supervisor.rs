@@ -307,6 +307,13 @@ impl Supervisor {
         Status { enabled: live.frpc.running && live.caddy.running && live.proxy_error.is_none(), running: live.active, host: live.host.clone(), error }
     }
 
+    /// A máquina está ligada ao Connect ou deveria estar: supervisão de pé, subida já tentada nesta vida (o `host` sai
+    /// só no `forget`) ou `connect.json` ilegível. Sem disco: quem pergunta a cada poucos segundos não relê o arquivo.
+    pub fn linked_hint(&self) -> bool {
+        let live = lock(&self.live);
+        live.active || live.host.is_some() || live.state_error.is_some()
+    }
+
     async fn halt(&self, run: &mut Option<Run>) {
         if let Some(Run { stop, done }) = run.take() {
             let _ = stop.send(true);

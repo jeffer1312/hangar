@@ -13,7 +13,7 @@ import { Composition, useChartColors } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { INK, RADIUS, SPACE } from '../../theme/scale';
 import { Block, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, bandParts, shade, useBandColors, useSeriesColors, type HourColumn } from './StatusParts';
-import { attentionText, BANDS, bandName, bandsOf, bytes, opensConnect, duration, exitDetail, exitKindText, isHot, num, partName, pct, platformName, processName,
+import { attentionText, BANDS, bandName, bandsOf, bytes, duration, exitDetail, exitKindText, isHot, num, partName, pct, platformName, processName,
   sessionRows, since, stateText, updateLines, when, type MemoryGroup, type SessionFilter, type SessionSort } from './format';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -22,7 +22,6 @@ export type Place = { flash?: boolean; onLayout?: (y: number) => void };
 export const HealthCard = memo(function HealthCard({ attention, server, onJump }: { attention: StatusAttention[]; server?: StatusServerBlock; onJump: (target: StatusAttentionTarget) => void }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const router = useRouter();
   const ok = attention.length === 0;
   const tone = ok ? theme.tokens.status.success : theme.tokens.status.warning;
   const title = ok ? m.status_health_ok() : attention.length === 1 ? m.status_health_attention_one() : m.status_health_attention({ count: String(attention.length) });
@@ -48,7 +47,7 @@ export const HealthCard = memo(function HealthCard({ attention, server, onJump }
         const n = seen.get(base) ?? 0;
         seen.set(base, n + 1);
         return <Pressable key={n ? `${base}#${n}` : base} accessibilityRole="button" accessibilityLabel={text}
-          onPress={() => { haptic.selection(); if (opensConnect(a)) router.push('/connect'); else onJump(a.target); }}
+          onPress={() => { haptic.selection(); onJump(a.target); }}
           style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[3],
             borderRadius: RADIUS.sm, borderWidth: 1, borderColor: c.border, backgroundColor: pressed ? c.hover : 'transparent' })}>
           <Icon name="TriangleAlert" size={14} color={color} />
@@ -417,13 +416,15 @@ export const OutsideCard = memo(function OutsideCard({ outside, leftovers, flash
   const good = theme.tokens.status.success;
   const warn = theme.tokens.status.warning;
   const connect = outside?.connect;
+  // A mesma regra do aviso `connect_failed`: com os dois processos de pé o erro é passageiro.
+  const failed = !!connect?.error && !(connect.enabled && connect.running);
   const tmux = leftovers?.tmux_orphans;
   const cano = leftovers?.cano_orphans;
   return <Block title={m.status_outside_title()} flash={flash} onLayout={onLayout}>
     <View style={{ gap: SPACE[2] }}>
       {connect ? <Tile icon="Globe" title={m.status_outside_connect()}
-        color={connect.error ? (connect.enabled && connect.running ? warn : theme.tokens.status.error) : !connect.enabled ? c.faint : connect.running ? good : warn}
-        value={connect.error ? m.status_connect_failed() : !connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
+        color={failed ? theme.tokens.status.error : !connect.enabled ? c.faint : connect.running ? good : warn}
+        value={failed ? m.status_connect_failed() : !connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
       {outside?.funnel !== undefined ? <Tile icon="Network" title={m.status_outside_funnel()} color={outside.funnel ? good : c.faint}
         value={outside.funnel ? m.status_on() : m.status_off()} /> : null}
       {outside?.keyring_locked !== undefined ? <Tile icon="KeyRound" title={m.status_outside_keyring()} color={outside.keyring_locked ? warn : good}
