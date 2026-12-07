@@ -8142,7 +8142,7 @@
   "native_tour_tip_context_card_title": "Tela grande do mod",
   "native_tour_tip_context_card_body": "Clique num chip ou no ícone de expandir para abrir os painéis do mod em tela grande; Esc fecha.",
   "native_tour_tip_expanded_top_actions_title": "Abrir direto da tela grande",
-  "native_tour_tip_expanded_top_actions_body": "Os botões do topo abrem no navegador a página de cada painel; com mais de uma, mostram a lista para escolher.",
+  "native_tour_tip_expanded_top_actions_body": "Cada botão do topo abre no navegador a página do painel; o que tem mais de uma opção mostra a lista para escolher.",
   "native_news_top_tab_pm": "PM",
   "native_news_top_tab_mr": "MR",
   "native_news_top_tab_jenkins": "Jenkins",

@@ -71,7 +71,7 @@ impl TopButton {
                 .color(if self.active { theme::accent_dim() } else { theme::raised() })
                 .foreground(if self.active { theme::accent_text() } else { theme::text() })
                 .hover(theme::hover()).active(theme::hover()))
-            .h(px(30.)).px(px(10.)).rounded(px(8.)).border_1()
+            .flex_shrink_0().h(px(30.)).px(px(10.)).rounded(px(8.)).border_1()
             .border_color(if self.active { theme::accent() } else { theme::border() })
             .disabled(matches!(self.action.open, TopOpen::Off(_)))
             .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD)

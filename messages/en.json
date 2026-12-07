@@ -8142,7 +8142,7 @@
   "native_tour_tip_context_card_title": "Mod full screen",
   "native_tour_tip_context_card_body": "Click a chip or the expand icon to open the mod panels full screen; Esc closes it.",
   "native_tour_tip_expanded_top_actions_title": "Open straight from full screen",
-  "native_tour_tip_expanded_top_actions_body": "The buttons at the top open each panel's page in the browser; when there is more than one, they show a list to pick from.",
+  "native_tour_tip_expanded_top_actions_body": "Each button at the top opens the panel's page in the browser; one with more than one option shows a list to pick from.",
   "native_news_top_tab_pm": "PM",
   "native_news_top_tab_mr": "MR",
   "native_news_top_tab_jenkins": "Jenkins",

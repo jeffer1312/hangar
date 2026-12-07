@@ -176,7 +176,8 @@ pub(super) fn parse_action(value: &Value) -> Option<ActionSpec> {
         button_key: non_empty_str(value, "button_key"),
         tooltip: non_empty_str(value, "tooltip"),
         url,
-        copy: non_empty_str(value, "copy"),
+        // O texto copiado vai como veio: indentação e quebra de linha fazem parte dele.
+        copy: value.get("copy").and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_owned),
     })
 }
 

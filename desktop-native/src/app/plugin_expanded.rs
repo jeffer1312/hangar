@@ -179,7 +179,9 @@ impl Hangar {
     /// Os botões do topo (`top_action` dos painéis), fora da área que rola: valem em qualquer aba.
     fn render_top_bar(&self, buttons: Vec<crate::plugin_ui::TopButton>, cx: &mut Context<Self>) -> Option<AnyElement> {
         if buttons.is_empty() { return None; }
-        Some(popup::anchor(div().id("plugin-expanded-top").relative().flex_shrink_0().flex().items_center().gap(px(6.)),
+        // Encolhe e rola com muitos painéis: as abas e o Fechar continuam à vista.
+        Some(popup::anchor(div().id("plugin-expanded-top").relative().min_w_0().max_w(relative(0.5)).overflow_x_scroll()
+            .flex().items_center().gap(px(6.)),
             crate::tour::anchors::EXPANDED_TOP_ACTIONS)
             .children(buttons.into_iter().map(|button| top_button(button, cx)))
             .into_any_element())
@@ -235,7 +237,7 @@ fn top_button(button: crate::plugin_ui::TopButton, cx: &mut Context<Hangar>) -> 
         TopOpen::Off(hint) => base.when_some(hint, |button, hint| button.tooltip(hint)).into_any_element(),
         TopOpen::Menu(items) => base.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let id = format!("plugin-expanded-top-{pane}");
-            items.iter().enumerate().fold(sidebar::menu_style(menu).min_w(px(300.)), |menu, (i, item)| {
+            items.iter().enumerate().fold(sidebar::menu_style(menu).min_w(px(300.)).scrollable(true), |menu, (i, item)| {
                 let (row, url, row_id) = (item.clone(), item.url.clone(), format!("{id}-item-{i}"));
                 menu.item(PopupMenuItem::element(move |_, _| row.row(&row_id)).on_click(move |_, _, cx| cx.open_url(&url)))
             })

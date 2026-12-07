@@ -641,7 +641,11 @@ pub fn button_control(v: &Value) -> Option<Control> { control_of(v, "Button") }
 
 /// Só http(s) vira link, como no web: `javascript:` ou `file:` abririam o que o mod não deveria.
 pub fn safe_href(v: &Value) -> Option<String> {
-    v.as_str().filter(|h| h.starts_with("https://") || h.starts_with("http://")).map(str::to_owned)
+    // O esquema não diferencia maiúsculas (RFC 3986): `HTTPS://` vale, e o endereço segue como veio.
+    v.as_str().filter(|h| {
+        let scheme = h.get(..8).unwrap_or(h).to_ascii_lowercase();
+        scheme.starts_with("https://") || scheme.starts_with("http://")
+    }).map(str::to_owned)
 }
 
 /// Aviso (`$.ui.toast`) que um mod mostrou no terminal; `plugin` é o mod que o emitiu.
@@ -1743,6 +1747,7 @@ mod tests {
         assert_eq!(safe_href(&json!("https://gitlab.exemplo/mr/1")), Some("https://gitlab.exemplo/mr/1".to_owned()));
         assert_eq!(safe_href(&json!("javascript:alert(1)")), None);
         assert_eq!(safe_href(&json!("file:///etc/passwd")), None);
+        assert_eq!(safe_href(&json!("HTTPS://Jenkins.exemplo/job/240")), Some("HTTPS://Jenkins.exemplo/job/240".to_owned()));
     }
 
     #[test]
