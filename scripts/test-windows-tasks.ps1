@@ -187,6 +187,13 @@ try {
         $script:taskXml = Task-Xml $versao
         Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null
         Assert (($script:events -join ',') -eq 'stop:10,stop:11,register,start') "Pasta de versao nao foi trocada: $($script:events -join ',')"
+        # Troca recusada com a pasta de pe: a tarefa ainda abre nela, entao o inicio segue com aviso.
+        Reset-State
+        $script:task.Actions[0].WorkingDirectory = $versao
+        $script:taskXml = Task-Xml $versao
+        $script:registerFails = $true
+        $saida = @(Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend') -join "`n"
+        Assert (($script:events -join ',') -eq 'stop:10,stop:11,start' -and $saida.Contains("hangar-tarefa: hangar-backend pasta $versao") -and $saida.Contains('Acesso negado')) "Troca recusada com a pasta de pe impediu o inicio ou sumiu: $($script:events -join ',') / $saida"
         # Tarefa com dono Administradores: o usuario comum nao a re-registra, e o erro diz qual pasta falta.
         Reset-State
         $script:task.Actions[0].WorkingDirectory = $perdida
@@ -566,7 +573,9 @@ try {
     $b = $tarefas[0]
     Assert ($b.Exe -eq $lancadorPacote -and $b.Args -eq 'launch backend') "Tarefa migrada fora do lancador: $($b.Exe) $($b.Args)"
     # A raiz do pacote e a pasta da versao, que a limpeza apaga: a tarefa abre na pasta estavel.
-    Assert ($b.Dir -eq (Join-Path $HOME '.hangar')) "Tarefa do pacote fora de ~\.hangar: $($b.Dir)"
+    Assert ($b.Pasta -eq (Join-Path $env:USERPROFILE '.hangar')) "Tarefa do pacote fora de ~\.hangar: $($b.Pasta)"
+    # Dir e o filtro da parada de processos: ~\.hangar pegaria as worktrees que moram la dentro.
+    Assert ($b.Dir -eq $raiz) "Parada do pacote saiu da raiz: $($b.Dir)"
     $python = '"C:\Users\u\.hangar\versions\0.1.0.5\python\python.exe" -m app.main'
     Assert ($python -match $b.Padrao -and 'python.exe' -match $b.ExeProc) 'Pare-Servico nao acha o Python do pacote'
     Assert ('"C:\Users\u\.hangar\bin\hangar-launcher.exe" launch backend --log x' -match $b.Padrao -and 'hangar-launcher.exe' -match $b.ExeProc) 'Pare-Servico nao acha o lancador'

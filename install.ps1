@@ -2219,8 +2219,10 @@ $tarefas = @(
     # so MENCIONE este caminho vira alvo (um editor, um grep, o terminal de onde se chamou o instalador).
     @{ Nome = 'hangar-backend';  Exe = $(if ($lancadorPacote) { $lancadorPacote } else { $servidorCheckout })
        Args = 'launch backend'
-       # A raiz do pacote e a pasta da versao, que a limpeza apaga; ~\.hangar fica em toda versao.
-       Dir = $(if ($lancadorPacote) { Join-Path $HOME '.hangar' } else { "$raiz\backend" })
+       Dir = $(if ($lancadorPacote) { $raiz } else { "$raiz\backend" })
+       # Pasta de trabalho da tarefa. A raiz do pacote e a pasta da versao, que a limpeza apaga;
+       # ~\.hangar fica em toda versao. Dir segue como filtro da parada (as worktrees moram em ~\.hangar).
+       Pasta = $(if ($lancadorPacote) { Join-Path $env:USERPROFILE '.hangar' } else { "$raiz\backend" })
        Porta = $portaBack
        # No pacote o Python roda de ~\.hangar\versions\<v> sob o lancador, fora deste checkout.
        # O `launch backend` ancorado no lancador DESTA instalacao: o de outra worktree nunca vira alvo.
@@ -2285,7 +2287,7 @@ if ($registrou) {
             # usuario, que pode ter acento no nome. Ver Escrever-Lancador.
             Escrever-Lancador $vbs ($linhaVbs + "`r`n") 'vbs' | Out-Null
             $acao = New-ScheduledTaskAction -Execute 'wscript.exe' `
-                -Argument "`"$vbs`"" -WorkingDirectory $t.Dir
+                -Argument "`"$vbs`"" -WorkingDirectory $(if ($t.Pasta) { $t.Pasta } else { $t.Dir })
             $gatilho = New-ScheduledTaskTrigger -AtLogOn -User $contaTarefa
             # -Priority 4 = normal. Sem ele o Agendador usa 7 (abaixo do normal), herdado pelos
             # filhos: com a CPU cheia o backend demora mais que o limite da vigia e ela o derruba.

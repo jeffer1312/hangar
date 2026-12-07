@@ -144,8 +144,9 @@ function Repair-HangarTaskDirectory([string]$name) {
     if (-not $lost) { return }
     $stable = Join-Path $env:USERPROFILE '.hangar'
     $path = [Environment]::ExpandEnvironmentVariables($lost)
-    $versioned = @('versions', 'current') | Where-Object { $path.StartsWith((Join-Path $stable $_) + '\', [StringComparison]::OrdinalIgnoreCase) }
-    if (-not $versioned -and (Test-Path -LiteralPath $path -PathType Container)) { return }
+    $versioned = @('versions', 'current') | Where-Object { $path.StartsWith((Join-Path $stable $_) + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) }
+    $exists = Test-Path -LiteralPath $path -PathType Container
+    if (-not $versioned -and $exists) { return }
     if (-not (Test-Path -LiteralPath $stable -PathType Container)) {
         throw "Tarefa ${name}: a pasta de trabalho $lost nao existe, nem $stable para trocar"
     }
@@ -154,7 +155,12 @@ function Repair-HangarTaskDirectory([string]$name) {
     $ns.AddNamespace('t', $doc.DocumentElement.NamespaceURI)
     $doc.SelectSingleNode('//t:Actions/t:Exec/t:WorkingDirectory', $ns).InnerText = $stable
     try { Register-ScheduledTask -TaskName $name -Xml $doc.OuterXml -Force -ErrorAction Stop | Out-Null }
-    catch { throw "Tarefa ${name}: a troca da pasta de trabalho $lost por $stable foi recusada ($_); rode o instalador numa janela elevada" }
+    catch {
+        $why = "a troca da pasta de trabalho $lost por $stable foi recusada ($_); apague a tarefa numa janela elevada e rode o instalador sem elevacao"
+        # A pasta ainda de pe abre a tarefa: recusar o inicio derrubaria o backend que acabou de parar.
+        if ($exists) { Write-Output "hangar-tarefa: $name pasta $lost mantida: $why"; return }
+        throw "Tarefa ${name}: $why"
+    }
     Write-Output "hangar-tarefa: $name pasta $lost trocada por $stable"
 }
 
