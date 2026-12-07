@@ -16,8 +16,10 @@ mod context_card;
 mod panel;
 mod strip;
 mod style;
+mod top_action;
 
-pub use context_card::{CardOpen, ContextCardSpec, cards_cover_panes, parse_card as parse_context_card, render_card as render_context_card, replaced_strips};
+pub use top_action::{top_bar, TopButton, TopItem, TopOpen};
+pub use context_card::{CardOpen, expanded_tab, ContextCardSpec, cards_cover_panes, parse_card as parse_context_card, render_card as render_context_card, replaced_strips};
 
 pub mod presentation;
 

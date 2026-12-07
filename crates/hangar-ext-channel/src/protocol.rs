@@ -15,6 +15,8 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "ui.panel.v1",
     // Ações de painel (e pílulas de lista) com `url` e `copy`: o cliente que vê esta capacidade troca o link em texto por botão.
     "ui.panel.link.v1",
+    // `top_action` no contrato do painel: botão fixo no topo da tela grande do cartão (abre direto ou menu de itens).
+    "ui.panel.top_action.v1",
     "ui.tasks.v1",
     "ui.toast",
 ];
@@ -192,6 +194,12 @@ mod tests {
     fn server_announces_panel_link_actions() {
         // Contrato com os clientes: com esta capacidade, ações de painel podem levar `url` e `copy`.
         assert!(SERVER_CAPABILITIES.contains(&"ui.panel.link.v1"));
+    }
+
+    #[test]
+    fn server_announces_panel_top_action() {
+        // Contrato com os clientes: com esta capacidade, o contrato do painel pode levar `top_action`.
+        assert!(SERVER_CAPABILITIES.contains(&"ui.panel.top_action.v1"));
     }
 
     #[test]
