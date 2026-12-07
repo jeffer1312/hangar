@@ -38,8 +38,11 @@ for(const c of el.shadowRoot.querySelectorAll('*:not(style):not(script)'))add(c)
 pick(document);for(const p of document.querySelectorAll('nextjs-portal')){freeze(p.shadowRoot,p.shadowRoot);pick(p.shadowRoot)}\
 return JSON.stringify({x:scrollX,y:scrollY,vw,vh,masks})})()";
 /// Devolve à página as animações e o cursor depois do print (incluindo shadow roots do Next.js): ela continua sendo a da pessoa.
-const UNFREEZE: &str = "(()=>{const id='hangar-visual-freeze';document.getElementById(id)?.remove();\
-for(const p of document.querySelectorAll('nextjs-portal,#__next-build-watcher'))p.shadowRoot?.getElementById(id)?.remove()})()";
+const UNFREEZE: &str = "(()=>{const id='hangar-visual-freeze',\
+sel='#__next-build-watcher,[data-nextjs-toast],[data-next-badge-root],[data-next-badge]',\
+drop=root=>root?.getElementById(id)?.remove(),\
+walk=root=>{if(!root)return;drop(root);for(const el of root.querySelectorAll(sel))drop(el.shadowRoot)};\
+walk(document);for(const p of document.querySelectorAll('nextjs-portal'))walk(p.shadowRoot)})()";
 /// Fontes carregadas e um respiro. Sem quadro de animação: aba escondida não desenha quadros e a espera não acabaria.
 const SETTLE: &str = "new Promise(r=>(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>setTimeout(r,400))).then(()=>true)";
 
