@@ -88,6 +88,7 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), true) = (&mut sig, i.asleep) { items.push(json!({"asleep": true, "wake": i.wake_surface})); }
             if let (Value::Array(items), Some(handoff)) = (&mut sig, i.handoff.as_ref()) { items.push(json!({"handoff": handoff})); }
             if let (Value::Array(items), true) = (&mut sig, i.auto_continue_off) { items.push(json!({"auto_continue_off": true})); }
+            if let (Value::Array(items), Some(mark)) = (&mut sig, i.scheduled.as_ref()) { items.push(json!({"scheduled": mark})); }
             if let (Value::Array(items), false) = (&mut sig, i.ports.is_empty()) { items.push(json!({"ports": i.ports})); }
             if let (Value::Array(items), true) = (&mut sig, i.queue_waiting > 0) { items.push(json!({"queue_waiting": i.queue_waiting})); }
             // O app prefere estes à statusline: sem eles aqui, o valor velho venceria a linha nova. Custo trabalhando
@@ -256,6 +257,21 @@ mod tests {
         assert_eq!(bare, list_sig(&[row.clone()]), "sem descrição, a assinatura volta à de antes");
         let json = serde_json::to_value(&row).unwrap();
         assert!(json.get("description").is_none() && json.get("description_suggestion").is_none(), "sem texto, os campos não vão ao JSON");
+    }
+
+    /// A marca de agendamento republica a lista quando muda e só vai ao JSON quando existe.
+    #[test]
+    fn the_signature_changes_with_the_scheduled_mark() {
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "s"})).unwrap();
+        let bare = list_sig(&[row.clone()]);
+        assert!(serde_json::to_value(&row).unwrap().get("scheduled").is_none());
+        row.scheduled = Some(hangar_api::session::ScheduledMark { task: "t1".into(), name: "Revisão".into(), next_run_at: Some("2026-12-07T09:00:00-03:00".into()) });
+        let marked = list_sig(&[row.clone()]);
+        assert_ne!(bare, marked);
+        assert_eq!(serde_json::to_value(&row).unwrap()["scheduled"], json!({"task": "t1", "name": "Revisão", "next_run_at": "2026-12-07T09:00:00-03:00"}));
+        row.scheduled.as_mut().unwrap().next_run_at = None;
+        assert_ne!(marked, list_sig(&[row.clone()]), "a próxima execução que some republica");
+        assert_eq!(serde_json::to_value(&row).unwrap()["scheduled"]["next_run_at"], json!(null));
     }
 
     #[test]

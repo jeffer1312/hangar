@@ -1254,6 +1254,7 @@ impl Hangar {
                                 .text_size(px(10.5)).text_color(theme::muted()).child(tr("sidebar_hidden_badge"))))
                             .when(s.asleep, |el| el.child(div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::inset())
                                 .text_size(px(10.5)).text_color(theme::muted()).child(tr_shared("session_asleep_badge", &[]))))
+                            .children(s.scheduled.as_ref().map(|mark| super::row_pieces::scheduled_badge(format!("search-scheduled-{}", target.id()), mark)))
                             .children(self.work_review_chip(&target.server, &target.name)))
                         // A fase da mudança de máquina no lugar da máquina e da pasta.
                         .children(self.move_phase(&s).map(|p| self.move_phase_line(&target, p, 11.5, cx))

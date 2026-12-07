@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { createScheduledTask, deleteScheduledTask, getScheduledTasks, runScheduledTask, setScheduledTaskEnabled, updateScheduledTask, validateScheduledTask, taskDateToInstant, taskDateParts, reuseUnchangedTasks, type ScheduledTask, type ScheduledTaskInput } from './scheduledTasks';
+import { createScheduledTask, deleteScheduledTask, getScheduledTasks, runScheduledTask, setScheduledTaskEnabled, updateScheduledTask, validateScheduledTask, taskDateToInstant, taskDateParts, reuseUnchangedTasks, scheduledBadgeTime, type ScheduledTask, type ScheduledTaskInput } from './scheduledTasks';
 
 const server = { id: 'test', label: 'Servidor', baseUrl: 'https://tasks.test', token: 'owner' };
 const input: ScheduledTaskInput = { name: 'revisar', prompt: 'revisar projeto', enabled: true,
@@ -81,4 +81,15 @@ it('mantém o mesmo objeto para a tarefa que não mudou e troca só a que mudou'
   expect(next[1].last_status).toBe('sent');
   expect(next[2].id).toBe('c');
   expect(reuseUnchangedTasks(undefined, prev)).toEqual(prev);
+});
+
+it('marca da linha: hora no mesmo dia, data e hora em outro dia e nada sem próxima execução', () => {
+  const now = Date.parse('2027-03-10T12:00:00Z');
+  expect(scheduledBadgeTime('2027-03-10T20:05:00Z', now, 'America/Sao_Paulo')).toBe('17:05');
+  expect(scheduledBadgeTime('2027-03-11T09:30:00-03:00', now, 'America/Sao_Paulo')).toBe('11/03 09:30');
+  // Meia-noite em UTC ainda é o mesmo dia no fuso da máquina.
+  expect(scheduledBadgeTime('2027-03-11T02:00:00Z', now, 'America/Sao_Paulo')).toBe('23:00');
+  expect(scheduledBadgeTime('2027-03-11T02:00:00Z', now, 'UTC')).toBe('11/03 02:00');
+  expect(scheduledBadgeTime(null, now)).toBeNull();
+  expect(scheduledBadgeTime('lixo', now)).toBeNull();
 });

@@ -46,6 +46,8 @@ mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
 mod scheduled_tasks;
+mod scheduled_machines;
+mod scheduled_session;
 mod hide_from_list;
 mod group_tags;
 mod health_icon;
@@ -134,6 +136,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "revisoes-pr-mr" => Some(reviews::render),
         "tickets-board" => Some(tickets::render),
         "scheduled-tasks" => Some(scheduled_tasks::render),
+        "sessao-da-tarefa-agendada" => Some(scheduled_session::render),
+        "tarefas-de-todas-as-maquinas" => Some(scheduled_machines::render),
         "atualizacoes-e-manual" => Some(updates_manual::render),
         "estilo-claude-desktop" => Some(desktop_tool_look::render),
         "sonho-da-memoria" => Some(memory_dream::render),

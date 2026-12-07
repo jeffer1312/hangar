@@ -1,4 +1,4 @@
-//! Tarefas da máquina escolhida: lista e rascunhos permanecem presos à conexão onde nasceram.
+//! Tarefas de todas as máquinas próprias numa lista só; leitura, rascunho e cada ação ficam presos à máquina da tarefa.
 mod editor;
 mod filter;
 
@@ -45,7 +45,11 @@ struct Snapshot {
 
 #[derive(Default)]
 pub(super) struct Scheduled {
+    /// Uma página por máquina (chave normalizada): leitura, ações e rascunho dela.
     pages: HashMap<String, Entity<TaskPage>>,
+    filter: Filter,
+    /// Máquina escolhida no filtro; `None` = todas.
+    machine: Option<String>,
     pub(super) chooser: Option<WeakEntity<Editor>>,
 }
 
@@ -55,6 +59,9 @@ pub(super) enum Reply {
 }
 
 struct TaskPage {
+    key: String,
+    /// Nome da máquina, renovado a cada desenho: o editor o mostra sem ler o `Hangar`.
+    name: String,
     api: Api,
     runtime: Arc<Runtime>,
     tx: async_channel::Sender<Envelope>,
@@ -66,52 +73,85 @@ struct TaskPage {
     load_seq: u64,
     refresh: bool,
     error: Option<String>,
+    /// A última leitura ficou sem resposta da máquina.
+    offline: bool,
     notice: Option<String>,
-    filter: Filter,
     busy: HashSet<String>,
     draft: Option<Entity<Editor>>,
 }
 
+/// Como a linha da tarefa mostra a máquina dela.
+struct MachineLook {
+    name: String,
+    icon: IconName,
+    color: Hsla,
+    timezone: String,
+}
+
 impl Hangar {
     pub(super) fn scheduled_opened(&mut self, cx: &mut Context<Self>) {
-        if let Some(page) = self
-            .api
-            .as_ref()
-            .and_then(|api| self.scheduled.pages.get(&api.identity()))
-        {
-            page.update(cx, |page, cx| {
-                page.refresh = true;
-                cx.notify();
-            });
+        self.scheduled.machine = None;
+        for page in self.scheduled.pages.values() {
+            page.update(cx, |page, _| page.refresh = true);
         }
         cx.notify();
     }
 
-    pub(super) fn render_scheduled(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> SettingsPage {
-        let Some(api) = self.api.clone() else {
-            return SettingsPage::new(
-                PageHeader::new(t("scheduled_title")).lead(t("scheduled_intro")),
-                muted(t("scheduled_load_failed")),
-            );
-        };
-        let key = api.identity();
-        let (current_api, connection) = (api.clone(), self.connection);
-        let page = if let Some(page) = self.scheduled.pages.get(&key) {
-            page.clone()
-        } else {
-            let (runtime, tx, connection, host) = (
-                self.runtime.clone(),
-                self.tx.clone(),
-                self.connection,
-                cx.entity().downgrade(),
-            );
-            let page = cx.new(|cx| {
-                let mut page = TaskPage {
-                    api,
+    /// "Abrir tarefa agendada" da linha: a tela já filtrada na máquina da sessão.
+    pub(super) fn open_scheduled_on(&mut self, server: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(super::settings::Page::Scheduled, window, cx);
+        self.scheduled.machine = Some(servers::norm(server));
+        cx.notify();
+    }
+
+    /// As máquinas próprias ligadas, a ativa primeiro, com a conexão de cada uma. Convite fica de fora: as tarefas são do dono.
+    fn scheduled_machines(&self, cx: &App) -> Vec<(String, Api)> {
+        let active = self.active_key();
+        let mut list: Vec<(String, Api)> = self
+            .server_choices()
+            .into_iter()
+            .filter_map(|s| {
+                // A página guarda a rota já escolhida; credencial trocada na configuração vence a dela.
+                let api = self.machine_api(&s.key).or_else(|| {
+                    let configured = Api::new(&s.address, &s.token).ok();
+                    match self.scheduled.pages.get(&s.key).map(|page| page.read(cx).api.clone()) {
+                        Some(cached) if configured.as_ref().is_none_or(|c| cached.same_credential(c)) => Some(cached),
+                        _ => configured,
+                    }
+                })?;
+                Some((s.key, api))
+            })
+            .collect();
+        match list.iter().position(|(key, _)| *key == active) {
+            Some(at) => {
+                let first = list.remove(at);
+                list.insert(0, first);
+            }
+            // A ativa ainda fora da lista gravada entra do mesmo jeito.
+            None if !active.is_empty() && !self.active_invite() => {
+                if let Some(api) = self.api.clone() {
+                    list.insert(0, (active, api));
+                }
+            }
+            None => {}
+        }
+        list
+    }
+
+    /// As páginas das máquinas na ordem da lista, criadas na primeira vez e com a conexão de agora.
+    fn scheduled_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Entity<TaskPage>> {
+        let connection = self.connection;
+        let mut pages = Vec::new();
+        for (key, api) in self.scheduled_machines(cx) {
+            let name = self.machine_tag_of(&key).name;
+            let page = if let Some(page) = self.scheduled.pages.get(&key) {
+                page.clone()
+            } else {
+                let (runtime, tx, host) = (self.runtime.clone(), self.tx.clone(), cx.entity().downgrade());
+                let page = cx.new(|_| TaskPage {
+                    key: key.clone(),
+                    name: name.clone(),
+                    api: api.clone(),
                     runtime,
                     tx,
                     connection,
@@ -120,48 +160,96 @@ impl Hangar {
                     sessions: None,
                     loading: false,
                     load_seq: 0,
-                    refresh: false,
+                    refresh: true,
                     error: None,
+                    offline: false,
                     notice: None,
-                    filter: Filter::All,
                     busy: HashSet::new(),
                     draft: None,
-                };
-                page.load(window, cx);
-                page
-            });
-            self.scheduled.pages.insert(key, page.clone());
-            page
-        };
-        page.update(cx, |page, cx| {
-            // Outro token no mesmo endereço: o que foi lido com o anterior não vale, e a leitura recomeça.
-            if !page.api.same_credential(&current_api) {
-                (page.snapshot, page.sessions, page.error, page.notice) = (None, None, None, None);
-                page.refresh = true;
-            }
-            page.api = current_api.clone();
-            page.connection = connection;
-            if let Some(draft) = &page.draft {
-                draft.update(cx, |draft, _| {
-                    draft.api = current_api.clone();
-                    draft.connection = connection;
                 });
-            }
-            if page.refresh {
-                page.refresh = false;
-                page.load(window, cx);
-            }
-        });
-        let header = self.scheduled_header(&page, cx);
-        SettingsPage::new(header, div().child(page))
+                // A lista de todas as máquinas é desenhada aqui: o que muda numa página redesenha a tela.
+                cx.observe(&page, |_, _, cx| cx.notify()).detach();
+                self.scheduled.pages.insert(key.clone(), page.clone());
+                page
+            };
+            page.update(cx, |page, cx| {
+                // Outro token no mesmo endereço: o que foi lido com o anterior não vale, e a leitura recomeça.
+                if !page.api.same_credential(&api) {
+                    (page.snapshot, page.sessions, page.error, page.notice) = (None, None, None, None);
+                    page.refresh = true;
+                }
+                page.api = api.clone();
+                page.connection = connection;
+                page.name = name;
+                if let Some(draft) = &page.draft {
+                    draft.update(cx, |draft, _| {
+                        draft.api = api.clone();
+                        draft.connection = connection;
+                    });
+                }
+                if page.refresh {
+                    page.refresh = false;
+                    page.load(window, cx);
+                }
+            });
+            pages.push(page);
+        }
+        pages
     }
 
-    /// O cabeçalho fixo mora fora da página da máquina: lê o estado dela e manda os cliques para ela.
-    fn scheduled_header(&self, page: &Entity<TaskPage>, cx: &mut Context<Self>) -> PageHeader {
-        let state = page.read(cx);
-        let (loading, ready, filter) = (state.loading, state.snapshot.is_some(), state.filter);
-        let timezone = state.snapshot.as_ref().map(|s| s.timezone.clone());
-        let refresh_page = page.clone();
+    /// Para o editor de tarefa nova: cada máquina com a página dela e se já dá para criar ali (lida e sem outro rascunho).
+    fn scheduled_choices(&self, me: &Entity<Editor>, cx: &App) -> Vec<(Entity<TaskPage>, String, IconName, bool)> {
+        self.scheduled_machines(cx)
+            .into_iter()
+            .filter_map(|(key, _)| {
+                let page = self.scheduled.pages.get(&key)?.clone();
+                let ready = {
+                    let state = page.read(cx);
+                    state.snapshot.is_some() && state.draft.as_ref().is_none_or(|draft| draft == me)
+                };
+                let tag = self.machine_tag_of(&key);
+                Some((page, tag.name, tag.icon, ready))
+            })
+            .collect()
+    }
+
+    pub(super) fn render_scheduled(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SettingsPage {
+        let pages = self.scheduled_pages(window, cx);
+        if pages.is_empty() {
+            return SettingsPage::new(
+                PageHeader::new(t("scheduled_title")).lead(t("scheduled_intro")),
+                muted(t("scheduled_load_failed")),
+            );
+        }
+        let keys: Vec<String> = pages.iter().map(|page| page.read(cx).key.clone()).collect();
+        if self.scheduled.machine.as_ref().is_some_and(|machine| !keys.contains(machine)) {
+            self.scheduled.machine = None;
+        }
+        let shown: Vec<Entity<TaskPage>> = pages
+            .iter()
+            .zip(&keys)
+            .filter(|(_, key)| filter::shows_machine(self.scheduled.machine.as_deref(), key))
+            .map(|(page, _)| page.clone())
+            .collect();
+        let header = self.scheduled_header(&pages, &shown, cx);
+        let body = self.scheduled_body(&shown, pages.len() > 1, cx);
+        SettingsPage::new(header, body)
+    }
+
+    fn scheduled_header(&self, pages: &[Entity<TaskPage>], shown: &[Entity<TaskPage>], cx: &mut Context<Self>) -> PageHeader {
+        let loading = shown.iter().any(|page| page.read(cx).loading);
+        // Tarefa nova: o rascunho novo guardado, senão a máquina do filtro, senão a primeira que respondeu.
+        let new_page = pages
+            .iter()
+            .find(|page| page.read(cx).draft.as_ref().is_some_and(|draft| draft.read(cx).id.is_none()))
+            .or_else(|| shown.iter().find(|page| page.read(cx).snapshot.is_some()))
+            .or_else(|| pages.iter().find(|page| page.read(cx).snapshot.is_some()))
+            .cloned();
+        let refresh_pages = shown.to_vec();
         let refresh = Button::new("scheduled-refresh")
             .outline()
             .small()
@@ -169,21 +257,23 @@ impl Hangar {
             .label(t("scheduled_refresh"))
             .disabled(loading)
             .on_click(move |_, window, cx| {
-                refresh_page.update(cx, |page, cx| page.load(window, cx));
+                for page in &refresh_pages {
+                    page.update(cx, |page, cx| page.load(window, cx));
+                }
             });
-        let new_page = page.clone();
         let new_task = Button::new("scheduled-new")
             .primary()
             .small()
             .icon(IconName::Plus)
             .label(t("scheduled_new"))
-            .disabled(!ready)
+            .disabled(new_page.is_none())
             .on_click(move |_, window, cx| {
-                new_page.update(cx, |page, cx| page.open_editor(None, window, cx));
+                if let Some(page) = &new_page {
+                    page.update(cx, |page, cx| page.open_editor(None, window, cx));
+                }
             });
         let labels = FILTERS.map(|(_, key)| t(key));
-        let selected = FILTERS.iter().position(|(f, _)| *f == filter).unwrap_or(0);
-        let filter_page = page.clone();
+        let selected = FILTERS.iter().position(|(f, _)| *f == self.scheduled.filter).unwrap_or(0);
         let filters = segments(
             "scheduled-filter",
             &labels,
@@ -191,15 +281,64 @@ impl Hangar {
             labels.len(),
             false,
             String::new(),
-            move |_, n, _, cx| {
-                filter_page.update(cx, |page, cx| {
-                    page.filter = FILTERS[n].0;
-                    cx.notify();
-                });
+            move |this, n, _, cx| {
+                this.scheduled.filter = FILTERS[n].0;
+                cx.notify();
             },
             cx,
         );
-        let zone = timezone.map(|zone| {
+        let machine_filter = (pages.len() > 1).then(|| {
+            let choices: Vec<(String, String, IconName)> = pages
+                .iter()
+                .map(|page| {
+                    let key = page.read(cx).key.clone();
+                    let tag = self.machine_tag_of(&key);
+                    (key, tag.name, tag.icon)
+                })
+                .collect();
+            let current = self.scheduled.machine.clone();
+            let label = current
+                .as_ref()
+                .and_then(|current| choices.iter().find(|(key, ..)| key == current))
+                .map_or_else(|| t("scheduled_all_machines"), |(_, name, _)| name.clone());
+            let weak = cx.entity().downgrade();
+            machine_filter_button(label)
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    let all = weak.clone();
+                    let mut menu = sidebar::menu_style(menu).item(
+                        PopupMenuItem::new(t("scheduled_all_machines"))
+                            .checked(current.is_none())
+                            .on_click(move |_, _, cx| {
+                                let _ = all.update(cx, |this, cx| {
+                                    this.scheduled.machine = None;
+                                    cx.notify();
+                                });
+                            }),
+                    );
+                    for (key, name, icon) in &choices {
+                        let (weak, key) = (weak.clone(), key.clone());
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .icon(icon.clone())
+                                .checked(current.as_ref() == Some(&key))
+                                .on_click(move |_, _, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.scheduled.machine = Some(key.clone());
+                                        cx.notify();
+                                    });
+                                }),
+                        );
+                    }
+                    menu
+                })
+        });
+        // Fuso no cabeçalho só quando é um só; com fusos diferentes, cada linha diz o da máquina dela.
+        let mut zones: Vec<String> = shown
+            .iter()
+            .filter_map(|page| page.read(cx).snapshot.as_ref().map(|s| s.timezone.clone()))
+            .collect();
+        zones.dedup();
+        let zone = (zones.len() == 1).then(|| zones.remove(0)).map(|zone| {
             div()
                 .flex()
                 .items_center()
@@ -218,7 +357,117 @@ impl Hangar {
         PageHeader::new(t("scheduled_title")).lead(t("scheduled_intro"))
             .action(refresh)
             .action(new_task)
-            .toolbar(settings_toolbar(filters, div().children(zone)))
+            .toolbar(settings_toolbar(
+                div().flex().flex_wrap().items_center().gap_2().child(filters)
+                    .children(machine_filter.map(|button| popup::anchor(div(), crate::tour::anchors::SCHEDULED_MACHINES).child(button))),
+                div().children(zone),
+            ))
+    }
+
+    /// A lista única: avisos de cada máquina em cima e as tarefas de todas as mostradas numa caixa só.
+    fn scheduled_body(&self, shown: &[Entity<TaskPage>], multi: bool, cx: &mut Context<Self>) -> Div {
+        let filter = self.scheduled.filter;
+        let mut body = div().flex().flex_col().gap_4();
+        let mut rows: Vec<AnyElement> = Vec::new();
+        let (mut loaded, mut loading) = (false, false);
+        for page in shown {
+            let (key, automatic_off, notice, error, offline, busy, tasks, timezone) = {
+                let state = page.read(cx);
+                (
+                    state.key.clone(),
+                    state.snapshot.as_ref().is_some_and(|s| s.automatic == Some(false)),
+                    state.notice.clone(),
+                    state.error.clone(),
+                    state.offline,
+                    state.loading,
+                    state.snapshot.as_ref().map(|s| {
+                        s.tasks.iter().filter(|task| filter.includes(task.enabled)).cloned().collect::<Vec<_>>()
+                    }),
+                    state.snapshot.as_ref().map(|s| s.timezone.clone()).unwrap_or_default(),
+                )
+            };
+            loading |= busy;
+            let tag = self.machine_tag_of(&key);
+            // Com várias máquinas, o aviso diz de qual é.
+            let of = |text: String| if multi { format!("{} · {text}", tag.name) } else { text };
+            // A automação desligada no servidor: as tarefas ficam salvas, mas nada roda sozinho.
+            if automatic_off {
+                body = body.child(
+                    settings_alert_banner(theme::Alert::Warning, of(t("scheduled_automatic_off")))
+                        .id(SharedString::from(format!("scheduled-automatic-off-{key}")))
+                        .role(Role::Alert),
+                );
+            }
+            if let Some(notice) = notice {
+                body = body.child(
+                    settings_alert_banner(theme::Alert::Info, of(notice))
+                        .id(SharedString::from(format!("scheduled-notice-{key}")))
+                        .role(Role::Status),
+                );
+            }
+            if let Some(error) = error {
+                let (alert, text) = if offline {
+                    (theme::Alert::Warning, tr_shared("scheduled_machine_offline", &[("machine", &tag.name)]))
+                } else {
+                    (theme::Alert::Danger, of(error))
+                };
+                let retry = page.clone();
+                body = body
+                    .child(
+                        settings_alert_banner(alert, text)
+                            .id(SharedString::from(format!("scheduled-error-{key}")))
+                            .role(Role::Alert),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("scheduled-retry-{key}")))
+                            .outline()
+                            .small()
+                            .label(t("scheduled_retry"))
+                            .self_start()
+                            .on_click(move |_, window, cx| retry.update(cx, |page, cx| page.load(window, cx))),
+                    );
+            }
+            // O aviso de fora do ar diz que as tarefas dela somem até voltar: a leitura antiga não fica à vista.
+            let Some(tasks) = tasks.filter(|_| !offline) else { continue };
+            loaded = true;
+            let look = MachineLook {
+                name: tag.name.clone(),
+                icon: tag.icon.clone(),
+                color: tag.color.unwrap_or_else(theme::faint),
+                timezone,
+            };
+            for task in &tasks {
+                rows.push(page.update(cx, |page, cx| page.row(task, &look, cx)));
+            }
+        }
+        if loading {
+            body = body.child(
+                div()
+                    .id("scheduled-loading")
+                    .role(Role::Status)
+                    .child(muted(t("scheduled_loading"))),
+            );
+        }
+        if loaded {
+            body = if rows.is_empty() {
+                body.child(
+                    settings_box().child(
+                        div()
+                            .py(px(46.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .child(chrome::small_icon(IconName::Clock, 28., theme::faint()))
+                            .child(div().text_base().child(t("scheduled_empty")))
+                            .child(muted(t("scheduled_empty_hint"))),
+                    ),
+                )
+            } else {
+                body.child(settings_box().children(rows))
+            };
+        }
+        body.child(muted(t("scheduled_runs_closed")))
     }
 
     pub(super) fn receive_scheduled(
@@ -288,6 +537,7 @@ impl TaskPage {
                     return;
                 }
                 this.loading = false;
+                this.offline = false;
                 let tasks = match result {
                     Ok(tasks) => tasks,
                     Err(error) => {
@@ -295,6 +545,8 @@ impl TaskPage {
                         return;
                     }
                 };
+                // Sem status, a máquina não respondeu; com status, ela respondeu e recusou.
+                this.offline = tasks.as_ref().is_err_and(|error| error.status.is_none());
                 match tasks.and_then(|v| {
                     serde_json::from_value::<Snapshot>(v)
                         .map_err(|_| Failure::local(tr("invalid_response")))
@@ -346,6 +598,7 @@ impl TaskPage {
         );
         let (timezone, server_time) = (snapshot.timezone.clone(), snapshot.server_time.clone());
         let sessions = self.sessions.as_ref().cloned();
+        let (key, name) = (self.key.clone(), self.name.clone());
         let editor = cx.new(|cx| {
             Editor::new(
                 api,
@@ -353,6 +606,8 @@ impl TaskPage {
                 page,
                 tx,
                 connection,
+                key,
+                name,
                 task,
                 timezone,
                 server_time,
@@ -387,8 +642,10 @@ impl TaskPage {
                 })
                 .child(editor.clone())
                 .on_close({
-                    let page = editor.read(cx).page.clone();
+                    let editor = editor.clone();
                     move |_, _, cx| {
+                        // A máquina pode ter mudado com a folha aberta: o aviso vai à página de agora.
+                        let page = editor.read(cx).page.clone();
                         let _ = page.update(cx, |page, cx| {
                             if page.draft.is_some() {
                                 page.notice = Some(t("scheduled_draft_kept"));
@@ -491,7 +748,7 @@ impl TaskPage {
         );
     }
 
-    fn row(&self, task: &Task, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, task: &Task, machine: &MachineLook, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.busy.contains(&task.id);
         let toggle_task = task.clone();
         let edit = task.clone();
@@ -619,7 +876,7 @@ impl TaskPage {
             .join(" · ")
         };
         let last_session = task.last_session.clone();
-        let api = self.api.clone();
+        let key = self.key.clone();
         let host = self.host.clone();
         let open = last_session.map(|name| {
             Button::new(SharedString::from(format!("scheduled-open-{}", task.id)))
@@ -628,16 +885,16 @@ impl TaskPage {
                 .label(t("scheduled_last_session"))
                 .self_start()
                 .on_click(move |_, window, cx| {
-                    let (api, name, host) = (api.clone(), name.clone(), host.clone());
+                    let (key, name, host) = (key.clone(), name.clone(), host.clone());
                     let _ = host.update(cx, |this, cx| {
                         if let Some(session) = this
-                            .sessions_of(&api.identity())
+                            .sessions_of(&key)
                             .iter()
                             .find(|s| s.name == name)
                             .cloned()
                         {
                             this.close_settings(window, cx);
-                            this.select_on(&api.identity(), session, window, cx);
+                            this.select_on(&key, session, window, cx);
                         } else {
                             window.push_notification(
                                 Notification::warning(t("scheduled_unavailable_session")),
@@ -665,6 +922,14 @@ impl TaskPage {
                     .child(destination),
             )
         });
+        let zone = tr_shared("scheduled_timezone", &[("timezone", &machine.timezone)]);
+        let machine_label = machine_label(
+            format!("scheduled-machine-{}", task.id),
+            machine.icon.clone(),
+            machine.color,
+            machine.name.clone(),
+            zone,
+        );
         let badge = if task.enabled {
             chip(t("scheduled_enable"), theme::success_text(), theme::success().alpha(0.14))
         } else {
@@ -680,6 +945,7 @@ impl TaskPage {
                     .flex()
                     .flex_col()
                     .gap(px(8.))
+                    .child(machine_label)
                     .child(text)
                     .children(destination)
                     .children(open),
@@ -703,79 +969,28 @@ impl TaskPage {
     }
 }
 
-impl Render for TaskPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut page = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            // A automação desligada no servidor: as tarefas ficam salvas, mas nada roda sozinho.
-            .when(self.snapshot.as_ref().is_some_and(|s| s.automatic == Some(false)), |el| {
-                el.child(
-                    settings_alert_banner(theme::Alert::Warning, t("scheduled_automatic_off"))
-                        .id("scheduled-automatic-off")
-                        .role(Role::Alert),
-                )
-            })
-            .when_some(self.notice.clone(), |el, notice| {
-                el.child(
-                    settings_alert_banner(theme::Alert::Info, notice)
-                        .id("scheduled-notice")
-                        .role(Role::Status),
-                )
-            })
-            .when_some(self.error.clone(), |el, error| {
-                el.child(
-                    settings_alert_banner(theme::Alert::Danger, error)
-                        .id("scheduled-error")
-                        .role(Role::Alert),
-                )
-                .child(
-                    Button::new("scheduled-retry")
-                        .outline()
-                        .small()
-                        .label(t("scheduled_retry"))
-                        .self_start()
-                        .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
-                )
-            });
-        if self.loading {
-            page = page.child(
-                div()
-                    .id("scheduled-loading")
-                    .role(Role::Status)
-                    .child(muted(t("scheduled_loading"))),
-            );
-        }
-        if let Some(snapshot) = &self.snapshot {
-            let tasks: Vec<_> = snapshot
-                .tasks
-                .iter()
-                .filter(|t| self.filter.includes(t.enabled))
-                .cloned()
-                .collect();
-            if tasks.is_empty() {
-                page = page.child(
-                    settings_box().child(
-                        div()
-                            .py(px(46.))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_2()
-                            .child(chrome::small_icon(IconName::Clock, 28., theme::faint()))
-                            .child(div().text_base().child(t("scheduled_empty")))
-                            .child(muted(t("scheduled_empty_hint"))),
-                    ),
-                );
-            } else {
-                page = page.child(
-                    settings_box().children(tasks.iter().map(|task| self.row(task, cx))),
-                );
-            }
-        }
-        page.child(muted(t("scheduled_runs_closed")))
-    }
+/// O filtro de máquina do cabeçalho, sem o menu: a tela põe as máquinas, a novidade só o desenha.
+pub(crate) fn machine_filter_button(label: String) -> Button {
+    Button::new("scheduled-machine-filter")
+        .outline()
+        .small()
+        .icon(IconName::Monitor)
+        .label(label)
+        .dropdown_caret(true)
+}
+
+/// A máquina da tarefa na linha: ícone e cor da etiqueta, nome, e o fuso dela na dica.
+pub(crate) fn machine_label(id: String, icon: IconName, color: Hsla, name: String, tip: String) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .text_xs()
+        .text_color(theme::muted())
+        .child(chrome::small_icon(icon, 12., color))
+        .child(name)
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
 }
 
 /// Linha de tarefa: a divisória fica em cima e a da primeira some sob a borda da caixa, como nas linhas de ajuste.

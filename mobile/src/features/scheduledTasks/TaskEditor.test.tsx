@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import './TaskEditor.nativeSetup';
-import { act, createElement } from 'react';
+import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
 import { configureApi, updateScheduledTask, _limparEsfriamentoParaTestes, type ScheduledTask, type ScheduledTaskInput } from '@hangar/core';
@@ -12,6 +12,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const server = { id: 's', label: 'server', baseUrl: 'https://example.test', token: 'owner' };
+const other = { id: 'o', label: 'outra-maquina', baseUrl: 'https://other.test', token: 'owner' };
 const task: ScheduledTask = { id: 't', revision: 3, name: 'nome-original', prompt: 'pedido-original', enabled: true,
   schedule: { kind: 'weekly', weekdays: [1, 2], time: '09:00' }, target: { kind: 'session', name: 'destino', session_key: 'vida-original' },
   next_run_at: null, last_run_at: null, last_status: 'never', last_error: null, last_session: null };
@@ -36,7 +37,7 @@ beforeEach(() => {
   fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const path = new URL(String(url)).pathname;
     expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer owner');
-    if (path === '/api/sessions') return json([{ name: 'destino', state: 'idle' }]);
+    if (path === '/api/sessions') return json(new URL(String(url)).host === 'other.test' ? [{ name: 'remota', state: 'idle' }] : [{ name: 'destino', state: 'idle' }]);
     if (path === '/api/providers') return json(providers);
     if (path === '/api/model-options') return json({ models: [{ id: 'model-default', name: 'modelo-catalogo' }], default: 'model-default' });
     if (path === '/api/session-defaults') return json({ defaults: null });
@@ -149,4 +150,48 @@ it('edita o nome de Once encerrado preservando o offset e os segundos originais'
   await act(async () => save().click());
   expect(writes).toHaveLength(1);
   expect(writes[0]).toMatchObject({ name: 'nome-editado', schedule: { kind: 'once', at }, revision: 3, target: { session_key: 'vida-original' } });
+});
+
+const pick = async (row: string, item: string) => {
+  const button = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith(`${row}:`))!;
+  await act(async () => button.click());
+  const option = [...host.querySelectorAll<HTMLElement>('button, [role="button"], [role="menuitem"]')].find((b) => b.getAttribute('aria-label') === item || b.textContent === item)!;
+  await act(async () => option.click());
+  for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+};
+const rowLabel = (row: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith(`${row}:`))?.getAttribute('aria-label');
+
+it('tarefa existente mostra a máquina fixa, sem troca', async () => {
+  await act(async () => root.render(createElement(TaskEditor, { server, timezone: 'America/Sao_Paulo', task, machines: [{ id: 's', label: 'casa' }, { id: 'o', label: 'outra-maquina' }],
+    onMachine: vi.fn(), onSave: async () => {}, onReload: reload, onClose: close })));
+  const row = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label') === `${m.scheduled_machine()}: casa`)!;
+  expect(row.disabled).toBe(true);
+  expect(host.textContent).toContain(m.scheduled_machine_fixed());
+});
+
+it('tarefa nova: trocar a máquina limpa o destino, lista as sessões da outra e salva lá', async () => {
+  useServers.setState({ servers: [server, other], activeId: server.id });
+  const saved: Array<{ server: string; input: ScheduledTaskInput }> = [];
+  function Host() {
+    const [current, setCurrent] = useState<typeof server>(server);
+    return createElement(TaskEditor, { server: current, timezone: 'America/Sao_Paulo', machines: [{ id: 's', label: 'casa' }, { id: 'o', label: 'outra-maquina' }],
+      onMachine: (id) => setCurrent(id === other.id ? other : server), onSave: async (input) => { saved.push({ server: current.id, input }); }, onReload: reload, onClose: close });
+  }
+  await act(async () => root.render(createElement(Host)));
+  await act(async () => {
+    for (const [label, value] of [[m.scheduled_name(), 'tarefa'], [m.scheduled_prompt(), 'pedido']]) {
+      const field = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${label}"]`)!;
+      field.value = value; field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  await pick(m.scheduled_where(), m.scheduled_target_session());
+  await pick(m.scheduled_session(), 'destino');
+  expect(rowLabel(m.scheduled_session())).toBe(`${m.scheduled_session()}: destino`);
+  await pick(m.scheduled_machine(), 'outra-maquina');
+  expect(rowLabel(m.scheduled_machine())).toBe(`${m.scheduled_machine()}: outra-maquina`);
+  expect(rowLabel(m.scheduled_session())).toBe(`${m.scheduled_session()}: ${m.scheduled_select_session()}`);
+  expect(fetchMock.mock.calls.map(([url]) => String(url))).toContain('https://other.test/api/sessions');
+  await pick(m.scheduled_session(), 'remota');
+  await act(async () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === m.scheduled_create())!.click());
+  expect(saved).toEqual([{ server: 'o', input: expect.objectContaining({ name: 'tarefa', prompt: 'pedido', target: { kind: 'session', name: 'remota' } }) }]);
 });

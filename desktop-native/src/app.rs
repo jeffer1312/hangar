@@ -14,7 +14,7 @@ mod activity;
 mod session_tabs;
 mod manual_order;
 mod row_pieces;
-pub(crate) use row_pieces::flash_look;
+pub(crate) use row_pieces::{flash_look, scheduled_badge};
 mod tab_preview;
 mod backdrop;
 mod baton;
@@ -132,7 +132,7 @@ pub(crate) use create::{base_button, base_row, menu_row_marked, mode_menu, mode_
 pub(crate) use placement::reason_text as placement_reason_text;
 pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thread as ReviewThread,
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
-pub(crate) use scheduled::{row_frame as scheduled_row_frame, row_text as scheduled_row_text};
+pub(crate) use scheduled::{machine_filter_button as scheduled_machine_filter, machine_label as scheduled_machine_label, row_frame as scheduled_row_frame, row_text as scheduled_row_text};
 pub(crate) use status::parts as status_parts;
 pub(crate) use company_inbox::company_invites_icon;
 pub(crate) use pair_access::{level_chip as pair_level_chip, level_popover as pair_level_popover, request_band as pair_request_band};
@@ -147,7 +147,7 @@ pub(crate) use viewer::{STRIP_THUMB, play_badge, show_in_chat_button, strip_day,
     viewer_stage, viewer_title};
 pub(crate) use media_panel::{media_cell, media_cell_side, media_day_title, media_filter_chip, media_filter_row, media_grid_row, media_section_tabs};
 pub(crate) use machines::{Consent, ConsentChoice, TELEMETRY_B_SCOPE, consent_row, telemetry_doc_row};
-pub(crate) use settings::{memory_dream, news_group_heading, news_kind_icon, news_kind_pill, news_markdown_block, setting_row, settings_box};
+pub(crate) use settings::{memory_dream, news_group_heading, news_kind_icon, news_kind_pill, news_markdown_block, setting_row, settings_alert_banner, settings_box};
 pub(crate) use plugins::{plugin_meta, plugin_name, plugin_switch, plugin_update_button, reopen_notice as plugins_reopen_notice,
     row_box as plugin_row_box, text_block as plugin_text_block};
 pub(crate) use accounts::{AgyTermsAction, AgyTermsStage, agy_terms_buttons, agy_terms_panel, CLIPROXY_INSTALL_ITEMS, CliproxyBrand, CliproxyItem, cliproxy_account_row, cliproxy_default_name, cliproxy_fast_field,
@@ -8916,6 +8916,7 @@ impl Hangar {
         let state = conversation_row_state(&session, outcome, queued);
         let mut status_label = tr(&format!("sidebar_state_{state}"));
         if session.asleep { status_label.push_str(&format!(" · {}", tr_shared("session_asleep_badge", &[]))); }
+        if let Some(mark) = &session.scheduled { status_label.push_str(&format!(" · {}", row_pieces::scheduled_text(mark))); }
         if let Some(parent) = &session.orphaned_from { status_label.push_str(&format!(" · {}", orphan_label(parent))); }
         let label = self.session_number_label(&target,
             match folder_name(&session) { Some(folder) => format!("{name} · {folder} · {status_label}"), None => format!("{name} · {status_label}") });
@@ -8964,6 +8965,7 @@ impl Hangar {
                 .child(format!("? {}", session.pending_questions))))
             .when(session.tracked == Some(false), |el| el.child(badge(tr("untracked_badge"), theme::muted())))
             .when(session.asleep, |el| el.child(badge(tr_shared("session_asleep_badge", &[]), theme::muted())))
+            .when_some(session.scheduled.as_ref(), |el, mark| el.child(row_pieces::scheduled_badge(format!("conversation-scheduled-{row_key}"), mark)))
             .when(session.orq(), |el| el.child(badge(tr_shared("orq_row_badge", &[]), theme::muted())))
             .when_some(session.owner.clone(), |el, owner| el.child(badge(format!("👤 {owner}"), theme::muted())))
             .children(pair_badges(&session))
@@ -9127,6 +9129,9 @@ impl Hangar {
             .child(chrome::no_terminal_mark(12., theme::muted()))));
         let mut badges: Vec<AnyElement> = Vec::new();
         if session.asleep { badges.push(badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()); }
+        if let Some(mark) = &session.scheduled {
+            badges.push(popup::anchor(row_pieces::scheduled_badge(format!("row-scheduled-{row_key}"), mark), crate::tour::anchors::SCHEDULED_BADGE).into_any_element());
+        }
         if session.orq() { badges.push(badge(tr_shared("orq_row_badge", &[]), theme::muted()).into_any_element()); }
         if session.shared {
             badges.push(div().id(SharedString::from(format!("row-shared-{row_key}"))).flex_shrink_0().flex()
@@ -9195,6 +9200,7 @@ impl Hangar {
         if let Some(label) = &agent_label { spoken.push(label.clone()); }
         spoken.push(state_label);
         if session.asleep { spoken.push(tr_shared("session_asleep_badge", &[])); }
+        if let Some(mark) = &session.scheduled { spoken.push(row_pieces::scheduled_text(mark)); }
         if let Some(parent) = &session.orphaned_from { spoken.push(orphan_label(parent)); }
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }

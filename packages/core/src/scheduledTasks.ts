@@ -20,7 +20,8 @@ const taskPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
 export const getScheduledTasks = (server: Server) => apiFetchForServer<ScheduledTasksList>(server, root);
 /** `request_id` repetido devolve a tarefa já criada: a nova tentativa após resposta perdida não duplica. */
 export const createScheduledTask = (server: Server, input: ScheduledTaskInput & { request_id?: string }) => apiFetchForServer<ScheduledTask>(server, root, { method: 'POST', body: JSON.stringify(input) });
-export const updateScheduledTask = (server: Server, id: string, revision: number, input: ScheduledTaskInput) => apiFetchForServer<ScheduledTask>(server, taskPath(id), { method: 'PUT', body: JSON.stringify({ ...input, revision }) });
+// Sem `target`, vale o destino gravado agora: a execução pode tê-lo seguido sem subir a revisão.
+export const updateScheduledTask = (server: Server, id: string, revision: number, input: Omit<ScheduledTaskInput, 'target'> & Partial<Pick<ScheduledTaskInput, 'target'>>) => apiFetchForServer<ScheduledTask>(server, taskPath(id), { method: 'PUT', body: JSON.stringify({ ...input, revision }) });
 export const setScheduledTaskEnabled = (server: Server, id: string, revision: number, enabled: boolean) => apiFetchForServer<ScheduledTask>(server, `${taskPath(id)}/enabled`, { method: 'PATCH', body: JSON.stringify({ enabled, revision }) });
 export const runScheduledTask = (server: Server, id: string) => apiFetchForServer<{ ok: true }>(server, `${taskPath(id)}/run`, { method: 'POST' });
 export const deleteScheduledTask = (server: Server, id: string, revision: number) => apiFetchForServer<void>(server, `${taskPath(id)}?revision=${revision}`, { method: 'DELETE' });
@@ -65,6 +66,15 @@ export function taskDateParts(instant: string, timezone: string): { date: string
   const parts = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(instant));
   const part = (kind: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === kind)!.value;
   return { date: `${part('day')}/${part('month')}/${part('year')}`, time: `${part('hour')}:${part('minute')}` };
+}
+
+/** Hora curta da marca na linha: `HH:mm` no mesmo dia de `now`, senão `dd/MM HH:mm`; sem horário válido, `null`. */
+export function scheduledBadgeTime(nextRunAt: string | null | undefined, now = Date.now(), timezone?: string): string | null {
+  const at = nextRunAt ? Date.parse(nextRunAt) : NaN;
+  if (!Number.isFinite(at)) return null;
+  const tz = timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const next = taskDateParts(new Date(at).toISOString(), tz);
+  return next.date === taskDateParts(new Date(now).toISOString(), tz).date ? next.time : `${next.date.slice(0, 5)} ${next.time}`;
 }
 
 export function taskDateToInstant(date: string, time: string, timezone: string): string | null {

@@ -25,9 +25,11 @@ const validations: Record<TaskValidation, () => string> = { name: m.scheduled_in
   date: m.scheduled_invalid_date, folder: m.scheduled_invalid_folder, session: m.scheduled_select_session };
 
 type Accounts = Array<{ id: string; label: string; disabled?: boolean }>;
-export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, clockOffset = 0 }: {
+type Machine = { id: string; label: string; disabled?: boolean };
+/** `machines` e `onMachine`: só a tarefa nova escolhe a máquina; a existente fica na dela. */
+export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, clockOffset = 0, machines = [], onMachine }: {
   server: Server; timezone: string; task?: ScheduledTask; onSave: (input: ScheduledTaskInput) => Promise<void>;
-  onClose: () => void; onReload: () => Promise<void>; clockOffset?: number;
+  onClose: () => void; onReload: () => Promise<void>; clockOffset?: number; machines?: Machine[]; onMachine?: (id: string) => void;
 }) {
   const c = useSettingsColors();
   const navigation = useNavigation();
@@ -123,12 +125,27 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
   });
   // Conta e modelo só existem no provedor mostrado: escolher um fixa esse provedor.
   const pinProvider = (value: string): Partial<TaskLaunch> => value && !launch.provider ? { provider } : {};
+  // Destino, pasta e catálogo são da máquina: outra máquina começa o destino do zero.
+  const pickMachine = (id: string) => {
+    if (id === server.id || lock.current) return;
+    onMachine?.(id);
+    setTarget(target.kind === 'new' ? { kind: 'new', launch: {}, worktree: false } : { kind: 'session', name: '' });
+    setLaunch({}); setWorktree(false); setBase(''); setServerProvider(null); setFolderOpen(false);
+    setSessions([]); setModels([]); setAccounts([]); setProbe({}); setDefaultModel('');
+    setDirty(true); setError('');
+  };
+  const machineLabel = machines.find((x) => x.id === server.id)?.label ?? server.label;
   const accountValue = provider === 'claude' ? launch.config_dir ?? '' : launch.codex_account ?? '';
   const modelValue = (model: ModelOption) => model.provider ? `${model.provider}/${model.id}` : model.id;
   const choices = taskWeekdays();
   return <KeyboardAvoidingView behavior="padding" automaticOffset style={{ flex: 1 }}><Pagina>
     <Stack.Screen options={{ title: task ? m.scheduled_edit() : m.scheduled_new(), headerLeft: () => <HeaderBack onPress={close} /> }} />
-    <MachineHelp>{m.scheduled_runs_on({ server: server.label })}</MachineHelp>
+    <MachineGroup>{task || !onMachine
+      ? <SettingRow icon="Server" label={m.scheduled_machine()} value={machineLabel} disabled />
+      : <SettingRow icon="Server" label={m.scheduled_machine()} value={machineLabel} disabled={busy}
+        actions={machines.map((x) => ({ id: x.id, title: x.label, state: x.id === server.id ? 'on' as const : 'off' as const, attributes: { disabled: x.disabled } }))} onAction={pickMachine} />}
+    </MachineGroup>
+    {task ? <MachineHelp>{m.scheduled_machine_fixed()}</MachineHelp> : null}
     <MachineHelp>{m.scheduled_timezone({ timezone })}</MachineHelp>
     <MachineGroup>
       <MachineField label={m.scheduled_name()} value={name} onChangeText={change(setName)} placeholder={m.scheduled_name_hint()} stacked maxLength={100} editable={!busy} returnKeyType="next" />

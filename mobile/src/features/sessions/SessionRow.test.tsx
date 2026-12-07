@@ -87,7 +87,7 @@ import { useUnistyles } from 'react-native-unistyles';
 import { SessionRow } from './SessionRow';
 import { clearKeptRowSummaries, trackSessionSummaries } from './keptSummary';
 import { useRowOptions } from '../../stores/rowOptions';
-import { ROW_OPTIONS, type RowOption } from '@hangar/core';
+import { ROW_OPTIONS, scheduledBadgeTime, type RowOption } from '@hangar/core';
 import * as msg from '@hangar/core/src/paraglide/messages';
 import { HANGAR_MARK_ARCS } from '../../ui/HangarMark';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
@@ -464,6 +464,29 @@ describe('SessionRow', () => {
     expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename delete');
     expect(container.querySelector('[aria-label="sessao_excluir_curto"]')).toBeNull();
     act(() => root.unmount());
+  });
+
+  it('tarefa agendada: selo com a hora, rótulo para o leitor de tela e item que abre as tarefas', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2027-03-10T12:00:00Z'));
+    try {
+      const onScheduled = vi.fn();
+      const at = '2027-03-11T15:00:00Z';
+      const time = scheduledBadgeTime(at)!;
+      const { container, root } = await render({ ...base, name: 'api', provider: 'claude', scheduled: { task: 't1', name: 'Resumo', next_run_at: at } }, { onScheduled });
+      expect(time).toMatch(/^\d{2}\/\d{2} \d{2}:\d{2}$/);
+      expect(container.textContent).toContain(time);
+      expect(container.querySelector('button[aria-label^="api,"]')?.getAttribute('aria-label')).toContain(msg.scheduled_row_badge_next({ name: 'Resumo', time }));
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename scheduled delete');
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="scheduled"]')!.click(); });
+      expect(onScheduled).toHaveBeenCalledWith(expect.objectContaining({ name: 'api' }));
+      act(() => root.unmount());
+      // Sem próxima execução fica só o ícone; sem dono da sessão, o menu não oferece a tela.
+      const paused = await render({ ...base, name: 'api', provider: 'claude', scheduled: { task: 't1', name: 'Resumo', next_run_at: null } });
+      expect(paused.container.querySelector('button[aria-label^="api,"]')?.getAttribute('aria-label')).toContain(msg.scheduled_row_badge({ name: 'Resumo' }));
+      expect(paused.container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('rename delete');
+      act(() => paused.root.unmount());
+    } finally { vi.useRealTimers(); }
   });
 
   it('interruptor das telas desligado, sem revisão do conector: o menu ainda abre a folha', async () => {
