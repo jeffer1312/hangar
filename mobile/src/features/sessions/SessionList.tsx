@@ -58,6 +58,7 @@ import { OutboxRequests } from '../whatsapp/OutboxRequests';
 import { useNoticeClock } from './useNoticeClock';
 import { RenameSheet } from './RenameSheet';
 import { WorktreeSheet } from '../worktrees/WorktreeSheet';
+import { moveMachines } from '../machineMove/machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
 import { anchorsScrolled, reportTourAction, setHomeRows } from '../tour/anchors';
@@ -171,6 +172,12 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     onClose();
     router.push(`/s/${s.serverId}/${s.name}/git` as never);
   }, [router, onClose]);
+  const abrirMudanca = useCallback((s: AggSession) => {
+    onClose();
+    router.push(`/s/${encodeURIComponent(s.serverId)}/${encodeURIComponent(s.name)}/machine-move` as never);
+  }, [router, onClose]);
+  // Mudar de máquina pede outra máquina do dono no app.
+  const temOutraMaquina = useMemo(() => moveMachines(savedTodos).length > 1, [savedTodos]);
   // O chip da revisão decide pelo celular, sem abrir a conversa.
   const openReview = useCallback((s: AggSession) => {
     onClose();
@@ -750,6 +757,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               mostrarServidor={todos.length > 1 && (modo !== 'server' || section.id.startsWith('state:') || item.serverId !== section.id)}
               onPress={abrir}
               onGit={abrirGit}
+              onMachineMove={temOutraMaquina && proprios.has(item.serverId) && !item.outside ? abrirMudanca : undefined}
               onWorkReview={proprios.has(item.serverId) && !item.outside ? openReview : undefined}
               onExcluir={excluir}
               onRenomear={setRenomeando}

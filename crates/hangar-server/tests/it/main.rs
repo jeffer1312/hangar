@@ -48,6 +48,9 @@ mod groups_routes;
 #[cfg(unix)]
 mod groups_support;
 mod groups_sweep;
+mod machine_move_groups;
+mod machine_move_incoming;
+mod machine_move_outgoing;
 #[cfg(unix)]
 mod mcp;
 mod mods_actor;

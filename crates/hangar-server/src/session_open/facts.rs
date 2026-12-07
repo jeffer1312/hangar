@@ -26,6 +26,8 @@ pub struct LocalFacts {
     mux: crate::list::mux::Mux,
     procs: std::sync::Arc<dyn ProcessView>,
     serverless: bool,
+    /// A mudança de máquina que abre agora: a reserva do nome por ela não conta contra ela mesma.
+    machine_move_in: Option<String>,
 }
 
 impl LocalFacts {
@@ -40,7 +42,13 @@ impl LocalFacts {
 
     fn with_service(accounts: AccountService, runtime: tokio::runtime::Handle) -> Self {
         Self { accounts, runtime, models: Default::default(), slots: tokio::sync::Semaphore::new(4),
-            mux: Default::default(), procs: std::sync::Arc::new(SystemProcs::default()), serverless: false }
+            mux: Default::default(), procs: std::sync::Arc::new(SystemProcs::default()), serverless: false, machine_move_in: None }
+    }
+
+    /// A abertura da mudança de máquina `id`, que já segura o nome pela própria reserva.
+    pub(crate) fn moving_in(mut self, id: &str) -> Self {
+        self.machine_move_in = Some(id.to_owned());
+        self
     }
 
     /// O comando do terminal com o servidor fora: ninguém limpa o que a sessão antiga deixou no nome.
@@ -554,6 +562,7 @@ impl OpenFacts for LocalFacts {
 
     fn name_in_use(&self, name: &str) -> Result<bool, OpenError> {
         if super::orphans::holds(name) { return Ok(true); }
+        if crate::machine_move::incoming::reserves(&self.env().home, name, self.machine_move_in.as_deref()) { return Ok(true); }
         if self.headless_sidecar(name).exists() || self.codex_sidecar(name).exists() || self.antigravity_sidecar(name).exists() { return Ok(true); }
         // Sem resposta do multiplexador o nome não está livre: só a ausência conhecida (sem servidor ou
         // sem o programa) é "nenhum pane".

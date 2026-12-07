@@ -53,6 +53,7 @@ mod image_reveal;
 mod linked_children;
 mod lettered_answers;
 mod limit_switch;
+mod machine_move;
 mod kimi_permissions;
 mod rename_suggestion;
 mod row_layout;
@@ -181,6 +182,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "cartao-em-chips" => Some(context_chips::render),
         "temas-prontos" => Some(ready_themes::render),
         "webhooks-connect" => Some(webhooks_connect::render),
+        "continuar-em-outra-maquina" => Some(machine_move::render),
         _ => None,
     }
 }
