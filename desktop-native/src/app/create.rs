@@ -783,7 +783,7 @@ pub(in crate::app) struct NewSession {
     /// Etiquetas por máquina, cópia do evento `tags` que o app guarda: a pílula e os menus mostram a mesma marca das abas.
     pub(in crate::app) tags: HashMap<String, super::tags::Event>,
     /// Pastas das sessões desta máquina, da mais recente, vindas da lista que a janela já recebe.
-    pub(in crate::app) recent: Vec<String>,
+    pub(in crate::app) recent: Vec<recents::RecentCwd>,
     /// Repositórios com worktrees desta máquina: as cópias no menu de pasta e as recentes dobradas no repositório.
     repos: Remote<Vec<super::worktrees::WorktreeRepo>>,
     /// Repositórios com as cópias abertas no menu de pasta, e com as já mescladas à mostra.
@@ -1336,9 +1336,21 @@ impl NewSession {
         self.scan_dir(path, cx);
     }
 
+    /// A raiz autorizada mais específica que contém `path`.
+    fn root_for(&self, path: &str) -> Option<Root> {
+        recents::root_containing(self.roots.ok()?, path).cloned()
+    }
+
     /// Escolher a pasta lê as sessões: o nome sugerido não pode repetir, e a pasta com sessão ganha o aviso.
     fn pick(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating { return; }
+        // Recentes, bastão ou seletor podem apontar para outra raiz: `branches` e `git` exigem a raiz que contém a pasta.
+        if path != NO_PROJECT_CWD
+            && let Some(root) = self.root_for(&path)
+            && self.root.as_ref().is_none_or(|r| r.path != root.path)
+        {
+            self.open_root(root, false, window, cx);
+        }
         self.scheduled_touch(&["cwd"]);
         // A escolhida vira a realçada: um realce velho de antes da escolha não rouba o Enter seguinte.
         (self.folder_active, self.picked, self.error, self.same_folder) = (Some(path.clone()), Some(path), None, false);
@@ -1592,10 +1604,9 @@ impl NewSession {
     }
 
     fn apply_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(roots) = self.roots.ok() else { return };
+        if self.roots.ok().is_none() { return; }
         let Some((folder, existing)) = self.preset.take() else { return };
-        let inside = |root: &str| super::worktrees::inside(&folder, root);
-        let Some(root) = roots.iter().filter(|r| inside(&r.path)).max_by_key(|r| r.path.len()).cloned() else {
+        let Some(root) = self.root_for(&folder) else {
             self.error = Some(format!("{} {folder}", tr("create_roots_failed")));
             cx.notify();
             return;
@@ -1891,8 +1902,18 @@ impl NewSession {
                 }
                 let list = self.roots.ok().cloned().unwrap_or_default();
                 self.root_scans = list.iter().cloned().map(|root| RootScan { root, scan: Remote::default() }).collect();
-                // As raízes podem chegar depois do clique em "Sem projeto": a escolha da pessoa fica.
-                if let Some(root) = list.iter().find(|r| Some(&r.path) == last.as_ref()).or(list.first()).cloned() { self.open_root(root, !self.no_project(), window, cx); }
+                // As raízes podem chegar depois de "Sem projeto" ou de uma pasta já escolhida (bastão/clique): a escolha fica.
+                let already_picked = self.picked.as_deref().filter(|p| *p != NO_PROJECT_CWD).map(str::to_owned);
+                let preferred = already_picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned()
+                    .or_else(|| list.iter().find(|r| Some(&r.path) == last.as_ref()).cloned())
+                    .or_else(|| list.first().cloned());
+                if let Some(root) = preferred {
+                    self.open_root(root, self.picked.is_none(), window, cx);
+                    if already_picked.is_some() {
+                        self.reset_git();
+                        self.load_branches(window, cx);
+                    }
+                }
                 self.apply_preset(window, cx);
                 self.refilter(cx);
             }
@@ -3065,9 +3086,10 @@ impl NewSession {
     /// As últimas pastas usadas nesta máquina, entre o título e o compositor: um clique escolhe a pasta, como o menu dela.
     fn recent_folders(&self) -> Vec<String> {
         if self.baton.is_some() || self.scheduled { return Vec::new(); }
+        let Some(roots) = self.roots.ok() else { return Vec::new(); };
         let repos = self.repos.ok().map(Vec::as_slice).unwrap_or_default();
         let picked = self.picked.as_deref().filter(|p| *p != NO_PROJECT_CWD);
-        recents::recent_projects(&self.recent, repos, picked, 4)
+        recents::recent_projects(&self.recent, repos, Some(roots), picked, 4)
     }
 
     /// Há recentes a mostrar e elas cabem: o mesmo teste que decide se a linha é desenhada.

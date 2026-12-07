@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import type { FsEntry, WorktreeRepo, WorktreeStatus } from '@hangar/core';
-import { groupFolders, recentCwds, recentProjects } from './folderGroups';
+import { groupFolders, recentCwds, recentProjects, recentWorktreeCwds } from './folderGroups';
 
 const dir = (name: string, mtime: number): FsEntry => ({ name, path: `/p/${name}`, is_git: true, has_claude_md: false, mtime });
 const wt = (name: string, extra: Partial<WorktreeStatus> = {}): WorktreeStatus => ({
@@ -45,4 +45,20 @@ it('a pasta pessoal não entra nas recentes, em nenhuma das grafias do servidor'
 it('recentes: worktree conhecida vira o repositório, e a pasta escolhida sai da lista', () => {
   const repos: WorktreeRepo[] = [{ repo: '/p/hangar', worktrees: [wt('hangar-menu')] }];
   expect(recentProjects(['/p/hangar-menu', '/p/hangar', '/p/forge', '/p/web', '/p/api'], repos, '/p/forge', 3)).toEqual(['/p/hangar', '/p/web', '/p/api']);
+});
+
+it('recentes: subpasta de worktree dobra para o repo principal, e worktree apagada ou não resolvida fica de fora', () => {
+  const repos: WorktreeRepo[] = [{ repo: '/p/hangar', worktrees: [wt('hangar-menu')] }];
+  const sessions = [
+    { cwd: '/p/hangar-menu/frontend', last_activity: 5, worktree: true, worktree_path: '/p/hangar-menu' },
+    { cwd: '/p/hangar-apagada', last_activity: 4, worktree_gone: true, worktree_path: '/p/hangar-apagada' },
+    // Sessão aberta no principal cujo agente entrou numa worktree: o cwd segue sendo o principal.
+    { cwd: '/p/outro', last_activity: 3, worktree: true, worktree_gone: true, worktree_path: '/w/outro-tmp' },
+  ];
+  const cwds = recentCwds(sessions, Infinity);
+  const worktrees = recentWorktreeCwds(sessions);
+  expect(worktrees).toEqual(['/p/hangar-menu/frontend', '/p/hangar-apagada']);
+  expect(recentProjects(cwds, repos, null, 3, worktrees)).toEqual(['/p/hangar', '/p/outro']);
+  // Enquanto `/api/worktrees` ainda não chegou, worktrees não vazam como pastas cruas.
+  expect(recentProjects(cwds, [], null, 3, worktrees)).toEqual(['/p/outro']);
 });

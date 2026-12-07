@@ -28,15 +28,25 @@ export function groupFolders(entries: FsEntry[], repos: WorktreeRepo[]): FolderR
   return [...rows.values()].sort((a, b) => latest.get(b)! - latest.get(a)!);
 }
 
+const insidePath = (path: string, parent: string) => pickFolderRoot([{ path: parent }], path) !== null;
+
 // Mesma pasta com outra grafia (barra final, `\`, letra da unidade).
-export const samePath = (a: string, b: string) => pickFolderRoot([{ path: a }], b) !== null && pickFolderRoot([{ path: b }], a) !== null;
+export const samePath = (a: string, b: string) => insidePath(b, a) && insidePath(a, b);
 
 // Pastas das sessões da máquina, da usada por último para trás, sem repetir; a pessoal (`~`) fica de fora.
 // A pasta pessoal é o "sem projeto": o servidor às vezes devolve o caminho inteiro em vez de `~`.
 const HOME_DIR = /^(?:~|\/root|\/home\/[^/]+|\/Users\/[^/]+|[A-Za-z]:[\\/]Users[\\/][^\\/]+)[\\/]?$/;
 export const isHomeDir = (cwd: string): boolean => HOME_DIR.test(cwd.trim());
 
-export function recentCwds(sessions: readonly { cwd?: string; last_activity?: number | null }[] | undefined, limit: number): string[] {
+type RecentSession = {
+  cwd?: string;
+  last_activity?: number | null;
+  worktree?: boolean | null;
+  worktree_path?: string | null;
+  worktree_gone?: boolean | null;
+};
+
+export function recentCwds(sessions: readonly RecentSession[] | undefined, limit: number): string[] {
   const out: string[] = [];
   const ordered = [...(sessions ?? [])].sort((a, b) => (b.last_activity ?? 0) - (a.last_activity ?? 0));
   for (const s of ordered) {
@@ -48,11 +58,41 @@ export function recentCwds(sessions: readonly { cwd?: string; last_activity?: nu
   return out;
 }
 
+// Pastas cujo próprio `cwd` é uma worktree (viva ou apagada), não o repo principal de onde o agente saiu.
+export function recentWorktreeCwds(sessions: readonly RecentSession[] | undefined): string[] {
+  const out: string[] = [];
+  for (const s of sessions ?? []) {
+    const cwd = s.cwd?.trim();
+    if (!cwd || isHomeDir(cwd)) continue;
+    const isWorktree = (s.worktree === true || s.worktree_gone === true)
+      && (!s.worktree_path || insidePath(cwd, s.worktree_path));
+    if (isWorktree && !out.some((p) => samePath(p, cwd))) out.push(cwd);
+  }
+  return out;
+}
+
 // Worktree conhecida conta como o repositório dela: a worktree some depois do merge, o projeto fica.
-export function recentProjects(cwds: readonly string[], repos: readonly WorktreeRepo[], exclude: string | null, limit: number): string[] {
+// Worktree sem repositório conhecido (apagada ou ainda fora de `/api/worktrees`) fica de fora.
+export function recentProjects(
+  cwds: readonly string[],
+  repos: readonly WorktreeRepo[],
+  exclude: string | null,
+  limit: number,
+  worktreeCwds: readonly string[] = [],
+): string[] {
   const out: string[] = [];
   for (const cwd of cwds) {
-    const project = repos.flatMap((r) => r.worktrees).find((w) => samePath(w.path, cwd))?.repo ?? cwd;
+    let mapped: string | undefined;
+    let bestLen = -1;
+    for (const r of repos) {
+      for (const w of r.worktrees) {
+        if (!insidePath(cwd, w.path)) continue;
+        const len = w.path.replace(/[\\/]+$/, '').length;
+        if (len > bestLen) { bestLen = len; mapped = r.repo; }
+      }
+    }
+    if (!mapped && worktreeCwds.some((w) => samePath(w, cwd))) continue;
+    const project = mapped ?? cwd;
     if ((exclude && samePath(project, exclude)) || out.some((p) => samePath(p, project))) continue;
     out.push(project);
     if (out.length >= limit) break;

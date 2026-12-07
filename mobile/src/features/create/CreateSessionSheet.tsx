@@ -34,7 +34,7 @@ import { autoSessionName, NO_PROJECT_CWD, type NewConversationInput } from '../.
 import { CwdPicker } from './CwdPicker';
 import { MachineMenu, MachineTile } from './MachineMenu';
 import { isDemoUrl } from '../../net/demo';
-import { recentCwds, recentProjects, samePath } from './folderGroups';
+import { recentCwds, recentProjects, recentWorktreeCwds, samePath } from './folderGroups';
 import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
 import { ProviderLogoTabs, ProviderTrack } from './ProviderChoice';
@@ -1375,7 +1375,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // Atalho, não essencial: sem lista ainda (carregando, falha) a linha só não aparece. Só as pastas
   // mudam o resultado, então a lista ao vivo não redesenha a tela a cada evento.
   const lastCwds = useSessions(useShallow((s) => recentCwds(s.byServerRecord?.[active.id], Infinity)));
-  const recents = active.invite ? [] : recentProjects(lastCwds, repos, picked, 3);
+  const worktreeCwds = useSessions(useShallow((s) => recentWorktreeCwds(s.byServerRecord?.[active.id])));
+  const recents = active.invite ? [] : recentProjects(lastCwds, repos, picked, 3, worktreeCwds);
   const pickRecent = (path: string) => {
     void pickByHand(path);
     const generation = pickGeneration.current;
