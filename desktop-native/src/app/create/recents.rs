@@ -43,7 +43,7 @@ pub(in crate::app) fn recent_cwds(sessions: &[SessionInfo]) -> Vec<RecentCwd> {
         if is_home_dir(cwd) { continue; }
         // Só marca quando o próprio `cwd` está na worktree (e não no repo principal de onde o agente saiu para ela).
         let worktree = (session.worktree == Some(true) || session.worktree_gone)
-            && session.worktree_path.as_deref().is_none_or(|w| inside(cwd, w));
+            && session.worktree_path.as_deref().map(str::trim).filter(|w| !w.is_empty()).is_none_or(|w| inside(cwd, w));
         if let Some(existing) = out.iter_mut().find(|p| same_path(&p.path, cwd)) {
             existing.worktree |= worktree;
             continue;
@@ -185,10 +185,14 @@ mod tests {
             Root { name: "promedico".into(), path: "/home/u/promedico".into() },
             Root { name: "projetos".into(), path: "/home/u/Projetos".into() },
             Root { name: "sub".into(), path: "/home/u/Projetos/hangar".into() },
+            Root { name: "win".into(), path: "C:\\Projetos".into() },
         ];
         assert_eq!(root_containing(&roots, "/home/u/Projetos/preunioes").map(|r| r.path.as_str()), Some("/home/u/Projetos"));
         assert_eq!(root_containing(&roots, "/home/u/Projetos/hangar/crates").map(|r| r.path.as_str()), Some("/home/u/Projetos/hangar"));
+        assert_eq!(root_containing(&roots, "c:/projetos/hangar").map(|r| r.path.as_str()), Some("C:\\Projetos"));
         assert!(root_containing(&roots, "/home/u/.codex/worktrees/ab/hangar").is_none());
+        assert!(!inside("/home/u/Projetos", "") && !inside("", "/home/u/Projetos"));
+        assert!(same_path("C:\\Projetos\\Hangar\\", "c:/projetos/hangar"));
     }
 
     #[test]

@@ -64,8 +64,9 @@ export function recentWorktreeCwds(sessions: readonly RecentSession[] | undefine
   for (const s of sessions ?? []) {
     const cwd = s.cwd?.trim();
     if (!cwd || isHomeDir(cwd)) continue;
+    const wtPath = s.worktree_path?.trim();
     const isWorktree = (s.worktree === true || s.worktree_gone === true)
-      && (!s.worktree_path || insidePath(cwd, s.worktree_path));
+      && (!wtPath || insidePath(cwd, wtPath));
     if (isWorktree && !out.some((p) => samePath(p, cwd))) out.push(cwd);
   }
   return out;

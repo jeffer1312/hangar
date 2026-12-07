@@ -1344,10 +1344,10 @@ impl NewSession {
     /// Escolher a pasta lê as sessões: o nome sugerido não pode repetir, e a pasta com sessão ganha o aviso.
     fn pick(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating { return; }
-        // Recentes, bastão ou seletor podem apontar para outra raiz: `branches` e `git` exigem a raiz que contém a pasta.
+        // Recentes, bastão ou seletor podem apontar para outra raiz: só troca quando a raiz atual não contém a pasta.
         if path != NO_PROJECT_CWD
+            && self.root.as_ref().is_none_or(|r| !super::worktrees::inside(&path, &r.path))
             && let Some(root) = self.root_for(&path)
-            && self.root.as_ref().is_none_or(|r| r.path != root.path)
         {
             self.open_root(root, false, window, cx);
         }
@@ -1904,12 +1904,13 @@ impl NewSession {
                 self.root_scans = list.iter().cloned().map(|root| RootScan { root, scan: Remote::default() }).collect();
                 // As raízes podem chegar depois de "Sem projeto" ou de uma pasta já escolhida (bastão/clique): a escolha fica.
                 let already_picked = self.picked.as_deref().filter(|p| *p != NO_PROJECT_CWD).map(str::to_owned);
-                let preferred = already_picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned()
+                let matched = already_picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned();
+                let preferred = matched.clone()
                     .or_else(|| list.iter().find(|r| Some(&r.path) == last.as_ref()).cloned())
                     .or_else(|| list.first().cloned());
                 if let Some(root) = preferred {
                     self.open_root(root, self.picked.is_none(), window, cx);
-                    if already_picked.is_some() {
+                    if matched.is_some() {
                         self.reset_git();
                         self.load_branches(window, cx);
                     }

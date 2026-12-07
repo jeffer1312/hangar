@@ -51,7 +51,7 @@ it('recentes: subpasta de worktree dobra para o repo principal, e worktree apaga
   const repos: WorktreeRepo[] = [{ repo: '/p/hangar', worktrees: [wt('hangar-menu')] }];
   const sessions = [
     { cwd: '/p/hangar-menu/frontend', last_activity: 5, worktree: true, worktree_path: '/p/hangar-menu' },
-    { cwd: '/p/hangar-apagada', last_activity: 4, worktree_gone: true, worktree_path: '/p/hangar-apagada' },
+    { cwd: '/p/hangar-apagada', last_activity: 4, worktree_gone: true, worktree_path: ' ' },
     // Sessão aberta no principal cujo agente entrou numa worktree: o cwd segue sendo o principal.
     { cwd: '/p/outro', last_activity: 3, worktree: true, worktree_gone: true, worktree_path: '/w/outro-tmp' },
   ];
