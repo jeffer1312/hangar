@@ -179,3 +179,12 @@ impl Error {
         }
     }
 }
+
+/// O `/clear` agendado troca a conversa a cada execução: o vínculo fica só na vida da sessão.
+pub(crate) fn unbind_clear(input: &mut TaskInput) {
+    if input.prompt.split_whitespace().next() == Some("/clear")
+        && let Target::Session { conversation, .. } = &mut input.target
+    {
+        *conversation = None;
+    }
+}

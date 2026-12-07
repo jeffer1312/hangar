@@ -362,7 +362,7 @@ impl Store {
                 return Ok(false);
             }
             task.input.target = to;
-            crate::engine::unbind_clear(&mut task.input);
+            crate::model::unbind_clear(&mut task.input);
             validate(&task.input)?;
             write(tx, &task)?;
             Ok(true)

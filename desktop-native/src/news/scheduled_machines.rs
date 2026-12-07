@@ -1,6 +1,6 @@
 //! `tarefas-de-todas-as-maquinas`: a lista junta as tarefas das máquinas ligadas, o filtro escolhe uma e a que não respondeu ganha aviso.
 
-use std::{cell::Cell, time::{Duration, Instant}};
+use std::time::Instant;
 use gpui_kit::{assets::IconName, component::switch::Switch, prelude::FluentBuilder, *};
 use crate::{app, i18n::tr_shared, theme};
 
@@ -22,21 +22,9 @@ fn until_next_step(t: f32) -> f32 {
     [FILTER, OFFLINE, CYCLE].into_iter().filter(|b| *b > t).fold(CYCLE, f32::min) - t
 }
 
-thread_local! {
-    /// O redesenho já marcado: cada render só marca outro se o dele cair antes.
-    static NEXT_REPAINT: Cell<Option<Instant>> = const { Cell::new(None) };
-}
-
 /// Redesenha a janela no próximo degrau. Só é marcado enquanto a animação é desenhada: fechou o modal, para.
 fn schedule_repaint(t: f32, window: &mut Window, cx: &mut App) {
-    // Margem para o timer não acordar um pouco antes do degrau e desenhar o quadro velho.
-    let at = Instant::now() + Duration::from_secs_f32(until_next_step(t)) + Duration::from_millis(5);
-    if NEXT_REPAINT.get().is_some_and(|next| next > Instant::now() && next <= at) { return; }
-    NEXT_REPAINT.set(Some(at));
-    window.spawn(cx, async move |cx| {
-        cx.background_executor().timer(at.saturating_duration_since(Instant::now())).await;
-        let _ = cx.update(|window, _| window.refresh());
-    }).detach();
+    super::repaint_in(until_next_step(t), window, cx);
 }
 
 /// Altura do quadro mais alto (aviso e duas tarefas): o cartão não pula entre os passos.

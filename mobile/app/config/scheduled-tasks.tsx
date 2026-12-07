@@ -62,8 +62,12 @@ export default function ScheduledTasks() {
     try { const value = await getScheduledTasks(server); if (generations.current[server.id] === current) install(server.id, value); }
     catch (e) { if (generations.current[server.id] === current) setSlots((p) => ({ ...p, [server.id]: { ...(p[server.id] ?? EMPTY), loading: false, error: scheduledError(e) } })); }
   }, [install]);
-  const loadAll = useCallback(() => { for (const server of servers) void load(server); }, [servers, load]);
-  useEffect(() => { loadAll(); }, [loadAll]);
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
+  const loadAll = useCallback(() => { for (const server of serversRef.current) void load(server); }, [load]);
+  // Só máquina que entra ou sai relê tudo: troca de rota ou rótulo não pede as tarefas de novo.
+  const serverIds = servers.map((s) => s.id).join();
+  useEffect(() => { loadAll(); }, [serverIds, loadAll]);
   const byId = useCallback((id: string) => servers.find((s) => s.id === id), [servers]);
   const act = useCallback(async (serverId: string, action: (server: Server) => Promise<unknown>, success?: string) => {
     const server = byId(serverId);
@@ -109,8 +113,9 @@ export default function ScheduledTasks() {
   }
 
   const shown = machineFilter !== ALL && byId(machineFilter) ? servers.filter((s) => s.id === machineFilter) : servers;
-  const ready = shown.map((s) => ({ server: s, slot: slots[s.id] ?? EMPTY })).filter(({ slot }) => slot.data && !slot.error);
-  const failed = shown.map((s) => ({ server: s, slot: slots[s.id] ?? EMPTY })).filter(({ slot }) => slot.error);
+  const entries = shown.map((s) => ({ server: s, slot: slots[s.id] ?? EMPTY }));
+  const ready = entries.filter(({ slot }) => slot.data && !slot.error);
+  const failed = entries.filter(({ slot }) => slot.error);
   const loading = shown.some((s) => slots[s.id]?.loading);
   const zones = [...new Set(ready.map(({ slot }) => slot.data!.timezone))];
   const rows = ready.flatMap(({ server, slot }) => slot.data!.tasks

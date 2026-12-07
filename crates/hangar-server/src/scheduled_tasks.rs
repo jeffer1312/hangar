@@ -263,13 +263,7 @@ impl Host for SessionHost {
                     // Vincula a vida que atende o nome agora: a de antes pode ter fechado, sido recriada ou trocado de conversa.
                     let key = live_key(&state, &name).await?.ok_or_else(missing_session)?;
                     let conversation = current_conversation(&state, &name).await?;
-                    // Sem conversa achada (adormecida, abrindo), fica a gravada da mesma vida.
-                    let kept = expected_conversation.filter(|_| session_key.as_deref() == Some(key.as_str()));
-                    Ok(Target::Session {
-                        name,
-                        session_key: Some(key),
-                        conversation: conversation.or(kept),
-                    })
+                    Ok(session_target(name, key, session_key.as_deref(), expected_conversation, conversation))
                 }
             }
         })
@@ -336,13 +330,11 @@ impl Host for SessionHost {
                     )
                     .await;
                     if status.is_success() {
-                        let kept = conversation.clone().filter(|_| current_key == *key);
-                        let followed = Target::Session {
-                            name: name.clone(),
-                            session_key: Some(current_key.clone()),
-                            conversation: current_conversation(&state, name).await.ok().flatten().or(kept),
-                        };
-                        rebind(&state, &attempt.task.id, attempt.task.input.target.clone(), followed).await;
+                        let current = current_conversation(&state, name).await.ok().flatten();
+                        let followed = session_target(name.clone(), current_key.clone(), Some(key), conversation.clone(), current);
+                        if followed != attempt.task.input.target {
+                            rebind(&state, &attempt.task.id, attempt.task.input.target.clone(), followed).await;
+                        }
                     }
                     if body["uncertain"] == true {
                         failed(
@@ -587,6 +579,12 @@ pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, c
 }
 
 /// O vínculo seguido passa a ser o gravado; falha aqui só deixa o antigo, que a próxima execução segue de novo.
+/// Sem conversa achada (adormecida, abrindo), fica a gravada, se a vida for a mesma.
+fn session_target(name: String, key: String, recorded_key: Option<&str>, recorded: Option<String>, current: Option<String>) -> Target {
+    let kept = recorded.filter(|_| recorded_key == Some(key.as_str()));
+    Target::Session { name, session_key: Some(key), conversation: current.or(kept) }
+}
+
 async fn rebind(state: &Arc<AppState>, id: &str, from: Target, to: Target) {
     let saved = match state.scheduled_tasks.engine(state).await {
         Ok(engine) => engine.rebind(id, from, to).await.map(|_| ()),

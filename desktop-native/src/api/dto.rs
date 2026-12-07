@@ -113,7 +113,7 @@ pub use hangar_api::chat::{ChatEvent, PatchHunk};
 pub use hangar_api::preview::PreviewEvent as Preview;
 pub use hangar_api::state::{ShellVivo as ShellAlive, StateEvent as SessionState};
 /// `pair_tag` e `current_tool` da linha, os tipos do servidor.
-pub use hangar_api::session::{CurrentTool, PairTag as GroupTag, ToolFamily};
+pub use hangar_api::session::{CurrentTool, PairTag as GroupTag, ScheduledMark, ToolFamily};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct ContextUse {
@@ -249,14 +249,6 @@ pub struct SessionInfo {
     #[serde(default)] pub description_suggestion: Option<String>,
     /// Só no app: a linha é a sessão de outra pessoa posta dentro do grupo local; nunca vem do servidor.
     #[serde(skip)] pub outside: Option<OutsideMark>,
-}
-
-/// A marca de agendamento da linha; `next_run_at` (RFC 3339) vem nulo com a tarefa desligada.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
-pub struct ScheduledMark {
-    pub task: String,
-    pub name: String,
-    #[serde(default)] pub next_run_at: Option<String>,
 }
 
 /// A sessão de fora dentro do grupo: `own` é a chave do servidor próprio onde mora o par, e é lá que ele se desfaz.

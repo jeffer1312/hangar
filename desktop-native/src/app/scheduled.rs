@@ -547,10 +547,7 @@ impl TaskPage {
                     serde_json::from_value::<Snapshot>(v)
                         .map_err(|_| Failure::local(tr("invalid_response")))
                 }) {
-                    Ok(snapshot) => {
-                        this.offline = false;
-                        this.snapshot = Some(snapshot);
-                    }
+                    Ok(snapshot) => this.snapshot = Some(snapshot),
                     Err(error) => this.error = Some(failure(&error)),
                 }
             },
@@ -968,7 +965,6 @@ impl TaskPage {
     }
 }
 
-/// Linha de tarefa: a divisória fica em cima e a da primeira some sob a borda da caixa, como nas linhas de ajuste.
 /// O filtro de máquina do cabeçalho, sem o menu: a tela põe as máquinas, a novidade só o desenha.
 pub(crate) fn machine_filter_button(label: String) -> Button {
     Button::new("scheduled-machine-filter")
@@ -993,6 +989,7 @@ pub(crate) fn machine_label(id: String, icon: IconName, color: Hsla, name: Strin
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
 }
 
+/// Linha de tarefa: a divisória fica em cima e a da primeira some sob a borda da caixa, como nas linhas de ajuste.
 pub(crate) fn row_frame(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)

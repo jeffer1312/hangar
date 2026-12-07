@@ -5,6 +5,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
+use crate::model::unbind_clear;
 use crate::{Attempt, Error, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch};
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -58,11 +59,14 @@ impl Engine {
     }
     async fn mutated<R>(&self, result: Result<R, Error>) -> Result<R, Error> {
         if result.is_ok() {
-            self.changed.notify_one();
-            // Leitura que falha deixa a lista anterior: a próxima mudança relê.
-            let _ = self.list().await;
+            self.publish_change().await;
         }
         result
+    }
+    async fn publish_change(&self) {
+        self.changed.notify_one();
+        // Leitura que falha deixa a lista anterior: a próxima mudança relê.
+        let _ = self.list().await;
     }
     pub async fn list(&self) -> Result<Vec<Task>, Error> {
         let tasks = self.blocking(Store::list).await?;
@@ -77,7 +81,10 @@ impl Engine {
     pub async fn rebind(&self, id: &str, from: Target, to: Target) -> Result<bool, Error> {
         let key = id.to_owned();
         let saved = self.blocking(move |store| store.rebind(&key, &from, to)).await;
-        self.mutated(saved).await
+        if matches!(saved, Ok(true)) {
+            self.publish_change().await;
+        }
+        saved
     }
     pub async fn get(&self, id: &str) -> Result<Task, Error> {
         let key = id.to_owned();
@@ -188,7 +195,7 @@ impl Engine {
             let (attempt, outcome, now) = (attempt.clone(), outcome.clone(), self.now());
             match self.blocking(move |store| store.finish(&attempt, outcome, now)).await {
                 Ok(saved) => {
-                    let _ = self.mutated(Ok(())).await;
+                    self.publish_change().await;
                     return saved;
                 }
                 Err(error) => {
@@ -198,14 +205,5 @@ impl Engine {
                 }
             }
         }
-    }
-}
-
-/// O `/clear` agendado troca a conversa a cada execução: o vínculo fica só na vida da sessão.
-pub(crate) fn unbind_clear(input: &mut TaskInput) {
-    if input.prompt.split_whitespace().next() == Some("/clear")
-        && let Target::Session { conversation, .. } = &mut input.target
-    {
-        *conversation = None;
     }
 }
