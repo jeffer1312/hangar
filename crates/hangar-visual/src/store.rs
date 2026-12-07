@@ -312,6 +312,7 @@ fn scale_masks(before: &ViewportMasks, before_px: (u32, u32), after: &ViewportMa
     for (vm, (pw, ph)) in [(before, before_px), (after, after_px)] {
         if !(vm.width.is_finite() && vm.height.is_finite() && vm.width > 0.0 && vm.height > 0.0) || pw == 0 || ph == 0 { continue }
         let (sx, sy) = (f64::from(pw) / vm.width, f64::from(ph) / vm.height);
+        if !(sx.is_finite() && sy.is_finite()) { continue }
         for &[x, y, w, h] in &vm.rects {
             if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) { continue }
             let x0 = (x * sx).floor().clamp(0.0, f64::from(max_w)) as u32;

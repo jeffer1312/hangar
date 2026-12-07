@@ -20,21 +20,26 @@ pub trait Browser: Send + Sync {
     fn announce(&self, name: &str);
 }
 
-/// Para animações, transições, rolagem suave e o cursor piscando, e devolve a rolagem, o tamanho da viewport e as
-/// caixas (com folga para sombra) do selo flutuante de dev do Next.js (inclusive no shadow DOM de `<nextjs-portal>`,
-/// sem incluir diálogos de erro em tela cheia) para entrarem como máscara automática na comparação.
-const FREEZE: &str = "(()=>{const id='hangar-visual-freeze';if(!document.getElementById(id)){const s=document.createElement('style');s.id=id;\
-s.textContent='*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';\
-document.documentElement.appendChild(s)}\
+/// Para animações, transições, rolagem suave e o cursor piscando (inclusive nos shadow roots do Next.js para o selo
+/// não mudar de largura entre a medição e o print), e devolve a rolagem, o tamanho da viewport e as caixas (com folga
+/// para sombra) do selo flutuante de dev do Next.js (sem incluir diálogos de erro em tela cheia) para entrarem como
+/// máscara automática na comparação.
+const FREEZE: &str = "(()=>{const id='hangar-visual-freeze',\
+css='*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}',\
+freeze=(box,root)=>{if(!box||!root||root.getElementById(id))return;const s=document.createElement('style');s.id=id;s.textContent=css;box.appendChild(s)};\
+freeze(document.documentElement,document);\
 const sel='#__next-build-watcher,[data-nextjs-toast],[data-next-badge-root],[data-next-badge]',pad=14,vw=innerWidth,vh=innerHeight,masks=[],\
-pick=root=>{if(!root)return;for(const el of root.querySelectorAll(sel)){const cs=getComputedStyle(el);if(cs.display==='none'||cs.visibility==='hidden')continue;\
-const r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)continue;\
+add=el=>{const cs=getComputedStyle(el);if(cs.display==='none'||cs.visibility==='hidden')return;\
+const r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)return;\
 const x=Math.max(0,r.left-pad),y=Math.max(0,r.top-pad),x2=Math.min(vw,r.right+pad),y2=Math.min(vh,r.bottom+pad);\
-if(x2>x&&y2>y)masks.push([x,y,x2-x,y2-y])}};\
-pick(document);for(const p of document.querySelectorAll('nextjs-portal'))pick(p.shadowRoot);\
+if(x2>x&&y2>y)masks.push([x,y,x2-x,y2-y])},\
+pick=root=>{if(!root)return;for(const el of root.querySelectorAll(sel)){if(el.shadowRoot){freeze(el.shadowRoot,el.shadowRoot);\
+for(const c of el.shadowRoot.querySelectorAll('*:not(style):not(script)'))add(c)}add(el)}};\
+pick(document);for(const p of document.querySelectorAll('nextjs-portal')){freeze(p.shadowRoot,p.shadowRoot);pick(p.shadowRoot)}\
 return JSON.stringify({x:scrollX,y:scrollY,vw,vh,masks})})()";
-/// Devolve à página as animações e o cursor depois do print: ela continua sendo a da pessoa.
-const UNFREEZE: &str = "document.getElementById('hangar-visual-freeze')?.remove()";
+/// Devolve à página as animações e o cursor depois do print (incluindo shadow roots do Next.js): ela continua sendo a da pessoa.
+const UNFREEZE: &str = "(()=>{const id='hangar-visual-freeze';document.getElementById(id)?.remove();\
+for(const p of document.querySelectorAll('nextjs-portal,#__next-build-watcher'))p.shadowRoot?.getElementById(id)?.remove()})()";
 /// Fontes carregadas e um respiro. Sem quadro de animação: aba escondida não desenha quadros e a espera não acabaria.
 const SETTLE: &str = "new Promise(r=>(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>setTimeout(r,400))).then(()=>true)";
 
