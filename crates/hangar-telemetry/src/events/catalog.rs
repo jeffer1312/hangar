@@ -407,7 +407,7 @@ pub const WARN_MODULES: &[&str] = &[
     "connectors_cli", "conversation_transfer", "core", "costs", "costs_routes", "delegation", "deploy",
     "desktop_theme", "device_install", "devices", "diag", "diag_report", "dictation", "docs", "docs_routes", "dream",
     "engines", "ext_channel", "group_store", "groups", "guest_accounts", "guest_schema", "harness_hooks", "harness_setup", "history_cli",
-    "http_file", "install_root", "install_setup", "integrations", "interaction_policy", "interactions", "jev_aux", "jev_aux_proxy",
+    "http_file", "install_root", "install_setup", "integrations", "interaction_policy", "interactions", "jev_aux", "jev_aux_proxy", "jev_aux_usage",
     "keyring", "limit_switch", "list", "local_server", "locate", "login_guests", "loops", "machine_move", "machine_peers", "managed_binary", "mcp",
     "mcp_stdio", "mermaid", "mission", "mission_notify", "model_picker", "mods", "nav_client", "nav_requests", "notice_actions",
     "notice_ignores", "omp_sync", "open_cli", "opencode_cookie", "optional_skills", "orchestration", "orq", "orq_conductor", "orq_panel",

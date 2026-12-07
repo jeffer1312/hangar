@@ -37,13 +37,15 @@ fn runtime(claude_dir: &Path) -> Value {
     std::fs::read(claude_dir.join("runtime-config.json")).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).unwrap_or(Value::Null)
 }
 
-/// Grava em segundo plano; falha vai ao log e nunca muda a resposta já entregue.
-fn record(home: PathBuf, key: String, model: String, counts: usage::Counts) {
-    tokio::task::spawn_blocking(move || {
-        if let Err(error) = usage::record(&home, &key, &model, counts, now()) {
-            tracing::warn!(code = "jev_aux_usage_record_failed", kind = ?error.kind(), "soma de tokens do auxiliar não gravada");
-        }
-    });
+/// Grava antes de a resposta terminar, para quem lê o total logo depois já ver a chamada; falha vai ao log e
+/// nunca muda a resposta.
+async fn record(home: PathBuf, key: String, model: String, counts: usage::Counts) {
+    let kind = match tokio::task::spawn_blocking(move || usage::record(&home, &key, &model, counts, now())).await {
+        Ok(Ok(())) => return,
+        Ok(Err(error)) => format!("{:?}", error.kind()),
+        Err(_) => "task".to_owned(),
+    };
+    tracing::warn!(code = "jev_aux_usage_record_failed", kind = %kind, "soma de tokens do auxiliar não gravada");
 }
 
 pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
@@ -57,7 +59,7 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
         return failure(StatusCode::PAYLOAD_TOO_LARGE, "erro_corpo_invalido", "corpo grande demais");
     };
     let asked = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["model"].as_str().map(str::to_owned));
-    let (claude_dir, home) = (st.voice.claude_dir().to_path_buf(), st.accounts.env.home.clone());
+    let (claude_dir, home) = (st.accounts.env.claude_base.clone(), st.accounts.env.home.clone());
     let read = tokio::task::spawn_blocking(move || {
         let config = runtime(&claude_dir);
         (crate::jev_aux::session_helps(|k| config[k].clone()), destination(&claude_dir))
@@ -94,7 +96,7 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
         // Só depois do último pedaço; cliente que larga o stream no meio deixa a chamada sem soma.
         let end = futures_util::stream::once(async move {
             let done = scan.lock().ok().and_then(|mut scan| scan.take()).and_then(|scan| scan.finish(asked.as_deref()));
-            if let Some((model, counts)) = done { record(home, key, model, counts); }
+            if let Some((model, counts)) = done { record(home, key, model, counts).await; }
             Ok::<_, reqwest::Error>(bytes::Bytes::new())
         });
         Response::new(Body::from_stream(chunks.chain(end)))
@@ -104,7 +106,7 @@ pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
             Err(error) => return failure(StatusCode::BAD_GATEWAY, "erro_jev_aux_proxy", &crate::jev_aux::without_key(&error, &key)),
         };
         if status.is_success() && let Ok(reply) = serde_json::from_slice::<Value>(&bytes) && let Some(counts) = usage::usage_of(&reply) {
-            record(home, key, usage::model_of(&reply, asked.as_deref()), counts);
+            record(home, key, usage::model_of(&reply, asked.as_deref()), counts).await;
         }
         Response::new(Body::from(bytes))
     };
@@ -126,7 +128,7 @@ async fn read_capped(mut upstream: reqwest::Response) -> Result<bytes::Bytes, St
 pub async fn usage_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     if !owner { return pass(&st, req, &fwd).await; }
-    let (claude_dir, home) = (st.voice.claude_dir().to_path_buf(), st.accounts.env.home.clone());
+    let (claude_dir, home) = (st.accounts.env.claude_base.clone(), st.accounts.env.home.clone());
     let read = tokio::task::spawn_blocking(move || {
         let key = destination(&claude_dir).map(|(_, key)| key).unwrap_or_default();
         usage::report(&home, &key, now())
