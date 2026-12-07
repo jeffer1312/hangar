@@ -26,6 +26,8 @@ pub struct TopAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TopOpen {
     Url(String),
+    /// Um item só: abre direto, e a dica diz qual é.
+    One(TopItem),
     Menu(Vec<TopItem>),
     /// Apagado, com a dica do porquê (ex. "Nenhum MR da branch").
     Off(Option<String>),
@@ -42,6 +44,11 @@ pub struct TopItem {
 }
 
 impl TopItem {
+    /// Rótulo e detalhe numa linha, para a dica do botão que abre direto.
+    pub fn title(&self) -> String {
+        match &self.meta { Some(meta) => format!("{} · {meta}", self.label), None => self.label.clone() }
+    }
+
     /// Linha do menu: rótulo, detalhe e, à direita, o selo, como num item de lista do painel.
     pub fn row(&self, id: &str) -> AnyElement {
         div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(12.5))
@@ -96,7 +103,7 @@ pub(super) fn parse(tree: &Value) -> Option<TopAction> {
                 .map(|items| items.iter().filter_map(parse_item).collect()).unwrap_or_default();
             match items.len() {
                 0 => TopOpen::Off(non_empty_str(raw, "empty_hint")),
-                1 => TopOpen::Url(items.remove(0).url),
+                1 => TopOpen::One(items.remove(0)),
                 _ => TopOpen::Menu(items),
             }
         }
@@ -151,7 +158,8 @@ mod tests {
             { "label": "!412", "meta": "promedico", "url": "https://gitlab.exemplo/mr/412" },
             { "label": "!9", "url": "javascript:alert(1)" },
         ] } }))).expect("botão declarado");
-        assert_eq!(one.open, TopOpen::Url("https://gitlab.exemplo/mr/412".to_owned()));
+        let TopOpen::One(item) = one.open else { panic!("item único esperado, veio {:?}", one.open) };
+        assert_eq!((item.url.as_str(), item.title().as_str()), ("https://gitlab.exemplo/mr/412", "!412 · promedico"));
 
         let many = parse(&tree(json!({ "top_action": { "label": "MRs", "items": [
             { "label": "!412", "meta": "promedico", "meta_mono": true, "badge": { "text": "2 threads", "tone": "warn" },

@@ -234,6 +234,7 @@ fn top_button(button: crate::plugin_ui::TopButton, cx: &mut Context<Hangar>) -> 
     let crate::plugin_ui::TopButton { pane, action, .. } = button;
     match action.open {
         TopOpen::Url(url) => base.tooltip(url.clone()).on_click(move |_, _, cx| cx.open_url(&url)).into_any_element(),
+        TopOpen::One(item) => base.tooltip(item.title()).on_click(move |_, _, cx| cx.open_url(&item.url)).into_any_element(),
         TopOpen::Off(hint) => base.when_some(hint, |button, hint| button.tooltip(hint)).into_any_element(),
         TopOpen::Menu(items) => base.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let id = format!("plugin-expanded-top-{pane}");

@@ -161,23 +161,25 @@ pub(super) fn parse_action(value: &Value) -> Option<ActionSpec> {
     let label = non_empty_str(value, "label")?;
     let icon = parse_action_icon(value.get("icon").and_then(Value::as_str));
     let icon_only = value.get("icon_only").and_then(Value::as_bool).unwrap_or(false) && icon != ActionIcon::None;
-    // Endereço recusado descarta a ação inteira: um botão que não faz nada só confunde.
-    let url = match value.get("url") {
-        None | Some(Value::Null) => None,
-        Some(raw) => Some(super::safe_href(raw)?),
-    };
+    let url = value.get("url").and_then(super::safe_href);
+    let copy = value.get("copy").and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_owned);
+    let (pane_id, button_key) = (non_empty_str(value, "pane_id"), non_empty_str(value, "button_key"));
+    // Endereço recusado sai, e a ação segue pelo outro destino; sem nenhum, ela sai inteira: um botão que não faz nada só
+    // confunde.
+    if url.is_none() && copy.is_none() && pane_id.is_none() && button_key.is_none()
+        && value.get("url").is_some_and(|raw| !raw.is_null()) { return None; }
     Some(ActionSpec {
         label,
         variant: parse_action_variant(value.get("variant").and_then(Value::as_str)),
         icon,
         tone: value.get("tone").and_then(Value::as_str).map(|raw| parse_tone(Some(raw))),
         icon_only,
-        pane_id: non_empty_str(value, "pane_id"),
-        button_key: non_empty_str(value, "button_key"),
+        pane_id,
+        button_key,
         tooltip: non_empty_str(value, "tooltip"),
         url,
         // O texto copiado vai como veio: indentação e quebra de linha fazem parte dele.
-        copy: value.get("copy").and_then(Value::as_str).filter(|text| !text.trim().is_empty()).map(str::to_owned),
+        copy,
     })
 }
 
@@ -538,9 +540,11 @@ mod tests {
     }
 
     #[test]
-    fn an_action_whose_url_is_not_http_is_dropped_instead_of_drawn_dead() {
+    fn a_refused_url_falls_back_to_the_other_destination_or_drops_the_action() {
         for url in [json!("javascript:alert(1)"), json!("file:///etc/passwd"), json!(""), json!(42)] {
-            assert_eq!(parse_action(&json!({"label": "Abrir", "url": url, "button_key": "abrir"})), None, "url {url}");
+            let kept = parse_action(&json!({"label": "Abrir", "url": url, "button_key": "abrir"})).expect("ação com button_key");
+            assert_eq!((kept.url, kept.button_key.as_deref()), (None, Some("abrir")), "url {url}");
+            assert_eq!(parse_action(&json!({"label": "Abrir", "url": url})), None, "url {url}");
         }
         let alert = parse_alert(&json!({"title": "Build falhou", "actions": [
             {"label": "Ruim", "url": "javascript:alert(1)"},

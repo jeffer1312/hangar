@@ -7,8 +7,8 @@
 //!
 //! Ação (bloco `actions`, `action` de item de lista e ações de `alert`) leva `label` e um destino, nesta ordem:
 //! `url` (http ou https, aberto no navegador), `copy` (texto copiado para a área de transferência), `pane_id`
-//! (troca de aba) ou `button_key` (`Button` real da árvore do mod). `url` de outro esquema descarta a ação
-//! inteira. A pílula de lista (`chips`) aceita `url` ou `button_key`; com `url` recusada ela usa o `button_key` e, sem ele, fica
+//! (troca de aba) ou `button_key` (`Button` real da árvore do mod). `url` de outro esquema sai, e a ação segue pelo
+//! outro destino; sem nenhum, ela sai inteira. A pílula de lista (`chips`) aceita `url` ou `button_key`; com `url` recusada ela usa o `button_key` e, sem ele, fica
 //! sem clique.
 //! Painel publicado pelo canal externo, que não tem `Button` na árvore, só manda `url`/`copy` quando o
 //! `registered.server_capabilities` traz `ui.panel.link.v1`.
