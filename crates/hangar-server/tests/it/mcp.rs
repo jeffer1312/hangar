@@ -2482,6 +2482,42 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
     assert_eq!(lar["messages"].as_array().unwrap().len(), 2, "{lar}");
     assert_eq!(lar["messages"][1]["text"], "resposta arquivada local");
 
+    // 7b. Arquivo com 3 mensagens de 400k chars (~1,2 MiB bruto): o corte por `max_chars` ocorre no destino
+    //     antes da resposta HTTP, sem transportar a sentinela inteira e preservando `truncated: true`.
+    let big_sid = "22222222-2222-2222-2222-222222222222";
+    let huge = "a".repeat(400_000);
+    std::fs::write(
+        local_arch_dir.join(format!("{big_sid}.jsonl")),
+        [
+            json!({"type": "user", "uuid": "b0", "timestamp": "2026-10-02T10:00:00.000Z", "message": {"role": "user", "content": huge}}),
+            json!({"type": "assistant", "uuid": "b1", "timestamp": "2026-10-02T10:00:01.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": huge}]}}),
+            json!({"type": "assistant", "uuid": "b2", "timestamp": "2026-10-02T10:00:02.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": huge}]}}),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<String>(),
+    ).unwrap();
+    let big_http = client()
+        .get(format!("http://{}/api/archive/-/{big_sid}/history?tail=3&max_messages=2&max_chars=1000", s.addr))
+        .bearer_auth(OWNER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(big_http.status(), 200);
+    let big_bytes = big_http.bytes().await.unwrap();
+    assert!(big_bytes.len() < 4_096, "payload deve sair recortado do destino, não 1,2 MiB: {} bytes", big_bytes.len());
+    let big_json: Value = serde_json::from_slice(&big_bytes).unwrap();
+    assert_eq!((&big_json["has_more"], &big_json["truncated"]), (&json!(true), &json!(true)), "{big_json}");
+    assert!(big_json.get("total_messages").is_none(), "{big_json}");
+
+    let big_read = mcp.call("session_read", json!({"alvo": big_sid, "limit": 2, "max_chars": 1000, "provider": "claude"})).await;
+    assert!(!failed(&big_read), "{big_read}");
+    let br = &big_read["structuredContent"];
+    assert_eq!((&br["live"], &br["truncated"]), (&json!(false), &json!(true)), "{br}");
+    assert!(br.get("total_messages").is_none(), "{br}");
+    assert_eq!(br["messages"].as_array().unwrap().len(), 1, "{br}");
+    assert!(br["messages"][0]["text"].as_str().unwrap().chars().count() <= 1000, "{br}");
+
     // 8. Sessão compartilhada (convite ativo) é recusada em ambas as tools.
     s.state.share.as_ref().unwrap().store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
     let denied_search = mcp.call("fleet_search", json!({"query": "acme"})).await;

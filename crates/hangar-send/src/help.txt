@@ -143,8 +143,10 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  texto mesmo o que parece número; sem ele só vale texto sem
                                  algarismo, e "1 3" ou "opção 2" é recusado). interaction_id é o
                                  do aviso mais recente da filha local — para filha remota
-                                 (servidor::filha), não há aviso automático de pergunta: consulte
-                                 o interaction_id atual com child_status. A filha precisa estar
+                                 (servidor::filha), não há aviso automático nem consulta por
+                                 --list: descubra o interaction_id atual com child_status (se
+                                 esta sessão foi aberta antes de child_status existir, a pergunta
+                                 da filha remota fica com o dono). A filha precisa estar
                                  ligada a esta sessão; quem responde é esta sessão, pela identidade
                                  dela (nunca o cliente tmux anexado). Pergunta de senha ou token
                                  não se responde por aqui: fica com o dono, na filha. Saída 0

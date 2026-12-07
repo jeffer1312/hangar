@@ -197,6 +197,20 @@ pub async fn history(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
         None => 0,
         Some(raw) => match raw.trim().parse::<i64>() { Ok(n) => n, Err(_) => return int_parsing(req.headers(), ["query", "tail"], &raw) },
     };
+    let max_chars = match crate::auth::query_param(query.as_deref(), "max_chars") {
+        None => None,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) if n > 0 => Some(n.min(40_000)),
+            _ => return int_parsing(req.headers(), ["query", "max_chars"], &raw),
+        },
+    };
+    let max_messages = match crate::auth::query_param(query.as_deref(), "max_messages") {
+        None => None,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) if n > 0 => Some(n.min(TAIL_MAX as usize)),
+            _ => return int_parsing(req.headers(), ["query", "max_messages"], &raw),
+        },
+    };
     let worker = st.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<Outcome, OpenError> {
         let mut a = asked(&worker, query.as_deref())?;
@@ -215,10 +229,33 @@ pub async fn history(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
         };
         let at = path.to_string_lossy();
         Ok(match read {
-            Ok(evs) => match serde_json::to_vec(&evs) {
-                Ok(body) => Outcome::Done(([(header::CONTENT_TYPE, "application/json")], body).into_response()),
-                Err(e) => { note(&worker, "arquivo.historico_json", &at, e); Outcome::Unreadable }
-            },
+            Ok(mut evs) => {
+                let encoded = if let Some(budget) = max_chars {
+                    evs.retain(is_message);
+                    let count = evs.len();
+                    let cap = max_messages.unwrap_or_else(|| tail.unwrap_or(count));
+                    let has_more = count > cap;
+                    let exact = tail.is_none_or(|n| count < n);
+                    let total_messages = (exact && !has_more).then_some(count);
+                    let window: Vec<ChatEvent> = evs.into_iter().skip(count.saturating_sub(cap)).collect();
+                    let (events, char_truncated) = crate::routes::clip_peek_events(window, budget);
+                    let mut payload = serde_json::json!({
+                        "events": events,
+                        "has_more": has_more,
+                        "truncated": has_more || char_truncated,
+                    });
+                    if let Some(total) = total_messages {
+                        payload["total_messages"] = serde_json::json!(total);
+                    }
+                    serde_json::to_vec(&payload)
+                } else {
+                    serde_json::to_vec(&evs)
+                };
+                match encoded {
+                    Ok(body) => Outcome::Done(([(header::CONTENT_TYPE, "application/json")], body).into_response()),
+                    Err(e) => { note(&worker, "arquivo.historico_json", &at, e); Outcome::Unreadable }
+                }
+            }
             Err(e) => { note(&worker, "arquivo.transcript_ilegivel", &at, e); Outcome::Unreadable }
         })
     }).await;

@@ -2127,7 +2127,7 @@ pub(crate) async fn peek(
     response
 }
 
-fn clip_peek_events(
+pub(crate) fn clip_peek_events(
     events: Vec<hangar_api::chat::ChatEvent>,
     max_chars: usize,
 ) -> (Vec<hangar_api::chat::ChatEvent>, bool) {

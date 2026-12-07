@@ -349,6 +349,7 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
         remote_server.as_deref(),
         &target_name,
         limit,
+        max_chars,
         explicit_provider,
         explicit_project,
         explicit_codex_account,
@@ -357,14 +358,23 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
     .await?;
 
     if (200..300).contains(&archive_status) {
-        let events: Vec<ChatEvent> = serde_json::from_value(archive_body)
-            .map_err(|e| format!("session_read: histórico arquivado de '{alvo}' ilegível ({e})"))?;
-        // A rota de arquivo foi consultada com `tail = limit + 1`: mais de `limit` mensagens (ou eventos brutos
-        // retornados por um peer antigo que ainda incluia blocos só de espaço) prova corte por quantidade.
-        let raw_hit_cap = events.len() > limit;
-        let (messages, window_messages, select_truncated) = select_messages(&events, limit, max_chars);
-        let archive_has_more = window_messages > limit || raw_hit_cap;
-        let truncated = select_truncated || archive_has_more;
+        let (messages, total_messages, truncated) = if archive_body.is_object() {
+            // Peer atualizado com `max_chars` no destino: payload já recortado sem transportar a sentinela inteira.
+            let payload: PeekPayload = serde_json::from_value(archive_body)
+                .map_err(|e| format!("session_read: histórico arquivado de '{alvo}' ilegível ({e})"))?;
+            let (messages, _, select_truncated) = select_messages(&payload.events, limit, max_chars);
+            let truncated = payload.truncated.unwrap_or(payload.has_more) || select_truncated;
+            (messages, payload.total_messages, truncated)
+        } else {
+            // Peer antigo sem `max_chars`: array cru pedido com `tail = limit + 1` para detectar corte por quantidade.
+            let events: Vec<ChatEvent> = serde_json::from_value(archive_body)
+                .map_err(|e| format!("session_read: histórico arquivado de '{alvo}' ilegível ({e})"))?;
+            let raw_hit_cap = events.len() > limit;
+            let (messages, window_messages, select_truncated) = select_messages(&events, limit, max_chars);
+            let archive_has_more = window_messages > limit || raw_hit_cap;
+            let truncated = select_truncated || archive_has_more;
+            (messages, (!archive_has_more).then_some(window_messages), truncated)
+        };
 
         if !voice {
             shared_guard::ensure_unshared(&tools.st, &tools.api, &me, shared_guard::FLEET).await?;
@@ -379,8 +389,8 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
             ("truncated".into(), json!(truncated)),
             ("messages".into(), messages_to_json(&messages)),
         ]);
-        if !archive_has_more {
-            out.insert("total_messages".into(), json!(window_messages));
+        if let Some(total) = total_messages {
+            out.insert("total_messages".into(), json!(total));
         }
         if let Some(loc) = resolved {
             out.insert("project".into(), json!(loc.project));
@@ -409,13 +419,12 @@ async fn read_archived_session(
     remote_server: Option<&str>,
     target_name: &str,
     limit: usize,
+    max_chars: usize,
     explicit_provider: Option<String>,
     explicit_project: Option<String>,
     explicit_codex_account: Option<String>,
     explicit_config_dir: Option<String>,
 ) -> Result<(u16, Value, Option<ArchiveLocator>), String> {
-    // Pede `limit + 1` para detectar truncamento por quantidade mesmo sem cabeçalho extra na rota de arquivo.
-    let want = limit.saturating_add(1);
     if let Some(provider) = explicit_provider {
         if looks_like_session_id(target_name) {
             let loc = ArchiveLocator {
@@ -427,7 +436,7 @@ async fn read_archived_session(
                 session_name: None,
                 cwd: None,
             };
-            let path = archive_history_path(&loc, want);
+            let path = archive_history_path(&loc, limit, max_chars);
             match fetch_json(tools, remote_server, &path).await? {
                 FetchOutcome::Response(status, body) if status != 400 && status != 404 => {
                     return Ok((status, body, Some(loc)));
@@ -440,7 +449,7 @@ async fn read_archived_session(
             if let Some(project) = explicit_project { loc.project = project; }
             if let Some(acc) = explicit_codex_account { loc.codex_account = Some(acc); }
             if let Some(dir) = explicit_config_dir { loc.config_dir = Some(dir); }
-            let path = archive_history_path(&loc, want);
+            let path = archive_history_path(&loc, limit, max_chars);
             return match fetch_json(tools, remote_server, &path).await? {
                 FetchOutcome::Response(status, body) => Ok((status, body, Some(loc))),
                 FetchOutcome::MissingRoute => Ok((404, Value::Null, None)),
@@ -453,7 +462,7 @@ async fn read_archived_session(
         if let Some(project) = explicit_project { loc.project = project; }
         if let Some(acc) = explicit_codex_account { loc.codex_account = Some(acc); }
         if let Some(dir) = explicit_config_dir { loc.config_dir = Some(dir); }
-        let path = archive_history_path(&loc, want);
+        let path = archive_history_path(&loc, limit, max_chars);
         return match fetch_json(tools, remote_server, &path).await? {
             FetchOutcome::Response(status, body) => Ok((status, body, Some(loc))),
             FetchOutcome::MissingRoute => Ok((404, Value::Null, None)),
@@ -472,7 +481,7 @@ async fn read_archived_session(
             session_name: None,
             cwd: None,
         };
-        let path = archive_history_path(&loc, want);
+        let path = archive_history_path(&loc, limit, max_chars);
         match fetch_json(tools, remote_server, &path).await? {
             FetchOutcome::Response(status, body) if (200..300).contains(&status) => {
                 return Ok((status, body, Some(loc)));
@@ -607,9 +616,11 @@ fn match_archive_entry(items: &[Value], needle: &str, provider_filter: Option<&s
     }
 }
 
-fn archive_history_path(loc: &ArchiveLocator, limit: usize) -> String {
+fn archive_history_path(loc: &ArchiveLocator, limit: usize, max_chars: usize) -> String {
     let mut query = form_urlencoded::Serializer::new(String::new());
-    query.append_pair("tail", &limit.to_string());
+    query.append_pair("tail", &limit.saturating_add(1).to_string());
+    query.append_pair("max_messages", &limit.to_string());
+    query.append_pair("max_chars", &max_chars.to_string());
     query.append_pair("provider", &loc.provider);
     if let Some(dir) = &loc.config_dir {
         query.append_pair("config_dir", dir);
