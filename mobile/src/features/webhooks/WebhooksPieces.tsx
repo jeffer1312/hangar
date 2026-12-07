@@ -2,7 +2,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { INK } from '../../theme/scale';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function statusColor(status: number | null | undefined, theme: ReturnType<typeof useUnistyles>['theme']) {
   if (!status) return theme.tokens.text.muted;

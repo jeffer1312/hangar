@@ -25,7 +25,7 @@ import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { INK } from '../../theme/scale';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { WebhookCard, WebhookRequestRow } from './WebhooksPieces';
 
 type ScreenMode =
