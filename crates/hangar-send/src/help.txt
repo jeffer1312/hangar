@@ -142,14 +142,17 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  se o item aceita) ou "texto:resposta livre" (o prefixo manda como
                                  texto mesmo o que parece número; sem ele só vale texto sem
                                  algarismo, e "1 3" ou "opção 2" é recusado). interaction_id é o
-                                 do aviso mais recente da filha. A filha precisa estar ligada a
-                                 esta sessão; quem responde é esta sessão, pela identidade
+                                 do aviso mais recente da filha local — para filha remota
+                                 (servidor::filha), não há aviso automático de pergunta: consulte
+                                 o interaction_id atual com child_status. A filha precisa estar
+                                 ligada a esta sessão; quem responde é esta sessão, pela identidade
                                  dela (nunca o cliente tmux anexado). Pergunta de senha ou token
                                  não se responde por aqui: fica com o dono, na filha. Saída 0
                                  respondida (ou "enviada, sem confirmação": não repita), 1 recusa
-                                 em que nada saiu, 2 uso errado ou servidor fora, 4 pode ter saído
-                                 (sem resposta no prazo, erro depois do envio): não repita,
-                                 confira a filha antes.
+                                 em que nada saiu (inclui servidor remoto inacessível antes do
+                                 envio, com maybe_sent: false), 2 uso errado ou servidor local
+                                 fora do ar, 4 pode ter saído (sem resposta no prazo, erro depois
+                                 do envio): não repita, confira a filha antes.
   hangar-send --whoami               imprime o nome desta sessão (a identidade que assina os recados)
   hangar-send --help                esta ajuda (o cabeçalho deste arquivo).
 hangar-send --tasks [list|create|update|enable|disable|delete|run] ...

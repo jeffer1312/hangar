@@ -2190,8 +2190,8 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
     use axum::routing::get;
     use hangar_server::groups::peers::{PeerBook, PeerClient};
 
-    let saw_peek_tail = Arc::new(Mutex::new(None::<String>));
-    let peek_tail_ref = saw_peek_tail.clone();
+    let saw_peek_query = Arc::new(Mutex::new((None::<String>, None::<String>)));
+    let peek_query_ref = saw_peek_query.clone();
     let history_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let history_called_ref = history_called.clone();
 
@@ -2253,11 +2253,14 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
             ]))
         }))
         .route("/api/sessions/{name}/peek", get(move |axum::extract::Path(name): axum::extract::Path<String>, req: axum::extract::Request| {
-            let peek_tail_ref = peek_tail_ref.clone();
+            let peek_query_ref = peek_query_ref.clone();
             async move {
-                let tail = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
-                    .find_map(|(k, v)| (k == "tail").then(|| v.into_owned()));
-                *peek_tail_ref.lock().unwrap() = tail;
+                let pairs: Vec<(String, String)> = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                let tail = pairs.iter().find_map(|(k, v)| (k == "tail").then(|| v.clone()));
+                let max_chars = pairs.iter().find_map(|(k, v)| (k == "max_chars").then(|| v.clone()));
+                *peek_query_ref.lock().unwrap() = (tail, max_chars);
                 if name == "task-101" {
                     hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
                         "events": [
@@ -2265,7 +2268,8 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
                             {"kind": "assistant_msg", "id": "a1", "text": "timeout ajustado para 30s", "ts": 102.0}
                         ],
                         "total_messages": 5,
-                        "has_more": true
+                        "has_more": true,
+                        "truncated": true
                     }))
                 } else {
                     hangar_core::http::json_response(axum::http::StatusCode::NOT_FOUND, json!({"detail": {"code": "erro_sessao_inexistente", "msg": "not found"}}))
@@ -2291,11 +2295,17 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
                 }
             ]))
         }))
-        .route("/api/archive/p-win/sid-old-1/history", get(|| async {
-            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
-                {"kind": "user_msg", "id": "u0", "text": "nota arquivada", "ts": 50.0},
-                {"kind": "assistant_msg", "id": "a0", "text": "decisão salva no arquivo", "ts": 55.0}
-            ]))
+        .route("/api/archive/p-win/sid-old-1/history", get(|req: axum::extract::Request| async move {
+            let tail = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                .find_map(|(k, v)| (k == "tail").then(|| v.parse::<usize>().ok()).flatten())
+                .unwrap_or(10);
+            let all = vec![
+                json!({"kind": "user_msg", "id": "u-1", "text": "primeira mensagem", "ts": 40.0}),
+                json!({"kind": "user_msg", "id": "u0", "text": "nota arquivada", "ts": 50.0}),
+                json!({"kind": "assistant_msg", "id": "a0", "text": "decisão salva no arquivo", "ts": 55.0}),
+            ];
+            let start = all.len().saturating_sub(tail);
+            hangar_core::http::json_response(axum::http::StatusCode::OK, Value::Array(all[start..].to_vec()))
         }))
         .route("/api/archive/-/codex-uuid-old/history", get(|req: axum::extract::Request| async move {
             let provider = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
@@ -2395,10 +2405,10 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
     assert!(!failed(&scoped), "{scoped}");
     assert_eq!(scoped["structuredContent"]["hits"].as_array().unwrap().len(), 1);
 
-    // 3. `session_read` remoto vivo usa `/peek?tail=2`, não chama `/history` e respeita `max_chars` < 1000.
+    // 3. `session_read` remoto vivo usa `/peek?tail=2&max_chars=...`, não chama `/history` e respeita `max_chars` < 1000.
     let live = mcp.call("session_read", json!({"alvo": "workstation 2::task-101", "limit": 2})).await;
     assert!(!failed(&live), "{live}");
-    assert_eq!(saw_peek_tail.lock().unwrap().as_deref(), Some("2"));
+    assert_eq!(saw_peek_query.lock().unwrap().clone(), (Some("2".into()), Some("12000".into())));
     assert!(!history_called.load(std::sync::atomic::Ordering::SeqCst), "session_read nunca deve chamar /history");
     let lsc = &live["structuredContent"];
     assert_eq!((&lsc["live"], &lsc["server"], &lsc["branch"], &lsc["truncated"], &lsc["total_messages"]),
@@ -2407,28 +2417,38 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
 
     let small_budget = mcp.call("session_read", json!({"alvo": "workstation 2::task-101", "max_chars": 10})).await;
     assert!(!failed(&small_budget), "{small_budget}");
+    assert_eq!(saw_peek_query.lock().unwrap().1.as_deref(), Some("10"));
     let sm = &small_budget["structuredContent"];
     assert_eq!(sm["truncated"], true);
     assert_eq!(sm["messages"].as_array().unwrap().len(), 1);
     assert!(sm["messages"][0]["text"].as_str().unwrap().chars().count() <= 10, "{sm}");
 
-    // 4. `session_read` local vivo ignora 90 eventos de ferramenta e devolve as 2 mensagens de texto.
+    // 4. `session_read` local vivo ignora 90 eventos de ferramenta e devolve as 2 mensagens de texto;
+    //    sessão viva sem transcript (`s1`) responde `live: true` vazio (nunca cai no Arquivo).
     let local_live = mcp.call("session_read", json!({"alvo": "s0", "limit": 2})).await;
     assert!(!failed(&local_live), "{local_live}");
     let ll = &local_live["structuredContent"];
     assert_eq!(ll["messages"].as_array().unwrap().len(), 2, "{ll}");
     assert_eq!(ll["messages"][1]["text"], "resposta antes de muitas tools");
 
+    let no_transcript_dir = s.home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(s.home.parent().unwrap().join("w1").to_str().unwrap()));
+    let _ = std::fs::remove_dir_all(&no_transcript_dir);
+    let empty_live = mcp.call("session_read", json!({"alvo": "s1"})).await;
+    assert!(!failed(&empty_live), "{empty_live}");
+    assert_eq!((&empty_live["structuredContent"]["live"], &empty_live["structuredContent"]["messages"]), (&json!(true), &json!([])));
+
     // 5. Peer antigo sem `/peek` recusa leitura viva com pedido de atualização e nunca chama `/history`.
     let old_live = mcp.call("session_read", json!({"alvo": "old-peer::legacy-live"})).await;
     assert!(failed(&old_live) && first_text(&old_live).contains("atualize o Hangar"), "{old_live}");
     assert!(!old_peer_history_called.load(std::sync::atomic::Ordering::SeqCst));
 
-    // 6. `session_read` remoto arquivado pelo nome fechado (`antiga-win`) e por UUID Codex fora dos 100 recentes.
-    let arch = mcp.call("session_read", json!({"alvo": "workstation 2::antiga-win"})).await;
+    // 6. `session_read` remoto arquivado pelo nome fechado (`antiga-win`) — inclusive com `provider` explícito —
+    //    detecta `truncated: true` via `tail = limit + 1`, e resolve UUID Codex fora dos 100 recentes.
+    let arch = mcp.call("session_read", json!({"alvo": "workstation 2::antiga-win", "limit": 2, "provider": "claude"})).await;
     assert!(!failed(&arch), "{arch}");
     let asc = &arch["structuredContent"];
-    assert_eq!((&asc["live"], &asc["session_id"]), (&json!(false), &json!("sid-old-1")));
+    assert_eq!((&asc["live"], &asc["session_id"], &asc["truncated"]), (&json!(false), &json!("sid-old-1"), &json!(true)));
+    assert!(asc.get("total_messages").is_none(), "não deve reportar contagem parcial como total: {asc}");
     assert_eq!(asc["messages"][1]["text"], "decisão salva no arquivo");
 
     let codex_arch = mcp.call("session_read", json!({"alvo": "workstation 2::codex-uuid-old"})).await;

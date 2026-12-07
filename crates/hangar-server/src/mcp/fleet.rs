@@ -78,8 +78,11 @@ struct ArchiveLocator {
 #[derive(Deserialize)]
 struct PeekPayload {
     events: Vec<ChatEvent>,
-    total_messages: usize,
+    #[serde(default)]
+    total_messages: Option<usize>,
     has_more: bool,
+    #[serde(default)]
+    truncated: Option<bool>,
 }
 
 enum FetchOutcome {
@@ -125,7 +128,7 @@ pub(super) async fn fleet_search(tools: &Tools, headers: &HeaderMap, a: FleetSea
     // antes da revalidação final da guarda (nenhum `.await` permanece após o último `ensure_unshared`).
     let local_fut = async {
         if fetch_local {
-            Some(tools.route(Method::GET, &search_path, None).await)
+            Some(tokio::time::timeout(SEARCH_TIMEOUT, tools.route(Method::GET, &search_path, None)).await)
         } else {
             None
         }
@@ -149,18 +152,24 @@ pub(super) async fn fleet_search(tools: &Tools, headers: &HeaderMap, a: FleetSea
     let mut ranked: Vec<RankedHit> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
 
-    if let Some((status, value)) = local_res {
-        if (200..300).contains(&status) {
+    match local_res {
+        Some(Ok((status, value))) if (200..300).contains(&status) => {
             if let Some(items) = value.as_array() {
                 for item in items {
                     ranked.push(normalize_hit(item, own_label, true));
                 }
             }
-        } else if single_explicit {
-            return Err(coded(status, &value));
-        } else {
-            errors.push(json!({"server": own_label, "error": coded(status, &value)}));
         }
+        Some(Ok((status, value))) if single_explicit => return Err(coded(status, &value)),
+        Some(Ok((status, value))) => errors.push(json!({"server": own_label, "error": coded(status, &value)})),
+        Some(Err(_)) if single_explicit => {
+            return Err(format!("{own_label}: sem resposta em {} ms", SEARCH_TIMEOUT.as_millis()));
+        }
+        Some(Err(_)) => errors.push(json!({
+            "server": own_label,
+            "error": format!("sem resposta em {} ms", SEARCH_TIMEOUT.as_millis()),
+        })),
+        None => {}
     }
 
     for (peer_id, res) in remote_results {
@@ -267,15 +276,18 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
         None => target_name.clone(),
     };
 
-    // 1. Tenta leitura silenciosa de sessão viva via `/api/sessions/{name}/peek?tail={limit}`
-    //    (rota dedicada que nunca chama `request_reopen` e recorta sobre mensagens de texto).
-    let peek_path = format!("/api/sessions/{}/peek?tail={limit}", segment(&target_name));
+    // 1. Tenta leitura silenciosa de sessão viva via `/api/sessions/{name}/peek?tail={limit}&max_chars={max_chars}`
+    //    (rota dedicada que nunca chama `request_reopen`, lê incrementalmente da cauda e corta no orçamento antes de responder).
+    let peek_path = format!(
+        "/api/sessions/{}/peek?tail={limit}&max_chars={max_chars}",
+        segment(&target_name)
+    );
     match fetch_json(tools, remote_server.as_deref(), &peek_path).await? {
         FetchOutcome::Response(status, body) if (200..300).contains(&status) => {
             let peek: PeekPayload = serde_json::from_value(body)
                 .map_err(|e| format!("session_read: histórico de '{alvo}' ilegível ({e})"))?;
             let (messages, _, char_truncated) = select_messages(&peek.events, limit, max_chars);
-            let truncated = peek.has_more || char_truncated;
+            let truncated = peek.truncated.unwrap_or(false) || peek.has_more || char_truncated;
 
             let meta = match fetch_json(tools, remote_server.as_deref(), "/api/sessions").await {
                 Ok(FetchOutcome::Response(st, Value::Array(rows))) if (200..300).contains(&st) => {
@@ -293,10 +305,12 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
                 ("server".into(), json!(server_label)),
                 ("live".into(), json!(true)),
                 ("session_name".into(), json!(target_name)),
-                ("total_messages".into(), json!(peek.total_messages)),
                 ("truncated".into(), json!(truncated)),
                 ("messages".into(), messages_to_json(&messages)),
             ]);
+            if let Some(total) = peek.total_messages {
+                out.insert("total_messages".into(), json!(total));
+            }
             if let Some(m) = meta {
                 for field in ["state", "cwd", "provider", "branch", "description"] {
                     if let Some(val) = m.get(field).filter(|v| !v.is_null() && v.as_str() != Some("")) {
@@ -345,7 +359,9 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
     if (200..300).contains(&archive_status) {
         let events: Vec<ChatEvent> = serde_json::from_value(archive_body)
             .map_err(|e| format!("session_read: histórico arquivado de '{alvo}' ilegível ({e})"))?;
-        let (messages, total_messages, truncated) = select_messages(&events, limit, max_chars);
+        // A rota de arquivo foi consultada com `tail = limit + 1`: mais de `limit` mensagens prova corte por quantidade.
+        let (messages, window_messages, truncated) = select_messages(&events, limit, max_chars);
+        let archive_has_more = window_messages > limit;
 
         if !voice {
             shared_guard::ensure_unshared(&tools.st, &tools.api, &me, shared_guard::FLEET).await?;
@@ -357,10 +373,12 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
             ("server".into(), json!(server_label)),
             ("live".into(), json!(false)),
             ("session_id".into(), json!(sid)),
-            ("total_messages".into(), json!(total_messages)),
             ("truncated".into(), json!(truncated)),
             ("messages".into(), messages_to_json(&messages)),
         ]);
+        if !archive_has_more {
+            out.insert("total_messages".into(), json!(window_messages));
+        }
         if let Some(loc) = resolved {
             out.insert("project".into(), json!(loc.project));
             out.insert("provider".into(), json!(loc.provider));
@@ -393,28 +411,46 @@ async fn read_archived_session(
     explicit_codex_account: Option<String>,
     explicit_config_dir: Option<String>,
 ) -> Result<(u16, Value, Option<ArchiveLocator>), String> {
+    // Pede `limit + 1` para detectar truncamento por quantidade mesmo sem cabeçalho extra na rota de arquivo.
+    let want = limit.saturating_add(1);
     if let Some(provider) = explicit_provider {
-        let loc = ArchiveLocator {
-            project: explicit_project.unwrap_or_else(|| "-".into()),
-            session_id: target_name.to_owned(),
-            provider,
-            config_dir: explicit_config_dir,
-            codex_account: explicit_codex_account,
-            session_name: None,
-            cwd: None,
-        };
-        let path = archive_history_path(&loc, limit);
-        return match fetch_json(tools, remote_server, &path).await? {
-            FetchOutcome::Response(status, body) => Ok((status, body, Some(loc))),
-            FetchOutcome::MissingRoute => Ok((404, Value::Null, None)),
-        };
+        if looks_like_session_id(target_name) {
+            let loc = ArchiveLocator {
+                project: explicit_project.clone().unwrap_or_else(|| "-".into()),
+                session_id: target_name.to_owned(),
+                provider: provider.clone(),
+                config_dir: explicit_config_dir.clone(),
+                codex_account: explicit_codex_account.clone(),
+                session_name: None,
+                cwd: None,
+            };
+            let path = archive_history_path(&loc, want);
+            match fetch_json(tools, remote_server, &path).await? {
+                FetchOutcome::Response(status, body) if status != 400 && status != 404 => {
+                    return Ok((status, body, Some(loc)));
+                }
+                _ => {}
+            }
+        }
+        // Nome fechado (ou ID não achado direto): resolve pelo índice restringindo ao provedor informado.
+        if let Some(mut loc) = locate_archived(tools, remote_server, target_name, Some(&provider)).await? {
+            if let Some(project) = explicit_project { loc.project = project; }
+            if let Some(acc) = explicit_codex_account { loc.codex_account = Some(acc); }
+            if let Some(dir) = explicit_config_dir { loc.config_dir = Some(dir); }
+            let path = archive_history_path(&loc, want);
+            return match fetch_json(tools, remote_server, &path).await? {
+                FetchOutcome::Response(status, body) => Ok((status, body, Some(loc))),
+                FetchOutcome::MissingRoute => Ok((404, Value::Null, None)),
+            };
+        }
+        return Ok((404, Value::Null, None));
     }
 
-    if let Some(mut loc) = locate_archived(tools, remote_server, target_name).await? {
+    if let Some(mut loc) = locate_archived(tools, remote_server, target_name, None).await? {
         if let Some(project) = explicit_project { loc.project = project; }
         if let Some(acc) = explicit_codex_account { loc.codex_account = Some(acc); }
         if let Some(dir) = explicit_config_dir { loc.config_dir = Some(dir); }
-        let path = archive_history_path(&loc, limit);
+        let path = archive_history_path(&loc, want);
         return match fetch_json(tools, remote_server, &path).await? {
             FetchOutcome::Response(status, body) => Ok((status, body, Some(loc))),
             FetchOutcome::MissingRoute => Ok((404, Value::Null, None)),
@@ -433,7 +469,7 @@ async fn read_archived_session(
             session_name: None,
             cwd: None,
         };
-        let path = archive_history_path(&loc, limit);
+        let path = archive_history_path(&loc, want);
         match fetch_json(tools, remote_server, &path).await? {
             FetchOutcome::Response(status, body) if (200..300).contains(&status) => {
                 return Ok((status, body, Some(loc)));
@@ -443,6 +479,15 @@ async fn read_archived_session(
         }
     }
     Ok((404, Value::Null, None))
+}
+
+/// Reconhece UUID canônico ou identificador longo de sessão (ex.: `session_<uuid>`), distinguindo de nomes curtos fechados.
+fn looks_like_session_id(raw: &str) -> bool {
+    let candidate = raw.strip_prefix("session_").unwrap_or(raw);
+    let parts: Vec<&str> = candidate.split('-').collect();
+    parts.len() == 5
+        && parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
+        && parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 async fn fetch_json(tools: &Tools, remote_server: Option<&str>, path: &str) -> Result<FetchOutcome, String> {
@@ -470,11 +515,12 @@ async fn locate_archived(
     tools: &Tools,
     remote_server: Option<&str>,
     needle: &str,
+    provider_filter: Option<&str>,
 ) -> Result<Option<ArchiveLocator>, String> {
     if let Ok(FetchOutcome::Response(status, Value::Array(items))) =
         fetch_json(tools, remote_server, "/api/archive/recent?cap=100").await
         && (200..300).contains(&status)
-        && let Some(loc) = match_archive_entry(&items, needle)
+        && let Some(loc) = match_archive_entry(&items, needle, provider_filter)
     {
         return Ok(Some(loc));
     }
@@ -485,15 +531,23 @@ async fn locate_archived(
     if let Ok(FetchOutcome::Response(status, Value::Array(items))) =
         fetch_json(tools, remote_server, &search_path).await
         && (200..300).contains(&status)
-        && let Some(loc) = match_archive_entry(&items, needle)
+        && let Some(loc) = match_archive_entry(&items, needle, provider_filter)
     {
         return Ok(Some(loc));
     }
     Ok(None)
 }
 
-fn match_archive_entry(items: &[Value], needle: &str) -> Option<ArchiveLocator> {
+fn match_archive_entry(items: &[Value], needle: &str, provider_filter: Option<&str>) -> Option<ArchiveLocator> {
+    let provider_ok = |item: &Value| {
+        provider_filter.is_none_or(|wanted| {
+            item["provider"].as_str().filter(|s| !s.is_empty()).unwrap_or("claude") == wanted
+        })
+    };
     let to_locator = |item: &Value| -> Option<ArchiveLocator> {
+        if !provider_ok(item) {
+            return None;
+        }
         let project = item["project"].as_str().filter(|s| !s.is_empty())?.to_owned();
         let session_id = item["session_id"].as_str().filter(|s| !s.is_empty())?.to_owned();
         let provider = item["provider"]
@@ -519,7 +573,7 @@ fn match_archive_entry(items: &[Value], needle: &str) -> Option<ArchiveLocator> 
     // 1. Correspondência exata por `session_id`.
     if let Some(found) = items
         .iter()
-        .find(|i| i["session_id"].as_str() == Some(needle))
+        .find(|i| provider_ok(i) && i["session_id"].as_str() == Some(needle))
         .and_then(to_locator)
     {
         return Some(found);
@@ -527,7 +581,7 @@ fn match_archive_entry(items: &[Value], needle: &str) -> Option<ArchiveLocator> 
     // 2. Correspondência exata por nome de sessão (`session_name` ou `name` de sessão fechada).
     if let Some(found) = items
         .iter()
-        .find(|i| i["session_name"].as_str() == Some(needle) || i["name"].as_str() == Some(needle))
+        .find(|i| provider_ok(i) && (i["session_name"].as_str() == Some(needle) || i["name"].as_str() == Some(needle)))
         .and_then(to_locator)
     {
         return Some(found);
@@ -537,8 +591,9 @@ fn match_archive_entry(items: &[Value], needle: &str) -> Option<ArchiveLocator> 
     let ci: Vec<ArchiveLocator> = items
         .iter()
         .filter(|i| {
-            i["name"].as_str().is_some_and(|n| n.to_lowercase() == lower)
-                || i["session_name"].as_str().is_some_and(|n| n.to_lowercase() == lower)
+            provider_ok(i)
+                && (i["name"].as_str().is_some_and(|n| n.to_lowercase() == lower)
+                    || i["session_name"].as_str().is_some_and(|n| n.to_lowercase() == lower))
         })
         .filter_map(to_locator)
         .collect();
@@ -774,12 +829,17 @@ mod tests {
             json!({"project": "-home-u-app", "session_id": "11111111-1111-1111-1111-111111111111", "provider": "claude", "name": "deploy-api", "cwd": "/home/u/app"}),
             json!({"project": "codex", "session_id": "22222222-2222-2222-2222-222222222222", "provider": "codex", "codex_account": "work"}),
         ];
-        let by_id = match_archive_entry(&rows, "22222222-2222-2222-2222-222222222222").unwrap();
+        let by_id = match_archive_entry(&rows, "22222222-2222-2222-2222-222222222222", None).unwrap();
         assert_eq!(by_id.provider, "codex");
         assert_eq!(by_id.codex_account.as_deref(), Some("work"));
 
-        let by_name = match_archive_entry(&rows, "deploy-api").unwrap();
+        let by_name = match_archive_entry(&rows, "deploy-api", Some("claude")).unwrap();
         assert_eq!(by_name.session_id, "11111111-1111-1111-1111-111111111111");
         assert_eq!(by_name.project, "-home-u-app");
+        assert!(match_archive_entry(&rows, "deploy-api", Some("codex")).is_none());
+
+        assert!(looks_like_session_id("11111111-1111-1111-1111-111111111111"));
+        assert!(looks_like_session_id("session_11111111-1111-1111-1111-111111111111"));
+        assert!(!looks_like_session_id("antiga-win"));
     }
 }
