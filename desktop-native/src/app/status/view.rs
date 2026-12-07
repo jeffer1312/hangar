@@ -247,6 +247,8 @@ impl Hangar {
         let agent = if owner && !remote { self.render_agent(cx) } else { None };
         let chips = if owner && down.is_none() && agent.is_none() { self.status_machine_chips(cx) } else { None };
         let live = self.status_page_live();
+        // A outra máquina fora do ar na lista desta não tem o que pedir de novo.
+        let retry = self.status_feed.peers.page.as_deref().is_none_or(|id| self.status_peer_up(id));
         let narrow = super::super::settings::wide_column_width(f32::from(window.viewport_size().width)) < NARROW;
         let still = cx.reduce_motion();
         let page = &self.device.status;
@@ -263,7 +265,7 @@ impl Hangar {
             _ if agent.is_some() => agent.unwrap_or_default(),
             _ if down.is_some() => down.unwrap_or_default(),
             (_, Some(Ok(blocks))) => self.status_grid(blocks, narrow, still, cx),
-            (_, Some(Err(text))) => vec![self.status_error(text.clone(), page.detail.clone(), cx)],
+            (_, Some(Err(text))) => vec![self.status_error(text.clone(), page.detail.clone(), retry, cx)],
             (_, None) => status_loading(narrow),
         };
         if let Some(chips) = chips { body.insert(0, chips); }
@@ -456,7 +458,7 @@ impl Hangar {
     fn status_page_live(&self) -> bool {
         match self.status_feed.peers.page.as_deref() {
             None => self.status_live(),
-            Some(id) => self.status_feed.peers.reading(id, Instant::now()).1.is_some(),
+            Some(id) => self.status_peer_reading(id).1.is_some(),
         }
     }
 
@@ -466,7 +468,7 @@ impl Hangar {
         self.close_settings(window, cx);
         self.open_target(&target, window, cx);
     }
-    fn status_error(&self, text: String, detail: Option<String>, cx: &mut Context<Self>) -> AnyElement {
+    fn status_error(&self, text: String, detail: Option<String>, retry: bool, cx: &mut Context<Self>) -> AnyElement {
         let color = theme::warning();
         settings_box().flex_row().items_start().gap(px(16.)).p(px(16.))
             .child(div().size(px(52.)).flex_shrink_0().rounded_full().bg(color.opacity(0.18)).flex().items_center().justify_center()
@@ -475,8 +477,8 @@ impl Hangar {
                 .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(tr("status_error_title")))
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text))
                 .child(div().mt(px(9.)).flex().gap(px(8.))
-                    .child(Button::new("status-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
-                        .on_click(cx.listener(|this, _, _, cx| this.status_retry(cx))))
+                    .when(retry, |el| el.child(Button::new("status-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.status_retry(cx)))))
                     .children(detail.map(|detail| Button::new("status-copy-detail").outline().small().icon(IconName::Copy).label(tr("status_copy_detail"))
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(detail.clone())))))))
             .into_any_element()

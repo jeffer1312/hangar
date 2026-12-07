@@ -247,20 +247,25 @@ impl Hangar {
         }
     }
 
-    /// A outra máquina escolhida na página, enquanto ela continua na lista desta.
+    /// A outra máquina escolhida na página, enquanto ela continua na lista desta e este servidor está de pé.
     pub(super) fn status_page_peer(&mut self) -> Option<String> {
         let id = self.status_feed.peers.page.clone()?;
-        let listed = self.status_snapshot().is_some_and(|s| pulse::listed(s).any(|m| !m.this_machine && m.id == id));
-        if !listed { self.status_feed.peers.page = None; }
-        listed.then_some(id)
+        let keeps = pulse::page_keeps(self.status_snapshot(), &id, self.server_down());
+        if !keeps { self.status_feed.peers.page = None; }
+        keeps.then_some(id)
     }
 
     /// A página com o retrato completo de outra máquina: os mesmos blocos, o carregando ou a falha com o nome dela.
     fn status_peer_page_sync(&mut self, id: &str) {
         let label = self.status_peer_label(id);
-        let peers = &self.status_feed.peers;
+        let up = self.status_peer_up(id);
+        let error = self.status_feed.peers.error(id).filter(|_| up).cloned();
+        // Pelos campos, e não pelo `status_peer_reading`, para a página poder ser escrita junto.
+        let feed = &self.status_feed;
+        let reading = feed.snapshot.as_deref()
+            .map_or((pulse::Reach::Unreachable, None), |local| pulse::peer_view(local, id, feed.peers.reading(id, std::time::Instant::now())));
         let page = &mut self.device.status;
-        match peers.reading(id, std::time::Instant::now()) {
+        match reading {
             (_, Some(snapshot)) => {
                 let blocks = model::view_model(snapshot);
                 page.rings.aim(model::ring_values(&blocks));
@@ -268,10 +273,10 @@ impl Hangar {
                 page.detail = None;
             }
             (pulse::Reach::Unreachable, _) => {
-                let error = peers.error(id);
-                let code = error.and_then(|e| e.status).map_or_else(|| "—".to_owned(), |code| code.to_string());
                 page.view.set(Err(model::fill(tr("status_peer_failed"), &[("machine", &label)])));
-                page.detail = Some(format!("GET /api/status/peer/{id} · {code} · {}", error.map_or("", |e| e.detail.as_str())));
+                // Fora do ar na lista desta não houve pedido: sem detalhe técnico.
+                page.detail = error.map(|e| format!("GET /api/status/peer/{id} · {} · {}",
+                    e.status.map_or_else(|| "—".to_owned(), |code| code.to_string()), e.detail));
             }
             _ => { page.view.reset(); page.view.loading = true; page.detail = None; }
         }

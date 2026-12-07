@@ -41,8 +41,8 @@ export default function StatusScreen() {
   const machines = snap?.machines;
   const others = useMemo(() => peerIds(machines).filter((id) => id !== chosen?.id), [machines, chosen?.id]);
   const full = useMemo(() => (chosen?.state === 'ok' ? [chosen.id] : []), [chosen?.state, chosen?.id]);
-  // As pílulas leem as outras leves a cada 30 s; a escolhida vem completa a cada 5 s.
-  const { peers: light } = usePeerStatus(server, others, { light: true, every: 30_000, active: focused });
+  // As pílulas leem as outras leves a cada 25 s; a escolhida vem completa a cada 5 s.
+  const { peers: light } = usePeerStatus(server, others, { light: true, every: 25_000, active: focused });
   const { peers: fullPeers, reload } = usePeerStatus(server, full, { light: false, every: 5_000, active: focused });
   const items = useMemo(() => (snap ? railItems(snap, { ...light, ...fullPeers }) : null), [snap, light, fullPeers]);
   const remote = chosen ? items?.find((it) => it.id === chosen.id) : undefined;

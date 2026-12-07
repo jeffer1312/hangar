@@ -5,13 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use gpui_kit::component::{chart::AreaChart, tooltip::Tooltip};
-use hangar_api::status::{AttentionTarget, StatusSnapshot};
+use hangar_api::status::{AttentionTarget, MachineState, StatusSnapshot};
 
 use super::*;
 use super::agent_view::fix_button;
 use super::down::{silent_for, start_button};
 use super::model;
-use super::pulse::{self, Badge, Glow, RailItem, Reach, Tile, Top};
+use super::pulse::{self, Badge, Glow, Pill, RailItem, Reach, Tile, Top};
 use super::super::settings::Page;
 use super::super::sidebar::Target;
 use crate::tour::anchors::HEALTH_ICON;
@@ -267,6 +267,29 @@ fn machine_rings(item: &RailItem, side: f32) -> Div {
             .text_size(px(9.)).font_weight(FontWeight::BOLD).text_color(on_danger()).child(n.to_string())))
 }
 
+/// Ponto da máquina; aberto o popover, a onda que se espalha e some.
+fn machine_dot(color: Hsla, wave: Option<f32>) -> Div {
+    let dot = div().relative().size(px(7.)).flex_shrink_0().rounded_full().bg(color);
+    let Some(t) = wave else { return dot };
+    let side = 7. * (1. + 1.6 * t);
+    let at = (7. - side) / 2.;
+    dot.child(div().absolute().left(px(at)).top(px(at)).size(px(side)).rounded_full().bg(color.opacity(0.7 * (1. - t))))
+}
+
+fn pills(machines: &[Pill], down: bool, wave: Option<f32>) -> Option<AnyElement> {
+    (!machines.is_empty()).then(|| div().flex().flex_wrap().gap(px(6.)).children(machines.iter().map(|pill| {
+        let color = match pill.state {
+            _ if down && pill.this => theme::danger(),
+            MachineState::Ok => theme::success(),
+            MachineState::Down => theme::warning(),
+            MachineState::Unknown => theme::faint(),
+        };
+        let text = match &pill.latency { Some(ms) => format!("{} {ms}", pill.label), None => pill.label.clone() };
+        div().flex().items_center().gap(px(6.)).px(px(9.)).py(px(4.)).rounded_full().bg(theme::text().opacity(0.05))
+            .text_size(px(11.5)).child(machine_dot(color, wave)).child(text)
+    })).into_any_element())
+}
+
 /// `id` da máquina escolhida: `None` é esta.
 fn picked(item: &RailItem, pick: Option<&str>) -> bool { if item.this { pick.is_none() } else { pick == Some(item.id.as_str()) } }
 
@@ -474,7 +497,7 @@ impl Hangar {
                 this.close_popups();
                 this.health_open = open;
                 // Abre sempre nesta máquina, e as outras chegam já, sem esperar o relógio.
-                if open { this.status_feed.peers.selected = None; this.status_peers_poll(); }
+                if open { this.status_feed.peers.selected = None; this.status_peers_now(); }
                 cx.notify();
             }));
         let wrap = div().relative().flex_shrink_0().child(icon);
@@ -496,12 +519,12 @@ impl Hangar {
             (self.health_down(wave, cx), wave.is_some())
         } else if let Some(id) = pick.as_deref() {
             let label = self.status_peer_label(id);
-            let body = match self.status_feed.peers.reading(id, Instant::now()) {
+            let body = match self.status_peer_reading(id) {
                 (_, Some(snapshot)) => {
                     let (panel, (items, uptime)) = (pulse::panel(snapshot), serious(snapshot));
                     self.health_up(panel, items, uptime, Some(label), cx)
                 }
-                (Reach::Unreachable, _) => self.health_peer_failed(id, label, cx),
+                (Reach::Unreachable, _) => self.health_peer_failed(id, label, self.status_peer_up(id), cx),
                 _ => vec![popup::skeleton("health", 3).into_any_element()],
             };
             (body, false)
@@ -543,15 +566,19 @@ impl Hangar {
             .into_any_element())
     }
 
-    /// A outra máquina não mandou o retrato: o cabeçalho com o nome dela e o tentar de novo.
-    fn health_peer_failed(&self, id: &str, label: String, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// A outra máquina não mandou o retrato: o cabeçalho com o nome dela e, se ela está de pé na lista desta, o tentar de
+    /// novo (fora do ar, não há o que pedir).
+    fn health_peer_failed(&self, id: &str, label: String, retry: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let id = id.to_owned();
-        vec![head(score(1., theme::danger(), div().child("!").into_any_element()), label, tr("status_peer_no_answer")),
-            div().flex().justify_end().child(Button::new("health-peer-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
+        let mut out = vec![head(score(1., theme::danger(), div().child("!").into_any_element()), label, tr("status_peer_no_answer"))];
+        if retry {
+            out.push(div().flex().justify_end().child(Button::new("health-peer-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.status_peer_now(&id, true);
                     this.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx);
-                }))).into_any_element()]
+                }))).into_any_element());
+        }
+        out
     }
 
     /// `remote`: o nome da outra máquina mostrada; sem as ações deste servidor e sem abrir as sessões dela.
@@ -577,6 +604,9 @@ impl Hangar {
         let line = if wave.is_some() { phase(FLATLINE) } else { 1. };
         let mut out = vec![head(score(1., theme::danger(), bang), tr("status_pulse_down_title"), silent), flatline(line),
             alert(tr("status_pulse_down_note"), None)];
+        // As outras máquinas do último retrato, só para ver: o trilho precisa deste servidor de pé.
+        let machines = self.status_snapshot().map(pulse::pills).unwrap_or_default();
+        out.extend(pills(&machines, true, wave));
         let buttons = if local {
             let choices = self.agent_choices();
             let fix = choices.get(self.device.status.agent_pick).or(choices.first()).cloned().map(|choice| {

@@ -56,10 +56,10 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const snap = view.kind === 'ok' ? view.snap : undefined;
   const health = snap ? healthOf(snap) : undefined;
   const down = view.kind === 'down';
-  // As outras máquinas: a cada 10 s com o painel aberto, a cada 30 s com ele fechado, só enquanto o ícone lê o daqui.
+  // As outras máquinas: a cada 10 s com o painel aberto, a cada 25 s com ele fechado (abaixo dos 30 s em que a outra máquina para de produzir), só enquanto o ícone lê o daqui.
   const machines = snap?.machines;
   const ids = useMemo(() => peerIds(machines), [machines]);
-  const { peers, reload } = usePeerStatus(server, ids, { light: true, every: open ? 10_000 : 30_000, active: !covered && !!live && !!snap });
+  const { peers, reload } = usePeerStatus(server, ids, { light: true, every: open ? 10_000 : 25_000, active: !covered && !!live && !!snap });
   // Recalculado só com retrato novo, daqui ou de fora: o vencimento dos 90 s anda junto com as releituras.
   const items = useMemo(() => (snap ? railItems(snap, peers) : null), [snap, peers]);
   const bands = snap && !down ? bandsOf(snap) : null;

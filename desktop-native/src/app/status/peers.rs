@@ -20,9 +20,10 @@ const TICK: Duration = Duration::from_secs(5);
 pub(super) const STALE: Duration = Duration::from_secs(90);
 const PAGE_EVERY: Duration = Duration::from_secs(5);
 const OPEN_EVERY: Duration = Duration::from_secs(10);
-const CLOSED_EVERY: Duration = Duration::from_secs(30);
-/// O primeiro pedido a uma máquina espera o produtor dela subir.
-const TIMEOUT: u64 = 20;
+/// Abaixo dos 30 s em que a outra máquina mantém o produtor do retrato depois do último pedido: não o religa a cada vez.
+const CLOSED_EVERY: Duration = Duration::from_secs(25);
+/// O primeiro pedido a uma máquina espera o produtor dela subir (o servidor desta espera até 25 s pelo retrato).
+const TIMEOUT: u64 = 30;
 
 /// O que o relógio e os pedidos mandam ao `Hangar`.
 pub(in crate::app) enum PeerReply {
@@ -139,6 +140,23 @@ impl Hangar {
         if self.settings.is_some() { cx.notify(); } else { self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx); }
     }
 
+    /// O retrato de outra máquina para o corpo do popover e a página, com a mesma regra do trilho.
+    pub(super) fn status_peer_reading(&self, id: &str) -> (Reach, Option<&StatusSnapshot>) {
+        let reading = self.status_feed.peers.reading(id, Instant::now());
+        self.status_snapshot().map_or((Reach::Unreachable, None), |local| pulse::peer_view(local, id, reading))
+    }
+
+    /// A máquina está de pé na lista desta: só então vale pedir de novo.
+    pub(super) fn status_peer_up(&self, id: &str) -> bool { self.status_snapshot().is_some_and(|s| pulse::peer_ids(s).any(|m| m.id == id)) }
+
+    /// Pede já todas as outras máquinas de pé, sem esperar o relógio (o popover abriu).
+    pub(super) fn status_peers_now(&mut self) {
+        let ids: Vec<String> = self.status_snapshot().map(|s| pulse::peer_ids(s).map(|m| m.id.clone()).collect()).unwrap_or_default();
+        for id in &ids { self.status_feed.peers.soon(id, false); }
+        self.status_rail_refresh();
+        self.status_peers_poll();
+    }
+
     /// Pede essa máquina já, sem esperar o relógio; `retry` também volta ao carregando.
     pub(super) fn status_peer_now(&mut self, id: &str, retry: bool) {
         self.status_feed.peers.soon(id, retry);
@@ -174,7 +192,7 @@ impl Hangar {
     }
 
     /// Pede o retrato das máquinas de pé cujo prazo venceu: 5 s a da página (completo), 10 s com o popover aberto,
-    /// 30 s no resto do tempo (leve). Só pelo servidor de pé: é ele quem pede às outras.
+    /// 25 s no resto do tempo (leve). Só pelo servidor de pé: é ele quem pede às outras.
     pub(super) fn status_peers_poll(&mut self) {
         let Some(api) = self.api.clone() else { return };
         if self.status_feed.peers.ticker.is_none() || self.server_down() { return; }

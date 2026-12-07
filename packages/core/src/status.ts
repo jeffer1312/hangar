@@ -299,12 +299,15 @@ export function getStatus(s: Server, opts: StatusRequestOptions = {}): Promise<S
 
 /**
  * Retrato de outra máquina do `peers.json` de `s`, pedido por ele (`Machine.id` do bloco `machines`). 404: a
- * máquina saiu do `peers.json`; 502: fora do ar, recusou ou sem a tela de Status.
+ * máquina saiu do `peers.json`; 502: fora do ar, recusou ou sem a tela de Status. O prazo é maior que o normal: o
+ * servidor espera até 25 s pelo primeiro retrato da outra máquina.
  */
 export function getPeerStatus(s: Server, id: string, opts: StatusRequestOptions = {}): Promise<StatusSnapshot> {
   const path = `/api/status/peer/${encodeURIComponent(id)}`;
-  return apiFetchForServer<StatusSnapshot>(s, opts.light ? `${path}?light=1` : path);
+  return apiFetchForServer<StatusSnapshot>(s, opts.light ? `${path}?light=1` : path, undefined, PEER_STATUS_TIMEOUT_MS);
 }
+
+const PEER_STATUS_TIMEOUT_MS = 35_000;
 
 /** Dado de um evento `status`; `null` quando não é um retrato (JSON torto ou sem os campos da raiz). */
 export function parseStatusEvent(data: string): StatusSnapshot | null {

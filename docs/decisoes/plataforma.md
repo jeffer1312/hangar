@@ -7096,7 +7096,11 @@ ganha a mesma escolha no topo.
   `peers.json`; 502 `status_peer_unreachable`/`status_peer_refused` = fora do ar, recusou ou sem a tela.
 - **Quem puxa é o cliente, nunca o produtor.** O produtor de uma máquina buscando o das outras faria cada uma manter
   a outra ligada para sempre (assinante cruzado), contra "produtor só com assinante". O cliente pede com o ícone
-  ativo: a cada 10 s com o popover aberto, 30 s fechado (para o número), 5 s com a tela aberta naquela máquina. Custo:
+  ativo: a cada 10 s com o popover aberto, 25 s fechado (para o número; abaixo dos 30 s em que o produtor de lá para sem
+  assinante, senão cada pedido o religaria do zero), 5 s com a tela aberta naquela máquina. O repasse espera até 25 s:
+  o primeiro retrato de uma máquina com o produtor parado leva até o FIRST_WAIT dela, e o prazo comum do `PeerClient` (8 s)
+  cortaria antes. Retrato que volta dizendo ser desta máquina (`peers.json` em loopback) é recusado com
+  `status_peer_identity`, para não somar os problemas daqui em dobro. Custo:
   enquanto um app está aberto, o produtor de cada máquina ligada fica de pé, como o desta.
 - **O número do ícone soma os problemas sérios das outras máquinas**; os anéis seguem sendo desta. Retrato de outra
   máquina com mais de 90 s não conta.

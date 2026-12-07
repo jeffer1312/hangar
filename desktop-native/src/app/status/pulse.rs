@@ -93,6 +93,31 @@ pub(crate) fn peer_ids(snapshot: &StatusSnapshot) -> impl Iterator<Item = &Machi
     listed(snapshot).filter(|m| !m.this_machine && m.state == MachineState::Ok)
 }
 
+/// O estado de outra máquina no corpo do popover e na página, o mesmo do trilho: fora do ar na lista desta (ou fora
+/// dela) é fora de alcance, sem o retrato guardado; de pé, o que a leitura dela diz.
+pub(crate) fn peer_view<'a>(local: &StatusSnapshot, id: &str, reading: (Reach, Option<&'a StatusSnapshot>)) -> (Reach, Option<&'a StatusSnapshot>) {
+    if peer_ids(local).any(|m| m.id == id) { reading } else { (Reach::Unreachable, None) }
+}
+
+/// A página continua na outra máquina enquanto ela está na lista desta e o servidor desta está de pé: fora do ar, a
+/// página volta ao painel de queda dele.
+pub(crate) fn page_keeps(local: Option<&StatusSnapshot>, id: &str, server_down: bool) -> bool {
+    !server_down && local.is_some_and(|s| listed(s).any(|m| !m.this_machine && m.id == id))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Pill { pub label: String, pub this: bool, pub state: MachineState, pub latency: Option<String> }
+
+/// As máquinas do popover com o servidor fora, na ordem do último retrato; fora do ar não mostra latência.
+pub(crate) fn pills(snapshot: &StatusSnapshot) -> Vec<Pill> {
+    snapshot.machines.iter().flatten().map(|m| Pill {
+        label: m.label.clone(),
+        this: m.this_machine,
+        state: m.state,
+        latency: m.latency_ms.filter(|_| m.state == MachineState::Ok).map(|ms| format!("{ms} ms")),
+    }).collect()
+}
+
 /// O trilho, só com duas máquinas ou mais. Fora do ar na lista desta, ou sem resposta, os anéis ficam vazios.
 pub(crate) fn rail<'a>(local: &StatusSnapshot, remote: impl Fn(&str) -> (Reach, Option<&'a StatusSnapshot>)) -> Vec<RailItem> {
     if listed(local).nth(1).is_none() { return Vec::new(); }
@@ -367,5 +392,41 @@ mod tests {
         let (local, rail) = items([0, 0]);
         assert_eq!(merged(local, &remote_bad(&rail)), local);
         assert_eq!(merged(super::icon(None, true), &[("notebook".to_owned(), 2)]).badge, Badge::Down, "servidor fora: o \"!\" fica");
+    }
+
+    #[test]
+    fn a_machine_down_in_this_list_is_unreachable_even_with_a_cached_snapshot() {
+        let mut local = with_pc(1000, [0; 3], [None; 3]);
+        local.machines = Some(vec![machine("pc", true, MachineState::Ok), machine("mac", false, MachineState::Ok),
+            machine("vm", false, MachineState::Down)]);
+        let cached = with_pc(1000, [100, 100, 100], [None; 3]);
+        assert!(matches!(peer_view(&local, "mac", (Reach::Ready, Some(&cached))), (Reach::Ready, Some(_))));
+        assert_eq!(peer_view(&local, "mac", (Reach::Loading, None)).0, Reach::Loading);
+        assert!(matches!(peer_view(&local, "vm", (Reach::Ready, Some(&cached))), (Reach::Unreachable, None)), "fora do ar: nem o retrato guardado");
+        assert!(matches!(peer_view(&local, "vm", (Reach::Loading, None)), (Reach::Unreachable, None)), "nunca carregando para sempre");
+        assert!(matches!(peer_view(&local, "gone", (Reach::Ready, Some(&cached))), (Reach::Unreachable, None)), "saiu da lista");
+    }
+
+    #[test]
+    fn the_page_leaves_the_other_machine_when_this_server_is_down_or_it_left_the_list() {
+        let mut local = with_pc(1000, [0; 3], [None; 3]);
+        local.machines = Some(vec![machine("pc", true, MachineState::Ok), machine("vm", false, MachineState::Down)]);
+        assert!(page_keeps(Some(&local), "vm", false), "a máquina fora do ar segue na página, como fora de alcance");
+        assert!(!page_keeps(Some(&local), "vm", true), "servidor desta fora: painel de queda");
+        assert!(!page_keeps(Some(&local), "gone", false));
+        assert!(!page_keeps(Some(&local), "pc", false), "esta máquina não é outra");
+        assert!(!page_keeps(None, "vm", false));
+    }
+
+    #[test]
+    fn the_down_popover_keeps_the_machines_and_hides_the_latency_of_the_down_one() {
+        let mut local = with_pc(1000, [0; 3], [None; 3]);
+        let mut mac = machine("mac", false, MachineState::Down);
+        mac.latency_ms = Some(40);
+        let mut pc = machine("pc", true, MachineState::Ok);
+        pc.latency_ms = Some(0);
+        local.machines = Some(vec![pc, mac]);
+        let pills: Vec<_> = pills(&local).into_iter().map(|p| (p.label, p.state, p.latency)).collect();
+        assert_eq!(pills, [("pc".to_owned(), MachineState::Ok, Some("0 ms".to_owned())), ("mac".to_owned(), MachineState::Down, None)]);
     }
 }

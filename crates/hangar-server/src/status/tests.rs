@@ -340,6 +340,14 @@ fn status_created_at_is_the_newest_spec_of_the_name_and_an_unreadable_spec_is_fl
 }
 
 #[test]
+fn status_peer_answered_by_this_machine_is_caught() {
+    let body = json!({"machines": [{"id": "pc", "this_machine": true}, {"id": "notebook", "this_machine": false}]});
+    assert!(answered_by(&body, "pc"), "o retrato desta máquina voltando pelo nome de outra");
+    assert!(!answered_by(&body, "notebook"), "a outra máquina falando de si");
+    assert!(!answered_by(&json!({}), "pc"), "servidor sem o bloco: sem como conferir, passa");
+}
+
+#[test]
 fn status_peer_failure_says_unknown_machine_apart_from_unreachable() {
     use crate::groups::peers::PeerError;
     assert_eq!(peer_failed(Some(&PeerError::Unknown)).status(), StatusCode::NOT_FOUND);

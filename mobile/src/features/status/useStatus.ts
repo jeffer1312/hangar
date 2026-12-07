@@ -335,7 +335,7 @@ function loadPeer(key: string) {
     publishPeer(key, { snap: keepUnchanged(peerStates.get(key)?.snap, snap), at: Date.now(), light });
   }, (e: unknown) => {
     const failure = failureOf(e);
-    if (!peerFailed.has(key)) registrarDiag({ evento: 'status.maquina_falhou', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
+    if (!peerFailed.has(key)) registrarDiag({ evento: 'status.peer_failed', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
     peerFailed.add(key);
     publishPeer(key, { ...peerStates.get(key), failure });
   }).finally(() => peerBusy.delete(key));

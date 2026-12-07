@@ -54,6 +54,8 @@ const STOP_GRACE: Duration = Duration::from_secs(30);
 /// Quanto o `GET` espera o primeiro retrato quando o produtor estava parado (peers levam até 3 s).
 const FIRST_WAIT: Duration = Duration::from_secs(20);
 const PEER_TIMEOUT: Duration = Duration::from_secs(3);
+/// O repasse do retrato de outra máquina: o primeiro retrato dela (FIRST_WAIT) e a rede.
+const PEER_WAIT: Duration = Duration::from_secs(25);
 /// Diário e discos: um ponto de montagem de rede travado prende o `statvfs` e a leitura da pasta.
 const DIARY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Teto do corpo da saúde de um peer.
@@ -470,14 +472,26 @@ pub async fn peer(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInf
     let path = if wants_light(&req) { "/api/status?light=1" } else { "/api/status" };
     let mut response = match admit(&st, addr, &req).await {
         Err(response) => response,
-        Ok(()) => match st.peers.call(&id, reqwest::Method::GET, path, None).await {
-            Ok(Some(body)) => json_no_store(body.to_string()),
-            Ok(None) => peer_failed(None),
-            Err(error) => peer_failed(Some(&error)),
+        // A outra máquina pode esperar até FIRST_WAIT pelo primeiro retrato: o prazo de leitura comum (8 s) cortaria antes.
+        Ok(()) => match tokio::time::timeout(PEER_WAIT, st.peers.call_opening(&id, reqwest::Method::GET, path, None)).await {
+            Ok(Ok(Some(body))) if answered_by(&body, &st.current_server_id()) => crate::session_write::detail(StatusCode::BAD_GATEWAY,
+                "status_peer_identity", "quem respondeu pela máquina foi esta mesma", json!({})),
+            Ok(Ok(Some(body))) => json_no_store(body.to_string()),
+            Ok(Ok(None)) => peer_failed(None),
+            Ok(Err(error)) => peer_failed(Some(&error)),
+            Err(_) => crate::session_write::detail(StatusCode::BAD_GATEWAY, "status_peer_unreachable",
+                "a máquina não mandou o status", json!({"cause": "peer_timeout"})),
         },
     };
     cors(&headers, response.headers_mut());
     response
+}
+
+/// O retrato que voltou se diz desta máquina: o `peers.json` aponta a outra para cá (loopback), e o retrato dela
+/// apareceria com o nome da outra, somando os problemas daqui em dobro no ícone.
+fn answered_by(body: &Value, own: &str) -> bool {
+    body["machines"].as_array().into_iter().flatten()
+        .any(|m| m["this_machine"].as_bool() == Some(true) && m["id"].as_str() == Some(own))
 }
 
 /// O retrato em JSON, nunca guardado em cache.
