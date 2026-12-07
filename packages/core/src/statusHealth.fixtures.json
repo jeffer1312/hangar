@@ -332,7 +332,7 @@
         "dir_build_cache": {
           "computing": false
         },
-        "cpu_pct": 85
+        "cpu_pct": 85.0
       },
       "attention": []
     },

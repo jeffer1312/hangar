@@ -34,11 +34,8 @@ pub(crate) enum Block {
     Outside(Outside),
 }
 
-/// `connect`: o clique leva à página do Connect, não ao bloco do Status.
+/// `connect`: o aviso de erro do Connect se resolve na página dele, não no bloco do Status.
 pub(crate) struct AttentionItem { pub tone: Tone, pub text: String, pub target: AttentionTarget, pub connect: bool }
-
-/// O aviso de erro do Connect se resolve na página dele.
-pub(super) fn opens_connect(item: &Attention) -> bool { item.code == "connect_failed" }
 
 pub(crate) struct Health {
     pub title: String,
@@ -337,13 +334,17 @@ pub(super) fn uptime(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Option<St
     Some(fill(tr("status_uptime"), &[("span", &span((now - at).num_seconds()))]))
 }
 
-fn health(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Health {
-    let items: Vec<AttentionItem> = snapshot.attention.iter().map(|item| AttentionItem {
+pub(super) fn attention_item(item: &Attention, now: DateTime<Utc>) -> AttentionItem {
+    AttentionItem {
         tone: if item.severity == Severity::Bad { Tone::Bad } else { Tone::Warn },
         text: attention_text(item, now),
         target: item.target,
-        connect: opens_connect(item),
-    }).collect();
+        connect: item.code == "connect_failed",
+    }
+}
+
+fn health(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Health {
+    let items: Vec<AttentionItem> = snapshot.attention.iter().map(|item| attention_item(item, now)).collect();
     let title = if items.is_empty() { tr("status_all_ok") } else { count(items.len() as u64, tr("status_points_one"), tr("status_points_many")) };
     Health {
         title,
@@ -807,7 +808,8 @@ fn host_block(host: &HostBlock) -> Host {
 
 fn connect_tile(state: &ConnectState) -> Tile {
     let (tone, value) = match (state.enabled, state.running) {
-        _ if state.error.is_some() => (Tone::Bad, tr_shared("status_connect_failed", &[])),
+        // A mesma regra do aviso `connect_failed`: com os dois filhos de pé o erro é só aviso.
+        (enabled, running) if state.error.is_some() => (if enabled && running { Tone::Warn } else { Tone::Bad }, tr_shared("status_connect_failed", &[])),
         (true, true) => (Tone::Ok, tr("status_on")),
         (true, false) => (Tone::Warn, tr("status_connect_stopped")),
         (false, _) => (Tone::Faint, tr("status_off")),

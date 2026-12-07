@@ -311,7 +311,7 @@ impl Hangar {
         health_card(h, cx, move |button, item| {
             let (this, target, connect) = (this.clone(), item.target, item.connect);
             button.on_click(move |_, window, cx| {
-                let _ = this.update(cx, |this, cx| if connect { this.open_settings(Page::Connect, window, cx) } else { this.status_jump(target, cx) });
+                let _ = this.update(cx, |this, cx| if connect { this.health_open_connect(window, cx) } else { this.status_jump(target, cx) });
             })
         })
     }
