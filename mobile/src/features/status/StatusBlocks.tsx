@@ -13,7 +13,7 @@ import { Composition, useChartColors } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { INK, RADIUS, SPACE } from '../../theme/scale';
 import { Block, Chip, Chips, HourColumns, Legend, Meter, MiniSpark, Mono, RingArcs, SegBar, Signal, Sparkline, bandParts, shade, useBandColors, useSeriesColors, type HourColumn } from './StatusParts';
-import { attentionText, BANDS, bandName, bandsOf, bytes, duration, exitDetail, exitKindText, isHot, num, partName, pct, platformName, processName,
+import { attentionText, BANDS, bandName, bandsOf, bytes, CONNECT_ROUTE, opensConnect, duration, exitDetail, exitKindText, isHot, num, partName, pct, platformName, processName,
   sessionRows, since, stateText, updateLines, when, type MemoryGroup, type SessionFilter, type SessionSort } from './format';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -22,6 +22,7 @@ export type Place = { flash?: boolean; onLayout?: (y: number) => void };
 export const HealthCard = memo(function HealthCard({ attention, server, onJump }: { attention: StatusAttention[]; server?: StatusServerBlock; onJump: (target: StatusAttentionTarget) => void }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const router = useRouter();
   const ok = attention.length === 0;
   const tone = ok ? theme.tokens.status.success : theme.tokens.status.warning;
   const title = ok ? m.status_health_ok() : attention.length === 1 ? m.status_health_attention_one() : m.status_health_attention({ count: String(attention.length) });
@@ -47,7 +48,7 @@ export const HealthCard = memo(function HealthCard({ attention, server, onJump }
         const n = seen.get(base) ?? 0;
         seen.set(base, n + 1);
         return <Pressable key={n ? `${base}#${n}` : base} accessibilityRole="button" accessibilityLabel={text}
-          onPress={() => { haptic.selection(); onJump(a.target); }}
+          onPress={() => { haptic.selection(); if (opensConnect(a)) router.push(CONNECT_ROUTE); else onJump(a.target); }}
           style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[3],
             borderRadius: RADIUS.sm, borderWidth: 1, borderColor: c.border, backgroundColor: pressed ? c.hover : 'transparent' })}>
           <Icon name="TriangleAlert" size={14} color={color} />
@@ -421,8 +422,8 @@ export const OutsideCard = memo(function OutsideCard({ outside, leftovers, flash
   return <Block title={m.status_outside_title()} flash={flash} onLayout={onLayout}>
     <View style={{ gap: SPACE[2] }}>
       {connect ? <Tile icon="Globe" title={m.status_outside_connect()}
-        color={!connect.enabled ? c.faint : connect.running ? good : warn}
-        value={!connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
+        color={connect.error ? theme.tokens.status.error : !connect.enabled ? c.faint : connect.running ? good : warn}
+        value={connect.error ? m.status_connect_failed() : !connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
       {outside?.funnel !== undefined ? <Tile icon="Network" title={m.status_outside_funnel()} color={outside.funnel ? good : c.faint}
         value={outside.funnel ? m.status_on() : m.status_off()} /> : null}
       {outside?.keyring_locked !== undefined ? <Tile icon="KeyRound" title={m.status_outside_keyring()} color={outside.keyring_locked ? warn : good}

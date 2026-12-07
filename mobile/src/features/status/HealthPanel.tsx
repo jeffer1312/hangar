@@ -9,7 +9,7 @@ import { haptic } from '../../ui/haptics';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { ActionButton, Legend, MiniSpark, RingArcs, useBandColors, useGlowColors } from './StatusParts';
-import { attentionText, BANDS, bandName, bytes, duration, healthTitle, num, pct, since, topSessions } from './format';
+import { attentionText, BANDS, bandName, bytes, CONNECT_ROUTE, duration, healthTitle, num, opensConnect, pct, since, topSessions } from './format';
 import type { StatusView } from './useStatus';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -107,7 +107,7 @@ function Summary({ snap, serverId, go, openStatus }: {
         borderRadius: RADIUS.sm, borderWidth: 1, borderColor: withAlpha(theme.tokens.status.error, 0.35), backgroundColor: withAlpha(theme.tokens.status.error, 0.12) }}>
         <Icon name="TriangleAlert" size={15} color={theme.tokens.status.error} />
         <Text style={{ flex: 1, color: c.text, fontSize: theme.base.text.xs }}>{text}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={`${m.status_pop_view()}: ${text}`} onPress={() => { haptic.selection(); openStatus(a.target); }}
+        <Pressable accessibilityRole="button" accessibilityLabel={`${m.status_pop_view()}: ${text}`} onPress={() => { haptic.selection(); if (opensConnect(a)) go(CONNECT_ROUTE); else openStatus(a.target); }}
           style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: SPACE[3] }}>
           <Text style={{ color: theme.tokens.status.error, fontSize: theme.base.text.xs, fontWeight: theme.base.weight.semibold }}>{m.status_pop_view()}</Text>
         </Pressable>

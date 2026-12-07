@@ -18,6 +18,8 @@
 //! - `queue_stuck` (warn a partir de 10 min, sessions): minutos da mensagem mais antiga na fila (`minutes`).
 //! - `server_errors` (warn, slow): respostas 5xx nas 24 h (`count`).
 //! - `watchdog` (warn, slow): avisos do watchdog nas 24 h (`count`).
+//! - `connect_failed` (bad, outside; warn com os dois filhos de pé): erro do Connect (`error`). Ligado e sem
+//!   erro não avisa: subida ou volta de um filho é passageira.
 //! - `keyring_locked` (warn, outside): sem argumentos.
 use hangar_api::status::{Attention, AttentionTarget, DiskUse, ExitKind, HostBlock, MachineState, Severity, StatusSnapshot};
 
@@ -90,6 +92,11 @@ pub fn attention(snapshot: &StatusSnapshot, package_version: Option<&str>) -> Ve
             push(Severity::Warn, "watchdog", AttentionTarget::Slow, vec![slow.watchdog.len().to_string()]);
         }
     }
+    if let Some(connect) = snapshot.outside.as_ref().and_then(|o| o.connect.as_ref()) && let Some(error) = &connect.error {
+        // De pé com erro (aparelhos ilegíveis, por exemplo) segue atendendo: é aviso.
+        let severity = if connect.enabled && connect.running { Severity::Warn } else { Severity::Bad };
+        push(severity, "connect_failed", AttentionTarget::Outside, vec![error.clone()]);
+    }
     if snapshot.outside.as_ref().and_then(|o| o.keyring_locked) == Some(true) {
         push(Severity::Warn, "keyring_locked", AttentionTarget::Outside, Vec::new());
     }
@@ -124,7 +131,7 @@ fn whole(pct: f64) -> String { (pct.floor() as u64).to_string() }
 mod tests {
     use super::*;
     use hangar_api::status::{
-        AppReport, DeadSession, DirSize, Exit, ExitsBlock, HostBlock, HourBucket, Machine, NamedUse, OutsideBlock, PcBlock,
+        AppReport, ConnectState, DeadSession, DirSize, Exit, ExitsBlock, HostBlock, HourBucket, Machine, NamedUse, OutsideBlock, PcBlock,
         SessionsBlock, Share, SlowBlock, WatchdogEvent, WatchdogKind,
     };
 
@@ -213,6 +220,23 @@ mod tests {
             AttentionTarget::Machines, AttentionTarget::Machines, AttentionTarget::Host, AttentionTarget::Sessions,
             AttentionTarget::Slow, AttentionTarget::Slow, AttentionTarget::Outside,
         ]);
+    }
+
+    #[test]
+    fn connect_error_is_bad_unless_both_children_are_up() {
+        let at = |enabled: bool, running: bool, error: Option<&str>| {
+            let mut snap = empty();
+            snap.outside = Some(OutsideBlock { connect: Some(ConnectState { enabled, running, error: error.map(str::to_owned) }),
+                funnel: None, keyring_locked: None });
+            attention(&snap, None).into_iter().map(|a| (a.code, a.severity, a.target, a.args)).collect::<Vec<_>>()
+        };
+        let port = "porta do Connect 8768 indisponível (Address already in use (os error 98))";
+        let item = |severity| vec![("connect_failed".to_owned(), severity, AttentionTarget::Outside, vec![port.to_owned()])];
+        assert_eq!(at(true, false, Some(port)), item(Severity::Bad), "ligado e parado pelo erro");
+        assert_eq!(at(false, false, Some(port)), item(Severity::Bad), "subida que falhou desliga a supervisão");
+        assert_eq!(at(true, true, Some(port)), item(Severity::Warn), "de pé, o erro é aviso");
+        assert_eq!(at(true, false, None), vec![], "subindo, sem erro, é passageiro");
+        assert_eq!(at(false, false, None), vec![]);
     }
 
     #[test]

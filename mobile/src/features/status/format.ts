@@ -47,6 +47,7 @@ export function attentionText(a: StatusAttention, now = Date.now()): string {
     case 'server_errors': return m.status_attention_server_errors({ count: a0 });
     case 'watchdog': return m.status_attention_watchdog({ count: a0 });
     case 'keyring_locked': return m.status_attention_keyring_locked();
+    case 'connect_failed': return m.status_attention_connect_failed({ error: a0 });
     // O tamanho vem em bytes; sem programa de fora a frase é outra.
     case 'host_memory_full': return a1
       ? m.status_attention_host_memory_full({ pct: a0, name: a1, size: bytes(Number(a2)) })
@@ -54,6 +55,10 @@ export function attentionText(a: StatusAttention, now = Date.now()): string {
     default: return [a.code, ...a.args].join(' · ');
   }
 }
+
+/** O aviso de erro do Connect leva à tela do Connect, não ao bloco do Status. */
+export const CONNECT_ROUTE = '/connect';
+export const opensConnect = (a: StatusAttention) => a.code === 'connect_failed';
 
 export function exitKindText(kind: StatusExit['kind']): string {
   return kind === 'crash' ? m.status_exit_crash() : kind === 'update' ? m.status_exit_update() : m.status_exit_requested();

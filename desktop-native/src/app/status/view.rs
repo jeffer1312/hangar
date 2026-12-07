@@ -10,7 +10,7 @@ use hangar_api::status::ExitKind;
 
 use super::*;
 use super::model::{
-    BANDS, Band, Block, CpuLive, Chip, ChipIcon, Days, HangarParts, Health, Host, Machines, Memory, Outside, PcNow, Pc, Seg,
+    AttentionItem, BANDS, Band, Block, CpuLive, Chip, ChipIcon, Days, HangarParts, Health, Host, Machines, Memory, Outside, PcNow, Pc, Seg,
     SessionRow, SessionTable, SessionsKind, Slow, StateLook, TileIcon, Tone, band_name, fill, pct_text, table_rows,
 };
 use super::super::chrome::Skeleton;
@@ -308,9 +308,11 @@ impl Hangar {
 
     fn status_health(&self, h: &Health, cx: &mut Context<Self>) -> Div {
         let this = cx.entity().downgrade();
-        health_card(h, cx, move |button, target| {
-            let this = this.clone();
-            button.on_click(move |_, _, cx| { let _ = this.update(cx, |this, cx| this.status_jump(target, cx)); })
+        health_card(h, cx, move |button, item| {
+            let (this, target, connect) = (this.clone(), item.target, item.connect);
+            button.on_click(move |_, window, cx| {
+                let _ = this.update(cx, |this, cx| if connect { this.open_settings(Page::Connect, window, cx) } else { this.status_jump(target, cx) });
+            })
         })
     }
 
@@ -578,7 +580,7 @@ fn status_memory(m: &Memory) -> Div {
 }
 
 /// O cartão do topo; `wire` liga cada ponto de atenção ao salto até o bloco dele.
-pub(crate) fn health_card(h: &Health, cx: &App, wire: impl Fn(Button, AttentionTarget) -> Button) -> Div {
+pub(crate) fn health_card(h: &Health, cx: &App, wire: impl Fn(Button, &AttentionItem) -> Button) -> Div {
     let ok = h.items.is_empty();
     let color = if ok { theme::success() } else { theme::warning() };
     // A versão em fonte mono no meio da frase: o texto em volta dela sai da própria chave.
@@ -600,7 +602,7 @@ pub(crate) fn health_card(h: &Health, cx: &App, wire: impl Fn(Button, AttentionT
                 .child(div().w_full().min_w_0().flex().items_center().gap(px(8.)).text_size(px(12.5))
                     .child(chrome::small_icon(IconName::TriangleAlert, 13., tone(item.tone)))
                     .child(div().flex_1().min_w_0().truncate().child(item.text.clone())));
-            wire(button, item.target)
+            wire(button, item)
         })));
     settings_box().flex_row().items_center().gap(px(16.)).p(px(16.))
         .child(div().size(px(52.)).flex_shrink_0().rounded_full().bg(color.opacity(0.18)).flex().items_center().justify_center()

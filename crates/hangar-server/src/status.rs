@@ -613,14 +613,18 @@ impl Live {
             };
             *lock(&self.funnel) = funnel;
         }
-        // `running` do supervisor é a supervisão ligada pela pessoa; `enabled`, os dois filhos de pé.
-        let connect = self.st.connect_supervisor.status();
+        // `running` do supervisor é a supervisão ligada pela pessoa; `enabled`, os dois filhos de pé. O erro só conta
+        // com a máquina ligada ao Connect: a porta 8768 ocupada sem ligação não atrapalha ninguém. `connect.json`
+        // ilegível conta como ligado; a leitura vem antes do `status()`, que guarda o erro dela.
+        let supervisor = &self.st.connect_supervisor;
+        let linked = supervisor.status().running || !matches!(supervisor.read_linked().await, Ok(None));
+        let connect = supervisor.status();
         let keyring_locked = match self.st.list.keyring.current() {
             crate::keyring::KeyringState::Locked => Some(true),
             crate::keyring::KeyringState::Unlocked => Some(false),
             crate::keyring::KeyringState::Absent => None,
         };
-        OutsideBlock { connect: Some(ConnectState { enabled: connect.running, running: connect.enabled }),
+        OutsideBlock { connect: Some(ConnectState { enabled: connect.running, running: connect.enabled, error: connect.error.filter(|_| linked) }),
             funnel: *lock(&self.funnel), keyring_locked }
     }
 

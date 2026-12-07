@@ -289,11 +289,11 @@ fn tile(key: &'static str, title: String, tile: &Tile, still: bool) -> (AnyEleme
 }
 
 /// Os avisos sérios de agora, com o texto da página e o bloco para onde levam, e o "de pé há".
-fn serious(snapshot: &StatusSnapshot) -> (Vec<(String, AttentionTarget)>, Option<String>) {
+fn serious(snapshot: &StatusSnapshot) -> (Vec<(String, AttentionTarget, bool)>, Option<String>) {
     // Os mesmos textos do bloco de saúde da página, sem montar a página.
     let now = model::snapshot_now(snapshot);
     let items = snapshot.attention.iter().filter(|item| pulse::is_current(item))
-        .map(|item| (model::attention_text(item, now), item.target)).collect();
+        .map(|item| (model::attention_text(item, now), item.target, model::opens_connect(item))).collect();
     (items, model::uptime(snapshot, now))
 }
 
@@ -369,7 +369,7 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn health_up(&self, panel: pulse::Panel, items: Vec<(String, AttentionTarget)>, uptime: Option<String>, wave: Option<f32>,
+    fn health_up(&self, panel: pulse::Panel, items: Vec<(String, AttentionTarget, bool)>, uptime: Option<String>, wave: Option<f32>,
         cx: &mut Context<Self>) -> Vec<AnyElement> {
         let still = cx.reduce_motion();
         let health = panel.health;
@@ -381,11 +381,11 @@ impl Hangar {
         let sessions = panel.sessions.map(|n| if n == 1 { tr("status_pulse_session_one") } else { tr("status_pulse_sessions").replace("{n}", &n.to_string()) });
         let sub = uptime.into_iter().chain(sessions).collect::<Vec<_>>().join(" · ");
         let mut out = vec![head(score(share, color, center), title, sub)];
-        out.extend(items.into_iter().enumerate().map(|(i, (text, target))| {
+        out.extend(items.into_iter().enumerate().map(|(i, (text, target, connect))| {
             let see = div().id(SharedString::from(format!("health-see-{i}"))).flex_shrink_0().cursor_pointer().role(Role::Button)
                 .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::danger()).whitespace_nowrap()
                 .child(tr("status_pulse_see"))
-                .on_click(cx.listener(move |this, _, window, cx| this.health_open_status(Some(target), window, cx)));
+                .on_click(cx.listener(move |this, _, window, cx| if connect { this.health_open_connect(window, cx) } else { this.health_open_status(Some(target), window, cx) }));
             alert(text, Some(see))
         }));
         let mut moving = false;
@@ -490,6 +490,11 @@ impl Hangar {
         self.close_popups();
         self.open_settings(Page::Status, window, cx);
         if let Some(target) = target { self.status_jump(target, cx); }
+    }
+
+    fn health_open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popups();
+        self.open_settings(Page::Connect, window, cx);
     }
 
     fn health_open_session(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
