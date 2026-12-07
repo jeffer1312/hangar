@@ -13048,6 +13048,7 @@
   "visual_title": "Screen before and after",
   "visual_card_title": "Screen before and after · {count} screens",
   "visual_card_title_one": "Screen before and after · 1 screen",
+  "visual_card_dismiss": "Dismiss card",
   "visual_open": "open",
   "visual_changed": "{pct} changed",
   "visual_section": "Screens",

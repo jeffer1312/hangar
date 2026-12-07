@@ -8,7 +8,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 vi.mock('../../stores/servers', () => ({ useServers: Object.assign(() => null, { getState: () => ({ servers: [] }) }) }));
 
-import { _resetVisualForTests, applyVisualListing, applyVisualPair, reloadVisual, useVisualStore, visualKey, watchVisual } from './store';
+import { _resetVisualForTests, applyVisualListing, applyVisualPair, dismissVisualPairs, reloadVisual, useVisualStore, visualKey, watchVisual } from './store';
 
 const server: Server = { id: 'srv', label: 'pc', baseUrl: 'http://pc:8765', token: 'tok' };
 const pair = (id: string, changed = 0.1) => parseVisualPair({ id, url: 'http://x/a', source: 'auto', created_at: 1, width: 10, height: 10,
@@ -96,5 +96,19 @@ describe('prints por sessão', () => {
     const after = entry()!.listing!.pairs;
     expect(after[0]).toBe(before[0]);
     expect(after[1].changed).toBe(0.9);
+  });
+
+  it('dispensar pares esconde só do cartão, sem tirar da lista, e limpa ids que saíram da sessão', async () => {
+    core.reply = [async () => listing(pair('a'), pair('b')), async () => listing(pair('b'), pair('c'))];
+    stops.push(watchVisual(server, 'sess'));
+    await settle();
+    dismissVisualPairs('srv', 'sess', ['a', 'b']);
+    dismissVisualPairs('srv', 'sess', ['b']);
+    expect(entry()?.dismissed).toEqual(['a', 'b']);
+    expect(entry()?.listing?.pairs.map((p) => p.id)).toEqual(['a', 'b']);
+    reloadVisual('srv', 'sess');
+    await settle();
+    expect(entry()?.dismissed).toEqual(['b']);
+    expect(entry()?.listing?.pairs.map((p) => p.id)).toEqual(['b', 'c']);
   });
 });

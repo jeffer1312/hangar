@@ -1857,6 +1857,7 @@ impl Hangar {
                             self.persist(group_leads_path(), self.sidebar.leads_gen, &LEADS_WRITTEN, self.sidebar.group_leads.clone(), "sidebar_group_lead_not_saved");
                         }
                         self.order_renamed(&target, &new);
+                        self.visual.rename_dismissed(&target.server, &target.name, &new.name);
                         self.describe_after_rename(&target, &new, cx);
                         if in_dialog {
                             self.sidebar.editing = None;

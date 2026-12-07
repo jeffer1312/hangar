@@ -46,8 +46,12 @@ pub(super) struct Panel {
     toggle_error: Option<String>,
     saving_masks: bool,
     mask_error: Option<String>,
-    /// Lugar dos cartões na conversa e a (leitura, versão dos eventos, linhas) em que foi calculado.
-    placed: Option<((u64, u64, usize), Placement)>,
+    /// Pares dispensados do cartão na conversa por sessão (continuam na seção Telas do Contexto).
+    dismissed: HashMap<(String, String), HashSet<String>>,
+    /// Sobe quando algum cartão é dispensado: recalcula `placed` na conversa.
+    dismiss_gen: u64,
+    /// Lugar dos cartões na conversa e a (leitura, dispensados, versão dos eventos, linhas) em que foi calculado.
+    placed: Option<((u64, u64, u64, usize), Placement)>,
     /// A comparação aberta destes prints: fecha junto com a sessão.
     compare: Option<WeakEntity<compare::Compare>>,
 }
@@ -55,7 +59,8 @@ pub(super) struct Panel {
 impl Default for Panel {
     fn default() -> Self {
         Self { owner: None, read: Remote::default(), reads: 0, round: 0, images: MediaCache::with_budget(IMAGE_BUDGET), failed: HashMap::new(),
-            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, placed: None, compare: None }
+            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, dismissed: HashMap::new(), dismiss_gen: 0,
+            placed: None, compare: None }
     }
 }
 
@@ -77,10 +82,31 @@ impl Panel {
 
     pub(in crate::app) fn mask_error(&self) -> Option<String> { self.mask_error.clone() }
 
-    /// Recalcula onde vão os cartões quando a lista, os eventos ou as linhas mudaram; devolve os eventos cujo cartão mudou
+    /// Marca os pares como dispensados na conversa atual; devolve `true` se algum entrou agora.
+    pub(in crate::app) fn dismiss(&mut self, ids: &[String]) -> bool {
+        let Some(owner) = self.owner.clone() else { return false };
+        if ids.is_empty() { return false; }
+        let entry = self.dismissed.entry(owner).or_default();
+        let mut changed = false;
+        for id in ids {
+            if entry.insert(id.clone()) { changed = true; }
+        }
+        if changed { self.dismiss_gen += 1; }
+        changed
+    }
+
+    /// Migra os pares dispensados quando a sessão é renomeada (os IDs dos pares seguem no servidor).
+    pub(in crate::app) fn rename_dismissed(&mut self, server: &str, old: &str, new: &str) {
+        if old == new { return; }
+        let Some(ids) = self.dismissed.remove(&(server.to_owned(), old.to_owned())) else { return };
+        self.dismissed.entry((server.to_owned(), new.to_owned())).or_default().extend(ids);
+        self.dismiss_gen += 1;
+    }
+
+    /// Recalcula onde vão os cartões quando a lista, os dispensados, os eventos ou as linhas mudaram; devolve os eventos cujo cartão mudou
     /// (a linha deles muda de altura).
     pub(in crate::app) fn place(&mut self, events: &[ChatEvent], items: &[Item], version: u64) -> Vec<usize> {
-        let key = (self.reads, version, items.len());
+        let key = (self.reads, self.dismiss_gen, version, items.len());
         if self.placed.as_ref().is_some_and(|(placed, _)| *placed == key) { return Vec::new(); }
         let placement = match self.listing().filter(|l| !l.pairs.is_empty()) {
             Some(listing) => {
@@ -93,7 +119,17 @@ impl Panel {
                     (role, e.ts)
                 }).collect();
                 let created: Vec<u64> = listing.pairs.iter().map(|p| p.created_at).collect();
-                model::place(&roles, &created)
+                let mut placement = model::place(&roles, &created);
+                if let Some(hidden) = self.owner.as_ref().and_then(|o| self.dismissed.get(o))
+                    && !hidden.is_empty()
+                {
+                    for picks in placement.at.values_mut() {
+                        picks.retain(|&i| !hidden.contains(&listing.pairs[i].id));
+                    }
+                    placement.at.retain(|_, picks| !picks.is_empty());
+                    placement.tail.retain(|&i| !hidden.contains(&listing.pairs[i].id));
+                }
+                placement
             }
             None => Placement::default(),
         };
@@ -162,13 +198,14 @@ pub(crate) fn card_row(id: SharedString, before: Div, after: Div, url: String, c
         .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed))
 }
 
-/// O cartão do fim do turno: o título com "abrir ›" e as linhas das telas.
-pub(crate) fn card_frame(id: SharedString, title: String, rows: Vec<Stateful<Div>>) -> Stateful<Div> {
+/// O cartão do fim do turno: o título com "abrir ›", o botão opcional de dispensar e as linhas das telas.
+pub(crate) fn card_frame(id: SharedString, title: String, rows: Vec<Stateful<Div>>, dismiss: Option<AnyElement>) -> Stateful<Div> {
     let head = div().flex().items_center().gap(px(8.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
         .child(chrome::small_icon(IconName::Image, 14., theme::muted()))
         .child(div().flex_1().min_w_0().truncate().child(title.clone()))
         .child(div().flex_shrink_0().text_size(px(12.)).font_weight(FontWeight::NORMAL).text_color(theme::muted())
-            .child(format!("{} \u{203a}", tr_shared("visual_open", &[]))));
+            .child(format!("{} \u{203a}", tr_shared("visual_open", &[]))))
+        .children(dismiss);
     div().id(id).mt(px(10.)).w_full().max_w(px(560.)).px(px(12.)).py(px(10.))
         .rounded(px(12.)).border_1().border_color(theme::border_strong()).cursor_pointer().hover(|el| el.border_color(theme::accent()))
         .role(Role::Button).aria_label(title)
@@ -254,6 +291,12 @@ impl Hangar {
         let panel = &mut self.visual;
         for image in panel.images.retain(keep) { cx.drop_image(image, Some(window)); }
         panel.failed.retain(|key, _| keep(key));
+        if let Some(owner) = &panel.owner
+            && let Some(hidden) = panel.dismissed.get_mut(owner)
+        {
+            hidden.retain(|id| current.contains_key(id));
+            if hidden.is_empty() { panel.dismissed.remove(owner); }
+        }
         panel.reads += 1;
         panel.read.finish(seq, Ok(listing));
         self.visual_changed(cx);
@@ -472,9 +515,107 @@ impl Hangar {
                     this.open_visual_compare(&ids, n, window, cx);
                 }))
         }).collect::<Vec<_>>();
+        let dismiss_ids = ids.clone();
+        let dismiss_label = tr_shared("visual_card_dismiss", &[]);
+        let dismiss = div()
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                Button::new(SharedString::from(format!("visual-card-{key}-dismiss")))
+                    .ghost()
+                    .size(px(22.))
+                    .icon(chrome::small_icon(IconName::Close, 12., theme::muted()))
+                    .tooltip(dismiss_label.clone())
+                    .accessibility_label(dismiss_label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if this.visual.dismiss(&dismiss_ids) { this.visual_changed(cx); }
+                    })),
+            )
+            .into_any_element();
         let all = ids.clone();
-        Some(card_frame(SharedString::from(format!("visual-card-{key}")), title, rows)
+        Some(card_frame(SharedString::from(format!("visual-card-{key}")), title, rows, Some(dismiss))
             .on_click(cx.listener(move |this, _, window, cx| this.open_visual_compare(&all, 0, window, cx)))
             .into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn event(kind: &str, ts: f64) -> ChatEvent {
+        ChatEvent { kind: kind.into(), id: format!("{kind}-{ts}"), ts: Some(ts), ..Default::default() }
+    }
+
+    fn pair(id: &str, created_at: u64) -> Pair {
+        Pair { id: id.into(), url: format!("http://localhost:5173/{id}"), created_at, ..Default::default() }
+    }
+
+    #[test]
+    fn dismiss_hides_card_from_conversation_without_removing_pairs_from_listing() {
+        let mut panel = Panel::default();
+        panel.owner = Some(("srv".into(), "sess".into()));
+        let seq = panel.read.start();
+        panel.read.finish(seq, Ok(Some(Listing {
+            enabled: true,
+            session: None,
+            pairs: vec![pair("p2", 250_000), pair("p1", 150_000)],
+        })));
+        panel.reads = 1;
+        let events = vec![event("user_msg", 100.), event("assistant_msg", 101.), event("user_msg", 200.)];
+        let items = vec![Item::Event(0), Item::Event(1), Item::Event(2)];
+
+        assert_eq!(panel.place(&events, &items, 1), vec![1]);
+        assert_eq!(panel.card_at(1), Some(vec![1]));
+        assert_eq!(panel.tail(), Some("p2".into()));
+
+        assert!(panel.dismiss(&["p1".into()]));
+        assert!(!panel.dismiss(&["p1".into()]), "dispensar o mesmo par de novo não força recálculo");
+        assert_eq!(panel.place(&events, &items, 1), vec![1], "linha da mensagem recalcula altura");
+        assert_eq!(panel.card_at(1), None);
+        assert_eq!(panel.tail(), Some("p2".into()));
+
+        assert!(panel.dismiss(&["p2".into()]));
+        assert!(panel.place(&events, &items, 1).is_empty());
+        assert_eq!(panel.tail(), None);
+        assert_eq!(panel.listing().unwrap().pairs.len(), 2, "a seção Telas continua com todos os pares");
+    }
+
+    #[test]
+    fn new_pair_in_same_turn_still_appears_after_previous_card_was_dismissed() {
+        let mut panel = Panel::default();
+        panel.owner = Some(("srv".into(), "sess".into()));
+        let seq = panel.read.start();
+        panel.read.finish(seq, Ok(Some(Listing { enabled: true, session: None, pairs: vec![pair("p1", 150_000)] })));
+        panel.reads = 1;
+        let events = vec![event("user_msg", 100.), event("assistant_msg", 101.)];
+        let items = vec![Item::Event(0), Item::Event(1)];
+
+        panel.place(&events, &items, 1);
+        assert!(panel.dismiss(&["p1".into()]));
+        panel.place(&events, &items, 1);
+        assert_eq!(panel.card_at(1), None);
+
+        let seq = panel.read.start();
+        panel.read.finish(seq, Ok(Some(Listing {
+            enabled: true,
+            session: None,
+            pairs: vec![pair("p2", 160_000), pair("p1", 150_000)],
+        })));
+        panel.reads = 2;
+        assert_eq!(panel.place(&events, &items, 1), vec![1]);
+        assert_eq!(panel.card_at(1), Some(vec![0]));
+    }
+
+    #[test]
+    fn rename_dismissed_moves_hidden_pairs_to_new_session_name() {
+        let mut panel = Panel::default();
+        panel.owner = Some(("srv".into(), "old".into()));
+        assert!(panel.dismiss(&["p1".into()]));
+        panel.rename_dismissed("srv", "old", "new");
+        assert!(!panel.dismissed.contains_key(&("srv".into(), "old".into())));
+        assert!(panel.dismissed.get(&("srv".into(), "new".into())).is_some_and(|s| s.contains("p1")));
     }
 }

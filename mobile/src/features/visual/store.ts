@@ -23,6 +23,13 @@ function patch(key: string, next: Partial<VisualEntry>): void {
   useVisualStore.setState((s) => ({ entries: { ...s.entries, [key]: { ...(s.entries[key] ?? EMPTY), ...next } } }));
 }
 
+function pruneDismissed(dismissed: readonly string[] | undefined, pairs: readonly VisualPair[]): readonly string[] | undefined {
+  if (!dismissed?.length) return dismissed;
+  const alive = new Set(pairs.map((p) => p.id));
+  const kept = dismissed.filter((id) => alive.has(id));
+  return kept.length === dismissed.length ? dismissed : kept.length ? kept : undefined;
+}
+
 function load(key: string, name: string): void {
   const running = inflight.get(key);
   if (running) { running.again = true; return; }
@@ -35,8 +42,9 @@ function load(key: string, name: string): void {
   const stale = () => (writes.get(key) ?? 0) !== gen;
   void getVisual(watched.server, name).then((listing) => {
     if (stale()) { run.again = true; patch(key, { loading: false }); return; }
-    const prev = useVisualStore.getState().entries[key]?.listing;
-    patch(key, { listing: { ...listing, pairs: reuseVisualPairs(prev?.pairs, listing.pairs) }, error: null, loading: false });
+    const prev = useVisualStore.getState().entries[key];
+    const pairs = reuseVisualPairs(prev?.listing?.pairs, listing.pairs);
+    patch(key, { listing: { ...listing, pairs }, dismissed: pruneDismissed(prev?.dismissed, pairs), error: null, loading: false });
   }, (err: unknown) => {
     if (stale()) { run.again = true; patch(key, { loading: false }); return; }
     // Servidor sem a rota: nada a mostrar, e não é falha de quem olha.
@@ -70,9 +78,21 @@ export function watchVisual(server: Server, name: string): () => void {
 /** Resposta de uma gravação (interruptor da conversa): vale como leitura nova. */
 export function applyVisualListing(serverId: string, name: string, listing: VisualListing): void {
   const key = visualKey(serverId, name);
-  const prev = useVisualStore.getState().entries[key]?.listing;
+  const prev = useVisualStore.getState().entries[key];
+  const pairs = reuseVisualPairs(prev?.listing?.pairs, listing.pairs);
   noteWrite(key);
-  patch(key, { listing: { ...listing, pairs: reuseVisualPairs(prev?.pairs, listing.pairs) }, error: null });
+  patch(key, { listing: { ...listing, pairs }, dismissed: pruneDismissed(prev?.dismissed, pairs), error: null });
+}
+
+/** Esconde o cartão da conversa para estes pares sem mexer na lista da aba Revisão. */
+export function dismissVisualPairs(serverId: string, name: string, ids: readonly string[]): void {
+  if (!ids.length) return;
+  const key = visualKey(serverId, name);
+  const current = useVisualStore.getState().entries[key]?.dismissed ?? [];
+  const seen = new Set(current);
+  const added = ids.filter((id) => !seen.has(id));
+  if (!added.length) return;
+  patch(key, { dismissed: [...current, ...added] });
 }
 
 /** Par regravado (máscaras): troca só ele na lista. */

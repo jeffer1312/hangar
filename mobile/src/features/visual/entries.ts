@@ -6,6 +6,8 @@ export interface VisualEntry {
   listing: VisualListing | null;
   error: string | null;
   loading: boolean;
+  /** Pares dispensados do cartão na conversa (continuam visíveis na aba Revisão). */
+  dismissed?: readonly string[];
 }
 
 export const EMPTY: VisualEntry = { listing: null, error: null, loading: false };

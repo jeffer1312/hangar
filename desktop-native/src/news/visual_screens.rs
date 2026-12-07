@@ -184,7 +184,7 @@ fn card(pressed: bool, pictures: &Pictures) -> AnyElement {
         SharedString::from(format!("news-visual-card-{n}")), app::visual_thumb(Some(before.clone()), THUMB_W, SHOT),
         app::visual_thumb(Some(after.clone()), THUMB_W, SHOT), app::visual_short_address(url), app::visual_changed_label(changed));
     let rows = vec![row(0, &pictures.before, &pictures.after, ORDERS, CHANGED.0), row(1, &pictures.form_before, &pictures.form_after, NEW_ORDER, CHANGED.1)];
-    let card = app::visual_card_frame("news-visual-card".into(), app::visual_card_title(rows.len()), rows)
+    let card = app::visual_card_frame("news-visual-card".into(), app::visual_card_title(rows.len()), rows, None)
         .when(pressed, |el| el.border_color(theme::accent()));
     div().size_full().flex().flex_col().justify_center().gap(px(7.))
         .child(bar(0.92)).child(bar(0.6))
