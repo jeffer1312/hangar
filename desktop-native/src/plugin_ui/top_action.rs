@@ -90,7 +90,7 @@ impl TopButton {
 
 /// O `top_action` declarado no contrato do painel; `None` sem ele ou sem `label`.
 pub(super) fn parse(tree: &Value) -> Option<TopAction> {
-    /// Só o campo do botão: roda a cada quadro da tela grande, e o resto do contrato (dezenas de KB) não vira `Value`.
+    /// Só o campo do botão: roda a cada quadro da tela grande, e o resto do contrato não vira `Value`.
     #[derive(serde::Deserialize)]
     struct Contract { top_action: Option<Value> }
     let contract: Contract = serde_json::from_str(super::panel::find_marker_json(tree)?).ok()?;

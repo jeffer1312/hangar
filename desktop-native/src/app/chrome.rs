@@ -44,9 +44,7 @@ fn pulse_phase(period: Duration) -> f32 {
 type Beat = Box<dyn FnMut(&mut App) -> Option<bool>>;
 
 thread_local! {
-    /// As views que batem na grade, avisadas todas numa atualização só. Cada uma com o próprio relógio acordava na mesma
-    /// marca, mas o primeiro aviso já levava a janela a desenhar e os seguintes pediam outro quadro logo depois: os
-    /// quadros saíam em pares e o giro andava aos trancos.
+    /// As views que batem na grade, avisadas todas numa atualização só: assim a janela desenha um quadro por batida.
     static BEATS: RefCell<Vec<Beat>> = RefCell::default();
     /// A vez do relógio único de pé (0 = nenhum). Cada relógio novo leva um número novo, e o de vez trocada sai ao acordar.
     static CLOCK: Cell<u64> = const { Cell::new(0) };
@@ -84,7 +82,7 @@ fn join_beats(beat: Beat, cx: &mut App) {
         if CLOCK.get() != me { break; }
         let (moving, left) = cx.update(beat_all);
         if left == 0 { CLOCK.set(0); break; }
-        // Todas paradas, o relógio só confere de novo de tempos em tempos: 15 acordadas por segundo à toa custam CPU.
+        // Todas paradas, o relógio só confere de novo de tempos em tempos: acordar à toa custa CPU.
         if !moving {
             PAUSED.set(true);
             cx.background_executor().timer(PULSE_PAUSED_CHECK).await;
