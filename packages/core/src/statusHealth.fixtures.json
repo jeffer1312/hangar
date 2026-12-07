@@ -173,6 +173,34 @@
     }
   },
   {
+    "name": "Connect parado por erro acende o número",
+    "snapshot": {
+      "generated_at": "2026-12-04T12:00:00Z",
+      "outside": {
+        "connect": {
+          "enabled": true,
+          "running": false,
+          "error": "porta do Connect 8768 indisponível (Address already in use (os error 98))"
+        }
+      },
+      "attention": [
+        {
+          "severity": "bad",
+          "code": "connect_failed",
+          "target": "outside",
+          "args": [
+            "porta do Connect 8768 indisponível (Address already in use (os error 98))"
+          ]
+        }
+      ]
+    },
+    "expected": {
+      "bad": 1,
+      "warn": 0,
+      "glow": "bad"
+    }
+  },
+  {
     "name": "memória e CPU em 84,9 % ficam ok",
     "snapshot": {
       "generated_at": "2026-12-04T12:00:00Z",

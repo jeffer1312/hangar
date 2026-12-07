@@ -416,13 +416,15 @@ export const OutsideCard = memo(function OutsideCard({ outside, leftovers, flash
   const good = theme.tokens.status.success;
   const warn = theme.tokens.status.warning;
   const connect = outside?.connect;
+  // A mesma regra do aviso `connect_failed`: com os dois processos de pé o erro é passageiro.
+  const failed = !!connect?.error && !(connect.enabled && connect.running);
   const tmux = leftovers?.tmux_orphans;
   const cano = leftovers?.cano_orphans;
   return <Block title={m.status_outside_title()} flash={flash} onLayout={onLayout}>
     <View style={{ gap: SPACE[2] }}>
       {connect ? <Tile icon="Globe" title={m.status_outside_connect()}
-        color={!connect.enabled ? c.faint : connect.running ? good : warn}
-        value={!connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
+        color={failed ? theme.tokens.status.error : !connect.enabled ? c.faint : connect.running ? good : warn}
+        value={failed ? m.status_connect_failed() : !connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
       {outside?.funnel !== undefined ? <Tile icon="Network" title={m.status_outside_funnel()} color={outside.funnel ? good : c.faint}
         value={outside.funnel ? m.status_on() : m.status_off()} /> : null}
       {outside?.keyring_locked !== undefined ? <Tile icon="KeyRound" title={m.status_outside_keyring()} color={outside.keyring_locked ? warn : good}

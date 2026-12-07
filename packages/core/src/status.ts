@@ -185,7 +185,8 @@ export interface StatusPcBlock {
   cpu_history: StatusBandPoint[];
 }
 
-export interface StatusConnectState { enabled: boolean; running: boolean }
+/** `enabled`: supervisão ligada pela pessoa; `running`: os dois filhos de pé; `error`: último erro, só com a máquina ligada. */
+export interface StatusConnectState { enabled: boolean; running: boolean; error?: string }
 
 export interface StatusOutsideBlock {
   connect?: StatusConnectState;

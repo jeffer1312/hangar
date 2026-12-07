@@ -34,7 +34,8 @@ pub(crate) enum Block {
     Outside(Outside),
 }
 
-pub(crate) struct AttentionItem { pub tone: Tone, pub text: String, pub target: AttentionTarget }
+/// `connect`: o aviso de erro do Connect se resolve na página dele, não no bloco do Status.
+pub(crate) struct AttentionItem { pub tone: Tone, pub text: String, pub target: AttentionTarget, pub connect: bool }
 
 pub(crate) struct Health {
     pub title: String,
@@ -304,6 +305,7 @@ pub(super) fn attention_text(item: &Attention, now: DateTime<Utc>) -> String {
         "session_dead" => &["name"],
         "queue_stuck" => &["minutes"],
         "host_memory_full" => &["pct", "name", "size"],
+        "connect_failed" => &["error"],
         _ => &[],
     };
     let mut values = item.args.clone();
@@ -332,12 +334,17 @@ pub(super) fn uptime(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Option<St
     Some(fill(tr("status_uptime"), &[("span", &span((now - at).num_seconds()))]))
 }
 
-fn health(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Health {
-    let items: Vec<AttentionItem> = snapshot.attention.iter().map(|item| AttentionItem {
+pub(super) fn attention_item(item: &Attention, now: DateTime<Utc>) -> AttentionItem {
+    AttentionItem {
         tone: if item.severity == Severity::Bad { Tone::Bad } else { Tone::Warn },
         text: attention_text(item, now),
         target: item.target,
-    }).collect();
+        connect: item.code == "connect_failed",
+    }
+}
+
+fn health(snapshot: &StatusSnapshot, now: DateTime<Utc>) -> Health {
+    let items: Vec<AttentionItem> = snapshot.attention.iter().map(|item| attention_item(item, now)).collect();
     let title = if items.is_empty() { tr("status_all_ok") } else { count(items.len() as u64, tr("status_points_one"), tr("status_points_many")) };
     Health {
         title,
@@ -799,8 +806,10 @@ fn host_block(host: &HostBlock) -> Host {
 // ---------------------------------------------------------------------------------------------
 // Acesso de fora e limpeza
 
-fn connect_tile(state: ConnectState) -> Tile {
+fn connect_tile(state: &ConnectState) -> Tile {
     let (tone, value) = match (state.enabled, state.running) {
+        // A mesma regra do aviso `connect_failed`: com os dois filhos de pé o erro é passageiro.
+        (enabled, running) if state.error.is_some() && !(enabled && running) => (Tone::Bad, tr_shared("status_connect_failed", &[])),
         (true, true) => (Tone::Ok, tr("status_on")),
         (true, false) => (Tone::Warn, tr("status_connect_stopped")),
         (false, _) => (Tone::Faint, tr("status_off")),
@@ -811,7 +820,7 @@ fn connect_tile(state: ConnectState) -> Tile {
 fn outside_block(outside: Option<&OutsideBlock>, leftovers: Option<&LeftoversBlock>) -> Option<Outside> {
     let mut tiles = Vec::new();
     if let Some(o) = outside {
-        if let Some(state) = o.connect { tiles.push(connect_tile(state)); }
+        if let Some(state) = &o.connect { tiles.push(connect_tile(state)); }
         if let Some(on) = o.funnel {
             tiles.push(Tile { icon: TileIcon::Tunnel, tone: if on { Tone::Ok } else { Tone::Faint }, title: "Funnel".into(),
                 value: if on { tr("status_on") } else { tr("status_off") } });
@@ -894,6 +903,18 @@ mod tests {
         assert_eq!(health.items[4].target, AttentionTarget::Host);
         assert_eq!(health.title, fill(tr("status_points_many"), &[("n", "5")]));
         assert_eq!(health.uptime.as_deref(), Some(fill(tr("status_uptime"), &[("span", "3 d 4 h")]).as_str()));
+    }
+
+    #[test]
+    fn connect_error_names_the_cause_and_opens_the_connect_page() {
+        crate::i18n::english_in_this_thread(false);
+        let mut snapshot = fixture();
+        let cause = "porta do Connect 8768 indisponível (Address already in use (os error 98))";
+        snapshot.attention = vec![Attention { severity: Severity::Bad, code: "connect_failed".into(), target: AttentionTarget::Outside, args: vec![cause.into()] }];
+        let blocks = view_model_in(&snapshot, &brt());
+        let Block::Health(health) = &blocks[0] else { unreachable!() };
+        assert_eq!(health.items[0].text, format!("Connect com erro: {cause}"));
+        assert!(health.items[0].connect);
     }
 
     #[test]

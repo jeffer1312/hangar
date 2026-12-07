@@ -47,6 +47,7 @@ export function attentionText(a: StatusAttention, now = Date.now()): string {
     case 'server_errors': return m.status_attention_server_errors({ count: a0 });
     case 'watchdog': return m.status_attention_watchdog({ count: a0 });
     case 'keyring_locked': return m.status_attention_keyring_locked();
+    case 'connect_failed': return m.status_attention_connect_failed({ error: a0 });
     // O tamanho vem em bytes; sem programa de fora a frase é outra.
     case 'host_memory_full': return a1
       ? m.status_attention_host_memory_full({ pct: a0, name: a1, size: bytes(Number(a2)) })
