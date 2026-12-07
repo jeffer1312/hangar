@@ -119,6 +119,123 @@ impl StatusFeed {
     fn reach(&self) -> Option<bool> { self.stream.as_ref().map(|_| self.failed) }
 }
 
+/// Retrato resumido de processamento, memória e disco para o widget nativo da Central,
+/// lido direto do `StatusFeed` vivo sem abrir nenhuma conexão extra.
+pub(super) struct CentralMachineStatus {
+    pub glow: pulse::Glow,
+    pub ring_memory: pulse::Bands,
+    pub ring_cpu: pulse::Bands,
+    pub cpu_value: String,
+    pub cpu_total: String,
+    pub cpu_bands: pulse::Bands,
+    pub mem_value: String,
+    pub mem_note: String,
+    pub mem_total: String,
+    pub mem_bands: pulse::Bands,
+    pub disk_pct: Option<f64>,
+    pub disk_used: String,
+    pub disk_total: String,
+    pub disk_free: String,
+    pub disk_hangar: Option<String>,
+    pub disk_cache: Option<String>,
+    pub tmp_pct: Option<f64>,
+    pub tmp_used: String,
+    pub tmp_total: String,
+}
+
+pub(super) fn central_band_colors() -> [Hsla; 3] {
+    pulse_view::band_colors()
+}
+
+pub(super) fn central_health_glyph(side: f32, glow: pulse::Glow, memory: &[f32], cpu: &[f32]) -> Div {
+    pulse_view::health_glyph(side, glow, memory, cpu)
+}
+
+impl Hangar {
+    /// Lê o último snapshot do `StatusFeed` para o widget "Processamento e disco" da Central.
+    pub(super) fn central_machine_status(&self) -> Option<CentralMachineStatus> {
+        let snapshot = self.status_snapshot()?;
+        let ic = pulse::icon(Some(snapshot), false);
+        let p = pulse::panel(snapshot);
+        let host = snapshot.host.as_ref();
+
+        let (cpu_value, cpu_total, cpu_bands) = match p.cpu {
+            Some(tile) => (tile.value, tile.total, tile.bands),
+            None => (
+                host.and_then(|h| h.cpu_pct).map_or_else(|| "—".into(), model::pct_text),
+                host.map(|h| format!("{} CPUs", h.cpus)).unwrap_or_default(),
+                ic.cpu,
+            ),
+        };
+        let (mem_value, mem_note, mem_total, mem_bands) = match p.memory {
+            Some(tile) => (tile.value, tile.note, tile.total, tile.bands),
+            None => match host {
+                Some(h) if h.mem_total > 0 => {
+                    let used = h.mem_total.saturating_sub(h.mem_available) as f64;
+                    let pct = used * 100. / h.mem_total as f64;
+                    (
+                        model::mb(used),
+                        format!("{}%", pct.round()),
+                        format!("{} GB", model::gb_number(h.mem_total)),
+                        ic.memory,
+                    )
+                }
+                _ => ("—".into(), String::new(), String::new(), ic.memory),
+            },
+        };
+
+        let (disk_pct, disk_used, disk_total, disk_free, disk_hangar, disk_cache, tmp_pct, tmp_used, tmp_total) = match host {
+            Some(h) if h.disk_home.total > 0 => {
+                let pct = h.disk_home.used as f64 * 100. / h.disk_home.total as f64;
+                let free = h.disk_home.total.saturating_sub(h.disk_home.used);
+                let dir_gb = |bytes: Option<u64>| bytes.filter(|&b| b > 0).map(|b| format!("{} GB", model::gb_number(b)));
+                let (tp, tu, tt) = match h.disk_tmp {
+                    Some(t) if t.total > 0 => (
+                        Some(t.used as f64 * 100. / t.total as f64),
+                        format!("{} GB", model::gb_number(t.used)),
+                        format!("{} GB", model::gb_number(t.total)),
+                    ),
+                    _ => (None, String::new(), String::new()),
+                };
+                (
+                    Some(pct),
+                    format!("{} GB", model::gb_number(h.disk_home.used)),
+                    format!("{} GB", model::gb_number(h.disk_home.total)),
+                    format!("{} GB", model::gb_number(free)),
+                    dir_gb(h.dir_hangar.bytes),
+                    dir_gb(h.dir_build_cache.bytes),
+                    tp,
+                    tu,
+                    tt,
+                )
+            }
+            _ => (None, String::new(), String::new(), String::new(), None, None, None, String::new(), String::new()),
+        };
+
+        Some(CentralMachineStatus {
+            glow: ic.glow,
+            ring_memory: ic.memory,
+            ring_cpu: ic.cpu,
+            cpu_value,
+            cpu_total,
+            cpu_bands,
+            mem_value,
+            mem_note,
+            mem_total,
+            mem_bands,
+            disk_pct,
+            disk_used,
+            disk_total,
+            disk_free,
+            disk_hangar,
+            disk_cache,
+            tmp_pct,
+            tmp_used,
+            tmp_total,
+        })
+    }
+}
+
 /// A conexão do retrato pode existir: há servidor, não é convite (a rota responde 403) e a janela está à vista.
 fn feed_wanted(has_api: bool, invite: bool, hidden: bool) -> bool { has_api && !invite && !hidden }
 
@@ -332,8 +449,9 @@ impl Hangar {
         // A outra máquina na página se atualiza pela resposta dela; aqui só quando saiu da lista ou deixou de estar de pé,
         // para mostrar a falha sem pedir nada.
         if page && self.status_page_peer().is_none_or(|id| !self.status_peer_up(&id)) { self.status_page_sync(cx); }
-        // Fora da página, só o ícone (valor arredondado, selo e brilho) e o popover aberto pedem desenho.
-        self.status_redraw(page || down || self.health_open, cx);
+        // Fora da página, só o ícone (valor arredondado, selo e brilho), o popover aberto e o widget da Central pedem desenho.
+        let central_machine = self.new_chat_screen() && appearance::get().central_beta && appearance::get().central_widgets.machine;
+        self.status_redraw(page || down || self.health_open || central_machine, cx);
     }
 
     /// O ponto na linha "Status" da navegação: só o estado do servidor selecionado. Vermelho quando ele não responde,

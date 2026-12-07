@@ -88,7 +88,70 @@ struct MachineLook {
     timezone: String,
 }
 
+/// Resumo enxuto de uma tarefa agendada para o widget da Central.
+#[derive(Clone)]
+pub(super) struct CentralScheduledItem {
+    pub name: String,
+    pub enabled: bool,
+    pub next_run: Option<String>,
+}
+
+pub(super) enum CentralScheduledState {
+    Loading,
+    Error(String),
+    Ready(Vec<CentralScheduledItem>),
+}
+
 impl Hangar {
+    /// Lê as tarefas agendadas das máquinas conectadas para o widget da Central, sem abrir a página de Configurações.
+    pub(super) fn central_scheduled_state(&mut self, window: &mut Window, cx: &mut Context<Self>) -> CentralScheduledState {
+        let pages = self.scheduled_pages(window, cx);
+        if pages.is_empty() {
+            return CentralScheduledState::Ready(Vec::new());
+        }
+        let mut items = Vec::new();
+        let mut any_loading = false;
+        let mut first_error = None;
+        let mut any_snapshot = false;
+        for page in &pages {
+            let state = page.read(cx);
+            if state.loading { any_loading = true; }
+            if let Some(err) = &state.error && first_error.is_none() {
+                first_error = Some(err.clone());
+            }
+            if let Some(snapshot) = &state.snapshot {
+                any_snapshot = true;
+                for task in &snapshot.tasks {
+                    let next_run = task.next_run_at.as_deref().map(|raw| {
+                        raw.get(11..16).unwrap_or(raw).to_owned()
+                    });
+                    items.push(CentralScheduledItem {
+                        name: task.name.clone(),
+                        enabled: task.enabled,
+                        next_run,
+                    });
+                }
+            }
+        }
+        if !any_snapshot && any_loading {
+            return CentralScheduledState::Loading;
+        }
+        if !any_snapshot && let Some(err) = first_error {
+            return CentralScheduledState::Error(err);
+        }
+        items.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| a.next_run.cmp(&b.next_run)));
+        CentralScheduledState::Ready(items)
+    }
+
+    /// Abre diretamente Configurações › Tarefas agendadas já acionando o editor de nova tarefa quando possível.
+    pub(super) fn open_central_schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_settings(super::settings::Page::Scheduled, window, cx);
+        let pages = self.scheduled_pages(window, cx);
+        if let Some(page) = pages.into_iter().find(|p| p.read(cx).snapshot.is_some()) {
+            page.update(cx, |page, cx| page.open_editor(None, window, cx));
+        }
+    }
+
     pub(super) fn scheduled_opened(&mut self, cx: &mut Context<Self>) {
         self.scheduled.machine = None;
         for page in self.scheduled.pages.values() {

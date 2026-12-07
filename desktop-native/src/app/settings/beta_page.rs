@@ -23,9 +23,17 @@ impl Hangar {
             (server.map_or(a.claude_code_mode, |o| o.code_mode) || from_settings) as usize,
             if server_beta { 2 } else { 0 }, from_settings || busy, tr("settings_next_version"),
             |this: &mut Hangar, index, _: &mut Window, cx| this.change_session_options(BetaChange::CodeMode(index == 1), cx), cx);
+        let central = segments("central-beta", &[tr("settings_central_beta_off"), tr("settings_central_beta_on")],
+            a.central_beta as usize, 2, false, tr("settings_next_version"),
+            |this: &mut Hangar, index, _: &mut Window, cx| {
+                let mut next = appearance::get();
+                next.central_beta = index == 1;
+                this.apply_appearance(next, true, cx);
+            }, cx);
         let hint = self.settings_ui.session_options_error.clone()
             .unwrap_or_else(|| tr(if from_settings { "settings_code_mode_settings" } else { "settings_code_mode_hint" }));
         let rows = settings_box()
+            .child(self.row(IconName::LayoutDashboard, "settings_central_beta", Some(tr("settings_central_beta_hint")), true, central))
             .child(self.row(IconName::MessageSquare, "settings_conversation_beta", Some(tr("settings_conversation_beta_hint")), true, conversation))
             .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode));
         SettingsPage::new(self.page_top("settings_page_beta", tr("settings_beta_lead")), rows)

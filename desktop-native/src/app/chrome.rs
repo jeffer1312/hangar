@@ -40,6 +40,20 @@ fn pulse_phase(period: Duration) -> f32 {
     (pulse_epoch().elapsed().as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
+/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade.
+pub(super) fn pulse_every<V: 'static>(period: Duration, awake: fn(&V) -> bool, respect_motion: bool, cx: &mut Context<V>) {
+    cx.spawn(async move |view, cx| loop {
+        cx.background_executor().timer(period).await;
+        let Ok(moving) = view.update(cx, |view, cx| {
+            let allowed = if respect_motion { motion_allowed(cx) } else { WINDOW_ACTIVE.get() };
+            let moving = allowed && awake(view);
+            if moving { cx.notify(); }
+            moving
+        }) else { break };
+        if !moving { cx.background_executor().timer(PULSE_PAUSED_CHECK).await; }
+    }).detach();
+}
+
 /// Redesenha a view a cada batida da grade, a partir de `delay`, até ela sair da tela. Com movimento reduzido, com a
 /// janela sem foco, com desenho por software, ou com `awake` dizendo que ela não está à vista, não redesenha.
 fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>) {
@@ -132,7 +146,7 @@ impl RenderOnce for PulseBar {
 
 /// A view da animação, guardada pela chave enquanto for desenhada em quadros seguidos. Sem o `use_keyed_state`, que
 /// avisaria a view de fora a cada batida: aqui só a view pequena é marcada para redesenhar.
-fn keyed_view<V: 'static>(key: ElementId, window: &mut Window, cx: &mut App, init: impl FnOnce(&mut Context<V>) -> V) -> Entity<V> {
+pub(super) fn keyed_view<V: 'static>(key: ElementId, window: &mut Window, cx: &mut App, init: impl FnOnce(&mut Context<V>) -> V) -> Entity<V> {
     window.with_global_id(key, |id, window| window.with_element_state(id, |previous: Option<Entity<V>>, _| {
         let view = previous.unwrap_or_else(|| cx.new(init));
         (view.clone(), view)

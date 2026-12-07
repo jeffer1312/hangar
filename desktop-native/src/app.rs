@@ -71,6 +71,7 @@ mod orchestration;
 mod orq_roles;
 mod orq_panel;
 mod orq_history;
+mod central;
 mod home_usage;
 mod recent;
 mod resume_folder;
@@ -136,6 +137,7 @@ pub(crate) use placement::reason_text as placement_reason_text;
 pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thread as ReviewThread,
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
 pub(crate) use scheduled::{machine_filter_button as scheduled_machine_filter, machine_label as scheduled_machine_label, row_frame as scheduled_row_frame, row_text as scheduled_row_text};
+pub(crate) use central::parts as central_parts;
 pub(crate) use status::parts as status_parts;
 pub(crate) use company_inbox::company_invites_icon;
 pub(crate) use pair_access::{level_chip as pair_level_chip, level_popover as pair_level_popover, request_band as pair_request_band};
@@ -1212,6 +1214,7 @@ pub struct Hangar {
     orchestration: orchestration::Orchestration,
     orq_history: Option<orq_history::History>,
     orq_history_serial: u64,
+    central: central::Central,
     home_usage: home_usage::HomeUsage,
     // Conversas fechadas do modo Conversas; `reopen` é a aberta na área principal, que só vira sessão no Enviar.
     recents: recent::Recents,
@@ -1608,7 +1611,7 @@ impl Hangar {
             appearance_note: appearance_error.map(|error| tr("settings_not_loaded").replace("{error}", &error)),
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
-            device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
+            device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
@@ -10550,6 +10553,7 @@ impl Hangar {
     fn render_bottom_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.new_chat_screen() { self.plugin_question_seen = None; }
         if self.new_chat_screen() && self.reopen.is_some() { return self.render_reopen(window, cx); }
+        if self.new_chat_screen() && appearance::get().central_beta { return self.render_central(window, cx); }
         if self.new_chat_screen() { return self.render_new_chat(window, cx); }
         let content = self.render_bottom_content(window, cx);
         // A faixa fica com a coluna menos o cabeçalho, o piso da conversa, a faixa do cofre e o terminal inteiro; sem medida
@@ -11175,10 +11179,16 @@ impl Render for Hangar {
             .flatten();
         let header_description = self.render_header_description(cx);
         let pair_chips = self.render_pair_access_chips(cx);
+        let hide_central_header = self.new_chat_screen()
+            && self.reopen.is_none()
+            && opening.is_none()
+            && appearance::get().central_beta
+            && header_state == "connected"
+            && pair_chips.is_empty();
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .when(!beside_sidebar, |el| chat_fill(el, self, window))
             .child(self.cap_measure(&self.panes.column_height))
-            .child(div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.)).when(floating, |el| el.mx(px(4.)))
+            .when(!hide_central_header, |el| el.child(div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.)).when(floating, |el| el.mx(px(4.)))
                 .relative().opacity(shown).top(px(rise))
                 .when_some(header_avatar, |el, avatar| el.child(avatar))
                 .when_some(opening.as_ref(), |el, o| el.child(chrome::session_avatar(&chrome::AvatarLook::new(&o.provider, None, "", false), 26., None)))
@@ -11216,7 +11226,7 @@ impl Render for Hangar {
                     .selected(self.side.open).on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx)))))
                 .when(self.selected.as_ref().is_some_and(|s| terminal::terminal_offered(s, self.has_shortcut_terms())), |el| el.child(chrome::icon_button("terminal-show", IconName::SquareTerminal,
                         tr("term_toggle"), cx).selected(self.terminal.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))))))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))))))
             // Cada área é uma view própria, guardada entre quadros quando pode (`panes.rs`).
             // Sem sessão, a faixa de baixo ocupa a área toda: o compositor fica no meio da tela.
             .when(!self.new_chat_screen(), |el| el.child(self.pane_element(panes::Area::Conversation,

@@ -1,0 +1,1521 @@
+//! Tela inicial Central (Beta): layout HUD modular com logo Túnel 3D do Hangar e widgets nativos configuráveis.
+//! Só entra quando ligada em Configurações › Beta (`appearance::get().central_beta`); desligada, a tela inicial
+//! continua sendo a de sempre.
+mod clock;
+mod sparkline;
+mod tunnel_logo;
+
+use super::accounts::{CentralAccountQuota, CentralQuotasState};
+use super::costs::{Report, dec, money2, tok, web, web_with};
+use super::device::Remote;
+use super::scheduled::CentralScheduledState;
+use super::*;
+use crate::appearance::CentralWidgets;
+use chrono::{Duration as ChronoDuration, Local, NaiveDate};
+use gpui_kit::component::switch::Switch;
+use std::collections::BTreeMap;
+use tunnel_logo::{TunnelLogo, TunnelLook};
+
+/// Peças reutilizadas pela animação da novidade (`src/news/central_beta.rs`).
+pub(crate) mod parts {
+    pub(crate) use super::hud_card;
+    pub(crate) use super::sparkline::sparkline;
+    pub(crate) use super::tunnel_logo::{TunnelLogo, TunnelLook};
+}
+
+/// Tempo de cache do resumo de 7 dias na Central antes de reler do servidor.
+const USAGE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub(super) struct Central {
+    catalog_open: bool,
+    quick_input: Option<(Entity<InputState>, Subscription)>,
+    usage_connection: Option<u64>,
+    usage_report: Remote<WeekUsage>,
+    usage_warming: Option<(u64, u64)>,
+    usage_tries: u32,
+    usage_refreshed_at: Option<Instant>,
+    accounts_loaded_conn: Option<u64>,
+    scheduled_loaded_conn: Option<u64>,
+}
+
+struct WeekUsage {
+    tokens: f64,
+    cost: f64,
+    sessions: f64,
+    rate: Option<f64>,
+    series: Vec<f64>,
+}
+
+impl WeekUsage {
+    fn parse(value: Value) -> Result<Self, String> {
+        if !value.get("totals").is_some_and(Value::is_object) {
+            return Err(tr("invalid_response"));
+        }
+        let report: Report = serde_json::from_value(value).map_err(|_| tr("invalid_response"))?;
+        let mut by_day: BTreeMap<NaiveDate, f64> = BTreeMap::new();
+        for bucket in report.by_day {
+            if let Ok(day) = NaiveDate::parse_from_str(&bucket.key, "%Y-%m-%d") {
+                *by_day.entry(day).or_default() += bucket.raw();
+            }
+        }
+        // Preenche os últimos 7 dias contínuos para o sparkline não pular dias sem uso.
+        let today = Local::now().date_naive();
+        let series: Vec<f64> = (0..7)
+            .rev()
+            .map(|offset| {
+                let day = today - ChronoDuration::days(offset);
+                by_day.get(&day).copied().unwrap_or(0.)
+            })
+            .collect();
+        Ok(Self {
+            tokens: report.totals.raw(),
+            cost: report.totals.cost,
+            sessions: report.totals.sessions,
+            rate: report.usd_brl,
+            series,
+        })
+    }
+}
+
+/// Resumo ao vivo da frota (máquinas + sessões) calculado da memória sem chamada de rede.
+struct FleetMachine {
+    name: String,
+    online: bool,
+    working: usize,
+    waiting: usize,
+    idle: usize,
+}
+
+impl Hangar {
+    /// Volta para a Central de qualquer tela (fecha páginas sobrepostas e desmarca a sessão aberta).
+    pub(super) fn open_central(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings.is_some() && !self.settings_live() {
+            self.close_settings(window, cx);
+        }
+        self.costs.view = None;
+        self.worktrees.view = None;
+        self.reviews.view = None;
+        self.mission.open = false;
+        self.go_home(window, cx);
+    }
+
+    fn central_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.central.usage_connection != Some(self.connection) {
+            self.central.usage_connection = Some(self.connection);
+            self.central.usage_report.reset();
+            self.central.usage_warming = None;
+            self.central.usage_refreshed_at = None;
+        }
+        let widgets = appearance::get().central_widgets;
+        if widgets.usage {
+            let stale = self.central.usage_refreshed_at.is_some_and(|at| at.elapsed() >= USAGE_TTL);
+            if self.api.is_some() && (self.central.usage_report.value.is_none() || stale) && !self.central.usage_report.loading {
+                self.load_central_usage(cx);
+            }
+        }
+        if widgets.quotas && self.central.accounts_loaded_conn != Some(self.connection) && self.api.is_some() {
+            self.central.accounts_loaded_conn = Some(self.connection);
+            self.refresh_default_account(cx);
+        }
+        if widgets.scheduled && self.central.scheduled_loaded_conn != Some(self.connection) && self.api.is_some() {
+            self.central.scheduled_loaded_conn = Some(self.connection);
+            self.scheduled_opened(cx);
+        }
+        if self.central.quick_input.is_none() {
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("central_quick_placeholder")));
+            let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_central_quick(window, cx);
+                }
+            });
+            self.central.quick_input = Some((input, sub));
+        }
+    }
+
+    fn load_central_usage(&mut self, cx: &mut Context<Self>) {
+        let seq = self.central.usage_report.start();
+        self.central.usage_warming = None;
+        self.central.usage_tries = 0;
+        self.fetch_central_usage(seq, cx);
+    }
+
+    fn fetch_central_usage(&mut self, seq: u64, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else {
+            self.central.usage_report.finish(seq, Err(tr("choose_session")));
+            cx.notify();
+            return;
+        };
+        let connection = self.connection;
+        let task = self.runtime.spawn(async move {
+            api.server_read(&["costs"], &[("period", "7d"), ("view", "summary")], 120).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = match task.await {
+                Ok(res) => res.map_err(|error| Self::failure(&error)),
+                Err(_) => Err(web("home_usage_load_failed")),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection || this.central.usage_report.seq != seq { return; }
+                this.central.usage_refreshed_at = Some(Instant::now());
+                match result {
+                    Ok(value) if value.get("aquecendo") == Some(&Value::Bool(true)) => {
+                        let read = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+                        this.central.usage_warming = Some((read("lidos"), read("total")));
+                        if this.central.usage_tries >= 60 || !this.new_chat_screen() || !appearance::get().central_beta {
+                            this.central.usage_warming = None;
+                            this.central.usage_report.finish(seq, Err(web("home_usage_warming_timeout")));
+                        } else {
+                            this.central.usage_tries += 1;
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(3)).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.connection == connection && this.central.usage_report.seq == seq
+                                        && this.new_chat_screen() && appearance::get().central_beta
+                                    {
+                                        this.fetch_central_usage(seq, cx);
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    }
+                    result => {
+                        this.central.usage_warming = None;
+                        this.central.usage_report.finish(seq, result.and_then(WeekUsage::parse));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit_central_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((input, _)) = self.central.quick_input.as_ref() else { return };
+        let text = input.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            self.open_new_session(None, window, cx);
+            return;
+        }
+        input.update(cx, |input, cx| input.set_value("", window, cx));
+        if let Some(api) = self.api.clone() {
+            let _ = self.ensure_new_chat(api, window, cx);
+        }
+        self.composer.update(cx, |composer, cx| composer.set_value(text, window, cx));
+        self.submit(false, false, window, cx);
+    }
+
+    fn toggle_central_widget(&mut self, which: &'static str, cx: &mut Context<Self>) {
+        let mut next = appearance::get();
+        match which {
+            "quotas" => next.central_widgets.quotas = !next.central_widgets.quotas,
+            "machine" => next.central_widgets.machine = !next.central_widgets.machine,
+            "usage" => next.central_widgets.usage = !next.central_widgets.usage,
+            "fleet" => next.central_widgets.fleet = !next.central_widgets.fleet,
+            "scheduled" => next.central_widgets.scheduled = !next.central_widgets.scheduled,
+            _ => return,
+        }
+        self.apply_appearance(next, true, cx);
+    }
+
+    fn collect_fleet(&self, cx: &App) -> (Vec<FleetMachine>, Vec<(String, SessionInfo)>) {
+        let active_key = self.active_key();
+        let mut machines = Vec::new();
+        let mut live_sessions = Vec::new();
+        let entries: Vec<(String, String, bool)> = if self.servers.is_empty() {
+            vec![(active_key.clone(), self.server_label(cx), self.api.is_some())]
+        } else {
+            self.servers
+                .iter()
+                .filter(|s| !s.disabled && !s.invite)
+                .map(|s| {
+                    let key = servers::norm(&s.address);
+                    let online = key == active_key && self.api.is_some()
+                        || self.remote.get(&key).is_some_and(|r| r.error.is_none());
+                    let label = self.machine_tag_of(&key).name;
+                    (key, label, online)
+                })
+                .collect()
+        };
+        for (key, name, online) in entries {
+            let list = self.sessions_of(&key);
+            let (mut working, mut waiting, mut idle) = (0usize, 0usize, 0usize);
+            for s in list {
+                if s.state == "dead" { continue; }
+                match s.state.as_str() {
+                    "working" => working += 1,
+                    "awaiting_input" => waiting += 1,
+                    _ => idle += 1,
+                }
+                live_sessions.push((key.clone(), s.clone()));
+            }
+            machines.push(FleetMachine { name, online, working, waiting, idle });
+        }
+        live_sessions.sort_by(|a, b| {
+            let rank = |s: &SessionInfo| match s.state.as_str() {
+                "awaiting_input" => 0,
+                "working" => 1,
+                _ => 2,
+            };
+            rank(&a.1).cmp(&rank(&b.1)).then_with(|| a.1.name.cmp(&b.1.name))
+        });
+        (machines, live_sessions)
+    }
+
+    pub(super) fn render_central(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(api) = self.api.clone() else {
+            return div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme::muted())
+                .child(tr("choose_session"))
+                .into_any_element();
+        };
+        let view = self.ensure_new_chat(api, window, cx);
+        view.update(cx, |v, _| v.reopen_config = None);
+        if self.opening.is_some() && view.read(cx).creating {
+            return self.render_opening(view, window, cx);
+        }
+        self.central_opened(window, cx);
+
+        let app_look = appearance::get();
+        let viewport_size = window.viewport_size();
+        let viewport = f32::from(viewport_size.width);
+        let viewport_h = f32::from(viewport_size.height);
+        let sidebar = if app_look.navigation.tabs() { 0. }
+            else if self.rail() { sidebar::RAIL_WIDTH } else { app_look.full_sidebar_width() };
+        let side = self.side_width(window).unwrap_or(0.);
+        let avail_w = (viewport - sidebar - side).max(320.);
+        let pad_x = (avail_w * 0.022).clamp(14., 36.);
+        let pad_y = 14.;
+        let top_h = topbar::height();
+        let tabs_h = if app_look.navigation.tabs() { session_tabs::bar_height() } else { 0. };
+        let min_stage_h = (viewport_h - top_h - tabs_h - pad_y * 2.).max(440.);
+        let inner_w = (avail_w - pad_x * 2.).max(280.);
+        let max_cols: usize = (inner_w / 390.).floor().clamp(1., 4.) as usize;
+
+        let widgets = app_look.central_widgets;
+        let (machines, live_sessions) = self.collect_fleet(cx);
+
+        let total_working: usize = machines.iter().map(|m| m.working).sum();
+        let total_waiting: usize = machines.iter().map(|m| m.waiting).sum();
+        let online_count = machines.iter().filter(|m| m.online).count();
+        let voice_live = self.voice.call.is_some();
+
+        let (state_text, tunnel_color, tunnel_speed, tunnel_pulse) = if voice_live {
+            (tr("central_state_voice"), theme::info(), 1.35, 0.13)
+        } else if total_waiting > 0 {
+            (format!("{} · {total_waiting}", tr("central_state_attention")), theme::warning(), 1.15, 0.11)
+        } else if total_working > 0 {
+            (format!("{} · {total_working}", tr("central_state_working")), theme::accent(), 1.0, 0.08)
+        } else {
+            (tr("central_state_idle"), theme::accent(), 0.45, 0.03)
+        };
+
+        let tunnel_look = TunnelLook {
+            color: tunnel_color,
+            speed: tunnel_speed,
+            pulse: tunnel_pulse,
+            paused: app_look.central_motion_paused,
+        };
+
+        let hero = self.render_central_hero(avail_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, cx);
+        let catalog = self.central.catalog_open.then(|| self.render_central_catalog(widgets, cx));
+
+        let spark_h = if inner_w >= 1200. { 84. } else { 58. };
+
+        let mut cards: Vec<AnyElement> = Vec::new();
+        if widgets.quotas { cards.push(self.render_central_quotas(cx)); }
+        if widgets.machine { cards.push(self.render_central_machine(cx)); }
+        if widgets.usage { cards.push(self.render_central_usage(spark_h, cx)); }
+        if widgets.fleet { cards.push(self.render_central_fleet(&machines, &live_sessions, cx)); }
+        if widgets.scheduled { cards.push(self.render_central_scheduled(window, cx)); }
+
+        let grid = if cards.is_empty() {
+            div()
+                .w_full()
+                .p_6()
+                .rounded(px(6.))
+                .bg(theme::boxed())
+                .border_1()
+                .border_color(theme::border())
+                .text_sm()
+                .text_color(theme::muted())
+                .child(tr("central_all_hidden"))
+                .into_any_element()
+        } else {
+            // Balanceia as linhas para a janela atual sem deixar 1 card solto numa linha quando dá para dividir melhor.
+            let n = cards.len();
+            let row_plan: Vec<usize> = balanced_row_sizes(n, max_cols);
+            let mut rows = Vec::with_capacity(row_plan.len());
+            let mut iter = cards.into_iter();
+            for take in row_plan {
+                let row: Vec<AnyElement> = iter.by_ref().take(take).collect();
+                if row.is_empty() { break; }
+                rows.push(
+                    div()
+                        .w_full()
+                        .flex_1()
+                        .flex()
+                        .gap(px(14.))
+                        .items_stretch()
+                        .children(row),
+                );
+            }
+            div()
+                .w_full()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .children(rows)
+                .into_any_element()
+        };
+
+        div()
+            .id("central-screen")
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id("central-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(pad_x))
+                    .py(px(pad_y))
+                    .child(
+                        div()
+                            .w_full()
+                            .min_h(px(min_stage_h))
+                            .flex()
+                            .flex_col()
+                            .gap(px(14.))
+                            .child(hero)
+                            .children(catalog)
+                            .child(grid),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_central_hero(
+        &self,
+        avail_w: f32,
+        tunnel_look: TunnelLook,
+        state_text: String,
+        online_count: usize,
+        total_machines: usize,
+        voice_live: bool,
+        motion_paused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let compact = avail_w < 860.;
+        let (logo_w, logo_h) = if avail_w >= 1400. {
+            (152., 104.)
+        } else if avail_w >= 960. {
+            (138., 96.)
+        } else {
+            (116., 82.)
+        };
+        let voice_available = self.voice.enabled || voice_live;
+        let pause_label = tr(if motion_paused { "central_resume_motion" } else { "central_pause_motion" });
+
+        // Barra de comando unificada: fundo escuro recuado, prompt vivo e ações embutidas dentro da cápsula
+        // com largura contida (evita um campo esticado de 1800px em monitores grandes).
+        let command_bar = div()
+            .w_full()
+            .when(!compact, |el| el.max_w(px(740.)))
+            .h(px(38.))
+            .pl(px(12.))
+            .pr(px(5.))
+            .rounded(px(7.))
+            .bg(theme::inset())
+            .border_1()
+            .border_color(theme::border_strong())
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(theme::MONO)
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(tunnel_look.color)
+                    .child(">"),
+            )
+            .children(self.central.quick_input.as_ref().map(|(input, _)| {
+                Input::new(input).appearance(false).small().flex_1().min_w_0()
+            }))
+            .when(voice_available, |el| {
+                el.child(
+                    Button::new("central-quick-voice")
+                        .ghost()
+                        .xsmall()
+                        .flex_shrink_0()
+                        .icon(IconName::Mic)
+                        .tooltip(tr("central_quick_voice"))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_voice_panel(window, cx))),
+                )
+            })
+            .child(
+                div()
+                    .id("central-quick-open")
+                    .flex_shrink_0()
+                    .h(px(28.))
+                    .px(px(12.))
+                    .rounded(px(5.))
+                    .bg(tunnel_look.color.opacity(0.18))
+                    .border_1()
+                    .border_color(tunnel_look.color.opacity(0.45))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(tunnel_look.color.opacity(0.28)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme::text())
+                    .child(tr("central_quick_open"))
+                    .on_click(cx.listener(|this, _, window, cx| this.submit_central_quick(window, cx))),
+            );
+
+        let identity = div()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(21.))
+                            .line_height(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::text())
+                            .child(tr("brand")),
+                    )
+                    .child(hud_tag(tr("central_beta_badge"), false)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.))
+                    .font_family(theme::MONO)
+                    .text_size(px(11.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_color(theme::text())
+                            .child(
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(tunnel_look.color)
+                                    .shadow(vec![BoxShadow {
+                                        color: tunnel_look.color.opacity(0.65),
+                                        offset: point(px(0.), px(0.)),
+                                        blur_radius: px(6.),
+                                        spread_radius: px(0.),
+                                        inset: false,
+                                    }]),
+                            )
+                            .child(state_text),
+                    )
+                    .child(div().w(px(1.)).h(px(11.)).bg(theme::border_strong()))
+                    .child(
+                        div()
+                            .text_color(theme::muted())
+                            .child(
+                                tr("central_fleet_online")
+                                    .replace("{on}", &online_count.to_string())
+                                    .replace("{total}", &total_machines.to_string()),
+                            ),
+                    ),
+            );
+
+        let controls = div()
+            .h(px(38.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(
+                Button::new("central-toggle-motion")
+                    .outline()
+                    .small()
+                    .flex_shrink_0()
+                    .icon(if motion_paused { IconName::Play } else { IconName::Pause })
+                    .tooltip(pause_label)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut next = appearance::get();
+                        next.central_motion_paused = !next.central_motion_paused;
+                        this.apply_appearance(next, true, cx);
+                    })),
+            )
+            .child(
+                Button::new("central-widgets-toggle")
+                    .outline()
+                    .small()
+                    .flex_shrink_0()
+                    .icon(IconName::LayoutDashboard)
+                    .label(tr("central_widgets_btn"))
+                    .selected(self.central.catalog_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.central.catalog_open = !this.central.catalog_open;
+                        cx.notify();
+                    })),
+            );
+
+        let logo = TunnelLogo::new("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
+
+        if compact {
+            hud_card(Some(tunnel_look.color.opacity(0.68)), true)
+                .p(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(logo)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_col()
+                                .items_end()
+                                .gap(px(6.))
+                                .child(clock::LiveClock::new("central-live-clock"))
+                                .child(controls),
+                        ),
+                )
+                .child(identity)
+                .child(command_bar)
+                .into_any_element()
+        } else {
+            // Três zonas de mesma altura (`logo_h`): portal à esquerda, identidade + barra de comando no centro
+            // e relógio + controles ancorados topo-a-topo e base-a-base na direita.
+            hud_card(Some(tunnel_look.color.opacity(0.68)), true)
+                .px(px(20.))
+                .py(px(16.))
+                .flex()
+                .items_stretch()
+                .gap(px(20.))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .child(logo),
+                )
+                .child(div().w(px(1.)).my(px(4.)).flex_shrink_0().bg(theme::border()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h(px(logo_h))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(identity)
+                        .child(command_bar),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .min_h(px(logo_h))
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(clock::LiveClock::new("central-live-clock"))
+                        .child(controls),
+                )
+                .into_any_element()
+        }
+    }
+
+    fn render_central_catalog(&self, widgets: CentralWidgets, cx: &mut Context<Self>) -> AnyElement {
+        let items: [(&'static str, &str, &str, bool); 5] = [
+            ("quotas", "central_widget_quotas", "central_widget_quotas_hint", widgets.quotas),
+            ("machine", "central_widget_machine", "central_widget_machine_hint", widgets.machine),
+            ("usage", "central_widget_usage", "central_widget_usage_hint", widgets.usage),
+            ("fleet", "central_widget_fleet", "central_widget_fleet_hint", widgets.fleet),
+            ("scheduled", "central_widget_scheduled", "central_widget_scheduled_hint", widgets.scheduled),
+        ];
+        hud_card(None, false)
+            .p(px(14.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("central_widgets_title")))
+                            .child(div().text_xs().text_color(theme::muted()).child(tr("central_widgets_intro"))),
+                    )
+                    .child(
+                        Button::new("central-catalog-close")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.central.catalog_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.))
+                    .children(items.into_iter().map(|(id, title_key, hint_key, checked)| {
+                        div()
+                            .flex_1()
+                            .min_w(px(230.))
+                            .px(px(10.))
+                            .py(px(8.))
+                            .rounded_md()
+                            .bg(theme::inset())
+                            .border_1()
+                            .border_color(theme::border())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.))
+                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr(title_key)))
+                                    .child(div().text_size(px(11.)).text_color(theme::muted()).child(tr(hint_key))),
+                            )
+                            .child(
+                                Switch::new(SharedString::from(format!("central-w-{id}")))
+                                    .checked(checked)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_central_widget(id, cx))),
+                            )
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_central_quotas(&self, cx: &mut Context<Self>) -> AnyElement {
+        let header = widget_header(tr("central_widget_quotas"), tr("central_source_native"), Some(
+            Button::new("central-quotas-open")
+                .ghost()
+                .xsmall()
+                .label(tr("central_quotas_manage"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Accounts, window, cx)))
+                .into_any_element(),
+        ));
+        let body = match self.central_account_quotas() {
+            CentralQuotasState::Loading => div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element(),
+            CentralQuotasState::Error(err) => div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(div().text_xs().text_color(theme::warning()).child(err))
+                .child(
+                    Button::new("central-quotas-retry")
+                        .ghost()
+                        .xsmall()
+                        .label(tr("retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_default_account(cx))),
+                )
+                .into_any_element(),
+            CentralQuotasState::Ready(accounts) if accounts.is_empty() => {
+                div().text_xs().text_color(theme::muted()).child(tr("central_quotas_empty")).into_any_element()
+            }
+            CentralQuotasState::Ready(accounts) => {
+                let best_id = accounts
+                    .iter()
+                    .filter_map(|a| a.week_pct().map(|p| (a.id.as_str(), p)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(id, _)| id.to_owned());
+                let count = accounts.len();
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .id("central-quotas-list")
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
+                            .pr(px(4.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.))
+                            .children(accounts.into_iter().map(|acc| {
+                                let is_best = best_id.as_deref() == Some(acc.id.as_str()) && count > 1;
+                                render_quota_account_row(&acc, is_best)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .font_family(theme::MONO)
+                            .text_size(px(10.))
+                            .text_color(theme::faint())
+                            .child(tr("central_quotas_count").replace("{n}", &count.to_string())),
+                    )
+                    .into_any_element()
+            }
+        };
+        widget_shell(true).child(header).child(body).into_any_element()
+    }
+
+    fn render_central_machine(&self, cx: &mut Context<Self>) -> AnyElement {
+        let header = widget_header(tr("central_widget_machine"), tr("central_source_native"), Some(
+            Button::new("central-machine-open")
+                .ghost()
+                .xsmall()
+                .label(tr("central_machine_open"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Status, window, cx)))
+                .into_any_element(),
+        ));
+        let body = match self.central_machine_status() {
+            None => div().text_xs().text_color(theme::muted()).child(tr("central_machine_waiting")).into_any_element(),
+            Some(m) => {
+                let colors = super::status::central_band_colors();
+                let band_bar = |bands: [f32; 3]| {
+                    let sum: f32 = bands.iter().copied().sum();
+                    let scale = if sum > 1. { 1. / sum } else { 1. };
+                    div()
+                        .w_full()
+                        .h(px(6.))
+                        .rounded_full()
+                        .bg(theme::border().opacity(0.65))
+                        .overflow_hidden()
+                        .flex()
+                        .children(bands.into_iter().zip(colors).filter(|(v, _)| *v > 0.002).map(|(v, color)| {
+                            div().h_full().bg(color).w(relative((v * scale).clamp(0., 1.)))
+                        }))
+                };
+                let legend = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.))
+                    .font_family(theme::MONO)
+                    .text_size(px(9.5))
+                    .text_color(theme::faint())
+                    .children([
+                        (colors[0], tr("status_pulse_band_hangar")),
+                        (colors[1], tr("status_pulse_band_agents")),
+                        (colors[2], tr("status_pulse_band_rest")),
+                    ].into_iter().map(|(color, label)| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(div().size(px(6.)).rounded_full().bg(color))
+                            .child(label)
+                    }));
+
+                let disk_section = m.disk_pct.map(|pct| {
+                    let fill_pct = (pct.clamp(0., 100.) as f32) / 100.;
+                    let bar_color = quota_bar_color(pct);
+                    let mut details: Vec<String> = vec![
+                        tr("central_machine_free").replace("{size}", &m.disk_free),
+                    ];
+                    if let Some(hg) = &m.disk_hangar {
+                        details.push(format!("~/.hangar {hg}"));
+                    }
+                    if let Some(cache) = &m.disk_cache {
+                        details.push(format!("cache {cache}"));
+                    }
+                    div()
+                        .pt(px(10.))
+                        .border_t_1()
+                        .border_color(theme::border())
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .justify_between()
+                                .gap(px(8.))
+                                .font_family(theme::MONO)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_baseline()
+                                        .gap(px(6.))
+                                        .child(div().text_size(px(10.5)).text_color(theme::faint()).child(tr("central_machine_disk").to_uppercase()))
+                                        .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(format!("{} / {}", m.disk_used, m.disk_total))),
+                                )
+                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(bar_color).child(format!("{}%", pct.round()))),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(6.))
+                                .rounded_full()
+                                .bg(theme::border().opacity(0.65))
+                                .overflow_hidden()
+                                .child(div().h_full().rounded_full().bg(bar_color).w(relative(fill_pct))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(10.))
+                                .font_family(theme::MONO)
+                                .text_size(px(10.))
+                                .text_color(theme::muted())
+                                .children(details.into_iter().map(|d| div().child(d))),
+                        )
+                        .when_some(m.tmp_pct, |el, tp| {
+                            let tmp_fill = (tp.clamp(0., 100.) as f32) / 100.;
+                            let tmp_color = quota_bar_color(tp);
+                            el.child(
+                                div()
+                                    .mt(px(2.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .font_family(theme::MONO)
+                                    .text_size(px(10.))
+                                    .text_color(theme::faint())
+                                    .child(tr("central_machine_tmp"))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .h(px(4.))
+                                            .rounded_full()
+                                            .bg(theme::border().opacity(0.65))
+                                            .overflow_hidden()
+                                            .child(div().h_full().rounded_full().bg(tmp_color).w(relative(tmp_fill))),
+                                    )
+                                    .child(div().text_color(theme::muted()).child(format!("{} / {} ({}%)", m.tmp_used, m.tmp_total, tp.round()))),
+                            )
+                        })
+                });
+
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .gap(px(14.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(16.))
+                                    .child(super::status::central_health_glyph(64., m.glow, &m.ring_memory, &m.ring_cpu))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(10.))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_baseline()
+                                                            .justify_between()
+                                                            .gap(px(6.))
+                                                            .font_family(theme::MONO)
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .items_baseline()
+                                                                    .gap(px(6.))
+                                                                    .child(div().text_size(px(10.)).text_color(theme::faint()).child(tr("central_machine_cpu")))
+                                                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(m.cpu_value)),
+                                                            )
+                                                            .child(div().text_size(px(10.)).text_color(theme::muted()).child(m.cpu_total)),
+                                                    )
+                                                    .child(band_bar(m.cpu_bands)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap(px(4.))
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_baseline()
+                                                            .justify_between()
+                                                            .gap(px(6.))
+                                                            .font_family(theme::MONO)
+                                                            .child(
+                                                                div()
+                                                                    .flex()
+                                                                    .items_baseline()
+                                                                    .gap(px(6.))
+                                                                    .child(div().text_size(px(10.)).text_color(theme::faint()).child(tr("central_machine_memory")))
+                                                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(m.mem_value)),
+                                                            )
+                                                            .child(div().text_size(px(10.)).text_color(theme::muted()).child(format!("{} {}", m.mem_note, m.mem_total))),
+                                                    )
+                                                    .child(band_bar(m.mem_bands)),
+                                            ),
+                                    ),
+                            )
+                            .child(legend),
+                    )
+                    .children(disk_section)
+                    .into_any_element()
+            }
+        };
+        widget_shell(false).child(header).child(body).into_any_element()
+    }
+
+    fn render_central_usage(&self, spark_h: f32, cx: &mut Context<Self>) -> AnyElement {
+        let header = widget_header(tr("central_widget_usage"), tr("central_source_native"), Some(
+            Button::new("central-usage-open")
+                .ghost()
+                .xsmall()
+                .label(tr("central_usage_open"))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_costs(window, cx)))
+                .into_any_element(),
+        ));
+        let body = if self.central.usage_report.loading && self.central.usage_report.value.is_none() {
+            let text = self.central.usage_warming.map_or_else(
+                || tr("loading"),
+                |(read, total)| web_with("home_usage_warming", &[("read", read.to_string()), ("total", total.to_string())]),
+            );
+            div().text_xs().text_color(theme::muted()).child(text).into_any_element()
+        } else {
+            match &self.central.usage_report.value {
+                Some(Ok(summary)) if summary.sessions == 0. && summary.tokens == 0. => {
+                    div().text_xs().text_color(theme::muted()).child(web("home_usage_empty")).into_any_element()
+                }
+                Some(Ok(summary)) => {
+                    let avg_day = if summary.series.is_empty() { 0. } else { summary.tokens / summary.series.len() as f64 };
+                    let peak_day = summary.series.iter().copied().fold(0.0_f64, f64::max);
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .gap(px(12.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .font_family(theme::MONO)
+                                        .text_size(px(26.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::text())
+                                        .child(tok(summary.tokens)),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(theme::MONO)
+                                        .text_size(px(13.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme::accent_text())
+                                        .child(money2(summary.cost, summary.rate)),
+                                ),
+                        )
+                        .child(sparkline::sparkline(summary.series.clone(), theme::accent(), spark_h))
+                        .child(
+                            div()
+                                .pt(px(6.))
+                                .border_t_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .font_family(theme::MONO)
+                                .text_size(px(10.5))
+                                .text_color(theme::muted())
+                                .child(tr("central_usage_sessions").replace("{n}", &dec(summary.sessions, 0)))
+                                .child(tr("central_usage_daily_avg").replace("{v}", &tok(avg_day)))
+                                .child(tr("central_usage_peak").replace("{v}", &tok(peak_day))),
+                        )
+                        .into_any_element()
+                }
+                Some(Err(err)) => div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_xs().text_color(theme::warning()).child(err.clone()))
+                    .child(
+                        Button::new("central-usage-retry")
+                            .ghost()
+                            .xsmall()
+                            .label(tr("retry"))
+                            .on_click(cx.listener(|this, _, _, cx| this.load_central_usage(cx))),
+                    )
+                    .into_any_element(),
+                None => div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element(),
+            }
+        };
+        widget_shell(false).child(header).child(body).into_any_element()
+    }
+
+    fn render_central_fleet(&self, machines: &[FleetMachine], live_sessions: &[(String, SessionInfo)], cx: &mut Context<Self>) -> AnyElement {
+        let header = widget_header(tr("central_widget_fleet"), tr("central_source_native"), None);
+        let body = if machines.is_empty() {
+            div().text_xs().text_color(theme::muted()).child(tr("central_fleet_empty")).into_any_element()
+        } else {
+            let active_list: Vec<_> = live_sessions.iter().take(6).enumerate().collect();
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .children(machines.iter().map(|m| {
+                            let dot_color = if !m.online {
+                                theme::danger()
+                            } else if m.waiting > 0 {
+                                theme::warning()
+                            } else if m.working > 0 {
+                                theme::accent()
+                            } else {
+                                theme::success()
+                            };
+                            let detail = if !m.online {
+                                tr("central_fleet_offline")
+                            } else if m.waiting > 0 {
+                                tr("central_fleet_waiting").replace("{n}", &m.waiting.to_string())
+                            } else if m.working > 0 {
+                                tr("central_fleet_working").replace("{n}", &m.working.to_string())
+                            } else {
+                                tr("central_fleet_idle").replace("{n}", &m.idle.to_string())
+                            };
+                            div()
+                                .px(px(10.))
+                                .py(px(7.))
+                                .rounded_md()
+                                .bg(theme::inset())
+                                .border_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.))
+                                        .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(dot_color))
+                                        .child(div().min_w_0().truncate().font_family(theme::MONO).text_xs().text_color(theme::text()).child(m.name.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .font_family(theme::MONO)
+                                        .text_size(px(10.5))
+                                        .text_color(if m.online { theme::muted() } else { theme::danger() })
+                                        .child(detail),
+                                )
+                        })),
+                )
+                .when(!active_list.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .pt(px(8.))
+                            .border_t_1()
+                            .border_color(theme::border())
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.))
+                            .child(
+                                div()
+                                    .font_family(theme::MONO)
+                                    .text_size(px(10.))
+                                    .text_color(theme::faint())
+                                    .child(tr("central_fleet_sessions_title").to_uppercase()),
+                            )
+                            .children(active_list.into_iter().map(|(idx, (server_key, session))| {
+                                let dot = match session.state.as_str() {
+                                    "awaiting_input" => theme::warning(),
+                                    "working" => theme::accent(),
+                                    _ => theme::faint(),
+                                };
+                                let machine = self.machine_tag_of(server_key).name;
+                                let target = sidebar::Target { server: server_key.clone(), name: session.name.clone() };
+                                div()
+                                    .id(SharedString::from(format!("central-fleet-sess-{idx}")))
+                                    .px(px(8.))
+                                    .py(px(5.))
+                                    .rounded_md()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(theme::inset()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.select_target(&target, window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(div().size(px(6.)).rounded_full().flex_shrink_0().bg(dot))
+                                            .child(div().min_w_0().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::text()).child(session.name.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .font_family(theme::MONO)
+                                            .text_size(px(10.))
+                                            .text_color(theme::faint())
+                                            .child(machine),
+                                    )
+                            })),
+                    )
+                })
+                .into_any_element()
+        };
+        widget_shell(false).child(header).child(body).into_any_element()
+    }
+
+    fn render_central_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let header = widget_header(tr("central_widget_scheduled"), tr("central_source_native"), Some(
+            Button::new("central-sched-all")
+                .ghost()
+                .xsmall()
+                .label(tr("central_scheduled_open"))
+                .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Scheduled, window, cx)))
+                .into_any_element(),
+        ));
+        let body = match self.central_scheduled_state(window, cx) {
+            CentralScheduledState::Loading => div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element(),
+            CentralScheduledState::Error(err) => div().text_xs().text_color(theme::warning()).child(err).into_any_element(),
+            CentralScheduledState::Ready(items) if items.is_empty() => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_start()
+                .gap(px(10.))
+                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("central_scheduled_empty")))
+                .child(
+                    Button::new("central-sched-add-empty")
+                        .outline()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(tr("central_scheduled_add"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_central_schedule(window, cx))),
+                )
+                .into_any_element(),
+            CentralScheduledState::Ready(items) => div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .children(items.into_iter().take(4).map(|item| {
+                            let right = if !item.enabled {
+                                tr("central_scheduled_paused")
+                            } else {
+                                item.next_run.unwrap_or_else(|| "—".into())
+                            };
+                            div()
+                                .px(px(8.))
+                                .py(px(5.))
+                                .rounded_md()
+                                .bg(theme::inset())
+                                .border_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .truncate()
+                                        .font_family(theme::MONO)
+                                        .text_xs()
+                                        .text_color(if item.enabled { theme::text() } else { theme::faint() })
+                                        .child(item.name),
+                                )
+                                .child(div().flex_shrink_0().font_family(theme::MONO).text_size(px(10.5)).text_color(theme::muted()).child(right))
+                        })),
+                )
+                .child(
+                    Button::new("central-sched-add")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Plus)
+                        .label(tr("central_scheduled_add"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_central_schedule(window, cx))),
+                )
+                .into_any_element(),
+        };
+        widget_shell(false).child(header).child(body).into_any_element()
+    }
+}
+
+/// Divide `total` widgets em linhas equilibradas sem exceder `max_cols`, evitando deixar 1 card solto
+/// na última linha quando é possível repartir melhor (ex.: 5 cards em 4 colunas -> 3 + 2 em vez de 4 + 1).
+fn balanced_row_sizes(total: usize, max_cols: usize) -> Vec<usize> {
+    if total == 0 { return Vec::new(); }
+    let cols = max_cols.max(1).min(total);
+    let rows = total.div_ceil(cols);
+    let base = total / rows;
+    let extra = total % rows;
+    (0..rows).map(|i| base + usize::from(i < extra)).collect()
+}
+
+pub(crate) fn hud_card(corner_accent: Option<Hsla>, is_hero: bool) -> Div {
+    let radius = px(if is_hero { 8. } else { 6. });
+    let corner_size = px(if is_hero { 10. } else { 7. });
+    let corner_color = corner_accent.unwrap_or_else(theme::border_strong);
+    let border_color = if is_hero { theme::border_strong() } else { theme::border() };
+
+    div()
+        .relative()
+        .rounded(radius)
+        .bg(theme::boxed())
+        .border_1()
+        .border_color(border_color)
+        // Cantos HUD em "L" no topo esquerdo e base direita, no estilo do mock.
+        .child(
+            div()
+                .absolute()
+                .top(px(-1.))
+                .left(px(-1.))
+                .size(corner_size)
+                .rounded_tl(radius)
+                .border_t(px(1.5))
+                .border_l(px(1.5))
+                .border_color(corner_color),
+        )
+        .child(
+            div()
+                .absolute()
+                .bottom(px(-1.))
+                .right(px(-1.))
+                .size(corner_size)
+                .rounded_br(radius)
+                .border_b(px(1.5))
+                .border_r(px(1.5))
+                .border_color(corner_color),
+        )
+}
+
+fn widget_shell(featured: bool) -> Div {
+    let corner = featured.then(|| theme::accent().opacity(0.60));
+    hud_card(corner, false)
+        .flex_1()
+        .min_w_0()
+        .p(px(15.))
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+}
+
+fn hud_tag(label: String, accent: bool) -> Div {
+    div()
+        .px(px(6.))
+        .py(px(1.5))
+        .rounded(px(4.))
+        .border_1()
+        .border_color(if accent { theme::accent().opacity(0.4) } else { theme::border() })
+        .font_family(theme::MONO)
+        .text_size(px(9.5))
+        .text_color(if accent { theme::accent_text() } else { theme::faint() })
+        .child(label)
+}
+
+fn widget_header(title: String, source: String, trailing: Option<AnyElement>) -> Div {
+    div()
+        .pb(px(6.))
+        .border_b_1()
+        .border_color(theme::border())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(theme::MONO)
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text())
+                .child(title.to_uppercase()),
+        )
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .children(trailing)
+                .child(hud_tag(source, false)),
+        )
+}
+
+fn quota_bar_color(pct: f64) -> Hsla {
+    if pct >= 90. {
+        theme::danger()
+    } else if pct >= 75. {
+        theme::warning()
+    } else if pct <= 30. {
+        theme::success()
+    } else {
+        theme::accent()
+    }
+}
+
+fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
+    let fill_pct = acc.pct_7d.unwrap_or(0.).clamp(0., 100.) as f32 / 100.;
+    let bar_color = acc.pct_7d.map_or_else(theme::faint, quota_bar_color);
+    let pct_text = acc.pct_7d.map(|p| format!("{}%", p.round())).unwrap_or_else(|| "—".into());
+    let reset_text = acc.reset_days.clone().unwrap_or_else(|| "—".into());
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(chrome::provider_glyph(&acc.kind, 12.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(theme::MONO)
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::text())
+                                .child(acc.name.clone()),
+                        )
+                        .when(acc.active, |el| el.child(hud_tag(tr("central_quotas_active"), true))),
+                )
+                .when(is_best, |el| {
+                    el.child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(theme::MONO)
+                            .text_size(px(10.))
+                            .text_color(theme::success())
+                            .child(tr("central_quotas_most_free")),
+                    )
+                }),
+        )
+        .map(|el| match &acc.note {
+            Some(note) if acc.pct_7d.is_none() => {
+                el.child(div().text_size(px(10.5)).text_color(theme::muted()).child(note.clone()))
+            }
+            _ => el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .font_family(theme::MONO)
+                    .text_size(px(10.5))
+                    .text_color(theme::faint())
+                    .child(div().w(px(18.)).flex_shrink_0().child("7d"))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(60.))
+                            .h(px(6.))
+                            .rounded_full()
+                            .bg(theme::border().opacity(0.65))
+                            .overflow_hidden()
+                            .child(div().h_full().rounded_full().bg(bar_color).w(relative(fill_pct))),
+                    )
+                    .child(div().w(px(36.)).flex_shrink_0().text_right().whitespace_nowrap().text_color(theme::text()).child(pct_text))
+                    .child(div().w(px(94.)).flex_shrink_0().text_right().whitespace_nowrap().text_color(theme::muted()).child(reset_text)),
+            ),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::balanced_row_sizes;
+
+    #[test]
+    fn balanced_rows_avoid_lonely_trailing_cards() {
+        assert_eq!(balanced_row_sizes(0, 3), Vec::<usize>::new());
+        assert_eq!(balanced_row_sizes(1, 3), vec![1]);
+        assert_eq!(balanced_row_sizes(5, 1), vec![1, 1, 1, 1, 1]);
+        assert_eq!(balanced_row_sizes(5, 2), vec![2, 2, 1]);
+        assert_eq!(balanced_row_sizes(5, 3), vec![3, 2]);
+        assert_eq!(balanced_row_sizes(5, 4), vec![3, 2]);
+        assert_eq!(balanced_row_sizes(6, 3), vec![3, 3]);
+    }
+}
