@@ -1567,9 +1567,15 @@ async fn expand_references(
     let login = if names.iter().any(|name| std::env::var_os(name).is_none()) {
         crate::env_refs::login_shell_env().await
     } else {
-        HashMap::new()
+        Default::default()
     };
-    let lookup = |name: &str| std::env::var(name).ok().or_else(|| login.get(name).cloned());
+    // Segredo interno do servidor nunca vira valor de integração: conta como variável ausente.
+    let lookup = |name: &str| {
+        if PRIVATE_ENV_KEYS.iter().any(|private| private.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        std::env::var(name).ok().or_else(|| login.get(name).map(|value| value.as_str().to_owned()))
+    };
     let resolve = |value: &mut Zeroizing<String>| -> Result<(), ClientError> {
         if let Some(resolved) = crate::env_refs::expand(value, &lookup)
             .map_err(|missing| ClientError::MissingVariable(missing.0))?

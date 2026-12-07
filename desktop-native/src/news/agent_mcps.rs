@@ -71,7 +71,7 @@ fn server(name: &str, transport: Option<FoundTransport>, sources: Vec<FoundSourc
 /// Os achados do exemplo, na ordem da tela: os que dá para adicionar primeiro. O `rea` é o que se adiciona.
 fn sample() -> [FoundServer; 4] {
     [
-        server("rea", stdio(&["node", "~/rea/dist/server.js"], vec![value("REA_TOKEN", "", true), value("REA_HOME", "${HOME}/rea", false)]),
+        server("rea", stdio(&["node", "~/rea/dist/server.js"], vec![value("REA_TOKEN", "", true), value("REA_HOME", "${REA_HOME}", false)]),
             vec![source("claude", "~/.claude.json"), source("codex", "~/.codex/config.toml")], None),
         server("context7", stdio(&["npx", "-y", "@upstash/context7-mcp"], Vec::new()), vec![source("pi", "~/.pi/agent/mcp.json")], None),
         server("github", remote("https://api.githubcopilot.com/mcp/", Some(value("Authorization", "${GITHUB_TOKEN}", false))),

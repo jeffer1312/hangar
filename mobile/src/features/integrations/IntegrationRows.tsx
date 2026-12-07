@@ -1,14 +1,14 @@
 import { Linking, Pressable, Text, View } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import {
-  type IntegrationPreset,
-  type IntegrationStatus,
-  type IntegrationToolSummary,
-  type IntegrationView,
-  type IntegrationSetupGuide,
-  type PermissionPolicy,
-  type ToolAccess,
+import type {
+  IntegrationPreset,
+  IntegrationStatus,
+  IntegrationToolSummary,
+  IntegrationView,
+  IntegrationSetupGuide,
+  PermissionPolicy,
+  ToolAccess,
 } from '@hangar/core';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { useSettingsColors } from '../config/colors';

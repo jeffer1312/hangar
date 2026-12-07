@@ -3,8 +3,10 @@
 //! Valor que não é só uma referência segue como está: pode ser a própria chave.
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use zeroize::Zeroizing;
 
 use crate::agent_import::valid_var_name;
 
@@ -52,22 +54,24 @@ pub fn expand(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<Op
     Ok(Some(format!("{}{resolved}", found.scheme)))
 }
 
-static LOGIN_ENV: Mutex<Option<(Instant, HashMap<String, String>)>> = Mutex::new(None);
+type LoginEnv = Arc<HashMap<String, Zeroizing<String>>>;
+
+static LOGIN_ENV: Mutex<Option<(Instant, LoginEnv)>> = Mutex::new(None);
 
 /// Ambiente do shell de login de quem roda o servidor: o serviço do sistema não vê o `export` do perfil.
-pub async fn login_shell_env() -> HashMap<String, String> {
+pub async fn login_shell_env() -> LoginEnv {
     if let Some((at, env)) = LOGIN_ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
         && at.elapsed() < LOGIN_ENV_TTL
     {
         return env.clone();
     }
-    let env = read_login_shell().await.unwrap_or_default();
+    let env: LoginEnv = Arc::new(read_login_shell().await.unwrap_or_default());
     *LOGIN_ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), env.clone()));
     env
 }
 
 #[cfg(unix)]
-async fn read_login_shell() -> Option<HashMap<String, String>> {
+async fn read_login_shell() -> Option<HashMap<String, Zeroizing<String>>> {
     let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty())?;
     let mut command = tokio::process::Command::new(shell);
     command
@@ -86,15 +90,16 @@ async fn read_login_shell() -> Option<HashMap<String, String>> {
 }
 
 #[cfg(not(unix))]
-async fn read_login_shell() -> Option<HashMap<String, String>> {
+async fn read_login_shell() -> Option<HashMap<String, Zeroizing<String>>> {
     None
 }
 
-fn parse_env0(bytes: &[u8]) -> HashMap<String, String> {
+fn parse_env0(bytes: &[u8]) -> HashMap<String, Zeroizing<String>> {
     bytes
         .split(|byte| *byte == 0)
         .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('='))
-        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .filter(|(key, _)| !hangar_core::terminal_process::PRIVATE_ENV_KEYS.contains(key))
+        .map(|(key, value)| (key.to_owned(), Zeroizing::new(value.to_owned())))
         .collect()
 }
 
@@ -141,9 +146,16 @@ mod tests {
     }
 
     #[test]
+    fn the_login_shell_never_supplies_a_private_server_key() {
+        let env = parse_env0(b"CP_AUTH_TOKEN=x\0OK=1\0");
+        assert!(!env.contains_key("CP_AUTH_TOKEN"));
+        assert!(env.contains_key("OK"));
+    }
+
+    #[test]
     fn env0_output_is_split_on_nul() {
         let env = parse_env0(b"A=1\0B=x=y\0\0");
-        assert_eq!(env.get("A").map(String::as_str), Some("1"));
-        assert_eq!(env.get("B").map(String::as_str), Some("x=y"));
+        assert_eq!(env.get("A").map(|v| v.as_str()), Some("1"));
+        assert_eq!(env.get("B").map(|v| v.as_str()), Some("x=y"));
     }
 }

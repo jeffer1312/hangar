@@ -4765,7 +4765,7 @@ mod tests {
                         "cwd": "/opt/rea",
                         "env": [
                             {"name": "REA_TOKEN", "value": "", "to_enter": true},
-                            {"name": "REA_HOME", "value": "${HOME}/rea", "to_enter": false}
+                            {"name": "REA_HOME", "value": "${REA_HOME}", "to_enter": false}
                         ]
                     },
                     "dropped": ["timeout"],
@@ -4876,7 +4876,7 @@ mod tests {
         assert_eq!(found.dropped, ["timeout"]);
         assert_eq!(found.values.iter().map(|v| (v.name.as_str(), v.value.as_str(), v.to_enter)).collect::<Vec<_>>(), [
             ("REA_TOKEN", "", true),
-            ("REA_HOME", "${HOME}/rea", false)
+            ("REA_HOME", "${REA_HOME}", false)
         ]);
     }
 
@@ -4926,11 +4926,11 @@ mod tests {
 
     #[test]
     fn found_values_join_the_typed_ones_and_empty_secrets_stay_out() {
-        let found = vec![("REA_TOKEN".to_owned(), String::new()), ("REA_HOME".to_owned(), "${HOME}/rea".to_owned())];
-        assert_eq!(found_lines(TransportKind::LocalStdio, &found, ""), "REA_HOME=${HOME}/rea");
+        let found = vec![("REA_TOKEN".to_owned(), String::new()), ("REA_HOME".to_owned(), "${REA_HOME}".to_owned())];
+        assert_eq!(found_lines(TransportKind::LocalStdio, &found, ""), "REA_HOME=${REA_HOME}");
         assert_eq!(
             found_lines(TransportKind::LocalStdio, &found, "REA_HOME=/tmp\n"),
-            "REA_HOME=${HOME}/rea\nREA_HOME=/tmp\n"
+            "REA_HOME=${REA_HOME}\nREA_HOME=/tmp\n"
         );
         assert_eq!(found_lines(TransportKind::RemoteHttp, &[("X-Org".into(), "acme".into())], ""), "X-Org: acme");
         assert_eq!(found_lines(TransportKind::LocalStdio, &[], " typed "), " typed ");

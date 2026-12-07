@@ -19,6 +19,8 @@ const MAX_ID_BYTES: usize = 64;
 const HANGAR_OWNED: [&str; 2] = ["hangar", "hangar-computer-control"];
 const RESERVED_IDS: [&str; 3] = ["catalog", "oauth", "approvals"];
 const SCHEMES: [&str; 3] = ["Bearer ", "Basic ", "Token "];
+/// Cabeçalhos que o cliente MCP monta sozinho; a integração recusa salvá-los como extra.
+const RESERVED_HEADERS: [&str; 4] = ["accept", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
 
 /// Agente que mantém o arquivo lido.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -307,13 +309,23 @@ fn entry_of(name: &str, entry: &Map<String, Value>, project: Option<&String>) ->
     headers.retain(|value| {
         let lower = value.name.to_ascii_lowercase();
         let first = !seen.contains(&lower);
-        seen.push(lower);
+        seen.push(lower.clone());
+        if first && RESERVED_HEADERS.contains(&lower.as_str()) {
+            parsed.dropped.push(value.name.clone());
+            return false;
+        }
         first
     });
     let mut bearer = entry
         .get("bearer_token_env_var")
         .and_then(Value::as_str)
         .map(|variable| ImportValue { name: "Authorization".into(), value: format!("${{{variable}}}"), to_enter: false });
+    // Só `Bearer` vira o token da integração; `Basic`/`Token` a integração não guarda (Authorization é reservado).
+    if let Some(at) = headers.iter().position(|value| {
+        value.name.eq_ignore_ascii_case("authorization") && (value.value.starts_with("Basic ") || value.value.starts_with("Token "))
+    }) {
+        parsed.dropped.push(headers.remove(at).name);
+    }
     if let Some(at) = headers.iter().position(|value| value.name.eq_ignore_ascii_case("authorization")) {
         let header = headers.remove(at);
         if bearer.is_none() {

@@ -50,6 +50,17 @@ fn an_authorization_header_becomes_the_bearer_without_the_scheme() {
 }
 
 #[test]
+fn reserved_headers_and_non_bearer_authorization_are_left_out_by_name() {
+    let text = r#"{"mcpServers": {"x": {"url": "https://x.example.com/mcp", "headers": {"Accept": "application/json", "Authorization": "Basic ${CREDS}", "X-Team": "${TEAM}"}}}}"#;
+    let servers = parse(ConfigFormat::McpServersJson, text).unwrap();
+    let Some(ImportDraft::RemoteHttp { bearer, headers, .. }) = &servers[0].transport else { panic!("http") };
+    assert_eq!(bearer, &None);
+    assert_eq!(headers, &vec![value("X-Team", "${TEAM}")]);
+    assert!(servers[0].dropped.contains(&"Accept".to_owned()));
+    assert!(servers[0].dropped.contains(&"Authorization".to_owned()));
+}
+
+#[test]
 fn codex_passed_through_variables_come_as_references_with_an_empty_default() {
     let text = r#"
 [mcp_servers.tardis]
