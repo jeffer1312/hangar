@@ -1,5 +1,5 @@
 import { abbrevNum, basename, cotaDoModeloAgy, rateLabel, resetsIn, type JanelaCotaResumo, type SessionInfo, type StatsEvent, type StatusFields } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const fmtDur = (ms: number) =>
   ms < 60_000 ? `${Math.round(ms / 1000)}s` : `${Math.floor(ms / 60_000)}m${Math.round((ms % 60_000) / 1000)}s`;

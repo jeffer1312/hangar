@@ -6,7 +6,7 @@ import type { ServerBucket, VaultEvent } from '@hangar/core';
 import { SessionVaultRequests, VaultRequestSheet, VaultRequests } from './VaultRequests';
 import { openVaultRequest, useVaultTarget } from './target';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 vi.mock('../machines/parts', () => ({
   MachineSheet: ({ title, children }: { title: string; children: ReactNode }) => createElement('section', { 'aria-label': title }, children),

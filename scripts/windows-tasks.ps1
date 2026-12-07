@@ -134,11 +134,32 @@ function Test-HangarPortOpen([int]$port) {
     return (Test-HangarHealth $port)
 }
 
+# A tarefa registrada antes da versao sem o Python abre em ~\.hangar\current\backend, que o pacote
+# novo nao traz: o Agendador recusa o inicio (0x8007010B). ~\.hangar e a pasta estavel de toda
+# versao; a raiz recebida pelo reinicio e a da versao, que a limpeza apaga. Re-registrar o XML e o
+# caminho que o Agendador aceita (ver Suspender-Recuperacao no install.ps1).
+function Repair-HangarTaskDirectory([string]$name) {
+    $lost = @((Get-ScheduledTask -TaskName $name -ErrorAction Stop).Actions | ForEach-Object { $_.WorkingDirectory })[0]
+    if (-not $lost -or (Test-Path -LiteralPath ([Environment]::ExpandEnvironmentVariables($lost)) -PathType Container)) { return }
+    $stable = Join-Path $env:USERPROFILE '.hangar'
+    if (-not (Test-Path -LiteralPath $stable -PathType Container)) {
+        throw "Tarefa ${name}: a pasta de trabalho $lost nao existe, nem $stable para trocar"
+    }
+    $doc = [xml](Export-ScheduledTask -TaskName $name -ErrorAction Stop)
+    $ns = New-Object Xml.XmlNamespaceManager $doc.NameTable
+    $ns.AddNamespace('t', $doc.DocumentElement.NamespaceURI)
+    $doc.SelectSingleNode('//t:Actions/t:Exec/t:WorkingDirectory', $ns).InnerText = $stable
+    try { Register-ScheduledTask -TaskName $name -Xml $doc.OuterXml -Force -ErrorAction Stop | Out-Null }
+    catch { throw "Tarefa ${name}: a pasta de trabalho $lost nao existe e a troca por $stable foi recusada ($_); rode o instalador numa janela elevada" }
+    Write-Output "hangar-tarefa: $name pasta $lost nao existe; trocada por $stable"
+}
+
 # Start-ScheduledTask volta sem erro mesmo quando nenhuma instancia abre, e o LastRunTime ja passou por
 # inicio que nao deixou processo de pe: so a porta prova a subida. Repetir e seguro, o IgnoreNew descarta.
 # Tarefa rodando sem porta e subida lenta: quem julga e a espera de quem pediu o reinicio.
 # Cada tentativa sai numa linha `hangar-tarefa:`, que o atualizador leva ao diario: repetir esconde a falha.
 function Start-HangarTask([string]$name, [int]$port) {
+    Repair-HangarTaskDirectory $name
     $before = Get-ScheduledTaskInfo -TaskName $name -ErrorAction Stop
     $watch = [Diagnostics.Stopwatch]::StartNew()
     foreach ($attempt in 1..3) {

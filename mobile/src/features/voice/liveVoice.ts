@@ -6,7 +6,7 @@ import {
   type LiveVoiceMode, type LiveVoiceScreen, type Server,
 } from '@hangar/core';
 import LiveVoiceAudio from '../../../modules/live-voice-audio';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { haptic } from '../../ui/haptics';
 
 const PING_MS = 10_000;

@@ -257,8 +257,10 @@ impl Hangar {
     /// Fecha o painel aberto sobre o compositor; diz se havia um.
     pub(super) fn close_popups(&mut self) -> bool {
         let folders = self.new_chat_folders.replace(None).is_some();
+        let picker = self.pair_access.close();
         let open = folders || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card
-            || self.hangar_open || self.health_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open;
+            || self.hangar_open || self.health_open || self.voice.open || self.machines_tray.open || self.artifacts.open || self.worktrees.cleanup_open
+            || picker;
         self.worktrees.cleanup_open = false;
         self.close_controls();
         self.hangar_open = false;

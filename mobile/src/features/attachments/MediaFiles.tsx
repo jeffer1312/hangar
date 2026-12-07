@@ -5,7 +5,7 @@ import type { UnistylesThemes } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import type { File } from 'expo-file-system';
 import { attachmentFolder, fmtBytes, registrarDiag, type ConversationAttachment, type Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';

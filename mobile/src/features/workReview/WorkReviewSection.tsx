@@ -13,7 +13,7 @@ import { DecisionCard } from './DecisionCard';
 import { useWorkReview, type WorkReviewController } from './useWorkReview';
 import { workReviewAssetSource } from './api';
 import { toneColors } from './tones';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = {
   serverId: string;

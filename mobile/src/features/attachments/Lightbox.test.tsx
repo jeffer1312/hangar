@@ -40,16 +40,14 @@ vi.mock('./mediaCache', () => ({
 }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../../paraglide/messages', () => ({
-  anexos_fechar_imagem: () => 'fechar', anexos_baixar: () => 'salvar',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), anexos_fechar_imagem: () => 'fechar', anexos_baixar: () => 'salvar',
   anexos_ver: ({ n }: { n: string }) => `abrir ${n}`, anexos_tocar: ({ nome }: { nome: string }) => `tocar ${nome}`,
   gallery_save: () => 'gallery_save', gallery_share: () => 'gallery_share', gallery_share_named: () => 'share',
   gallery_in_chat: () => 'in_chat', gallery_counter: ({ n, total }: { n: number; total: number }) => `${n}/${total}`,
   visor_anterior: () => 'previous', visor_proxima: () => 'next',
   gallery_video_swipe_hint: () => 'swipe', gallery_video_close_hint: () => 'swipe_close',
   visor_nao_carregou: () => 'did not load', comum_carregando: () => 'loading', arquivo_carregar_erro: () => 'error',
-  lista_tentar_novamente: () => 'retry', file_card_cancel: () => 'cancelar',
-}));
+  lista_tentar_novamente: () => 'retry', file_card_cancel: () => 'cancelar' }));
 
 type FakePlayer = {
   source: unknown; status: string; play: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn>;

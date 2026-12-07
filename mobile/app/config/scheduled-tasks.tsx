@@ -15,7 +15,7 @@ import { scheduledError } from '../../src/features/scheduledTasks/errors';
 import { newId } from '../../src/net/deviceIdentity';
 import { ownServers, useServers } from '../../src/stores/servers';
 import { haptic } from '../../src/ui/haptics';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Filter = 'all' | 'on' | 'off';
 // `requestId` vale para toda a vida do editor de criação: a nova tentativa após resposta perdida não duplica.

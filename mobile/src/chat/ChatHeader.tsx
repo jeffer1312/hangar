@@ -1,17 +1,19 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
-import { cwdParts, rotuloEstado, sessionHeaderDescription, type State, type ThemeTokens } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import { cwdParts, isOrq, rotuloEstado, sessionHeaderDescription, type State, type ThemeTokens } from '@hangar/core';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../features/tour/TourAnchor';
 import { Icon } from '../ui/Icon';
 import { EdgeButton } from '../ui/EdgeButton';
 import { SessionAvatar } from '../features/sessions/SessionAvatar';
 import { WorkingMark } from '../ui/WorkingMark';
 import { LiveVoiceChatButton } from '../features/voice/LiveVoiceChatButton';
+import { PairAccessChips } from '../features/pair/PairAccess';
 import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
 import { SPACE } from '../theme/scale';
+import { moveMachines } from '../features/machineMove/machines';
 
 const PILL: Record<State, keyof ThemeTokens['pill']> = {
   working: 'working',
@@ -55,6 +57,11 @@ export function ChatHeader({
   // Campos soltos: a linha inteira muda de identidade a cada publicação da lista.
   const rowServerLabel = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.serverLabel);
   const cwd = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.cwd);
+  // A dica da mudança de máquina só aponta o ⋯ quando o item existe lá (as mesmas condições do MoreSheet).
+  const orqRow = useSessions((s) => { const r = s.rows.find((x) => x.serverId === serverId && x.name === name); return r ? isOrq(r) : true; });
+  const moving = useSessions((s) => !!s.rows.find((r) => r.serverId === serverId && r.name === name)?.handoff);
+  const canMove = useServers((s) => { const own = moveMachines(s.servers); return own.length > 1 && own.some((x) => x.id === serverId); })
+    && !orqRow && state !== 'dead' && !moving;
   const provider = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.provider);
   const engine = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.engine);
   const limited = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.limited);
@@ -123,6 +130,7 @@ export function ChatHeader({
             <SessionDescriptionLine text={description} onEdit={onEditDescription} />
           </TourAnchor>
         ) : null}
+        {serverId ? <PairAccessChips serverId={serverId} name={name} /> : null}
         </View>
         {header === 'phone' && serverId ? <LiveVoiceChatButton serverId={serverId} name={name} /> : null}
         {header === 'tablet' ? (
@@ -131,7 +139,7 @@ export function ChatHeader({
             <Icon name="PanelRight" size={18} color={theme.tokens.text.secondary} />
           </Pressable>
         ) : null}
-        <TourAnchor id="chat-more">
+        <TourAnchor id={canMove ? 'chat-machine-move' : null}><TourAnchor id="chat-more">
           <Pressable
             onPress={onMore}
             hitSlop={8}
@@ -141,7 +149,7 @@ export function ChatHeader({
           >
             <Icon name="Ellipsis" size={18} color={theme.tokens.text.secondary} />
           </Pressable>
-        </TourAnchor>
+        </TourAnchor></TourAnchor>
       </View>
       {chipLoop ? <View style={[styles.chips, header === 'tablet' && styles.chipsTablet, header === 'phone' && onHome && styles.chipsHome]}>{chipLoop}</View> : null}
     </View>

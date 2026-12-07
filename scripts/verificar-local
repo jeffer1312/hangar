@@ -305,8 +305,8 @@ passo_front() {
 }
 
 passo_mobile() {
-    # O check do app compila as mensagens dele, não as do core; sem isto valem as da última rodada do front.
-    npm run i18n:compile -w @hangar/core && npm run check:app && npm run test:app
+    # O typecheck e o test do app compilam as mensagens do core, que o app usa.
+    npm run check:app && npm run test:app
 }
 
 # O nativo é outro workspace: fora do target do crates/, e num target só da árvore fixa. O
@@ -446,8 +446,7 @@ passo_front_rapido() {
 passo_mobile_rapido() {
     local app f rel=()
     app="$(mudados '^mobile/')"
-    # O tsc do app lê o core: sem recompilar o dele, a árvore fixa guarda chaves de outra rodada.
-    npm run i18n:compile:core --prefix mobile > /dev/null || return 1
+    # O app usa as mensagens do core: sem recompilar, a árvore fixa guarda chaves de outra rodada.
     npm run i18n:compile --prefix mobile > /dev/null || return 1
     # Dependência ou configuração do app mudou: não há "relacionado", vale tudo.
     if [[ -n "$(mudados '^mobile/(package(-lock)?\.json|tsconfig[^/]*\.json|vitest[^/]*\.ts|babel\.config\.js|metro\.config\.js|app\.json|eas\.json|plugins/.*)$')" ]]; then

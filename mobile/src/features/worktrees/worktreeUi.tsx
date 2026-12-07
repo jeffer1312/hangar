@@ -5,7 +5,7 @@ import { fmtBytes, worktreeIsAgent, worktreesSizeTotal, worktreeTitle, type Stat
 import type { Tone } from '../../ui/Chip';
 import { StateDot } from '../../ui/StateDot';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export const STATE_TONE: Record<WorktreeState, Tone> = {
   gone: 'error', session: 'accent', residual: 'warning', dirty: 'warning', merged: 'success', equivalent: 'neutral', detached: 'neutral', active: 'neutral',

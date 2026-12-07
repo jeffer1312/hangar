@@ -5,7 +5,7 @@ import { Notice, useMachineAction } from './parts';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from './MachineRows';
 import { MachinePage } from './MachinePage';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function ServerSettings({ server, view }: { server: Server; view: 'identity' | 'terminal' | 'diagnostics' }) {
   if (view === 'identity') return <IdentitySettings server={server} />;

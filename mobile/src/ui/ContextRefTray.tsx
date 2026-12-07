@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { contextRefLabel } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from './Icon';
 import { superficie } from '../theme/superficie';
 import { removeContextRef, setContextRefComment, type DraftContextRef } from '../stores/contextRefs';

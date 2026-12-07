@@ -24,6 +24,9 @@ mod connect_email;
 mod connect_remove_computer;
 mod connect_sign_in;
 mod company_connect;
+mod company_invites_bar;
+mod pair_access_level;
+mod webhooks_connect;
 mod conversation_gallery;
 mod desktop_tool_look;
 mod dictation_pill;
@@ -50,6 +53,7 @@ mod image_reveal;
 mod linked_children;
 mod lettered_answers;
 mod limit_switch;
+mod machine_move;
 mod kimi_permissions;
 mod rename_suggestion;
 mod row_layout;
@@ -65,6 +69,7 @@ mod session_vault;
 mod telemetry_consent;
 mod tour;
 mod updates_manual;
+mod visual_card_dismiss;
 mod visual_screens;
 mod worktree_fresh;
 mod reviews;
@@ -172,9 +177,14 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
         "empresa-connect" => Some(company_connect::render),
+        "company-invites-bar" => Some(company_invites_bar::render),
+        "pair-access-level" => Some(pair_access_level::render),
         "antes-e-depois-da-tela" => Some(visual_screens::render),
+        "dispensar-cartao-visual" => Some(visual_card_dismiss::render),
         "cartao-em-chips" => Some(context_chips::render),
         "temas-prontos" => Some(ready_themes::render),
+        "webhooks-connect" => Some(webhooks_connect::render),
+        "continuar-em-outra-maquina" => Some(machine_move::render),
         _ => None,
     }
 }

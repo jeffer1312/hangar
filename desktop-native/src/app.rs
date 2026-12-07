@@ -43,6 +43,7 @@ mod git;
 mod grouping;
 mod group_sheet;
 mod group_tag;
+mod machine_move;
 mod hangar_live;
 mod harness;
 mod keyring;
@@ -94,6 +95,10 @@ mod worktree_settings;
 mod limit_switch;
 mod company;
 mod company_inbox;
+mod webhooks;
+pub(crate) use webhooks::{webhook_bridge_card_view, webhook_inspector_row_view};
+mod chime;
+mod pair_access;
 mod new_look;
 mod placement;
 mod auto_hide;
@@ -129,6 +134,8 @@ pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thr
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
 pub(crate) use scheduled::{row_frame as scheduled_row_frame, row_text as scheduled_row_text};
 pub(crate) use status::parts as status_parts;
+pub(crate) use company_inbox::company_invites_icon;
+pub(crate) use pair_access::{level_chip as pair_level_chip, level_popover as pair_level_popover, request_band as pair_request_band};
 pub(crate) use connect::{email_banner as connect_email_banner, email_code_step as connect_email_code_step,
     email_form_step as connect_email_form_step, email_section as connect_email_section, email_section_ready as connect_email_section_ready};
 pub(crate) use sync::labeled_field;
@@ -1220,7 +1227,9 @@ pub struct Hangar {
     sign_in: sign_in::SignIn,
     connect: connect::Connect,
     company: company::CompanySettings,
+    webhooks: webhooks::WebhooksSettings,
     company_inbox: company_inbox::CompanyInbox,
+    pair_access: pair_access::PairAccess,
     devices: devices::Devices,
     shared: shared_config::SharedConfig,
     machines: machines::Machines,
@@ -1242,6 +1251,7 @@ pub struct Hangar {
     whatsapp: whatsapp::WhatsApp,
     new_session: Option<Entity<create::NewSession>>,
     sidebar: sidebar::Sidebar,
+    machine_moves: machine_move::Moves,
     machines_tray: machines_tray::Tray,
     terminal: Option<terminal::Panel>,
     terminal_serial: u64,
@@ -1512,6 +1522,7 @@ impl Hangar {
                         "update-confirm" => crate::update::confirm::open_preview(false, window, cx),
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
+                        "machine-move" => this.machine_move_preview(window, cx),
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
@@ -1590,7 +1601,7 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), placement: Default::default(), auto_hide: Default::default(),
+            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
@@ -1600,7 +1611,7 @@ impl Hangar {
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
             new_chat_folders: Default::default(), landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
-            servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
+            machine_moves: Default::default(), servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
             voice: voice_ui::VoiceUi { a11y_dump: Self::watch_a11y_dump(window, cx), ..Default::default() },
@@ -2024,6 +2035,8 @@ impl Hangar {
         self.system_notifications = SystemNotifications::default();
         self.computer = computer::Computer::default();
         self.whatsapp = whatsapp::WhatsApp::default();
+        self.webhooks.reset();
+        self.ports.webhook_pop = None;
     }
 
     /// Sessão da lista do servidor ativo.
@@ -2759,6 +2772,8 @@ impl Hangar {
                                     let gone = servers::left_list(&self.sessions, &sessions);
                                     self.window_tray.closed_sessions.extend(gone);
                                     self.sessions = sessions;
+        self.pair_access.dirty = true;
+        self.pair_access.active_read = Some(self.connection);
                                     self.migrate_opening_sessions();
                                     self.window_tray.list_dirty = true;
                                 }
@@ -3334,6 +3349,8 @@ impl Hangar {
         let gone = servers::left_list(&self.sessions, &sessions);
         let closed = !gone.is_empty();
         self.sessions = sessions;
+        self.pair_access.dirty = true;
+        self.pair_access.active_read = Some(self.connection);
         self.migrate_opening_sessions();
         self.recents_sessions_changed(closed, cx);
         self.resolve_local_dirs(cx);
@@ -3358,6 +3375,7 @@ impl Hangar {
         self.forget_closed(&server, &gone, cx);
         self.forget_closed_questions(&server, &gone);
         self.sidebar_sessions_changed(window, cx);
+        self.machine_move_follow(window, cx);
         self.tour_planner.list_read();
         self.tour_dirty = true;
     }
@@ -8251,7 +8269,7 @@ impl Hangar {
         let worktree = !compact && !session.worktree_gone && worktree_label(session).is_some();
         let worktree_gone = !compact && session.worktree_gone;
         let orphan = session.orphaned_from.is_some();
-        server || branch || worktree || worktree_gone || orphan
+        server || branch || worktree || worktree_gone || orphan || self.move_phase(session).is_some()
     }
 
     /// Assinatura leve dos campos que podem alterar a altura do item na barra lateral (evita `remeasure_items` durante rolagem pura).
@@ -8301,6 +8319,7 @@ impl Hangar {
                     session.question.is_some().hash(&mut h);
                     session.pending_questions.hash(&mut h);
                     session.queue_waiting.hash(&mut h);
+                    self.move_phase(session).map(|p| p.text).hash(&mut h);
                 }
             }
             SidebarItem::ExternalPair { alias, session, .. } => {
@@ -8768,8 +8787,6 @@ impl Hangar {
                 .child(self.row_editor_button("sidebar-row-layout", cx)))
             .children(filter)
             .children(chips_row)
-            .when(!self.company_inbox.incoming.is_empty() || !self.company_inbox.outgoing.is_empty(), |el| el.child(div().flex_shrink_0().px(px(8.)).pb(px(6.)).flex().flex_wrap().gap_1()
-                .children(self.render_company_invite_chips(false, cx))))
             .child(list)
             .when_some(self.list_error.clone(), |el, text| el.child(div().px_4().py_1().flex().items_center().gap_2().text_xs().text_color(theme::warning())
                 .child(div().flex_1().min_w_0().child(text))
@@ -8873,8 +8890,7 @@ impl Hangar {
             .children(self.keyring_keys().iter().filter_map(|key| self.render_keyring_notice(key, true, cx)).collect::<Vec<_>>())
             .children(self.render_vault_chips(false, cx))
             .children(self.render_integration_chips(false, cx))
-            .children(self.render_whatsapp_chips(false, cx))
-            .children(self.render_company_invite_chips(false, cx)),
+            .children(self.render_whatsapp_chips(false, cx)),
             px(if floating { theme::panel_radius() } else { 0. }))
     }
 
@@ -8910,6 +8926,10 @@ impl Hangar {
         // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
         let orphan = session.orphaned_from.as_deref().map(orphan_label);
         let second_line = self.conversation_row_has_second_line(&session, &target.server, show_server, frame.here.as_ref(), compact);
+        // A fase da mudança de máquina toma a segunda linha inteira, no lugar da máquina.
+        let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
+        let (server, orphan, branch, worktree, worktree_gone) =
+            if move_line.is_some() { (None, None, None, None, false) } else { (server, orphan, branch, worktree, worktree_gone) };
         let worktree_target = session.worktree_path.clone().or_else(|| session.cwd.clone()).unwrap_or_default();
         let worktree_server = target.server.clone();
         let merged = self.worktrees.status(&target.server, &worktree_target).is_some_and(|s| s.merged);
@@ -8971,6 +8991,7 @@ impl Hangar {
             // Recuo do avatar mais o vão: a branch começa embaixo do nome.
             .when(second_line, |el| el.child(div().w_full().min_w_0().h(px(14.)).pl(px(22.)).flex().items_center().gap(px(4.))
                 .text_size(px(11.)).line_height(px(14.)).text_color(theme::muted())
+                .children(move_line)
                 .when_some(server, |el, machine| el
                     .child(div().flex_shrink_0().max_w(px(112.)).flex().items_center().gap(px(4.))
                         .child(chrome::small_icon(machine.icon, 12., machine.color.unwrap_or_else(theme::muted)))
@@ -9038,6 +9059,7 @@ impl Hangar {
         let look = frame.member_look(&target, &session);
         let trim = row_pieces::GroupTrim::of(options.group_rows_trim, !outside_block, look.as_deref());
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
+        let move_line = self.move_phase(&session).map(|p| self.move_phase_line(&target, p, 11., cx));
         let mark_size = layout.mark.side(30., 22.);
         let avatar = mark_size.map(|size| {
             let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
@@ -9156,6 +9178,14 @@ impl Hangar {
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
         // Lista compacta: a linha do nome só; os detalhes ficam na selecionada.
         if options.row_compact && !selected { lines.truncate(1); }
+        // A fase da mudança de máquina toma a linha inteira da máquina; sem ela à vista (layout ou compacta), entra sob o nome.
+        if let Some(line) = move_line {
+            let slot = layout.find(ItemKind::Machine).map(|(slot, _)| slot);
+            match lines.iter().position(|l| Some(l.slot) == slot).filter(|at| *at > 0) {
+                Some(at) => lines[at].elements = vec![line],
+                None => lines.insert(1.min(lines.len()), row_pieces::Line { slot: crate::row_layout::Slot::Line2, elements: vec![line], name_at: None }),
+            }
+        }
         if let Some((end, first)) = state_end.zip(lines.first_mut()) { first.elements.push(end); }
         // O ⋯ fica por cima do fim da primeira linha: ela cede o espaço dele.
         let text = session_row_text().children(lines.into_iter().enumerate().map(|(at, line)| sidebar_line(line.slot, at == 0 && show_menu).children(line.elements)));
@@ -9324,8 +9354,11 @@ pub(crate) fn badge(text: String, color: Hsla) -> Div {
 /// Selos do par externo na linha: "de <dono>" na sessão de fora e o acesso completo que espera o "Liberar".
 fn pair_badges(session: &SessionInfo) -> impl Iterator<Item = Div> {
     let outside = session.outside.as_ref().map(|o| badge(tr_shared("pair_from_owner", &[("dono", &o.owner)]), theme::accent()));
+    // O acesso que eu tenho na sessão de outra pessoa, como no selo do celular.
+    let level = session.outside.as_ref().and(session.guest_kind.as_deref())
+        .map(|kind| badge(tr_shared(if kind == "share" { "pair_level_full_short" } else { "pair_level_view_short" }, &[]), theme::muted()));
     let pending = session.outside_pairs().iter().any(|p| p.pending).then(|| badge(tr_shared("pair_full_pending", &[]), theme::warning()));
-    outside.into_iter().chain(pending)
+    outside.into_iter().chain(level).chain(pending)
 }
 
 fn agent_name(provider: &str) -> &'static str {
@@ -10811,6 +10844,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
         if note.anchor == crate::tour::anchors::THEMES_GALLERY { self.open_settings(settings::Page::Appearance, window, cx); }
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
+        if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         // As Telas moram no Contexto da sessão aberta: o painel abre nele.
         if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {
@@ -10993,6 +11027,9 @@ impl Render for Hangar {
         }
         // A cortina em tela cheia cobre a janela inteira; Esc ou recolher a devolvem ao diálogo. O cartão de conexão
         // vence: pedido de login por baixo dela não teria onde aparecer.
+        // Antes da cortina da revisão: convite e pedido de acesso avisam mesmo com ela aberta.
+        self.announce_company_invites(window, cx);
+        self.announce_pair_access(window, cx);
         if !self.connection_dialog && let Some(curtain) = self.work_review.full_curtain() {
             return div().id("hangar-root").relative().size_full().bg(theme::window_fill()).text_color(theme::text()).text_base()
                 .font_family(theme::ui_font()).children(self.render_backdrop(window)).child(curtain).into_any_element();
@@ -11055,7 +11092,8 @@ impl Render for Hangar {
         if (self.panes.docked_term.replace(term) - term).abs() > 0.5 { self.redraw(panes::Area::Bottom, cx); }
         let vault = self.render_vault_session(cx);
         let integration = self.render_integration_session(cx);
-        let session_requests = (vault.is_some() || integration.is_some()).then(|| {
+        let pair_band = self.render_pair_access_band(cx);
+        let session_requests = (vault.is_some() || integration.is_some() || pair_band.is_some()).then(|| {
             let column = self.panes.column_height.get();
             let reserved = SESSION_HEADER_HEIGHT + self.panes.bottom_height.get() + queue_step + term;
             let band = div()
@@ -11067,6 +11105,7 @@ impl Render for Hangar {
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
+                .children(pair_band)
                 .children(vault)
                 .children(integration);
             div().relative().flex_shrink_1().min_h_0().w_full().flex().flex_col().child(band).child(self.cap_measure(&self.panes.vault_height))
@@ -11082,6 +11121,7 @@ impl Render for Hangar {
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
         let header_description = self.render_header_description(cx);
+        let pair_chips = self.render_pair_access_chips(cx);
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .when(!beside_sidebar, |el| chat_fill(el, self, window))
             .child(self.cap_measure(&self.panes.column_height))
@@ -11109,6 +11149,7 @@ impl Render for Hangar {
                     .child(chrome::small_icon(IconName::Monitor, 12., theme::faint()))
                     .child(div().min_w_0().truncate().child(self.session_label(cx))))))
                     .children(header_description))
+                .children(pair_chips)
                 // Sem sessão, o estado da ligação só aparece quando ela não está normal: "Conectado" não diz nada.
                 .when(session_chip || header_state != "connected", |el| el.child(if session_chip && appearance::conversation_beta() {
                         // Rodando, o tempo do turno vem junto; o próprio selo redesenha a raiz quando o texto vira.
@@ -11501,7 +11542,8 @@ impl Render for Hangar {
 
 /// Troca de agente em andamento (seletor, modal ou limite): mantém a conversa na tela até ela concluir.
 fn in_active_handoff(session: &SessionInfo) -> bool {
-    session.handoff.as_ref().is_some_and(|h| h.state == hangar_api::session::HandoffState::Running)
+    // A mudança de máquina não troca a conversa de agente: não é a troca que este vigia.
+    session.handoff.as_ref().is_some_and(|h| h.machine.is_none() && h.state == hangar_api::session::HandoffState::Running)
         || matches!(session.transfer_phase.as_deref(), Some("preparing" | "source_stopped" | "imported" | "publishing"))
 }
 
@@ -12185,6 +12227,7 @@ mod tests {
             effort: None,
             account: "codex:/home/u/.codex".into(),
             code: Some("session_transfer_context_budget_exceeded".into()),
+            ..Default::default()
         });
         assert!(!is_seamless_rebind(&failed_handoff, &cleared_claude), "handoff falhado não transforma /clear em rebind");
 
@@ -12200,6 +12243,7 @@ mod tests {
             effort: Some("high".into()),
             account: "codex:/home/u/.codex".into(),
             code: None,
+            ..Default::default()
         });
         assert!(in_active_handoff(&running));
         assert!(!in_active_handoff(&claude));

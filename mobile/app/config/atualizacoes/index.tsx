@@ -17,7 +17,7 @@ import { dayLabel, forPhone, useNewsHistory, useUnseenNews } from '../../../src/
 import { DocStatus, EmptyText, KindPill, SearchField, ServerTag, UnseenDot, kindLabel } from '../../../src/features/updates/DocParts';
 import { useServers } from '../../../src/stores/servers';
 import { haptic } from '../../../src/ui/haptics';
-import * as m from '../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Filter = 'all' | UpdateNewsKind;
 type Day = { date: string; items: NewsHistoryItem[] };

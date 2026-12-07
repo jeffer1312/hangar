@@ -10,7 +10,7 @@ import { useMods } from '../stores/mods';
 import { MoreSheet } from './MoreSheet';
 import * as Clipboard from 'expo-clipboard';
 import { Linking } from 'react-native';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

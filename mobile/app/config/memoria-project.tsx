@@ -7,7 +7,7 @@ import { MachineGroup, MachineHelp, MachineRow } from '../../src/features/machin
 import { Notice } from '../../src/features/machines/parts';
 import { PickerRow, SwitchRow, TapRow } from '../../src/features/dream/rows';
 import { useDream } from '../../src/features/dream/useDream';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function MemoriaProject() {
   const router = useRouter();

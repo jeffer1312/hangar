@@ -591,6 +591,17 @@ impl RuntimeRegistry {
     pub fn handoff_view(&self,name:&str) -> Option<hangar_api::session::Handoff> {
         self.handoffs.lock().unwrap_or_else(|e|e.into_inner()).get(name).map(|p|p.view.clone())
     }
+    /// A geração da linha que a mudança de máquina `move_id` segura nesta sessão.
+    pub fn move_hold(&self,name:&str,move_id:&str) -> Option<u64> {
+        self.handoffs.lock().unwrap_or_else(|e|e.into_inner()).get(name).filter(|p|p.view.move_id.as_deref()==Some(move_id)).map(|p|p.generation)
+    }
+    /// A vista inteira da linha desta geração: a mudança de máquina a reescreve a cada fase.
+    pub fn handoff_update(&self,name:&str,generation:u64,view:hangar_api::session::Handoff) -> bool {
+        let mut all=self.handoffs.lock().unwrap_or_else(|e|e.into_inner());
+        let Some(pending)=all.get_mut(name).filter(|p|p.generation==generation) else { return false };
+        pending.view=view;
+        true
+    }
     /// Fim da troca (feita ou não): a fila volta a entregar, a começar pelo recado de continuar.
     /// A drenagem corre à parte: ela só responde quando a entrega termina, e a troca não espera o turno.
     pub fn release_limit(&self,name:&str) {
@@ -598,6 +609,7 @@ impl RuntimeRegistry {
         self.drain_later(name,"fila solta depois do limite não drenou agora");
     }
     pub fn request_reopen(&self,name:&str) {
+        if self.moving_away(name).is_some() { return; }
         let Some(registry) = self.self_ref.get().and_then(std::sync::Weak::upgrade) else { return };
         if !self.reopening.lock().unwrap_or_else(|e|e.into_inner()).insert(name.to_owned()) { return; }
         let name = name.to_owned();
@@ -679,6 +691,8 @@ impl RuntimeRegistry {
     /// `ensure_running` do Python antes de toda operação) e, com a vigia ligada, o Codex é adotado agora.
     /// `None` = não é sessão sem ator do Rust.
     pub async fn adopt_now(&self,name:&str) -> Option<Result<(),RuntimeError>> {
+        // Parada para ir a outra máquina: abrir ou adotar aqui deixaria duas vivas.
+        if self.moving_away(name).is_some() { return Some(Err(crate::machine_move::guard::busy())); }
         if let Some(opened)=self.adopt_other(name).await {return Some(opened);}
         if let Err(error) = self.retire_other_life(name).await { return Some(Err(error)); }
         // Antes da porta: o acordar a fecha, e quem chega no meio dele espera o mesmo acordar.
@@ -739,6 +753,15 @@ impl RuntimeRegistry {
         self.rewake.lock().unwrap_or_else(|e|e.into_inner()).insert(name.to_owned());
         Some(key)
     }
+    /// A sessão pode estar viva na outra máquina: nada a revive aqui. `Some` traz a chave da fila dela
+    /// quando o registro a diz.
+    pub(crate) fn moving_away(&self,name:&str) -> Option<Option<String>> {
+        let moving = crate::machine_move::guard::blocking(&self.policy.codex_environment().home,name);
+        if moving.is_some() { tracing::warn!(session=%name,code=crate::machine_move::guard::BUSY,"a sessão está mudando de máquina; não revive aqui"); }
+        moving
+    }
+    /// Para onde a sessão foi, se ela saiu daqui para outra máquina.
+    pub(crate) fn moved_to(&self,name:&str) -> Option<String> { crate::machine_move::guard::moved(&self.policy.codex_environment().home,name) }
     /// Acorda a sessão adormecida numa tarefa própria e volta na hora: quem escreveu pode desistir sem
     /// interromper. Um acordar por sessão; o segundo pedido no meio dele não faz nada.
     pub fn wake(&self,name:&str,key:&str) {
@@ -747,6 +770,8 @@ impl RuntimeRegistry {
             self.diag.report("runtime.wake_failed",name,"runtime_unbound","a sessão adormecida não pôde acordar");
             return;
         };
+        // O texto fica na fila e vai junto para a outra máquina.
+        if self.moving_away(name).is_some() { return; }
         if !self.claim_waking(name,key) { return; }
         let (name,key) = (name.to_owned(),key.to_owned());
         tokio::spawn(async move {
@@ -1110,7 +1135,8 @@ impl RuntimeRegistry {
             },
             Err(_)=>return,
         };
-        let opens = listed.into_iter().filter(|(_,alive,pending)|*alive || *pending).map(|(name,_,pending)| {
+        // A que muda de máquina fica parada: a fila dela vai no pacote ou no repasse do fechamento.
+        let opens = listed.into_iter().filter(|(name,alive,pending)|(*alive || *pending) && self.moving_away(name).is_none()).map(|(name,_,pending)| {
             let registry = self.clone();
             async move {
                 // A adormecida com fila esperando acorda com terminal, à parte: não é falha da subida.
@@ -1303,6 +1329,7 @@ impl RuntimeRegistry {
     /// Claude sem terminal sem ator aqui: o Rust o abre pelo sidecar dele, adotando o cano vivo da chave
     /// ou, com `launch`, subindo um pelo spec. `None`: não há sessão Claude sem terminal com esse nome.
     pub async fn open_claude_headless(&self,name:&str,launch:bool) -> Option<Result<(),RuntimeError>> {
+        if self.moving_away(name).is_some() { return Some(Err(crate::machine_move::guard::busy())); }
         let (dir,queue_dir) = self.claude_dirs();
         let path = super::codex_sidecar::path(&dir,name);
         let meta = match tokio::task::spawn_blocking(move||super::codex_sidecar::read(&path)).await {
@@ -3764,7 +3791,7 @@ pub(crate) mod tests {
 
     fn handoff_view() -> hangar_api::session::Handoff {
         hangar_api::session::Handoff { state: HandoffState::Waiting, provider: "codex".into(), model: Some("gpt-6.2-sol".into()),
-            effort: Some("low".into()), account: "codex:a".into(), code: None }
+            effort: Some("low".into()), account: "codex:a".into(), code: None, ..Default::default() }
     }
 
     #[test]

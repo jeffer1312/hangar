@@ -8,7 +8,7 @@ import { Sheet } from '../../ui/Sheet';
 import { Chip } from '../../ui/Chip';
 import { PatchLine } from '../git/patch-line';
 import { ReviewButton, styles } from './review-ui';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 function Patch({ text }: { text: string }) {
   const [expanded, setExpanded] = useState(false);

@@ -2,12 +2,13 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Platform, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { cancelHandoffForServer, handoffTitle, modelDisplay } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { Icon } from '../ui/Icon';
 import { ProviderGlyph } from '../ui/ProviderGlyph';
 import { toast } from '../ui/Toast';
+import { MachineMoveBand, useFollowMachineMove } from '../features/machineMove/MachineMoveBand';
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -35,7 +36,9 @@ export const HandoffBand = memo(function HandoffBand({ serverId, name }: { serve
     }
     announced.current = handoff?.state;
   }, [handoff?.state, spoken]);
+  useFollowMachineMove(name, row);
   if (!row || !handoff) return null;
+  if (handoff.machine) return <MachineMoveBand row={row} />;
   const cancel = () => {
     if (!server) return;
     setBusy(true);

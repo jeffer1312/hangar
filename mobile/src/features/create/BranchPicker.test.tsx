@@ -12,8 +12,7 @@ vi.mock('react-native', async (original) => ({ ...await original<typeof import('
   TextInput: (p: { accessibilityLabel?: string; onChangeText?: (t: string) => void; placeholderTextColor?: string }) =>
     createElement('input', { 'aria-label': p.accessibilityLabel, 'data-placeholder-color': p.placeholderTextColor, onChange: (e: { target: { value: string } }) => p.onChangeText?.(e.target.value) }) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../../paraglide/messages', () => ({
-  native_create_checkout_current: () => 'atual', native_create_checkout_loading: () => 'lendo',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), native_create_checkout_current: () => 'atual', native_create_checkout_loading: () => 'lendo',
   native_create_checkout_failed: ({ reason }: { reason: string }) => `falha:${reason}`, native_retry: () => 'de-novo', comum_voltar: () => 'voltar',
   worktree_menu_titulo: () => 'titulo', worktree_menu_pasta: () => 'pasta', worktree_menu_pasta_dica: ({ pasta, branch }: { pasta: string; branch: string }) => `${pasta}@${branch}`,
   native_where_new: () => 'nova', worktree_menu_nova_dica: () => 'nova-dica', worktree_menu_parte_de: () => 'parte',

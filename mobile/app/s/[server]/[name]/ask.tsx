@@ -9,7 +9,7 @@ import { useServers } from '../../../../src/stores/servers';
 import { AskStepper } from '../../../../src/features/ask/AskStepper';
 import { answerQuestions, skipQuestion } from '@hangar/core';
 import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { answerWithDelivery } from '../../../../src/chat/queueDelivery';
 import { useDeliveryMode, useQueueDelivery } from '../../../../src/chat/useQueueDelivery';
 

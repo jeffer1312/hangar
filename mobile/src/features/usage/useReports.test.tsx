@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { Aquecendo, mergeReports, mergeUso, zeroUso, type CostReport, type Server, type UsoFiltros, type UsoReport } from '@hangar/core';
 import { useReports, type ReportKind } from './useReports';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const net = vi.hoisted(() => ({ costs: vi.fn(), usage: vi.fn(), state: null as null | ((state: string) => void) }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), fetchCostsForServer: net.costs, fetchUsoForServer: net.usage }));

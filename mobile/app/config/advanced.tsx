@@ -7,7 +7,7 @@ import { Pill } from '../../src/features/config/PageHeader';
 import { textOf, useServerConfig, type ServerConfig } from '../../src/features/config/serverConfig';
 import { useSettingsColors } from '../../src/features/config/colors';
 import { Icon } from '../../src/ui/Icon';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const KEYS = ['automations', 'mostrar_pensamento', 'traduzir_pensamento', 'compactar_parada', 'compactar_parada_min_mil', 'editor'];
 // Do bloco só leitura, o que Servidores já mostra não se repete aqui.

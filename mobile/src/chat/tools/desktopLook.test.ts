@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from '@hangar/core';
 import { desktopSummary, exitCode } from './desktopLook';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const call = (id: string, name: string): ChatEvent => ({ id, kind: 'tool_use', tool_use_id: id, tool_name: name, tool_input: {} });
 const done = (id: string, error = false): ChatEvent => ({ id: `r-${id}`, kind: 'tool_result', tool_use_id: id, result: 'ok', is_error: error });

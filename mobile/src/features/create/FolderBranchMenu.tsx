@@ -9,7 +9,7 @@ import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { superficie } from '../../theme/superficie';
 import { TextTabs } from '../usage/HomeUsageCard';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = {
   server: Server; cwd: string; info: FolderBranches; git: FolderGit;

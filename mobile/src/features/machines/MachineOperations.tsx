@@ -6,7 +6,7 @@ import { ensureActive, reason } from './api';
 import { Notice, styles, useMachineAction } from './parts';
 import { useRouter } from 'expo-router';
 import { loadArrivedNews, requestUpdateConfirm, whatsNewHref, type UpdateAcceptances } from '../updates/pending';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Operation = 'restart' | 'update';
 

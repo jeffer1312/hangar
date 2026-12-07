@@ -1,6 +1,6 @@
 import type { AccountIcon, MachineIcon, TagColor } from '@hangar/core';
 import type { IconName } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Chaves do servidor → ícone e nome desta interface. `provider` não tem Lucide: é o ProviderGlyph.
 export const MACHINE_ICON_NAME: Record<MachineIcon, IconName> = {

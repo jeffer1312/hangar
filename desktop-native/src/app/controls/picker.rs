@@ -457,7 +457,8 @@ impl Hangar {
     /// Faixa sobre o compositor enquanto a troca espera, acontece ou acabou de falhar.
     pub(in crate::app) fn render_handoff_band(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.selected.as_ref()?;
-        let handoff = session.handoff.as_ref()?;
+        // A mudança de máquina aparece na linha da sessão; a faixa é só da troca de agente.
+        let handoff = session.handoff.as_ref().filter(|h| h.machine.is_none())?;
         let live = self.status().and_then(|s| s.model);
         let from = model_display(&session.provider, session.model.as_deref().or(live.as_deref()).unwrap_or_default());
         let to = model_display(&handoff.provider, handoff.model.as_deref().unwrap_or_default());

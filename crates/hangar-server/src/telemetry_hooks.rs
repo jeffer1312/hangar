@@ -498,6 +498,46 @@ pub(crate) fn update_check(result: &'static str, code: Option<&'static str>) {
     telemetry.count(Event::UpdateCheck, dims, 1);
 }
 
+/// `machine_move` do pedido em A: aceito, ou recusado com o código.
+pub(crate) fn machine_move_started<T>(telemetry: Option<&Telemetry>, result: &Result<T, crate::session_open::OpenError>) {
+    use hangar_telemetry::events::{MoveResult, move_code};
+    let Some(telemetry) = telemetry else { return };
+    let dims = match result {
+        Ok(_) => Dims::new().with("result", MoveResult::Requested),
+        // Recusa da outra máquina: o código dela diz o motivo; o daqui só diz que foi ela.
+        Err(error) => Dims::new().with("result", MoveResult::Refused)
+            .with("code", move_code(error.params["code"].as_str().or(error.code).unwrap_or_default())),
+    };
+    telemetry.count(Event::MachineMove, dims, 1);
+}
+
+/// `machine_move` do fim da mudança em A, pela fase final gravada; fase do meio não conta.
+pub(crate) fn machine_move_ended(telemetry: Option<&Telemetry>, rec: &crate::machine_move::outgoing::Outgoing) {
+    use hangar_machine_move::record::OutgoingPhase;
+    use hangar_telemetry::events::{MOVE_CONVERSATIONS, MOVE_STAGES, MoveResult, move_code};
+    let Some(telemetry) = telemetry else { return };
+    let error = rec.record.error.as_ref();
+    let code = error.map(|e| e.code.as_str());
+    let back = matches!(code, Some("machine_move_back" | "machine_move_back_forced"));
+    let result = match rec.record.phase {
+        OutgoingPhase::Complete => MoveResult::Completed,
+        OutgoingPhase::RolledBack | OutgoingPhase::Failed if back => MoveResult::BackHere,
+        OutgoingPhase::RolledBack => MoveResult::Undone,
+        OutgoingPhase::Failed => MoveResult::Failed,
+        _ => return,
+    };
+    let provider = Provider::parse(rec.origin.provider.name()).unwrap_or(Provider::Other);
+    let surface = match rec.origin.surface { crate::session_open::Surface::Terminal => Surface::Terminal, crate::session_open::Surface::Headless => Surface::Headless };
+    let mut dims = Dims::new().with("result", result).with("provider", provider).with("surface", surface);
+    if let Some(package) = &rec.package { dims = dims.with("conversation", Code::known(&package.mode, MOVE_CONVERSATIONS)); }
+    if back {
+        dims = dims.with("forced", code == Some("machine_move_back_forced"));
+    } else if result != MoveResult::Completed && let Some(error) = error {
+        dims = dims.with("stage", Code::known(&error.stage, MOVE_STAGES)).with("code", move_code(&error.code));
+    }
+    telemetry.count(Event::MachineMove, dims, 1);
+}
+
 /// O motor dos testes do servidor; `consent` é a resposta gravada (sem resposta, a coleta liga pelo padrão).
 #[cfg(test)]
 pub(crate) fn test_telemetry(home: &std::path::Path, consent: bool) -> Arc<Telemetry> {
@@ -591,6 +631,55 @@ mod tests {
             }
         }
         assert!(missing.is_empty(), "faltam no catálogo da telemetria:\n{}", missing.into_iter().collect::<Vec<_>>().join("\n"));
+    }
+
+    #[test]
+    fn telemetry_machine_move_counts_each_end_with_closed_dims() {
+        use super::*;
+        use crate::machine_move::outgoing::{Origin, Outgoing, Package};
+        use crate::session_open::OpenError;
+        use crate::session_open::{AgentProvider as MoveProvider, Surface as MoveSurface};
+        use hangar_machine_move::record::{Failure, OutgoingPhase};
+        let home = tempfile::tempdir().unwrap();
+        let telemetry = test_telemetry(home.path(), true);
+        let origin = Origin { provider: MoveProvider::Codex, surface: MoveSurface::Headless, key: "k1".into(),
+            cwd: "/home/fulano/segredo".into(), git_cwd: "/home/fulano/segredo".into(), repo: None, managed_worktree: false };
+        let rec = |phase, error: Option<(&str, &str)>, mode: Option<&str>| {
+            let mut rec = Outgoing::new("m1", "minha-sessao", "notebook", origin.clone(), "/home/fulano/segredo", 0.0);
+            rec.record.phase = phase;
+            rec.record.error = error.map(|(stage, code)| Failure { stage: stage.into(), code: code.into(), not_undone: vec!["ficou em /home/fulano".into()] });
+            rec.package = mode.map(|mode| Package { tar: "/home/fulano/p.tar".into(), sha256: "ab".into(), bytes: 1, queue: Vec::new(), mode: mode.into() });
+            rec
+        };
+        let t = Some(telemetry.as_ref());
+        machine_move_started(t, &Ok::<(), OpenError>(()));
+        machine_move_started::<()>(t, &Err(OpenError::new(502, "machine_move_peer_refused", "notebook: nome em uso")
+            .with_params(serde_json::json!({"code": "machine_move_name_taken"}))));
+        machine_move_started::<()>(t, &Err(OpenError::new(409, "machine_move_orq", "sessão de orquestração")));
+        machine_move_ended(t, &rec(OutgoingPhase::Opening, None, Some("native")));
+        machine_move_ended(t, &rec(OutgoingPhase::Complete, None, Some("native")));
+        machine_move_ended(t, &rec(OutgoingPhase::RolledBack, Some(("clone", "machine_move_git_branch_diverged")), Some("summary")));
+        machine_move_ended(t, &rec(OutgoingPhase::RolledBack, Some(("waiting_idle", "machine_move_cancelled")), None));
+        machine_move_ended(t, &rec(OutgoingPhase::Failed, Some(("restoring", "parada sem nome")), Some("native")));
+        machine_move_ended(t, &rec(OutgoingPhase::RolledBack, Some(("opening", "machine_move_back_forced")), Some("native")));
+        machine_move_ended(t, &rec(OutgoingPhase::RolledBack, Some(("opening", "machine_move_back")), Some("native")));
+        let keys = ["result", "provider", "surface", "conversation", "stage", "code", "forced"];
+        let mut seen: Vec<String> = telemetry.counters().into_iter().filter(|c| c.event == Event::MachineMove.as_str())
+            .map(|c| format!("{} x{}", keys.iter().map(|k| c.dims.get(*k).map_or("-", String::as_str)).collect::<Vec<_>>().join(" "), c.count)).collect();
+        seen.sort();
+        assert_eq!(seen, [
+            "back_here codex headless native - - false x1",
+            "back_here codex headless native - - true x1",
+            "completed codex headless native - - - x1",
+            "failed codex headless native restoring other - x1",
+            "refused - - - - machine_move_name_taken - x1",
+            "refused - - - - machine_move_orq - x1",
+            "requested - - - - - - x1",
+            "undone codex headless - waiting_idle machine_move_cancelled - x1",
+            "undone codex headless summary clone machine_move_git_branch_diverged - x1",
+        ]);
+        assert!(telemetry.counters().iter().all(|c| c.dims.values().all(|v| !["segredo", "notebook", "minha-sessao", "fulano", "m1"].iter().any(|s| v.contains(s)))),
+            "pasta, máquina, nome e id nunca saem");
     }
 
     #[test]

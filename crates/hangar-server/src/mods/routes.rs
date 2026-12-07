@@ -41,7 +41,7 @@ use crate::session_write::busy_body;
 const BODY_LIMIT: usize = 64 * 1024;
 /// Orçamento do pedido inteiro, desde a entrada: abaixo dos 8 s em que o app desiste, com folga para a
 /// volta da resposta.
-pub(crate) const REQUEST_BUDGET: Duration = Duration::from_millis(7500);
+pub(crate) use hangar_mods::REQUEST_BUDGET;
 /// O `onPress` do mod costuma abrir ou copiar sem `await`: o efeito pode chegar logo depois do press
 /// (mesma espera do `plugin_click.EFFECT_S`).
 const EFFECT_WAIT: Duration = Duration::from_millis(300);

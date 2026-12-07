@@ -41,6 +41,7 @@ vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: React.Props
 vi.mock('../ui/Icon', () => ({ Icon: ({ name, color }: { name: string; color: string }) =>
   React.createElement('span', { 'data-icon': name, style: { color } }) }));
 vi.mock('../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, set: () => {} } }));
+vi.mock('../stores/servers', () => ({ useServers: Object.assign((pick: (s: { servers: never[] }) => unknown) => pick({ servers: [] }), { getState: () => ({ servers: [] }) }) }));
 vi.mock('react-native-safe-area-context',() => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 34, left: 0, right: 0 }) }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children, ...props }: React.PropsWithChildren<typeof calls.keyboard>) => {
   calls.keyboard = props;
@@ -73,7 +74,7 @@ vi.mock('react-native', async (original) => {
 });
 
 import { SessionPickerSheet } from './SessionPickerSheet';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 describe('SessionPickerSheet', () => {
   beforeEach(() => {

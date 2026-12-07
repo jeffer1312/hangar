@@ -48,7 +48,7 @@ import { RowGroup, SettingRow } from './SettingRow';
 import { readMachine, rememberMachine } from './choicesPrefs';
 import { superficie } from '../../theme/superficie';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** As máquinas próprias, fora a demonstração, entre as quais o balanceamento escolhe. */
 const placementMachines = (list: readonly Server[]) => ownUpdatableServers(list).filter((s) => !isDemoUrl(`${s.baseUrl}/`));

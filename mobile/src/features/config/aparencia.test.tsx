@@ -6,8 +6,8 @@ import Aparencia from '../../../app/config/aparencia';
 import { useTabletPrefs } from '../../stores/tabletPrefs';
 import { useRowOptions } from '../../stores/rowOptions';
 import { ROW_OPTIONS } from '@hangar/core';
-import * as m from '../../paraglide/messages';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

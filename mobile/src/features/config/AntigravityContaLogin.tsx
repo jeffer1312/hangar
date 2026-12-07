@@ -18,7 +18,7 @@ import { SettingsRow } from './SettingsRow';
 import { useSettingsColors } from './colors';
 import { antigravityAccountLabel, antigravityLoginText } from '../accounts/antigravity';
 import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const POLL_MS = 1000;
 const fail = (e: unknown) => e instanceof Error ? e.message : m.erro_desconhecido();

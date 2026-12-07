@@ -4,7 +4,7 @@ import { listFiles, readFile, readCitedFile, resolverCitados, searchFiles, pathD
 import { fileKind } from '@hangar/core';
 import type { FileContent, FileSearchHit, PathDiff, Server, TreeEntry } from '@hangar/core';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // limpa prefixo "409: " etc — mesmo que gitStore
 const cleanErr = (e: unknown) => (e instanceof Error ? e.message : 'falhou').replace(/^\d+:\s*/, '');

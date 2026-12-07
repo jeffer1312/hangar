@@ -403,7 +403,7 @@ fn clear_on_disk(transcript:&std::path::Path,since:f64)->Result<bool,std::io::Er
 /// Teto de cada reserva do pane a um clique de mod: os 7,5 s do pedido mais os 2 s da limpeza, com folga; a
 /// limpeza renova a sua a cada volta ao prompt, também abaixo disto. Vence sozinha: uma tarefa de clique que
 /// sumiu sem o `Release` não segura a fila.
-pub(crate) const MAX_MODS_HOLD:Duration=Duration::from_secs(10);
+pub(crate) use hangar_mods::MAX_MODS_HOLD;
 
 /// O ciclo de modos lido do terminal sobrevive ao reinício do servidor: sem ele o menu fica travado até
 /// nova leitura. Fora de `*.json`, que é o estado da fila varrido pelos dois lados.

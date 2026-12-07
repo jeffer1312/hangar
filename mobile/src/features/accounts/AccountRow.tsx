@@ -11,7 +11,7 @@ import { AccountReset } from './CodexReset';
 import { ClaudeAccountActions } from './ClaudeAccountActions';
 import { MachineSheet } from '../machines/parts';
 import { TagEditor } from '../tags/TagEditor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type AccountRowData = {
   key: string;

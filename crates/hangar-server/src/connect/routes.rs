@@ -432,6 +432,7 @@ async fn forget(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<
         return with_cors(&headers, response);
     }
     st.connect_previews.close();
+    st.webhooks.set_hook_host(None);
     let supervisor = st.connect_supervisor.clone();
     let outcome = tokio::spawn(async move { supervisor.forget().await }).await;
     finished(&st, &headers, outcome)

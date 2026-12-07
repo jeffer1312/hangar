@@ -2,7 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { baseOf, configureApi, configureDiag, definirArmazem, _resetRotasForTests, estaDesligado, isServerParked, registrarFalha, registrarSucesso, retryAfterMs, retentarAgora } from '@hangar/core';
 import { prefs } from './prefs';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const { memory } = vi.hoisted(() => ({ memory: new Map<string, string>() }));
 vi.mock('react-native-mmkv', () => ({

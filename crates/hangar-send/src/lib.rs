@@ -99,13 +99,16 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
         Some("--responder") => answer::run(&cx, &args[1..], out, err),
         Some("--tasks") => tasks::run(&cx, &args[1..], out, err),
         Some("--descricao") => description::run(&cx, &args[1..], out, err),
+        Some("--continuar-em") => continue_on::run(&cx, &args[1..], out, err),
         Some("--empresa") => orgs::list(&cx, &args[1..], out, err),
         Some("--pedir-par") => orgs::pair_request(&cx, &args[1..], out, err),
+        Some("--webhooks") => webhooks::run(&cx, &args[1..], out, err),
         _ => message::run(&cx, args, out, err),
     }
 }
 
 mod answer;
+mod continue_on;
 mod description;
 mod env;
 mod group;
@@ -117,6 +120,7 @@ mod new;
 mod orgs;
 mod peer_reach;
 mod tasks;
+mod webhooks;
 pub use new::create_timeout;
 
 use http::Endpoint;
@@ -182,6 +186,13 @@ impl Ctx<'_> {
         let (base, token) = line.split_once('\t').unwrap_or((line, ""));
         Ok((base.to_owned(), token.trim_start_matches('\t').to_owned()))
     }
+}
+
+/// Os cabeçalhos que o MCP e as rotas leem para saber que sessão chama (`mcp::identity::resolve`).
+pub(crate) fn identity_headers(cx: &Ctx) -> Vec<(&'static str, String)> {
+    let key = cx.var("CP_SESSION_KEY").or_else(|| cx.var("HANGAR_CANO_KEY"));
+    [("x-hangar-key", key), ("x-hangar-pane", cx.var("TMUX_PANE")), ("x-hangar-session", cx.var("CP_SESSION_NAME"))]
+        .into_iter().filter_map(|(name, value)| Some((name, value?.to_owned()))).collect()
 }
 
 /// O corpo como o `json.loads` do Python o leria.

@@ -8,7 +8,7 @@ import { MachineSheet, Notice } from '../machines/parts';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { failureText, leftText, thrownText } from './guestTools';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Adicionar ou editar um convidado; a conta fica em `store`, e cada máquina marcada recebe o acesso dele. */
 export function GuestSheet({ store, machines, guest, onClose, onChanged }: {

@@ -27,6 +27,10 @@ pub enum OutboxItem {
     Rename { owner: String, gid: String, from: String, to: String, origin: String },
     /// Par de fora ligado ou desfeito num grupo entre máquinas, avisado à dona.
     Outside { owner: String, gid: String, op: OutsideOp, origin: String },
+    /// `member` continua em `to` com o mesmo nome (mudança de máquina), avisado à dona por `from`;
+    /// `since` = a versão do grupo que `from` via ao pedir. A dona antiga recusa o item: quem pede
+    /// confere antes (`fed_exit::owner_supports_move`).
+    Move { owner: String, gid: String, member: String, from: String, to: String, since: u64 },
 }
 
 impl OutboxItem {
@@ -34,14 +38,15 @@ impl OutboxItem {
     pub fn destination(&self) -> &str {
         match self {
             OutboxItem::Push { server, .. } | OutboxItem::Dissolved { server, .. } => server,
-            OutboxItem::Leave { owner, .. } | OutboxItem::Rename { owner, .. } | OutboxItem::Outside { owner, .. } => owner,
+            OutboxItem::Leave { owner, .. } | OutboxItem::Rename { owner, .. } | OutboxItem::Outside { owner, .. }
+                | OutboxItem::Move { owner, .. } => owner,
         }
     }
 
     pub fn gid(&self) -> &str {
         match self {
             OutboxItem::Push { gid, .. } | OutboxItem::Dissolved { gid, .. } | OutboxItem::Leave { gid, .. }
-                | OutboxItem::Rename { gid, .. } | OutboxItem::Outside { gid, .. } => gid,
+                | OutboxItem::Rename { gid, .. } | OutboxItem::Outside { gid, .. } | OutboxItem::Move { gid, .. } => gid,
         }
     }
 
@@ -53,6 +58,7 @@ impl OutboxItem {
             OutboxItem::Leave { .. } => "leave",
             OutboxItem::Rename { .. } => "rename",
             OutboxItem::Outside { .. } => "outside",
+            OutboxItem::Move { .. } => "move",
         }
     }
 
@@ -112,7 +118,10 @@ pub const LADDER: [Duration; 9] = [
     Duration::from_secs(1800),
 ];
 
-/// Só tenta de novo o que passa sozinho (rede, qualquer 5xx, sessão ocupada, limite, token
+/// Código da dona para o `Move` que chegou antes do anterior da mesma sessão: fica na fila.
+pub const MOVE_PENDING: &str = "group_move_pending";
+
+/// Só tenta de novo o que passa sozinho (rede, qualquer 5xx, sessão ocupada, mudança anterior ainda a caminho, limite, token
 /// recusado por enquanto, prazo, máquina que ainda não está no `peers.json` ou ainda sem grupo
 /// entre máquinas); o resto é recusa
 /// definitiva com o código de quem recusou.
@@ -123,7 +132,7 @@ pub fn verdict(err: &PeerError) -> Verdict {
         PeerError::IdentityMismatch { .. } => Verdict::Refused("erro_grupo_identificador_divergente".into()),
         PeerError::Refused { status, detail } => {
             let code = detail.get("code").and_then(Value::as_str);
-            let busy = code.is_some_and(|c| c == "session_transfer_busy" || crate::runtime::claude_reopen::busy_message(c).is_some());
+            let busy = code.is_some_and(|c| c == "session_transfer_busy" || c == MOVE_PENDING || crate::runtime::claude_reopen::busy_message(c).is_some());
             match status {
                 401 | 408 | 429 => Verdict::Retry,
                 409 if busy => Verdict::Retry,
@@ -313,6 +322,25 @@ impl Outbox {
             }
         }
         (renamed, leaving)
+    }
+
+    /// Quem mudou daqui para outra máquina com o `Move` ainda na fila do grupo (`owner`, `gid`), com o
+    /// `since` de cada um.
+    pub fn moved_away(&self, owner: &str, gid: &str) -> HashMap<String, u64> {
+        self.inner.lock().items.iter().filter_map(|e| match &e.item {
+            OutboxItem::Move { owner: o, gid: g, member, since, .. } if o == owner && g == gid => Some((member.clone(), *since)),
+            _ => None,
+        }).collect()
+    }
+
+    /// Tira da fila os `Move` de `members` no grupo (`owner`, `gid`): a sessão já voltou para cá, e o
+    /// item reenviado a levaria embora de novo.
+    pub fn drop_moves(&self, owner: &str, gid: &str, members: &[String]) -> io::Result<()> {
+        self.inner.mutate(|queue, _| {
+            let before = queue.len();
+            queue.retain(|e| !matches!(&e.item, OutboxItem::Move { owner: o, gid: g, member, .. } if o == owner && g == gid && members.contains(member)));
+            Ok(queue.len() != before)
+        })
     }
 
     /// Destinos com trabalhador vivo.

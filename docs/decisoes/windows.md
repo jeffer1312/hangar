@@ -1437,3 +1437,21 @@ mantinham o caminho direto caindo de volta para `tmux.exe`:
 - **`psmux_direct_version_unread` (9× em 5 máquinas com `up=lt1m`):** a sonda única de `tmux.exe -V`
   compartilhava o `DIRECT_BUDGET = 250 ms` e estourava no boot frio do Windows. Agora usa orçamento
   próprio (`VERSION_BUDGET = 2 s`, limitado à metade do prazo geral) e segue em cache por `Stamp`.
+
+## Tarefa do backend com a pasta de trabalho apagada pelo pacote sem o Python (07/12/2026)
+
+Relatório `375t22zp`: a atualização para `0.1.0.13660` falhou três vezes com `LastTaskResult
+0x8007010B` (nome de diretório inválido) e voltou para a versão anterior. O pacote sem o Python não
+traz mais `backend\`, e o `install.ps1` registrava a tarefa `hangar-backend` com pasta de trabalho
+`~\.hangar\current\backend`; o instalador novo passou a usar a raiz, mas a tarefa já registrada não
+muda sem o instalador. Com o `current` na versão nova, o Agendador recusa o início sem abrir o
+`wscript.exe`.
+
+Agora o `Start-HangarTask` (`scripts/windows-tasks.ps1`) confere a pasta de trabalho da tarefa
+antes de iniciá-la e, quando ela não existe, troca-a por `~\.hangar` re-registrando o XML (o mesmo
+caminho do `Suspender-Recuperacao`), com uma linha `hangar-tarefa:` que o atualizador leva ao
+diário. `~\.hangar` e não a raiz recebida: o reinício passa a pasta real da versão, que a limpeza de
+versões apaga. Sem `~\.hangar`, ou com a troca recusada (tarefa com dono Administradores), o início falha dizendo qual
+pasta falta. O `install.ps1` em modo pacote também registra a tarefa em `~\.hangar`. O
+`scripts/test-windows-tasks-reais.ps1` reproduz o `0x8007010B` no Agendador real e prova a tarefa
+rodando na pasta trocada.

@@ -4,8 +4,9 @@ import { useKeyboardState } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { dismissRenameSuggestion, renameSession, requestRenameSuggestion, requestRenameSuggestionOnce, setSessionDescription, type RenameSuggestionResult } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useAparencia } from '../stores/aparencia';
+import { beginVisualRename } from '../features/visual/entries';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { toast } from '../ui/Toast';
@@ -61,10 +62,12 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
   const apply = useCallback(() => {
     if (!server || !suggestion) return;
     setBusy(true);
+    const finishVisualRename = beginVisualRename(serverId, name);
     renameSession(name, suggestion, server)
       .then((r) => {
         toast.ok(r.name);
         useAparencia.getState().renameInOrder(`${serverId}::${name}`, `${serverId}::${r.name}`);
+        finishVisualRename(r.name);
         // `replace`, como a troca de sessão: a conversa de nome antigo não fica na pilha.
         if (r.name !== name) router.replace(`/s/${serverId}/${r.name}` as never);
         // A descrição sugerida só entra na sessão que ainda não tem uma. Depois do nome, sem segurar a troca de tela;
@@ -75,7 +78,10 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
         }
       })
       .catch((e: unknown) => toast.erro(messageOf(e)))
-      .finally(() => setBusy(false));
+      .finally(() => {
+        finishVisualRename();
+        setBusy(false);
+      });
   }, [server, suggestion, name, serverId, router, descriptionSuggestion, hasDescription]);
 
   const dismiss = useCallback(() => {

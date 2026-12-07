@@ -11,9 +11,10 @@ use serde_json::{Value, json};
 use super::terminal::PaneSpec;
 use super::{Account, AgentProvider, OpenError, PermissionMode, SessionSpec};
 
-/// A conversa do pane: nova (o id que o Hangar escolheu) ou a retomada de uma que já existe.
+/// A conversa do pane: nova (o id que o Hangar escolheu), a retomada de uma que já existe, ou (só o Pi) a
+/// cópia de um arquivo de outra pasta numa conversa com o id escolhido.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Conversation<'a> { New(&'a str), Resume(&'a str) }
+pub enum Conversation<'a> { New(&'a str), Resume(&'a str), Fork { from: &'a str, id: &'a str } }
 
 pub struct AgentContext<'a> {
     pub home: &'a Path,
@@ -73,9 +74,19 @@ fn choice(spec: &SessionSpec) -> Vec<String> {
 
 /// O pane do agente. O omp retomado precisa do transcript no disco (retoma por caminho).
 pub fn pane(spec: &SessionSpec, conversation: Conversation, ctx: &AgentContext) -> Result<PaneSpec, OpenError> {
-    let id = match conversation { Conversation::New(id) => id, Conversation::Resume(id) => checked(spec.provider, id)? };
+    let id = match conversation {
+        Conversation::New(id) => id,
+        Conversation::Resume(id) | Conversation::Fork { id, .. } => checked(spec.provider, id)?,
+    };
     let profile = match &spec.account { Account::Omp { profile, .. } => Some(profile.as_str()), _ => None };
     let mut command: Vec<String> = match (spec.provider, conversation) {
+        // O Pi não retoma conversa gravada noutra pasta: `--fork` a copia para o cwd daqui com o id escolhido.
+        (AgentProvider::Pi, Conversation::Fork { from, .. }) => {
+            if !Path::new(from).is_absolute() {
+                return Err(OpenError::new(409, "erro_criacao_sessao", "arquivo da conversa do fork inválido").because("resume_transcript_missing"));
+            }
+            vec!["pi".into(), "--fork".into(), from.into(), "--session-id".into(), id.into()]
+        }
         // `pi --session-id` retoma quando o id já existe ("creating it if missing").
         (AgentProvider::Pi, _) => vec!["pi".into(), "--session-id".into(), id.into()],
         (AgentProvider::Omp, Conversation::New(_)) => {

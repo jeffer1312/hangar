@@ -10,7 +10,7 @@ import { DesktopToolGroup } from './DesktopToolGroup';
 import { ThinkingBlock } from '../ThinkingBlock';
 import { appendFoldSummary, failedLabel, summaryTitle, type FoldSummary } from './fold';
 import type { Ferramentas } from '../../stores/aparencia';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Um trecho inteiro é UMA linha da lista virtualizada: abrir 300 linhas de uma vez monta 300 views
 // num único item. Mostra as primeiras e deixa o resto atrás de um toque.

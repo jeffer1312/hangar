@@ -1,0 +1,26 @@
+[package]
+name = "hangar-machine-move"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server: sem elas, compilar este crate sozinho guarda outra cópia de cada
+# dependência no target (ver o comentário do serde_json em hangar-server/Cargo.toml).
+[dependencies]
+futures-util.workspace = true
+hangar-archive-resume.workspace = true
+hangar-conversation-transfer.workspace = true
+hangar-core.workspace = true
+hangar-session-open-policy.workspace = true
+hangar-workspace.workspace = true
+ring = "=0.17.14"
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

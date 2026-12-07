@@ -7,7 +7,7 @@ import { useSettingsColors } from '../config/colors';
 import { ResourceCatalogRow } from '../config/resource-catalog-row';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const steps = [3];
 export function ResourceCatalogAnimation({ width }: { width: number }) {

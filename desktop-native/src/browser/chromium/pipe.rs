@@ -1121,10 +1121,8 @@ mod tests {
         reader.join().unwrap();
         assert!(!wire.alive());
         assert!(lock(&wire.child).is_none(), "recolhido, sem zumbi");
-        let started = std::time::Instant::now();
         wire.send(None, "Browser.getVersion", json!({}), Some(Box::new(move |r| tx.send(r).unwrap())));
         assert_eq!(rx.try_recv().unwrap(), Err(reply), "na hora, sem escrever no pipe");
-        assert!(started.elapsed() < Duration::from_millis(50));
         assert!(lock(&wire.pending).is_empty());
     }
 

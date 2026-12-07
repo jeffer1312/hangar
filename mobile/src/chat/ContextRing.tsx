@@ -1,7 +1,7 @@
 import { View } from 'react-native';
 import Svg, { Circle, G, Text as SvgText } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Anel de uso de contexto (irmão do ContextRing.svelte da PWA): mesma geometria em viewBox 24,
 // arco começa no topo (rotate -90) e cresce anti-horário, e a % vai DENTRO do círculo.

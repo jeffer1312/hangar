@@ -10,6 +10,7 @@ import {
   declineOrgSessionInvite,
   getOrgSessionInviteLink,
   listOrgSessionInvites,
+  newReceivedInviteIds,
   parseInviteLink,
   redeemInvite,
   registrarDiag,
@@ -24,11 +25,12 @@ import { Sheet } from '../../ui/Sheet';
 import { LevelChoice } from '../pair/PairInviteSheet';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import { notify } from '../../ui/notify';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { formatMemberLabel, isConnectUnlinkedError, orgErrorText } from './helpers';
-import { CompanyInvitesBanner, CompanyInvitesButton, useCompanyInvites } from './CompanyInvitesBanner';
+import { CompanyInvitesButton, useCompanyInvites } from './CompanyInvitesBanner';
 
-export { CompanyInvitesBanner, CompanyInvitesButton, useCompanyInvites };
+export { CompanyInvitesButton, useCompanyInvites };
 
 const POLL_MS = 20_000;
 const EMPTY_IDS: string[] = [];
@@ -39,6 +41,20 @@ let publishedSeq = 0;
 let manualInFlightKey = '';
 let manualInFlightCount = 0;
 let currentPollKey = '';
+// Recebidos da última leitura boa do servidor ativo: só o que entra depois dela avisa.
+let lastReceived: { key: string; ids: string[] } | null = null;
+
+function announceInvite(inv: OrgSessionInvite, serverKey: string): void {
+  const who = formatMemberLabel(inv.from_account, inv.from_display_name);
+  const body = inv.kind === 'pair'
+    ? m.company_invite_toast_pair({ who, sessao: inv.session_name })
+    : m.company_invite_toast_share({ who, sessao: inv.session_name });
+  notify(m.company_invite_toast_title(), body, {
+    label: m.company_invite_toast_open(),
+    // A folha mostra a caixa do servidor ativo: trocado depois do aviso, o botão abriria convites de outra máquina.
+    onPress: () => { if (currentPollKey === serverKey) useCompanyInvites.getState().setOpen(true); },
+  });
+}
 
 function serverIdentity(server: Server | null | undefined): string {
   return server && !server.invite ? `${server.id}@${server.baseUrl}#${server.token ?? ''}` : '';
@@ -88,7 +104,11 @@ async function pollServer(server: Server, expectedKey: string, recoveryKey: stri
     }
     if (seq < publishedSeq) return;
     publishedSeq = seq;
+    const ids = received.map((inv) => inv.id);
+    const fresh = new Set(newReceivedInviteIds(lastReceived?.key === expectedKey ? lastReceived.ids : null, ids));
+    lastReceived = { key: expectedKey, ids };
     useCompanyInvites.getState().setData(expectedKey, recoveryKey, server, received, res.sent, seq);
+    for (const inv of received) if (fresh.has(inv.id)) announceInvite(inv, expectedKey);
   } catch (err) {
     if (isStale()) return;
     if (isConnectUnlinkedError(err)) {
@@ -121,6 +141,7 @@ export function useCompanyInvitesPolling() {
     publishedSeq = pollSeq;
     manualInFlightKey = '';
     manualInFlightCount = 0;
+    lastReceived = null;
     if (!server || server.invite || !activeKey) {
       useCompanyInvites.getState().clear('', '');
       return;

@@ -6,7 +6,7 @@ import { Sheet } from '../../ui/Sheet';
 import { PageHeader, Pill } from '../config/PageHeader';
 import { SettingsRow } from '../config/SettingsRow';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const flags = ['bundled_skills', 'experimental_betas', 'prompt_caching', 'adaptive_thinking', 'tool_search',
   'gateway_model_discovery', 'fine_grained_tool_streaming', 'auth_via_api_key'] as const;

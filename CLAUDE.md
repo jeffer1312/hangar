@@ -24,7 +24,8 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
   como filho do mesmo cano do Claude sem terminal, e o servidor abre a thread e responde as
   aprovações por cartão. Decisões e armadilhas:
   [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md).
-- Voz ao vivo — roda no `hangar-server` (`crates/hangar-server/src/voice/`), **disponível em todo
+- Voz ao vivo — roda no `hangar-server` (rotas em `crates/hangar-server/src/voice/`, motor em
+  `crates/hangar-voice/`), **disponível em todo
   servidor com Codex instalado e ao menos uma conta Codex**, sem interruptor; o microfone só abre
   quando a pessoa liga a chamada. Uma chamada por
   servidor, só do dono (`/api/voice`); o áudio fica no
@@ -114,8 +115,8 @@ Pedido o completo: `npm run check` na raiz e `vitest` inteiro. **Quem trava o PR
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
 (`scripts/check-*` e os testes de `scripts/rule-tests.py`), PR sem `## Revisão local` na descrição e o
 que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
-testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila uma vez para
-cinco fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
+testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila em três binários paralelos para
+quatro fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
 diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
 `gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
@@ -849,7 +850,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `jev_endpoint` e `jev_model` no `runtime_config`; no ambiente `TYPESAFE_API_KEY`, `JEV_ENDPOINT`
   e `JEV_MODEL`, já resolvidos. Não existe chave do Jev só para o Computer Use. A regra do destino
   (chave `sk-or-` ou endereço do OpenRouter) tem cinco cópias que mudam juntas: `destination` em
-  `crates/hangar-server/src/voice/jev.rs`, `jev::destination` em
+  `crates/hangar-voice/src/jev.rs`, `jev::destination` em
   `desktop-native/src/app/server_config.rs`, `destinoDoJev` em `shell/jev_objetivo.cjs` (só o CLI
   fora de sessão), `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
   lança) e `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
@@ -1169,6 +1170,12 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   (`hangar-send/tests/open_fields.rs`) e `the_open_body_does_not_depend_on_what_this_computer_saved`
   (`desktop-native/src/app/create/default_tests.rs`). Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#padrão-de-abertura-é-do-servidor-22112026).
+- **Continuar em outra máquina: duas fases, nunca as duas vivas.** O crate `hangar-machine-move` faz o pacote
+  do git (bundle com retratos do índice e da pasta, origem intocada) e o registro; `machine_move/` no servidor
+  conduz A e B. Fase gravada antes de cada chamada à outra máquina, rotas de B repetíveis pelo id, a trava
+  (`machine_move/guard.rs`) barra todo caminho que revive a sessão em A até B confirmar, B mudo nunca vale
+  como desfeito. B importa só em worktree nova e desfaz só o que criou. Grupo vai junto pelo `Move` da dona.
+  [Decisão](docs/decisoes/plataforma.md#continuar-a-sessão-em-outra-máquina-06122026).
 - **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
   Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
   `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e

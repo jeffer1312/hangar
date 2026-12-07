@@ -1,5 +1,5 @@
 import type { SessionInfo } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 function accountLabel(value: string | null | undefined, harness: string): string | null {
   const base = value?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();

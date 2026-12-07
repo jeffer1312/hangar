@@ -11,7 +11,7 @@ import { ownServers, useServers } from '../../stores/servers';
 import { GuestSheet } from './GuestSheet';
 import { LegacySheet } from './LegacySheet';
 import { guestMachines, guestSummary } from './guestTools';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Legacy = { server: Server; user: string };
 

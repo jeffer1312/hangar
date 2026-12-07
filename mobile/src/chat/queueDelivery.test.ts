@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, type ChatEvent } from '@hangar/core';
 import { answerWithDelivery, deliveryOptions, CONTROL_CONSUMED, QUEUED_INSTEAD, queueSendMode, readQueueJev, sendWithDelivery, timingFeedback } from './queueDelivery';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'owner', label: 'fixture', baseUrl: 'https://owner.test', token: 'owner-token' };
 const event = (id: string, kind: ChatEvent['kind'], text: string): ChatEvent => ({ id, kind, text });

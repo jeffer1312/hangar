@@ -6,7 +6,7 @@ import { UserBubble } from '../../chat/UserBubble';
 import { RenameSuggestionView } from '../../chat/RenameSuggestion';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `sugestao-de-nome`: a sessão de nome genérico recebe a primeira mensagem, a faixa propõe um
 // nome, o Renomear é apertado e o título troca.

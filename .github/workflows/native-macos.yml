@@ -17,6 +17,7 @@ jobs:
     # Run de fork nunca: o código do commit roda aqui. Só depois do Native verde, que é o que publicou a versão.
     if: github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.conclusion == 'success'
     uses: ./.github/workflows/native-build.yml
+    secrets: inherit
     permissions:
       contents: read
       actions: write

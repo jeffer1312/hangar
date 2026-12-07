@@ -115,7 +115,7 @@ pub(crate) fn pair_externals(peers: &[String], pair_dir: &Path) -> Vec<PairExter
     let text = |r: &Map<String, Value>, k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     external_records_in(peers, pair_dir, |_| true).iter().map(|r| PairExternal {
         alias: text(r, "alias"), owner: text(r, "peer_owner"), session: text(r, "peer_session"),
-        address: text(r, "peer_address"), level: "view".into(), pending: false,
+        address: text(r, "peer_address"), level: "view".into(), pending: false, requested: false,
     }).collect()
 }
 
@@ -127,18 +127,19 @@ pub fn mark_pair_levels<'a>(rows: impl IntoIterator<Item = &'a mut SessionRow>, 
     if rows.peek().is_none() { return }
     let full_by_root = share.store.full_sessions();
     let none = std::collections::HashSet::new();
-    // endereço → (ponta daqui, sessões com acesso completo); o primeiro registro vence, como no `by_address`.
+    // endereço → (raiz, ponta daqui, sessões com acesso completo); o primeiro registro vence, como no `by_address`.
     let mut by_address = std::collections::HashMap::new();
     for rec in share.pairs.all() {
         let full = full_by_root.get(&rec.share_id).unwrap_or(&none);
-        by_address.entry(rec.address()).or_insert((rec.local_session, full));
+        by_address.entry(rec.address()).or_insert((rec.share_id, rec.local_session, full));
     }
     for row in rows {
         for e in row.pair_externals.iter_mut().flatten() {
-            let Some((local, full)) = by_address.get(&format!("{}::{}", e.alias, e.session)) else { continue };
+            let Some((root, local, full)) = by_address.get(&format!("{}::{}", e.alias, e.session)) else { continue };
             let mine = full.contains(&row.name);
             e.level = if mine { "full" } else { "view" }.into();
             e.pending = !mine && full.contains(local);
+            e.requested = !mine && share.access_requests.get(root, &row.name) == Some(crate::share::access_requests::Request::Pending);
         }
     }
 }

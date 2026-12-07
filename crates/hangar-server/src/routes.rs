@@ -71,10 +71,16 @@ pub struct AppState {
     pub connect: Option<SocketAddr>,
     /// A porta da prévia (`config::preview_listen`), decidida só na subida real (`main.rs`).
     pub preview: Option<SocketAddr>,
+    /// A porta dos webhooks (`config::webhook_listen`), decidida só na subida real (`main.rs`).
+    pub webhook: Option<SocketAddr>,
     /// A prévia de porta aberta e quem entrou nela.
     pub connect_previews: Arc<crate::connect::preview::Previews>,
     /// A conferência de fora da primeira prévia; o teste troca o DNS e a internet.
     pub connect_preview_reach: Arc<crate::share::owner_routes::Reach>,
+    /// Pontes de webhook pelo Connect (`~/.hangar/webhooks.json` + buffer do inspetor em memória).
+    pub webhooks: Arc<hangar_webhooks::Webhooks>,
+    /// A conferência de fora do site `--hook` no primeiro webhook; o teste troca o DNS e a internet.
+    pub connect_webhook_reach: Arc<crate::share::owner_routes::Reach>,
     /// Credenciais de dono por aparelho (`~/.hangar/connect`); o teste troca por uma pasta temporária.
     pub connect_devices: Arc<crate::connect::devices::Store>,
     /// `frpc` e Caddy da ligação desta máquina; liga só na subida real (`main.rs`) ou pela rota.
@@ -328,7 +334,8 @@ impl AppState {
         let accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::capture());
         let search = crate::search::Index::server(accounts.clone());
         let nav_home = accounts.env.home.clone();
-        AppState { scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, connect_previews: Arc::default(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
+        let webhooks = Arc::new(hangar_webhooks::Webhooks::open(hangar_dir.join("webhooks.json")));
+        AppState { scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, webhook: None, connect_previews: Arc::default(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), webhooks, connect_webhook_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
             workspace_slots: Arc::new(tokio::sync::Semaphore::new(4)),
             login_browser: Arc::default(),
             interactions, plugin,
@@ -448,9 +455,12 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // Guarda a porta real vinculada (mesmo quando cfg.listen usa :0) para o callback OAuth.
     state.integrations.set_local_port(local_addr.port());
     state.voice.set_self(local_addr, &state.cfg.auth_token);
-    state.connect_previews.reserve([local_addr.port()].into_iter()
+    let reserved_ports: Vec<u16> = [local_addr.port()].into_iter()
         .chain(plugin.as_ref().and_then(|plugin| plugin.local_addr().ok()).map(|addr| addr.port()))
-        .chain([guest, state.front, state.connect, state.preview].into_iter().flatten().map(|addr| addr.port())));
+        .chain([guest, state.front, state.connect, state.preview, state.webhook].into_iter().flatten().map(|addr| addr.port()))
+        .collect();
+    state.connect_previews.reserve(reserved_ports.iter().copied());
+    state.webhooks.reserve(reserved_ports);
     let public_v6 = state.public_v6.take();
     let state = Arc::new(state);
     if let Some(registry) = state.side.runtime.get() {
@@ -496,6 +506,10 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // As sessões com terminal que o multiplexador perdeu voltam pelo spec; antes da varredura de grupos, que
     // conta como vivos os nomes à espera dele.
     let restoration=crate::startup::Readiness::pending();
+    // Antes do restore: a sessão que abria aqui vinda de outra máquina não volta pelo spec.
+    crate::machine_move::incoming::recover(&state).await;
+    // A que saía daqui: nada revive a sessão que pode estar viva na outra máquina.
+    crate::machine_move::outgoing::recover_at_start(&state).await;
     let _session_restore = crate::session_open::restore::spawn(state.clone(),restoration.clone()).map(crate::AbortOnDrop);
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
@@ -527,6 +541,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let (front_state, front) = (state.clone(), state.front);
     let (connect_state, connect) = (state.clone(), state.connect);
     let (preview_state, preview) = (state.clone(), state.preview);
+    let (webhook_state, webhook) = (state.clone(), state.webhook);
     // Uma só para as portas: convite e par veem as mesmas lojas e a mesma conferência.
     let pair = pair_state(&state);
     let guest_pair = pair.clone();
@@ -540,6 +555,9 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
         () = keep_listening(preview, "connect_preview_port_failed",
             |addr| serve_preview(addr, preview_state.clone()),
             |addr, e| preview_state.connect_supervisor.preview_port_failed(format!("porta {} indisponível ({e})", addr.port()))) => Ok(()),
+        () = keep_listening(webhook, "connect_hook_port_failed",
+            |addr| serve_webhook(addr, webhook_state.clone()),
+            |addr, e| webhook_state.connect_supervisor.hook_port_failed(format!("porta {} indisponível ({e})", addr.port()))) => Ok(()),
         // Nunca termina: a porta do front é extra, e cair nela não derruba o servidor.
         () = async {
             let Some(addr) = front else { return std::future::pending().await };
@@ -661,6 +679,22 @@ pub async fn serve_preview(addr: SocketAddr, state: Arc<AppState>) -> std::io::R
     axum::serve(listener, crate::connect::preview::router(state.connect_previews.clone()).into_make_service()).await
 }
 
+/// Listener dedicado de webhooks (`127.0.0.1:8770`), fora de `hangar_auth`. O site `--hook` só entra
+/// no Caddyfile depois que esta porta abriu neste servidor.
+pub async fn serve_webhook(addr: SocketAddr, state: Arc<AppState>) -> std::io::Result<()> {
+    if !addr.ip().is_loopback() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "listener de webhooks fora do loopback"));
+    }
+    let listener = guest_socket(addr)?;
+    state.connect_supervisor.hook_port_opened();
+    tracing::info!(listen = %addr, "porta de webhooks de pé");
+    axum::serve(
+        listener,
+        hangar_webhooks::router(state.webhooks.clone()).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+}
+
 async fn serve_guest(addr: SocketAddr, state: Arc<AppState>, pair: Option<Arc<PairState>>) -> std::io::Result<()> {
     let listener = bind_guest(addr).await;
     state.guest_bound.store(true, Ordering::Relaxed);
@@ -748,14 +782,16 @@ fn pair_state(state: &Arc<AppState>) -> Option<Arc<PairState>> {
     Some(Arc::new(pair_routes::PairState { app: state.clone(), owner, remote: Arc::new(pair_routes::Direct) }))
 }
 
-/// Convites, par externo e empresas do dono na 8765; quem não é o dono recebe a recusa do Rust (401 ou 403).
+/// Convites, par externo, empresas e webhooks do dono na 8765; quem não é o dono recebe a recusa do Rust (401 ou 403).
 fn owner_share_router(state: &Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let orgs = crate::orgs::router(Arc::new(crate::orgs::OrgState::new(state.clone(), pair.cloned())));
+    let webhooks = crate::webhooks::router(state.clone());
     let combined = match pair {
         Some(pair) => crate::share::owner_routes::owner_router(pair.owner.clone())
             .merge(crate::share::pair_routes::owner_pair_router(pair.clone()))
-            .merge(orgs),
-        None => orgs,
+            .merge(orgs)
+            .merge(webhooks),
+        None => orgs.merge(webhooks),
     };
     combined.layer(axum::middleware::from_fn_with_state(state.clone(), owner_only))
 }
@@ -996,7 +1032,7 @@ const NAMED_SEGMENTS: &[(&[&str], usize, usize)] = &[
     (&["api", "connect", "devices"], 0, 1), (&["api", "connect", "peers"], 0, 1), (&["api", "hangar-terminals"], 0, 1),
     (&["api", "scheduled-tasks"], 0, 1), (&["api", "dream", "runs"], 0, 1), (&["api", "mission", "actions"], 0, 1),
     (&["api", "orq"], 0, 1), (&["api", "harness", "conserto"], 0, 1),
-    (&["api", "orgs"], 0, 1),
+    (&["api", "orgs"], 0, 1), (&["api", "webhooks"], 0, 1),
 ];
 /// Coleções dentro da sessão cujo segmento seguinte é id (`queue/{entry_id}`, `workflows/{run}/agents/{id}`).
 const SESSION_IDS: &[&str] = &["queue", "pages", "share", "subagents", "tasks", "tool-progress", "transcript-image",
@@ -1023,6 +1059,9 @@ fn masked_route(path: &str) -> String {
             } else {
                 for i in start + 2..parts.len() { named[i] |= matches!(parts[i - 1], "members" | "join-invites"); }
             }
+        }
+        if **family == ["api", "webhooks"] {
+            for i in start + 2..parts.len() { named[i] |= parts[i - 1] == "requests"; }
         }
     }
     let masked: Vec<&str> = parts.iter().zip(named).map(|(part, named)| {
@@ -1123,6 +1162,18 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/placement/facts", get(crate::placement::facts::facts))
         .route("/api/placement/suggest", axum::routing::post(crate::placement::suggest::suggest))
         .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))
+        // A sessão que chega de outra máquina do dono: só o dono, nunca na 8766 nem repassada.
+        .route("/api/machine-moves/incoming", axum::routing::post(crate::machine_move::incoming::offer))
+        .route("/api/machine-moves/incoming/{id}", get(crate::machine_move::incoming::state))
+        .route("/api/machine-moves/incoming/{id}/package", axum::routing::put(crate::machine_move::incoming::package))
+        .route("/api/machine-moves/incoming/{id}/open", axum::routing::post(crate::machine_move::incoming::open))
+        .route("/api/machine-moves/incoming/{id}/commit", axum::routing::post(crate::machine_move::incoming::commit))
+        .route("/api/machine-moves/incoming/{id}/abort", axum::routing::post(crate::machine_move::incoming::abort))
+        // A sessão que sai daqui para outra máquina do dono: só o dono, nunca na 8766 nem repassada.
+        .route("/api/sessions/{name}/move", axum::routing::post(crate::machine_move::outgoing::start_route).delete(crate::machine_move::outgoing::cancel_route))
+        .route("/api/sessions/{name}/move/preview", get(crate::machine_move::preview::route))
+        .route("/api/machine-moves/{id}", get(crate::machine_move::outgoing::state_route))
+        .route("/api/machine-moves/{id}/back", axum::routing::post(crate::machine_move::outgoing::back_route))
         // O que já foi visto do tour do nativo: só o dono, nunca repassado (o Python não tem a rota).
         .merge(crate::scheduled_tasks::router())
         .route("/api/tour-progress", axum::routing::get(crate::tour_progress::handle).put(crate::tour_progress::handle))
@@ -1920,15 +1971,7 @@ fn history_handoff_home(
     provider: crate::transcript::Provider,
     home: Option<std::path::PathBuf>,
 ) -> Option<std::path::PathBuf> {
-    matches!(
-        provider,
-        crate::transcript::Provider::Codex
-            | crate::transcript::Provider::Claude
-            | crate::transcript::Provider::Antigravity
-            | crate::transcript::Provider::Kimi
-    )
-    .then_some(home)
-    .flatten()
+    crate::speech::history::transfer_history::is_agent(provider).then_some(home).flatten()
 }
 
 fn history_without_jsonl(

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fmtBytes } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { DownloadOptions, DownloadProgress } from './mediaCache';
 
 // Dez quadros por segundo bastam para o anel e o "42%": o progresso nativo chega mais rápido que isso.

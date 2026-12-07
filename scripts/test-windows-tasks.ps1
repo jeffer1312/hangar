@@ -51,7 +51,8 @@ Assert (-not (Get-HangarBackendLaunchers $espera @() 'hangar-frontend')) 'Lancad
 $script:events = @()
 function Reset-State {
     $script:events = @()
-    $script:task = [pscustomobject]@{ State = 'Running'; Settings = [pscustomobject]@{ Enabled = $true; RestartCount = 3 } }
+    $script:task = [pscustomobject]@{ State = 'Running'; Settings = [pscustomobject]@{ Enabled = $true; RestartCount = 3 }
+        Actions = @([pscustomobject]@{ WorkingDirectory = [IO.Path]::GetTempPath() }) }
     $script:live = @{}
     foreach ($id in @(10, 11)) {
         $process = [pscustomobject]@{ Id = $id; StartTime = $old }
@@ -84,6 +85,9 @@ function Reset-State {
     $script:lastRun = $old
     $script:lastResult = 0
     $script:startResult = 0
+    $script:taskXml = $null
+    $script:registeredXml = $null
+    $script:registerFails = $false
 }
 # Processo vivo que nao e da tarefa (o executor da atualizacao sai do Job): nao a segura em Running.
 function Get-TaskLive { @($script:live.Keys | Where-Object { [int]$_ -notin $script:apart }).Count }
@@ -135,6 +139,17 @@ function Start-ScheduledTask { param($TaskName, $ErrorAction)
     $script:listening = -not $script:noPort
 }
 function Start-Sleep { param($Seconds, $Milliseconds) }
+function Task-Xml([string]$directory) {
+    '<?xml version="1.0" encoding="UTF-16"?><Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">' +
+    '<Actions Context="Author"><Exec><Command>wscript.exe</Command><Arguments>"C:\h\hangar-backend.vbs"</Arguments>' +
+    "<WorkingDirectory>$directory</WorkingDirectory></Exec></Actions></Task>"
+}
+function Export-ScheduledTask { param($TaskName, $ErrorAction) return $script:taskXml }
+function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction)
+    if ($script:registerFails) { throw 'Acesso negado' }
+    $script:events += 'register'
+    $script:registeredXml = $Xml
+}
 
 try {
     Reset-State
@@ -144,6 +159,44 @@ try {
     # comentario no windows-tasks.ps1 e o scripts/test-windows-tasks-reais.ps1).
     Assert (($script:events -join ',') -eq 'stop:10,stop:11,start') 'Parada/reinicio fora de ordem'
     Assert ('settings:0' -notin $script:events) 'Voltou a pausar a recuperacao por Set-ScheduledTask (o Agendador recusa)'
+    # A tarefa registrada antes da versao sem o Python abre em ~\.hangar\current\backend, que o pacote
+    # novo nao traz: o Agendador recusa o inicio (0x8007010B) ate a pasta ser trocada.
+    $perfil = Join-Path ([IO.Path]::GetTempPath()) "hangar-perfil-$PID"
+    $testProfile = $env:USERPROFILE
+    New-Item -ItemType Directory -Force (Join-Path $perfil '.hangar') | Out-Null
+    $env:USERPROFILE = $perfil
+    try {
+        $perdida = Join-Path $perfil '.hangar\current\backend'
+        Reset-State
+        $script:task.Actions[0].WorkingDirectory = $perdida
+        $script:taskXml = Task-Xml $perdida
+        $saida = @(Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend') -join "`n"
+        Assert (($script:events -join ',') -eq 'stop:10,stop:11,register,start') "Pasta perdida nao foi trocada antes do inicio: $($script:events -join ',')"
+        $pasta = ([xml]$script:registeredXml).Task.Actions.Exec.WorkingDirectory
+        Assert ($pasta -eq (Join-Path $perfil '.hangar')) "Tarefa foi para a pasta errada: $pasta"
+        Assert ($saida.Contains("hangar-tarefa: hangar-backend pasta $perdida nao existe")) "Troca da pasta fora do diario: $saida"
+        Reset-State
+        $script:task.Actions[0].WorkingDirectory = $perfil
+        Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null
+        Assert ('register' -notin $script:events) "Pasta existente foi trocada: $($script:events -join ',')"
+        # Tarefa com dono Administradores: o usuario comum nao a re-registra, e o erro diz qual pasta falta.
+        Reset-State
+        $script:task.Actions[0].WorkingDirectory = $perdida
+        $script:taskXml = Task-Xml $perdida
+        $script:registerFails = $true
+        $erro = $null
+        try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $erro = "$_" }
+        Assert ($erro -and $erro.Contains($perdida) -and $erro.Contains('Acesso negado') -and 'start' -notin $script:events) "Re-registro recusado sem a pasta perdida no erro: $erro"
+        Reset-State
+        Remove-Item -Recurse -Force (Join-Path $perfil '.hangar')
+        $script:task.Actions[0].WorkingDirectory = $perdida
+        $erro = $null
+        try { Restart-HangarTask 'hangar-backend' 8765 'C:\repo\backend' | Out-Null } catch { $erro = "$_" }
+        Assert ($erro -and $erro.Contains($perdida) -and 'start' -notin $script:events) "Pasta perdida sem ~\.hangar nao foi acusada: $erro / $($script:events -join ',')"
+    } finally {
+        $env:USERPROFILE = $testProfile
+        Remove-Item -Recurse -Force $perfil -ErrorAction SilentlyContinue
+    }
     # Decisao 38: entre a queda e a religada so o lancador esta de pe; o reinicio o para e sobe outro.
     Reset-State
     $script:processRows = $espera
@@ -504,6 +557,8 @@ try {
     . ([scriptblock]::Create($assignment.Extent.Text))
     $b = $tarefas[0]
     Assert ($b.Exe -eq $lancadorPacote -and $b.Args -eq 'launch backend') "Tarefa migrada fora do lancador: $($b.Exe) $($b.Args)"
+    # A raiz do pacote e a pasta da versao, que a limpeza apaga: a tarefa abre na pasta estavel.
+    Assert ($b.Dir -eq (Join-Path $HOME '.hangar')) "Tarefa do pacote fora de ~\.hangar: $($b.Dir)"
     $python = '"C:\Users\u\.hangar\versions\0.1.0.5\python\python.exe" -m app.main'
     Assert ($python -match $b.Padrao -and 'python.exe' -match $b.ExeProc) 'Pare-Servico nao acha o Python do pacote'
     Assert ('"C:\Users\u\.hangar\bin\hangar-launcher.exe" launch backend --log x' -match $b.Padrao -and 'hangar-launcher.exe' -match $b.ExeProc) 'Pare-Servico nao acha o lancador'

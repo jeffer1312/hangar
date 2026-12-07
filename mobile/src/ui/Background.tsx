@@ -6,7 +6,7 @@ import Svg, { Defs, Rect, RadialGradient, Stop } from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import { useAparencia } from '../stores/aparencia';
 import { toast } from './Toast';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { transparenciaDe } from '../theme/superficie';
 import { hasImageBackground } from '../theme/aplicarMaterial';
 import { misturar } from '../theme/paleta';

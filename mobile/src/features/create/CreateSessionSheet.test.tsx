@@ -205,8 +205,7 @@ vi.mock('@hangar/core', async (original) => ({
   placementSuggestionFor: calls.placement,
   placementRuleOfferFor: calls.ruleOffer,
 }));
-vi.mock('../../paraglide/messages', () => ({
-  codex_ui_account: () => 'codex_ui_account', codex_ui_login_error: () => 'codex_ui_login_error',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), codex_ui_account: () => 'codex_ui_account', codex_ui_login_error: () => 'codex_ui_login_error',
   codex_ui_prepare_error: () => 'codex_ui_prepare_error', codex_ui_unknown: () => 'codex_ui_unknown',
   codex_ui_abrindo_sessao: () => 'codex_ui_abrindo_sessao',
   criar_subagente: () => 'criar_subagente', criar_subagente_padrao: () => 'criar_subagente_padrao',
@@ -315,8 +314,7 @@ vi.mock('../../paraglide/messages', () => ({
     'mobile_create_antigravity_account mobile_antigravity_default_account mobile_antigravity_signed_in mobile_antigravity_login_unknown ' +
     'mobile_antigravity_accounts_error mobile_antigravity_sign_in_first mobile_antigravity_signed_out mobile_antigravity_terms_create_hint erro_agy_ausente ' +
     'mobile_antigravity_extra_headless_only'
-  ).split(' ').map((k) => [k, () => k])),
-}));
+  ).split(' ').map((k) => [k, () => k])) }));
 
 import { motivoCotaAntiga, type CotaContaResumo } from '@hangar/core';
 import { CreateSessionSheet } from './CreateSessionSheet';

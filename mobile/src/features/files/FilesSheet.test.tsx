@@ -99,15 +99,13 @@ vi.mock('./FileSearchBar', () => ({
 }));
 vi.mock('./FileViewer', () => ({ FileViewer: () => React.createElement('div', null, 'viewer') }));
 vi.mock('./FileEditor', () => ({ FileEditor: () => React.createElement('div', null, 'editor') }));
-vi.mock('../../paraglide/messages', () => ({
-  comum_carregando: () => 'Carregando…',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), comum_carregando: () => 'Carregando…',
   chat_servidor_removido: () => 'Servidor removido',
   comum_voltar: () => 'Voltar',
   arq_aba: () => 'Arquivos',
   arq_buscar: () => 'Buscar',
   arq_ver_arquivo: () => 'Arquivo',
-  arq_nada_mudou: () => 'Nada mudou',
-}));
+  arq_nada_mudou: () => 'Nada mudou' }));
 
 import FilesSheet from '../../../app/s/[server]/[name]/files';
 

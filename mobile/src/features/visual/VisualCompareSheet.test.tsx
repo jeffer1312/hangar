@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseVisualPair, visualImageSource, visualPath, visualPercent, visualSizeLabel, type Server, type VisualPair } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -179,5 +179,16 @@ describe('VisualTurnCard', () => {
   it('uma tela só usa o título no singular', () => {
     act(() => root.render(createElement(VisualTurnCard, { pairs: [first], serverId: 'srv', sessionName: 'sess', onOpen: vi.fn() })));
     expect(container.textContent).toContain(m.visual_card_title_one());
+    expect(button(m.visual_card_dismiss())).toBeUndefined();
+  });
+
+  it('botão dispensar chama onDismiss com os ids do cartão sem abrir a comparação', () => {
+    const onOpen = vi.fn();
+    const onDismiss = vi.fn();
+    act(() => root.render(createElement(VisualTurnCard, { pairs: [first, second], serverId: 'srv', sessionName: 'sess', onOpen, onDismiss })));
+    act(() => button(m.visual_card_dismiss())!.click());
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onDismiss).toHaveBeenCalledWith(['a', 'b']);
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });

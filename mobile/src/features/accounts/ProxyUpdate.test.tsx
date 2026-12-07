@@ -3,8 +3,8 @@ import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CliproxyInstall, CliproxyJob, Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
-import { overwriteGetLocale } from '../../paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { ProxyCard, useProxyUpdate } from './ProxyUpdate';
 
 const calls = vi.hoisted(() => ({ read: vi.fn(), update: vi.fn(), adopt: vi.fn(), alert: vi.fn(), connect: vi.fn() }));

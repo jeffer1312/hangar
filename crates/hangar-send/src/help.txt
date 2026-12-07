@@ -32,6 +32,9 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  com presença (online/offline); bloqueado em sessão compartilhada
   hangar-send --pedir-par <@conta> [--org <slug>] [nota...]  envia pedido de pareamento só
                                  leitura para um colega da empresa; o colega aceita pelo app
+  hangar-send --webhooks <list|create|pause|resume|rotate|delete|requests|clear|replay> [...]
+                                 gerencia webhooks pelo Hangar Connect e o inspetor local;
+                                 bloqueado em sessão compartilhada (--json para saída estruturada)
   hangar-send --close <sessao>       fecha OUTRA sessão, com ou sem terminal; servidor::sessao fecha noutra máquina
                                  (sai do grupo dela sem aviso). Nunca a própria.
   hangar-send --group <mensagem...>  AVISO pro grupo TODO de uma vez (marco: "terminei",
@@ -164,6 +167,13 @@ hangar-send --descricao "<texto>" [<sessao>]
                                  que o dono edita no cabeçalho. Vira uma linha só, até 160
                                  caracteres (mais que isso: erro description_too_long, nada
                                  muda); texto vazio ("") apaga. Só sessão desta máquina.
+hangar-send --continuar-em <máquina>
+                                 ESTA sessão continua noutra máquina do dono (id do peers.json),
+                                 a mesma da tool continue_on_machine: a mudança roda quando o
+                                 turno atual terminar e leva conversa, branch, commits locais e
+                                 mudanças não commitadas; lá a sessão tem o mesmo nome
+                                 (<máquina>::<sessao>). Aqui ela fecha; falhou, volta aqui como
+                                 estava. A rota recusa sessão de convidado e de orquestração.
 
 OUTRA CONTA: cada conta é um config dir próprio (~/.claude-<nome>), com skills/hooks symlinkados
 do ~/.claude e credenciais + transcritos separados. `hangar-conta --list` mostra as configuradas,

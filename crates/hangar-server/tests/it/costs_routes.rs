@@ -814,13 +814,19 @@ async fn failed_quote_returns_null_and_panicking_worker_fails_with_code() {
 #[tokio::test]
 async fn partial_commit_reader_panic_cannot_reuse_a_cached_success() {
     use common::costs::append;
-    use hangar_server::costs::{CacheKey, collect::{CollectError, Ready}, index::IndexError, report_costs::CostReport};
+    use hangar_server::costs::{collect::{CollectError, Ready}, index::IndexError, report_costs::CostReport};
     let h = Harness::new(true, false).await;
     h.ready().await;
     h.usage("/api/uso").await;
-    let key = CacheKey { data_version: h.collector.data_version(), pricing_generation: h.collector.pricing().generation(),
-        area_signature: h.collector.areas().signature().into(), labels: h.collector.labels_key(),
-        route: vec!["costs".into(), "all".into(), hangar_server::costs::py::LocalTs(chrono::Utc::now().timestamp_micros()).day()] };
+    let key = h.state.reports.keys().into_iter()
+        .find(|candidate| candidate.data_version == h.collector.data_version()
+            && candidate.pricing_generation == h.collector.pricing().generation()
+            && candidate.area_signature == h.collector.areas().signature()
+            && candidate.labels == h.collector.labels_key()
+            && candidate.route.len() == 3
+            && candidate.route[0] == "costs"
+            && candidate.route[1] == "all")
+        .expect("relatório de custos em cache após ready()");
     assert!(h.state.reports.get::<CostReport>(&key).is_some());
     let rollout = hangar_server::costs::collect::list_files(&h.base.join("codex/sessions"), |name| name.starts_with("rollout-") && name.ends_with(".jsonl"))[0].clone();
     append(&rollout, b"{}\n");

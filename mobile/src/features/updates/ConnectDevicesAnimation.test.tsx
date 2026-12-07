@@ -12,8 +12,8 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 (HTMLElement.prototype as HTMLElement & { measureInWindow?: unknown }).measureInWindow =
   (done: (x: number, y: number, w: number, h: number) => void) => done(0, 0, 340, 400);
 
-import * as m from '../../paraglide/messages';
-import { overwriteGetLocale } from '../../paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 import { ConnectDevicesAnimation, frameAt } from './ConnectDevicesAnimation';
 
 overwriteGetLocale(() => 'pt');

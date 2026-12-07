@@ -18,7 +18,7 @@ import { HeaderBack } from '../../ui/glassHeader';
 import { useSettingsColors } from '../config/colors';
 import { taskWeekdays } from './TaskRow';
 import { scheduledError } from './errors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const validations: Record<TaskValidation, () => string> = { name: m.scheduled_invalid_name, prompt: m.scheduled_invalid_prompt,
   days: m.scheduled_invalid_days, time: m.scheduled_invalid_time, interval: m.scheduled_invalid_interval,

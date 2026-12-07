@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { estilosDitado } from '@hangar/core';
 import type { Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { dictationStyleStore } from './ditadoEstiloStore';
 import { PillMenu } from '../pills/PillMenu';
 import { useDictationOrganization } from './dictationOrganization';

@@ -10,7 +10,7 @@ import { useSessions } from '../../stores/sessions';
 import { Screen } from '../../ui/Screen';
 import { onOrqLinkPress, OrqDocument } from './OrqDocument';
 import { Icon } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function useOrchestrationPanel(serverId: string, name: string, history = false) {
   const focused = useIsFocused();

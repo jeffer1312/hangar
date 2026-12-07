@@ -11,7 +11,7 @@ import { Pill } from '../config/PageHeader';
 import { useSettingsColors } from '../config/colors';
 import { InstallItems } from './InstallItems';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Quanto o "feito" fica na tela antes de sumir.
 const DONE_FOR = 4000;

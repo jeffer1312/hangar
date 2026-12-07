@@ -3,7 +3,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { UpdateAllCheck } from '@hangar/core';
 import { useSettingsColors } from '../config/colors';
 import { Icon } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type RowTone = 'busy' | 'waiting' | 'ok' | 'warn' | 'error';
 

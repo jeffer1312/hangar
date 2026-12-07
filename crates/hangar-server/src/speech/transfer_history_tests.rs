@@ -938,3 +938,113 @@ fn queued_rows_of_an_inline_transfer_hide_the_dossier_and_match_the_stripped_tra
     assert_eq!(texts, ["Antes da troca", "Rode os testes", "Outro pedido"]);
     assert_eq!(events.last().map(|e| e.id.as_str()), Some("queued-q2"));
 }
+
+#[test]
+fn machine_move_record_only_strips_the_envelope_and_never_adds_a_handoff_divider() {
+    use hangar_conversation_transfer::{MACHINE_MOVE_LIFE, Store, TransferPhase, TransferRecord};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let note = "<hangar-handoff-context kind=\"machine_move\" move_id=\"m\">\nVeio de outra máquina\n</hangar-handoff-context>";
+    let save = |id: &str, name: &str, provider: &str, key: &str| {
+        Store::new(home.join(".hangar/conversation-transfers"))
+            .save(&TransferRecord {
+                id: id.into(),
+                name: name.into(),
+                source_life: format!("{MACHINE_MOVE_LIFE}{id}"),
+                phase: TransferPhase::Complete,
+                source: None,
+                origin_meta: json!({"provider": provider, "key": key}),
+                destination_meta: Some(json!({"provider": provider, "key": key})),
+                boundary: None,
+                error_code: None,
+                inline_pending: None,
+            })
+            .unwrap();
+    };
+    let user = || ChatEvent { kind: ChatKind::UserMsg, id: "u1".into(), text: Some(format!("{note}\n\nContinue")), offset: Some(0), ..ChatEvent::default() };
+
+    // Claude com a conversa inteira: o /history do leitor comum só perde o envelope.
+    let claude_path = home.join("conversa.jsonl");
+    std::fs::write(&claude_path, b"{}\n").unwrap();
+    save("66666666-6666-4666-8666-666666666666", "sess-claude", "claude", "key-c");
+    let mut events = vec![user(), ChatEvent { kind: ChatKind::AssistantMsg, id: "a1".into(), text: Some("Ok".into()), offset: Some(10), ..ChatEvent::default() }];
+    assert!(insert_handoff_divider(home, "sess-claude", &claude_path, &mut events));
+    let texts: Vec<&str> = events.iter().filter_map(|e| e.text.as_deref()).collect();
+    assert_eq!(texts, ["Continue", "Ok"], "sem divisor de troca de agente");
+
+    // Pi ao vivo: achado pela sessão, não pelo nome do arquivo.
+    let pi_path = home.join("2026-12-06T10-00-00-000Z_abc.jsonl");
+    std::fs::write(&pi_path, b"{}\n").unwrap();
+    save("77777777-7777-4777-8777-777777777777", "sess-pi", "pi", "key-p");
+    let filter = LiveContext::new(home.into(), "sess-pi".into())
+        .with_lifecycle(Some("k:key-p".into()))
+        .filter(&pi_path)
+        .unwrap()
+        .expect("filtro da mudança de máquina");
+    assert!(filter.includes(b"{}\n", 0).unwrap());
+    let mut live = user();
+    filter.decorate(&mut live);
+    assert_eq!(live.text.as_deref(), Some("Continue"));
+
+    // Kimi: o registro sem origem não vira histórico composto de troca de agente.
+    let kimi_path = home.join("wire.jsonl");
+    std::fs::write(&kimi_path, b"").unwrap();
+    save("88888888-8888-4888-8888-888888888888", "sess-kimi", "kimi", "key-k");
+    let info = InternalInfo {
+        provider: "kimi".into(),
+        jsonl: Some(kimi_path),
+        session_key: "session_99999999-9999-4999-8999-999999999990".into(),
+        history: json!({}),
+        headless: false,
+        lifecycle_id: Some("k:key-k".into()),
+        cwd: None,
+    };
+    assert!(published_history(home, "sess-kimi", &info, 20).unwrap().is_none());
+}
+
+/// A mudança de máquina de uma vida antiga com o mesmo nome não vale para a sessão de agora.
+#[test]
+fn a_machine_move_of_another_life_with_the_name_is_not_this_session() {
+    use hangar_conversation_transfer::{MACHINE_MOVE_LIFE, Store, TransferPhase, TransferRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let path = home.join("session.jsonl");
+    std::fs::write(&path, b"{}\n").unwrap();
+    let id = "66666666-6666-4666-8666-666666666666";
+    Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {
+        id: id.into(), name: "chegou".into(), source_life: format!("{MACHINE_MOVE_LIFE}{id}"), phase: TransferPhase::Complete, source: None,
+        origin_meta: json!({"provider": "pi"}), destination_meta: Some(json!({"provider": "pi", "key": "key-velha"})),
+        boundary: None, error_code: None, inline_pending: None,
+    }).unwrap();
+    let other = LiveContext::new(home.to_owned(), "chegou".into()).with_lifecycle(Some("k:key-nova".into()));
+    assert!(other.filter(&path).unwrap().is_none(), "outra vida com o nome");
+    let same = LiveContext::new(home.to_owned(), "chegou".into()).with_lifecycle(Some("k:key-velha".into()));
+    assert!(same.filter(&path).unwrap().is_some());
+}
+
+#[test]
+fn live_context_keeps_the_absence_only_until_a_transfer_is_written() {
+    use hangar_conversation_transfer::{MACHINE_MOVE_LIFE, Store, TransferPhase, TransferRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let path = home.join("session.jsonl");
+    std::fs::write(&path, b"{}\n").unwrap();
+    let context = LiveContext::new(home.to_owned(), "chegou".into());
+    assert!(context.filter(&path).unwrap().is_none());
+    let id = "66666666-6666-4666-8666-666666666666";
+    Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {
+        id: id.into(),
+        name: "chegou".into(),
+        source_life: format!("{MACHINE_MOVE_LIFE}{id}"),
+        phase: TransferPhase::Complete,
+        source: None,
+        origin_meta: json!({"provider": "pi"}),
+        destination_meta: Some(json!({"provider": "pi", "key": "k"})),
+        boundary: None,
+        error_code: None,
+        inline_pending: Some("<hangar-handoff-context kind=\"machine_move\" move_id=\"m\">\nveio\n</hangar-handoff-context>".into()),
+    }).unwrap();
+    let filter = context.filter(&path).unwrap().expect("a gravação derruba a ausência guardada");
+    assert!(filter.strip_inline);
+}

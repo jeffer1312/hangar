@@ -21,6 +21,7 @@ use super::pairs::{self, ExternalPair};
 use super::store::{Kind, PeekError, Share};
 use super::tunnel::GUEST_PORT;
 use super::ShareState;
+use super::access_requests::Hold;
 use crate::session_write::{detail, json_response};
 use crate::groups::peers::PeerError;
 use crate::groups::local::{JoinRefusal, external_link_refusal, is_remote};
@@ -122,6 +123,10 @@ fn machine(app: &AppState) -> String { super::machine_name(&server_id(app)) }
 /// O nome da máquina pode ter espaço e acento; o outro lado só aceita o alfabeto de `valid_owner`.
 fn my_owner(app: &AppState) -> String { cut(&pairs::slug(&machine(app)), 40) }
 
+fn query_param(query: Option<String>, key: &str) -> Option<String> {
+    form_urlencoded::parse(query.unwrap_or_default().as_bytes()).find(|(k, _)| k == key).map(|(_, v)| v.into_owned())
+}
+
 fn leave_path(session: &str) -> String {
     format!("/api/pair?session={}", form_urlencoded::byte_serialize(session.as_bytes()).collect::<String>())
 }
@@ -221,6 +226,7 @@ async fn unlink_guarded(app: &AppState, local: &str, address: &str) {
 
 /// Registro de par e convite saem juntos; `false` = algum dos dois ficou no disco.
 fn drop_record(share: &ShareState, id: &str) -> bool {
+    share.access_requests.forget_root(id);
     guarded("remover o registro", share.pairs.remove(id)) & guarded("revogar o convite", share.store.revoke(id))
 }
 
@@ -398,6 +404,19 @@ async fn pair_access(State(st): St, Path(name): Path<String>, bytes: Bytes) -> R
     }
     if let Some(r) = failed { return r }
     if still.is_empty() { return respond(no_pair()) }
+    // O dono decidiu o nível: o pedido em aberto (ou a recusa de antes) deixa de valer.
+    for rec in &recs { share.access_requests.clear(&rec.share_id, &name); }
+    json_response(StatusCode::OK, json!({"ok": true}))
+}
+
+/// O "Recusar" do pedido de acesso completo que a máquina `alias` fez em `name`.
+async fn pair_access_decline(State(st): St, Path(name): Path<String>, bytes: Bytes) -> Response {
+    let (v, _) = match fields(&bytes, &[("alias", true, Some(40))], false) { Ok(v) => v, Err(r) => return r };
+    let recs = match pairs_reaching(&st.app, &st.owner.share, &name, &v[0]).await { Ok(r) => r, Err(r) => return respond(r) };
+    let declined = recs.iter().fold(false, |any, rec| st.owner.share.access_requests.decline(&rec.share_id, &name) || any);
+    if !declined {
+        return detail(StatusCode::NOT_FOUND, "pair_access_request_not_found", "não há pedido de acesso em aberto", json!({}));
+    }
     json_response(StatusCode::OK, json!({"ok": true}))
 }
 
@@ -415,8 +434,7 @@ async fn pairs_reaching(app: &AppState, share: &ShareState, session: &str, alias
 /// "Sair do pareamento" e "Desfazer par": acaba o par `alias::session` para o grupo todo e avisa o
 /// outro lado.
 async fn undo_pair(State(st): St, Path(alias): Path<String>, RawQuery(query): RawQuery) -> Response {
-    let session = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .find(|(k, _)| k == "session").map(|(_, v)| v.into_owned()).unwrap_or_default();
+    let session = query_param(query, "session").unwrap_or_default();
     let address = format!("{alias}::{session}");
     let share = &st.owner.share;
     let Some(rec) = share.pairs.by_address(&address) else { return respond(no_pair()) };
@@ -811,6 +829,7 @@ pub async fn session_died(app: Arc<AppState>, share: Arc<ShareState>, remote: Ar
     for rec in share.pairs.all() {
         if rec.local_session != name && file_stem(&rec.local_session) != name {
             guarded("revogar o acesso", share.store.ungrant(&rec.share_id, name));
+            share.access_requests.clear(&rec.share_id, name);
             continue;
         }
         drop_record(&share, &rec.share_id);
@@ -849,6 +868,7 @@ pub fn owner_pair_router(state: Arc<PairState>) -> Router {
         .route("/api/sessions/{name}/pair-invite", post(pair_invite))
         .route("/api/sessions/{name}/pair-accept", post(pair_accept))
         .route("/api/sessions/{name}/pair-access", post(pair_access))
+        .route("/api/sessions/{name}/pair-access-decline", post(pair_access_decline))
         .route("/api/external-pairs", get(list_pairs))
         .route("/api/external-pairs/send", post(external_send))
         .route("/api/external-pairs/{alias}", delete(undo_pair))
@@ -1107,14 +1127,60 @@ async fn pair_message(State(st): St, caller: Option<Extension<Caller>>, bytes: B
 }
 
 async fn pair_leave(State(st): St, caller: Option<Extension<Caller>>, RawQuery(query): RawQuery) -> Response {
-    let session = form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .find(|(k, _)| k == "session").map(|(_, v)| v.into_owned());
+    let session = query_param(query, "session");
     let share = &st.owner.share;
     let pair = match pair_of(share, caller.as_deref(), session.as_deref()) { Ok(s) => s, Err(r) => return respond(r) };
     match share.pairs.by_share(&pair.id) {
         Some(rec) => if let Err(r) = teardown(&st.app, share, &rec, true).await { return respond(r) },
-        None => if let Err(e) = share.store.revoke(&pair.id) { return io_failed(e) },
+        None => {
+            share.access_requests.forget_root(&pair.id);
+            if let Err(e) = share.store.revoke(&pair.id) { return io_failed(e) }
+        }
     }
+    json_response(StatusCode::OK, json!({"ok": true}))
+}
+
+/// A raiz do par que dá `session` a este token (o registro da própria sessão, cópia de `attach` incluída) e o
+/// nível dele; raiz que não é de um par vivo não aceita pedido.
+fn requested_root(share: &ShareState, caller: Option<&Caller>, session: &str) -> Result<(String, Kind), Refusal> {
+    let grant = caller.and_then(Caller::grant).ok_or_else(no_pair)?;
+    let guest = share.store.lookup_token(&grant.token).ok_or_else(no_pair)?;
+    let rec = guest.share_for(session).filter(|r| r.revoked_at.is_none()).ok_or_else(no_pair)?;
+    let root = rec.root_id().to_owned();
+    if share.pairs.by_share(&root).is_none() { return Err(no_pair()) }
+    Ok((root, rec.kind))
+}
+
+/// O pedido gravado ainda vale: o dono pode ter liberado (ou a sessão saído do par) entre a leitura e a gravação.
+fn still_asking(share: &ShareState, caller: Option<&Caller>, session: &str, root: &str) -> bool {
+    matches!(requested_root(share, caller, session), Ok((r, Kind::Pair)) if r == root)
+}
+
+/// O colega pede acesso completo à sessão que vê pelo par; quem decide é o dono, na lista dele.
+async fn access_request(State(st): St, caller: Option<Extension<Caller>>, bytes: Bytes) -> Response {
+    let (v, _) = match fields(&bytes, &[("session", true, Some(64))], false) { Ok(v) => v, Err(r) => return r };
+    let (root, kind) = match requested_root(&st.owner.share, caller.as_deref(), &v[0]) { Ok(r) => r, Err(r) => return respond(r) };
+    if kind == Kind::Share {
+        return detail(StatusCode::CONFLICT, "pair_access_already_full", "você já tem acesso completo a esta sessão", json!({}));
+    }
+    let requests = &st.owner.share.access_requests;
+    match requests.ask(&root, &v[0]) {
+        Ok(()) => {}
+        Err(Hold::Declined) => return detail(StatusCode::TOO_MANY_REQUESTS, "pair_access_recently_declined",
+            "o dono recusou há pouco; peça de novo daqui a alguns minutos", json!({})),
+        Err(Hold::TooSoon) => return detail(StatusCode::TOO_MANY_REQUESTS, "pair_access_request_too_soon",
+            "pedido feito agora há pouco; espere um minuto", json!({})),
+    }
+    let valid = still_asking(&st.owner.share, caller.as_deref(), &v[0], &root);
+    if !valid { requests.clear(&root, &v[0]); }
+    json_response(StatusCode::OK, json!({"ok": true, "access_request": if valid { json!("pending") } else { Value::Null }}))
+}
+
+/// O colega desiste do pedido.
+async fn access_request_cancel(State(st): St, caller: Option<Extension<Caller>>, RawQuery(query): RawQuery) -> Response {
+    let session = query_param(query, "session").unwrap_or_default();
+    let (root, _) = match requested_root(&st.owner.share, caller.as_deref(), &session) { Ok(r) => r, Err(r) => return respond(r) };
+    st.owner.share.access_requests.cancel(&root, &session);
     json_response(StatusCode::OK, json!({"ok": true}))
 }
 
@@ -1124,6 +1190,7 @@ pub fn guest_pair_router(state: Arc<PairState>) -> Router {
         .route("/api/pair/redeem", post(pair_redeem))
         .route("/api/pair/message", post(pair_message))
         .route("/api/pair", delete(pair_leave))
+        .route("/api/pair/access-request", post(access_request).delete(access_request_cancel))
         .with_state(state)
 }
 

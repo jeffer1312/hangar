@@ -15,8 +15,7 @@ vi.mock('../../ui/haptics', () => ({ haptic: { success: vi.fn(), error: vi.fn(),
 vi.mock('../usage/HomeUsageCard', () => ({
   TextTabs: ({ options, onChange }: { options: { v: string; label: string }[]; onChange: (v: string) => void }) =>
     options.map((o) => createElement('button', { key: o.v, 'aria-label': o.label, onClick: () => onChange(o.v) })) }));
-vi.mock('../../paraglide/messages', () => ({
-  comum_voltar: () => 'voltar', comum_cancelar: () => 'cancelar', native_folder_git_branch_title: () => 'titulo',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), comum_voltar: () => 'voltar', comum_cancelar: () => 'cancelar', native_folder_git_branch_title: () => 'titulo',
   native_folder_git_switch_tab: () => 'aba-trocar', native_folder_git_create_tab: () => 'aba-criar', native_folder_git_remote: () => 'remota',
   native_folder_git_current: () => 'atual', native_folder_git_name: () => 'nome', native_folder_git_checkout: () => 'trocar-para-ela',
   native_folder_git_create: () => 'criar', native_folder_git_base: () => 'base', native_folder_git_switch_anyway: () => 'trocar-mesmo',

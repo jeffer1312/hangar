@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `contagens-anonimas`: a linha da máquina passa de não respondida a ligada.
 const CYCLE = 6;

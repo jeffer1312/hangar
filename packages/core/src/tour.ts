@@ -101,6 +101,14 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'company', anchor: 'settings-company', need: 'none', screen: 'settings' },
   // O cartão de antes e depois parece só um resumo: a dica diz que tocar abre a comparação.
   { id: 'visual-card', anchor: 'visual-card', need: 'none', screen: 'chat' },
+  // O ícone de pessoas no topo só aparece com convite: a dica diz que o número vermelho espera resposta.
+  { id: 'company-invites', anchor: 'company-invites', need: 'none', screen: 'home' },
+  // O selo do par parece só um rótulo: ninguém adivinha que tocar troca o acesso.
+  { id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' },
+  // Webhooks pelo Hangar Connect: URL pública fixa para portas locais sem ngrok.
+  { id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' },
+  // Mudar de máquina mora no ⋯ da conversa: só aparece para quem tem outra máquina no app.
+  { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

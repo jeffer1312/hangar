@@ -91,8 +91,8 @@ vi.mock('@legendapp/list/react-native', () => ({ LegendList: ({ data, renderItem
   createElement('div', { 'data-virtual-list': true }, data.map((item) => createElement('div', { key: item.id }, renderItem({ item })))) }));
 
 import { configureLocale } from '@hangar/core';
-import { overwriteGetLocale } from '../../paraglide/runtime';
-import * as m from '../../paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 import ActivitySheet from '../../../app/s/[server]/[name]/activity';
 
 const workflow: WorkflowSummary = { runId: 'run-1', name: 'Revisão mobile', status: 'running', agentCount: 1, phaseCount: 0, totalTokens: 100, durationMs: 1000, startTime: 1, running: true };

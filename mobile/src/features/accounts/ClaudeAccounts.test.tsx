@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { accountDeletedNotice, type Credencial, type Server } from '@hangar/core';
 import { ClaudeAccountActions } from './ClaudeAccountActions';
 import { ClaudeAccountCreate } from './ClaudeAccountCreate';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { ClaudeAccountLogin } from './ClaudeAccountLogin';
 
 const calls = vi.hoisted(() => ({
@@ -37,8 +37,8 @@ vi.mock('../../ui/Sheet', () => ({
       createElement('button', { 'aria-label': 'dismiss-sheet', disabled: dismissible === false, onClick: () => { setVisible(false); onDismiss?.(); } }));
   }),
 }));
-vi.mock('../../paraglide/messages', async original => ({
-  ...await original<typeof import('../../paraglide/messages')>(),
+vi.mock('@hangar/core/src/paraglide/messages', async original => ({
+  ...await original<typeof import('@hangar/core/src/paraglide/messages')>(),
   mobile_accounts_claude_invalid_url: () => 'Link de autorização inválido.',
   mobile_accounts_claude_invalid_code: () => 'Código inválido.',
 }));
@@ -80,8 +80,12 @@ async function unmount(root: ReturnType<typeof createRoot>) {
   roots.splice(roots.indexOf(root), 1);
   await act(async () => root.unmount());
 }
+const FIXED_NOW_MS = Date.parse('2026-06-15T12:00:00Z');
+const FIXED_NOW_S = FIXED_NOW_MS / 1000;
+
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.setSystemTime(FIXED_NOW_MS);
   for (const fn of Object.values(calls)) if (typeof fn === 'function' && 'mockReset' in fn) fn.mockReset();
   calls.foreground = undefined;
   calls.start.mockResolvedValue({ ok: true }); calls.read.mockResolvedValue(waiting);
@@ -159,13 +163,13 @@ describe('ClaudeAccountActions', () => {
   it('login expirado oferece renovar em vez de sair e abre o label natural', async () => {
     const { root, container } = mount();
     await act(async () => root.render(createElement(ClaudeAccountActions, { server, credential: { ...credential,
-      login: { estado: 'ok', loggedIn: true, refreshExpiresAt: Date.now() / 1000 - 1 } }, onChanged: vi.fn() })));
+      login: { estado: 'ok', loggedIn: true, refreshExpiresAt: FIXED_NOW_S - 1 } }, onChanged: vi.fn() })));
     expect([...container.querySelectorAll('button')].some(b => b.textContent === m.contas_sair())).toBe(false);
     await click(container, m.contas_renovar_login());
     expect(calls.start).toHaveBeenCalledWith(server, 'Natural');
   });
 
-  it.each([undefined, Date.now() / 1000 + 86400])('cota expirada permite renovar com prazo de refresh %s sem exigir logout', async refreshExpiresAt => {
+  it.each([undefined, FIXED_NOW_S + 86400])('cota expirada permite renovar com prazo de refresh %s sem exigir logout', async refreshExpiresAt => {
     const { root, container } = mount();
     await act(async () => root.render(createElement(ClaudeAccountActions, { server, credential: { ...credential,
       login: { estado: 'ok', loggedIn: true, refreshExpiresAt }, cota: { estado: 'expirada', janelas: [] } }, onChanged: vi.fn() })));

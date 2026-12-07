@@ -2,7 +2,6 @@ import { baseOf, configureApi, configureLocale, definirArmazem } from '@hangar/c
 import Constants from 'expo-constants';
 import { getLocales } from 'expo-localization';
 import { Dimensions } from 'react-native';
-import { overwriteGetLocale } from '../paraglide/runtime';
 import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
 import { configureBootSnapshotStorage, setPairNotice } from '../stores/sessions';
@@ -31,7 +30,7 @@ export function configureCore() {
     removeItem: (key) => { prefs.remove(key); },
   });
   configureBootSnapshotStorage(prefs);
-  // uma fonte só: o mesmo getLocale alimenta o runtime do core e o do paraglide mobile.
+  // O app usa o runtime do paraglide do core: configureLocale vale para as mensagens dos dois.
   // Escolha manual em Configurações vence o idioma do aparelho; `system` volta a segui-lo.
   const locale = (): 'pt' | 'en' => {
     const escolhido = useAparencia.getState().idioma;
@@ -65,7 +64,6 @@ export function configureCore() {
   void loadDeviceId();
   setPairNotice((text) => toast.aviso(text));
   configureLocale({ getLocale: locale });
-  overwriteGetLocale(locale);
   installHttpFetch();
   installDemoFetch();
   iniciarDiag(() => {

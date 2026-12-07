@@ -11,7 +11,7 @@ import { toast } from '../../ui/Toast';
 import { useSettingsColors } from '../config/colors';
 import { panelShortcuts } from '../shortcuts/panelShortcuts';
 import { ShortcutIcon, NATIVE_ICON, NATIVE_LABEL } from '../shortcuts/ShortcutIcon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function ActionsGrid({ serverId, name }: { serverId: string; name: string }) {
   const router = useRouter();

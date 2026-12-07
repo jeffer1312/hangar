@@ -9,7 +9,7 @@ import { useAparencia, type Idioma } from '../../src/stores/aparencia';
 import { toast } from '../../src/ui/Toast';
 import type { GroupBy } from '@hangar/core';
 import type { SessionOrder } from '../../src/features/sessions/manualOrder';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Tema e "O que entra no pensamento" moram na Aparência, como no desktop Rust.
 export default function Geral() {

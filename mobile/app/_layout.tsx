@@ -20,9 +20,9 @@ import { aplicarMaterial } from '../src/theme/aplicarMaterial';
 import { Toaster, toast } from '../src/ui/Toast';
 import { applyOrientationLock } from '../src/features/tablet/orientationLock';
 import { setFatalErrorRoute, takeFatalErrorNotice } from '../src/net/fatalErrors';
-import * as m from '../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied, useNotificationNavigation } from '../src/features/push/expoPush';
-import { getLocale } from '../src/paraglide/runtime';
+import { getLocale } from '@hangar/core/src/paraglide/runtime';
 import { autoReportUnanswered, registrarDiag, telemetryUnanswered } from '@hangar/core';
 import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
@@ -266,6 +266,7 @@ export default function Layout() {
             ? { presentation: 'card', headerShown: true }
             : sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/account" options={sheetOptions} />
+          <Stack.Screen name="s/[server]/[name]/machine-move" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/terminal" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/attachments" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/codex-limits" options={sheetOptions} />

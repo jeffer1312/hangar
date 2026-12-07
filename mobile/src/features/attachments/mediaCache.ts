@@ -4,7 +4,7 @@ import { startActivityAsync } from 'expo-intent-launcher';
 import * as Sharing from 'expo-sharing';
 import { createMMKV } from 'react-native-mmkv';
 import { fileKind, registrarDiag } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { downloadedVersion, keptIsCurrent, type KeptVersion } from './attachmentUrls';
 
 const FLAG_GRANT_READ_URI_PERMISSION = 1;

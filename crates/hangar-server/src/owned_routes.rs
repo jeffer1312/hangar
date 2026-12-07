@@ -190,6 +190,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::reviews::matches(method, path)
         || crate::dream::routes::matches(method, path)
         || crate::computer_control::matches(method, path)
+        || crate::webhooks::matches(method, path)
+        || crate::machine_move::matches(method, path)
 }
 
 /// Convites e par externo do dono (`share::owner_routes`, `share::pair_routes`).
@@ -197,7 +199,7 @@ fn share_route(method: &Method, path: &str) -> bool {
     let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);
     match method.as_str() {
         "GET" => matches!(path, "/api/share/prereqs" | "/api/external-pairs") || tail == Some("share"),
-        "POST" => path == "/api/external-pairs/send" || matches!(tail, Some("share" | "pair-invite" | "pair-accept" | "pair-access")),
+        "POST" => path == "/api/external-pairs/send" || matches!(tail, Some("share" | "pair-invite" | "pair-accept" | "pair-access" | "pair-access-decline")),
         "DELETE" => tail.is_some_and(|t| t == "share" || t.strip_prefix("share/").is_some_and(|id| !id.is_empty() && !id.contains('/')))
             || path.strip_prefix("/api/external-pairs/").is_some_and(|alias| !alias.is_empty() && !alias.contains('/')),
         _ => false,

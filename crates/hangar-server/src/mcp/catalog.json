@@ -956,15 +956,21 @@
  },
  {
   "name": "visual_check",
-  "description": "Prints de antes e depois de uma tela do navegador desta sessão, com a diferença de pixels. `state` `before`: antes de mudar o front, tira o print da página aberta (ou abre `url` e tira); chame uma vez por tela. `state` `after`: com a mudança feita, recarrega cada tela do antes (ou só `url`), tira o print no mesmo tamanho e rolagem e devolve quanto da tela mudou e a imagem da diferença (rosa = pixels mudados, caixas = regiões) para conferir se mudou só onde devia. Os pares aparecem na conversa e no painel do app. Em sessão Claude o par sai sozinho no turno que edita com página local aberta; use esta tool sem navegador aberto, para várias telas ou em outros agentes. `sessao`: só para a assistente de voz, que não é sessão: a sessão em nome de quem agir; quem é sessão age sempre como ela mesma.",
+  "description": "Antes de mudar um front, compare a tela antes e depois com diff de pixels. Chame `state=\"before\"` ANTES da edição (abre `url` se não houver navegador aberto; repita para cada tela) e `state=\"after\"` DEPOIS: recarrega cada tela na mesma rolagem e devolve o percentual mudado e `diff.png` (rosa = pixels mudados, caixas = regiões) para conferir regressão visual. Como `after` recarrega a página e restaura só a rolagem, serve para telas/URLs que sobrevivem ao reload (para estados transitórios como modais, use `browser` `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, editar sem chamar `visual_check` tira o par automaticamente no fim do turno; use esta tool para abrir a URL antes, comparar várias telas ou em outros agentes. `sessao`: só para a assistente de voz.",
   "inputSchema": {
    "properties": {
     "state": {
+     "description": "`before`: captura antes de editar o front; `after`: recarrega, compara e devolve o diff.",
+     "enum": [
+      "before",
+      "after"
+     ],
      "title": "State",
      "type": "string"
     },
     "url": {
      "default": null,
+     "description": "URL da tela (opcional: abre ou navega no `before`; filtra qual tela comparar no `after`).",
      "title": "Url",
      "anyOf": [
       {
@@ -1910,6 +1916,204 @@
   "outputSchema": {
    "additionalProperties": true,
    "title": "org_pair_requestDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "webhooks",
+  "description": "Gerencia pontes de webhook pelo Hangar Connect (URL pública fixa que repassa HTTP para uma porta local, com inspetor em memória e reenvio). Só funciona em sessões privadas do dono (recusa sessões compartilhadas). Ações: list, create, update, pause, resume, rotate, delete, requests, clear, replay.",
+  "inputSchema": {
+   "properties": {
+    "action": {
+     "enum": [
+      "list",
+      "create",
+      "update",
+      "pause",
+      "resume",
+      "rotate",
+      "delete",
+      "requests",
+      "clear",
+      "replay"
+     ],
+     "title": "Action",
+     "type": "string"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Id"
+    },
+    "name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Name"
+    },
+    "port": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Port"
+    },
+    "target_path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Target Path"
+    },
+    "scope": {
+     "anyOf": [
+      {
+       "enum": [
+        "machine",
+        "session"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Scope"
+    },
+    "allowed_methods": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Allowed Methods"
+    },
+    "rate_limit_per_min": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Rate Limit Per Min"
+    },
+    "max_body_bytes": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Body Bytes"
+    },
+    "allowed_ips": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Allowed Ips"
+    },
+    "limit": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Limit"
+    },
+    "request_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Request Id"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "title": "webhooksArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "webhooksDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "continue_on_machine",
+  "description": "Esta sessão continua noutra máquina do dono (`machine`: o id da máquina, como em `servidor::sessao` da tool `sessions`): conversa, branch, commits locais e mudanças não commitadas vão juntos, e lá a sessão tem o mesmo nome. A mudança roda quando o turno atual terminar, sem pergunta; aqui a sessão fecha. Falhando, ela volta aqui como estava e o aviso diz a etapa. Recusa sessão de convidado, de orquestração e sessão compartilhada (convite, par de fora). Mesma rota do `hangar-send --continuar-em`.",
+  "inputSchema": {
+   "properties": {
+    "machine": {
+     "title": "Machine",
+     "type": "string"
+    }
+   },
+   "required": [
+    "machine"
+   ],
+   "title": "continue_on_machineArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "continue_on_machineDictOutput",
    "type": "object"
   }
  }

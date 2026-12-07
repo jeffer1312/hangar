@@ -1,6 +1,6 @@
 import { fetchSessionsForServer, type ReviewDetail, type ReviewThread, type Server } from '@hangar/core';
 import { resolveDraftTranscript, writeDraft } from '../../stores/drafts';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function reviewThreadPrompt(detail: ReviewDetail, threads: ReviewThread[]): string {
   const number = `${detail.provider === 'gitlab' ? '!' : '#'}${detail.number}`;

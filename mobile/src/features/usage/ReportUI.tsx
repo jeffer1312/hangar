@@ -15,7 +15,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
 import type { ReportPart } from './useReports';
 import { compactTokens } from './costs-model';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { RADIUS, SPACE } from '../../theme/scale';
 
 export const useUsagePreferences = create(() => ({ period: '30d', off: [] as string[] }));

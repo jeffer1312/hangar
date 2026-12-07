@@ -10,7 +10,7 @@ import { SwipeCompare, useSwipeDivider } from '../workReview/CompareCurtain';
 import { VISUAL_CARD_THUMB, VisualCardFrame, VisualPairRow, VisualThumb, visualCardTitle } from '../visual/VisualCard';
 import { VisualDiffStat, VisualModePicker, VisualOnion, VisualSideBySide, VisualSizes, type VisualMode } from '../visual/VisualCompareSheet';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // O cartão do fim do turno abre a comparação, que passa pelos quatro modos.
 const OPEN = 2.4;

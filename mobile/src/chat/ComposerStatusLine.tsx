@@ -11,7 +11,7 @@ import { UsageSheet } from './UsageSheet';
 import { composerStatus, fitComposerItems } from './usage';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { useAgyUsageWindows } from './useAgyUsageWindows';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 interface Props {
   serverId: string;

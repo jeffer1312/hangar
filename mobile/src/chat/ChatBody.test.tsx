@@ -155,6 +155,10 @@ vi.mock('./PluginUi', () => ({ PluginUi: () => null }));
 vi.mock('../features/vault/VaultRequests', () => ({ SessionVaultRequests: () => null, VaultRequestSheet: () => null }));
 vi.mock('../features/integrations/IntegrationRequests', () => ({ SessionIntegrationRequests: () => null, IntegrationRequestSheet: () => null }));
 vi.mock('../features/whatsapp/OutboxRequests', () => ({ SessionOutboxRequests: () => null, OutboxRequestSheet: () => null }));
+vi.mock('../features/pair/PairAccess', () => ({
+  PairAccessChips: () => null, PairAccessRequestBanner: () => null, PairAccessNotices: () => null,
+  PairGuestCard: ({ fallback }: { fallback: unknown }) => fallback,
+}));
 vi.mock('./OptionButtons', () => ({ OptionButtons: () => null }));
 vi.mock('./PendingPlan', () => ({ PendingPlan: () => null }));
 vi.mock('./SessionPickerSheet', () => ({ SessionPickerSheet: () => null }));
@@ -170,7 +174,7 @@ vi.mock('./ChatBody', async (original) => {
 
 import ChatScreen from '../../app/s/[server]/[name]/index';
 import { ChatBody } from './ChatBody';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useTabletPrefs } from '../stores/tabletPrefs';
 import Layout from '../../app/_layout';
 

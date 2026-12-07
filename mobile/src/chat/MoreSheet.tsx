@@ -5,12 +5,14 @@ import { useRouter } from 'expo-router';
 import { Sheet } from '../ui/Sheet';
 import { PortsSheet } from './PortsSheet';
 import { Icon, type IconName } from '../ui/Icon';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../theme/superficie';
 import { isEmptyBand } from '@hangar/core';
 import { chatStore } from '../stores/chat';
 import { useMods } from '../stores/mods';
+import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
+import { moveMachines } from '../features/machineMove/machines';
 
 interface Props {
   open: boolean;
@@ -49,6 +51,9 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
   // `null` até o primeiro toque: a folha das portas só monta quando é aberta.
   const [portsOpen, setPortsOpen] = useState<boolean | null>(null);
   const canShare = useServers(s => s.servers.some(server => server.id === serverId && !server.invite && !server.removed));
+  // Precisa de outra máquina do dono no app; mudança em curso não pede outra.
+  const otherMachine = useServers(s => moveMachines(s.servers).length > 1);
+  const moving = useSessions(s => !!s.rows.find(r => r.serverId === serverId && r.name === name)?.handoff);
   const chat = chatStore(serverId, name);
   const surface = chat.use(s => s.pluginUi);
   const dead = chat.use(s => s.stateEvent?.state === 'dead');
@@ -97,6 +102,7 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
     ...(orq ? [] : [{ icon: 'Paperclip' as IconName, label: m.media_title(), sub: m.more_fotos_videos_arquivos(), route: 'attachments' }]),
     ...(provider === 'codex' ? [{ icon: 'Gauge' as IconName, label: m.codex_limites_titulo(), sub: m.ctx_limites(), route: 'codex-limits' }] : []),
     ...(!orq && canShare && provider === 'claude' ? [{ icon: 'RefreshCw' as IconName, label: m.bastao_menu(), sub: m.conta_mesma_conversa_sub(), route: 'account' }] : []),
+    ...(!orq && canShare && otherMachine && !dead && !moving ? [{ icon: 'Laptop' as IconName, label: m.machine_move_menu(), sub: m.machine_move_menu_sub(), route: 'machine-move' }] : []),
     { icon: 'Flag', label: m.bastao_dossie_titulo(), sub: m.bastao_dossie_sub(), route: 'bastao' },
   ];
 

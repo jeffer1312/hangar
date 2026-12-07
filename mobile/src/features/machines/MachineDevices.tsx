@@ -6,7 +6,7 @@ import { approveDevice, readDevices, removeDevice, type LocalDevice } from './ap
 import { MachineGroup, MachineHelp, MachineRow } from './MachineRows';
 import { Notice, useMachineAction } from './parts';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /**
  * Aparelhos que entraram só nesta máquina: aprovados nela sem a conta do Connect e pedidos de app antigo. Os que

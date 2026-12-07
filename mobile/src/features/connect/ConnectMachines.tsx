@@ -23,7 +23,7 @@ import { TourAnchor } from '../tour/TourAnchor';
 import { LoginSubmit } from '../login/LoginFields';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const DEVICES_REFRESH_MS = 10_000;
 const EMAIL_BANNER_KEY = 'cp_connect_email_banner_v1:';

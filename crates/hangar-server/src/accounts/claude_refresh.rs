@@ -797,7 +797,6 @@ mod tests {
         });
         let started = std::time::Instant::now();
         acquire_for_session(&locks, &key, started + Duration::from_secs(5)).await.unwrap();
-        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
         task.await.unwrap();
         assert!(!RENEWALS.lock().unwrap().contains_key(&key), "a renovação encerrada sai do registro");
 

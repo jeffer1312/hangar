@@ -487,7 +487,7 @@ mod refresh {
         let expected = String::from_utf8(recorte()).unwrap().replace("\r\n", "\n");
         assert_eq!(String::from_utf8(written).unwrap(), expected, "o recorte do recorte sai byte a byte igual");
         assert_eq!(lines[0], format!("80 entradas -> {}", root.path().join(SNAPSHOT_PATH).display()));
-        assert_eq!(SNAPSHOT_PATH, "crates/hangar-server/data/pricing_data.json", "o snapshot mora no crate, fora do backend/");
+        assert_eq!(SNAPSHOT_PATH, "crates/hangar-costs/data/pricing_data.json", "o snapshot mora no crate, fora do backend/");
         assert!(!root.path().join("backend").exists(), "nada é gravado na backend/");
         // A versão do Python vira o mesmo texto pelo leitor do snapshot.
         assert_eq!(versioned_text(&serde_json::from_str(&python).unwrap()), python);
@@ -500,7 +500,7 @@ mod refresh {
             let fake = fake(mode).await;
             let root = repo_root();
             assert!(write_snapshot(root.path(), &fake.url).await.is_err());
-            assert_eq!(files_under(root.path()), ["crates/hangar-server/data", "crates/hangar-server/tests/it/fixtures/pricing"].map(String::from));
+            assert_eq!(files_under(root.path()), ["crates/hangar-costs/data", "crates/hangar-server/tests/it/fixtures/pricing"].map(String::from));
         }
     }
 
@@ -510,7 +510,7 @@ mod refresh {
         let fake = fake(Mode::Strict).await;
         let root = tempfile::tempdir().unwrap();
         let error = write_snapshot(root.path(), &fake.url).await.unwrap_err();
-        assert!(error.contains("hangar-server/data"), "{error}");
+        assert!(error.contains("hangar-costs/data"), "{error}");
         assert!(std::fs::read_dir(root.path()).unwrap().next().is_none(), "nenhuma pasta criada");
         assert!(fake.seen.lock().unwrap().is_empty(), "nada baixado");
     }
@@ -546,7 +546,7 @@ mod refresh {
     /// Raiz com as duas pastas que o snapshot regrava, vazias.
     fn repo_root() -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
-        for dir in ["crates/hangar-server/data", "crates/hangar-server/tests/it/fixtures/pricing"] { std::fs::create_dir_all(root.path().join(dir)).unwrap(); }
+        for dir in ["crates/hangar-costs/data", "crates/hangar-server/tests/it/fixtures/pricing"] { std::fs::create_dir_all(root.path().join(dir)).unwrap(); }
         root
     }
 

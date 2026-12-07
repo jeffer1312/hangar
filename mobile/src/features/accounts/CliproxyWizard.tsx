@@ -17,7 +17,7 @@ import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
 import { InstallItems } from './InstallItems';
 import { confirmRestart, failureText, handoverText } from './ProxyUpdate';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export { InstallItems };
 

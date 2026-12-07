@@ -7,7 +7,7 @@ import { Icon } from '../../ui/Icon';
 import { Sheet } from '../../ui/Sheet';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const FILTER_LABEL: Record<AccountFilter, () => string> = {
   all: m.accounts_list_filter_all,

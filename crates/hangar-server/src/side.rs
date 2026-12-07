@@ -156,21 +156,15 @@ const LATEST: [&str; 10] = ["state", "suggest", "ask_question", "stats", "previe
 const ASK_QUESTION: usize = 2;
 const PLUGIN_UI: usize = 7;
 /// Mesmos tetos do Python (`plugin_bridge.TOASTS_KEPT`, `TOAST_MAX_MS`).
-pub(crate) const TOASTS_KEPT: usize = 20;
+pub(crate) use hangar_mods::{TOAST_MAX_MS, TOASTS_KEPT, remaining_ms};
 /// Bolhas da fila que o retrato guarda para quem abre o chat depois; acima disso sai a confirmada mais velha.
 const QUEUE_KEPT: usize = 32;
 /// Ids apagados lembrados para recusar um quadro atrasado deles.
 // Um único corte pode retirar toda a fila; seus quadros antigos ainda podem chegar do produtor.
 const RETIRED_KEPT: usize = crate::runtime::queue::CAP;
-pub(crate) const TOAST_MAX_MS: f64 = 5.0 * 60.0 * 1000.0;
 /// Páginas publicadas que quem abre a conversa depois recebe: o `tool_result` delas só chega ao transcript
 /// quando o script do agente que as publicou termina.
 const PAGES_KEPT: usize = 8;
-/// Tempo que resta a um aviso: o 0 seria "sem prazo" para o app, então quem está no último
-/// milissegundo ainda leva 1.
-pub(crate) fn remaining_ms(until: Instant, now: Instant) -> u64 {
-    (until.saturating_duration_since(now).as_millis() as u64).max(1)
-}
 /// O `plugin_ui` `now` só com o que mudou desde `prev`: a faixa sai só quando muda (ausente vale nula, como
 /// na vista inteira), e o painel igual ao de mesmo id em `prev` vira `{id, same: true}`. O app junta com a
 /// vista que já tem. Painel sem id, ou com id repetido em `prev`, vai inteiro.
@@ -478,7 +472,7 @@ impl From<Bytes> for Queued {
 }
 
 fn transfer_context(ctx:&SideCtx,name:&str,binding:&Binding)->Option<crate::speech::history::transfer_history::LiveContext> {
-    if !matches!(binding.provider,Provider::Codex | Provider::Claude | Provider::Antigravity | Provider::Kimi) {return None;}
+    if !crate::speech::history::transfer_history::is_agent(binding.provider) {return None;}
     let runtime=ctx.runtime.get()?;
     Some(
         crate::speech::history::transfer_history::LiveContext::new(runtime.codex_environment().home, name.into())
@@ -1278,6 +1272,21 @@ pub struct WeakHubs(Weak<HubMap>, Weak<crate::plugin::sources::RateStore>, Weak<
 impl WeakHubs {
     pub fn upgrade(&self) -> Option<Hubs> {
         Some(Hubs(self.0.upgrade()?, self.1.upgrade()?, self.2.upgrade()?))
+    }
+}
+
+impl hangar_mods::ModsDelivery for WeakHubs {
+    fn deliver_mods(&self, name: &str, event: &str, data: &str) {
+        if let Some(hubs) = self.upgrade() { hubs.deliver_mods(name, event, data); }
+    }
+    fn deliver_external_mods(&self, name: &str, event: &str, data: &str) {
+        if let Some(hubs) = self.upgrade() { hubs.deliver_external_mods(name, event, data); }
+    }
+    fn deliver_external_ui(&self, name: &str, with_native: &str, ext_only: &str) {
+        if let Some(hubs) = self.upgrade() { hubs.deliver_external_ui(name, with_native, ext_only); }
+    }
+    fn forget_mods(&self, name: &str, replacement_ui: &str) {
+        if let Some(hubs) = self.upgrade() { hubs.forget_mods(name, replacement_ui); }
     }
 }
 

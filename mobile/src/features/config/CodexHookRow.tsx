@@ -2,7 +2,7 @@ import { Switch, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { CodexHook } from '@hangar/core';
 import { useSettingsColors } from './colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const MOMENT: Record<string, () => string> = {
   PreToolUse: m.harness_codex_hook_before_tool, PostToolUse: m.harness_codex_hook_after_tool, Stop: m.harness_codex_hook_turn_end,

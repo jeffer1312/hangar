@@ -77,9 +77,12 @@ export const INVITE_GLOBAL_PATHS: readonly string[] = [
 ];
 export const INVITE_GLOBAL_PREFIXES: readonly string[] = ['/api/tts/audio/'];
 
+// Pedido de acesso completo do par (POST e DELETE): a única rota do par que a porta do convidado atende.
+const INVITE_PAIR_ACCESS_REQUEST = '/api/pair/access-request';
+
 export function inviteAllows(path: string): boolean {
   const p = path.split('?')[0];
-  return p === '/api/sessions' || p.startsWith('/api/sessions/') || p.startsWith('/api/guest/')
+  return p === '/api/sessions' || p === INVITE_PAIR_ACCESS_REQUEST || p.startsWith('/api/sessions/') || p.startsWith('/api/guest/')
     || INVITE_GLOBAL_PATHS.includes(p) || INVITE_GLOBAL_PREFIXES.some((x) => p.startsWith(x));
 }
 

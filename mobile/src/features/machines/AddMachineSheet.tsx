@@ -10,7 +10,7 @@ import { useSettingsColors } from '../config/colors';
 import { discover, ensureActive, normalizeUrl, readIdentifier, reason, registerBoth, tailscaleFailure, type Directions, type Discovered } from './api';
 import { DirectionsNotice, Field, MachineSheet, Notice, styles, useMachineAction } from './parts';
 import { discoverSavedMachines } from './importMachines';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Added = { warnings: string[]; directions?: Directions; registered: boolean };
 export function AddMachineSheet({ owner, onClose, onQr }: { owner: Server | null; onClose: () => void; onQr: () => void }) {

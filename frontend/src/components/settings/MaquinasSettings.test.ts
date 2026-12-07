@@ -1200,19 +1200,22 @@ describe('MaquinasSettings — atualizar o servidor escolhido', () => {
   }
 
   it('reinício Windows confirma a tentativa quando o pid do motor difere', async () => {
-    vi.useFakeTimers();
-    let reads = 0;
-    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url === 'http://b/api/atualizacao/reiniciar') return json({ ok: true, pid: 42, request_id: 'restart-a' });
-      if (url === 'http://b/api/atualizacao') return json({ estado: {
-        fase: 'pronto', pid: 88, request_id: reads++ ? 'restart-a' : 'restart-old', ok: true,
-      } });
-      return json({}, 404);
-    }));
-    authMock.listServers.mockReturnValue([SRV, OUTRO]);
-    const el = document.createElement('div'); document.body.appendChild(el);
-    const comp = mount(MaquinasSettings, { target: el, props: { resolvedServer: OUTRO, apiTarget: OUTRO, onLogout: vi.fn() } });
+    let comp: ReturnType<typeof mount> | null = null;
+    const el = document.createElement('div');
     try {
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-09-28T10:00:00Z'));
+      let reads = 0;
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (url === 'http://b/api/atualizacao/reiniciar') return json({ ok: true, pid: 42, request_id: 'restart-a' });
+        if (url === 'http://b/api/atualizacao') return json({ estado: {
+          fase: 'pronto', pid: 88, request_id: reads++ ? 'restart-a' : 'restart-old', ok: true,
+        } });
+        return json({}, 404);
+      }));
+      authMock.listServers.mockReturnValue([SRV, OUTRO]);
+      document.body.appendChild(el);
+      comp = mount(MaquinasSettings, { target: el, props: { resolvedServer: OUTRO, apiTarget: OUTRO, onLogout: vi.fn() } });
       await andar(0); el.querySelector<HTMLElement>('.sv-este')!.click(); await andar(0);
       [...document.querySelectorAll<HTMLButtonElement>('.sd-dialogo button')]
         .find((b) => b.textContent?.trim() === m.maquinas_servico_reiniciar())!.click();
@@ -1221,7 +1224,7 @@ describe('MaquinasSettings — atualizar o servidor escolhido', () => {
       await andar(2000);
       expect(document.body.textContent).not.toContain(m.maquinas_servico_aguardando());
       expect(document.body.textContent).toContain(m.maquinas_servico_reiniciado({ hora: new Date().toLocaleTimeString() }));
-    } finally { unmount(comp as never); el.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); }
+    } finally { if (comp) unmount(comp as never); el.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); }
   });
 
   it('confirma, chama o iniciar do servidor escolhido com o token dele, mostra a etapa e o resultado', async () => {

@@ -5,7 +5,7 @@ import { applyCodexContext, applyToOwnServers, codexOpcoes, machineLabel, ownUpd
   type ApplyResult, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const STATUS_TEXT: Record<ApplyResult['status'], (error?: string) => string> = {
   ok: () => m.tags_apply_ok(),

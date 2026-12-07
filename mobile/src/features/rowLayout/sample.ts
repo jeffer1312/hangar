@@ -1,5 +1,5 @@
 import { pieceHasData, ROW_PIECES, type AggSession } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Sessão de exemplo da prévia (sem nenhuma aberta) e da animação da novidade. */
 export function sampleRowSession(color: string): AggSession {

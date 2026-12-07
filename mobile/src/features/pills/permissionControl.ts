@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { KIMI_PERMISSION_MODES, getCodexModels, getPermissionModes, setCodexMode, setPermissionMode } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Ordem do segmentado, do mais cauteloso ao mais solto.
 const CLAUDE_MODES = ['manual', 'auto', 'acceptEdits', 'plan', 'bypassPermissions', 'dontAsk'];

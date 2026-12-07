@@ -3,7 +3,7 @@ import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown';
 import { codeLabel, contextRefLabel, parseContextRefs, type ContextRef, type QuoteRef } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../ui/Icon';
 import { mkMutedMarkdownStyle } from './AssistantBubble';
 

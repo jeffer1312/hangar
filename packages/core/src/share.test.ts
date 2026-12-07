@@ -79,12 +79,16 @@ describe('inviteAllows', () => {
     expect(inviteAllows('/api/guest/redeem')).toBe(true);
     expect(inviteAllows('/api/model-options?x=1')).toBe(true);
     expect(inviteAllows('/api/tts/audio/abc123')).toBe(true);
+    expect(inviteAllows('/api/pair/access-request')).toBe(true);
+    expect(inviteAllows('/api/pair/access-request?session=h')).toBe(true);
   });
   it('barra rotas do servidor inteiro, inclusive /api/config', () => {
     expect(inviteAllows('/api/config')).toBe(false);
     expect(inviteAllows('/api/atualizacao')).toBe(false);
     expect(inviteAllows('/api/cotas')).toBe(false);
     expect(inviteAllows('/api/claude-configs')).toBe(false);
+    expect(inviteAllows('/api/pair/access-request/x')).toBe(false);
+    expect(inviteAllows('/api/pair/other')).toBe(false);
   });
 });
 

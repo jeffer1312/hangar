@@ -21,7 +21,7 @@ use tokio::sync::watch;
 
 use super::config::{CADDY_HTTP_PORT, CADDY_HTTPS_PORT};
 use super::devices::{Clock, system_clock};
-use super::{CONNECT_PORT, GUEST_PORT};
+use super::{CONNECT_PORT, GUEST_PORT, WEBHOOK_PORT};
 
 pub const PREVIEW_PORT: u16 = 8769;
 /// O link vai por mensagem para outro aparelho: dá tempo de copiar e abrir, e não fica valendo depois.
@@ -138,7 +138,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Previews {
     pub fn new() -> Self {
         let clock = system_clock();
-        let reserved = [DEFAULT_MAIN_PORT, GUEST_PORT, CONNECT_PORT, PREVIEW_PORT, CADDY_HTTP_PORT, CADDY_HTTPS_PORT, CLIPROXY_PORT].into_iter().collect();
+        let reserved = [DEFAULT_MAIN_PORT, GUEST_PORT, CONNECT_PORT, PREVIEW_PORT, WEBHOOK_PORT, CADDY_HTTP_PORT, CADDY_HTTPS_PORT, CLIPROXY_PORT].into_iter().collect();
         Self { clock, reserved: Mutex::new(reserved), current: Mutex::new(None), generation: watch::channel(0).0 }
     }
 

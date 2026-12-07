@@ -8,7 +8,7 @@ import { RequestNotice } from '../requests/ownerRequests';
 import { DraftCardView } from '../whatsapp/OutboxRequests';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `whatsapp-draft`: o aviso do rascunho aparece no chat da sessão, a folha abre com o cartão (foto e número,
 // a conversa, o texto exato com o Editar e o anexo), desce até os botões, o Enviar é tocado e o cartão sai com o aviso do envio.

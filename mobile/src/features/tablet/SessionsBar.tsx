@@ -12,7 +12,6 @@ import { useIdentities } from '../pair/identities';
 import { VaultRequestsButton } from '../vault/VaultRequests';
 import { IntegrationRequestsButton } from '../integrations/IntegrationRequests';
 import { OutboxRequestsButton } from '../whatsapp/OutboxRequests';
-import { CompanyInvitesButton } from '../company/CompanyInvitesBanner';
 import { SessionRow } from '../sessions/SessionRow';
 import { SessionAvatar } from '../sessions/SessionAvatar';
 import { useNoticeClock } from '../sessions/useNoticeClock';
@@ -24,7 +23,7 @@ import { SessionChip } from './SessionChip';
 import { barRows, type BarItem } from './barRows';
 import { useRowOptions } from '../../stores/rowOptions';
 import { groupHex } from '../sessions/SessionSection';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = {
   placement: SessionsBarPlacement; selected?: { serverId: string; name: string };
@@ -122,7 +121,6 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
         <VaultRequestsButton style={styles.control} />
         <IntegrationRequestsButton style={styles.control} />
         <OutboxRequestsButton style={styles.control} />
-        <CompanyInvitesButton style={styles.control} />
         <Pressable onPress={toggleCollapsed} style={styles.control} accessibilityRole="button"
           accessibilityLabel={collapsed ? m.tablet_bar_expand() : m.tablet_bar_collapse()} accessibilityState={{ expanded: !collapsed }}>
           <Icon name="PanelLeft" size={20} />

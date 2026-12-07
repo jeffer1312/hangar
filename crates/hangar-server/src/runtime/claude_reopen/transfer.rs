@@ -98,7 +98,7 @@ impl Request {
     }
 }
 
-fn current_source(current:&Current,env:&crate::accounts::environment::AccountEnvironment) -> PathBuf {
+pub(super) fn current_source(current:&Current,env:&crate::accounts::environment::AccountEnvironment) -> PathBuf {
     match &current.life {
         Life::Terminal {target} => PathBuf::from(&target.transcript),
         Life::Antigravity {transcript,..} => transcript.clone(),
@@ -1667,7 +1667,7 @@ impl RuntimeRegistry {
 }
 
 impl RuntimeRegistry {
-    async fn transfer_current(&self, name:&str) -> Result<Current,RuntimeError> {
+    pub(super) async fn transfer_current(&self, name:&str) -> Result<Current,RuntimeError> {
         use super::super::gateway::EntryHandle;
         let Some(open) = self.writable(name).await else {
             return self.claude_current(name,BusyCheck::Refuse,false).await;

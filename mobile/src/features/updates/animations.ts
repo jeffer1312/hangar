@@ -58,7 +58,12 @@ import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 import { SessionOrderAnimation } from './SessionOrderAnimation';
 import { WeekLimitAnimation } from './WeekLimitAnimation';
 import { CompanyConnectAnimation } from './CompanyConnectAnimation';
+import { VisualCardDismissAnimation } from './VisualCardDismissAnimation';
 import { VisualScreensAnimation } from './VisualScreensAnimation';
+import { CompanyInvitesBarAnimation } from './CompanyInvitesBarAnimation';
+import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
+import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
+import { MachineMoveAnimation } from './MachineMoveAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -122,6 +127,11 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'ordem-manual': SessionOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
   'antes-e-depois-da-tela': VisualScreensAnimation,
+  'dispensar-cartao-visual': VisualCardDismissAnimation,
+  'company-invites-bar': CompanyInvitesBarAnimation,
+  'pair-access-level': PairAccessLevelAnimation,
+  'webhooks-connect': WebhooksConnectAnimation,
+  'continuar-em-outra-maquina': MachineMoveAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

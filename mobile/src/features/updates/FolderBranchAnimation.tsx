@@ -7,7 +7,7 @@ import { FolderBranchMenu } from '../create/FolderBranchMenu';
 import { FolderGitCard } from '../create/FolderGitCard';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `branch-no-celular`: a branch está 2 commits atrás, o Pull a atualiza, e a lista troca para outra branch.
 const CYCLE = 7.5;

@@ -8,7 +8,7 @@ import { superficie } from '../../theme/superficie';
 import { useSettingsColors } from '../config/colors';
 import { AccountLine, FastRow, InstallItems, Preview, Stepper, type Account } from '../accounts/CliproxyWizard';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Os quatro itens da instalação ficam prontos um a um; depois a conta entra e o motor ganha nome.
 const ITEMS = [0.6, 1.2, 1.8, 2.4];

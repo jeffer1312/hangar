@@ -8,7 +8,7 @@ import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 import { useServers } from '../../stores/servers';
 import { _resetDiagForTests } from '../../../../packages/core/src/diag';
 import { TaskEditor } from './TaskEditor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const server = { id: 's', label: 'server', baseUrl: 'https://example.test', token: 'owner' };
@@ -47,7 +47,7 @@ beforeEach(() => {
   });
   host = document.createElement('div'); root = createRoot(host);
 });
-afterEach(async () => { await act(async () => root.unmount()); vi.restoreAllMocks(); _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests(); useServers.setState(originalServers, true); });
+afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); vi.restoreAllMocks(); _resetApiEnvForTests(); _limparEsfriamentoParaTestes(); _resetDiagForTests(); useServers.setState(originalServers, true); });
 const mount = async (editing = task, clockOffset = 0) => act(async () => root.render(createElement(TaskEditor, { server, timezone: 'America/Sao_Paulo', task: editing, clockOffset,
   onSave: (input) => updateScheduledTask(server, editing.id, editing.revision, input).then(() => undefined), onReload: reload, onClose: close })));
 const save = () => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === m.scheduled_save())!;
@@ -138,9 +138,12 @@ it('oferece o Antigravity como agente da conversa nova, com o catálogo dele', a
 });
 
 it('edita o nome de Once encerrado preservando o offset e os segundos originais', async () => {
+  const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+  vi.useFakeTimers();
+  vi.setSystemTime(fixedNow);
   const at = '2027-11-01T09:00:37-03:00';
   const original: ScheduledTask = { ...task, schedule: { kind: 'once', at }, last_status: 'sent' };
-  await mount(original, Date.parse('2027-11-12T12:00:00Z') - Date.now());
+  await mount(original, Date.parse('2027-11-12T12:00:00Z') - fixedNow);
   const name = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${m.scheduled_name()}"]`)!;
   await act(async () => { name.value = 'nome-editado'; name.dispatchEvent(new Event('input', { bubbles: true })); });
   await act(async () => save().click());

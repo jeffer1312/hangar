@@ -14,8 +14,8 @@ vi.mock('react-native', async (original) => ({
   ...await original<typeof import('react-native')>(), Share: { share: platform.share }, Linking: { openURL: platform.open },
 }));
 import { SharePrerequisiteError, ShareReachError, tailscaleEnableUrl } from '@hangar/core';
-import { overwriteGetLocale } from '../../paraglide/runtime';
-import * as m from '../../paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { SharePanel } from './SharePanel';
 
 const server: Server = { id: 's1', label: 'casa', baseUrl: 'http://casa:8765', token: 'owner-token' };
