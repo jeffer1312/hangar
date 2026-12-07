@@ -159,7 +159,14 @@ fn recover(
     match outcome {
         Err(StreamableHttpError::UnexpectedServerResponse(text)) => {
             match request_id.and_then(|id| result_behind_error_status(id, &text)) {
-                Some(response) => Ok(StreamableHttpPostResponse::Json(response, None)),
+                Some(response) => {
+                    let status = text.split_once(": ").map_or("", |(status, _)| status);
+                    tracing::warn!(
+                        status,
+                        "resposta JSON-RPC aproveitada de status HTTP de erro"
+                    );
+                    Ok(StreamableHttpPostResponse::Json(response, None))
+                }
                 None => Err(StreamableHttpError::UnexpectedServerResponse(text)),
             }
         }
