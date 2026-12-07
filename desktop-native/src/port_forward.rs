@@ -112,10 +112,10 @@ impl Drop for Forward { fn drop(&mut self) { if let Some(task) = &self.task { ta
 type ForwardKey = (String, u16, Option<IpAddr>);
 
 /// Um por app; a chave é a identidade do servidor (`Api::identity`), a porta remota e o loopback pedido (`None` =
-/// automático para `localhost`, ou `Some(127.0.0.1)` / `Some(::1)`). `closing` é a escuta recém-parada de cada chave,
-/// que só a abertura da mesma chave espera.
+/// automático para `localhost`, ou `Some(127.0.0.1)` / `Some(::1)`). `closing` guarda as escutas recém-paradas por
+/// `(servidor, porta)`, para qualquer reabertura da mesma porta (mesmo com outro `host`) esperar elas soltarem o bind.
 #[derive(Default)]
-pub struct PortForwards { forwards: HashMap<ForwardKey, Forward>, closing: HashMap<ForwardKey, JoinHandle<()>> }
+pub struct PortForwards { forwards: HashMap<ForwardKey, Forward>, closing: HashMap<(String, u16), Vec<JoinHandle<()>>> }
 
 /// Quanto a abertura espera a escuta de um encaminhamento recém-parado soltar a porta.
 const RELEASE: Duration = Duration::from_millis(200);
@@ -140,7 +140,7 @@ impl PortForwards {
             }
             None => {}
         }
-        let closing = self.closing.remove(&key);
+        let closing = self.closing.remove(&(api.identity(), port)).unwrap_or_default();
         let (tx, status) = watch::channel(None);
         let error = Shared::default();
         let conn: Conn = Arc::new(Mutex::new((api.clone(), token.to_owned())));
@@ -153,15 +153,20 @@ impl PortForwards {
         let keys: Vec<_> = self.forwards.keys().filter(|(id, p, _)| id == server && *p == port).cloned().collect();
         if keys.is_empty() { return; }
         // As que já soltaram a porta não precisam ficar.
-        self.closing.retain(|_, task| !task.is_finished());
+        self.closing.retain(|_, tasks| {
+            tasks.retain(|task| !task.is_finished());
+            !tasks.is_empty()
+        });
+        let closing = self.closing.entry((server.to_owned(), port)).or_default();
         for key in keys {
             if let Some(mut forward) = self.forwards.remove(&key)
                 && let Some(task) = forward.task.take()
             {
                 task.abort();
-                self.closing.insert(key, task);
+                closing.push(task);
             }
         }
+        if closing.is_empty() { self.closing.remove(&(server.to_owned(), port)); }
     }
 
     /// Encaminhamentos já escutando de `server`, por porta remota (com o automático `None` antes de IP explícito).
@@ -185,10 +190,14 @@ fn lock(error: &Shared) -> std::sync::MutexGuard<'_, Option<ForwardError>> { err
 fn lock_conn(conn: &Conn) -> std::sync::MutexGuard<'_, (Api, String)> { conn.lock().unwrap_or_else(|e| e.into_inner()) }
 
 /// Sonda, porta livre e escuta, nesta ordem; o resultado vai a quem espera a abertura antes da escuta começar.
-async fn start(closing: Option<JoinHandle<()>>, conn: Conn, port: u16, host: Option<IpAddr>, error: Shared, tx: watch::Sender<Status>) {
+async fn start(closing: Vec<JoinHandle<()>>, conn: Conn, port: u16, host: Option<IpAddr>, error: Shared, tx: watch::Sender<Status>) {
     // Parar e Encaminhar de novo: o abort solta a porta só quando o runtime roda a tarefa; sem esperar,
     // a porta pulava para a seguinte sem motivo.
-    if let Some(task) = closing { let _ = timeout(RELEASE, task).await; }
+    if !closing.is_empty() {
+        let _ = timeout(RELEASE, async {
+            for task in closing { let _ = task.await; }
+        }).await;
+    }
     let (api, token) = lock_conn(&conn).clone();
     let opened = match probe(&api, &token, PROBE_WAIT).await {
         Ok(false) => tokio::task::spawn_blocking(move || bind_from(port)).await.map_err(io::Error::other).and_then(|bound| bound)
@@ -726,13 +735,14 @@ mod tests {
         let api = Api::new("http://127.0.0.1:9", "t").unwrap();
         let server = api.identity();
         let mut forwards = PortForwards::default();
-        forwards.open(&Handle::current(), &api, "t", 3000);
+        forwards.open_host(&Handle::current(), &api, "t", 3000, Some(IpAddr::V4(Ipv4Addr::LOCALHOST)));
         forwards.close(&server, 3000);
-        assert!(forwards.closing.contains_key(&(server.clone(), 3000, None)));
+        assert!(forwards.closing.contains_key(&(server.clone(), 3000)));
         forwards.open(&Handle::current(), &api, "t", 4000);
-        assert!(forwards.closing.contains_key(&(server.clone(), 3000, None)), "abrir outra porta não leva a espera da 3000");
+        assert!(forwards.closing.contains_key(&(server.clone(), 3000)), "abrir outra porta não leva a espera da 3000");
+        // Reabrir a mesma porta com outro host (None) também aguarda a escuta anterior soltar o bind.
         forwards.open(&Handle::current(), &api, "t", 3000);
-        assert!(!forwards.closing.contains_key(&(server, 3000, None)), "reabrir a 3000 espera a escuta dela");
+        assert!(!forwards.closing.contains_key(&(server, 3000)), "reabrir a 3000 espera a escuta dela");
     }
 
     #[tokio::test]

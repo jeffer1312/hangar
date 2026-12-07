@@ -550,7 +550,11 @@ impl Hangar {
         self.arm_agent(&browser, key, cx);
         // Página aberta pela pessoa não está pronta para o agente: o `go` dele troca o motor pelo do contexto dele.
         let ready = agent_ready(browser.read(cx));
-        if !ready { browser.update(cx, |panel, cx| panel.go(url.to_owned(), super::browser::By::Agent, window, cx)); }
+        if !ready {
+            super::browser::update_browser_in_window(&browser, window, cx, |panel, window, cx| {
+                panel.go(url.to_owned(), super::browser::By::Agent, window, cx);
+            });
+        }
         if self.browser_key().as_deref() == Some(key) { self.show_browser_tab(window, cx); } else {
             self.side.browser_open.insert(key.to_owned());
             self.side.tabs.insert(key.to_owned(), crate::appearance::SideTab::Browser);

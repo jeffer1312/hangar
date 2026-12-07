@@ -308,27 +308,29 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn close_detached_browser(&mut self, key: &str, cx: &mut Context<Self>) {
-        for remote in [false, true] {
-            let Some(detached) = self.side.detached_browsers.remove(&(key.to_owned(), remote)) else { continue };
-            match &detached.content {
-                #[cfg(target_os = "linux")]
-                DetachedContent::Local(panel) => { panel.update(cx, |panel, cx| panel.set_detached(false, cx)); }
-                DetachedContent::Remote(view) => { view.update(cx, |view, cx| view.set_detached(false, cx)); }
-            }
-            let handle = detached.handle;
-            cx.defer(move |cx| { let _ = handle.update(cx, |_, window, _| window.remove_window()); });
+    fn close_detached_one(&mut self, key: &str, remote: bool, cx: &mut Context<Self>) {
+        let Some(detached) = self.side.detached_browsers.remove(&(key.to_owned(), remote)) else { return };
+        match &detached.content {
+            #[cfg(target_os = "linux")]
+            DetachedContent::Local(panel) => { panel.update(cx, |panel, cx| panel.set_detached(false, cx)); }
+            DetachedContent::Remote(view) => { view.update(cx, |view, cx| view.set_detached(false, cx)); }
         }
+        let handle = detached.handle;
+        cx.defer(move |cx| { let _ = handle.update(cx, |_, window, _| window.remove_window()); });
+    }
+
+    pub(super) fn close_detached_browser(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.close_detached_one(key, false, cx);
+        self.close_detached_one(key, true, cx);
+    }
+
+    pub(super) fn close_detached_local(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.close_detached_one(key, false, cx);
     }
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn close_detached_if_remote(&mut self, key: &str, cx: &mut Context<Self>) {
-        let Some(detached) = self.side.detached_browsers.remove(&(key.to_owned(), true)) else { return };
-        if let DetachedContent::Remote(view) = &detached.content {
-            view.update(cx, |view, cx| view.set_detached(false, cx));
-        }
-        let handle = detached.handle;
-        cx.defer(move |cx| { let _ = handle.update(cx, |_, window, _| window.remove_window()); });
+        self.close_detached_one(key, true, cx);
     }
 
     pub(super) fn close_all_detached_browsers(&mut self, cx: &mut Context<Self>) {

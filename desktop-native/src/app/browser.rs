@@ -676,7 +676,7 @@ fn update_in_current_window(
 }
 
 /// Executa `f` no `BrowserPanel` usando a janela que atualmente o hospeda (principal ou destacada).
-fn update_browser_in_window(
+pub(super) fn update_browser_in_window(
     browser: &Entity<BrowserPanel>,
     main_window: &mut Window,
     cx: &mut App,
@@ -3647,7 +3647,7 @@ impl Hangar {
         };
         let browser = self.browser_for(key.clone(), window, cx);
         // Pausado pela pessoa, o agente não troca a página dela; o `open` do CLI pergunta o `estado` e devolve o erro.
-        browser.update(cx, |panel, cx| if panel.agent_paused() {
+        update_browser_in_window(&browser, window, cx, |panel, window, cx| if panel.agent_paused() {
             crate::log_line(&format!("nav: nav_paused: pedido de {name} ignorado, navegador pausado pela pessoa"));
         } else { panel.go(url, By::Agent, window, cx) });
         if self.browser_key().as_deref() == Some(key.as_str()) { self.show_browser_tab(window, cx); } else {
@@ -3673,7 +3673,7 @@ impl Hangar {
         let others = self.remote.iter().map(|(key, list)| (key.clone(), list.api.as_ref().is_some_and(Api::is_loopback), listed(&list.sessions)));
         let key = nav_route::cdp_owner(name, std::iter::once(active).chain(others).collect::<Vec<_>>())?;
         let browser = self.browser_for(key.clone(), window, cx);
-        browser.update(cx, |panel, cx| if panel.starting.is_none() && panel.engine().is_none_or(|e| !e.alive()) {
+        update_browser_in_window(&browser, window, cx, |panel, window, cx| if panel.starting.is_none() && panel.engine().is_none_or(|e| !e.alive()) {
             panel.go("about:blank".into(), By::Agent, window, cx);
         });
         // A aba aparece na sessão; a da tela não troca de aba sozinha.
@@ -3782,8 +3782,8 @@ impl Hangar {
         if verb == "downloads" { return answer(reply, downloads_report(&browser.read(cx).downloads)); }
         // Abrir, trocar e fechar aba precisam da janela, que o pedido não traz: o painel a pede depois deste turno.
         if verb.starts_with("tab-") {
-            let handle = browser.read(cx).window;
             cx.spawn(async move |_, cx| {
+                let handle = browser.read_with(cx, |panel, _| panel.window);
                 let done = cx.update_window(handle, |_, window, cx| browser.update(cx, |panel, cx| panel.tab_verb(&verb, &args, window, cx)));
                 let _ = reply.send(done.unwrap_or_else(|_| Reply::Error("app_closing", "erro: a janela do app fechou".into())));
             }).detach();
@@ -3867,7 +3867,7 @@ impl Hangar {
     /// Tira o navegador da sessão `key` (verbo `close`, o × da última aba e sessão encerrada): sidecar, cópias de
     /// upload e a aba do painel lateral saem junto. Diz se havia navegador.
     fn drop_browser(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        self.close_detached_browser(key, cx);
+        self.close_detached_local(key, cx);
         let Some(browser) = self.side.browsers.remove(key) else { return false };
         #[cfg(not(target_os = "macos"))]
         {
