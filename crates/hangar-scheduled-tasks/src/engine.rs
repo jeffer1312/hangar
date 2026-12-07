@@ -136,10 +136,9 @@ impl Engine {
         // de um convidado removido continua editável pelo dono.
         let retarget = patch.target.is_some();
         let mut input = patch.apply(stored.input);
+        // Sem destino, o `Store::update` usa o gravado na hora da escrita.
         if retarget {
             self.prepare(&mut input, stored.guest.as_deref()).await?;
-        } else {
-            unbind_clear(&mut input);
         }
         let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
         let updated = self.blocking(move |store| store.update(&key, input, !retarget, revision, now, &zone)).await;

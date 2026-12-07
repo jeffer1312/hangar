@@ -28,6 +28,8 @@ pub(in crate::app) struct Editor {
     weekdays: Vec<usize>,
     enabled: bool,
     pub(in crate::app) target: Value,
+    /// O destino como veio da tarefa: sem mudança da pessoa ele não vai no corpo, e vale o que o servidor seguiu.
+    loaded_target: Option<Value>,
     timezone: String,
     sessions: Option<Result<Vec<Value>, String>>,
     pub(super) saving: bool,
@@ -150,6 +152,7 @@ impl Editor {
             kind,
             weekdays,
             enabled: task.as_ref().is_none_or(|t| t.enabled),
+            loaded_target: task.as_ref().map(|t| t.target.clone()),
             target: task
                 .map(|t| t.target)
                 .unwrap_or_else(|| json!({"kind":"new", "launch":{}, "worktree":false})),
@@ -226,7 +229,10 @@ impl Editor {
                 json!({"kind":"weekly", "time":time.format("%H:%M").to_string(), "weekdays":self.weekdays})
             }
         };
-        let mut body = json!({"name":name, "prompt":prompt, "enabled":self.enabled,"schedule":schedule,"target":self.target});
+        let mut body = json!({"name":name, "prompt":prompt, "enabled":self.enabled,"schedule":schedule});
+        if self.loaded_target.as_ref() != Some(&self.target) {
+            body["target"] = self.target.clone();
+        }
         if self.id.is_some() {
             body["revision"] = json!(self.revision);
         } else if let Some(request_id) = &self.request_id {

@@ -20,7 +20,8 @@ const taskPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
 export const getScheduledTasks = (server: Server) => apiFetchForServer<ScheduledTasksList>(server, root);
 /** `request_id` repetido devolve a tarefa já criada: a nova tentativa após resposta perdida não duplica. */
 export const createScheduledTask = (server: Server, input: ScheduledTaskInput & { request_id?: string }) => apiFetchForServer<ScheduledTask>(server, root, { method: 'POST', body: JSON.stringify(input) });
-export const updateScheduledTask = (server: Server, id: string, revision: number, input: ScheduledTaskInput) => apiFetchForServer<ScheduledTask>(server, taskPath(id), { method: 'PUT', body: JSON.stringify({ ...input, revision }) });
+// Sem `target`, vale o destino gravado agora: a execução pode tê-lo seguido sem subir a revisão.
+export const updateScheduledTask = (server: Server, id: string, revision: number, input: Omit<ScheduledTaskInput, 'target'> & Partial<Pick<ScheduledTaskInput, 'target'>>) => apiFetchForServer<ScheduledTask>(server, taskPath(id), { method: 'PUT', body: JSON.stringify({ ...input, revision }) });
 export const setScheduledTaskEnabled = (server: Server, id: string, revision: number, enabled: boolean) => apiFetchForServer<ScheduledTask>(server, `${taskPath(id)}/enabled`, { method: 'PATCH', body: JSON.stringify({ enabled, revision }) });
 export const runScheduledTask = (server: Server, id: string) => apiFetchForServer<{ ok: true }>(server, `${taskPath(id)}/run`, { method: 'POST' });
 export const deleteScheduledTask = (server: Server, id: string, revision: number) => apiFetchForServer<void>(server, `${taskPath(id)}?revision=${revision}`, { method: 'DELETE' });

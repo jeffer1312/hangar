@@ -96,7 +96,11 @@ export default function ScheduledTasks() {
     // A resposta que chega depois de trocar de editor não mexe no que está aberto agora.
     const save = async (input: ScheduledTaskInput) => {
       const opened = editor;
-      if (opened.task) await updateScheduledTask(editorServer, opened.task.id, opened.task.revision, input);
+      if (opened.task) {
+        // Destino que a pessoa não mexeu fica fora: o servidor mantém o que a execução seguiu.
+        const { target, ...rest } = input;
+        await updateScheduledTask(editorServer, opened.task.id, opened.task.revision, target === opened.task.target ? rest : input);
+      }
       else await createScheduledTask(editorServer, { ...input, request_id: opened.requestId });
       setEditor((cur) => (cur === opened ? null : cur)); setNotice(opened.task ? m.scheduled_saved() : m.scheduled_created()); void load(editorServer);
     };
