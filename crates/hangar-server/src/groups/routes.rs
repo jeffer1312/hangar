@@ -52,6 +52,8 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/sessions/{name}/unpair-remote", post(super::legacy::unpair_remote).fallback(pass_any))
         .route("/api/sessions/{name}/group", get(super::federation::session_group).fallback(pass_any))
         .route("/api/sessions/{name}/linked-interrupt", post(linked_interrupt).fallback(pass_any))
+        .route("/api/sessions/{name}/linked-child-status", post(linked_child_status).fallback(pass_any))
+        .route("/api/sessions/{name}/linked-child-answer", post(linked_child_answer).fallback(pass_any))
         .route("/api/groups/{gid}", get(super::federation::get_record).put(super::federation::put_record))
         .route("/api/groups/{gid}/ops", post(super::federation::ops))
         .route("/api/groups/{gid}/deliver", post(super::fed_notice::deliver))
@@ -347,6 +349,27 @@ pub(super) async fn record_linked(st: &AppState, children: Vec<String>) {
 #[serde(deny_unknown_fields)]
 struct LinkedInterruptBody { parent: String }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkedChildStatusBody {
+    parent: String,
+    #[serde(default)]
+    offset: Option<usize>,
+    #[serde(default)]
+    answer_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkedChildAnswerBody {
+    parent: String,
+    interaction_id: String,
+    #[serde(default)]
+    answers: Option<Vec<Value>>,
+    #[serde(default)]
+    replies: Option<Vec<String>>,
+}
+
 /// `POST /api/sessions/{name}/linked-interrupt`: o pai de outra máquina (`srv::nome`) para o turno da filha
 /// daqui. Só o arquivo de grupo desta máquina diz se ela é filha dele; passou, é o `/interrupt` de sempre.
 pub(super) async fn linked_interrupt(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -363,6 +386,156 @@ pub(super) async fn linked_interrupt(State(st): State<Arc<AppState>>, ConnectInf
     for (key, value) in &asked.parts.headers { forward = forward.header(key, value); }
     let Ok(forward) = forward.body(axum::body::Body::empty()) else { return invalid_body(&asked.parts.headers) };
     crate::session_write::control::interrupt(State(asked.st.clone()), ConnectInfo(peer), forward).await
+}
+
+/// `POST /api/sessions/{name}/linked-child-status`: o pai de outra máquina (`srv::nome`) lê o estado e a
+/// resposta paginada da filha ligada nesta máquina.
+pub(super) async fn linked_child_status(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let asked = match Asked::take(st, peer, req).await { Ok(a) => a, Err(response) => return response };
+    let body = match asked.body::<LinkedChildStatusBody>() { Ok(body) => body, Err(refused) => return refused };
+    let link = match asked.groups.link(&asked.name).await { Ok(link) => link, Err(error) => return asked.store_failed(&error) };
+    if link.as_ref().and_then(super::model::Sidecar::linked_parent) != Some(body.parent.as_str()) {
+        return asked.refuse(StatusCode::FORBIDDEN, "erro_nao_ligada",
+            &format!("'{}' não é filha ligada a '{}' (aberta por ela com new_session `link`)", asked.name, body.parent), json!({}));
+    }
+    let st_ev = asked.st.clone();
+    let child_ev = asked.name.clone();
+    match crate::mcp::tools::local_child_status(
+        &asked.st,
+        &asked.name,
+        body.offset.unwrap_or(0),
+        body.answer_key.as_deref(),
+        |listed| async move { crate::mcp::tools::direct_child_events(&st_ev, &child_ev, listed, peer).await },
+    )
+    .await
+    {
+        Ok(value) => asked.reply(StatusCode::OK, value),
+        Err(refusal) => {
+            let (code, msg) = refusal.split_once(": ").unwrap_or(("child_status_failed", refusal.as_str()));
+            let status = match code {
+                "child_status_cursor_expired" => StatusCode::CONFLICT,
+                "child_status_list_failed" | "child_status_returns_unreadable" => StatusCode::SERVICE_UNAVAILABLE,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            asked.refuse(status, code, msg, json!({}))
+        }
+    }
+}
+
+/// `POST /api/sessions/{name}/linked-child-answer`: o pai de outra máquina (`srv::nome`) responde a pergunta
+/// (`AskUserQuestion`) aberta na filha ligada nesta máquina, por `answers` (MCP) ou `replies` (`hangar-send --responder`).
+pub(super) async fn linked_child_answer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let asked = match Asked::take(st, peer, req).await { Ok(a) => a, Err(response) => return response };
+    let body = match asked.body::<LinkedChildAnswerBody>() { Ok(body) => body, Err(refused) => return refused };
+    let refuse_unsent = |status: StatusCode, code: &str, msg: &str| {
+        let mut payload = detail_body(code, msg, json!({"maybe_sent": false}));
+        if let Some(map) = payload.as_object_mut() {
+            map.insert("maybe_sent".into(), Value::Bool(false));
+        }
+        asked.reply(status, payload)
+    };
+    if body.answers.is_some() == body.replies.is_some() {
+        return refuse_unsent(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "informe `answers` ou `replies`, um dos dois");
+    }
+    let link = match asked.groups.link(&asked.name).await {
+        Ok(link) => link,
+        Err(error) => return asked.store_failed(&error),
+    };
+    if link.as_ref().and_then(super::model::Sidecar::linked_parent) != Some(body.parent.as_str()) {
+        return refuse_unsent(
+            StatusCode::FORBIDDEN,
+            "erro_nao_ligada",
+            &format!("'{}' não é filha ligada a '{}' (aberta por ela com new_session `link`)", asked.name, body.parent),
+        );
+    }
+    let kind = crate::mcp::tools::interaction_kind_for(&asked.st, &asked.name, &body.interaction_id).await;
+    if let Some(refusal) = crate::mcp::tools::answer_refusal(kind.as_ref(), &asked.name) {
+        return refuse_unsent(StatusCode::CONFLICT, "erro_permissao_do_dono", &refusal);
+    }
+    let answers = match (body.answers, body.replies) {
+        (Some(answers), None) => answers,
+        (None, Some(replies)) => {
+            let produced = match asked.st.list.snapshot().await {
+                Ok(p) => p,
+                Err(_) => return refuse_unsent(StatusCode::SERVICE_UNAVAILABLE, "child_answer_list_failed", "a lista de sessões não respondeu"),
+            };
+            let row = produced.rows.iter().find(|r| r.name == asked.name);
+            let Some(row) = row.filter(|r| super::link_return::open_interaction(r).as_deref() == Some(body.interaction_id.as_str())) else {
+                return refuse_unsent(
+                    StatusCode::CONFLICT,
+                    "erro_interacao_desatualizada",
+                    &format!("a pergunta de '{}' mudou ou já fechou; responda com o interaction_id do aviso mais recente", asked.name),
+                );
+            };
+            let options = row.options.clone().unwrap_or_default();
+            match hangar_delegation::answer::answers_from_replies(row.ask_form.as_ref(), &options, &replies) {
+                Ok(answers) => answers,
+                Err(why) => return refuse_unsent(StatusCode::UNPROCESSABLE_ENTITY, "answer_reply_invalid", &why),
+            }
+        }
+        _ => unreachable!(),
+    };
+    let Some(attempt) = super::link_return::parent_answering(&asked.st, &asked.name, &body.interaction_id).await else {
+        return refuse_unsent(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "link_returns_write_failed",
+            &format!("não gravei que a resposta é sua; nada foi enviado a '{}'. Tente de novo.", asked.name),
+        );
+    };
+    let payload = json!({"answers": answers, "interaction_id": body.interaction_id});
+    let st_task = asked.st.clone();
+    let target = asked.name.clone();
+    let headers_in = asked.parts.headers.clone();
+    let answered = tokio::spawn(async move {
+        let mut forward = Request::builder()
+            .method(axum::http::Method::POST)
+            .uri(format!("/api/sessions/{}/answer", super::exit::segment(&target)))
+            .header(header::CONTENT_TYPE, "application/json");
+        for (key, value) in &headers_in {
+            if key != header::CONTENT_LENGTH && key != header::CONTENT_TYPE {
+                forward = forward.header(key, value);
+            }
+        }
+        let Ok(forward) = forward.body(axum::body::Body::from(payload.to_string())) else {
+            super::link_return::parent_answer_settled(&st_task, &target, &attempt, false).await;
+            return (StatusCode::INTERNAL_SERVER_ERROR.as_u16(), detail_body("child_answer_failed", "pedido inválido", json!({"maybe_sent": false})), false);
+        };
+        let response = crate::session_write::answer::answer(State(st_task.clone()), ConnectInfo(peer), forward).await;
+        let status = response.status().as_u16();
+        let raw = to_bytes(response.into_body(), BODY_LIMIT).await.unwrap_or_default();
+        let value: Value = serde_json::from_slice(&raw)
+            .unwrap_or_else(|_| json!({"detail": String::from_utf8_lossy(&raw)}));
+        let sent = super::link_return::answer_maybe_sent(status, &value);
+        super::link_return::parent_answer_settled(&st_task, &target, &attempt, sent).await;
+        (status, value, sent)
+    });
+    let (status, mut value, sent) = match answered.await {
+        Ok(res) => res,
+        Err(e) => {
+            let mut payload = detail_body("child_answer_failed", &format!("a resposta não terminou ({e})"), json!({"maybe_sent": true}));
+            if let Some(map) = payload.as_object_mut() { map.insert("maybe_sent".into(), Value::Bool(true)); }
+            return asked.reply(StatusCode::INTERNAL_SERVER_ERROR, payload);
+        }
+    };
+    if crate::mcp::tools::unconfirmed(status, &value) {
+        let mut out = crate::mcp::tools::answer_unconfirmed();
+        if let Some(map) = out.as_object_mut() { map.insert("maybe_sent".into(), Value::Bool(true)); }
+        return asked.reply(StatusCode::OK, out);
+    }
+    if !(200..300).contains(&status)
+        && let Some(detail) = value.get_mut("detail").and_then(Value::as_object_mut)
+    {
+        let params = detail.entry("params").or_insert_with(|| json!({}));
+        if let Some(pmap) = params.as_object_mut() {
+            pmap.insert("maybe_sent".into(), Value::Bool(sent));
+        }
+    }
+    let mut out = match value {
+        Value::Object(map) => map,
+        other => serde_json::Map::from_iter([("detail".to_owned(), other)]),
+    };
+    out.insert("maybe_sent".into(), Value::Bool(sent));
+    asked.reply(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), Value::Object(out))
 }
 
 pub(super) async fn unpair(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {

@@ -275,7 +275,10 @@ fn codex_found(w: &Where, records: &dyn ArchiveRecords, sid: &str, asked: Option
 pub fn locate(w: &Where, records: &dyn ArchiveRecords, project: &str, sid: &str, config_dir: Option<&str>, provider: AgentProvider, codex_account: Option<&str>)
     -> Result<(PathBuf, Option<PathBuf>), OpenError> {
     Ok(match provider {
-        AgentProvider::Claude => (claude_jsonl(w, project, sid, config_dir)?, None),
+        AgentProvider::Claude => {
+            let project = claude_project(w, project, sid)?;
+            (claude_jsonl(w, &project, sid, config_dir)?, None)
+        }
         AgentProvider::Pi | AgentProvider::Omp => (pi_jsonl(&agent_root(w, provider), sid)?, None),
         AgentProvider::Kimi => (kimi_jsonl(&kimi_home(w.home, w.env), sid)?.0, None),
         AgentProvider::Antigravity => (agy_found(w.home, sid)?.0, None),
