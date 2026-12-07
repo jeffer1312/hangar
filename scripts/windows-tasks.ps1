@@ -135,13 +135,17 @@ function Test-HangarPortOpen([int]$port) {
 }
 
 # A tarefa registrada antes da versao sem o Python abre em ~\.hangar\current\backend, que o pacote
-# novo nao traz: o Agendador recusa o inicio (0x8007010B). ~\.hangar e a pasta estavel de toda
-# versao; a raiz recebida pelo reinicio e a da versao, que a limpeza apaga. Re-registrar o XML e o
-# caminho que o Agendador aceita (ver Suspender-Recuperacao no install.ps1).
+# novo nao traz: o Agendador recusa o inicio (0x8007010B). Pasta de versao tambem sai: a limpeza das
+# versoes a apaga e o logon seguinte falharia. ~\.hangar e a pasta estavel de toda versao; a raiz
+# recebida pelo reinicio e a da versao. Re-registrar o XML e o caminho que o Agendador aceita (ver
+# Suspender-Recuperacao no install.ps1).
 function Repair-HangarTaskDirectory([string]$name) {
-    $lost = @((Get-ScheduledTask -TaskName $name -ErrorAction Stop).Actions | ForEach-Object { $_.WorkingDirectory })[0]
-    if (-not $lost -or (Test-Path -LiteralPath ([Environment]::ExpandEnvironmentVariables($lost)) -PathType Container)) { return }
+    $lost = (Get-ScheduledTask -TaskName $name -ErrorAction Stop).Actions[0].WorkingDirectory
+    if (-not $lost) { return }
     $stable = Join-Path $env:USERPROFILE '.hangar'
+    $path = [Environment]::ExpandEnvironmentVariables($lost)
+    $versioned = @('versions', 'current') | Where-Object { $path.StartsWith((Join-Path $stable $_) + '\', [StringComparison]::OrdinalIgnoreCase) }
+    if (-not $versioned -and (Test-Path -LiteralPath $path -PathType Container)) { return }
     if (-not (Test-Path -LiteralPath $stable -PathType Container)) {
         throw "Tarefa ${name}: a pasta de trabalho $lost nao existe, nem $stable para trocar"
     }
@@ -150,8 +154,8 @@ function Repair-HangarTaskDirectory([string]$name) {
     $ns.AddNamespace('t', $doc.DocumentElement.NamespaceURI)
     $doc.SelectSingleNode('//t:Actions/t:Exec/t:WorkingDirectory', $ns).InnerText = $stable
     try { Register-ScheduledTask -TaskName $name -Xml $doc.OuterXml -Force -ErrorAction Stop | Out-Null }
-    catch { throw "Tarefa ${name}: a pasta de trabalho $lost nao existe e a troca por $stable foi recusada ($_); rode o instalador numa janela elevada" }
-    Write-Output "hangar-tarefa: $name pasta $lost nao existe; trocada por $stable"
+    catch { throw "Tarefa ${name}: a troca da pasta de trabalho $lost por $stable foi recusada ($_); rode o instalador numa janela elevada" }
+    Write-Output "hangar-tarefa: $name pasta $lost trocada por $stable"
 }
 
 # Start-ScheduledTask volta sem erro mesmo quando nenhuma instancia abre, e o LastRunTime ja passou por
