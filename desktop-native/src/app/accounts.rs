@@ -851,6 +851,7 @@ pub(super) struct CentralAccountQuota {
     pub kind: String,
     pub name: String,
     pub active: bool,
+    pub window_label: String,
     pub pct_7d: Option<f64>,
     pub reset_days: Option<String>,
     pub note: Option<String>,
@@ -892,7 +893,7 @@ impl Hangar {
                             .or_else(|| c.alias.clone().filter(|a| !a.is_empty()))
                             .or_else(|| c.login.as_ref().and_then(|l| l.email.clone()).filter(|e| !e.is_empty()))
                             .unwrap_or_else(|| c.name.clone());
-                        let (mut pct_7d, mut reset_days, mut note) = (None, None, None);
+                        let (mut window_label, mut pct_7d, mut reset_days, mut note) = ("7d".to_owned(), None, None, None);
                         match built.quota {
                             QuotaView::Bars { bars, .. } => {
                                 let main_bars: Vec<Bar> = bars.into_iter().filter(|b| !b.per_model).collect();
@@ -904,6 +905,9 @@ impl Hangar {
                                     })
                                     .or_else(|| main_bars.last());
                                 if let Some(bar) = picked {
+                                    if !bar.label.trim().is_empty() {
+                                        window_label = bar.label.trim().to_owned();
+                                    }
                                     pct_7d = Some(bar.pct);
                                     if !bar.reset_days.is_empty() && bar.reset_days != "—" {
                                         reset_days = Some(bar.reset_days.clone());
@@ -913,7 +917,7 @@ impl Hangar {
                             QuotaView::Note(text) => { note = Some(text); }
                             QuotaView::Nothing => {}
                         }
-                        CentralAccountQuota { id: c.id.clone(), kind: c.kind.clone(), name, active: c.active, pct_7d, reset_days, note }
+                        CentralAccountQuota { id: c.id.clone(), kind: c.kind.clone(), name, active: c.active, window_label, pct_7d, reset_days, note }
                     })
                     .collect();
                 // Conta ativa primeiro, depois as com mais folga na semana no topo.

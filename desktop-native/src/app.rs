@@ -10553,7 +10553,7 @@ impl Hangar {
     fn render_bottom_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.new_chat_screen() { self.plugin_question_seen = None; }
         if self.new_chat_screen() && self.reopen.is_some() { return self.render_reopen(window, cx); }
-        if self.new_chat_screen() && appearance::get().central_beta { return self.render_central(window, cx); }
+        if self.new_chat_screen() && self.central_enabled() { return self.render_central(window, cx); }
         if self.new_chat_screen() { return self.render_new_chat(window, cx); }
         let content = self.render_bottom_content(window, cx);
         // A faixa fica com a coluna menos o cabeçalho, o piso da conversa, a faixa do cofre e o terminal inteiro; sem medida
@@ -10891,6 +10891,12 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
+        // O botão "Central" só aparece na barra do topo quando a Central (Beta) está ligada e fora de convite.
+        // Com ela desligada, abrir Configurações › Beta evita travar o tour numa âncora invisível.
+        if note.anchor == crate::tour::anchors::TOPBAR_CENTRAL && !self.central_enabled() {
+            self.open_settings(settings::Page::Beta, window, cx);
+            return;
+        }
         // As Telas moram no Contexto da sessão aberta: o painel abre nele.
         if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {
             if !self.side.open { self.toggle_side(cx); }
@@ -11182,7 +11188,7 @@ impl Render for Hangar {
         let hide_central_header = self.new_chat_screen()
             && self.reopen.is_none()
             && opening.is_none()
-            && appearance::get().central_beta
+            && self.central_enabled()
             && header_state == "connected"
             && pair_chips.is_empty();
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()

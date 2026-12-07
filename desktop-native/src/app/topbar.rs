@@ -167,7 +167,7 @@ impl Hangar {
                 .accessibility_label(tip.clone()).tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Servers, window, cx)))
         });
-        let central_on = appearance::get().central_beta;
+        let central_on = self.central_enabled();
         let central_active = central_on && self.new_chat_screen() && self.reopen.is_none() && !self.page_open();
         let central_btn = central_on.then(|| {
             Button::new("topbar-central")

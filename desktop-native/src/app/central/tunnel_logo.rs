@@ -2,6 +2,7 @@
 //! Vive numa view própria (`chrome::keyed_view`) para animar a ~30 fps sem redesenhar o resto da janela;
 //! para sozinho fora da tela, sem foco, com movimento reduzido ou quando pausado pela pessoa.
 use super::chrome;
+use crate::theme;
 use gpui_kit::*;
 use std::{
     cell::Cell,
@@ -43,7 +44,7 @@ struct Particle {
 fn particles() -> &'static [Particle] {
     static CLOUD: OnceLock<Vec<Particle>> = OnceLock::new();
     CLOUD.get_or_init(|| {
-        let mut out = Vec::with_capacity(210);
+        let mut out = Vec::with_capacity(250);
         for (arc_idx, arc) in ARCS.iter().enumerate() {
             let a0 = arc.start_deg.to_radians();
             let a1 = arc.end_deg.to_radians();
@@ -289,12 +290,12 @@ fn paint_tunnel(bounds: Bounds<Pixels>, t: f32, yaw: f32, pitch: f32, look: Tunn
 
     // Partículas ordenadas por profundidade Z (mais distantes atrás).
     projected.sort_by(|a, b| a.z.total_cmp(&b.z));
-    let white = hsla(0., 0., 1., 1.);
+    let highlight = theme::text();
     for p in projected {
         let hot = p.wave > 0.80;
         let alpha = (0.34 + (p.z + 0.6) * 0.42 + p.wave * 0.22).clamp(0.20, 0.96);
         let radius = (p.size * if hot { 1.05 } else { 0.82 }).max(0.75);
-        let color = if hot { white.opacity(alpha) } else { look.color.opacity(alpha) };
+        let color = if hot { highlight.opacity(alpha) } else { look.color.opacity(alpha) };
         let quad = Bounds {
             origin: point(px(p.x - radius), px(p.y - radius)),
             size: size(px(radius * 2.), px(radius * 2.)),

@@ -9,6 +9,7 @@ use super::accounts::{CentralAccountQuota, CentralQuotasState};
 use super::costs::{Report, dec, money2, tok, web, web_with};
 use super::device::Remote;
 use super::scheduled::CentralScheduledState;
+use super::status::CentralMachineState;
 use super::*;
 use crate::appearance::CentralWidgets;
 use chrono::{Duration as ChronoDuration, Local, NaiveDate};
@@ -52,6 +53,9 @@ impl WeekUsage {
         if !value.get("totals").is_some_and(Value::is_object) {
             return Err(tr("invalid_response"));
         }
+        if value.pointer("/applied/period").and_then(Value::as_str) != Some("7d") {
+            return Err(web("home_usage_period_unsupported"));
+        }
         let report: Report = serde_json::from_value(value).map_err(|_| tr("invalid_response"))?;
         let mut by_day: BTreeMap<NaiveDate, f64> = BTreeMap::new();
         for bucket in report.by_day {
@@ -88,16 +92,33 @@ struct FleetMachine {
 }
 
 impl Hangar {
-    /// Volta para a Central de qualquer tela (fecha páginas sobrepostas e desmarca a sessão aberta).
+    /// A Central (Beta) só fica ativa quando ligada em Beta e fora de conexões de convite (onde rotas de dono dão 403).
+    pub(super) fn central_enabled(&self) -> bool {
+        appearance::get().central_beta && !self.active_invite()
+    }
+
+    /// Volta para a Central de qualquer tela (fecha páginas sobrepostas pelos métodos próprios e desmarca a sessão).
     pub(super) fn open_central(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.central_enabled() || self.create_blocked(window, cx) {
+            return;
+        }
         if self.settings.is_some() && !self.settings_live() {
             self.close_settings(window, cx);
         }
-        self.costs.view = None;
-        self.worktrees.view = None;
-        self.reviews.view = None;
-        self.mission.open = false;
+        if self.costs.view.is_some() { self.close_costs(window, cx); }
+        if self.worktrees.view.is_some() { self.close_worktrees(window, cx); }
+        if self.reviews.view.is_some() { self.close_reviews(window, cx); }
+        if self.mission.open { self.close_mission(window, cx); }
         self.go_home(window, cx);
+    }
+
+    /// Devolve o texto enviado ao campo rápido da Central quando a criação falha (sem perder o que foi digitado).
+    pub(super) fn restore_central_quick(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((input, _)) = self.central.quick_input.as_ref()
+            && input.read(cx).value().is_empty()
+        {
+            input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
+        }
     }
 
     fn central_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -162,7 +183,7 @@ impl Hangar {
                     Ok(value) if value.get("aquecendo") == Some(&Value::Bool(true)) => {
                         let read = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
                         this.central.usage_warming = Some((read("lidos"), read("total")));
-                        if this.central.usage_tries >= 60 || !this.new_chat_screen() || !appearance::get().central_beta {
+                        if this.central.usage_tries >= 60 || !this.new_chat_screen() || !this.central_enabled() {
                             this.central.usage_warming = None;
                             this.central.usage_report.finish(seq, Err(web("home_usage_warming_timeout")));
                         } else {
@@ -170,10 +191,13 @@ impl Hangar {
                             cx.spawn(async move |this, cx| {
                                 cx.background_executor().timer(Duration::from_secs(3)).await;
                                 let _ = this.update(cx, |this, cx| {
-                                    if this.connection == connection && this.central.usage_report.seq == seq
-                                        && this.new_chat_screen() && appearance::get().central_beta
-                                    {
-                                        this.fetch_central_usage(seq, cx);
+                                    if this.connection == connection && this.central.usage_report.seq == seq {
+                                        if this.new_chat_screen() && this.central_enabled() {
+                                            this.fetch_central_usage(seq, cx);
+                                        } else {
+                                            this.central.usage_report.reset();
+                                            this.central.usage_warming = None;
+                                        }
                                     }
                                 });
                             })
@@ -192,18 +216,26 @@ impl Hangar {
     }
 
     fn submit_central_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((input, _)) = self.central.quick_input.as_ref() else { return };
+        let Some((input, _)) = self.central.quick_input.as_ref().map(|(i, _)| (i.clone(), ())) else { return };
         let text = input.read(cx).value().to_string();
         if text.trim().is_empty() {
             self.open_new_session(None, window, cx);
             return;
         }
-        input.update(cx, |input, cx| input.set_value("", window, cx));
-        if let Some(api) = self.api.clone() {
-            let _ = self.ensure_new_chat(api, window, cx);
+        let Some(api) = self.api.clone() else { return };
+        let view = self.ensure_new_chat(api, window, cx);
+        // Se a criação ainda não pode iniciar (ex.: padrões/pasta ainda carregando), preserva o texto e abre o diálogo completo.
+        if !view.read(cx).can_create(cx) {
+            self.composer.update(cx, |composer, cx| composer.set_value(text, window, cx));
+            self.open_new_session(None, window, cx);
+            return;
         }
-        self.composer.update(cx, |composer, cx| composer.set_value(text, window, cx));
+        self.composer.update(cx, |composer, cx| composer.set_value(text.clone(), window, cx));
         self.submit(false, false, window, cx);
+        let started = view.read(cx).creating || self.opening.is_some() || self.agy_resend.is_some();
+        if started {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
     }
 
     fn toggle_central_widget(&mut self, which: &'static str, cx: &mut Context<Self>) {
@@ -322,7 +354,8 @@ impl Hangar {
             paused: app_look.central_motion_paused,
         };
 
-        let hero = self.render_central_hero(avail_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, cx);
+        let quick_error = view.read(cx).error.clone();
+        let hero = self.render_central_hero(avail_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, quick_error, cx);
         let catalog = self.central.catalog_open.then(|| self.render_central_catalog(widgets, cx));
 
         let spark_h = if inner_w >= 1200. { 84. } else { 58. };
@@ -413,6 +446,7 @@ impl Hangar {
         total_machines: usize,
         voice_live: bool,
         motion_paused: bool,
+        quick_error: Option<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let compact = avail_w < 860.;
@@ -580,6 +614,17 @@ impl Hangar {
 
         let logo = TunnelLogo::new("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
 
+        let command_block = div()
+            .w_full()
+            .when(!compact, |el| el.max_w(px(740.)))
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(command_bar)
+            .when_some(quick_error, |el, err| {
+                el.child(div().text_xs().text_color(theme::danger()).child(err))
+            });
+
         if compact {
             hud_card(Some(tunnel_look.color.opacity(0.68)), true)
                 .p(px(14.))
@@ -606,7 +651,7 @@ impl Hangar {
                         ),
                 )
                 .child(identity)
-                .child(command_bar)
+                .child(command_block)
                 .into_any_element()
         } else {
             // Três zonas de mesma altura (`logo_h`): portal à esquerda, identidade + barra de comando no centro
@@ -635,7 +680,7 @@ impl Hangar {
                         .justify_between()
                         .gap(px(12.))
                         .child(identity)
-                        .child(command_bar),
+                        .child(command_block),
                 )
                 .child(
                     div()
@@ -805,9 +850,23 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Status, window, cx)))
                 .into_any_element(),
         ));
-        let body = match self.central_machine_status() {
-            None => div().text_xs().text_color(theme::muted()).child(tr("central_machine_waiting")).into_any_element(),
-            Some(m) => {
+        let body = match self.central_machine_status(cx) {
+            CentralMachineState::Loading => div().text_xs().text_color(theme::muted()).child(tr("central_machine_waiting")).into_any_element(),
+            CentralMachineState::Error(err) => div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.))
+                .child(div().text_xs().text_color(theme::warning()).child(err))
+                .child(
+                    Button::new("central-machine-retry")
+                        .ghost()
+                        .xsmall()
+                        .label(tr("retry"))
+                        .on_click(cx.listener(|this, _, _, cx| this.status_retry(cx))),
+                )
+                .into_any_element(),
+            CentralMachineState::Ready(m) => {
                 let colors = super::status::central_band_colors();
                 let band_bar = |bands: [f32; 3]| {
                     let sum: f32 = bands.iter().copied().sum();
@@ -1487,7 +1546,7 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
                     .font_family(theme::MONO)
                     .text_size(px(10.5))
                     .text_color(theme::faint())
-                    .child(div().w(px(18.)).flex_shrink_0().child("7d"))
+                    .child(div().min_w(px(18.)).flex_shrink_0().child(acc.window_label.clone()))
                     .child(
                         div()
                             .flex_1()
@@ -1506,7 +1565,8 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::balanced_row_sizes;
+    use super::{WeekUsage, balanced_row_sizes};
+    use serde_json::json;
 
     #[test]
     fn balanced_rows_avoid_lonely_trailing_cards() {
@@ -1517,5 +1577,15 @@ mod tests {
         assert_eq!(balanced_row_sizes(5, 3), vec![3, 2]);
         assert_eq!(balanced_row_sizes(5, 4), vec![3, 2]);
         assert_eq!(balanced_row_sizes(6, 3), vec![3, 3]);
+    }
+
+    #[test]
+    fn week_usage_rejects_unapplied_period() {
+        let payload = json!({
+            "applied": { "period": "all" },
+            "totals": { "input": 10.0, "output": 5.0, "cost": 1.0, "sessions": 2.0 },
+            "by_day": []
+        });
+        assert!(WeekUsage::parse(payload).is_err());
     }
 }

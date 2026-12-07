@@ -143,6 +143,13 @@ pub(super) struct CentralMachineStatus {
     pub tmp_total: String,
 }
 
+/// Estado do widget "Processamento e disco" na Central: trata carregando, erro e sucesso.
+pub(super) enum CentralMachineState {
+    Loading,
+    Error(String),
+    Ready(CentralMachineStatus),
+}
+
 pub(super) fn central_band_colors() -> [Hsla; 3] {
     pulse_view::band_colors()
 }
@@ -152,9 +159,14 @@ pub(super) fn central_health_glyph(side: f32, glow: pulse::Glow, memory: &[f32],
 }
 
 impl Hangar {
-    /// Lê o último snapshot do `StatusFeed` para o widget "Processamento e disco" da Central.
-    pub(super) fn central_machine_status(&self) -> Option<CentralMachineStatus> {
-        let snapshot = self.status_snapshot()?;
+    /// Lê o último snapshot do `StatusFeed` (ou a falha antes dele) para o widget "Processamento e disco" da Central.
+    pub(super) fn central_machine_status(&self, cx: &App) -> CentralMachineState {
+        let Some(snapshot) = self.status_snapshot() else {
+            return match &self.status_feed.error {
+                Some(error) => CentralMachineState::Error(failure_text(&self.server_label(cx), error).0),
+                None => CentralMachineState::Loading,
+            };
+        };
         let ic = pulse::icon(Some(snapshot), false);
         let p = pulse::panel(snapshot);
         let host = snapshot.host.as_ref();
@@ -212,7 +224,7 @@ impl Hangar {
             _ => (None, String::new(), String::new(), String::new(), None, None, None, String::new(), String::new()),
         };
 
-        Some(CentralMachineStatus {
+        CentralMachineState::Ready(CentralMachineStatus {
             glow: ic.glow,
             ring_memory: ic.memory,
             ring_cpu: ic.cpu,
@@ -408,7 +420,7 @@ impl Hangar {
         cx.notify();
     }
 
-    fn status_retry(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn status_retry(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.status_page_peer().filter(|_| self.settings == Some(Page::Status)) {
             return self.status_page_pick(Some(id), true, cx);
         }
@@ -450,7 +462,7 @@ impl Hangar {
         // para mostrar a falha sem pedir nada.
         if page && self.status_page_peer().is_none_or(|id| !self.status_peer_up(&id)) { self.status_page_sync(cx); }
         // Fora da página, só o ícone (valor arredondado, selo e brilho), o popover aberto e o widget da Central pedem desenho.
-        let central_machine = self.new_chat_screen() && appearance::get().central_beta && appearance::get().central_widgets.machine;
+        let central_machine = self.new_chat_screen() && self.central_enabled() && appearance::get().central_widgets.machine;
         self.status_redraw(page || down || self.health_open || central_machine, cx);
     }
 

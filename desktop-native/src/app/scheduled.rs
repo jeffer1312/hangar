@@ -94,6 +94,35 @@ pub(super) struct CentralScheduledItem {
     pub name: String,
     pub enabled: bool,
     pub next_run: Option<String>,
+    next_at: Option<i64>,
+}
+
+/// Converte um timestamp RFC 3339 para o fuso informado (ou local) e devolve `(epoch_s, rótulo)`.
+fn format_central_next_run(raw: &str, timezone: &str, now_ts: i64) -> (Option<i64>, String) {
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) else {
+        return (None, raw.to_owned());
+    };
+    let ts = parsed.timestamp();
+    let label = if let Ok(zone) = timezone.parse::<chrono_tz::Tz>() {
+        let local_dt = parsed.with_timezone(&zone);
+        let today = chrono::DateTime::from_timestamp(now_ts, 0)
+            .map(|dt| dt.with_timezone(&zone).date_naive());
+        if today == Some(local_dt.date_naive()) {
+            local_dt.format("%H:%M").to_string()
+        } else {
+            local_dt.format("%d/%m %H:%M").to_string()
+        }
+    } else {
+        let local_dt = parsed.with_timezone(&chrono::Local);
+        let today = chrono::DateTime::from_timestamp(now_ts, 0)
+            .map(|dt| dt.with_timezone(&chrono::Local).date_naive());
+        if today == Some(local_dt.date_naive()) {
+            local_dt.format("%H:%M").to_string()
+        } else {
+            local_dt.format("%d/%m %H:%M").to_string()
+        }
+    };
+    (Some(ts), label)
 }
 
 pub(super) enum CentralScheduledState {
@@ -121,14 +150,20 @@ impl Hangar {
             }
             if let Some(snapshot) = &state.snapshot {
                 any_snapshot = true;
+                let now_ts = chrono::Utc::now().timestamp();
                 for task in &snapshot.tasks {
-                    let next_run = task.next_run_at.as_deref().map(|raw| {
-                        raw.get(11..16).unwrap_or(raw).to_owned()
-                    });
+                    let (next_at, next_run) = match task.next_run_at.as_deref() {
+                        Some(raw) => {
+                            let (ts, label) = format_central_next_run(raw, &snapshot.timezone, now_ts);
+                            (ts, Some(label))
+                        }
+                        None => (None, None),
+                    };
                     items.push(CentralScheduledItem {
                         name: task.name.clone(),
                         enabled: task.enabled,
                         next_run,
+                        next_at,
                     });
                 }
             }
@@ -139,7 +174,13 @@ impl Hangar {
         if !any_snapshot && let Some(err) = first_error {
             return CentralScheduledState::Error(err);
         }
-        items.sort_by(|a, b| b.enabled.cmp(&a.enabled).then_with(|| a.next_run.cmp(&b.next_run)));
+        items.sort_by(|a, b| {
+            b.enabled
+                .cmp(&a.enabled)
+                .then_with(|| a.next_at.is_none().cmp(&b.next_at.is_none()))
+                .then_with(|| a.next_at.cmp(&b.next_at))
+                .then_with(|| a.name.cmp(&b.name))
+        });
         CentralScheduledState::Ready(items)
     }
 
@@ -1243,4 +1284,20 @@ fn confirmation(
                     ),
             )
     });
+}
+
+#[cfg(test)]
+mod central_scheduled_tests {
+    use super::format_central_next_run;
+
+    #[test]
+    fn converts_utc_next_run_to_machine_timezone_and_includes_date_for_other_day() {
+        // 2026-11-13T12:00:00Z = 09:00 em America/Sao_Paulo (-03:00).
+        let now_ts = chrono::DateTime::parse_from_rfc3339("2026-11-13T12:00:00+00:00").unwrap().timestamp();
+        let (ts_today, label_today) = format_central_next_run("2026-11-13T18:30:00+00:00", "America/Sao_Paulo", now_ts);
+        let (ts_tomorrow, label_tomorrow) = format_central_next_run("2026-11-14T11:00:00+00:00", "America/Sao_Paulo", now_ts);
+        assert_eq!(label_today, "15:30");
+        assert_eq!(label_tomorrow, "14/11 08:00");
+        assert!(ts_today < ts_tomorrow);
+    }
 }
