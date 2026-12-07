@@ -9,6 +9,7 @@ mod antigravity;
 mod auto_continue;
 mod auto_report;
 mod browser_downloads;
+mod browser_popout;
 mod browser_use;
 mod browser_tabs;
 mod claude_notices;
@@ -176,6 +177,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "grupos-cores-etiquetas" => Some(group_tags::render),
         "navegador-abas" => Some(browser_tabs::render),
         "navegador-downloads" => Some(browser_downloads::render),
+        "destacar-navegador" => Some(browser_popout::render),
         "descricao-da-sessao" => Some(session_description::render),
         "troca-automatica-agentes" => Some(limit_switch::render),
         "perguntas-no-painel" => Some(questions_panel::render),
