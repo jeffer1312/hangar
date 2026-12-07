@@ -364,10 +364,14 @@ pub struct OutsideBlock {
     pub keyring_locked: Option<bool>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `enabled`: a supervisão ligada pela pessoa; `running`: os dois filhos de pé.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectState {
     pub enabled: bool,
     pub running: bool,
+    /// Último erro do supervisor (porta ocupada, subida que falhou, filho que cai); só com a máquina ligada ao Connect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Processos que sobraram sem dono.

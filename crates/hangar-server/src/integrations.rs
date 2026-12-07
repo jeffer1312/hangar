@@ -1,5 +1,6 @@
 //! Serviço de integrações MCP externas no servidor (catálogo, segredos, OAuth, cliente e aprovações).
 
+pub mod agent_files;
 pub mod http;
 pub mod keyring;
 

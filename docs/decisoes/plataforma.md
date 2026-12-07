@@ -6469,7 +6469,13 @@ consumo sessão por sessão, no nativo e no Expo.
   "!" com o anel de choque; aviso leve só aparece dentro do popover. A regra é uma só no core
   (`healthOf`) e no nativo (`pulse::health`), presas aos mesmos casos (`statusHealth.fixtures.json`).
 - **"Corrigir com agente" só com o servidor caído.** Com ele de pé, o aviso traz "Ver no Status", que abre
-  a tela no bloco do problema.
+  a tela no bloco do problema. Exceção: `connect_failed` no desktop traz "Abrir Connect" e abre a página do Connect
+  das Configurações; no Expo vai ao bloco "Acesso de fora", porque a tela `/connect` dele é a da conta, não a do servidor.
+- **Erro do Connect só com a máquina ligada e o Connect parado (07/12/2026).** `ConnectState.error` (opcional) leva
+  o último erro do supervisor só quando `Supervisor::linked_hint` diz que a máquina está ligada (sem ler disco: o
+  retrato roda a cada 5 s); a 8768 ocupada numa máquina sem Connect não avisa. `connect_failed` é sério e só sai com
+  o Connect fora de pé; erro com os dois programas de pé (login que volta sozinho, quedas superadas) é passageiro e
+  fica no log, pela regra "Aviso na tela só para ação que falhou ou bloqueio real". O quadro do Connect segue a mesma regra.
 
 ## Revisão do trabalho (`work_review/v1`): capacidade do conector, releitura no fim do turno (18/11/2026)
 
@@ -7082,6 +7088,30 @@ novo entre servidor e app: o laço já existia para o `appearance.json`.
 
 **Cor do sistema.** Linux: `org.freedesktop.appearance accent-color` do portal; sem ela, `AccentColor` do
 `kdeglobals` e o `accent-color` do GNOME. Windows: `AccentColor` do DWM, depois `ColorizationColor`. Relida a cada 30 s.
+### Status das outras máquinas: trilho no popover (07/12/2026)
+
+Mock escolhido pelo dono em 07/12/2026 (#793), entre quatro formas de trocar a máquina (abas, seletor, setas e
+trilho): o popover de saúde ganha um trilho na esquerda, um item por máquina do bloco `machines`, com os anéis e o
+número vermelho de cada uma; tocar troca o popover inteiro para aquela máquina, no mesmo formato. A tela de Status
+ganha a mesma escolha no topo.
+
+- **O servidor local repassa o retrato** (`GET /api/status/peer/{id}`, `?light=1` repassado, só do dono). Nem o
+  nativo nem o Expo sabem qual servidor deles é cada máquina: o id do bloco `machines` é a chave do `peers.json`,
+  e o `id` do servidor no cliente é local. Pelo servidor o pedido usa o `PeerClient` (rede local, Connect, endereço
+  salvo), e máquina que o cliente nunca cadastrou também aparece. 404 `status_peer_unknown` = fora do
+  `peers.json`; 502 `status_peer_unreachable`/`status_peer_refused` = fora do ar, recusou ou sem a tela.
+- **Quem puxa é o cliente, nunca o produtor.** O produtor de uma máquina buscando o das outras faria cada uma manter
+  a outra ligada para sempre (assinante cruzado), contra "produtor só com assinante". O cliente pede com o ícone
+  ativo: a cada 10 s com o popover aberto, 25 s fechado (para o número; abaixo dos 30 s em que o produtor de lá para sem
+  assinante, senão cada pedido o religaria do zero), 5 s com a tela aberta naquela máquina. O repasse espera até 25 s:
+  o primeiro retrato de uma máquina com o produtor parado leva até o FIRST_WAIT dela, e o prazo comum do `PeerClient` (8 s)
+  cortaria antes. Retrato que volta dizendo ser desta máquina (`peers.json` em loopback) é recusado com
+  `status_peer_identity`, para não somar os problemas daqui em dobro. Custo:
+  enquanto um app está aberto, o produtor de cada máquina ligada fica de pé, como o desta.
+- **O número do ícone soma os problemas sérios das outras máquinas**; os anéis seguem sendo desta. Retrato de outra
+  máquina com mais de 90 s não conta.
+- **Na outra máquina nada age**: sem reiniciar, atualizar, corrigir com agente nem limpar sobras, e as sessões que mais
+  gastam não abrem a conversa (o cliente pode não conhecer aquele servidor).
 
 ## Modelo auxiliar pelo proxy do servidor (07/12/2026)
 

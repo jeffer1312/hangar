@@ -31,7 +31,7 @@ export function MachineRow({ title, accessibilityLabel, value, description, onPr
   action?: boolean;
   selected?: boolean;
   expanded?: boolean;
-  valueTone?: 'success' | 'error';
+  valueTone?: 'success' | 'error' | 'accent';
   /** Linha que liga e desliga pelo toque: anuncia como interruptor e não leva seta; `mixed` enquanto o valor não é conhecido. */
   checked?: boolean | 'mixed';
 }) {
@@ -47,9 +47,10 @@ export function MachineRow({ title, accessibilityLabel, value, description, onPr
       {meta}
       {description ? <Text selectable={!onPress} style={[rowStyles.description, { color: c.muted }]}>{description}</Text> : null}
     </View>
-    {value ? <Text style={[rowStyles.value, { color: valueTone ? theme.tokens.status[valueTone] : c.muted }]}>{value}</Text> : null}
+    {value ? <Text style={[rowStyles.value, { color: valueTone === 'accent' ? c.accent : valueTone ? theme.tokens.status[valueTone] : c.muted }]}>{value}</Text> : null}
     {selected ? <Icon name="Check" size={18} color={c.accent} />
-      : onPress && !action && checked === undefined ? <Icon name="ChevronRight" size={17} color={c.faint} /> : null}
+      // Valor em destaque já é a ação ("Adicionar"): a seta repetiria o convite.
+      : onPress && !action && checked === undefined && valueTone !== 'accent' ? <Icon name="ChevronRight" size={17} color={c.faint} /> : null}
   </>;
   const style = [rowStyles.row, { borderTopColor: c.border, opacity: disabled ? 0.5 : 1 }];
   return onPress ? <Pressable accessibilityRole={checked === undefined ? 'button' : 'switch'} accessibilityLabel={accessibilityLabel ?? title}

@@ -97,6 +97,9 @@ mod company;
 mod company_inbox;
 mod webhooks;
 pub(crate) use webhooks::{webhook_bridge_card_view, webhook_inspector_row_view};
+pub(crate) use integrations::{FoundServer, FoundSource, FoundTransport, FoundValue, form_field, format_command_for_input,
+    found_add_button, found_agents, found_filter_face, found_head, found_name_cell, found_note_view, found_row_view,
+    found_summary, found_table_view, found_value_row};
 mod chime;
 mod pair_access;
 mod new_look;
@@ -175,6 +178,8 @@ mod ports_panel;
 #[cfg(not(target_os = "macos"))]
 mod browser_host;
 mod browser_use_view;
+mod browser_window;
+pub(crate) use browser_window::detached_placeholder_view;
 mod terminal;
 mod sidebar;
 mod machines_tray;
@@ -1383,7 +1388,10 @@ impl Hangar {
         let tray_owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(this) = tray_owner.upgrade() else { return true };
-            if !this.read(cx).closes_to_tray() { return true; }
+            if !this.read(cx).closes_to_tray() {
+                this.update(cx, |this, cx| this.close_all_detached_browsers(cx));
+                return true;
+            }
             this.update(cx, |this, cx| this.hide_to_tray(window, cx));
             false
         });
@@ -10851,11 +10859,24 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::THEMES_GALLERY { self.open_settings(settings::Page::Appearance, window, cx); }
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
+        if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         // As Telas moram no Contexto da sessão aberta: o painel abre nele.
         if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {
             if !self.side.open { self.toggle_side(cx); }
             self.choose_side_tab(crate::appearance::SideTab::Context, window, cx);
+        }
+        // O destaque mora na barra do navegador (local no Linux, remoto em qualquer sistema). Sem sessão selecionada
+        // ou quando a aba não abre com o botão disponível, não registra a novidade invisível (evita travar o tour).
+        if note.anchor == crate::tour::anchors::BROWSER_POPOUT {
+            let Some(key) = self.side_key() else { return };
+            if !(cfg!(target_os = "linux") || self.session_is_remote()) { return; }
+            self.open_browser(window, cx);
+            let shown = self.side.open
+                && self.side_tab() == crate::appearance::SideTab::Browser
+                && (self.side.remote_browsers.contains_key(&key)
+                    || (cfg!(target_os = "linux") && self.side.browsers.contains_key(&key)));
+            if !shown { return; }
         }
         self.tour.show_news(note);
         cx.notify();

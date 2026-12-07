@@ -16,6 +16,12 @@ const QUALITY: u32 = 80;
 /// Tamanho do painel repassado à página no máximo a cada este tempo, enquanto ele é arrastado.
 const RESIZE_EVERY: Duration = Duration::from_millis(500);
 
+/// Ações da barra do navegador remoto tratadas pelo `Hangar`.
+pub(super) enum RemoteBrowserEvent {
+    OpenOut { url: String },
+    TogglePopout,
+}
+
 enum Status { Idle, Connecting, Live, Down(String) }
 
 pub(super) struct RemoteBrowser {
@@ -30,6 +36,7 @@ pub(super) struct RemoteBrowser {
     /// Quadro tirado por print: a tela da outra máquina não está compondo a página.
     slow: bool,
     shown: bool,
+    detached: bool,
     focus: FocusHandle,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     scale: Rc<Cell<f32>>,
@@ -45,10 +52,18 @@ pub(super) struct RemoteBrowser {
     _read: Task<()>,
 }
 
+impl EventEmitter<RemoteBrowserEvent> for RemoteBrowser {}
+
 impl RemoteBrowser {
     pub(super) fn new(name: String, api: Api, token: String, runtime: tokio::runtime::Handle, cx: &mut Context<Self>) -> Self {
-        Self { name, api, token, runtime, socket: None, status: Status::Idle, url: None, frame: None, slow: false, shown: false,
+        Self { name, api, token, runtime, socket: None, status: Status::Idle, url: None, frame: None, slow: false, shown: false, detached: false,
             focus: cx.focus_handle(), bounds: Rc::default(), scale: Rc::new(Cell::new(1.)), last_move: None, sent_size: None, resize_pending: false, notice: None, seq: 0, _read: Task::ready(()) }
+    }
+
+    pub(super) fn set_detached(&mut self, detached: bool, cx: &mut Context<Self>) {
+        if self.detached == detached { return; }
+        self.detached = detached;
+        cx.notify();
     }
 
     /// Só conectado enquanto está na tela: o canal aceita um espectador por vez, e fechado ele volta a quem precisar.
@@ -200,7 +215,11 @@ impl RemoteBrowser {
         let (bounds, scale) = (self.bounds.clone(), self.scale.clone());
         div().id("remote-browser-page").relative().flex_1().min_h_0().overflow_hidden().bg(theme::background())
             .track_focus(&self.focus).key_context("BrowserPage").role(Role::Application).aria_label(tr_shared("nav_remoto_tela", &[]))
-            .child(canvas(|_, _, _| {}, move |b, _, window, _| { bounds.set(b); scale.set(window.scale_factor()); }).absolute().inset_0())
+            .child(canvas(|_, _, _| {}, move |b, _, window, _| {
+                let prev = bounds.replace(b);
+                scale.set(window.scale_factor());
+                if prev.size != b.size { window.on_next_frame(|window, _| window.refresh()); }
+            }).absolute().inset_0())
             .map(|el| match (&self.frame, &self.status) {
                 (Some(image), _) => el.child(img(image.clone()).absolute().inset_0().size_full().object_fit(ObjectFit::Contain)),
                 (None, Status::Down(_)) => el.child(note(tr_shared("nav_remoto_caiu", &[]), theme::muted())),
@@ -242,12 +261,30 @@ impl RemoteBrowser {
 
 impl Render for RemoteBrowser {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.shown { self.sync_size(cx); }
         let down = match &self.status { Status::Down(reason) => Some(reason.clone()), _ => None };
+        let open_url = self.url.clone().filter(|u| u.starts_with("http://") || u.starts_with("https://"));
         let url = self.url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| tr_shared("nav_remoto_sem_url", &[]));
-        let toolbar = div().id("remote-browser-toolbar").flex_shrink_0().flex().items_center().gap_2().px_3().py(px(8.))
+        let open_out = chrome::icon_button("remote-browser-open-out", IconName::ExternalLink, tr("browser_open_out"), cx)
+            .disabled(open_url.is_none())
+            .on_click(cx.listener(move |_, _, _, cx| if let Some(url) = &open_url { cx.emit(RemoteBrowserEvent::OpenOut { url: url.clone() }); }));
+        let popout_btn = chrome::icon_button(
+            "remote-browser-popout",
+            if self.detached { IconName::PanelRight } else { IconName::Maximize },
+            tr(if self.detached { "browser_dock" } else { "browser_popout" }),
+            cx,
+        ).on_click(cx.listener(|_, _, _, cx| cx.emit(RemoteBrowserEvent::TogglePopout)));
+        let popout = if self.detached {
+            div().flex_shrink_0().child(popout_btn)
+        } else {
+            popup::anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_POPOUT).child(popout_btn)
+        };
+        let toolbar = div().id("remote-browser-toolbar").flex_shrink_0().flex().items_center().gap_1().px_2().py(px(6.))
             .border_b_1().border_color(theme::border())
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).font_family("monospace").text_color(theme::muted()).child(url))
-            .when(matches!(self.status, Status::Connecting), |el| el.child(chrome::Spinner::new("remote-browser-loading", IconName::LoaderCircle, px(12.), theme::muted())));
+            .child(div().flex_1().min_w_0().px_1().truncate().text_size(px(12.)).font_family("monospace").text_color(theme::muted()).child(url))
+            .when(matches!(self.status, Status::Connecting), |el| el.child(chrome::Spinner::new("remote-browser-loading", IconName::LoaderCircle, px(12.), theme::muted())))
+            .child(open_out)
+            .child(popout);
         div().size_full().flex().flex_col().key_context("BrowserPanel")
             .child(toolbar)
             .when_some(down, |el, reason| el.child(div().id("remote-browser-down").flex_shrink_0().flex().items_center().gap_2().px_3().py(px(6.))

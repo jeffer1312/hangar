@@ -416,13 +416,15 @@ export const OutsideCard = memo(function OutsideCard({ outside, leftovers, flash
   const good = theme.tokens.status.success;
   const warn = theme.tokens.status.warning;
   const connect = outside?.connect;
+  // A mesma regra do aviso `connect_failed`: com os dois processos de pé o erro é passageiro.
+  const failed = !!connect?.error && !(connect.enabled && connect.running);
   const tmux = leftovers?.tmux_orphans;
   const cano = leftovers?.cano_orphans;
   return <Block title={m.status_outside_title()} flash={flash} onLayout={onLayout}>
     <View style={{ gap: SPACE[2] }}>
       {connect ? <Tile icon="Globe" title={m.status_outside_connect()}
-        color={!connect.enabled ? c.faint : connect.running ? good : warn}
-        value={!connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
+        color={failed ? theme.tokens.status.error : !connect.enabled ? c.faint : connect.running ? good : warn}
+        value={failed ? m.status_connect_failed() : !connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
       {outside?.funnel !== undefined ? <Tile icon="Network" title={m.status_outside_funnel()} color={outside.funnel ? good : c.faint}
         value={outside.funnel ? m.status_on() : m.status_off()} /> : null}
       {outside?.keyring_locked !== undefined ? <Tile icon="KeyRound" title={m.status_outside_keyring()} color={outside.keyring_locked ? warn : good}
@@ -446,8 +448,10 @@ function Num({ children, color, strong }: { children: string; color?: string; st
 }
 
 /** O PC agora: anel de fora memória, de dentro CPU, as três faixas em cada um; embaixo, os 7 dias. */
-export const PcCard = memo(function PcCard({ host, pc, exits, update, today, flash, onLayout }: {
+export const PcCard = memo(function PcCard({ host, pc, exits, update, today, machine, flash, onLayout }: {
   host: StatusHostBlock; pc: StatusPcBlock; exits?: StatusExitsBlock; update?: StatusUpdateBlock; today: number;
+  /** Outra máquina: o nome dela no lugar de "Este PC". */
+  machine?: string;
 } & Place) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
@@ -458,9 +462,10 @@ export const PcCard = memo(function PcCard({ host, pc, exits, update, today, fla
   const used = host.mem_total - host.mem_available;
   const memPct = host.mem_total > 0 ? used / host.mem_total * 100 : 0;
   const label = BANDS.map((b) => `${bandName(b)}: ${bytes(shares[b].rss_bytes)}, ${pct(shares[b].cpu_pct)}`).join(' · ');
-  return <Block title={m.status_pc_title()} hint={m.status_pc_live()} dot={theme.tokens.status.success} flash={flash} onLayout={onLayout}>
+  const title = machine ? m.status_pc_title_of({ machine }) : m.status_pc_title();
+  return <Block title={title} hint={m.status_pc_live()} dot={theme.tokens.status.success} flash={flash} onLayout={onLayout}>
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: SPACE[4] }}>
-      <View accessible accessibilityRole="image" accessibilityLabel={`${m.status_pc_title()}: ${num(memPct)} % ${m.status_pc_memory()} · ${label}`}
+      <View accessible accessibilityRole="image" accessibilityLabel={`${title}: ${num(memPct)} % ${m.status_pc_memory()} · ${label}`}
         style={{ width: 150, height: 150, alignSelf: 'center' }}>
         <Svg width={150} height={150}>
           <RingArcs cx={75} r={66} width={13} parts={bandParts(bands.mem, colors)} />
@@ -644,7 +649,8 @@ export const MemoryCard = memo(function MemoryCard({ groups, used, total }: { gr
   </Block>;
 });
 
-const SessionLine = memo(function SessionLine({ s, onOpen }: { s: StatusSessionUse; onOpen: (name: string) => void }) {
+/** Sem `onOpen` (sessão de outra máquina), a linha só informa. */
+const SessionLine = memo(function SessionLine({ s, onOpen }: { s: StatusSessionUse; onOpen?: (name: string) => void }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const colors = useBandColors();
@@ -655,8 +661,8 @@ const SessionLine = memo(function SessionLine({ s, onOpen }: { s: StatusSessionU
   const age = since(s.created_at);
   const cpu = pct(s.cpu_pct);
   const memory = bytes(s.rss_bytes);
-  return <Pressable accessibilityRole="button" accessibilityLabel={m.status_table_row({ name: s.name, kind, state, cpu, memory, age })}
-    onPress={() => { haptic.selection(); onOpen(s.name); }}
+  return <Pressable disabled={!onOpen} accessibilityRole={onOpen ? 'button' : undefined} accessibilityLabel={m.status_table_row({ name: s.name, kind, state, cpu, memory, age })}
+    onPress={() => { haptic.selection(); onOpen?.(s.name); }}
     style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingVertical: SPACE[2], paddingHorizontal: SPACE[2],
       borderRadius: RADIUS.sm, borderLeftWidth: 3, borderLeftColor: hot ? theme.tokens.status.warning : 'transparent', backgroundColor: pressed ? c.hover : 'transparent' })}>
     <View style={{ flex: 1, minWidth: 0, gap: SPACE[0.5] }}>
@@ -704,7 +710,7 @@ export const SessionTableCard = memo(function SessionTableCard({ sessions, serve
         <Segmented label={m.status_table_sort()} value={sort} onChange={(k) => setSort(k as SessionSort)}
           options={[{ key: 'cpu', label: m.status_server_cpu() }, { key: 'memory', label: m.status_server_memory() }, { key: 'age', label: m.status_table_sort_age() }]} />
       </View>
-      {rows.length ? <View>{rows.map((s) => <SessionLine key={s.name} s={s} onOpen={open} />)}</View>
+      {rows.length ? <View>{rows.map((s) => <SessionLine key={s.name} s={s} onOpen={serverId ? open : undefined} />)}</View>
         : <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{m.status_table_empty()}</Text>}
     </>}
   </Block>;

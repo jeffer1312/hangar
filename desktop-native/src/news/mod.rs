@@ -3,11 +3,13 @@
 mod account_tags;
 mod agy_account;
 mod agent_fix;
+mod agent_mcps;
 mod agy_terms;
 mod antigravity;
 mod auto_continue;
 mod auto_report;
 mod browser_downloads;
+mod browser_popout;
 mod browser_use;
 mod browser_tabs;
 mod claude_notices;
@@ -51,6 +53,7 @@ mod scheduled_session;
 mod hide_from_list;
 mod group_tags;
 mod health_icon;
+mod health_machines;
 mod image_reveal;
 mod linked_children;
 mod lettered_answers;
@@ -174,12 +177,14 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "grupos-cores-etiquetas" => Some(group_tags::render),
         "navegador-abas" => Some(browser_tabs::render),
         "navegador-downloads" => Some(browser_downloads::render),
+        "destacar-navegador" => Some(browser_popout::render),
         "descricao-da-sessao" => Some(session_description::render),
         "troca-automatica-agentes" => Some(limit_switch::render),
         "perguntas-no-painel" => Some(questions_panel::render),
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
+        "saude-outras-maquinas" => Some(health_machines::render),
         "empresa-connect" => Some(company_connect::render),
         "company-invites-bar" => Some(company_invites_bar::render),
         "pair-access-level" => Some(pair_access_level::render),
@@ -188,6 +193,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "cartao-em-chips" => Some(context_chips::render),
         "temas-prontos" => Some(ready_themes::render),
         "webhooks-connect" => Some(webhooks_connect::render),
+        "mcps-dos-agentes" => Some(agent_mcps::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
         _ => None,
     }

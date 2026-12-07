@@ -1,9 +1,11 @@
 //! Domínio, catálogo, cliente MCP e armazenamento cifrado de segredos das integrações do Hangar.
 #![forbid(unsafe_code)]
 
+pub mod agent_import;
 pub mod approvals;
 pub mod catalog;
 pub mod client;
+pub mod env_refs;
 pub mod guard;
 pub mod model;
 pub mod oauth;

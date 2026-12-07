@@ -42,6 +42,7 @@ import { WorktreeFreshAnimation } from './WorktreeFreshAnimation';
 import { SessionSettingsAnimation } from './SessionSettingsAnimation';
 import { StatusAnimation } from './StatusAnimation';
 import { HealthIconAnimation } from './HealthIconAnimation';
+import { MachineRailAnimation } from './MachineRailAnimation';
 import { WorkReviewAnimation } from './WorkReviewAnimation';
 import { WhatsAppReadonlyAnimation } from './WhatsAppReadonlyAnimation';
 import { WhatsAppDraftAnimation } from './WhatsAppDraftAnimation';
@@ -66,6 +67,7 @@ import { CompanyInvitesBarAnimation } from './CompanyInvitesBarAnimation';
 import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
 import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
 import { MachineMoveAnimation } from './MachineMoveAnimation';
+import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -113,6 +115,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'sugestao-de-nome': RenameSuggestionAnimation,
   'tela-de-status': StatusAnimation,
   'saude-do-hangar': HealthIconAnimation,
+  'saude-outras-maquinas': MachineRailAnimation,
   'worktree-atualizada': WorktreeFreshAnimation,
   'whatsapp-somente-leitura': WhatsAppReadonlyAnimation,
   'whatsapp-draft': WhatsAppDraftAnimation,
@@ -136,6 +139,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'pair-access-level': PairAccessLevelAnimation,
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
+  'mcps-dos-agentes': AgentMcpsAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>
