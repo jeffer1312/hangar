@@ -2137,7 +2137,8 @@ impl Tools {
             .filter(|(k, _)| k != "TYPESAFE_API_KEY" && !k.starts_with("JEV_")
                 && !matches!(k.as_str(), "CP_AUTH_TOKEN" | "HANGAR_INTERNAL_SECRET" | "HANGAR_RUNTIME_INSTANCE" | "HANGAR_AUTH_CONTEXT"))
             .collect();
-        env.extend(crate::session_open::claude::jev_pairs(true, &runtime));
+        let proxy = hangar_jev_aux_usage::ProxyAccess::new(self.st.cfg.listen.port(), &self.st.cfg.auth_token);
+        env.extend(crate::session_open::claude::jev_pairs(true, &runtime, proxy.as_ref()));
         if !env.iter().any(|(k, v)| k == "TYPESAFE_API_KEY" && !v.is_empty()) { fail("jev_unconfigured"); return Err(JEV_UNCONFIGURED.into()); }
         let node = crate::runtime::process::resolve_program("node", env.iter().map(|(k, v)| (k, v)))
             .ok_or("node não encontrado no PATH do backend: o objetivo roda pelo hangar-preview")?;

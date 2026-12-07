@@ -2257,6 +2257,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-jev-aux-usage"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-limit-switch"
 version = "0.1.0"
 dependencies = [
@@ -2885,6 +2897,7 @@ dependencies = [
  "hangar-integrations",
  "hangar-interaction-policy",
  "hangar-interactions",
+ "hangar-jev-aux-usage",
  "hangar-limit-switch",
  "hangar-local-server",
  "hangar-machine-move",

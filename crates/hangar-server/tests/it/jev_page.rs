@@ -21,6 +21,15 @@ const OLD_KEYS: &str = ".hangar/jev-chave-antiga-computer-use.json";
 const OLD_LLM: &str = ".hangar/computer-use-llm-antigo.json";
 const OPENROUTER: &str = "https://openrouter.ai/api/alpha/decisions";
 const NOT_PUBLISHED: &str = "jev: salvo, mas o Computer Use não recebeu a configuração: ";
+const TOKEN: &str = "token-do-servidor";
+
+/// O auxiliar que o MCP recebe: endereço e senha do proxy do servidor, com o modelo e o esforço gravados.
+fn proxied(model: &str, effort: Option<&str>) -> Value {
+    let proxy = hangar_jev_aux_usage::ProxyAccess::new(8765, TOKEN).expect("proxy");
+    let mut env = json!({"LLM_PROXY_URL": proxy.chat_completions_url(), "LLM_MODEL": model, "LLM_PROXY_KEY": proxy.token});
+    if let Some(effort) = effort { env["LLM_EFFORT"] = json!(effort); }
+    env
+}
 
 struct Home {
     dir: tempfile::TempDir,
@@ -85,7 +94,8 @@ impl Home {
     }
     fn env(&self) -> AccountEnvironment {
         let home = self.dir.path().to_string_lossy().into_owned();
-        let mut pairs = vec![("HOME".to_owned(), home.clone()), ("USERPROFILE".to_owned(), home), ("PATH".to_owned(), String::new())];
+        let mut pairs = vec![("HOME".to_owned(), home.clone()), ("USERPROFILE".to_owned(), home), ("PATH".to_owned(), String::new()),
+            ("CP_AUTH_TOKEN".to_owned(), TOKEN.to_owned())];
         pairs.extend(self.extra.iter().cloned());
         AccountEnvironment::from_pairs(pairs)
     }
@@ -257,7 +267,8 @@ fn his39_page_aux_model_feeds_the_mcp() {
     home.apply(json!({"jev_aux_modelo": "m2"}), &[]).unwrap();
     let env = home.active_env(MAIN);
     assert_eq!(env["LLM_MODEL"], "m2");
-    assert_eq!(env["LLM_PROXY_URL"], "http://x/v1/chat/completions");
+    assert_eq!(env["LLM_PROXY_URL"], proxied("m2", None)["LLM_PROXY_URL"], "o MCP chama o proxy, nunca o provedor");
+    assert_eq!(env["LLM_PROXY_KEY"], proxied("m2", None)["LLM_PROXY_KEY"]);
 }
 
 /// Ajuda pela sessão: escolher `session` tira o `LLM_*` do MCP na hora, e voltar a `api` o devolve.
@@ -295,7 +306,9 @@ fn his50_replaced_model_is_kept_once_per_source() {
     let aux: Vec<Value> = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"]
         .iter().map(|key| config.get(key)).collect();
     assert_eq!(aux, [json!("https://api.anthropic.com/v1"), json!("k"), json!("claude-haiku-5-5"), json!("low")]);
-    assert!(!home.exists(OLD_LLM), "nada mudou no MCP");
+    // O MCP passa a chamar o proxy: o auxiliar de antes fica guardado na subida.
+    assert_eq!(home.json(OLD_LLM)[home.source(MAIN)], haiku);
+    assert_eq!(home.active_env(MAIN)["LLM_PROXY_URL"], proxied("claude-haiku-5-5", None)["LLM_PROXY_URL"]);
 
     home.apply(json!({"jev_aux_modelo": "claude-sonnet-5-5"}), &[]).unwrap();
     assert_eq!(home.json(OLD_LLM)[home.source(MAIN)]["LLM_MODEL"], "claude-haiku-5-5");
@@ -333,7 +346,7 @@ fn jev21_tie_between_sources_keeps_the_browser() {
     );
     assert_eq!(
         home.json(MAIN),
-        home.main_doc(json!({"LLM_PROXY_URL": "https://a/v1/chat/completions", "LLM_MODEL": "ma", "LLM_PROXY_KEY": "ka"}))
+        home.main_doc(proxied("ma", None))
     );
 }
 

@@ -77,6 +77,12 @@ fn entry(env: Value) -> Value {
     json!({"command": "«HOME»/.hangar/computer-control/hangar-computer-control", "args": [], "env": env})
 }
 
+/// O proxy do auxiliar no servidor da cena (porta padrão, token `nao-pode-vazar`): o MCP recebe o endereço
+/// e a senha dele, nunca o endereço nem a chave do provedor.
+fn aux_proxy() -> hangar_jev_aux_usage::ProxyAccess {
+    hangar_jev_aux_usage::ProxyAccess::new(8765, "nao-pode-vazar").unwrap()
+}
+
 /// O env que o PUT grava com o `RUNTIME` das capturas.
 fn full_env() -> Value {
     json!({
@@ -85,10 +91,10 @@ fn full_env() -> Value {
         "TYPESAFE_API_KEY": "chave-do-jev-456",
         "JEV_ENDPOINT": "https://api.typesafe.ai/v1/systemone",
         "JEV_MODEL": "jev-latest",
-        "LLM_PROXY_URL": "http://x/v1/chat/completions",
+        "LLM_PROXY_URL": aux_proxy().chat_completions_url(),
         "LLM_MODEL": "m1",
         "LLM_EFFORT": "high",
-        "LLM_PROXY_KEY": "chave-do-llm-123"
+        "LLM_PROXY_KEY": aux_proxy().token
     })
 }
 
@@ -425,8 +431,9 @@ async fn jev04_openrouter_and_query() {
         "TYPESAFE_API_KEY": "sk-or-k",
         "JEV_ENDPOINT": "https://openrouter.ai/api/alpha/decisions",
         "JEV_MODEL": "~typesafe/jev-latest",
-        "LLM_PROXY_URL": "https://a.b/v1/chat/completions?x=1",
-        "LLM_MODEL": "m"
+        "LLM_PROXY_URL": aux_proxy().chat_completions_url(),
+        "LLM_MODEL": "m",
+        "LLM_PROXY_KEY": aux_proxy().token
     });
     assert_eq!(s.json_at(".claude.json"), s.h(with_entry(MAIN, env.clone())));
     assert_eq!(s.json_at(".claude-x/.claude.json"), s.h(with_entry(ACCOUNT_X, env)));

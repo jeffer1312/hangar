@@ -22,6 +22,7 @@ pub mod orq_conductor;
 pub use hangar_orq::storage as orq_storage;
 pub mod claude_customizations;
 pub mod jev_aux;
+pub mod jev_aux_proxy;
 pub mod keyring;
 pub mod claude_defaults;
 pub mod claude_p;

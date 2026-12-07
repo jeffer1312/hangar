@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-const CLIPROXY_URL: &str = "http://127.0.0.1:8317/v1";
+pub(crate) const CLIPROXY_URL: &str = "http://127.0.0.1:8317/v1";
 const OTHER_ADDRESS: &str = "erro_jev_aux_chave_outro_endereco";
 
 fn log(text: impl AsRef<str>) { tracing::warn!(target: "jev_aux", "{}", text.as_ref()); }
@@ -56,21 +56,50 @@ pub(crate) fn cliproxy_keys(home: &Path) -> Vec<String> {
     }
 }
 
+const AUX_FIELDS: [&str; 4] = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"];
+
+/// O `runtime-config.json`; ausente vale vazio, ilegível é erro (vai ao log).
+pub(crate) fn read_runtime_checked(claude_dir: &Path) -> Result<Value, ()> {
+    match std::fs::read(claude_dir.join("runtime-config.json")) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|_| log("runtime-config is not valid json")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
+        Err(e) => { log(format!("runtime-config unreadable kind={:?}", e.kind())); Err(()) }
+    }
+}
+
+/// O `runtime-config.json`; ausente ou ilegível vale vazio.
+fn read_runtime(claude_dir: &Path) -> Value { read_runtime_checked(claude_dir).unwrap_or(Value::Null) }
+
 /// Endereço e chave salvos, pela regra do Python: o `jev_aux_*` assim que algum existe, senão o
 /// `jev_texto_*` de antes da migração.
-fn saved(claude_dir: &Path) -> (String, String) {
-    let runtime = match std::fs::read(claude_dir.join("runtime-config.json")) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| { log("runtime-config is not valid json"); Value::Null }),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
-        Err(e) => { log(format!("runtime-config unreadable kind={:?}", e.kind())); Value::Null }
-    };
+pub(crate) fn saved_in(runtime: &Value) -> (String, String) {
     let text = |field: &str| runtime[field].as_str().map(str::trim).unwrap_or_default().to_string();
-    let aux = ["jev_aux_base_url", "jev_aux_api_key", "jev_aux_modelo", "jev_aux_esforco"].iter().any(|f| runtime.get(*f).is_some());
+    let aux = AUX_FIELDS.iter().any(|f| runtime.get(*f).is_some());
     if aux { (text("jev_aux_base_url"), text("jev_aux_api_key")) } else { (text("jev_texto_base_url"), text("jev_texto_api_key")) }
 }
 
+fn saved(claude_dir: &Path) -> (String, String) { saved_in(&read_runtime(claude_dir)) }
+
+/// O auxiliar no ambiente de uma sessão: endereço e senha do proxy, com o modelo e o esforço gravados.
+/// Ajuda pela sessão, ou sem como chegar ao proxy, leva só o marcador de que a dúvida volta à sessão.
+pub(crate) fn session_env(runtime: &Value, proxy: Option<&hangar_jev_aux_usage::ProxyAccess>) -> Vec<(String, String)> {
+    let Some(proxy) = proxy.filter(|_| !session_helps(|key| runtime[key].clone())) else {
+        return vec![("JEV_AUX_MODE".into(), "session".into())];
+    };
+    let text = |field: &str| runtime[field].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned);
+    let (model, effort) = if AUX_FIELDS.iter().any(|f| runtime.get(*f).is_some()) {
+        (text("jev_aux_modelo"), text("jev_aux_esforco"))
+    } else {
+        (text("jev_texto_modelo"), None)
+    };
+    let mut out = vec![("JEV_AUX_BASE_URL".into(), proxy.base_url.clone()), ("JEV_AUX_API_KEY".into(), proxy.token.clone())];
+    out.extend(model.map(|model| ("JEV_AUX_MODELO".into(), model)));
+    out.extend(effort.map(|effort| ("JEV_AUX_ESFORCO".into(), effort)));
+    out
+}
+
 /// Base do endpoint sem barra final e sem `/chat/completions`, com a query preservada.
-fn normalized(url: &str) -> Option<reqwest::Url> {
+pub(crate) fn normalized(url: &str) -> Option<reqwest::Url> {
     let mut url = reqwest::Url::parse(url.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())?;
     let path = url.path().trim_end_matches('/');
     let path = path.strip_suffix("/chat/completions").unwrap_or(path).to_string();
@@ -208,7 +237,7 @@ fn provider_phrase(parsed: &Value, text: &str, status: u16) -> String {
     if phrase.is_empty() { format!("o provedor respondeu {status}") } else { phrase }
 }
 
-fn without_key(text: &str, key: &str) -> String {
+pub(crate) fn without_key(text: &str, key: &str) -> String {
     if key.is_empty() { text.to_string() } else { text.replace(key, "***") }
 }
 

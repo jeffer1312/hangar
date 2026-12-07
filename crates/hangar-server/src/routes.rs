@@ -1245,6 +1245,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/presence/app", axum::routing::post(crate::presence::route).fallback(pass_registered))
         .route("/api/jev/aux/cliproxy", get(crate::jev_aux::cliproxy).fallback(pass_any))
         .route("/api/jev/aux/models", axum::routing::post(crate::jev_aux::models).fallback(pass_any))
+        .route("/api/jev/aux/uso", get(crate::jev_aux_proxy::usage_route).fallback(pass_any))
         .route("/api/voice", get(crate::voice::routes::ws).options(crate::voice::routes::preflight))
         .route("/api/voice/settings", get(crate::voice::routes::settings_route).options(crate::voice::routes::preflight))
         // Mesmo caminho: o axum junta o PUT à rota de cima (um repasse só, o dela).
@@ -1343,6 +1344,9 @@ fn plugin_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/api/plugin/focus-target", axum::routing::post(crate::mods::bridge::focus_target).fallback(pass_registered))
         .route("/api/plugin/focused", axum::routing::post(crate::mods::bridge::focused).fallback(pass_registered))
         .route("/api/plugin/scroll", axum::routing::post(crate::mods::bridge::scroll).fallback(pass_registered))
+        // O proxy do auxiliar do Jev: senha própria, nunca o token do dono. Mora aqui para valer também na
+        // ponte de 127.0.0.1 quando a porta pública escuta só num IP da rede.
+        .route("/api/jev/aux/proxy/chat/completions", axum::routing::post(crate::jev_aux_proxy::proxy))
         .merge(crate::plugin::routes::router(state.plugin_route_state()))
 }
 
@@ -2205,6 +2209,7 @@ mod tests {
         assert!(waits_on_purpose(&Method::POST, "/api/plugin/pull") && waits_on_purpose(&Method::POST, "/mcp/"));
         assert!(!waits_on_purpose(&Method::GET, "/api/plugin/pull") && !waits_on_purpose(&Method::POST, "/api/plugin/pullx"));
         assert!(!waits_on_purpose(&Method::POST, "/api/sessions"));
+        assert!(waits_on_purpose(&Method::POST, "/api/jev/aux/proxy/chat/completions"), "o provedor do auxiliar leva segundos de propósito");
         assert_eq!(masked_route("/mcp/"), "/mcp/", "a rota do diário é a mesma que o filtro casa");
     }
 

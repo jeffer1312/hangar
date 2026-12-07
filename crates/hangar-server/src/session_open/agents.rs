@@ -128,7 +128,8 @@ pub fn pane(spec: &SessionSpec, conversation: Conversation, ctx: &AgentContext) 
     if let Some(prefix) = ctx.read_only {
         command = super::terminal::sandboxed(prefix, &command, ctx.windows);
     }
-    let mut env = super::claude::jev_pairs(spec.jev, ctx.runtime_config);
+    let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key| ctx.server_env.get(key).cloned());
+    let mut env = super::claude::jev_pairs(spec.jev, ctx.runtime_config, proxy.as_ref());
     env.push(("HANGAR_CLAUDE_SETTINGS".into(), String::new()));
     // Por `-e`, como o resto da sessão: o pane recebe no Windows também, e o Pi aberto
     // pelo app ganha a reserva do bilhete que só o omp tinha.

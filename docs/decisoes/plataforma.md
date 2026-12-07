@@ -7121,4 +7121,44 @@ ganha a mesma escolha no topo.
 - **Na outra máquina nada age**: sem reiniciar, atualizar, corrigir com agente nem limpar sobras, e as sessões que mais
   gastam não abrem a conversa (o cliente pode não conhecer aquele servidor).
 
+## Modelo auxiliar pelo proxy do servidor (07/12/2026)
 
+Pedido da issue #741: ninguém sabia quanto cada chave de API do modelo auxiliar já tinha gastado,
+porque o `hangar-preview` (`JEV_AUX_*`) e o Computer Use (`LLM_PROXY_*`) chamavam o provedor direto.
+Uma ferramenta de fora lê o total periodicamente e soma por chave; o formato de
+`GET /api/jev/aux/uso` foi combinado com ela:
+`{"chave_mascara", "inicio_contagem", "modelos": {"<modelo>": {"entrada", "saida", "cache_escrita", "cache_leitura"}}}`.
+
+Decisões do dono:
+
+- `entrada` é o `prompt_tokens` como o provedor manda, que já inclui o cache lido. Quem precifica desconta.
+- A chave fica só no servidor. A sessão e o `.claude.json` do Computer Use recebem o endereço do proxy
+  (`http://127.0.0.1:<porta>/api/jev/aux/proxy`) e uma senha que é o HMAC do token do servidor, aceita
+  só nessa rota. O custo: com o servidor parado, o auxiliar não responde. A página do Computer Use
+  continua mostrando o endereço e o fim da chave gravados (`jev_shown`), não os do proxy.
+
+Campos do `usage` (documentação de cada provedor, conferida em 07/12/2026): cache lido em
+`usage.prompt_tokens_details.cached_tokens` e escrito em `usage.prompt_tokens_details.cache_write_tokens`
+(OpenAI e OpenRouter); a compatibilidade OpenAI da Anthropic não manda nenhum dos dois, e o cache vai 0.
+No streaming o `usage` vem num pedaço `data:` perto do fim (OpenAI só com
+`stream_options.include_usage`); stream cortado antes dele não entra na soma.
+
+A soma mora em `~/.hangar/jev-aux-usage.json` (crate `hangar-jev-aux-usage`), com a impressão SHA-256
+da chave e a máscara, nunca a chave. Chave diferente da gravada zera e começa um `inicio_contagem` novo,
+também na leitura, para o início não andar a cada `GET`. Falha ao gravar vai ao log
+(`jev_aux_usage_record_failed`) e não muda a resposta entregue.
+
+A rota mora nas rotas do plugin, montadas também na ponte de `127.0.0.1`: com a porta pública num IP da
+rede (`CP_LAN_BIND_IP`), é ela que atende o endereço que a sessão recebe. Recusas do proxy (ajuda pela
+sessão escolhida depois da abertura, endereço inválido, configuração ilegível) saem 403, que o
+`hangar-preview` lê como recusa da conta e devolve a dúvida à sessão. Configuração ilegível nunca vira
+chave vazia: nem a chamada nem o `GET` tocam a soma (o `GET` responde 409). O prazo de 300 s vale até os
+cabeçalhos do provedor, e a rota fica fora da contagem de pedidos lentos da tela Status.
+
+O `LLM_PROXY_URL` que aponta para o proxy nunca é lido como auxiliar antigo na migração
+(`legacy_aux_typed`): leria a senha como chave e faria o proxy chamar a si mesmo.
+
+O Codex sem terminal e o Antigravity recebem o mesmo auxiliar pelo proxy (`jev_aux::session_env`, usado
+por `jev_pairs` e `codex_launch::jev_env`); o `JEV_TEXTO_*`/`JEV_AUX_*` que o ambiente do servidor trouxer
+sai antes, porque o `JEV_TEXTO_*` posto venceria o do proxy no `hangar-preview`. As chamadas que caem para
+a sessão (#739) não entram na soma.

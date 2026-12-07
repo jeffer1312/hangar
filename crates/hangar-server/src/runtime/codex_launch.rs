@@ -18,13 +18,9 @@ static MODES:[(&str,&str,&str);3] = [
 const DEFAULT_MODE:usize = 2;
 
 const JEV_MARK:&str = "HANGAR_JEV";
-/// Campos do modelo auxiliar de texto do Jev no runtime-config e a variável de cada um.
-const JEV_TEXT:[(&str,&str);4] = [
-    ("jev_texto_base_url","JEV_TEXTO_BASE_URL"),
-    ("jev_texto_api_key","JEV_TEXTO_API_KEY"),
-    ("jev_texto_modelo","JEV_TEXTO_MODELO"),
-    ("jev_texto_cmd","JEV_TEXTO_CMD"),
-];
+/// O auxiliar que o ambiente do servidor pode trazer, com a chave do provedor: sai antes do Jev da sessão,
+/// porque quem fala com o auxiliar é o proxy, e o `JEV_TEXTO_*` posto venceria o `JEV_AUX_*` dele.
+pub const STALE_AUX_VARS:[&str;7] = ["JEV_TEXTO_BASE_URL","JEV_TEXTO_API_KEY","JEV_TEXTO_MODELO","JEV_AUX_BASE_URL","JEV_AUX_API_KEY","JEV_AUX_MODELO","JEV_AUX_ESFORCO"];
 
 /// O comando e o ambiente da subida do Codex sem terminal.
 #[derive(Debug)]
@@ -99,8 +95,9 @@ fn jev_destination(key:&str,endpoint:&str,model:&str) -> (String,String) {
 }
 
 /// `runtime_config.env_jev`: o marcador vai sempre; chave e destino só com o recurso ligado nesta
-/// sessão, relidos da configuração agora, nunca copiados do processo que morre.
-pub fn jev_env(on:bool,config:&Value) -> BTreeMap<String,String> {
+/// sessão, relidos da configuração agora, nunca copiados do processo que morre. O auxiliar vai pelo
+/// proxy do servidor (`jev_aux::session_env`).
+pub fn jev_env(on:bool,config:&Value,proxy:Option<&hangar_jev_aux_usage::ProxyAccess>) -> BTreeMap<String,String> {
     let mut env = BTreeMap::from([(JEV_MARK.to_owned(),(if on { "on" } else { "off" }).to_owned())]);
     if !on { return env; }
     let text = |field:&str|config[field].as_str().map(str::trim).filter(|value|!value.is_empty()).map(str::to_owned);
@@ -108,13 +105,8 @@ pub fn jev_env(on:bool,config:&Value) -> BTreeMap<String,String> {
         let (endpoint,model) = jev_destination(&key,&text("jev_endpoint").unwrap_or_default(),&text("jev_model").unwrap_or_default());
         env.extend([("TYPESAFE_API_KEY".to_owned(),key),("JEV_ENDPOINT".to_owned(),endpoint),("JEV_MODEL".to_owned(),model)]);
     }
-    // Ajuda pela sessão: o marcador no lugar do auxiliar antigo; o comando de texto continua.
-    let by_session = crate::jev_aux::session_helps(|key|config[key].clone());
-    if by_session { env.insert("JEV_AUX_MODE".to_owned(),"session".to_owned()); }
-    for (field,var) in JEV_TEXT {
-        if by_session && var != "JEV_TEXTO_CMD" { continue; }
-        if let Some(value) = text(field) { env.insert(var.to_owned(),value); }
-    }
+    env.extend(crate::jev_aux::session_env(config,proxy));
+    if let Some(command) = text("jev_texto_cmd") { env.insert("JEV_TEXTO_CMD".to_owned(),command); }
     env
 }
 
@@ -146,12 +138,10 @@ pub fn environment(base:&AccountEnvironment,meta:&Value,config:&Value) -> Result
     env.insert("CP_SESSION_KEY".into(),key.into());
     env.insert("HANGAR_CANO_KEY".into(),key.into());
     env.insert("HANGAR_CANO_OWNER".into(),base.home.to_string_lossy().into_owned());
+    for var in STALE_AUX_VARS { env.remove(var); }
+    let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key|base.base.get(key).cloned());
     // ponytail: `jev` é gravado como booleano; o `bool()` do Python aceitaria qualquer verdadeiro.
-    env.extend(jev_env(meta["jev"].as_bool() == Some(true),config));
-    // O ambiente do servidor também traria o auxiliar antigo, que a ajuda pela sessão dispensa.
-    if crate::jev_aux::session_helps(|key|config[key].clone()) {
-        for var in ["JEV_TEXTO_BASE_URL","JEV_TEXTO_API_KEY","JEV_TEXTO_MODELO","JEV_AUX_BASE_URL","JEV_AUX_API_KEY","JEV_AUX_MODELO","JEV_AUX_ESFORCO"] { env.remove(var); }
-    }
+    env.extend(jev_env(meta["jev"].as_bool() == Some(true),config,proxy.as_ref()));
     Ok(env)
 }
 
@@ -324,6 +314,8 @@ mod tests {
 
     #[test]
     fn jev_follows_the_session_choice_and_the_config_rule() {
+        let proxy = hangar_jev_aux_usage::ProxyAccess::new(8765,"token-do-servidor").unwrap();
+        let jev_env = |on:bool,config:&Value|jev_env(on,config,Some(&proxy));
         assert_eq!(jev_env(false,&json!({"jev_api_key":"k"})),BTreeMap::from([("HANGAR_JEV".into(),"off".into())]),"desligado: só o marcador");
         let on = jev_env(true,&json!({"jev_api_key":" sk-or-x ","jev_model":"typesafe/jev-latest","jev_texto_cmd":"c","jev_texto_modelo":" "}));
         assert_eq!(on,BTreeMap::from([("HANGAR_JEV".into(),"on".into()),("TYPESAFE_API_KEY".into(),"sk-or-x".into()),
@@ -333,9 +325,13 @@ mod tests {
         assert_eq!((typesafe["JEV_ENDPOINT"].as_str(),typesafe["JEV_MODEL"].as_str()),("https://api.typesafe.ai/v1/systemone","jev-latest"));
         assert_eq!(jev_env(true,&json!({})),BTreeMap::from([("HANGAR_JEV".into(),"on".into()),("JEV_AUX_MODE".into(),"session".into())]),"sem chave não inventa destino");
         let api = jev_env(true,&json!({"jev_aux_mode":"api","jev_texto_base_url":"https://h/v1","jev_texto_api_key":"k"}));
-        assert_eq!((api.get("JEV_AUX_MODE"),api.get("JEV_TEXTO_API_KEY").map(String::as_str)),(None,Some("k")),"api: o auxiliar chega, sem o marcador");
+        assert_eq!((api.get("JEV_AUX_MODE"),api.get("JEV_AUX_API_KEY"),api.get("JEV_TEXTO_API_KEY")),(None,Some(&proxy.token),None),
+            "api: o auxiliar chega pelo proxy, sem o marcador e sem a chave do provedor");
+        assert_eq!(api.get("JEV_AUX_BASE_URL"),Some(&proxy.base_url));
         let saved = jev_env(true,&json!({"jev_texto_base_url":"https://h/v1","jev_texto_api_key":"k"}));
-        assert_eq!((saved.get("JEV_AUX_MODE"),saved.get("JEV_TEXTO_API_KEY").map(String::as_str)),(None,Some("k")),"sem escolha, o auxiliar gravado vem primeiro");
+        assert_eq!((saved.get("JEV_AUX_MODE"),saved.get("JEV_AUX_API_KEY")),(None,Some(&proxy.token)),"sem escolha, o auxiliar gravado vem primeiro");
+        let unreachable = super::jev_env(true,&json!({"jev_aux_mode":"api","jev_texto_base_url":"https://h/v1","jev_texto_api_key":"k"}),None);
+        assert_eq!((unreachable.get("JEV_AUX_MODE").map(String::as_str),unreachable.get("JEV_TEXTO_API_KEY")),(Some("session"),None),"sem o proxy a chave não vai: a dúvida volta");
         let cleared = jev_env(true,&json!({"jev_aux_base_url":"","jev_texto_base_url":"https://h/v1"}));
         assert_eq!(cleared.get("JEV_AUX_MODE").map(String::as_str),Some("session"),"endereço do auxiliar apagado vence o de antes da migração, como na leitura");
         assert_eq!(jev_env(true,&json!({"jev_aux_api_key":"k"})).get("JEV_AUX_MODE"),None,"só a chave gravada também é auxiliar");
