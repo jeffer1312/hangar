@@ -374,9 +374,10 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   a skill `orquestrar`, os instaladores avisam que a orquestração não roda até o PR dela.
 - **`backend/` continua no pacote por uma versão, e duas coisas ainda dependem dela.** O lançador
   põe o servidor na `backend/` da versão quando ela existe (a versão anterior, na volta, só acha o
-  `backend/.env` da máquina não migrada pelo cwd), senão na raiz; e a tarefa do Windows nasce com
-  `Dir = "$raiz\backend"` (`install.ps1`). O PR que tirar `backend/` do pacote troca a pasta de
-  trabalho da tarefa para a raiz junto.
+  `backend/.env` da máquina não migrada pelo cwd), senão na raiz. A tarefa do Windows instalada por
+  pacote abre em `~\.hangar` (`Pasta` em `install.ps1`), nunca numa pasta de versão, que a limpeza
+  apaga; o `Start-HangarTask` troca para `~\.hangar` a pasta registrada antes que não existe ou fica
+  em `versions`/`current` ([windows.md](windows.md#tarefa-do-backend-com-a-pasta-de-trabalho-apagada-pelo-pacote-sem-o-python-07122026)).
 - **O pacote só sai de commit com o `ci.yml` (job `backend`) e os testes do workflow do servidor daquele
   sistema verdes** (`server.yml` no Linux, `server-windows.yml` no Windows). O `package.yml` publica em `package-latest` (main) ou `package-<branch>`, com o
   índice `package-<canal>.json` por último; sistema não pronto fica com a entrada anterior.
