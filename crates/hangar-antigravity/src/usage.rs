@@ -74,6 +74,7 @@ fn attempt(program: &Path, path: &Path, env: &ProcessEnv, now: &impl Fn() -> f64
         Ok(None) => return Outcome::Failed("agy_usage_version_unknown", String::new()),
         Err(error) => return Outcome::Failed("agy_usage_spawn_failed", error.to_string()),
     }
+    let asked_at = now();
     let (ok, text) = match crate::probe::run(program, &std::env::temp_dir(), env, &ARGS, LIMIT) {
         Ok(Some(done)) => done,
         Ok(None) => return Outcome::Failed("agy_usage_timeout", String::new()),
@@ -81,17 +82,24 @@ fn attempt(program: &Path, path: &Path, env: &ProcessEnv, now: &impl Fn() -> f64
     };
     let quota = match if ok { parse(&text) } else { Err("o agy saiu com erro") } {
         Ok(quota) => quota,
-        // A cota guardada é de um login que a conta não tem mais.
-        Err(_) if crate::probe::signed_out(&text) => return match std::fs::remove_file(path) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Outcome::Failed("agy_quota_forget_failed", error.to_string()),
-            _ => Outcome::SignedOut,
-        },
+        Err(_) if crate::probe::signed_out(&text) => return forget_old_quota(path, asked_at),
         // A saída crua pode trazer o e-mail da conta: ao log vai só o tamanho.
         Err(reason) => return Outcome::Failed("agy_usage_unreadable", format!("{reason} ({} caracteres)", text.chars().count())),
     };
     match crate::quota::record(&json!({"quota": quota}), path, now()) {
         Ok(_) => Outcome::Recorded,
         Err(error) => Outcome::Failed("agy_usage_write_failed", error.to_string()),
+    }
+}
+
+/// A cota guardada antes da consulta é de um login que a conta não tem mais; a gravada depois (a statusline de uma
+/// sessão que acabou de entrar) fica.
+fn forget_old_quota(path: &Path, asked_at: f64) -> Outcome {
+    let older = matches!(crate::quota::read(path), Ok(Some(saved)) if saved["seen"].as_f64().is_none_or(|seen| seen < asked_at));
+    if !older { return Outcome::SignedOut }
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Outcome::Failed("agy_quota_forget_failed", error.to_string()),
+        _ => Outcome::SignedOut,
     }
 }
 
@@ -209,5 +217,27 @@ mod tests {
         assert_eq!(refresh(&program, &second, home.path(), &env, false, || NOW + 1.0), Outcome::Recorded);
         assert!(crate::quota::read(&second.quota_path(home.path())).unwrap().is_some());
         assert!(crate::quota::read(&first.quota_path(home.path())).unwrap().is_none(), "a cota lida é só da segunda");
+    }
+
+    /// Sem login, a cota guardada antes da consulta some; a gravada depois dela (a statusline de quem acabou de entrar) fica.
+    #[cfg(unix)]
+    #[test]
+    fn signed_out_forgets_only_the_quota_saved_before_the_question() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let account = Account::default();
+        std::fs::create_dir_all(account.data_dir(home.path())).unwrap();
+        let program = home.path().join("agy");
+        std::fs::write(&program, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.19; exit 0; fi\necho 'Error: Please sign in to continue'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let env = ProcessEnv::default();
+        let path = account.quota_path(home.path());
+        let quota = json!({"quota": parse(FIXTURE).unwrap()});
+        crate::quota::record(&quota, &path, NOW + 100.0).unwrap();
+        assert_eq!(refresh(&program, &account, home.path(), &env, true, || NOW), Outcome::SignedOut);
+        assert!(path.exists(), "a cota gravada depois da pergunta é de um login novo");
+        crate::quota::record(&quota, &path, NOW - 100.0).unwrap();
+        assert_eq!(refresh(&program, &account, home.path(), &env, true, || NOW), Outcome::SignedOut);
+        assert!(!path.exists(), "a cota de antes da pergunta é do login que saiu");
     }
 }

@@ -90,10 +90,14 @@ pub fn signed_email(account: &Account, home: &Path) -> Option<String> {
     const HEAD: u64 = 512 * 1024;
     // O nome traz a hora em que o `agy` abriu: uma sessão longa segue escrevendo no log dela, que fica com a data
     // de alteração mais nova sem ser a conferência de agora.
-    let newest = std::fs::read_dir(account.data_dir(home).join("log")).ok()?.flatten().map(|entry| entry.path())
-        .filter(|path| path.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.starts_with("cli-") && name.ends_with(".log")))
-        .filter(|path| path.is_file())
-        .max()?;
+    // Entrada ilegível deixa a lista incompleta, e o mais novo dela podia ser um log antigo: sem e-mail.
+    let mut newest = None;
+    for entry in std::fs::read_dir(account.data_dir(home).join("log")).ok()? {
+        let path = entry.ok()?.path();
+        let cli = path.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.starts_with("cli-") && name.ends_with(".log"));
+        if cli && path.is_file() && newest.as_ref().is_none_or(|best| path > *best) { newest = Some(path); }
+    }
+    let newest = newest?;
     let mut bytes = Vec::new();
     std::fs::File::open(newest).ok()?.take(HEAD).read_to_end(&mut bytes).ok()?;
     String::from_utf8_lossy(&bytes).lines().rev().find_map(|line| {

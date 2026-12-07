@@ -399,12 +399,11 @@ impl AccountService {
     }
 
     pub async fn refresh_agy_accounts(&self, force: bool, accounts: Vec<hangar_antigravity::Account>) {
-        let tasks: Vec<_> = accounts.into_iter()
-            .map(|account| {
-                let (env, diag) = (self.env.clone(), self.quotas.diag.get().cloned());
-                tokio::spawn(async move { refresh_agy_quota(&env, account, force, diag.as_ref()).await; })
-            })
-            .collect();
+        let mut tasks = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            let (env, diag) = (self.env.clone(), self.quotas.diag.get().cloned());
+            tasks.push(tokio::spawn(async move { refresh_agy_quota(&env, account, force, diag.as_ref()).await; }));
+        }
         let _ = tokio::time::timeout(AGY_WAIT, futures_util::future::join_all(tasks)).await;
     }
 

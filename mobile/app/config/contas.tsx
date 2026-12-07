@@ -362,10 +362,12 @@ function ServerAccounts({ server }: { server: Server | null }) {
       .filter((google) => !credentials.some((credential) => credential.id === google.credencial))
       .map((google): IdentityRow => {
         const title = antigravityAccountLabel(google);
+        const status = agyStatus(google);
         return {
-          key: `antigravity:${google.id}`, group: 'subscription', title, ...agyStatus(google),
+          key: `antigravity:${google.id}`, group: 'subscription', title, ...status,
           provider: 'antigravity', active: false, account: null, credential: null, antigravity: google, canSignIn: agyCanSignIn(google),
-          subject: { tipo: 'antigravity', nome: title, nome_natural: title, ativa: false, cota: null, login: null },
+          subject: { tipo: 'antigravity', nome: title, nome_natural: title, ativa: false, cota: null,
+            login: status.email ? { estado: 'ok', email: status.email } : null },
         };
       }),
     ...(engines.ready ? Object.entries(engines.data!.motores)
