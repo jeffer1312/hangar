@@ -20,13 +20,14 @@ import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'devices-owner', label: 'fixture-owner', baseUrl: 'https://owner.test', token: 'owner-secret', deviceId: 'self' };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });
-const now = () => Math.floor(Date.now() / 1000);
+const FIXED_NOW_MS = Date.parse('2026-06-15T12:00:00Z');
+const FIXED_NOW_S = Math.floor(FIXED_NOW_MS / 1000);
 const local = [
-  { device_id: 'old-app', name: 'fixture-old-phone', status: 'pending', created_at: now(), last_seen: null, install_code: 'ABC-DEF' },
-  { device_id: 'tablet', name: 'fixture-tablet', status: 'approved', created_at: now(), last_seen: now() },
-  { device_id: 'self', name: 'fixture-self', status: 'approved', created_at: now(), last_seen: now() },
-  { device_id: 'gone', name: 'fixture-denied', status: 'denied', created_at: now(), last_seen: null },
-  { device_id: 'from-account', name: 'fixture-account-phone', status: 'approved', created_at: now(), last_seen: now(), account_device: 'ad1' },
+  { device_id: 'old-app', name: 'fixture-old-phone', status: 'pending', created_at: FIXED_NOW_S, last_seen: null, install_code: 'ABC-DEF' },
+  { device_id: 'tablet', name: 'fixture-tablet', status: 'approved', created_at: FIXED_NOW_S, last_seen: FIXED_NOW_S },
+  { device_id: 'self', name: 'fixture-self', status: 'approved', created_at: FIXED_NOW_S, last_seen: FIXED_NOW_S },
+  { device_id: 'gone', name: 'fixture-denied', status: 'denied', created_at: FIXED_NOW_S, last_seen: null },
+  { device_id: 'from-account', name: 'fixture-account-phone', status: 'approved', created_at: FIXED_NOW_S, last_seen: FIXED_NOW_S, account_device: 'ad1' },
 ];
 let rows: unknown[];
 let root: Root;
@@ -48,6 +49,8 @@ const writes = () => mocks.fetch.mock.calls.filter(([, init]) => init?.method &&
 const render = () => act(async () => root.render(<MachineDevices server={server} />));
 
 beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(FIXED_NOW_MS);
   mocks.fetch.mockReset(); mocks.alert.mockReset();
   rows = local;
   configureApi({ getBaseUrl: () => 'https://wrong.test', getToken: () => 'wrong', origin: null, onUnauthorized: vi.fn(), createEventSource: vi.fn() });
@@ -62,7 +65,7 @@ beforeEach(() => {
   });
   el = document.createElement('div'); document.body.appendChild(el); root = createRoot(el);
 });
-afterEach(async () => { await act(async () => root.unmount()); el.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => { await act(async () => root.unmount()); el.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe('aparelhos desta máquina', () => {
   it('mostra só quem entrou por esta máquina, sem os da conta nem os recusados', async () => {
@@ -98,7 +101,7 @@ describe('aparelhos desta máquina', () => {
     await vi.waitFor(() => expect(el.textContent).not.toContain('fixture-tablet'));
     expect(writes().at(-1)).toBe('DELETE /api/connect/devices/tablet');
 
-    rows = [{ device_id: 'new', name: 'fixture-new', status: 'pending', created_at: now(), last_seen: null }];
+    rows = [{ device_id: 'new', name: 'fixture-new', status: 'pending', created_at: FIXED_NOW_S, last_seen: null }];
     await act(async () => root.unmount());
     root = createRoot(el);
     await render();
@@ -128,9 +131,9 @@ describe('aparelhos desta máquina', () => {
 
   it('separa a chave dada a outro computador dos apps e diz quando nunca foi usada', async () => {
     rows = [
-      { device_id: 'app-used', name: 'fixture-app-used', status: 'approved', created_at: now(), last_seen: now() },
-      { device_id: 'app-new', name: 'fixture-app-new', status: 'approved', created_at: now(), last_seen: null },
-      { device_id: 'peer-b', name: 'fixture-pc-b', status: 'approved', created_at: now(), last_seen: null, peer: 'pc-b' },
+      { device_id: 'app-used', name: 'fixture-app-used', status: 'approved', created_at: FIXED_NOW_S, last_seen: FIXED_NOW_S },
+      { device_id: 'app-new', name: 'fixture-app-new', status: 'approved', created_at: FIXED_NOW_S, last_seen: null },
+      { device_id: 'peer-b', name: 'fixture-pc-b', status: 'approved', created_at: FIXED_NOW_S, last_seen: null, peer: 'pc-b' },
     ];
     await render();
     await vi.waitFor(() => expect(button('fixture-pc-b')).toBeTruthy());
