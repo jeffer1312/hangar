@@ -304,6 +304,76 @@ class CheckRules(unittest.TestCase):
         self.base = "0" * 40
         self.assertEqual(self.check()[0], 2)
 
+    def test_real_clock_in_js_test_without_fake_timers_is_refused(self):
+        self.refused("frontend/src/a.test.ts", "const now = Date.now();\n", "TESTE_RELOGIO")
+
+    def test_real_clock_in_js_test_with_fake_timers_passes(self):
+        self.passes("frontend/src/b.test.ts", "vi.useFakeTimers();\nvi.setSystemTime(1000);\nconst now = Date.now();\n")
+
+    def test_real_clock_in_rust_cfg_test_is_refused_but_production_passes(self):
+        self.passes("crates/hangar-core/src/clock.rs", "fn prod() { let _ = chrono::Utc::now(); }\n")
+        self.refused("crates/hangar-core/src/clock2.rs", "fn prod() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let _ = chrono::Utc::now(); }\n}\n", "TESTE_RELOGIO")
+
+    def test_thread_sleep_and_real_tokio_sleep_in_rust_tests_are_refused(self):
+        self.refused("crates/hangar-core/tests/slow.rs", "fn t() { std::thread::sleep(Duration::from_millis(50)); }\n", "TESTE_SLEEP")
+        self.refused("crates/hangar-core/tests/slow2.rs", "#[tokio::test]\nasync fn t() { tokio::time::sleep(Duration::from_millis(50)).await; }\n", "TESTE_SLEEP")
+
+    def test_tokio_sleep_with_start_paused_passes(self):
+        self.passes("crates/hangar-core/tests/fast.rs", "#[tokio::test(start_paused = true)]\nasync fn t() { tokio::time::sleep(Duration::from_secs(30)).await; }\n")
+
+    def test_nonzero_set_timeout_without_fake_timers_is_refused_and_zero_passes(self):
+        self.passes("mobile/src/a.test.tsx", "const flush = () => new Promise((r) => setTimeout(r, 0));\n")
+        self.refused("mobile/src/b.test.tsx", "await new Promise((r) => setTimeout(r, 50));\n", "TESTE_SLEEP")
+
+    def test_wall_clock_elapsed_assert_is_refused_outside_start_paused(self):
+        self.refused("crates/hangar-core/tests/timing.rs", "assert!(started.elapsed() < Duration::from_secs(1));\n", "TESTE_WALL_CLOCK")
+
+    def test_skipped_or_bare_ignored_tests_are_refused_but_reasoned_ignore_passes(self):
+        self.refused("frontend/src/s.test.ts", "it.skip('broken', () => {});\n", "TESTE_SKIP")
+        self.refused("crates/hangar-core/tests/ig.rs", "#[ignore]\n#[test]\nfn t() {}\n", "TESTE_SKIP")
+        self.refused("crates/hangar-core/tests/ig2.rs", '#[ignore()]\n#[test]\nfn t() {}\n', "TESTE_SKIP")
+        self.refused("crates/hangar-core/tests/ig3.rs", '#[ignore = ""]\n#[test]\nfn t() {}\n', "TESTE_SKIP")
+        self.refused("scripts/test_skip.py", "@unittest.skip\ndef test_a(): pass\n", "TESTE_SKIP")
+        self.passes("crates/hangar-core/tests/ig_ok.rs", '#[ignore = "sobe o Chromium real"]\n#[test]\nfn t() {}\n')
+        self.passes("scripts/test_skip_ok.py", '@pytest.mark.skip(reason="só no Windows")\ndef test_a(): pass\n')
+
+    def test_production_after_cfg_test_field_is_not_treated_as_test(self):
+        self.passes("crates/hangar-core/src/mixed.rs",
+                    "struct S {\n    #[cfg(test)]\n    flag: bool,\n}\nfn prod() { std::thread::sleep(Duration::from_millis(1)); }\n")
+
+    def test_cfg_all_test_and_tests_prefix_files_are_checked(self):
+        self.refused("crates/hangar-core/src/win.rs",
+                     "#[cfg(all(test, windows))]\nmod t {\n    fn f() { let _ = chrono::Utc::now(); }\n}\n", "TESTE_RELOGIO")
+        self.refused("crates/hangar-core/src/tests_extra.rs",
+                     "fn f() { let _ = chrono::Utc::now(); }\n", "TESTE_RELOGIO")
+
+    def test_tokio_pause_and_builder_start_paused_pass_and_mixed_file_still_checks_unpaused(self):
+        self.passes("crates/hangar-core/tests/paused.rs",
+                    "#[tokio::test]\nasync fn a() { tokio::time::pause(); tokio::time::sleep(Duration::from_secs(5)).await; }\n")
+        self.passes("crates/hangar-core/tests/builder.rs",
+                    "#[test]\nfn a() { let rt = Builder::new_current_thread().start_paused(true).build().unwrap(); rt.block_on(tokio::time::sleep(Duration::from_secs(5))); }\n")
+        self.refused("crates/hangar-core/tests/mixed_tokio.rs",
+                     "#[tokio::test(start_paused = true)]\nasync fn a() { tokio::time::sleep(Duration::from_secs(5)).await; }\n"
+                     "#[tokio::test]\nasync fn b() { tokio::time::sleep(Duration::from_millis(50)).await; }\n", "TESTE_SLEEP")
+
+    def test_multiline_and_comma_set_timeout_and_partial_to_fake(self):
+        self.passes("mobile/src/zero.test.tsx", "setTimeout(() => emit('x', 1), 0);\n")
+        self.refused("mobile/src/multi.test.tsx", "setTimeout(() => {\n  done();\n}, 50);\n", "TESTE_SLEEP")
+        self.refused("mobile/src/comma.test.tsx", "setTimeout(() => fn(a, b), 50);\n", "TESTE_SLEEP")
+        self.refused("frontend/src/partial.test.svelte.ts",
+                     "vi.useFakeTimers({ toFake: ['setInterval'] });\nconst t = Date.now();\n", "TESTE_RELOGIO")
+        self.passes("frontend/src/partial_ok.test.svelte.ts",
+                    "vi.useFakeTimers({ toFake: ['Date'] });\nconst t = Date.now();\n")
+
+    def test_while_elapsed_deadline_passes_and_vendor_is_excluded(self):
+        self.passes("crates/hangar-core/tests/poll.rs", "while start.elapsed() < deadline { yield_now().await; }\n")
+        self.passes("desktop-native/vendor/gpui/tests/a.rs", "fn t() { std::thread::sleep(Duration::from_millis(10)); }\n")
+
+    def test_inline_comment_and_removing_safe_context_do_not_false_positive(self):
+        self.passes("frontend/src/inline.test.ts", "const fixed = 1000; // sem Date.now()\n")
+        self.rebase_on("frontend/src/rem.test.ts", "vi.useFakeTimers();\nconst a = Date.now();\n")
+        self.passes("frontend/src/rem.test.ts", "const a = Date.now();\n")
+
 
 if __name__ == "__main__":
     unittest.main()

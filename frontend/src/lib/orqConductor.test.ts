@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { OrqFeedItem, OrqWatchdog } from '@hangar/core';
 import { conductorChip, conductorChipLabel, feedTasks, filterFeed, fmtP } from './orqConductor';
 
@@ -36,13 +36,20 @@ describe('conductorChip', () => {
 });
 
 describe('conductorChipLabel', () => {
+  afterEach(() => vi.useRealTimers());
   it('vivo sem sessão vigiada não termina num "vigiando" solto', () => {
-    const label = conductorChipLabel({ kind: 'alive', lastCycle: Date.now() / 1000, watching: [] });
+    const fixedNow = Date.parse('2026-09-25T10:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(fixedNow);
+    const label = conductorChipLabel({ kind: 'alive', lastCycle: fixedNow / 1000, watching: [] });
     expect(label).not.toMatch(/vigiando|watching/);
     expect(label).toMatch(/·/);
   });
   it('vivo com sessão vigiada diz quem', () => {
-    expect(conductorChipLabel({ kind: 'alive', lastCycle: Date.now() / 1000, watching: ['rev1', 'arb'] })).toMatch(/rev1, arb$/);
+    const fixedNow = Date.parse('2026-09-25T10:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(fixedNow);
+    expect(conductorChipLabel({ kind: 'alive', lastCycle: fixedNow / 1000, watching: ['rev1', 'arb'] })).toMatch(/rev1, arb$/);
   });
 });
 
