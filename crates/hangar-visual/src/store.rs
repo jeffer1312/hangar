@@ -29,6 +29,29 @@ pub struct Pair {
     pub masks: Vec<Rect>,
 }
 
+/// Teto de máscaras automáticas geradas na captura (o mesmo teto da rota PUT `/masks`).
+const MAX_AUTO_MASKS: usize = 32;
+
+/// Retângulos de elementos ignorados automaticamente (em pixels CSS da viewport) junto do tamanho da viewport.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewportMasks {
+    pub width: f64,
+    pub height: f64,
+    /// Cada retângulo como `[x, y, w, h]` em pixels CSS da viewport.
+    pub rects: Vec<[f64; 4]>,
+}
+
+/// Metadados da conclusão de um par já gravado em disco (`before.png` e `after.png`).
+pub struct CompleteMeta<'a> {
+    pub id: &'a str,
+    pub url: &'a str,
+    pub source: &'a str,
+    pub created_at: u64,
+    pub life: u64,
+    pub before_masks: &'a ViewportMasks,
+    pub after_masks: &'a ViewportMasks,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -146,15 +169,35 @@ impl Store {
     /// Com antes e depois gravados, calcula a diferença e registra o par; os mais velhos que KEPT saem. `life`: a
     /// vida do nome quando o print começou; encerrada, nada é publicado.
     pub fn complete(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Pair> {
-        let mut pair = Pair { id: id.to_owned(), url: url.to_owned(), source: source.to_owned(), created_at, width: 0, height: 0,
-            before_bytes: size(&self.file(name, id, "before")?), after_bytes: size(&self.file(name, id, "after")?), changed: 0.0,
-            regions: Vec::new(), masks: Vec::new() };
-        let png = self.analyze(name, &mut pair)?;
+        let none = ViewportMasks::default();
+        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none }, true)?
+            .ok_or_else(|| io::Error::other("par inesperado descartado"))
+    }
+
+    /// Como `complete`, mas quando a diferença dá 0% (sem regiões mudadas) descarta o par sem publicar nem podar e
+    /// devolve `Ok(None)`.
+    pub fn complete_if_changed(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Option<Pair>> {
+        let none = ViewportMasks::default();
+        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none }, false)
+    }
+
+    /// Conclui um par com máscaras automáticas medidas na viewport (ex.: selo de dev do Next.js) e controle sobre manter
+    /// ou descartar comparações de 0%.
+    pub fn complete_captured(&self, name: &str, meta: CompleteMeta<'_>, keep_unchanged: bool) -> io::Result<Option<Pair>> {
+        let mut pair = Pair { id: meta.id.to_owned(), url: meta.url.to_owned(), source: meta.source.to_owned(), created_at: meta.created_at,
+            width: 0, height: 0, before_bytes: size(&self.file(name, meta.id, "before")?), after_bytes: size(&self.file(name, meta.id, "after")?),
+            changed: 0.0, regions: Vec::new(), masks: Vec::new() };
+        let png = self.analyze(name, &mut pair, Some((meta.before_masks, meta.after_masks)), keep_unchanged)?;
         let lives = self.lives();
-        if !lives.is(name, life) { return Err(ended()) }
+        if !lives.is(name, meta.life) { return Err(ended()) }
+        let Some(png) = png else {
+            self.discard(name, meta.id)?;
+            self.drop_empty(name);
+            return Ok(None)
+        };
         self.publish(&lives, name, &pair, &png)?;
         self.prune(name)?;
-        Ok(pair)
+        Ok(Some(pair))
     }
 
     /// Troca as máscaras e refaz a diferença (o cache de diff.png vale para as máscaras gravadas). Cada máscara é
@@ -168,22 +211,30 @@ impl Store {
             let r = Rect { x, y, w: m.x.saturating_add(m.w).min(w) - x, h: m.y.saturating_add(m.h).min(h) - y };
             (r.w > 0 && r.h > 0).then_some(r)
         }).collect();
-        let png = self.analyze(name, &mut pair)?;
+        let png = self.analyze(name, &mut pair, None, true)?.ok_or_else(|| io::Error::other("diferença ausente"))?;
         let lives = self.lives();
         if !lives.is(name, life) { return Err(ended()) }
         self.publish(&lives, name, &pair, &png)?;
         Ok(pair)
     }
 
-    /// Calcula a diferença e preenche o par; devolve o diff.png, ainda sem gravar.
-    fn analyze(&self, name: &str, pair: &mut Pair) -> io::Result<Vec<u8>> {
+    /// Calcula a diferença e preenche o par; devolve o diff.png, ainda sem gravar (`None` quando `keep_unchanged` é
+    /// falso e a tela não mudou). Quando `auto_masks` vem preenchido, converte os retângulos da viewport para pixels do
+    /// print e preenche `pair.masks` antes de comparar.
+    fn analyze(&self, name: &str, pair: &mut Pair, auto_masks: Option<(&ViewportMasks, &ViewportMasks)>, keep_unchanged: bool)
+        -> io::Result<Option<Vec<u8>>> {
         let before = decode(&self.file(name, &pair.id, "before")?)?;
         let after = decode(&self.file(name, &pair.id, "after")?)?;
+        if let Some((bm, am)) = auto_masks {
+            let bounds = (before.width().max(after.width()), before.height().max(after.height()));
+            pair.masks = scale_masks(bm, (before.width(), before.height()), am, (after.width(), after.height()), bounds);
+        }
         let c = compare(&before, &after, &pair.masks, &Options::default());
+        (pair.width, pair.height, pair.changed, pair.regions) = (c.width, c.height, c.changed, c.regions);
+        if !keep_unchanged && pair.changed == 0.0 && pair.regions.is_empty() { return Ok(None) }
         let mut png = Vec::new();
         c.image.write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(io::Error::other)?;
-        (pair.width, pair.height, pair.changed, pair.regions) = (c.width, c.height, c.changed, c.regions);
-        Ok(png)
+        Ok(Some(png))
     }
 
     /// diff.png e pair.json como uma revisão só: os dois ficam prontos ao lado antes de trocar qualquer um, e a
@@ -252,6 +303,42 @@ impl Store {
         lives.current.remove(name);
         remove_tree(&self.session(name))
     }
+}
+
+/// Converte retângulos de viewport (pixels CSS) de antes e depois para pixels do print e funde caixas sobrepostas ou
+/// encostadas (ex.: selo do Next.js que muda de largura entre "N" e "N 2 Issues").
+fn scale_masks(before: &ViewportMasks, before_px: (u32, u32), after: &ViewportMasks, after_px: (u32, u32), (max_w, max_h): (u32, u32)) -> Vec<Rect> {
+    let mut rects = Vec::new();
+    for (vm, (pw, ph)) in [(before, before_px), (after, after_px)] {
+        if !(vm.width.is_finite() && vm.height.is_finite() && vm.width > 0.0 && vm.height > 0.0) || pw == 0 || ph == 0 { continue }
+        let (sx, sy) = (f64::from(pw) / vm.width, f64::from(ph) / vm.height);
+        if !(sx.is_finite() && sy.is_finite()) { continue }
+        for &[x, y, w, h] in &vm.rects {
+            if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) { continue }
+            let x0 = (x * sx).floor().clamp(0.0, f64::from(max_w)) as u32;
+            let y0 = (y * sy).floor().clamp(0.0, f64::from(max_h)) as u32;
+            let x1 = ((x + w) * sx).ceil().clamp(0.0, f64::from(max_w)) as u32;
+            let y1 = ((y + h) * sy).ceil().clamp(0.0, f64::from(max_h)) as u32;
+            if x1 > x0 && y1 > y0 { rects.push(Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }); }
+        }
+    }
+    loop {
+        let mut merged = false;
+        'outer: for i in 0..rects.len() {
+            for j in i + 1..rects.len() {
+                if rects[i].near(&rects[j], 2) {
+                    let other = rects.swap_remove(j);
+                    rects[i] = rects[i].union(&other);
+                    merged = true;
+                    break 'outer;
+                }
+            }
+        }
+        if !merged { break }
+    }
+    rects.sort_by_key(|r| (r.y, r.x));
+    rects.truncate(MAX_AUTO_MASKS);
+    rects
 }
 
 fn size(path: &Path) -> u64 { std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) }
@@ -399,6 +486,70 @@ mod tests {
         assert!(!store.enabled("s"));
         store.set_session_enabled("s", None).unwrap();
         assert!(store.enabled("s"));
+    }
+
+    #[test]
+    fn an_unchanged_pair_is_discarded_when_only_changes_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_owned());
+        let life = store.life("s");
+        store.save("s", "1-0", "before", &png([255, 255, 255, 255])).unwrap();
+        store.save("s", "1-0", "after", &png([255, 255, 255, 255])).unwrap();
+        assert_eq!(store.complete_if_changed("s", "1-0", "u", "auto", 1, life).unwrap(), None);
+        assert!(store.list("s").is_empty());
+        assert!(!dir.path().join(folder("s")).exists(), "par de 0% descartado não deixa pasta vazia");
+
+        // Com um par anterior real, o de 0% sai sem mexer nele.
+        store.save("s", "2-0", "before", &png([255, 255, 255, 255])).unwrap();
+        store.save("s", "2-0", "after", &png([0, 0, 0, 255])).unwrap();
+        let kept = store.complete_if_changed("s", "2-0", "u", "auto", 2, store.life("s")).unwrap().unwrap();
+        store.save("s", "3-0", "before", &png([0, 0, 0, 255])).unwrap();
+        store.save("s", "3-0", "after", &png([0, 0, 0, 255])).unwrap();
+        assert_eq!(store.complete_if_changed("s", "3-0", "u", "auto", 3, store.life("s")).unwrap(), None);
+        assert_eq!(store.list("s"), vec![kept]);
+        assert!(!store.dir("s", "3-0").unwrap().exists());
+
+        // Vida encerrada antes de terminar: devolve erro e não apaga nada da vida nova.
+        let ended_life = store.life("s");
+        store.forget("s").unwrap();
+        store.save("s", "4-0", "before", &png([10, 10, 10, 255])).unwrap();
+        store.save("s", "4-0", "after", &png([10, 10, 10, 255])).unwrap();
+        assert_eq!(store.complete_if_changed("s", "4-0", "u", "auto", 4, ended_life).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(store.dir("s", "4-0").unwrap().exists(), "vida encerrada não apaga pasta da nova vida");
+    }
+
+    #[test]
+    fn automatic_viewport_masks_ignore_only_the_badge_and_merge_across_shots() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_owned());
+        // Só o selo no canto inferior esquerdo mudou ("N 2 Issues" -> "N").
+        let mut before_img = RgbaImage::from_pixel(200, 100, Rgba([255, 255, 255, 255]));
+        let mut after_img = RgbaImage::from_pixel(200, 100, Rgba([255, 255, 255, 255]));
+        for y in 76..96 { for x in 8..68 { before_img.put_pixel(x, y, Rgba([220, 40, 40, 255])); } }
+        for y in 76..96 { for x in 8..28 { after_img.put_pixel(x, y, Rgba([30, 30, 30, 255])); } }
+        let encode = |img: &RgbaImage| {
+            let mut out = Vec::new();
+            img.write_to(&mut io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            out
+        };
+        store.save("s", "1-0", "before", &encode(&before_img)).unwrap();
+        store.save("s", "1-0", "after", &encode(&after_img)).unwrap();
+        let before_masks = ViewportMasks { width: 100.0, height: 50.0, rects: vec![[4.0, 38.0, 30.0, 10.0]] };
+        let after_masks = ViewportMasks { width: 100.0, height: 50.0, rects: vec![[4.0, 38.0, 10.0, 10.0]] };
+        let meta = CompleteMeta { id: "1-0", url: "u", source: "auto", created_at: 1, life: store.life("s"),
+            before_masks: &before_masks, after_masks: &after_masks };
+        assert_eq!(store.complete_captured("s", meta, false).unwrap(), None, "só o selo mudou: descarta como 0%");
+        assert!(store.list("s").is_empty());
+
+        // Se outra área também mudou, o par fica gravado com a máscara única fundida do selo e só a área real conta.
+        for y in 10..30 { for x in 100..140 { after_img.put_pixel(x, y, Rgba([0, 0, 0, 255])); } }
+        store.save("s", "2-0", "before", &encode(&before_img)).unwrap();
+        store.save("s", "2-0", "after", &encode(&after_img)).unwrap();
+        let meta = CompleteMeta { id: "2-0", url: "u", source: "auto", created_at: 2, life: store.life("s"),
+            before_masks: &before_masks, after_masks: &after_masks };
+        let kept = store.complete_captured("s", meta, false).unwrap().unwrap();
+        assert_eq!(kept.masks, vec![Rect { x: 8, y: 76, w: 60, h: 20 }]);
+        assert_eq!(kept.regions, vec![Rect { x: 100, y: 10, w: 40, h: 20 }]);
     }
 
     #[test]

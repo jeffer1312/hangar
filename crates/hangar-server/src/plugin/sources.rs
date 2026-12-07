@@ -250,7 +250,7 @@ impl Sources for NativeSources {
                     let pairs = {
                         let lock = crate::visual::nav_lock(&state, name);
                         let _held = lock.lock().await;
-                        state.visual.after(&crate::visual::ServerBrowser(&state), name, None).await
+                        state.visual.after(&crate::visual::ServerBrowser(&state), name, crate::visual::Origin::Auto, None).await
                     };
                     for error in pairs.iter().filter_map(|p| p.as_ref().err()) {
                         tracing::warn!(session = %name, %error, "print de depois falhou");

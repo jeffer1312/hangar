@@ -1892,7 +1892,7 @@ impl Tools {
                 let pairs = {
                     let lock = self.nav_lock(&me);
                     let _held = lock.lock().await;
-                    self.st.visual.after(&crate::visual::ServerBrowser(&self.st), &me, url).await
+                    self.st.visual.after(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, url).await
                 };
                 let report = self.st.visual.report(&me, &pairs)
                     .ok_or("não há print de antes desta tela: chame visual_check com state before, antes da mudança")?;
