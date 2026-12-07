@@ -143,19 +143,27 @@ impl RemoteBrowser {
     }
 
     /// A página da outra máquina toma o tamanho deste painel; ela devolve o de antes quando a conexão fecha.
-    fn sync_size(&mut self, cx: &mut Context<Self>) {
+    fn sync_size(&mut self, cx: &mut Context<Self>) { self.sync_size_inner(cx, false); }
+
+    fn sync_size_inner(&mut self, cx: &mut Context<Self>, timer_elapsed: bool) {
         let size = self.bounds.get().size;
         let (w, h) = (f32::from(size.width).round() as u32, f32::from(size.height).round() as u32);
         if w < 50 || h < 50 || !matches!(self.status, Status::Live) { return; }
         if let Some(((sw, sh), at)) = self.sent_size {
             if sw.abs_diff(w) < 16 && sh.abs_diff(h) < 16 { return; }
             // Arrastando: o último tamanho sai quando o intervalo passar, mesmo sem outro quadro da janela.
-            if at.elapsed() < RESIZE_EVERY {
+            let elapsed = at.elapsed();
+            if !timer_elapsed && elapsed < RESIZE_EVERY {
                 if !std::mem::replace(&mut self.resize_pending, true) {
-                    let wait = RESIZE_EVERY - at.elapsed();
+                    let wait = RESIZE_EVERY.saturating_sub(elapsed);
+                    let seq = self.seq;
                     cx.spawn(async move |this, cx| {
                         cx.background_executor().timer(wait).await;
-                        let _ = this.update(cx, |this, cx| { this.resize_pending = false; this.sync_size(cx); });
+                        let _ = this.update(cx, |this, cx| {
+                            if this.seq != seq { return; }
+                            this.resize_pending = false;
+                            this.sync_size_inner(cx, true);
+                        });
                     }).detach();
                 }
                 return;
@@ -579,7 +587,6 @@ mod tests {
         cx.run_until_parked();
         assert!(browser.read_with(cx, |b, _| b.resize_pending));
         assert!(peer.input.is_empty(), "o resize aguarda o intervalo");
-        std::thread::sleep(Duration::from_millis(510));
         cx.executor().advance_clock(Duration::from_millis(500));
         assert_eq!(received(&server, cx, &peer.input), json!({"t": "layout", "w": 800, "h": 600}));
         assert!(peer.input.is_empty());

@@ -115,14 +115,21 @@ describe('renderMermaid', () => {
   it('um pedido por vez', async () => {
     let ativos = 0;
     let pico = 0;
+    const gates: Array<() => void> = [];
     requestMermaid.mockImplementation(async () => {
       ativos++;
       pico = Math.max(pico, ativos);
-      await new Promise((r) => setTimeout(r, 5));
+      await new Promise<void>((resolve) => { gates.push(resolve); });
       ativos--;
       return ok();
     });
-    await Promise.all(['a', 'b', 'c'].map((s) => renderMermaid(s, 'dark')));
+    const pending = Promise.all(['a', 'b', 'c'].map((s) => renderMermaid(s, 'dark')));
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(() => expect(gates.length).toBeGreaterThan(i));
+      expect(ativos).toBe(1);
+      gates[i]();
+    }
+    await pending;
     expect(pico).toBe(1);
   });
 });

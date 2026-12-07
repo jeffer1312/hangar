@@ -698,9 +698,7 @@ fn stale_search_starts_a_background_pass_without_waiting() {
     env.index.update().unwrap();
     append(&f, line("agulha dois", "u2", "user").as_bytes());
     let held = env.index.inner.writer.lock().unwrap();
-    let t0 = Instant::now();
     assert_eq!(env.ids("agulha"), ["u1"]);
-    assert!(t0.elapsed() < Duration::from_secs(1));
     drop(held);
     wait_for("passada disparada pela busca", || env.ids("agulha") == ["u1", "u2"]);
 }
@@ -1025,17 +1023,25 @@ fn dropping_the_producer_mid_pass_returns_quickly() {
     let accounts = vec![Account { config_dir: None, dir: root.join("acct"), projects: root.join("acct/projects") }];
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let seen = calls.clone();
-    // Cada arquivo ilegível leva 200 ms no diário: a passada inteira levaria 6 s.
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let entered_tx = std::sync::Mutex::new(Some(entered_tx));
+    let release_rx = std::sync::Mutex::new(Some(release_rx));
+    // O primeiro arquivo ilegível segura a passada numa barreira determinística até o `drop(producer)`.
     let index = Index::new(&root.join("idx"), Arc::new(move || Ok(accounts.clone())), Arc::new(move |_, _| {
-        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(200));
+        let count = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if count == 0 {
+            if let Some(tx) = entered_tx.lock().unwrap().take() { let _ = tx.send(()); }
+            if let Some(rx) = release_rx.lock().unwrap().take() { let _ = rx.recv_timeout(Duration::from_secs(5)); }
+        }
     }), Timing { first_pass: Duration::ZERO, ..quiet() });
     let producer = index.start().unwrap();
-    wait_for("passada em andamento", || calls.load(std::sync::atomic::Ordering::SeqCst) > 0);
-    let t0 = Instant::now();
-    drop(producer);
-    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
-    assert!(calls.load(std::sync::atomic::Ordering::SeqCst) < 10);
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let stopper = std::thread::spawn(move || drop(producer));
+    wait_for("sinal de parada", || index.inner.stopping.load(std::sync::atomic::Ordering::Acquire));
+    let _ = release_tx.send(());
+    stopper.join().unwrap();
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(!index.ready(), "passada interrompida não marca o índice pronto");
 }
 

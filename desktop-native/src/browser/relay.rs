@@ -352,13 +352,13 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap().is_ok());
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn screenshot_response_waits_twenty_five_seconds_and_drops_the_expired_reply() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let (requests, ui) = async_channel::unbounded();
         let (events, received) = async_channel::bounded(QUEUE);
         let relay = tokio::spawn(async move { pump(&mut server, "proof::native", received, &requests).await });
-        let since = std::time::Instant::now();
+        let since = tokio::time::Instant::now();
         client.write_all(&client_text(r#"{"id":1,"method":"Page.captureScreenshot"}"#)).await.unwrap();
         let Request::Cdp { reply, .. } = tokio::time::timeout(Duration::from_secs(2), ui.recv()).await.unwrap().unwrap()
             else { panic!("esperava captura") };

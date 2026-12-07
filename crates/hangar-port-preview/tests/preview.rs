@@ -48,9 +48,9 @@ fn output(success: bool, stdout: &str, stderr: &str) -> Result<CommandOutput, Co
     })
 }
 
-// Porta que ninguém escuta: a sondagem de `start` conecta de verdade, e a 3000 pode estar em uso na máquina.
+// Porta que ninguém escuta: a porta 1 não é sorteada pelo kernel em bind `:0` (evita corrida TOCTOU).
 fn closed_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    1
 }
 
 async fn value(response: axum::response::Response) -> (u16, Value) {

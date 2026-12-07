@@ -125,23 +125,37 @@ describe('SessionCard: diff stats e tempo (referência super.engineering)', () =
   });
 
   it('tempo da última resposta fica na linha do nome, só com a sessão parada', () => {
-    const at = Date.now() / 1000 - 45 * 60;
-    const { el, comp } = montar(sessao({ last_activity: at, last_reply_at: at }));
-    expect(el.querySelector('.name-row .ago')?.textContent).toContain('45');
-    const { el: el2, comp: comp2 } = montar(sessao({ state: 'working', last_reply_at: at }));
-    expect(el2.querySelector('.ago')).toBeNull();
-    unmount(comp);
-    unmount(comp2);
+    vi.useFakeTimers();
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.setSystemTime(fixedNow);
+    try {
+      const at = fixedNow / 1000 - 45 * 60;
+      const { el, comp } = montar(sessao({ last_activity: at, last_reply_at: at }));
+      expect(el.querySelector('.name-row .ago')?.textContent).toContain('45');
+      const { el: el2, comp: comp2 } = montar(sessao({ state: 'working', last_reply_at: at }));
+      expect(el2.querySelector('.ago')).toBeNull();
+      unmount(comp);
+      unmount(comp2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('sessão parada mostra a última resposta e o tempo na linha secundária', () => {
-    const { el, comp } = montar(sessao({
-      last_reply: 'Os testes focados passaram.',
-      last_reply_at: Date.now() / 1000 - 8 * 60,
-    }));
-    expect(el.querySelector('.status-sub.reply')?.textContent).toContain('Os testes focados passaram.');
-    expect(el.querySelector('.ago')?.textContent).toContain('8');
-    unmount(comp);
+    vi.useFakeTimers();
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.setSystemTime(fixedNow);
+    try {
+      const { el, comp } = montar(sessao({
+        last_reply: 'Os testes focados passaram.',
+        last_reply_at: fixedNow / 1000 - 8 * 60,
+      }));
+      expect(el.querySelector('.status-sub.reply')?.textContent).toContain('Os testes focados passaram.');
+      expect(el.querySelector('.ago')?.textContent).toContain('8');
+      unmount(comp);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('navegador aberto e sem terminal aparecem junto ao nome', () => {

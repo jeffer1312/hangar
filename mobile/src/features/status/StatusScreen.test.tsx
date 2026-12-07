@@ -132,6 +132,7 @@ beforeEach(() => {
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
   roots.clear();
+  vi.useRealTimers();
 });
 
 describe('tela Status', () => {
@@ -203,7 +204,10 @@ describe('tela Status', () => {
   });
 
   it('parado: só informa e manda abrir o computador; nada sai do aparelho', async () => {
-    calls.byServer = [{ server: a, error: 'offline', offlineSince: Date.now() - 120_000 }];
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    calls.byServer = [{ server: a, error: 'offline', offlineSince: fixedNow - 120_000 }];
     const c = await mount();
     expect(c.textContent).toContain(m.status_down_title({ server: 'Casa' }));
     expect(c.textContent).toContain(m.status_down_since({ time: m.status_duration_minutes({ n: '2' }) }));
@@ -230,10 +234,13 @@ describe('tela Status', () => {
   });
 
   it('marcadores do mesmo dia que se sobrepõem viram um alvo que abre a lista do dia', async () => {
-    const day = new Date(); day.setHours(12, 0, 0, 0);
+    const fixedNow = Date.parse('2026-06-15T15:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    const day = new Date(fixedNow); day.setHours(12, 0, 0, 0);
     const base = day.getTime() - 86_400_000;
     const crash = (ms: number, cause: string) => ({ ts: new Date(ms).toISOString(), kind: 'crash' as const, cause, error_lines: [] });
-    calls.getStatus.mockResolvedValue({ ...FIXTURE, generated_at: new Date().toISOString(), exits: { items: [crash(base, 'out_of_memory'), crash(base + 600_000, 'watchdog')] } });
+    calls.getStatus.mockResolvedValue({ ...FIXTURE, generated_at: new Date(fixedNow).toISOString(), exits: { items: [crash(base, 'out_of_memory'), crash(base + 600_000, 'watchdog')] } });
     calls.openStream.mockReturnValue(fakeSource());
     const c = await mount();
     const marks = [...c.querySelectorAll<HTMLButtonElement>('button[aria-label]')]
@@ -246,12 +253,15 @@ describe('tela Status', () => {
   });
 
   it('a saída escolhida segue a mesma quando o retrato seguinte muda a lista', async () => {
-    const day = new Date(); day.setHours(12, 0, 0, 0);
+    const fixedNow = Date.parse('2026-06-15T15:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
+    const day = new Date(fixedNow); day.setHours(12, 0, 0, 0);
     const ago = (n: number) => new Date(day.getTime() - n * 86_400_000).toISOString();
     const oom = { ts: ago(1), kind: 'crash' as const, cause: 'out_of_memory', error_lines: [] };
     const upd = (n: number) => ({ ts: ago(n), kind: 'update' as const, from: 'a', to: 'b', error_lines: [] });
     const source = fakeSource();
-    const now = new Date().toISOString();
+    const now = new Date(fixedNow).toISOString();
     calls.getStatus.mockResolvedValue({ ...FIXTURE, generated_at: now, exits: { items: [upd(3), oom] } });
     calls.openStream.mockReturnValue(source);
     const c = await mount();
@@ -474,6 +484,9 @@ describe('tela Status', () => {
 
 
   it('ícone: número só para problema sério de agora; servidor fora vira "!"', async () => {
+    const fixedNow = Date.parse('2026-06-15T12:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(fixedNow);
     calls.getStatus.mockResolvedValue(FIXTURE);
     calls.openStream.mockReturnValue(fakeSource());
     const container = document.createElement('div');
@@ -484,7 +497,7 @@ describe('tela Status', () => {
     // A fixture tem dois "bad": a sessão que caiu conta, a queda que já passou (exits_crash) não.
     expect(icon().getAttribute('aria-valuetext')).toBe(m.status_pop_bad_one());
     expect(icon().textContent).toBe('1');
-    calls.byServer = [{ server: a, error: 'offline', offlineSince: Date.now() }];
+    calls.byServer = [{ server: a, error: 'offline', offlineSince: fixedNow }];
     await act(async () => root.render(createElement(HealthIcon)));
     expect(icon().getAttribute('aria-valuetext')).toBe(m.status_dot_down());
     expect(icon().textContent).toBe('!');

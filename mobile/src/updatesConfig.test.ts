@@ -125,11 +125,13 @@ describe('native-4: tablet, ditado em segundo plano e push', () => {
   });
 
   it('lê o google-services.json do ambiente do EAS', () => {
+    const previous = process.env.GOOGLE_SERVICES_JSON;
     process.env.GOOGLE_SERVICES_JSON = '/tmp/x.json';
     try {
       expect(getConfig(projectRoot).exp.android?.googleServicesFile).toBe('/tmp/x.json');
     } finally {
-      delete process.env.GOOGLE_SERVICES_JSON;
+      if (previous === undefined) delete process.env.GOOGLE_SERVICES_JSON;
+      else process.env.GOOGLE_SERVICES_JSON = previous;
     }
   });
 });
