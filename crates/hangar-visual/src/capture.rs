@@ -6,7 +6,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::store::{Pair, Store};
+use crate::store::{CompleteMeta, Pair, Store, ViewportMasks};
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -20,17 +20,21 @@ pub trait Browser: Send + Sync {
     fn announce(&self, name: &str);
 }
 
-/// Para animações, transições, rolagem suave, cursor piscando e o selo de dev do Next.js (inclusive no shadow DOM do
-/// `<nextjs-portal>`, preservando diálogos de erro em tela cheia), e devolve a rolagem.
-const FREEZE: &str = "(()=>{const id='hangar-visual-freeze',hide='#__next-build-watcher,[data-nextjs-toast],[data-next-badge-root],[data-next-badge]{display:none!important}',\
-css='*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}'+hide,\
-put=(box,root,text)=>{if(!box||!root||root.getElementById(id))return;const s=document.createElement('style');s.id=id;s.textContent=text;box.appendChild(s)};\
-put(document.documentElement,document,css);\
-for(const p of document.querySelectorAll('nextjs-portal'))put(p.shadowRoot,p.shadowRoot,hide);\
-return JSON.stringify({x:scrollX,y:scrollY})})()";
-/// Devolve à página as animações, o cursor e o selo de dev depois do print: ela continua sendo a da pessoa.
-const UNFREEZE: &str = "(()=>{const id='hangar-visual-freeze';document.getElementById(id)?.remove();\
-for(const p of document.querySelectorAll('nextjs-portal'))p.shadowRoot?.getElementById(id)?.remove()})()";
+/// Para animações, transições, rolagem suave e o cursor piscando, e devolve a rolagem, o tamanho da viewport e as
+/// caixas (com folga para sombra) do selo flutuante de dev do Next.js (inclusive no shadow DOM de `<nextjs-portal>`,
+/// sem incluir diálogos de erro em tela cheia) para entrarem como máscara automática na comparação.
+const FREEZE: &str = "(()=>{const id='hangar-visual-freeze';if(!document.getElementById(id)){const s=document.createElement('style');s.id=id;\
+s.textContent='*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}';\
+document.documentElement.appendChild(s)}\
+const sel='#__next-build-watcher,[data-nextjs-toast],[data-next-badge-root],[data-next-badge]',pad=14,vw=innerWidth,vh=innerHeight,masks=[],\
+pick=root=>{if(!root)return;for(const el of root.querySelectorAll(sel)){const cs=getComputedStyle(el);if(cs.display==='none'||cs.visibility==='hidden')continue;\
+const r=el.getBoundingClientRect();if(r.width<=0||r.height<=0)continue;\
+const x=Math.max(0,r.left-pad),y=Math.max(0,r.top-pad),x2=Math.min(vw,r.right+pad),y2=Math.min(vh,r.bottom+pad);\
+if(x2>x&&y2>y)masks.push([x,y,x2-x,y2-y])}};\
+pick(document);for(const p of document.querySelectorAll('nextjs-portal'))pick(p.shadowRoot);\
+return JSON.stringify({x:scrollX,y:scrollY,vw,vh,masks})})()";
+/// Devolve à página as animações e o cursor depois do print: ela continua sendo a da pessoa.
+const UNFREEZE: &str = "document.getElementById('hangar-visual-freeze')?.remove()";
 /// Fontes carregadas e um respiro. Sem quadro de animação: aba escondida não desenha quadros e a espera não acabaria.
 const SETTLE: &str = "new Promise(r=>(document.fonts?document.fonts.ready:Promise.resolve()).then(()=>setTimeout(r,400))).then(()=>true)";
 
@@ -40,6 +44,7 @@ struct Pending {
     url: String,
     x: f64,
     y: f64,
+    masks: ViewportMasks,
     source: &'static str,
     created_at: u64,
     /// A vida do nome no Store quando o antes começou; o par só é publicado nela.
@@ -186,10 +191,17 @@ impl Visual {
         for p in left { let _ = self.store.discard(name, &p.id); }
     }
 
-    async fn frozen(&self, b: &dyn Browser, name: &str) -> Result<(f64, f64), String> {
+    async fn frozen(&self, b: &dyn Browser, name: &str) -> Result<(f64, f64, ViewportMasks), String> {
         let answer = b.verb(name, "eval", &[FREEZE.into()]).await?;
         let v: serde_json::Value = serde_json::from_str(&ok_value(&answer).unwrap_or_default()).unwrap_or_default();
-        Ok((v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0)))
+        let rects = v["masks"].as_array().map(|arr| {
+            arr.iter().filter_map(|item| {
+                let a = item.as_array()?;
+                (a.len() == 4).then(|| Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?, a[3].as_f64()?])).flatten()
+            }).collect()
+        }).unwrap_or_default();
+        let masks = ViewportMasks { width: v["vw"].as_f64().unwrap_or(0.0), height: v["vh"].as_f64().unwrap_or(0.0), rects };
+        Ok((v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0), masks))
     }
 
     async fn shot(&self, b: &dyn Browser, name: &str, path: &std::path::Path) -> Result<(), String> {
@@ -221,7 +233,7 @@ impl Visual {
         if self.turns().pending.get(name).is_some_and(|p| p.iter().any(|p| p.url == current)) { return Ok(Some(current)) }
         let id = format!("{}-{}", now_ms(), self.seq.fetch_add(1, Ordering::Relaxed));
         let path = self.store.file(name, &id, "before").map_err(|e| e.to_string())?;
-        let (x, y) = self.frozen(b, name).await?;
+        let (x, y, masks) = self.frozen(b, name).await?;
         let shot = self.shot(b, name, &path).await;
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
@@ -238,7 +250,7 @@ impl Visual {
             }
             return Ok(None)
         }
-        turns.pending.entry(name.to_owned()).or_default().push(Pending { id, url: current.clone(), x, y, source, created_at: now_ms(), life });
+        turns.pending.entry(name.to_owned()).or_default().push(Pending { id, url: current.clone(), x, y, masks, source, created_at: now_ms(), life });
         Ok(Some(current))
     }
 
@@ -275,7 +287,7 @@ impl Visual {
         b.verb(name, "eval", &[SETTLE.into()]).await?;
         let path = self.store.file(name, &p.id, "after").map_err(|e| e.to_string())?;
         // Congela antes de rolar: a rolagem suave da página levaria o print para o meio do caminho.
-        self.frozen(b, name).await?;
+        let (_, _, after_masks) = self.frozen(b, name).await?;
         // Descongela também quando a rolagem falha: a página continua sendo a da pessoa.
         let scroll = format!("scrollTo({{left:{},top:{},behavior:'instant'}})", p.x, p.y);
         let shot = match b.verb(name, "eval", &[scroll]).await { Ok(_) => self.shot(b, name, &path).await, Err(e) => Err(e) };
@@ -283,11 +295,9 @@ impl Visual {
         shot?;
         let (store, name, p) = (self.store.clone(), name.to_owned(), p.clone());
         tokio::task::spawn_blocking(move || {
-            if keep_unchanged {
-                store.complete(&name, &p.id, &p.url, p.source, p.created_at, p.life).map(Some)
-            } else {
-                store.complete_if_changed(&name, &p.id, &p.url, p.source, p.created_at, p.life)
-            }
+            let meta = CompleteMeta { id: &p.id, url: &p.url, source: p.source, created_at: p.created_at, life: p.life,
+                before_masks: &p.masks, after_masks: &after_masks };
+            store.complete_captured(&name, meta, keep_unchanged)
         })
         .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
     }
@@ -346,6 +356,7 @@ mod tests {
         announced: Mutex<Vec<String>>,
         fail_scroll: bool,
         change_after: bool,
+        badge_only: bool,
         hook: Mutex<Option<(&'static str, Hook)>>,
     }
 
@@ -357,12 +368,20 @@ mod tests {
                 let answer = match verb {
                     "url" => Ok(format!("ok: {}", serde_json::to_string(PAGE).unwrap())),
                     "shot" => {
-                        let color = if self.change_after && arg.ends_with("after.png") { [240, 240, 240, 255] } else { [1, 2, 3, 255] };
+                        let mut img = image::RgbaImage::from_pixel(100, 50, image::Rgba([1, 2, 3, 255]));
+                        if self.change_after && arg.ends_with("after.png") {
+                            img = image::RgbaImage::from_pixel(100, 50, image::Rgba([240, 240, 240, 255]));
+                        } else if self.badge_only && arg.ends_with("after.png") {
+                            for y in 36..48 { for x in 4..40 { img.put_pixel(x, y, image::Rgba([220, 40, 40, 255])); } }
+                        }
                         let mut png = Vec::new();
-                        image::RgbaImage::from_pixel(10, 10, image::Rgba(color))
-                            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+                        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
                         std::fs::write(&arg, png).unwrap();
                         Ok("ok".into())
+                    }
+                    "eval" if self.badge_only && arg == FREEZE => {
+                        let payload = serde_json::json!({"x": 0, "y": 0, "vw": 100, "vh": 50, "masks": [[0, 34, 44, 16]]});
+                        Ok(format!("ok: {}", serde_json::to_string(&payload.to_string()).unwrap()))
                     }
                     "eval" if self.fail_scroll && arg.starts_with("scrollTo") => Err("erro: scroll".into()),
                     _ => Ok("ok".into()),
@@ -410,6 +429,19 @@ mod tests {
         assert!(visual.store.list("s").is_empty());
         assert!(b.announced.lock().unwrap().is_empty());
         assert!(!dir.path().join(crate::store::folder("s")).exists(), "par de 0% descartado não deixa pasta vazia");
+    }
+
+    #[tokio::test]
+    async fn an_automatic_capture_changing_only_inside_auto_badge_mask_is_discarded() {
+        let (dir, visual, mut b) = setup();
+        b.badge_only = true;
+        assert_eq!(visual.before(&b, "s", Origin::Auto, None, None).await, Ok(Some(PAGE.to_owned())));
+        let pairs = visual.after(&b, "s", Origin::Auto, None).await;
+        assert!(pairs.is_empty(), "{pairs:?}");
+        assert!(visual.report("s", &pairs).is_none());
+        assert!(visual.store.list("s").is_empty());
+        assert!(b.announced.lock().unwrap().is_empty());
+        assert!(!dir.path().join(crate::store::folder("s")).exists());
     }
 
     #[tokio::test]

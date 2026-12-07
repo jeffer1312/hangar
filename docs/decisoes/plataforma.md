@@ -6981,9 +6981,11 @@ e na Revisão do celular.
 - **Página local** é `localhost`, `*.localhost`, loopback ou `0.0.0.0`, ou uma porta em que um processo da sessão
   escuta (aba Portas). Outra página não é fotografada sozinha.
 - **Diferença falsa.** Antes de cada print o servidor injeta um estilo que desliga animação, transição e cursor
-  piscando, e oculta temporariamente o selo flutuante de dev do Next.js (`#__next-build-watcher`, `[data-nextjs-toast]`,
-  `[data-next-badge-root]` e `[data-next-badge]`, inclusive dentro do shadow DOM de `<nextjs-portal>`, mantendo diálogos
-  de erro em tela cheia visíveis; o app não emula `prefers-reduced-motion`; seria um verbo novo no nativo). Depois do `reload` espera
+  piscando, e mede a posição do selo flutuante de dev do Next.js (`#__next-build-watcher`, `[data-nextjs-toast]`,
+  `[data-next-badge-root]` e `[data-next-badge]`, inclusive dentro do shadow DOM de `<nextjs-portal>`, sem tocar em
+  diálogos de erro em tela cheia) para gerar máscaras automáticas (unidas entre antes e depois, com folga para sombra)
+  ignoradas no cálculo da diferença — mantendo o selo visível em `before.png` e `after.png` (o app não emula
+  `prefers-reduced-motion`; seria um verbo novo no nativo). Depois do `reload` espera
   as fontes, dois quadros e 400 ms, e volta à rolagem do antes. Canal que difere até 24 (de 255) conta como igual;
   pixels mudados se juntam em células de 8 px, regiões a menos de 40 px viram uma (com 16 ou 32 px, uma tabela que só desceu
   virava uma caixa por palavra), e região com menos de 16 pixels

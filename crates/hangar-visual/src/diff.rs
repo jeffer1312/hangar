@@ -15,12 +15,12 @@ impl Rect {
 
     fn bottom(&self) -> u32 { self.y.saturating_add(self.h) }
 
-    fn near(&self, other: &Rect, gap: u32) -> bool {
+    pub(crate) fn near(&self, other: &Rect, gap: u32) -> bool {
         self.x <= other.right().saturating_add(gap) && other.x <= self.right().saturating_add(gap)
             && self.y <= other.bottom().saturating_add(gap) && other.y <= self.bottom().saturating_add(gap)
     }
 
-    fn union(&self, other: &Rect) -> Rect {
+    pub(crate) fn union(&self, other: &Rect) -> Rect {
         let (x, y) = (self.x.min(other.x), self.y.min(other.y));
         Rect { x, y, w: self.right().max(other.right()) - x, h: self.bottom().max(other.bottom()) - y }
     }
