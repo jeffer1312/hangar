@@ -405,7 +405,7 @@ pub const WARN_MODULES: &[&str] = &[
     "computer_control_setup", "config", "config_bundle", "config_sync", "connect", "connect_client", "connectors",
     "connectors_cli", "conversation_transfer", "core", "costs", "costs_routes", "delegation", "deploy",
     "desktop_theme", "device_install", "devices", "diag", "diag_report", "dictation", "docs", "docs_routes", "dream",
-    "engines", "ext_channel", "group_store", "groups", "guest_accounts", "guest_schema", "harness_hooks", "harness_setup", "history_cli",
+    "engines", "ext_channel", "fleet", "group_store", "groups", "guest_accounts", "guest_schema", "harness_hooks", "harness_setup", "history_cli",
     "http_file", "install_root", "install_setup", "integrations", "interaction_policy", "interactions", "jev_aux",
     "keyring", "limit_switch", "list", "local_server", "locate", "login_guests", "loops", "machine_move", "machine_peers", "managed_binary", "mcp",
     "mcp_stdio", "mermaid", "mission", "mission_notify", "model_picker", "mods", "nav_client", "nav_requests", "notice_actions",

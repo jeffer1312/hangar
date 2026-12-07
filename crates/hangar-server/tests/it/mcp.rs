@@ -95,6 +95,7 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
     state.chromium = || None;
     state.mission = Arc::new(hangar_mission::Store::new(root.join("mission")));
     state.origins_home = home.clone();
+    state.hangar_dir = home.join(".hangar");
     // Sem isto o WhatsApp nasceria na pasta pessoal de quem roda o teste e falaria com o serviço de verdade.
     assert!(state.whatsapp.set(hangar_whatsapp::WhatsApp::new(&home)).is_ok());
     // Os convidados com login da cena, nunca o `guests.json` de quem roda o teste.
@@ -112,7 +113,9 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
     } else {
         state.share = None;
     }
-    if let Some(peers) = peers { state.peers = Arc::new(peers); }
+    state.peers = Arc::new(peers.unwrap_or_else(|| hangar_server::groups::peers::PeerClient::new(
+        hangar_server::groups::peers::PeerBook::new(Some(root.join("peers.json")))
+    )));
     if groups {
         use hangar_server::groups::{orq::OrqVault, service::GroupService, store::PairDir};
         let pair = PairDir::new(home.join(".claude/.hangar-pair"), root.join("arquivo"));
@@ -244,7 +247,7 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
     let names = |tools: &[Value]| tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let known = names(&python);
     let all = names(listed.as_array().unwrap());
-    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission"] {
+    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "machines"] {
         assert!(all.iter().any(|n| n == tool), "falta {tool} no catálogo");
     }
     for tool in ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
@@ -254,10 +257,18 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
         .filter(|t| t["name"].as_str().is_some_and(|n| known.iter().any(|k| k == n))).cloned().collect();
     assert_eq!(names(&listed), names(&python), "as 14 tools do Python, na mesma ordem");
     for (rust, python) in listed.iter().zip(&python) {
-        // O texto destas mudou depois do Python (grupo entre máquinas; alvos e esperas do navegador; filhas que
+        // O texto destas mudou depois do Python (identidade da máquina; grupo entre máquinas; alvos e esperas do navegador; filhas que
         // ficam ao fechar o pai; pergunta sobre a página em outra chamada); os parâmetros continuam os do Python.
-        if matches!(python["name"].as_str(), Some("sessions" | "group" | "pair" | "close_session" | "browser" | "browser_open" | "html_render")) {
+        if matches!(python["name"].as_str(), Some("who_am_i" | "group" | "pair" | "close_session" | "browser" | "browser_open" | "html_render")) {
             assert_eq!((&rust["inputSchema"], &rust["outputSchema"]), (&python["inputSchema"], &python["outputSchema"]), "{}", python["name"]);
+            continue;
+        }
+        // `sessions` ganhou filtros opcionais `all_machines` e `machine` para listar a frota do dono.
+        if python["name"] == "sessions" {
+            assert_eq!(rust["outputSchema"], python["outputSchema"]);
+            assert_eq!(rust["inputSchema"]["required"], python["inputSchema"]["required"]);
+            assert!(rust["inputSchema"]["properties"]["all_machines"].is_object(), "falta all_machines em sessions");
+            assert!(rust["inputSchema"]["properties"]["machine"].is_object(), "falta machine em sessions");
             continue;
         }
         // `permitir_risco` e a frase da trava de risco vieram depois do Python; os outros parâmetros são os dele.
@@ -369,7 +380,7 @@ async fn sessions_marks_the_caller() {
     let rows = result["structuredContent"]["result"].as_array().unwrap().clone();
     let mine: Vec<_> = rows.iter().filter(|r| r["voce"] == true).map(|r| r["name"].clone()).collect();
     assert_eq!(mine, [json!("s0")]);
-    assert!(rows.iter().all(|r| r.as_object().unwrap().keys().eq(["name", "state", "cwd", "provider", "headless", "voce", "grupo",
+    assert!(rows.iter().all(|r| r.as_object().unwrap().keys().eq(["name", "target", "state", "cwd", "provider", "headless", "voce", "grupo",
         "membros", "dona", "linked_by", "question", "orphaned_from"])), "membros com `servidor::sessao`, a máquina dona do grupo, quem abriu a filha, a pergunta dela e o pai que ela perdeu");
     assert_eq!(result["content"].as_array().unwrap().len(), rows.len(), "um bloco de texto por sessão, como o SDK do Python");
     let mut nobody = Mcp::open(s.addr, &[]).await;
@@ -440,10 +451,12 @@ async fn a_login_guest_session_acts_as_the_guest() {
     assert!(failed(&inside) && first_text(&inside).contains("não existe"), "abre como ela, dentro da pasta: {inside}");
     for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "scheduled_tasks", "browser_open", "browser",
         "browser_batch", "browser_goal", "browser_check", "visual_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
-        "whatsapp_draft", "mission", "session_description", "theme", "continue_on_machine"] {
+        "whatsapp_draft", "mission", "session_description", "theme", "continue_on_machine", "machines"] {
         let result = mcp.call(tool, json!({})).await;
         assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{tool}: {result}");
     }
+    let remote_sessions = mcp.call("sessions", json!({"all_machines": true})).await;
+    assert!(failed(&remote_sessions) && first_text(&remote_sessions).starts_with("erro_fora_do_convidado"), "convidado não lista peers: {remote_sessions}");
     // `beta` não tem transcript nesta cena: a recusa que importa é não ser a do convidado.
     let page = mcp.call("html_render", json!({"title": "t", "html": "<p>oi</p>"})).await;
     assert!(!first_text(&page).starts_with("erro_fora_do_convidado"), "a página da própria conversa continua: {page}");
@@ -1878,6 +1891,7 @@ async fn placement_reserves_the_folder_only_after_the_other_machine_opens() {
 fn isolated_accounts(state: &mut AppState) {
     use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
     let home = state.origins_home.display().to_string();
+    state.hangar_dir = state.origins_home.join(".hangar");
     state.accounts = AccountService::new(AccountEnvironment::from_map([("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
 }
 
@@ -1906,4 +1920,259 @@ async fn placement_suggest_chooses_without_opening() {
     assert_eq!(bad.status(), 422);
     let anonymous = client().post(&url).json(&json!({"cwd": "/tmp"})).send().await.unwrap();
     assert!(matches!(anonymous.status().as_u16(), 401 | 403), "só o dono: {}", anonymous.status());
+}
+
+/// Frota no MCP (#812): `machines` lista peers + repos + perfil, `sessions` agrega todas as máquinas
+/// online com `target`/`description`/`branch`, `who_am_i` devolve identidade/frota só ao dono, e apelidos
+/// humanos (`"workstation 2"`) resolvem para o peer em `sessions`, `send` e `new_session`.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_machines_sessions_and_alias_resolution() {
+    use axum::routing::{get, post};
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+
+    let received_inputs: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let received_opens: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let inputs_ref = received_inputs.clone();
+    let opens_ref = received_opens.clone();
+
+    let peer_app = axum::Router::new()
+        .route("/api/placement/facts", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                "server_id": "workstation-02",
+                "version": "1.0.0",
+                "capable": true,
+                "mem_total": 17179869184u64,
+                "mem_available": 8589934592u64,
+                "working": 1,
+                "open": 2,
+                "cpu_pct": 12.5,
+                "repos": [{"project": "git:github.com/acme/acme-api", "root": "C:\\Projects\\acme-api"}],
+                "clone_dir": "C:\\Projects",
+                "os": "windows",
+                "arch": "x86_64",
+                "profile": {"label": "Workstation 2", "aliases": ["pc trabalho"], "notes": "Windows build server com GPU"},
+                "services": [{"name": "api-svc", "cwd": "C:\\Projects\\api-svc", "port": 8116}],
+                "providers": ["claude", "codex"],
+                "capabilities": {"desktop": true, "whatsapp": false, "vault_owner": false}
+            }))
+        }))
+        .route("/api/sessions", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {
+                    "name": "task-101",
+                    "state": "idle",
+                    "cwd": "C:\\Projects\\acme-api",
+                    "branch": "feat/task-101",
+                    "description": "Ajuste tela api",
+                    "provider": "claude",
+                    "headless": true
+                }
+            ]))
+        }).post(move |raw: String| {
+            let opens_ref = opens_ref.clone();
+            async move {
+                let body: Value = serde_json::from_str(&raw).unwrap();
+                opens_ref.lock().unwrap().push(body.clone());
+                hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                    "name": body["name"],
+                    "cwd": body["cwd"],
+                    "provider": "claude",
+                    "headless": true
+                }))
+            }
+        }))
+        .route("/api/sessions/{name}/input", post(move |axum::extract::Path(name): axum::extract::Path<String>, raw: String| {
+            let inputs_ref = inputs_ref.clone();
+            async move {
+                let body: Value = serde_json::from_str(&raw).unwrap();
+                inputs_ref.lock().unwrap().push((name, body));
+                hangar_core::http::json_response(axum::http::StatusCode::OK, json!({"ok": true}))
+            }
+        }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let peers_file = dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-workstation"}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, isolated_accounts).await;
+
+    // 1. Perfil local: GET vazio -> PUT -> GET persistido.
+    let profile_url = format!("http://{}/api/machine/profile", s.addr);
+    let initial = client().get(&profile_url).bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(initial.status(), 200);
+    let put = client().put(&profile_url).bearer_auth(OWNER)
+        .json(&json!({"label": "Notebook principal", "aliases": ["note"], "notes": "Linux dev"}))
+        .send().await.unwrap();
+    assert_eq!(put.status(), 200);
+    let saved: Value = put.json().await.unwrap();
+    assert_eq!(saved["label"], "Notebook principal");
+
+    // 2. GET /api/fleet retorna local + workstation-02 com perfil, repos e serviços.
+    let fleet_resp = client().get(format!("http://{}/api/fleet?refresh=1", s.addr))
+        .bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(fleet_resp.status(), 200);
+    let fleet_body: Value = fleet_resp.json().await.unwrap();
+    assert_eq!(fleet_body["machines"].as_array().unwrap().len(), 2, "{fleet_body}");
+
+    // 3. MCP `machines` + filtro por repo e apelido.
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    let all_machines = mcp.call("machines", json!({"refresh": true})).await;
+    assert!(!failed(&all_machines), "{all_machines}");
+    let sc = &all_machines["structuredContent"];
+    assert_eq!(sc["total"], 2, "{sc}");
+    let filtered = mcp.call("machines", json!({"query": "acme-api"})).await;
+    let found = filtered["structuredContent"]["machines"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{filtered}");
+    assert_eq!(found[0]["id"], "workstation-02");
+    assert_eq!(found[0]["os"], "windows");
+
+    // 4. MCP `who_am_i` traz server_id, os, label e resumo da frota para o dono.
+    let me = mcp.call("who_am_i", json!({})).await;
+    assert!(!failed(&me), "{me}");
+    let me_sc = &me["structuredContent"];
+    assert_eq!(me_sc["server_id"], "laptop-main");
+    assert_eq!(me_sc["label"], "Notebook principal");
+    assert!(me_sc["fleet"].as_str().unwrap_or_default().contains("workstation-02"), "{me_sc}");
+
+    // 5. MCP `sessions`: padrão traz local + remoto com target/server/description/branch; filtros funcionam.
+    let all_sessions = mcp.call("sessions", json!({})).await;
+    assert!(!failed(&all_sessions), "{all_sessions}");
+    let rows = all_sessions["structuredContent"]["result"].as_array().unwrap();
+    let remote = rows.iter().find(|r| r["target"] == "workstation-02::task-101").expect("sessão remota na lista");
+    assert_eq!(remote["server"], "workstation-02");
+    assert_eq!(remote["description"], "Ajuste tela api");
+    assert_eq!(remote["branch"], "feat/task-101");
+    assert!(rows.iter().any(|r| r["name"] == "s0" && r["voce"] == true), "{rows:?}");
+
+    let local_only = mcp.call("sessions", json!({"all_machines": false})).await;
+    let local_rows = local_only["structuredContent"]["result"].as_array().unwrap();
+    assert!(local_rows.iter().all(|r| r["server"] != "workstation-02"), "{local_rows:?}");
+
+    let by_alias = mcp.call("sessions", json!({"machine": "workstation 2"})).await;
+    assert!(!failed(&by_alias), "{by_alias}");
+    let alias_rows = by_alias["structuredContent"]["result"].as_array().unwrap();
+    assert_eq!(alias_rows.len(), 1);
+    assert_eq!(alias_rows[0]["target"], "workstation-02::task-101");
+
+    // 6. MCP `send` resolve apelido `"workstation 2::task-101"` -> `workstation-02`.
+    let sent = mcp.call("send", json!({"alvo": "workstation 2::task-101", "texto": "confere o build"})).await;
+    assert!(!failed(&sent), "{sent}");
+    let delivered = received_inputs.lock().unwrap().clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].0, "task-101");
+    assert!(delivered[0].1["text"].as_str().unwrap().contains("laptop-main::s0"));
+
+    // 7. MCP `new_session` com apelido `"workstation 2::nova"` e `cwd: "acme-api"` traduz para `C:\Projects\acme-api`.
+    let opened = mcp.call("new_session", json!({"nome": "workstation 2::nova", "cwd": "acme-api"})).await;
+    assert!(!failed(&opened), "{opened}");
+    let opens = received_opens.lock().unwrap().clone();
+    assert_eq!(opens.len(), 1, "{opens:?}");
+    assert_eq!(opens[0]["cwd"], "C:\\Projects\\acme-api");
+    assert_eq!(opens[0]["name"], "nova");
+
+    // 8. MCP `new_session` via `machine: "workstation 2"` + `cwd: "acme-api"` (caminho placement/suggest)
+    // resolve o repositório no destino sem corromper o caminho Windows no host Linux.
+    let placed = mcp.call("new_session", json!({"nome": "filha-win", "machine": "workstation 2", "cwd": "acme-api"})).await;
+    assert!(!failed(&placed), "{placed}");
+    let opens = received_opens.lock().unwrap().clone();
+    assert_eq!(opens.len(), 2, "{opens:?}");
+    assert_eq!(opens[1]["name"], "filha-win");
+    assert_eq!(opens[1]["cwd"], "C:\\Projects\\acme-api");
+    assert_eq!(opens[1]["machine"], "workstation-02");
+    assert_eq!(opens[1]["placed"], true);
+
+    // Repositório curto inexistente no destino recusa claramente com `placement_repo_not_found`.
+    let missing_repo = mcp.call("new_session", json!({"nome": "filha-sumida", "machine": "workstation 2", "cwd": "repo-que-nao-existe"})).await;
+    assert!(failed(&missing_repo), "{missing_repo}");
+    assert!(first_text(&missing_repo).contains("placement_repo_not_found"), "{missing_repo}");
+
+    // 9. Apelido local em `send` (`note::s0`) cai no roteamento local e aciona a recusa de self_target.
+    let self_alias = mcp.call("send", json!({"alvo": "note::s0", "texto": "oi"})).await;
+    assert!(failed(&self_alias), "{self_alias}");
+    assert!(first_text(&self_alias).contains("é esta sessão"), "{self_alias}");
+}
+
+/// Sessão compartilhada (convite ativo) nunca vê a frota do dono em `machines`, `who_am_i` ou `sessions`.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_mcp_tools_enforce_shared_session_guard() {
+    use axum::routing::get;
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+
+    let peer_app = axum::Router::new()
+        .route("/api/placement/facts", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                "server_id": "workstation-02",
+                "version": "1.0.0",
+                "capable": true,
+                "mem_total": 16_000_000_000u64,
+                "mem_available": 8_000_000_000u64,
+                "working": 0,
+                "open": 1,
+                "repos": [],
+                "os": "windows"
+            }))
+        }))
+        .route("/api/sessions", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {"name": "privada-remota", "state": "idle", "cwd": "C:\\Work", "provider": "claude", "headless": true}
+            ]))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let peers_file = dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-ws"}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, isolated_accounts).await;
+    let _ = s.state.fleet.refresh(&s.state).await;
+
+    // Compartilha `s0` com um convite ativo.
+    s.state.share.as_ref().unwrap().store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
+
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+
+    // 1. `machines` recusa com `fleet_shared_session`.
+    let m = mcp.call("machines", json!({})).await;
+    assert!(failed(&m) && first_text(&m).starts_with("fleet_shared_session:"), "{m}");
+
+    // 2. `who_am_i` omite `server_id`, `os`, `arch`, `label`, `notes` e `fleet`.
+    let w = mcp.call("who_am_i", json!({})).await;
+    assert!(!failed(&w), "{w}");
+    let wsc = &w["structuredContent"];
+    assert_eq!(wsc["name"], "s0");
+    assert!(wsc.get("server_id").is_none() && wsc.get("fleet").is_none() && wsc.get("os").is_none(), "{wsc}");
+
+    // 3. `sessions()` sem argumentos devolve só as sessões locais (sem `workstation-02`).
+    let def = mcp.call("sessions", json!({})).await;
+    assert!(!failed(&def), "{def}");
+    let rows = def["structuredContent"]["result"].as_array().unwrap();
+    assert!(rows.iter().all(|r| r["server"] != "workstation-02"), "sessão compartilhada não pode listar peers: {rows:?}");
+
+    // 4. `sessions(all_machines: true)` e `sessions(machine: "workstation-02")` recusam.
+    let all = mcp.call("sessions", json!({"all_machines": true})).await;
+    assert!(failed(&all) && first_text(&all).starts_with("fleet_shared_session:"), "{all}");
+    let rem = mcp.call("sessions", json!({"machine": "workstation-02"})).await;
+    assert!(failed(&rem) && first_text(&rem).starts_with("fleet_shared_session:"), "{rem}");
+}
+
+/// Com `CP_SERVER_ID` vazio, `new_session(machine: "local")` nunca degrada para `"auto"`.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
+    let s = scene_tuned(true, None, false, "", Share::Absent, isolated_accounts).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    // Sem `placement`, `POST /api/sessions` com `machine: "local"` passa direto pelo `choose_step` -> `Step::Here(None)`
+    // e não devolve bloco `placement` (o que ocorreria se tivesse degradado para `"auto"`).
+    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "cwd": s.home.to_string_lossy()})).await;
+    let sc = &res["structuredContent"];
+    assert!(sc.get("placement").is_none(), "machine: local nunca deve virar auto: {res}");
 }

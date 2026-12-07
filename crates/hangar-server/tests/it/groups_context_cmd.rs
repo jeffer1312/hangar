@@ -187,3 +187,132 @@ fn pair_context_records_real_failures_in_the_diary() {
     assert_eq!(fed.rc, Some(0));
     assert!(!fed.stdout.is_empty() && fed.diary.contains("pair_context_fed_invalid"), "{}", fed.diary);
 }
+
+/// Resumo da frota no SessionStart (#812): sessão privada do dono recebe `[hangar: frota]` direto do disco;
+/// convidado com login (`guests.json`) e par externo (`external_pairs.json`) nunca recebem.
+#[test]
+fn pair_context_injects_fleet_summary_only_for_private_owner_sessions() {
+    let root = tempfile::Builder::new().prefix("grp-fleet-").tempdir().unwrap();
+    let claude = root.path().join("claude");
+    let pair = claude.join(".hangar-pair");
+    let home = root.path().join("home");
+    std::fs::create_dir_all(&pair).unwrap();
+    std::fs::create_dir_all(home.join(".hangar/antigravity-sessions")).unwrap();
+    std::fs::write(
+        home.join(".hangar/antigravity-sessions/ag1.json"),
+        json!({"name": "a", "key": "k-agy"}).to_string(),
+    ).unwrap();
+    std::fs::write(
+        home.join(".hangar/fleet-snapshot.json"),
+        json!({
+            "updated_at": 1000,
+            "local_id": "laptop-main",
+            "machines": [
+                {"id": "laptop-main", "server_id": "laptop-main", "this_machine": true, "online": true, "os": "linux"},
+                {"id": "workstation-02", "server_id": "workstation-02", "this_machine": false, "online": true, "os": "windows",
+                 "profile": {"label": "Workstation 2", "notes": "Windows GPU"}, "open": 2}
+            ]
+        }).to_string(),
+    ).unwrap();
+
+    let run_hook = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_hangar-server"))
+            .arg("pair-context")
+            .arg(&pair)
+            .env_clear()
+            .env("HOME", &home)
+            .env("CP_SESSION_KEY", "k-agy")
+            .env("LANG", "C.UTF-8")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0));
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    // 1. Sessão privada do dono recebe o resumo da frota mesmo fora de grupo.
+    let owner_out = run_hook();
+    let owner_ctx = context(&owner_out);
+    assert!(owner_ctx.contains("[hangar: frota] Esta máquina: laptop-main (linux)"), "{owner_ctx}");
+    assert!(owner_ctx.contains("- workstation-02 [online, windows]"), "{owner_ctx}");
+
+    // 2. Convidado com login nunca recebe resumo da frota.
+    std::fs::write(
+        claude.join("guests.json"),
+        json!({"guests": [], "sessions": {"a": {"guest": "g1", "life": null}}}).to_string(),
+    ).unwrap();
+    assert_eq!(run_hook(), "", "convidado nunca recebe frota do dono");
+    std::fs::remove_file(claude.join("guests.json")).unwrap();
+
+    // 3. Par externo nunca recebe resumo da frota.
+    std::fs::write(
+        pair.join("external_pairs.json"),
+        json!([pair_record("a", "ana", "rev", "Ana")]).to_string(),
+    ).unwrap();
+    assert_eq!(run_hook(), "", "par externo nunca recebe frota do dono");
+    std::fs::remove_file(pair.join("external_pairs.json")).unwrap();
+
+    // 4. Convidado com `sees_owner: true` vê as sessões do dono → nunca injeta frota.
+    std::fs::write(
+        claude.join("guests.json"),
+        json!({
+            "guests": [{
+                "id": "g1",
+                "name": "Ana",
+                "root": root.path().to_string_lossy(),
+                "token_hash": "abc",
+                "sees_owner": true,
+                "owner_sees": true
+            }],
+            "sessions": {}
+        }).to_string(),
+    ).unwrap();
+    assert_eq!(run_hook(), "", "convidado sees_owner bloqueia frota do dono");
+    std::fs::remove_file(claude.join("guests.json")).unwrap();
+
+    // 5. Convite ativo em `shares.json` bloqueia frota, e `shares.json` corrompido falha fechado sem renomear o arquivo.
+    let shares_path = claude.join("shares.json");
+    std::fs::write(
+        &shares_path,
+        json!([{
+            "id": "sh1",
+            "session": "a",
+            "kind": "share",
+            "code_hash": "h",
+            "created_at": 1.0,
+            "code_expires_at": 4_102_444_800.0
+        }]).to_string(),
+    ).unwrap();
+    assert_eq!(run_hook(), "", "convite ativo em shares.json bloqueia frota");
+    std::fs::write(&shares_path, "{corrompido").unwrap();
+    assert_eq!(run_hook(), "", "shares.json ilegível falha fechado");
+    assert!(shares_path.is_file(), "hook somente leitura não pode mover/quarentenar shares.json");
+    std::fs::remove_file(&shares_path).unwrap();
+
+    // 6. Grupo com membro remoto (`::`) não injeta frota (não dá para conferir compartilhamento remoto offline),
+    // mas mantém o protocolo do grupo.
+    std::fs::write(
+        pair.join("a.json"),
+        json!({"peers": ["workstation-02::s1"], "gid": "g1"}).to_string(),
+    ).unwrap();
+    let remote_group_ctx = context(&run_hook());
+    assert!(!remote_group_ctx.contains("[hangar: frota]"), "membro remoto no grupo bloqueia frota: {remote_group_ctx}");
+
+    // 7. Grupo local cujo colega `b` tem convite ativo em `shares.json` também bloqueia frota para `a`.
+    std::fs::write(
+        pair.join("a.json"),
+        json!({"peers": ["b"], "gid": "g1"}).to_string(),
+    ).unwrap();
+    std::fs::write(
+        &shares_path,
+        json!([{
+            "id": "sh2",
+            "session": "b",
+            "kind": "share",
+            "code_hash": "h2",
+            "created_at": 1.0,
+            "code_expires_at": 4_102_444_800.0
+        }]).to_string(),
+    ).unwrap();
+    let peer_shared_ctx = context(&run_hook());
+    assert!(!peer_shared_ctx.contains("[hangar: frota]"), "colega local com convite ativo bloqueia frota: {peer_shared_ctx}");
+}

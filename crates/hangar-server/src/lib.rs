@@ -35,6 +35,7 @@ pub mod devices;
 pub mod diag;
 pub(crate) mod diag_report;
 pub use hangar_core::display_env;
+pub mod fleet;
 pub mod groups;
 pub mod integrations;
 pub mod interactions;
