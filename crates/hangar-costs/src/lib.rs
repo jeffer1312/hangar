@@ -63,6 +63,10 @@ impl ReportCache {
             entries.shift_remove_index(0);
         }
     }
+
+    pub fn keys(&self) -> Vec<CacheKey> {
+        self.entries.lock().unwrap().keys().cloned().collect()
+    }
 }
 
 /// Lê `accountUuid` e `emailAddress` do `.claude.json` da pasta de configuração ou da home.

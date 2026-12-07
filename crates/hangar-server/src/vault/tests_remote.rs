@@ -34,10 +34,9 @@ async fn serve_app(app: Router) -> SocketAddr {
     addr
 }
 
-/// Porta que ninguém escuta: a dona fora do ar.
+/// Porta que ninguém escuta: a porta 1 não é sorteada em bind `:0`, sem corrida TOCTOU.
 fn closed_port() -> SocketAddr {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap()
+    SocketAddr::from(([127, 0, 0, 1], 1))
 }
 
 fn peers_file(dir: &std::path::Path, addr: SocketAddr) -> std::path::PathBuf {

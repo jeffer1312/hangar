@@ -81,6 +81,7 @@ describe('FileCard', () => {
   });
 
   it('mostra a porcentagem e o tamanho; sem tamanho, só o que já chegou', async () => {
+    vi.useFakeTimers();
     const p = pending<'opened'>();
     deliver.mockImplementation(p.fn);
     const c = await mount();
@@ -88,7 +89,7 @@ describe('FileCard', () => {
     await act(async () => p.opts().onProgress!({ written: 10 * 1024 * 1024, total: 24 * 1024 * 1024 }));
     expect(c.textContent).toContain('progress 41% of 24 MB');
     // Atualizações mais rápidas que um quadro são descartadas; a seguinte, um quadro depois, aparece.
-    await act(async () => { await new Promise((r) => setTimeout(r, 120)); });
+    await act(async () => { vi.advanceTimersByTime(120); });
     await act(async () => p.opts().onProgress!({ written: 3 * 1024 * 1024, total: null }));
     expect(c.textContent).toContain('progress 3 MB');
     await act(async () => p.done('opened'));

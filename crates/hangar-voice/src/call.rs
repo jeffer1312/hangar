@@ -455,6 +455,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     let mut repeated: std::collections::HashMap<String, Option<String>> = std::collections::HashMap::new();
     // Turno cuja fala seguiu em transcrição depois da delegação, e desde quando: o envio dele espera a final.
     let mut speaking: Option<(String, Instant)> = None;
+    let clock = CallClock::new();
     let mut out = Speech::default();
     let mut ack = organizer::WaitAck::default();
     let mut watch = organizer::TurnWatch::default();
@@ -465,14 +466,14 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     // Comandos do organizador em curso, por item: turno e prazo (um turno pode rodar mais de um).
     let mut running_commands: std::collections::HashMap<String, (String, Instant)> = std::collections::HashMap::new();
     let outcome = loop {
-        if audio_lost.is_some_and(|at| Instant::now() >= at) {
+        if audio_lost.is_some_and(|at| clock.now() >= at) {
             break Err(failed("audio lost: no new offer")(VoiceFailure::AudioLostEnded));
         }
-        if answering.is_some_and(|at| Instant::now() >= at) {
+        if answering.is_some_and(|at| clock.now() >= at) {
             log("handoff sdp answer timed out");
             next_offer(&mut answering, &mut waiting_offer, &mut early);
         }
-        let now = Instant::now();
+        let now = clock.now();
         if let Some(turn) = running_commands.values().find(|(_, at)| now >= *at).map(|(turn, _)| turn.clone()) {
             // Só o código: o texto do comando é conversa e não vai ao diário.
             // Prazo curto: esperar aqui para o laço inteiro, e recusa só adia a nova tentativa.
@@ -482,21 +483,21 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
             if interrupted {
                 running_commands.retain(|_, (t, _)| *t != turn);
                 pending_context = Some(match pending_context.take() { Some(old) => format!("{old}\n{COMMAND_LIMIT_NOTE}"), None => COMMAND_LIMIT_NOTE.to_owned() });
-                speak(&rpc, &thread, &mut out, COMMAND_LIMIT_SPEECH.to_owned(), "command limit").await;
+                speak(&rpc, &thread, &mut out, COMMAND_LIMIT_SPEECH.to_owned(), "command limit", clock).await;
             } else {
                 // Recusado (o turno pode ter acabado agora): sem dizer que parou; tenta de novo se ainda estiver rodando.
                 for (t, at) in running_commands.values_mut() { if *t == turn { *at = now + COMMAND_RETRY; } }
             }
         }
-        let noisy = !out.hold.quiet(Instant::now());
-        if !out.away && let Some(text) = out.hold.due(Instant::now()) {
+        let noisy = !out.hold.quiet(clock.now());
+        if !out.away && let Some(text) = out.hold.due(clock.now()) {
             append_speech(&rpc, &thread, &text, if noisy { "held by noise ceiling" } else { "held" }).await;
         }
         // Conversa em curso: fala dele dentro da janela, turno do organizador para a fala dele, ou nenhum aparelho ouvindo.
         // Só a transcrição conta como fala: ruído no microfone seguraria os avisos para sempre.
         // O turno da fala dele conta com teto: sem o `turn/completed` dele, os resultados ficariam presos para sempre.
-        let talking = out.away || delegated.as_ref().is_some_and(|(_, at)| at.elapsed() < command_limit * 2)
-            || last_user_voice.is_some_and(|at| at.elapsed() < result_silence);
+        let talking = out.away || delegated.as_ref().is_some_and(|(_, at)| clock.elapsed(*at) < command_limit * 2)
+            || last_user_voice.is_some_and(|at| clock.elapsed(at) < result_silence);
         if talking != was_talking {
             was_talking = talking;
             if talking {
@@ -511,28 +512,28 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 }
                 results.set_user_talking(true);
             } else if let Some(input) = results.set_user_talking(false) {
-                start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy).await;
+                start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await;
             }
         }
         if let Some(offer) = results.take_offer() {
             log(format!("results offered held={}", results.held()));
             offer_note = Some(format!("A voz acabou de avisar: \"{offer}\" Se ele quiser ouvir, chame quiet com on false; se não \
                 quiser agora, não chame nada: os resultados continuam guardados."));
-            speak(&rpc, &thread, &mut out, offer, "results offer").await;
+            speak(&rpc, &thread, &mut out, offer, "results offer", clock).await;
         }
         // No Planejar nada sai pelo gate; ao entrar nele o envio pendente já foi cancelado.
-        let held = speaking.as_ref().filter(|(_, since)| since.elapsed() < organizer::STILL_SPEAKING_CAP).map(|(t, _)| t.clone());
+        let held = speaking.as_ref().filter(|(_, since)| clock.elapsed(*since) < organizer::STILL_SPEAKING_CAP).map(|(t, _)| t.clone());
         if planner.mode == Mode::Direct
-            && let noisy = !gate.quiet(Instant::now())
-            && let Some(((id, session, turn), request)) = gate.due_except(Instant::now(), |(_, _, t)| held.as_ref() == Some(t)) {
+            && let noisy = !gate.quiet(clock.now())
+            && let Some(((id, session, turn), request)) = gate.due_except(clock.now(), |(_, _, t)| held.as_ref() == Some(t)) {
             log(format!("gate sent words={} named={} noise_ceiling={noisy}", request.split_whitespace().count(), session.is_some()));
             let _ = events.send(VoiceEvent::Draft(None)).await;
             let _ = events.send(VoiceEvent::Send { call: CallId(id), request, session, turn }).await;
         }
-        if let Some(text) = ack.due(Instant::now(), last_user_voice) {
-            if out.away { log("wait ack skipped: away"); } else { speak(&rpc, &thread, &mut out, text.to_owned(), "wait ack").await; }
+        if let Some(text) = ack.due(clock.now(), last_user_voice) {
+            if out.away { log("wait ack skipped: away"); } else { speak(&rpc, &thread, &mut out, text.to_owned(), "wait ack", clock).await; }
         }
-        match watch.check(Instant::now()) {
+        match watch.check(clock.now()) {
             // Direto, sem esperar silêncio: é justamente quem continua falando que precisa ouvir.
             Some(organizer::TurnAlarm::Slow) => {
                 log("organizer slow: speech still unanswered");
@@ -551,11 +552,11 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     log(format!("stalled turn interrupted ok={cut}"));
                     if cut { stalled_turn = Some(turn); }
                     // Interrupção aceita sem `turn/completed` também não pode calar o vigia: o próximo alarme troca o organizador.
-                    watch.rearm(Instant::now());
+                    watch.rearm(clock.now());
                 } else if answering.is_some() {
                     // A resposta dessa oferta vem pela thread velha, e trocar agora a jogaria fora.
                     log("organizer replacement waits for the pending offer");
-                    watch.rearm(Instant::now());
+                    watch.rearm(clock.now());
                 } else {
                     let turn = watch.turn().unwrap_or_default().to_owned();
                     let cut = tokio::time::timeout(INTERRUPT_WAIT,
@@ -563,7 +564,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     if !cut {
                         // Turno vivo numa thread solta agiria sem vigia depois de a voz pedir para repetir: a tela segue avisando.
                         log("organizer replacement waits: the stuck turn refused the interrupt");
-                        watch.rearm(Instant::now());
+                        watch.rearm(clock.now());
                         continue;
                     }
                     // A voz fica presa à thread: organizador novo exige refazer a perna de áudio, por uma oferta nova do aparelho.
@@ -592,16 +593,16 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             continuation.clear();
                             running_commands.clear();
                             close_live(events, &mut live_you, &mut live_voice).await;
-                            (detached, out.away, audio_lost) = (true, true, Some(Instant::now() + audio_grace));
-                            speak(&rpc, &thread, &mut out, ORGANIZER_RENEWED_SPEECH.to_owned(), "organizer renewed").await;
+                            (detached, out.away, audio_lost) = (true, true, Some(clock.now() + audio_grace));
+                            speak(&rpc, &thread, &mut out, ORGANIZER_RENEWED_SPEECH.to_owned(), "organizer renewed", clock).await;
                             for event in [VoiceEvent::Stalled(false), VoiceEvent::Activity(Activity::Idle), VoiceEvent::TurnDone, VoiceEvent::Reoffer, VoiceEvent::Phase(Phase::Connecting)] {
                                 let _ = events.send(event).await;
                             }
-                            if let Some(input) = results.turn_completed() { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy).await; }
+                            if let Some(input) = results.turn_completed() { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await; }
                         }
                         Err(error) => {
                             log(format!("organizer replacement failed kind={}", rpc_error_kind(&error)));
-                            watch.rearm(Instant::now());
+                            watch.rearm(clock.now());
                             let _ = events.send(VoiceEvent::Failed(VoiceFailure::Organizer)).await;
                         }
                     }
@@ -609,7 +610,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
             }
             None => {}
         }
-        if plan_call.is_none() && let Some(((id, session), text)) = plan_gate.due(Instant::now()) {
+        if plan_call.is_none() && let Some(((id, session), text)) = plan_gate.due(clock.now()) {
             log(format!("plan sent bytes={}", text.len()));
             let _ = events.send(VoiceEvent::SendPlan { session, text }).await;
             planner.sent();
@@ -623,8 +624,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
         tokio::select! {
             // Comandos antes das notificações: a passagem ou a queda do aparelho já valem quando chega o fim da conversa anterior.
             biased;
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(command_due.unwrap_or_else(Instant::now))), if command_due.is_some() => {}
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(ack_due.unwrap_or_else(Instant::now))), if ack_due.is_some() => {}
+            _ = tokio::time::sleep_until(clock.to_tokio(command_due.unwrap_or_else(|| clock.now()))), if command_due.is_some() => {}
+            _ = tokio::time::sleep_until(clock.to_tokio(ack_due.unwrap_or_else(|| clock.now()))), if ack_due.is_some() => {}
             command = async { match early.pop_front() { Some(command) => Some(command), None => inbox.recv().await } } => match command {
                 Some(Command::Live) => {
                     log("phase Live");
@@ -643,11 +644,11 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     }
                     // O que a voz ia falar durante a troca sai agora, na ordem; ela nunca fala primeiro, então se perderia.
                     if !out.away {
-                        for text in std::mem::take(&mut out.parked) { speak(&rpc, &thread, &mut out, text, "parked").await; }
+                        for text in std::mem::take(&mut out.parked) { speak(&rpc, &thread, &mut out, text, "parked", clock).await; }
                     }
                 }
                 Some(Command::Level(input)) => if input >= MIC_VOICE_LEVEL {
-                    gate.heard_voice(Instant::now()); plan_gate.heard_voice(Instant::now()); out.hold.heard_voice(Instant::now());
+                    gate.heard_voice(clock.now()); plan_gate.heard_voice(clock.now()); out.hold.heard_voice(clock.now());
                 },
                 Some(Command::Detached) => { log("device detached"); detached = true; out.away = true; }
                 Some(Command::Offer(seq, sdp, context)) if answering.is_some() => {
@@ -659,7 +660,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 Some(Command::Offer(seq, sdp, context)) => {
                     // Outro aparelho assumiu (ou o mesmo voltou): a conversa falada recomeça na mesma thread, com o histórico dela.
                     log(format!("handoff offer bytes={}", sdp.len()));
-                    (last_offer, answering, audio_lost) = (seq, Some(Instant::now() + ANSWER_WAIT), None);
+                    (last_offer, answering, audio_lost) = (seq, Some(clock.now() + ANSWER_WAIT), None);
                     restarting = true;
                     detached = false;
                     out.away = true;
@@ -718,12 +719,12 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                         let _ = rpc.respond(id, tool_reply(reply, false)).await;
                     }
                     None => if let Some(input) = results.push(String::new(), format!("O plano não chegou à sessão: {why}")) {
-                        start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy).await;
+                        start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await;
                     },
                 },
                 Some(Command::Jev { turn, speech, note }) => {
                     log(format!("jev acted note={} speech={}", note.is_some(), speech.is_some()));
-                    if let Some(text) = speech { speak(&rpc, &thread, &mut out, text, "jev").await; }
+                    if let Some(text) = speech { speak(&rpc, &thread, &mut out, text, "jev", clock).await; }
                     // A tela já agiu: o organizador sabe no mesmo turno e não repete a ação.
                     if let Some(note) = note {
                         let steer = json!({"threadId": thread, "expectedTurnId": turn,
@@ -735,7 +736,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 Some(Command::Sessions(names)) => { log(format!("sessions known count={}", names.len())); session_names = names; }
                 Some(Command::Answer(text)) => {
                     log(format!("session answer bytes={} quiet={}", text.len(), results.quiet()));
-                    if let Some(input) = results.push(String::new(), text) { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy).await; }
+                    if let Some(input) = results.push(String::new(), text) { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await; }
                 }
                 Some(Command::Retarget(name, context, cwd)) => {
                     log("retarget");
@@ -755,7 +756,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 }
                 Some(Command::Result(session, text)) => {
                     log(format!("session result bytes={} quiet={}", text.len(), results.quiet()));
-                    if let Some(input) = results.push(session, text) { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy).await; }
+                    if let Some(input) = results.push(session, text) { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await; }
                 }
                 Some(Command::Listen(session, on)) => results.listen(&session, on),
                 Some(Command::Heard(session, read)) => results.heard(&session, &read),
@@ -897,7 +898,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                                 if let Some((old, _)) = plan_call.take() {
                                     let _ = rpc.respond(old, tool_reply("O envio anterior do plano segue em curso; o resultado dele não será confirmado aqui.", true)).await;
                                 }
-                                match plan_gate.offer((id.clone(), destination.clone()), &destination, text, Instant::now()) {
+                                match plan_gate.offer((id.clone(), destination.clone()), &destination, text, clock.now()) {
                                     Ok(_) => "plan-held",
                                     Err(((id, _), why)) => { let _ = rpc.respond(id, tool_reply(why, false)).await; "refused-plan" }
                                 }
@@ -988,7 +989,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                                     resumir. Não resuma antes deles."),
                             };
                             let _ = rpc.respond(id, tool_reply(reply, true)).await;
-                            if let Some(input) = next { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy).await; }
+                            if let Some(input) = next { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await; }
                             if on { "quiet-on" } else { "quiet-off" }
                         }
                         ToolCall::SetMode(_) if let Some(name) = organizer::mode_word_session(spoken.text(&params).unwrap_or_default(), &session_names) => {
@@ -1017,7 +1018,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             let to = session.clone().unwrap_or_default();
                             // O organizador já entendeu a intenção e o destino pela conversa: sem trava de palavras. A repetição
                             // para a mesma sessão no turno o controlador recusa (`sent_turn`); a que ainda espera é correção.
-                            match gate.offer((id, session, turn), &to, request, Instant::now()) {
+                            match gate.offer((id, session, turn), &to, request, clock.now()) {
                                 Err(((id, ..), why)) => { let _ = rpc.respond(id, tool_reply(why, false)).await; "refused-short" }
                                 Ok(Some(((old, ..), _))) => { let _ = rpc.respond(old, tool_reply("Substituído por um pedido mais recente; nada foi enviado.", false)).await; "offered-superseded" }
                                 Ok(None) => "offered",
@@ -1072,7 +1073,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     // de uma fala repetida não tem fala nova.
                     let said = spoken.sure_text(&params).filter(|_| !params["turnId"].as_str().is_some_and(|t| repeated.contains_key(t)));
                     let ok = organizer::approval_decision(command, said.as_deref(), &mut command_gate,
-                        params["turnId"].as_str().unwrap_or_default(), Instant::now());
+                        params["turnId"].as_str().unwrap_or_default(), clock.now());
                     // Só o desfecho: o texto do comando é conversa e não vai ao diário.
                     log(format!("command approval destructive={destructive} accepted={ok}"));
                     let _ = rpc.respond(id, json!({"decision": if ok { "accept" } else { "decline" }})).await;
@@ -1091,7 +1092,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     let command = params["command"].as_array().and_then(|parts| argv_line(parts));
                     let said = spoken.sure_text(&params).filter(|_| !params["turnId"].as_str().is_some_and(|t| repeated.contains_key(t)));
                     let ok = organizer::approval_decision(command.as_deref(), said.as_deref(), &mut command_gate,
-                        params["turnId"].as_str().unwrap_or_default(), Instant::now());
+                        params["turnId"].as_str().unwrap_or_default(), clock.now());
                     log(format!("legacy command approval accepted={ok}"));
                     let _ = rpc.respond(id, json!({"decision": if ok { "approved" } else { "denied" }})).await;
                 }
@@ -1131,7 +1132,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                         log("handoff offer failed without answer");
                         next_offer(&mut answering, &mut waiting_offer, &mut early);
                     }
-                    if method == "item/started" || method == "item/completed" { spoken.item_started(&params); }
+                    if method == "item/started" || method == "item/completed" { spoken.item_started_at(&params, clock.now()); }
                     // Cada fala uma vez: o started pode vir sem texto e o completed repete o item.
                     let text = organizer::user_message_text(&params).filter(|t| !t.trim().is_empty());
                     let item_key = params["item"]["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned)
@@ -1141,7 +1142,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                         && !organizer::from_hangar(&text) && !seen_items.contains(&item_key) {
                         if seen_items.len() >= 256 { seen_items.clear(); }
                         seen_items.insert(item_key);
-                        let now = Instant::now();
+                        let now = clock.now();
                         let _ = events.send(VoiceEvent::Backstage(backstage_input(&text), chrono::Local::now().timestamp_millis())).await;
                         let input = spoken_input(&text).to_owned();
                         // A voz encaminha a mesma fala de novo quando a transcrição final fecha: não é o usuário continuando.
@@ -1151,7 +1152,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             organizer::treat_as_repeat(prev, &input, now.saturating_duration_since(*at), running, did)
                         });
                         // Silêncio da transcrição dele até a voz repassar: o quanto o fim de fala do Realtime demorou.
-                        log(format!("handoff repeat={repeat} after_user_ms={}", last_user_delta.map_or_else(|| "none".to_owned(), |at| at.elapsed().as_millis().to_string())));
+                        log(format!("handoff repeat={repeat} after_user_ms={}", last_user_delta.map_or_else(|| "none".to_owned(), |at| clock.elapsed(at).as_millis().to_string())));
                         if let Some(turn) = params["turnId"].as_str() { watch.heard(turn, now); }
                         if repeat {
                             // No mesmo turno da original não há o que marcar; noutro, nada que age sai dele se a original agiu.
@@ -1197,7 +1198,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                                     Err(error) => {
                                         log(format!("offer accept steer failed kind={}", rpc_error_kind(&error)));
                                         if let Some(input) = results.steer_failed(organizer_busy) {
-                                            start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy).await;
+                                            start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await;
                                         }
                                     }
                                 }
@@ -1243,29 +1244,29 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     }
                     if let Some(action) = organizer::organizer_action(&method, &params["item"]) { let _ = events.send(VoiceEvent::Action(action)).await; }
                     if let Some(delta) = organizer::reasoning_delta(&method, &params) {
-                        watch.output(Instant::now());
+                        watch.output(clock.now());
                         let _ = events.send(VoiceEvent::Thought(delta)).await;
                     }
                     let kind = params["item"]["type"].as_str().unwrap_or_default();
                     let item_id = params["item"]["id"].as_str().unwrap_or_default();
                     let item_turn = params["turnId"].as_str().unwrap_or_default();
                     // Raciocínio e compactação também são sinal de vida; só a fala dele não conta.
-                    if method.starts_with("item/") && kind != "userMessage" { watch.output(Instant::now()); }
+                    if method.starts_with("item/") && kind != "userMessage" { watch.output(clock.now()); }
                     match (method.as_str(), kind) {
-                        ("item/started", "agentMessage") => watch.message_started(item_turn, Instant::now()),
+                        ("item/started", "agentMessage") => watch.message_started(item_turn, clock.now()),
                         // Comentário no meio do turno ("vou olhar") é sinal de vida, não a resposta que ele espera.
-                        ("item/completed", "agentMessage") if params["item"]["phase"] == "commentary" => watch.message_noted(item_turn, Instant::now()),
-                        ("item/completed", "agentMessage") => watch.message_done(item_turn, Instant::now()),
-                        ("item/started", "webSearch" | "dynamicToolCall" | "mcpToolCall" | "commandExecution") => watch.tool(item_id, true, Instant::now()),
-                        ("item/completed", "webSearch" | "dynamicToolCall" | "mcpToolCall" | "commandExecution") => watch.tool(item_id, false, Instant::now()),
+                        ("item/completed", "agentMessage") if params["item"]["phase"] == "commentary" => watch.message_noted(item_turn, clock.now()),
+                        ("item/completed", "agentMessage") => watch.message_done(item_turn, clock.now()),
+                        ("item/started", "webSearch" | "dynamicToolCall" | "mcpToolCall" | "commandExecution") => watch.tool(item_id, true, clock.now()),
+                        ("item/completed", "webSearch" | "dynamicToolCall" | "mcpToolCall" | "commandExecution") => watch.tool(item_id, false, clock.now()),
                         _ => {}
                     }
                     match method.as_str() {
                         "item/completed" if kind == "agentMessage" => ack.answered(item_turn),
-                        "thread/realtime/transcript/delta" if params["role"] == "assistant" => { ack.voice_spoke(); out.hold.voice_delta(Instant::now()); }
+                        "thread/realtime/transcript/delta" if params["role"] == "assistant" => { ack.voice_spoke(); out.hold.voice_delta(clock.now()); }
                         "item/started" if kind == "commandExecution" && !item_id.is_empty() => {
                             if let Some(turn) = params["turnId"].as_str().filter(|t| !t.is_empty()) {
-                                running_commands.insert(item_id.to_owned(), (turn.to_owned(), Instant::now() + command_limit));
+                                running_commands.insert(item_id.to_owned(), (turn.to_owned(), clock.now() + command_limit));
                             }
                         }
                         "item/completed" => { running_commands.remove(item_id); }
@@ -1309,13 +1310,13 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                         "turn/started" => { organizer_busy = true; results.turn_started(); }
                         // A fala que seguiu depois da delegação: o envio desse turno espera a final (com teto).
                         "thread/realtime/transcript/delta" if params["role"] == "user" => {
-                            last_user_voice = Some(Instant::now());
+                            last_user_voice = Some(clock.now());
                             last_user_delta = last_user_voice;
-                            out.hold.heard_speech(Instant::now());
-                            plan_gate.heard_speech(Instant::now());
-                            if speaking.is_none() && let Some((turn, at)) = &delegated && at.elapsed() >= organizer::CONTINUATION_AFTER {
+                            out.hold.heard_speech(clock.now());
+                            plan_gate.heard_speech(clock.now());
+                            if speaking.is_none() && let Some((turn, at)) = &delegated && clock.elapsed(*at) >= organizer::CONTINUATION_AFTER {
                                 log("user still speaking after the delegation");
-                                speaking = Some((turn.clone(), Instant::now()));
+                                speaking = Some((turn.clone(), clock.now()));
                             }
                         }
                         // Fala que fechou depois da delegação sem ser só a final dela: o envio desse turno não sai sem ela.
@@ -1328,9 +1329,9 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             let heard = params["text"].as_str().unwrap_or_default().trim();
                             // A final costuma chegar segundos depois da fala, quando a voz responde: sem pedaço recente ela é
                             // fechamento da fala anterior e não pode segurar nem cortar o resumo.
-                            if last_user_delta.is_some_and(|at| at.elapsed() < LATE_FINAL) {
-                                last_user_voice = Some(Instant::now());
-                                if let Some(rest) = out.hold.user_said(heard, Instant::now()) {
+                            if last_user_delta.is_some_and(|at| clock.elapsed(at) < LATE_FINAL) {
+                                last_user_voice = Some(clock.now());
+                                if let Some(rest) = out.hold.user_said(heard, clock.now()) {
                                     log(format!("reading cut by user speech rest_bytes={}", rest.len()));
                                     carry.push(organizer::reading_cut_note(&rest));
                                 }
@@ -1338,10 +1339,10 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             else { log("user final without recent speech: not counted as talking"); }
                             speaking = None;
                             // Toda final ouvida: no trecho seguinte ela é fala velha, nunca a fala daquele turno.
-                            if !heard.is_empty() { spoken.heard_late(heard, Instant::now()); }
+                            if !heard.is_empty() { spoken.heard_late(heard, clock.now()); }
                             if let Some((turn, at)) = delegated.clone() && !heard.is_empty() {
                                 // A final da própria fala delegada chega depois da delegação: ela já está com o organizador.
-                                if at.elapsed() < organizer::CONTINUATION_AFTER { log("late final ignored reason=early"); transcript.forwarded(); }
+                                if clock.elapsed(at) < organizer::CONTINUATION_AFTER { log("late final ignored reason=early"); transcript.forwarded(); }
                                 else if organizer::same_utterance(spoken.text_of(&turn).unwrap_or_default(), heard) {
                                     log("late final ignored reason=same");
                                     transcript.forwarded();
@@ -1405,7 +1406,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                                 match rpc.request("turn/start", input).await {
                                     Ok(result) => {
                                         recovery_turn = result["turn"]["id"].as_str().map(str::to_owned);
-                                        if let Some(turn) = &recovery_turn { watch.heard(turn, Instant::now()); }
+                                        if let Some(turn) = &recovery_turn { watch.heard(turn, clock.now()); }
                                         recovering = true;
                                         log("stall recovery turn started");
                                     }
@@ -1421,7 +1422,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                                 (stalled, stall_attempts, recovery_turn) = (false, 0, None);
                                 let _ = events.send(VoiceEvent::Stalled(false)).await;
                             }
-                            if !recovering && let Some(input) = results.turn_completed() { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy).await; }
+                            if !recovering && let Some(input) = results.turn_completed() { start_summary(&rpc, &thread, input, &mut results, &mut out, organizer_busy, clock).await; }
                         }
                         // Toda mensagem do organizador vira fala, inclusive as do meio do turno; quem a solta é o `SpeechHold`.
                         "item/completed" if params["item"]["type"] == "agentMessage" => {
@@ -1437,14 +1438,14 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             if !commentary { transcript.line(super::transcript::Who::Organizer, text, chrono::Local::now()); }
                             // O turno do sim ao aviso é o da fala dele e já é o resumo; sem aparelho, a fala fica guardada.
                             let yes_turn = delegated.as_ref().is_some_and(|(d, _)| d == turn);
-                            let in_talk = !out.away && !yes_turn && (last_user_voice.is_some_and(|at| at.elapsed() < result_silence)
-                                || delegated.as_ref().is_some_and(|(_, at)| at.elapsed() < command_limit * 2));
+                            let in_talk = !out.away && !yes_turn && (last_user_voice.is_some_and(|at| clock.elapsed(at) < result_silence)
+                                || delegated.as_ref().is_some_and(|(_, at)| clock.elapsed(*at) < command_limit * 2));
                             if !commentary && results.take_summary(turn) && in_talk {
                                 // Resultado de outra sessão não entra na conversa dele: volta como aviso.
                                 log("summary ready while the user talks: kept as an offer");
                                 results.interrupted();
                             } else if organizer::speakable(text) {
-                                speak(&rpc, &thread, &mut out, text.to_owned(), "organizer").await;
+                                speak(&rpc, &thread, &mut out, text.to_owned(), "organizer", clock).await;
                             }
                         }
                         "thread/tokenUsage/updated" => if let Some((used, window)) = usage::context_usage(&params) {
@@ -1465,7 +1466,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                             close_live(events, &mut live_you, &mut live_voice).await;
                             detached = true;
                             out.away = true;
-                            audio_lost = Some(Instant::now() + audio_grace);
+                            audio_lost = Some(clock.now() + audio_grace);
                             let _ = events.send(VoiceEvent::Phase(Phase::Connecting)).await;
                             let _ = events.send(VoiceEvent::Failed(VoiceFailure::AudioLost)).await;
                         }
@@ -1480,7 +1481,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     };
     stopped.store(true, Ordering::Relaxed);
     close_live(events, &mut live_you, &mut live_voice).await;
-    if let Some((restarts, waited)) = watch.unanswered(Instant::now()) {
+    if let Some((restarts, waited)) = watch.unanswered(clock.now()) {
         log(format!("speech unanswered at call end restarts={restarts} waited_ms={} stalled={stalled}", waited.as_millis()));
     }
     let (held, bytes) = out.hold.pending();
@@ -1570,12 +1571,33 @@ impl Speech {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CallClock {
+    std_base: Instant,
+    tokio_base: tokio::time::Instant,
+}
+
+impl CallClock {
+    fn new() -> Self {
+        Self { std_base: Instant::now(), tokio_base: tokio::time::Instant::now() }
+    }
+    fn now(&self) -> Instant {
+        self.std_base + tokio::time::Instant::now().saturating_duration_since(self.tokio_base)
+    }
+    fn elapsed(&self, since: Instant) -> Duration {
+        self.now().saturating_duration_since(since)
+    }
+    fn to_tokio(&self, at: Instant) -> tokio::time::Instant {
+        self.tokio_base + at.saturating_duration_since(self.std_base)
+    }
+}
+
 /// Fala que a voz puxa sozinha passa por aqui: com o usuário ou a voz falando, fica guardada até a vez dela.
-async fn speak(rpc: &Rpc, thread: &str, out: &mut Speech, text: String, tag: &str) {
+async fn speak(rpc: &Rpc, thread: &str, out: &mut Speech, text: String, tag: &str, clock: CallClock) {
     if out.away { out.park(text, tag); return; }
-    out.hold.push(&text, Instant::now());
-    let noisy = !out.hold.quiet(Instant::now());
-    match out.hold.due(Instant::now()) {
+    out.hold.push(&text, clock.now());
+    let noisy = !out.hold.quiet(clock.now());
+    match out.hold.due(clock.now()) {
         Some(text) if noisy => append_speech(rpc, thread, &text, "held by noise ceiling").await,
         Some(text) => append_speech(rpc, thread, &text, tag).await,
         None => log(format!("{tag} speech held bytes={}", text.len())),
@@ -1587,7 +1609,7 @@ async fn append_speech(rpc: &Rpc, thread: &str, text: &str, tag: &str) {
     log(format!("{tag} appendSpeech bytes={} ok={}", text.len(), spoke.is_ok()));
 }
 
-async fn start_summary(rpc: &Rpc, thread: &str, first: Value, results: &mut Results, out: &mut Speech, organizer_busy: bool) {
+async fn start_summary(rpc: &Rpc, thread: &str, first: Value, results: &mut Results, out: &mut Speech, organizer_busy: bool, clock: CallClock) {
     let mut next = Some(first);
     // Laço, não recursão: um resumo recusado com o organizador ocioso solta o próximo da fila na hora.
     while let Some(mut input) = next.take() {
@@ -1600,7 +1622,7 @@ async fn start_summary(rpc: &Rpc, thread: &str, first: Value, results: &mut Resu
                 if let Some((session, text)) = results.turn_start_failed(organizer_busy) {
                     let short: String = text.chars().take(400).collect();
                     let from = if session.is_empty() { "A sessão respondeu à pergunta".to_owned() } else { format!("Chegou um resultado da {session}") };
-                    speak(rpc, thread, out, format!("{from}: {short}"), "summary fallback").await;
+                    speak(rpc, thread, out, format!("{from}: {short}"), "summary fallback", clock).await;
                     next = results.turn_completed();
                 }
             }
@@ -1699,7 +1721,7 @@ mod tests {
         assert_eq!(all.iter().filter(|m| m["method"] == "thread/start").count(), 1, "uma thread só");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn detached_call_survives_realtime_closed_and_resumes() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -1745,7 +1767,7 @@ mod tests {
         loop { let m = seen.recv().await.unwrap(); if m["method"] == "thread/start" { assert_eq!(m["params"]["dynamicTools"], tools); break; } }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn speech_while_detached_waits_for_the_next_device() {
         let (spawn, mut seen, _push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -1783,7 +1805,7 @@ mod tests {
     }
 
     /// O app-server fecha a conversa falada antes de o hub perceber a queda do aparelho: a chamada espera, não acaba.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn audio_lost_before_detached_keeps_the_call_for_the_next_offer() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -1824,7 +1846,7 @@ mod tests {
     }
 
     /// Erro do realtime com o aparelho ainda ligado e nenhuma oferta nova: a chamada acaba no prazo, com o código.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn audio_lost_without_a_new_offer_ends_after_the_grace() {
         let (spawn, _seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -1835,7 +1857,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(100)).await;
         push.send(json!({"method": "thread/realtime/error", "params": {"threadId": "t1", "message": "ice failed"}})).unwrap();
         audio_lost(&events).await;
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         let mut ended = false;
         loop {
             match tokio::time::timeout(Duration::from_secs(5), events.recv()).await.expect("prazo").unwrap() {
@@ -1960,7 +1982,7 @@ mod tests {
     }
 
     /// `gh pr checks --watch` prendia o turno: passado o limite, o turno cai, a voz avisa e a próxima fala leva a nota.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn command_past_the_limit_interrupts_the_turn_and_explains() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -1998,7 +2020,7 @@ mod tests {
     }
 
     /// O fim de outro turno não tira o comando da vigia; interrupção recusada não vira "parei o comando".
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn other_turn_ending_keeps_watching_and_a_refused_interrupt_says_nothing() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -2022,7 +2044,7 @@ mod tests {
         assert_eq!(spoken, 0, "o aviso do turn-1 já saiu antes; o do turn-gone recusado não sai");
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn command_that_completes_in_time_is_not_interrupted() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -2092,7 +2114,7 @@ mod tests {
 
     /// O caso real: ele pediu silêncio até voltar e dois resultados foram anunciados mesmo assim. Em silêncio o resultado fica
     /// guardado; só a volta pedida por ele o solta para o resumo.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn quiet_holds_session_results_until_the_user_comes_back() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -2133,7 +2155,7 @@ mod tests {
     /// O caso real (14/10, 19:41): resultados da deploy chegaram enquanto ele falava da loja e a voz tomou a vez.
     /// Fala longa com pausa menor que a janela: nada sai; só depois do silêncio inteiro vem o aviso, e o resumo só quando ele
     /// pedir para ouvir.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn results_during_a_long_speech_wait_for_real_silence_and_become_an_offer() {
         use crate::test_support::{push_speech, push_user_audio};
         let (spawn, mut seen, push) = fake_app_server();
@@ -2147,7 +2169,7 @@ mod tests {
         voice.session_result("deploy".into(), "Criei a TK-2 na VM.".into());
         tokio::time::sleep(Duration::from_millis(350)).await;
         push_user_audio(&push, "já fez, não era pra ter feito assim");
-        let last_speech = Instant::now();
+        let last_speech = tokio::time::Instant::now();
         voice.session_result("hangar".into(), "Build passou.".into());
         tokio::time::sleep(Duration::from_millis(400)).await;
         let during: Vec<Value> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
@@ -2195,7 +2217,7 @@ mod tests {
 
     /// O caso de 15/10 (18:09 a 18:22, seis vezes): a final atrasada do "sim", sem fala nova, cortava o resumo que acabava de
     /// começar, e o resultado voltava como aviso repetido. Final sem pedaço de fala recente não é ele falando.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn late_final_of_earlier_speech_does_not_cut_the_summary() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -2212,7 +2234,7 @@ mod tests {
     }
 
     /// O sim ao aviso já leva o resultado ao turno dele: nada de esperar o organizador chamar quiet e abrir outro turno.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn yes_to_the_offer_steers_the_result_into_the_same_turn() {
         use crate::test_support::push_user_audio;
         let (spawn, mut seen, push) = fake_app_server();
@@ -2238,7 +2260,7 @@ mod tests {
     }
 
     /// Pedido respondido logo não ganha confirmação; o que fica pensando calado ganha uma frase curta do Hangar.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn slow_spoken_request_gets_a_wait_acknowledgment_and_a_fast_one_does_not() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -2252,7 +2274,7 @@ mod tests {
             "item": {"type": "agentMessage", "id": "m1", "text": "A hangar."}}})).unwrap();
         tokio::time::sleep(organizer::ACK_AFTER + Duration::from_millis(300)).await;
         assert!(!std::iter::from_fn(|| seen.try_recv().ok()).any(|m| ack(&m)), "resposta pronta: sem confirmação");
-        let asked = Instant::now();
+        let asked = tokio::time::Instant::now();
         crate::test_support::push_speech(&push, "turn-2", "revisa o plano inteiro da migração e me diz o que falta");
         // Só começar não basta: resposta cancelada no meio deixava a espera sem aviso nenhum.
         push.send(json!({"method": "item/started", "params": {"threadId": "t1", "turnId": "turn-2",
@@ -2263,7 +2285,7 @@ mod tests {
 
     /// Ele voltou a falar enquanto o organizador montava o resumo: o turno cai antes de a mensagem (que o Codex repassa
     /// sozinho à voz) ficar pronta, e o resultado vira aviso depois da fala.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn speech_while_the_summary_is_written_cuts_it_and_offers_it_later() {
         use crate::test_support::push_user_audio;
         let (spawn, mut seen, push) = fake_app_server();
@@ -2284,7 +2306,7 @@ mod tests {
     }
 
     /// Turno de resumo que acaba sem mensagem (falhou, vazio): nada foi à voz, então o resultado volta como aviso.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn summary_turn_without_a_message_keeps_the_result() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -2300,7 +2322,7 @@ mod tests {
     }
 
     /// Com `clientManagedHandoffs` o Codex não repassa a mensagem: o Hangar a fala, uma vez só.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn summary_reaches_the_voice_once() {
         let (spawn, mut seen, push) = fake_app_server();
         let (tx, events) = async_channel::unbounded();
@@ -2444,7 +2466,7 @@ mod tests {
 
     /// O caso real (19/10, 17:05): ele explicava um problema, a voz fechou a vez dele numa pausa e a resposta do organizador
     /// saiu por cima ("calma"). O Codex não repassa mais a resposta sozinho; o Hangar só a fala com ele calado.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn organizer_reply_waits_for_the_user_to_stop_talking() {
         let (_voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         user_said(&push, "por que a bolha estourou se tinha um limite");
@@ -2454,7 +2476,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1200)).await;
         let during: Vec<Value> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
         assert!(!during.iter().any(|m| spoke(m, "nome comprido")), "pausa curta não abre a vez para a resposta");
-        let quiet_since = Instant::now();
+        let quiet_since = tokio::time::Instant::now();
         until(&mut seen, "resposta depois do silêncio", |m| spoke(m, "nome comprido")).await;
         assert!(quiet_since.elapsed() >= Duration::from_millis(500), "esperou o silêncio dele");
     }
@@ -2471,7 +2493,7 @@ mod tests {
     }
 
     /// O caso real (19/10, 16:58 e 17:04): o resultado de outra sessão saiu emendado na resposta que a voz falava.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn session_result_waits_for_the_voice_to_finish_its_answer() {
         let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         voice_speaking(&push);
@@ -2485,7 +2507,7 @@ mod tests {
     }
 
     /// O sim ao aviso abre o resumo no próprio turno do sim: a fala dele nesse turno não pode devolver o resumo ao aviso.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_yes_to_the_offer_gets_the_summary_spoken() {
         use crate::test_support::{push_speech, push_user_audio};
         let (voice, mut seen, push, _events) = live_call(options(json!([]))).await;
@@ -2504,7 +2526,7 @@ mod tests {
 
     /// O caso real (19/10, 16:19): o organizador escreveu 12 mil caracteres e a voz falou 1,8 mil, porque o Codex corta em
     /// ~1.000 tokens o que entrega de uma vez. A leitura vai em partes, cada uma depois de a voz terminar a anterior.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_long_reading_is_spoken_whole_in_parts() {
         let (_voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         let paragraphs: Vec<String> = (1..=8).map(|n| format!("Achado {n}: {}", "detalhe importante ".repeat(70))).collect();
@@ -2527,7 +2549,7 @@ mod tests {
     }
 
     /// Falar por cima da leitura corta o resto dela; o que faltou vai ao organizador para continuar se ele pedir.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn talking_over_a_reading_drops_the_rest_and_tells_the_organizer() {
         let (_voice, mut seen, push, _events) = live_call(options(json!([]))).await;
         let paragraphs: Vec<String> = (1..=4).map(|n| format!("Parte {n}: {}", "texto da sessão ".repeat(150))).collect();
@@ -2546,7 +2568,7 @@ mod tests {
 
     /// O caso real (19/10, 17:02): ele escolheu a opção A, a conexão caiu 8 s depois, antes de a voz repassar a fala, e na
     /// volta o organizador disse que ele ainda não tinha escolhido. A voz nova e o organizador recebem o que foi dito.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn reconnect_brings_back_what_was_said_and_the_unforwarded_answer() {
         let (voice, mut seen, push, events) = live_call(options(json!([]))).await;
         delegation(&push, "turn-1", "vai pra sessão do mobile e vê o que ela respondeu");

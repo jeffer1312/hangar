@@ -1,7 +1,7 @@
 use crate::mods_support;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use hangar_server::mods::state::*;
 use mods_support::NoLink;
@@ -109,11 +109,11 @@ fn copy_without_click_becomes_a_toast() {
     assert_eq!((toasts[0]["text"].as_str(), toasts[0]["plugin"].as_str()), (Some("Texto copiado pela vitrine (V44)"), Some("vitrine")));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn finish_waits_for_a_late_effect_only_when_the_plugin_matched() {
     let mods = mods();
     let attempt = mods.begin_click("s", "painel", "vitrine", "abrir");
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     assert_eq!(mods.finish_click("s", &attempt, Duration::from_millis(300)).await, (None, None));
     assert!(started.elapsed() < Duration::from_millis(100), "sem o plugin no press não há efeito a esperar");
 
@@ -125,12 +125,12 @@ async fn finish_waits_for_a_late_effect_only_when_the_plugin_matched() {
     assert!(late.await.unwrap());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn finish_gives_up_when_the_matched_press_never_produces_an_effect() {
     let mods = mods();
     let attempt = mods.begin_click("s", "painel", "vitrine", "abrir");
     mods.match_click("s", "painel", None, "abrir").unwrap();
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     assert_eq!(mods.finish_click("s", &attempt, Duration::from_millis(100)).await, (None, None));
     assert!(started.elapsed() >= Duration::from_millis(100), "com o press casado espera até o prazo");
 }
