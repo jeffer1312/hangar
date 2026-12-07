@@ -95,7 +95,11 @@ fn attempt(program: &Path, path: &Path, env: &ProcessEnv, now: &impl Fn() -> f64
 /// A cota guardada antes da consulta é de um login que a conta não tem mais; a gravada depois (a statusline de uma
 /// sessão que acabou de entrar) fica.
 fn forget_old_quota(path: &Path, asked_at: f64) -> Outcome {
-    let older = matches!(crate::quota::read(path), Ok(Some(saved)) if saved["seen"].as_f64().is_none_or(|seen| seen < asked_at));
+    let older = match crate::quota::read(path) {
+        Ok(Some(saved)) => saved["seen"].as_f64().is_none_or(|seen| seen < asked_at),
+        Ok(None) => false,
+        Err(_) => true,
+    };
     if !older { return Outcome::SignedOut }
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Outcome::Failed("agy_quota_forget_failed", error.to_string()),
