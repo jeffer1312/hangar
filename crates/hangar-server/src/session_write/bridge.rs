@@ -100,8 +100,11 @@ pub(crate) async fn close_session(st: &Arc<AppState>, name: &str, owner: bool, l
     };
     // Ainda com o nome reservado: atalho de uma sessão nova com o mesmo nome não pode ser alcançado.
     let mut cleanup = if closed.is_ok() { close_shortcuts(st, name).await } else { Vec::new() };
-    // Também com o nome reservado: depois dele, as páginas seriam as de uma sessão nova com o mesmo nome.
-    if closed.is_ok() { forget_session_indexes(st, name); }
+    // Também com o nome reservado: depois dele, as páginas e webhooks seriam os de uma sessão nova com o mesmo nome.
+    if closed.is_ok() {
+        forget_session_indexes(st, name);
+        st.webhooks.remove_for_session(name);
+    }
     drop(closing);
     let closed = closed.map_err(failed)?;
     // A espera e os tetos da continuação saem com ela: outra sessão com o nome nasce sem eles.
@@ -382,6 +385,7 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
             crate::visual::forget(&st, &name);
             st.list.forget(&name);
             st.browser_host.forget(&name);
+            st.webhooks.remove_for_session(&name);
             st.list.invalidate();
         }
         if runtime.other_cleanup_allowed(&life).await? {
@@ -484,6 +488,7 @@ pub(crate) async fn close_opened_local(
     if closed.is_ok() {
         let _ = close_shortcuts(st, name).await;
         forget_session_indexes(st, name);
+        st.webhooks.remove_for_session(name);
     }
     match closed {
         Ok(_) => {

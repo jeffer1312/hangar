@@ -176,6 +176,12 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_org_display_name_invalido", "erro_org_ja_existe", "erro_org_ja_membro", "erro_org_nao_encontrado",
     "erro_org_nome_invalido", "erro_org_nota_invalida", "erro_org_papel_invalido", "erro_org_sem_empresa",
     "erro_org_sem_permissao", "erro_org_sessao_compartilhada", "erro_org_slug_invalido", "erro_org_tipo_convite", "erro_org_ultimo_admin",
+    "erro_webhook_armazenamento", "erro_webhook_caminho_invalido", "erro_webhook_corpo_invalido",
+    "erro_webhook_corpo_truncado", "erro_webhook_ip_invalido",
+    "erro_webhook_limite_invalido", "erro_webhook_limite_pontes", "erro_webhook_metodo_invalido",
+    "erro_webhook_nao_encontrado", "erro_webhook_nome_invalido", "erro_webhook_porta_reservada",
+    "erro_webhook_requisicao_nao_encontrada", "erro_webhook_salvar", "erro_webhook_sessao_compartilhada",
+    "erro_webhook_sessao_encerrada", "erro_webhook_sessao_obrigatoria",
     "machine_move_already_opened", "machine_move_archive_io", "machine_move_archive_unsafe_entry",
     "machine_move_back", "machine_move_back_forced", "machine_move_back_refused", "machine_move_bad_id",
     "machine_move_bad_transition", "machine_move_cancelled", "machine_move_child_status_local",
@@ -386,6 +392,7 @@ pub const WARN_CODES: &[&str] = &[
     "list_failed",
     "claude_mcp_mirror_lock_unavailable", "claude_trust_lock_unavailable", "skills_bridge_failed", "skills_sources_unreadable",
     "tail_watch_error", "tail_watch_overflow",
+    "connect_hook_port_failed", "webhooks_store_unreadable", "webhooks_store_write_failed",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
@@ -420,7 +427,7 @@ pub const WARN_MODULES: &[&str] = &[
     "update_news", "update_notes", "uploads", "usage_cli", "usage_diary", "vault", "vault_keys", "video", "visual", "voice",
     "watchdog", "whatsapp", "whatsapp_outbox", "whatsapp_update", "work_review", "work_review_watch", "workflows",
     "workspace", "workspace_http", "workspace_routes", "worktree_context", "worktree_fetch", "worktree_policy",
-    "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org",
+    "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub", "orgs", "org", "webhooks",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um
@@ -593,6 +600,11 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/orgs/invites/{}/link", "orgs.invites.link"), ("/api/orgs/invites/{}/complete", "orgs.invites.complete"),
     ("/api/orgs/invites/{}/decline", "orgs.invites.decline"), ("/api/orgs/invites/{}/accept-pair", "orgs.invites.accept_pair"),
     ("/api/orgs/invites/{}/revoke-local", "orgs.invites.revoke_local"),
+    ("/api/webhooks", "webhooks"), ("/api/webhooks/{}", "webhooks.item"),
+    ("/api/webhooks/{}/pause", "webhooks.pause"), ("/api/webhooks/{}/resume", "webhooks.resume"),
+    ("/api/webhooks/{}/rotate", "webhooks.rotate"), ("/api/webhooks/{}/requests", "webhooks.requests"),
+    ("/api/webhooks/{}/events", "webhooks.events"),
+    ("/api/webhooks/{}/requests/{}/replay", "webhooks.requests.replay"),
     ("/api/machine-moves/incoming", "machine_moves.incoming"), ("/api/machine-moves/incoming/{}", "machine_moves.incoming.item"),
     ("/api/machine-moves/incoming/{}/package", "machine_moves.incoming.package"),
     ("/api/machine-moves/incoming/{}/open", "machine_moves.incoming.open"),

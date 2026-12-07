@@ -23,6 +23,7 @@ const STATUS = '/config/status';
 const WHATSAPP = '/config/whatsapp';
 const LIMIT_SWITCH = '/config/limit-switch';
 const COMPANY = '/config/company';
+const WEBHOOKS = '/config/webhooks';
 
 // Ordem e ícones do Rust (settings.rs), sem as páginas só de desktop. `rows` são os
 // títulos de linha que a busca acha, que só abre a página.
@@ -55,6 +56,8 @@ const SERVER: Page[] = [
     rows: [m.convidados_adicionar, m.guests_legacy_title] },
   { route: COMPANY, icon: 'Users', title: m.native_settings_page_company,
     rows: [m.company_create_section, m.company_join_section, m.company_invites_section] },
+  { route: WEBHOOKS, icon: 'Link', title: m.native_settings_page_webhooks,
+    rows: [m.webhooks_new, m.webhooks_section_machine, m.webhooks_section_session] },
   { route: '/config/shared-config', icon: 'Layers', title: m.shared_config_title, rows: [] },
   { route: '/config/contas', icon: 'User', title: m.native_settings_page_accounts,
     rows: [m.contas_atualizar, m.contas_secao_claude, m.contas_secao_modelos, m.contas_secao_outros] },
@@ -153,6 +156,7 @@ export default function ConfigIndex() {
               badge={p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined} onPress={() => open(p.route)} />;
             if (p.route === LIMIT_SWITCH) return <TourAnchor key={p.route} id="settings-limit-switch">{item}</TourAnchor>;
             if (p.route === COMPANY) return <TourAnchor key={p.route} id="settings-company">{item}</TourAnchor>;
+            if (p.route === WEBHOOKS) return <TourAnchor key={p.route} id="settings-webhooks">{item}</TourAnchor>;
             return item;
           })}
         </View>

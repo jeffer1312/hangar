@@ -1914,6 +1914,182 @@
   }
  },
  {
+  "name": "webhooks",
+  "description": "Gerencia pontes de webhook pelo Hangar Connect (URL pública fixa que repassa HTTP para uma porta local, com inspetor em memória e reenvio). Só funciona em sessões privadas do dono (recusa sessões compartilhadas). Ações: list, create, update, pause, resume, rotate, delete, requests, clear, replay.",
+  "inputSchema": {
+   "properties": {
+    "action": {
+     "enum": [
+      "list",
+      "create",
+      "update",
+      "pause",
+      "resume",
+      "rotate",
+      "delete",
+      "requests",
+      "clear",
+      "replay"
+     ],
+     "title": "Action",
+     "type": "string"
+    },
+    "id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Id"
+    },
+    "name": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Name"
+    },
+    "port": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Port"
+    },
+    "target_path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Target Path"
+    },
+    "scope": {
+     "anyOf": [
+      {
+       "enum": [
+        "machine",
+        "session"
+       ],
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Scope"
+    },
+    "allowed_methods": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Allowed Methods"
+    },
+    "rate_limit_per_min": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Rate Limit Per Min"
+    },
+    "max_body_bytes": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Body Bytes"
+    },
+    "allowed_ips": {
+     "anyOf": [
+      {
+       "items": {
+        "type": "string"
+       },
+       "type": "array"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Allowed Ips"
+    },
+    "limit": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Limit"
+    },
+    "request_id": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Request Id"
+    }
+   },
+   "required": [
+    "action"
+   ],
+   "title": "webhooksArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "webhooksDictOutput",
+   "type": "object"
+  }
+ },
+ {
   "name": "continue_on_machine",
   "description": "Esta sessão continua noutra máquina do dono (`machine`: o id da máquina, como em `servidor::sessao` da tool `sessions`): conversa, branch, commits locais e mudanças não commitadas vão juntos, e lá a sessão tem o mesmo nome. A mudança roda quando o turno atual terminar, sem pergunta; aqui a sessão fecha. Falhando, ela volta aqui como estava e o aviso diz a etapa. Recusa sessão de convidado, de orquestração e sessão compartilhada (convite, par de fora). Mesma rota do `hangar-send --continuar-em`.",
   "inputSchema": {

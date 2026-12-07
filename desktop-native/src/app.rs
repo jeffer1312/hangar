@@ -95,6 +95,8 @@ mod worktree_settings;
 mod limit_switch;
 mod company;
 mod company_inbox;
+mod webhooks;
+pub(crate) use webhooks::{webhook_bridge_card_view, webhook_inspector_row_view};
 mod chime;
 mod pair_access;
 mod new_look;
@@ -1225,6 +1227,7 @@ pub struct Hangar {
     sign_in: sign_in::SignIn,
     connect: connect::Connect,
     company: company::CompanySettings,
+    webhooks: webhooks::WebhooksSettings,
     company_inbox: company_inbox::CompanyInbox,
     pair_access: pair_access::PairAccess,
     devices: devices::Devices,
@@ -1598,7 +1601,7 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
+            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
@@ -2032,6 +2035,8 @@ impl Hangar {
         self.system_notifications = SystemNotifications::default();
         self.computer = computer::Computer::default();
         self.whatsapp = whatsapp::WhatsApp::default();
+        self.webhooks.reset();
+        self.ports.webhook_pop = None;
     }
 
     /// Sessão da lista do servidor ativo.
@@ -10839,6 +10844,7 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
         if note.anchor == crate::tour::anchors::THEMES_GALLERY { self.open_settings(settings::Page::Appearance, window, cx); }
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
+        if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
         // As Telas moram no Contexto da sessão aberta: o painel abre nele.
         if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {

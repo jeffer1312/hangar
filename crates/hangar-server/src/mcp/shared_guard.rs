@@ -57,6 +57,12 @@ pub(crate) const ORGS: GuardMessages = GuardMessages {
     check_failed_suffix: "; a sessão não acessa a empresa sem saber se é compartilhada",
 };
 
+pub(crate) const WEBHOOKS: GuardMessages = GuardMessages {
+    shared_refusal: "webhook_shared_session: esta sessão tem convidado ou par de fora e não acessa nem manipula webhooks; use uma sessão só sua",
+    check_failed_prefix: "webhook_shared_session",
+    check_failed_suffix: "; a sessão não acessa webhooks sem saber se é compartilhada",
+};
+
 pub(super) const MACHINE_MOVE: GuardMessages = GuardMessages {
     shared_refusal: "machine_move_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
 com login que a vê, ou par externo no grupo) e não pede a mudança de máquina pelo agente (tool ou hangar-send); o dono a pede pelo menu da sessão no app",

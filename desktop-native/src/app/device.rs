@@ -365,6 +365,7 @@ impl Hangar {
         if page != Page::Sync { self.sync_page_left(); }
         if page != Page::Guests { self.guests_page_left(); }
         if page != Page::Connect { self.connect_page_left(); }
+        if page != Page::Webhooks { self.webhooks_page_left(); }
         if page != Page::Devices { self.devices_page_left(); }
         if page != Page::Status { self.status_left(); }
         if page != Page::WhatsApp { self.whatsapp_page_left(); }
@@ -399,6 +400,7 @@ impl Hangar {
             Page::Sync => self.sync_opened(cx),
             Page::Guests => self.guests_opened(cx),
             Page::Connect => self.connect_opened(cx),
+            Page::Webhooks => self.webhooks_opened(cx),
             Page::Company => self.company_opened(cx),
             Page::Devices => self.devices_opened(cx),
             Page::SharedConfig => self.shared_config_opened(cx),

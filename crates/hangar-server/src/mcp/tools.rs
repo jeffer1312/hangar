@@ -273,6 +273,34 @@ struct OrgPairRequestArgs {
     note: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebhooksArgs {
+    action: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    port: Option<u16>,
+    #[serde(default)]
+    target_path: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default)]
+    allowed_methods: Option<Vec<String>>,
+    #[serde(default)]
+    rate_limit_per_min: Option<u32>,
+    #[serde(default)]
+    max_body_bytes: Option<usize>,
+    #[serde(default)]
+    allowed_ips: Option<Vec<String>>,
+    #[serde(default)]
+    limit: Option<usize>,
+    #[serde(default)]
+    request_id: Option<String>,
+}
+
 /// A rota de cada ação, sem efeito: criar sem destino agenda na própria sessão de quem chama.
 fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method, String, Option<Value>), String> {
     const ROOT: &str = "/api/scheduled-tasks";
@@ -819,6 +847,10 @@ impl Tools {
             },
             "org_pair_request" => match args::<OrgPairRequestArgs>(name, raw) {
                 Ok(a) => self.org_pair_request(headers, a).await,
+                Err(e) => Err(e),
+            },
+            "webhooks" => match args::<WebhooksArgs>(name, raw) {
+                Ok(a) => self.webhooks(headers, a).await,
                 Err(e) => Err(e),
             },
             other if other.starts_with("int__") => {
@@ -1589,6 +1621,95 @@ impl Tools {
         }
     }
 
+    async fn webhooks(&self, headers: &HeaderMap, a: WebhooksArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::WEBHOOKS).await?;
+        }
+        let from = (!voice).then_some(me.as_str());
+        let action = a.action.as_str();
+        let req_id_seg = |val: Option<&str>, field: &str| -> Result<String, String> {
+            val.map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(segment)
+                .ok_or_else(|| format!("webhooks {action}: informe `{field}`"))
+        };
+        let (method, path, body) = match action {
+            "list" => (Method::GET, "/api/webhooks".to_owned(), None),
+            "create" => {
+                let name = a.name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                    .ok_or_else(|| "webhooks create: informe `name`".to_owned())?;
+                let port = a.port.ok_or_else(|| "webhooks create: informe `port`".to_owned())?;
+                let scope = a.scope.as_deref().unwrap_or(if voice { "machine" } else { "session" });
+                let mut payload = json!({
+                    "name": name,
+                    "port": port,
+                    "target_path": a.target_path.unwrap_or_default(),
+                    "scope": scope,
+                });
+                if scope == "session" {
+                    if voice {
+                        return Err("webhooks create: use scope='machine' fora de uma sessão ativa".into());
+                    }
+                    payload["session_name"] = json!(me);
+                }
+                if let Some(methods) = a.allowed_methods {
+                    payload["allowed_methods"] = json!(methods);
+                }
+                if let Some(limit) = a.rate_limit_per_min {
+                    payload["rate_limit_per_min"] = json!(limit);
+                }
+                if let Some(max_body) = a.max_body_bytes {
+                    payload["max_body_bytes"] = json!(max_body);
+                }
+                if let Some(ips) = a.allowed_ips {
+                    payload["allowed_ips"] = json!(ips);
+                }
+                (Method::POST, "/api/webhooks".to_owned(), Some(payload))
+            }
+            "update" => {
+                let id = req_id_seg(a.id.as_deref(), "id")?;
+                let mut payload = serde_json::Map::new();
+                if let Some(name) = a.name { payload.insert("name".into(), json!(name)); }
+                if let Some(port) = a.port { payload.insert("port".into(), json!(port)); }
+                if let Some(target_path) = a.target_path { payload.insert("target_path".into(), json!(target_path)); }
+                if let Some(methods) = a.allowed_methods { payload.insert("allowed_methods".into(), json!(methods)); }
+                if let Some(limit) = a.rate_limit_per_min { payload.insert("rate_limit_per_min".into(), json!(limit)); }
+                if let Some(max_body) = a.max_body_bytes { payload.insert("max_body_bytes".into(), json!(max_body)); }
+                if let Some(ips) = a.allowed_ips { payload.insert("allowed_ips".into(), json!(ips)); }
+                (Method::PATCH, format!("/api/webhooks/{id}"), Some(Value::Object(payload)))
+            }
+            "pause" => (Method::POST, format!("/api/webhooks/{}/pause", req_id_seg(a.id.as_deref(), "id")?), Some(json!({}))),
+            "resume" => (Method::POST, format!("/api/webhooks/{}/resume", req_id_seg(a.id.as_deref(), "id")?), Some(json!({}))),
+            "rotate" => (Method::POST, format!("/api/webhooks/{}/rotate", req_id_seg(a.id.as_deref(), "id")?), Some(json!({}))),
+            "delete" => (Method::DELETE, format!("/api/webhooks/{}", req_id_seg(a.id.as_deref(), "id")?), None),
+            "requests" => {
+                let id = req_id_seg(a.id.as_deref(), "id")?;
+                let path = match a.limit {
+                    Some(limit) => format!("/api/webhooks/{id}/requests?limit={limit}"),
+                    None => format!("/api/webhooks/{id}/requests"),
+                };
+                (Method::GET, path, None)
+            }
+            "clear" => (Method::DELETE, format!("/api/webhooks/{}/requests", req_id_seg(a.id.as_deref(), "id")?), None),
+            "replay" => {
+                let id = req_id_seg(a.id.as_deref(), "id")?;
+                let req_id = req_id_seg(a.request_id.as_deref(), "request_id")?;
+                (Method::POST, format!("/api/webhooks/{id}/requests/{req_id}/replay"), Some(json!({})))
+            }
+            other => return Err(format!("webhooks: ação '{other}' desconhecida; use list, create, update, pause, resume, rotate, delete, requests, clear ou replay")),
+        };
+        let (status, value) = self.route_from(from, method, &path, body).await;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::WEBHOOKS).await?;
+        }
+        if (200..300).contains(&status) {
+            Ok(dict(value))
+        } else {
+            Err(coded(status, &value))
+        }
+    }
+
     async fn html_render(&self, headers: &HeaderMap, a: HtmlRender) -> Outcome {
         if a.html.is_some() == a.url.is_some() {
             fail("erro_pagina_html_ou_url");
@@ -2153,10 +2274,10 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 26] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 27] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
-            "org_members", "org_pair_request", "continue_on_machine"];
+            "org_members", "org_pair_request", "webhooks", "continue_on_machine"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
         }

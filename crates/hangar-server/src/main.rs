@@ -386,6 +386,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     state.front = hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen);
     state.connect = hangar_server::config::connect_listen(state.cfg.listen);
     state.preview = hangar_server::config::preview_listen(state.cfg.listen);
+    state.webhook = hangar_server::config::webhook_listen(state.cfg.listen);
     state.telemetry = opening.await.unwrap_or_else(|_| {
         tracing::warn!(code = "telemetry_unavailable", "telemetria desligada nesta vida: a abertura não terminou");
         state.diag.report("telemetry.unavailable", "", "telemetry_open_failed", "telemetria desligada nesta vida: a abertura não terminou");

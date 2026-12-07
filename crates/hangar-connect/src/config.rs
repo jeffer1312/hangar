@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 
 use super::preview::PREVIEW_PORT;
 use super::state::Linked;
-use super::{CONNECT_PORT, ConnectError, GUEST_PORT};
+use super::{CONNECT_PORT, ConnectError, GUEST_PORT, WEBHOOK_PORT};
 
 // Fixas: porta sorteada pode ser tomada antes de o Caddy subir, e `kill_leftover` solta justamente estas.
 pub const CADDY_HTTP_PORT: u16 = 18080;
@@ -49,6 +49,7 @@ type = "https"
 localIP = "127.0.0.1"
 localPort = {CADDY_HTTPS_PORT}
 customDomains = ["{host}"]
+transport.proxyProtocolVersion = "v2"
 "#)
 }
 
@@ -58,6 +59,7 @@ pub fn render_frpc(linked: &Linked) -> Result<String, ConnectError> {
     let (token, key, proxy) = (&linked.frps_token, &linked.machine_key, frpc_proxy(&linked.host));
     let extra = |published: bool, host: &str| if published { format!("\n{}", frpc_proxy(host)) } else { String::new() };
     let (guest, preview) = (extra(linked.guest_published, &linked.guest_host), extra(linked.preview_published, &linked.preview_host));
+    let hook = linked.resolved_hook_host().map_or_else(String::new, |host| extra(linked.hook_published, &host));
     // heartbeatInterval: com multiplexação o frpc não manda Ping, e conta vencida seguiria no ar.
     Ok(format!(r#"serverAddr = "{server}"
 serverPort = {server_port}
@@ -68,7 +70,7 @@ loginFailExit = false
 metadatas.key = "{key}"
 transport.heartbeatInterval = 30
 
-{proxy}{guest}{preview}"#))
+{proxy}{guest}{preview}{hook}"#))
 }
 
 fn caddy_site(host: &str, port: u16) -> String {
@@ -94,6 +96,11 @@ pub fn render_preview_site(linked: &Linked) -> String {
     caddy_site(&linked.preview_host, PREVIEW_PORT)
 }
 
+/// Sempre a 8770: criar ou girar pontes de webhook não reinicia o Caddy. Quem decide se entra é o supervisor.
+pub fn render_hook_site(linked: &Linked) -> Option<String> {
+    linked.resolved_hook_host().map(|host| caddy_site(&host, WEBHOOK_PORT))
+}
+
 /// `disable_http_challenge`: a porta 80 da VPS nunca chega aqui, e cada HTTP-01 sorteado gasta o limite de falhas.
 pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectError> {
     linked.validate()?;
@@ -113,6 +120,13 @@ pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectEr
 \tauto_https disable_redirects
 \tstorage file_system \"{storage}\"
 \tservers {{
+\t\tlistener_wrappers {{
+\t\t\tproxy_protocol {{
+\t\t\t\tallow 127.0.0.1/32
+\t\t\t\tfallback_policy ignore
+\t\t\t}}
+\t\t\ttls
+\t\t}}
 \t\ttimeouts {{
 \t\t\tread_header 10s
 \t\t\tread_body 1h

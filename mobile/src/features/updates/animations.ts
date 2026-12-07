@@ -61,6 +61,7 @@ import { CompanyConnectAnimation } from './CompanyConnectAnimation';
 import { VisualScreensAnimation } from './VisualScreensAnimation';
 import { CompanyInvitesBarAnimation } from './CompanyInvitesBarAnimation';
 import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
+import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
 import { MachineMoveAnimation } from './MachineMoveAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
@@ -127,6 +128,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'antes-e-depois-da-tela': VisualScreensAnimation,
   'company-invites-bar': CompanyInvitesBarAnimation,
   'pair-access-level': PairAccessLevelAnimation,
+  'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
 };
 

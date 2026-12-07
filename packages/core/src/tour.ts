@@ -105,6 +105,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'company-invites', anchor: 'company-invites', need: 'none', screen: 'home' },
   // O selo do par parece só um rótulo: ninguém adivinha que tocar troca o acesso.
   { id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' },
+  // Webhooks pelo Hangar Connect: URL pública fixa para portas locais sem ngrok.
+  { id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' },
   // Mudar de máquina mora no ⋯ da conversa: só aparece para quem tem outra máquina no app.
   { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
 ];
