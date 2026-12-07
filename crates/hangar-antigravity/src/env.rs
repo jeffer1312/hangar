@@ -2,7 +2,7 @@
 //! o pane aplica `unset` com `env -u`.
 use crate::Account;
 
-/// O `agy` 1.5 guarda o login da pessoa num item só do chaveiro do sistema, igual para toda pasta, e todo processo
+/// O `agy` guarda o login da pessoa num item só do chaveiro do sistema, igual para toda pasta, e todo processo
 /// vivo o regrava ao renovar o token: uma sessão antiga trocava a conta das novas. Com `SSH_CONNECTION` presente ele
 /// grava no arquivo da pasta, e cada conta do Hangar, a padrão também, fica com o login dela.
 pub const SEPARATE_LOGIN: &str = "127.0.0.1 0 127.0.0.1 0";

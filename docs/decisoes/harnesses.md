@@ -71,7 +71,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   pelo `SSH_CONNECTION` falso de `env::process_env`: o chaveiro é uma vaga só para todas as contas, e todo `agy` vivo
   a regrava ao renovar o token ([medição](#conta-adicional-do-antigravity-sem-terminal-04122026),
   [chaveiro trocando a conta](#login-da-conta-padrão-do-antigravity-no-arquivo-dela-04122026)). O e-mail da conta na
-  tela vem do log do `agy models` mais recente da pasta (`probe::signed_email`), só com login. Login por `agy acp --login`,
+  tela vem do log `cli-*` aberto por último na pasta, pela hora no nome (`probe::signed_email`), só com login; a data
+  de alteração não serve, porque uma sessão longa segue escrevendo no log dela. Login por `agy acp --login`,
   com o link aberto e o código colado pela pessoa. O Hangar nunca lê o token, nunca chama endpoint
   do Google, nunca troca de conta sozinho e nunca aceita os Termos pela pessoa; a atualização
   automática do `agy` fica desligada. Abrir em "manual" com terminal é 409
@@ -109,7 +110,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de cotas lê o de cada uma. A cota da conta padrão vem também da statusline do `agy`
   (`agy-statusline`, `hangar-antigravity/src/quota.rs`): o Hangar ocupa o `statusLine` vazio com
   `stack_with_default` (a barra padrão, de onde o pane lê modo e modelo, continua), o `agy` passa a `quota` a
-  cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada; a lista
+  cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada, só no `agy` com o
+  `SSH_CONNECTION` do Hangar (o de fora entra pelo chaveiro, talvez noutra conta Google); a lista
   de cotas lê esse arquivo a cada pedido, e janela com `reset_time` vencido volta zerada. Statusline da
   pessoa fica, e a conta fica sem cota. O `agy -p /usage --output-format json` (`hangar-antigravity/src/usage.rs`)
   grava no mesmo arquivo, só a pedido: o Atualizar das rotas `/api/cotas` e `/api/credenciais` (`forcar`; espera até
@@ -122,7 +124,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min, só na conta que falhou,
   contado do fim dela; `agy` abaixo de `version::MIN` ou sem versão lida não recebe o `/usage`; nunca por relógio próprio. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
-  Hangar apaga a cota guardada. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
+  Hangar apaga a cota guardada, e o `/usage` que responde sem login também. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
   conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. O mesmo comando grava o retrato da conversa
   (`hangar-status/<conversa>.json`: janela de contexto, modelo, modo, estado, subagentes), de onde a linha da sessão
   com terminal tira a janela do contexto. Com terminal, orientar é o Alt+M da fila da TUI (`▸ <texto> (alt+m to send
@@ -6701,3 +6703,6 @@ sessão.
 - **Cota e renomear:** a lista de cotas lia o arquivo da padrão em toda linha do Antigravity, e o rename de uma sessão
   sem terminal reabria pelo sidecar do Claude (`runtime_binding`, sessão parada no nome antigo); agora cada conta lê o
   arquivo dela e o rename reabre pelo sidecar do Antigravity.
+- **Revisão:** o `agy` de fora do Hangar segue no chaveiro e a statusline dele gravava a cota de outra conta na
+  padrão, então só o `agy` com o `SSH_CONNECTION` do Hangar grava; a cota do login antigo sumia só no logout pelo
+  Hangar, então o `/usage` sem login também a apaga.

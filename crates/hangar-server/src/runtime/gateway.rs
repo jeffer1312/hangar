@@ -675,6 +675,7 @@ impl RuntimeRegistry {
         Ok(true)
     }
     /// Reabre a sessão sem terminal pelo sidecar do agente dela: o `agy acp` e o Codex nunca voltam pelo do Claude.
+    /// `launch` só vale para o Claude; os outros sobem o processo quando o cano gravado não responde.
     pub(super) async fn reopen_headless(&self,provider:&str,name:&str,launch:bool) -> Result<Option<Result<(),RuntimeError>>,RuntimeError> {
         Ok(match provider {
             "codex"=>self.watcher.get().cloned().ok_or_else(||failure("runtime_binding"))?.open_parked(self,name).await,

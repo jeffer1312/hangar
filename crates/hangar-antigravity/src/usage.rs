@@ -81,7 +81,11 @@ fn attempt(program: &Path, path: &Path, env: &ProcessEnv, now: &impl Fn() -> f64
     };
     let quota = match if ok { parse(&text) } else { Err("o agy saiu com erro") } {
         Ok(quota) => quota,
-        Err(_) if crate::probe::signed_out(&text) => return Outcome::SignedOut,
+        // A cota guardada é de um login que a conta não tem mais.
+        Err(_) if crate::probe::signed_out(&text) => return match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Outcome::Failed("agy_quota_forget_failed", error.to_string()),
+            _ => Outcome::SignedOut,
+        },
         // A saída crua pode trazer o e-mail da conta: ao log vai só o tamanho.
         Err(reason) => return Outcome::Failed("agy_usage_unreadable", format!("{reason} ({} caracteres)", text.chars().count())),
     };
@@ -177,7 +181,7 @@ mod tests {
         assert_eq!(count(), 2);
         std::fs::write(&output, "Error: Please sign in to continue").unwrap();
         assert_eq!(refresh(&program, &account, home.path(), &env, true, at(32.0)), Outcome::SignedOut);
-        std::fs::remove_file(account.quota_path(home.path())).unwrap();
+        assert!(!account.quota_path(home.path()).exists(), "a cota do login que saiu não fica na tela");
         assert_eq!(refresh(&program, &account, home.path(), &env, false, at(40.0)), Outcome::Fresh, "a falha também vale um minuto");
         assert_eq!(count(), 3);
         std::fs::write(&version, "1.4.0").unwrap();
