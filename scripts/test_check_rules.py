@@ -374,6 +374,102 @@ class CheckRules(unittest.TestCase):
         self.rebase_on("frontend/src/rem.test.ts", "vi.useFakeTimers();\nconst a = Date.now();\n")
         self.passes("frontend/src/rem.test.ts", "const a = Date.now();\n")
 
+    def test_multiline_assert_elapsed_is_refused_while_loop_still_passes(self):
+        self.refused(
+            "crates/hangar-core/tests/timing_multi.rs",
+            "#[test]\nfn t() {\n    assert!(\n        started.elapsed() < Duration::from_secs(1)\n    );\n}\n",
+            "TESTE_WALL_CLOCK",
+        )
+        self.passes(
+            "crates/hangar-core/tests/timing_while.rs",
+            "#[test]\nfn t() {\n    while started.elapsed() < deadline {\n        step();\n    }\n}\n",
+        )
+
+    def test_pytest_skipif_and_unittest_skip_unless_with_reason_pass(self):
+        self.passes(
+            "scripts/test_skipif.py",
+            '@pytest.mark.skipif(True, reason="requer recurso opcional")\ndef test_a(): pass\n'
+            '@unittest.skipUnless(True, "só no Linux")\ndef test_b(): pass\n',
+        )
+
+    def test_rust_char_literals_with_brace_or_quote_do_not_break_cfg_test(self):
+        self.refused(
+            "crates/hangar-core/src/char_brace.rs",
+            "#[cfg(test)]\nmod t {\n    const C: char = '}';\n    fn f() { let _ = chrono::Utc::now(); }\n}\n",
+            "TESTE_RELOGIO",
+        )
+        self.passes(
+            "crates/hangar-core/src/char_quote.rs",
+            "#[cfg(test)]\nmod t {\n    const Q: char = '\"';\n}\nfn prod() { let _ = chrono::Utc::now(); }\n",
+        )
+
+    def test_cfg_test_fn_with_commas_in_args_or_generics_still_checks_body(self):
+        self.refused(
+            "crates/hangar-core/src/sig_comma.rs",
+            "#[cfg(test)]\nfn helper(a: u32, b: u32) -> HashMap<u32, u32> {\n    std::thread::sleep(Duration::from_millis(5));\n    HashMap::new()\n}\n",
+            "TESTE_SLEEP",
+        )
+
+    def test_set_timeout_other_numeric_bases_and_local_constants(self):
+        self.refused("mobile/src/hex.test.ts", "setTimeout(resolve, 0x64);\n", "TESTE_SLEEP")
+        self.refused("mobile/src/sci.test.ts", "setTimeout(resolve, 1e2);\n", "TESTE_SLEEP")
+        self.refused("mobile/src/const_delay.test.ts", "const DELAY = 50;\nsetTimeout(done, DELAY);\n", "TESTE_SLEEP")
+        self.passes("mobile/src/zero_bases.test.ts", "const ZERO = 0;\nsetTimeout(resolve, 0x0);\nsetTimeout(done, ZERO);\n")
+
+    def test_js_fake_timers_exemption_stays_scoped_to_test_or_before_each(self):
+        self.refused(
+            "frontend/src/scoped.test.ts",
+            "describe('s', () => {\n"
+            "  afterEach(() => vi.useRealTimers());\n"
+            "  it('fake', () => { vi.useFakeTimers(); vi.setSystemTime(1000); expect(Date.now()).toBe(1000); });\n"
+            "  it('real', () => { const t = Date.now(); expect(t).toBeGreaterThan(0); });\n"
+            "});\n",
+            "TESTE_RELOGIO",
+        )
+        self.passes(
+            "frontend/src/scoped_before_each.test.ts",
+            "describe('s', () => {\n"
+            "  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(1000); });\n"
+            "  it('a', () => { expect(Date.now()).toBe(1000); });\n"
+            "  it('b', () => { expect(Date.now()).toBe(1000); });\n"
+            "});\n",
+        )
+
+    def test_rust_paused_test_does_not_exempt_following_helper(self):
+        self.refused(
+            "crates/hangar-core/tests/helper_after_paused.rs",
+            "#[tokio::test(start_paused = true)]\n"
+            "async fn paused() {\n"
+            "    tokio::time::sleep(Duration::from_secs(5)).await;\n"
+            "}\n"
+            "async fn helper() {\n"
+            "    tokio::time::sleep(Duration::from_millis(50)).await;\n"
+            "}\n"
+            "#[tokio::test]\n"
+            "async fn real() {\n"
+            "    helper().await;\n"
+            "}\n",
+            "TESTE_SLEEP",
+        )
+
+    def test_existing_paused_sleep_cannot_credit_a_new_unpaused_sleep(self):
+        base_src = (
+            "#[tokio::test(start_paused = true)]\n"
+            "async fn paused() {\n"
+            "    tokio::time::sleep(Duration::from_millis(50)).await;\n"
+            "}\n"
+        )
+        self.rebase_on("crates/hangar-core/tests/no_credit_theft.rs", base_src)
+        self.refused(
+            "crates/hangar-core/tests/no_credit_theft.rs",
+            base_src
+            + "#[tokio::test]\n"
+            + "async fn real_added() {\n"
+            + "    tokio::time::sleep(Duration::from_millis(50)).await;\n"
+            + "}\n",
+            "TESTE_SLEEP",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,8 +21,14 @@ RUST_TEST_PATHS = ("crates/*.rs", "desktop-native/*.rs", ":!desktop-native/vendo
 RUST_CFG_TEST = re.compile(r"#\[\s*cfg\s*\(\s*(?:test|all\s*\(\s*test\b[^)]*\))\s*\)\s*\]")
 RUST_PAUSED = re.compile(r"start_paused\s*=\s*true|\.start_paused\s*\(\s*true\s*\)|tokio::time::pause\s*\(\s*\)")
 RUST_TEST_ATTR = re.compile(r"(?m)^[ \t]*#\[(?:tokio::)?test\b")
+RUST_ASSERT_CALL = re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*\(")
+RUST_ELAPSED_CMP = re.compile(r"\.elapsed\s*\(\s*\)\s*(?:\.as_(?:secs|millis|micros|nanos)\w*\(\s*\)\s*)?<=?")
+CHAR_LITERAL = re.compile(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[^'\n])|[^\\'\n])'")
+RAW_STRING_START = re.compile(r'b?r(#*)"')
 USE_FAKE_TIMERS = re.compile(r"\buseFakeTimers\s*\(([^)]*)\)")
 SET_TIMEOUT_CALL = re.compile(r"\bsetTimeout\s*\(")
+JS_NUM_CONST_DECL = re.compile(r"\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*number\s*)?=\s*([^;\n,)]+)")
+JS_SCOPE_CALL = re.compile(r"\b(describe|it|test)(?:\.(?:only|skip|concurrent|sequential|todo|for|each))*\s*(?:\(|`)")
 KEYBOARD = re.compile(
     r"(?m)^\s*import\s+(?:type\s+)?(?:\w+\s*,\s*)?\{[^}]*\bKeyboardAvoidingView\b[^}]*\}\s*from\s*['\"]react-native['\"]")
 
@@ -120,9 +126,10 @@ TEST_RULES = (
         "TESTE_WALL_CLOCK", "Asserção de tempo de parede (.elapsed() <) em teste Rust",
         "Sob carga no CI, limites de tempo de parede falham; prove a ordem com barreira ou use #[tokio::test(start_paused = true)].",
         RUST_TEST_PATHS,
-        re.compile(r"\b(?:debug_)?assert(?:_eq|_ne)?!\s*\([^\n]*\.elapsed\(\)\s*(?:\.as_(?:secs|millis|micros|nanos)\w*\(\)\s*)?<=?"),
+        None,
         re.compile(r"(?!)"),
-        safe_kind="rust_paused"),
+        safe_kind="rust_paused",
+        scanner="rust_wall_clock"),
     TestRule(
         "TESTE_SKIP", "Teste pulado ou #[ignore] sem motivo",
         "Não introduza it.skip/describe.skip, @pytest.mark.skip/@unittest.skip sem motivo ou #[ignore] sem justificativa (#[ignore = \"...\"]).",
@@ -130,7 +137,7 @@ TEST_RULES = (
         re.compile(
             r"\b(?:it|test|describe)\.skip\b"
             r"|#\[\s*ignore\s*(?:\(\s*\)|=\s*[\"']\s*[\"'])?\s*\]"
-            r"|@(?:pytest\.mark|unittest)\.skip(?:\s*\(\s*(?:reason\s*=\s*)?(?:[\"']\s*[\"'])?\s*\))?(?!\s*\()"
+            r"|@(?:pytest\.mark|unittest)\.skip\b(?:\s*\(\s*(?:reason\s*=\s*)?(?:[\"']\s*[\"'])?\s*\))?(?!\s*\()"
         ),
         re.compile(r"^scripts/(test_)?check[-_]rules\.py$")),
 )
@@ -182,7 +189,7 @@ def code(path: str, text: str) -> str:
     return text.split("#[cfg(test)]", 1)[0] if path.endswith(".rs") else text
 
 
-def strip_inline_comment(line: str, is_hash: bool) -> str:
+def strip_inline_comment(line: str, is_hash: bool, is_rust: bool = False) -> str:
     """Remove comentário no fim da linha (fora de aspas), preservando atributos `#[...]`."""
     quote = ""
     i = 0
@@ -197,7 +204,14 @@ def strip_inline_comment(line: str, is_hash: bool) -> str:
                 quote = ""
             i += 1
             continue
-        if ch in ("'", '"', "`"):
+        if is_rust and ch == "'":
+            lit = CHAR_LITERAL.match(line, i)
+            if lit:
+                i = lit.end()
+                continue
+            i += 1
+            continue
+        if ch in ('"',) or (not is_rust and ch in ("'", "`")):
             quote = ch
             i += 1
             continue
@@ -212,14 +226,138 @@ def strip_inline_comment(line: str, is_hash: bool) -> str:
 
 def strip_comments(path: str, text: str) -> str:
     is_hash = path.endswith(HASH_FILES)
+    is_rust = path.endswith(".rs")
     comment = HASH_COMMENT if is_hash else COMMENT
-    return "\n".join("" if comment.match(line) else strip_inline_comment(line, is_hash) for line in text.splitlines())
+    return "\n".join("" if comment.match(line) else strip_inline_comment(line, is_hash, is_rust) for line in text.splitlines())
+
+
+def _skip_rust_literal(text: str, i: int) -> int | None:
+    """Se `text[i]` iniciar literal de char, string ou raw string em Rust, devolve o índice logo após o término."""
+    n = len(text)
+    ch = text[i]
+    if ch == "'":
+        lit = CHAR_LITERAL.match(text, i)
+        return lit.end() if lit else None
+    if ch in ("r", "b") and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+        raw = RAW_STRING_START.match(text, i)
+        if raw:
+            closing = '"' + raw.group(1)
+            end = text.find(closing, raw.end())
+            return n if end < 0 else end + len(closing)
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            if text[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if text[j] == '"':
+                return j + 1
+            j += 1
+        return n
+    return None
+
+
+def _skip_rust_block_comment(text: str, i: int) -> int:
+    """Pula comentário `/* ... */` (com aninhamento do Rust) começando em `i`."""
+    n = len(text)
+    depth = 1
+    i += 2
+    while i < n and depth > 0:
+        if i + 1 < n and text[i:i + 2] == "/*":
+            depth += 1
+            i += 2
+        elif i + 1 < n and text[i:i + 2] == "*/":
+            depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i
+
+
+def _scan_rust_item_end(text: str, start: int) -> int:
+    """Encontra o fim de um item Rust que começa em um atributo `#[...]` em `start`."""
+    n = len(text)
+    i = start
+    # Pula o atributo inicial e atributos irmãos `#[...]` até o item anotado.
+    while i < n:
+        while i < n and text[i] in " \t\r\n":
+            i += 1
+        if i + 1 < n and text[i:i + 2] == "//":
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl + 1
+            continue
+        if i + 1 < n and text[i:i + 2] == "/*":
+            i = _skip_rust_block_comment(text, i)
+            continue
+        if i + 1 < n and text[i:i + 2] == "#[":
+            depth = 0
+            while i < n:
+                lit_end = _skip_rust_literal(text, i)
+                if lit_end is not None:
+                    i = lit_end
+                    continue
+                if text[i] == "[":
+                    depth += 1
+                elif text[i] == "]":
+                    depth -= 1
+                    if depth == 0:
+                        i += 1
+                        break
+                i += 1
+            continue
+        break
+    # Acompanha o item até `{ ... }` balanceado, ou até `;`/`,` fora de `(...)`, `[...]` e `<...>`.
+    brace_depth = 0
+    paren_depth = 0
+    bracket_depth = 0
+    angle_depth = 0
+    in_block = False
+    while i < n:
+        if i + 1 < n and text[i:i + 2] == "//":
+            nl = text.find("\n", i)
+            i = n if nl < 0 else nl + 1
+            continue
+        if i + 1 < n and text[i:i + 2] == "/*":
+            i = _skip_rust_block_comment(text, i)
+            continue
+        lit_end = _skip_rust_literal(text, i)
+        if lit_end is not None:
+            i = lit_end
+            continue
+        ch = text[i]
+        if not in_block and ch == "-" and i + 1 < n and text[i + 1] == ">":
+            i += 2
+            continue
+        if ch == "{":
+            brace_depth += 1
+            in_block = True
+        elif ch == "}":
+            if brace_depth > 0:
+                brace_depth -= 1
+                if in_block and brace_depth == 0:
+                    return i + 1
+        elif not in_block:
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            elif ch == "[":
+                bracket_depth += 1
+            elif ch == "]" and bracket_depth > 0:
+                bracket_depth -= 1
+            elif ch == "<":
+                angle_depth += 1
+            elif ch == ">" and angle_depth > 0:
+                angle_depth -= 1
+            elif ch in (";", ",") and paren_depth == 0 and bracket_depth == 0 and angle_depth == 0:
+                return i + 1
+        i += 1
+    return n
 
 
 def rust_test_blocks(text: str) -> str:
     """Extrai apenas os itens/blocos anotados com `#[cfg(test)]` ou `#[cfg(all(test, ...))]`, sem englobar produção."""
     blocks: list[str] = []
-    n = len(text)
     pos = 0
     for m in RUST_CFG_TEST.finditer(text):
         if m.start() < pos:
@@ -227,65 +365,9 @@ def rust_test_blocks(text: str) -> str:
         line_start = text.rfind("\n", 0, m.start()) + 1
         if COMMENT.match(text[line_start:m.start()]):
             continue
-        i = m.end()
-        # Pula atributos irmãos `#[...]` até o item anotado.
-        while i < n:
-            while i < n and text[i] in " \t\r\n":
-                i += 1
-            if i + 1 < n and text[i:i + 2] == "//":
-                nl = text.find("\n", i)
-                i = n if nl < 0 else nl + 1
-                continue
-            if i + 1 < n and text[i:i + 2] == "#[":
-                depth = 0
-                while i < n:
-                    if text[i] == "[":
-                        depth += 1
-                    elif text[i] == "]":
-                        depth -= 1
-                        if depth == 0:
-                            i += 1
-                            break
-                    i += 1
-                continue
-            break
-        # Acompanha o item até `{ ... }` balanceado, ou até `;`/`,` (campo de struct / import / assinatura).
-        depth = 0
-        in_block = False
-        quote = ""
-        while i < n:
-            ch = text[i]
-            if quote:
-                if ch == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if ch == quote:
-                    quote = ""
-                i += 1
-                continue
-            if ch == "/" and i + 1 < n and text[i + 1] == "/":
-                nl = text.find("\n", i)
-                i = n if nl < 0 else nl + 1
-                continue
-            if ch == '"':
-                quote = '"'
-                i += 1
-                continue
-            if ch == "{":
-                depth += 1
-                in_block = True
-            elif ch == "}":
-                if depth > 0:
-                    depth -= 1
-                    if in_block and depth == 0:
-                        i += 1
-                        break
-            elif not in_block and ch in (";", ","):
-                i += 1
-                break
-            i += 1
-        blocks.append(text[m.start():i])
-        pos = i
+        end = _scan_rust_item_end(text, m.start())
+        blocks.append(text[m.start():end])
+        pos = end
     return "\n".join(blocks)
 
 
@@ -298,8 +380,7 @@ def test_code(path: str, text: str) -> str:
     return ""
 
 
-def js_fake_timers_covers(path: str, snippet: str, target: str) -> bool:
-    clean = strip_comments(path, snippet)
+def js_fake_timers_covers_clean(clean: str, target: str) -> bool:
     if target == "Date" and re.search(r"\bsetSystemTime\s*\(|spyOn\s*\(\s*Date\b", clean):
         return True
     for m in USE_FAKE_TIMERS.finditer(clean):
@@ -311,96 +392,366 @@ def js_fake_timers_covers(path: str, snippet: str, target: str) -> bool:
     return False
 
 
-def find_nonzero_set_timeouts(path: str, snippet: str) -> list[tuple[str, str]]:
-    """Scanner balanceado de `setTimeout(cb, delay)` (multilinha ou com vírgula no callback) quando `delay > 0`."""
-    clean = strip_comments(path, snippet)
+def parse_js_number(expr: str) -> float | None:
+    """Converte literal numérico JS (decimal, hex, octal, binário, float, científico, com `_`) em float."""
+    s = expr.strip()
+    if s.startswith("+"):
+        s = s[1:].strip()
+    if not s:
+        return None
+    s = re.sub(r"(?<=[0-9a-fA-F])_(?=[0-9a-fA-F])", "", s)
+    if "_" in s:
+        return None
+    try:
+        if re.fullmatch(r"0[xX][0-9a-fA-F]+", s):
+            return float(int(s, 16))
+        if re.fullmatch(r"0[oO][0-7]+", s):
+            return float(int(s, 8))
+        if re.fullmatch(r"0[bB][01]+", s):
+            return float(int(s, 2))
+        if re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?", s):
+            return float(s)
+    except ValueError:
+        return None
+    return None
+
+
+def collect_js_numeric_consts(clean: str) -> list[tuple[int, str, float]]:
+    consts: list[tuple[int, str, float]] = []
+    for m in JS_NUM_CONST_DECL.finditer(clean):
+        val = parse_js_number(m.group(2))
+        if val is not None:
+            consts.append((m.start(), m.group(1), val))
+    return consts
+
+
+def _skip_js_literal_or_comment(text: str, i: int) -> int | None:
+    """Pula string, template literal ou comentário de bloco JS começando em `i`."""
+    n = len(text)
+    ch = text[i]
+    if ch == "/" and i + 1 < n and text[i + 1] == "*":
+        end = text.find("*/", i + 2)
+        return n if end < 0 else end + 2
+    if ch in ("'", '"'):
+        j = i + 1
+        while j < n:
+            if text[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if text[j] == ch:
+                return j + 1
+            j += 1
+        return n
+    if ch == "`":
+        j = i + 1
+        while j < n:
+            if text[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if text[j] == "$" and j + 1 < n and text[j + 1] == "{":
+                j = _find_matching_delim(text, j + 1, "{", "}")
+                continue
+            if text[j] == "`":
+                return j + 1
+            j += 1
+        return n
+    return None
+
+
+def _find_matching_delim(text: str, open_idx: int, open_ch: str, close_ch: str) -> int:
+    """A partir de `text[open_idx] == open_ch`, devolve o índice logo após o `close_ch` correspondente."""
+    n = len(text)
+    depth = 1
+    i = open_idx + 1
+    while i < n and depth > 0:
+        skipped = _skip_js_literal_or_comment(text, i)
+        if skipped is not None:
+            i = skipped
+            continue
+        if text[i] == open_ch:
+            depth += 1
+        elif text[i] == close_ch:
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
+
+
+def _split_js_scope(
+    clean: str,
+    start: int,
+    end: int,
+    target: str,
+    inherited_safe: bool,
+    outer_consts: dict[str, float],
+) -> list[tuple[str, bool, dict[str, float]]]:
+    """Separa `describe`/`it`/`test` em blocos com isenção de fake timers restrita ao escopo que a configura."""
+    spans: list[tuple[str, int, int, int | None]] = []
+    i = start
+    depth = 0
+    while i < end:
+        skipped = _skip_js_literal_or_comment(clean, i)
+        if skipped is not None:
+            i = min(skipped, end)
+            continue
+        ch = clean[i]
+        if ch in "([{":
+            depth += 1
+            i += 1
+            continue
+        if ch in ")]}":
+            if depth > 0:
+                depth -= 1
+            i += 1
+            continue
+        if depth == 0 and ch in ("d", "i", "t"):
+            prev = clean[i - 1] if i > start else ""
+            if prev not in (".", "$", "_") and not prev.isalnum():
+                m = JS_SCOPE_CALL.match(clean, i, end)
+                if m:
+                    kind = m.group(1)
+                    open_idx = m.end() - 1
+                    if clean[open_idx] == "`":
+                        after_first = min(_skip_js_literal_or_comment(clean, open_idx) or end, end)
+                    else:
+                        after_first = min(_find_matching_delim(clean, open_idx, "(", ")"), end)
+                    call_end = after_first
+                    last_open_paren = open_idx if clean[open_idx] == "(" else None
+                    # `.each(...)("nome", fn)` / `.for(...)("nome", fn)` têm um segundo grupo `(...)`.
+                    k = after_first
+                    while k < end and clean[k] in " \t\r\n":
+                        k += 1
+                    if k < end and clean[k] == "(" and (".each" in clean[i:open_idx] or ".for" in clean[i:open_idx]):
+                        last_open_paren = k
+                        call_end = min(_find_matching_delim(clean, k, "(", ")"), end)
+                    spans.append((kind, i, call_end, last_open_paren))
+                    i = call_end
+                    continue
+        i += 1
+
+    # Tudo fora de `describe`/`it`/`test` no escopo atual (inclui `beforeEach`/`beforeAll` e topo do arquivo).
+    preamble_parts: list[str] = []
+    cur = start
+    for _, s, e, _ in spans:
+        preamble_parts.append(clean[cur:s])
+        cur = e
+    preamble_parts.append(clean[cur:end])
+    preamble = "\n".join(preamble_parts)
+
+    scope_consts = dict(outer_consts)
+    for _, name, val in collect_js_numeric_consts(preamble):
+        scope_consts[name] = val
+    scope_safe = inherited_safe or js_fake_timers_covers_clean(preamble, target)
+
+    chunks: list[tuple[str, bool, dict[str, float]]] = []
+    cur = start
+    for kind, s, e, paren_idx in spans:
+        if cur < s:
+            chunks.append((clean[cur:s], scope_safe, scope_consts))
+        if kind == "describe" and paren_idx is not None:
+            # Encontra o corpo `{ ... }` do callback no nível superior dos argumentos do `describe(...)`.
+            body_open = -1
+            body_close = -1
+            j = paren_idx + 1
+            inner_depth = 0
+            while j < e - 1:
+                skipped = _skip_js_literal_or_comment(clean, j)
+                if skipped is not None:
+                    j = min(skipped, e - 1)
+                    continue
+                c = clean[j]
+                if c == "{" and inner_depth == 0:
+                    body_open = j
+                    body_close = min(_find_matching_delim(clean, j, "{", "}"), e)
+                    j = body_close
+                    continue
+                if c in "([{":
+                    inner_depth += 1
+                elif c in ")]}" and inner_depth > 0:
+                    inner_depth -= 1
+                j += 1
+            if body_open >= 0 and body_close > body_open + 1:
+                chunks.append((clean[s:body_open], scope_safe, scope_consts))
+                chunks.extend(_split_js_scope(clean, body_open + 1, body_close - 1, target, scope_safe, scope_consts))
+                chunks.append((clean[body_close:e], scope_safe, scope_consts))
+            else:
+                chunks.append((clean[s:e], scope_safe, scope_consts))
+        else:
+            span_text = clean[s:e]
+            is_safe = scope_safe or js_fake_timers_covers_clean(span_text, target)
+            chunks.append((span_text, is_safe, scope_consts))
+        cur = e
+    if cur < end:
+        chunks.append((clean[cur:end], scope_safe, scope_consts))
+    return chunks
+
+
+def find_nonzero_set_timeouts(
+    path: str,
+    snippet: str,
+    outer_consts: dict[str, float] | None = None,
+    already_clean: bool = False,
+) -> list[tuple[str, str]]:
+    """Scanner balanceado de `setTimeout(cb, delay)` (multilinha, outras bases ou constante local) quando `delay > 0`."""
+    clean = snippet if already_clean else strip_comments(path, snippet)
+    local_consts = collect_js_numeric_consts(clean)
     found: list[tuple[str, str]] = []
     n = len(clean)
     for m in SET_TIMEOUT_CALL.finditer(clean):
         i = m.end()
         depth = 0
-        quote = ""
         comma = -1
+        arg2_end = -1
         while i < n:
+            skipped = _skip_js_literal_or_comment(clean, i)
+            if skipped is not None:
+                i = skipped
+                continue
             ch = clean[i]
-            if quote:
-                if ch == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if ch == quote:
-                    quote = ""
-                i += 1
-                continue
-            if ch in ("'", '"', "`"):
-                quote = ch
-                i += 1
-                continue
             if ch in "([{":
                 depth += 1
             elif ch in ")]}":
                 if depth == 0:
+                    if comma >= 0:
+                        arg2_end = i
                     break
                 depth -= 1
             elif ch == "," and depth == 0:
-                comma = i
-                break
+                if comma < 0:
+                    comma = i
+                else:
+                    arg2_end = i
+                    break
             i += 1
-        if comma < 0:
+        if comma < 0 or arg2_end < 0:
             continue
-        j = comma + 1
-        while j < n and clean[j] in " \t\r\n":
-            j += 1
-        arg2_match = re.match(r"([1-9]\d*(?:_\d+)*)\b", clean[j:])
-        if not arg2_match:
+        arg2 = clean[comma + 1:arg2_end].strip()
+        if not arg2:
             continue
-        delay = arg2_match.group(1)
+        val = parse_js_number(arg2)
+        if val is None and re.fullmatch(r"[A-Za-z_$][\w$]*", arg2):
+            for pos, name, cval in reversed(local_consts):
+                if name == arg2 and pos < m.start():
+                    val = cval
+                    break
+            if val is None and outer_consts:
+                val = outer_consts.get(arg2)
+        if val is None or val <= 0:
+            continue
         line_start = clean.rfind("\n", 0, m.start()) + 1
         line_end = clean.find("\n", m.start())
         line = clean[line_start:line_end if line_end >= 0 else len(clean)]
-        found.append((f"setTimeout:{delay}", " ".join(line.split())))
+        found.append((f"setTimeout:{arg2}", " ".join(line.split())))
     return found
 
 
-def matches_in(path: str, snippet: str, pattern: re.Pattern) -> list[tuple[str, str]]:
+def find_rust_wall_clock(path: str, snippet: str) -> list[tuple[str, str]]:
+    """Scanner balanceado de `assert!(... .elapsed() < ...)` (uma ou várias linhas), preservando `while`."""
+    clean = strip_comments(path, snippet)
+    found: list[tuple[str, str]] = []
+    n = len(clean)
+    for m in RUST_ASSERT_CALL.finditer(clean):
+        i = m.end()
+        depth = 1
+        while i < n and depth > 0:
+            if i + 1 < n and clean[i:i + 2] == "/*":
+                i = _skip_rust_block_comment(clean, i)
+                continue
+            lit_end = _skip_rust_literal(clean, i)
+            if lit_end is not None:
+                i = lit_end
+                continue
+            if clean[i] == "(":
+                depth += 1
+            elif clean[i] == ")":
+                depth -= 1
+            i += 1
+        if depth != 0:
+            continue
+        body = clean[m.end():i - 1]
+        hit = RUST_ELAPSED_CMP.search(body)
+        if not hit:
+            continue
+        key = "assert_elapsed:" + re.sub(r"\s+", "", hit.group())
+        found.append((key, " ".join(clean[m.start():i].split())))
+    return found
+
+
+def matches_in(path: str, snippet: str, pattern: re.Pattern, already_clean: bool = False) -> list[tuple[str, str]]:
     found = []
     is_hash = path.endswith(HASH_FILES)
+    is_rust = path.endswith(".rs")
     comment = HASH_COMMENT if is_hash else COMMENT
     for match in pattern.finditer(snippet):
         start, end = snippet.rfind("\n", 0, match.start()) + 1, snippet.find("\n", match.start())
         line = snippet[start:end if end >= 0 else len(snippet)]
-        if comment.match(line):
-            continue
-        code_part = strip_inline_comment(line, is_hash)
-        if match.start() - start >= len(code_part):
-            continue
+        if not already_clean:
+            if comment.match(line):
+                continue
+            code_part = strip_inline_comment(line, is_hash, is_rust)
+            if match.start() - start >= len(code_part):
+                continue
         found.append((re.sub(r"\s+", "", re.sub(r"[\"`]", "'", match.group())), " ".join(line.split())))
     return found
 
 
-def test_rule_matches(path: str, snippet: str, rule: TestRule, apply_safe: bool) -> list[tuple[str, str]]:
-    if apply_safe and rule.safe_kind == "js_date" and js_fake_timers_covers(path, snippet, "Date"):
-        return []
-    if apply_safe and rule.safe_kind == "js_timeout" and js_fake_timers_covers(path, snippet, "setTimeout"):
-        return []
-    if rule.safe_kind == "rust_paused":
-        positions = [m.start() for m in RUST_TEST_ATTR.finditer(snippet)]
-        chunks = [snippet] if not positions else [
-            snippet[:positions[0]],
-            *(snippet[a:b] for a, b in zip(positions, [*positions[1:], len(snippet)])),
-        ]
-        found: list[tuple[str, str]] = []
-        for chunk in chunks:
+def _scan_rust_test_chunks(path: str, snippet: str) -> list[tuple[str, bool]]:
+    """Separa cada `#[test]` / `#[tokio::test]` com fim balanceado para que helpers seguintes não herdem `start_paused`."""
+    chunks: list[tuple[str, bool]] = []
+    pos = 0
+    for m in RUST_TEST_ATTR.finditer(snippet):
+        if m.start() < pos:
+            continue
+        line_start = snippet.rfind("\n", 0, m.start()) + 1
+        if COMMENT.match(snippet[line_start:m.start()]):
+            continue
+        if pos < m.start():
+            chunks.append((snippet[pos:m.start()], False))
+        end = _scan_rust_item_end(snippet, m.start())
+        test_src = snippet[m.start():end]
+        is_paused = bool(RUST_PAUSED.search(strip_comments(path, test_src)))
+        chunks.append((test_src, is_paused))
+        pos = end
+    if pos < len(snippet):
+        chunks.append((snippet[pos:], False))
+    return chunks
+
+
+def test_rule_matches_tagged(path: str, snippet: str, rule: TestRule) -> list[tuple[str, str, bool]]:
+    """Retorna `(chave, linha, contexto_seguro)` de todas as ocorrências, para casar base e head antes de descartar isenções."""
+    if rule.safe_kind in ("js_date", "js_timeout"):
+        target = "Date" if rule.safe_kind == "js_date" else "setTimeout"
+        clean = strip_comments(path, snippet)
+        tagged: list[tuple[str, str, bool]] = []
+        for chunk, is_safe, consts in _split_js_scope(clean, 0, len(clean), target, False, {}):
             if not chunk.strip():
                 continue
-            if apply_safe and RUST_PAUSED.search(strip_comments(path, chunk)):
+            if rule.scanner == "set_timeout":
+                items = find_nonzero_set_timeouts(path, chunk, outer_consts=consts, already_clean=True)
+            else:
+                assert rule.pattern is not None
+                items = matches_in(path, chunk, rule.pattern, already_clean=True)
+            tagged.extend((k, line, is_safe) for k, line in items)
+        return tagged
+    if rule.safe_kind == "rust_paused":
+        tagged = []
+        for chunk, is_paused in _scan_rust_test_chunks(path, snippet):
+            if not chunk.strip():
                 continue
-            assert rule.pattern is not None
-            found.extend(matches_in(path, chunk, rule.pattern))
-        return found
+            if rule.scanner == "rust_wall_clock":
+                items = find_rust_wall_clock(path, chunk)
+            else:
+                assert rule.pattern is not None
+                items = matches_in(path, chunk, rule.pattern)
+            tagged.extend((k, line, is_paused) for k, line in items)
+        return tagged
     if rule.scanner == "set_timeout":
-        return find_nonzero_set_timeouts(path, snippet)
+        return [(k, line, False) for k, line in find_nonzero_set_timeouts(path, snippet)]
+    if rule.scanner == "rust_wall_clock":
+        return [(k, line, False) for k, line in find_rust_wall_clock(path, snippet)]
     assert rule.pattern is not None
-    return matches_in(path, snippet, rule.pattern)
+    return [(k, line, False) for k, line in matches_in(path, snippet, rule.pattern)]
 
 
 def new_test_lines(base: str, head: str, rule: TestRule) -> list[str]:
@@ -413,17 +764,41 @@ def new_test_lines(base: str, head: str, rule: TestRule) -> list[str]:
         after_snippet = test_code(after, show(head, after))
         if not after_snippet:
             continue
-        # Sempre popula `old` com as ocorrências pré-existentes (sem esconder por safe_context) para que
-        # remover um teste com fake timers/start_paused não acuse código antigo intocado.
-        old: dict[str, int] = {}
+        before_safe_exact: dict[tuple[str, str], int] = {}
+        before_safe_by_key: dict[str, int] = {}
+        before_unsafe_by_key: dict[str, int] = {}
         if status != "A" and not rule.allowed.search(before):
             before_snippet = test_code(before, show(start, before))
             if before_snippet:
-                for key, _ in test_rule_matches(before, before_snippet, rule, apply_safe=False):
-                    old[key] = old.get(key, 0) + 1
-        for key, line in test_rule_matches(after, after_snippet, rule, apply_safe=True):
-            if old.get(key, 0) > 0:
-                old[key] -= 1
+                for key, line, is_safe in test_rule_matches_tagged(before, before_snippet, rule):
+                    if is_safe:
+                        before_safe_exact[(key, line)] = before_safe_exact.get((key, line), 0) + 1
+                        before_safe_by_key[key] = before_safe_by_key.get(key, 0) + 1
+                    else:
+                        before_unsafe_by_key[key] = before_unsafe_by_key.get(key, 0) + 1
+        after_items = test_rule_matches_tagged(after, after_snippet, rule)
+        # 1. Ocorrências ainda seguras no head consomem primeiro o crédito seguro da base
+        #    (impede que um sleep antigo em teste pausado vire crédito para um novo teste não pausado).
+        for key, line, is_safe in after_items:
+            if not is_safe:
+                continue
+            if before_safe_exact.get((key, line), 0) > 0:
+                before_safe_exact[(key, line)] -= 1
+                before_safe_by_key[key] -= 1
+            elif before_safe_by_key.get(key, 0) > 0:
+                before_safe_by_key[key] -= 1
+            elif before_unsafe_by_key.get(key, 0) > 0:
+                before_unsafe_by_key[key] -= 1
+        # 2. Ocorrências fora de contexto seguro no head só são dispensadas por crédito não seguro pré-existente
+        #    ou pela mesma linha intocada cuja configuração de pausa/fake-timers foi removida.
+        for key, line, is_safe in after_items:
+            if is_safe:
+                continue
+            if before_unsafe_by_key.get(key, 0) > 0:
+                before_unsafe_by_key[key] -= 1
+            elif before_safe_exact.get((key, line), 0) > 0 and before_safe_by_key.get(key, 0) > 0:
+                before_safe_exact[(key, line)] -= 1
+                before_safe_by_key[key] -= 1
             else:
                 found.append(f"{after}: {line[:120]}")
     return [] if not found or authorized(base, head, rule.mark) else found
