@@ -133,9 +133,9 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  nativo. Dê a tarefa inteira no --prompt. Não espere com sleep nem
                                  peça a resposta por recado: o estado e a resposta inteira saem da
                                  tool child_status do MCP hangar, e a pergunta que a filha fizer
-                                 chega a você e se responde pela tool child_answer (as duas só
-                                 alcançam filha desta máquina); sem a tool, por --responder.
-  hangar-send --responder <filha> <interaction_id> <resposta...>  responde a pergunta que a filha
+                                 se responde pela tool child_answer (local ou servidor::filha);
+                                 sem a tool, por --responder.
+  hangar-send --responder <filha|servidor::filha> <interaction_id> <resposta...>  responde a pergunta que a filha
                                  ligada a ESTA sessão fez, pelo mesmo caminho da tool child_answer
                                  (para a sessão aberta antes de a tool existir). Uma resposta por
                                  item da pergunta, na ordem: N (opção N, contada de 1), N,M (várias,

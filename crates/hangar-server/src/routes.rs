@@ -1887,8 +1887,13 @@ pub(crate) async fn history(
         response
     };
     let Some(info) = info else { return missing(req.headers()) };
-    // Antes de qualquer repasse: sessão em erro ainda sem transcript também é reaberta.
-    st.request_reopen(&name);
+    // Antes de qualquer repasse: sessão em erro ainda sem transcript também é reaberta,
+    // salvo quando o chamador pede leitura silenciosa (`no_reopen=1`, ex.: MCP `session_read`).
+    let no_reopen = auth::query_param(req.uri().query(), "no_reopen")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+    if !no_reopen {
+        st.request_reopen(&name);
+    }
     if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();

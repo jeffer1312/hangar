@@ -10,8 +10,10 @@ use axum::response::Response;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::tools::{Tools, answer_unconfirmed, unconfirmed};
+use super::tools::{PeerTarget, Tools, answer_unconfirmed, peer_failed, remote_target, unconfirmed};
+use crate::groups::exit::segment;
 use crate::groups::link_return;
+use crate::groups::peers::PeerError;
 use crate::session_write::{detail_body, json_response};
 
 pub(super) fn router(tools: Arc<Tools>) -> Router {
@@ -30,6 +32,69 @@ async fn answer(tools: Arc<Tools>, child: String, headers: HeaderMap, body: Byte
         return refused(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "corpo esperado: {interaction_id, replies}");
     };
     let (me, voice) = match tools.caller(&headers).await { Ok(caller) => caller, Err(refusal) => return refusal_response(&refusal) };
+    if voice {
+        return refused(StatusCode::CONFLICT, "voice_has_no_child", "recusado: a voz não tem filha ligada; só quem abriu a filha com `link` a alcança");
+    }
+    let sid = tools.st.current_server_id();
+    let parsed_remote = match remote_target(&child) {
+        Ok(parsed) => parsed,
+        Err(refusal) => return refusal_response(&refusal),
+    };
+    let child = match parsed_remote {
+        Some((server, name)) if server != sid => {
+            // Esta rota roda fora do `GUEST.scope` do MCP: confere convidado explicitamente (fail-closed).
+            match tools.login_guest_of(&me).await {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    return refused(StatusCode::FORBIDDEN, "erro_fora_do_convidado", "a sessão de convidado só alcança esta máquina");
+                }
+                Err(refusal) => return refusal_response(&refusal),
+            }
+            match tools.resolve_peer_target(&server).await {
+                Ok(PeerTarget::Local) => name,
+                Ok(PeerTarget::Remote(peer_server)) => {
+                    if sid.is_empty() {
+                        return refused(StatusCode::CONFLICT, "server_id_missing", "CP_SERVER_ID ausente no backend/.env — obrigatório pra responder filha noutra máquina");
+                    }
+                    let payload = json!({
+                        "parent": format!("{sid}::{me}"),
+                        "interaction_id": body.interaction_id,
+                        "replies": body.replies,
+                    });
+                    let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
+                    return match tools.st.peers.call_unsent(&peer_server, reqwest::Method::POST, &path, Some(&payload)).await {
+                        Ok(Some(value)) => {
+                            let sent = value.get("maybe_sent").and_then(Value::as_bool).unwrap_or(true);
+                            respond(StatusCode::OK, value, sent)
+                        }
+                        Ok(None) => respond(StatusCode::OK, json!({"ok": true}), true),
+                        Err((PeerError::Refused { status, detail }, _)) => {
+                            let wrapped = json!({"detail": detail});
+                            if unconfirmed(status, &wrapped) {
+                                return respond(StatusCode::OK, answer_unconfirmed(), true);
+                            }
+                            let sent = detail["params"]["maybe_sent"]
+                                .as_bool()
+                                .unwrap_or_else(|| link_return::answer_maybe_sent(status, &wrapped));
+                            respond(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), wrapped, sent)
+                        }
+                        Err((error, unsent)) => {
+                            let msg = if error.missing_route() {
+                                format!("{peer_server} está numa versão do Hangar sem suporte remoto para filha ligada; atualize o Hangar lá")
+                            } else {
+                                peer_failed(&error, &peer_server)
+                            };
+                            let status = if unsent { StatusCode::BAD_GATEWAY } else { StatusCode::GATEWAY_TIMEOUT };
+                            respond(status, detail_body("child_answer_failed", &msg, json!({})), !unsent)
+                        }
+                    };
+                }
+                Err(refusal) => return refusal_response(&refusal),
+            }
+        }
+        Some((_, name)) => name,
+        None => child,
+    };
     if let Err(refusal) = tools.answerable_child(&me, voice, &child).await { return refusal_response(&refusal); }
     if let Some(refusal) = tools.kind_refusal(&child, &body.interaction_id).await { return refusal_response(&refusal); }
     let row = match tools.child_row(&child).await { Ok(row) => row, Err(refusal) => return refusal_response(&refusal) };
@@ -67,8 +132,8 @@ fn refusal_response(refusal: &str) -> Response {
         .filter(|code| !code.is_empty() && code.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
         .unwrap_or("answer_refused");
     let status = match code {
-        "erro_nao_ligada" | "sessao_desconhecida" => StatusCode::FORBIDDEN,
-        "link_returns_write_failed" | "child_answer_list_failed" | "groups_unavailable" | "group_file_unreadable" => StatusCode::SERVICE_UNAVAILABLE,
+        "erro_nao_ligada" | "sessao_desconhecida" | "erro_fora_do_convidado" => StatusCode::FORBIDDEN,
+        "link_returns_write_failed" | "child_answer_list_failed" | "groups_unavailable" | "group_file_unreadable" | "sessions_guests_unreadable" => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::CONFLICT,
     };
     // `child_answer_failed` é a tarefa da `/answer` que caiu depois de sair: pode ter chegado.
