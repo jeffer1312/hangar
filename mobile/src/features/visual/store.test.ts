@@ -8,7 +8,7 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 vi.mock('../../stores/servers', () => ({ useServers: Object.assign(() => null, { getState: () => ({ servers: [] }) }) }));
 
-import { _resetVisualForTests, applyVisualListing, applyVisualPair, dismissVisualPairs, reloadVisual, useVisualStore, visualKey, watchVisual } from './store';
+import { _resetVisualForTests, applyVisualListing, applyVisualPair, dismissVisualPairs, reloadVisual, renameVisualDismissed, useVisualStore, visualKey, watchVisual } from './store';
 
 const server: Server = { id: 'srv', label: 'pc', baseUrl: 'http://pc:8765', token: 'tok' };
 const pair = (id: string, changed = 0.1) => parseVisualPair({ id, url: 'http://x/a', source: 'auto', created_at: 1, width: 10, height: 10,
@@ -110,5 +110,13 @@ describe('prints por sessão', () => {
     await settle();
     expect(entry()?.dismissed).toEqual(['b']);
     expect(entry()?.listing?.pairs.map((p) => p.id)).toEqual(['b', 'c']);
+  });
+
+  it('renomear a sessão migra os IDs dispensados para o novo nome sem alterar leituras', () => {
+    dismissVisualPairs('srv', 'old', ['a', 'b']);
+    dismissVisualPairs('srv', 'new', ['b', 'c']);
+    renameVisualDismissed('srv', 'old', 'new');
+    expect(useVisualStore.getState().entries[visualKey('srv', 'old')]?.dismissed).toBeUndefined();
+    expect(useVisualStore.getState().entries[visualKey('srv', 'new')]?.dismissed).toEqual(['b', 'c', 'a']);
   });
 });

@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react';
 import { AppState, Text, View, useWindowDimensions } from 'react-native';
 import { useIsFocused } from 'expo-router';
-import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
+import { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { visualPercent } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
@@ -64,7 +64,6 @@ export function VisualCardDismissAnimation({ width }: { width: number }) {
   const still = reduced || paused || !active || !focused || !inView;
   const t = useScriptStep(STEPS, CYCLE, STILL, still);
   const scene = frameAt(t);
-  const enter = still ? undefined : FadeIn.duration(220);
 
   const thumb = (bg: string, bar: string, card: string, uri: string) => (
     <VisualThumb source={source(uri)} width={VISUAL_CARD_THUMB} ratio={RATIO} drawing={<SampleShot bg={bg} bar={bar} card={card} />} />
@@ -79,29 +78,27 @@ export function VisualCardDismissAnimation({ width }: { width: number }) {
         <View style={styles.reply}>
           <View style={[styles.bar, { width: '88%' }]} />
           <View style={[styles.bar, { width: '62%' }]} />
-          {scene !== 'dismissed' ? (
-            <Animated.View key="card" entering={enter} style={styles.cardWrap}>
-              <VisualCardFrame title={visualCardTitle(2)} onOpen={noop} onDismiss={noop}>
-                <VisualPairRow
-                  before={thumb('#181c24', '#262e3e', '#323c4e', 'orders-before')}
-                  after={thumb('#181c24', '#305682', '#426c98', 'orders-after')}
-                  path="/pedidos"
-                  changed={m.visual_changed({ pct: pctA })}
-                  pct={pctA}
-                  onPress={noop}
-                />
-                <VisualPairRow
-                  before={thumb('#1e1a24', '#342a44', '#403652', 'form-before')}
-                  after={thumb('#1e1a24', '#3e765c', '#4c846c', 'form-after')}
-                  path="/pedidos/novo"
-                  changed={m.visual_changed({ pct: pctB })}
-                  pct={pctB}
-                  onPress={noop}
-                />
-              </VisualCardFrame>
-              {scene === 'pressing' ? <View style={styles.pressRing} /> : null}
-            </Animated.View>
-          ) : null}
+          <View style={[styles.cardWrap, scene === 'dismissed' && styles.cardHidden]}>
+            <VisualCardFrame title={visualCardTitle(2)} onOpen={noop} onDismiss={noop}>
+              <VisualPairRow
+                before={thumb('#181c24', '#262e3e', '#323c4e', 'orders-before')}
+                after={thumb('#181c24', '#305682', '#426c98', 'orders-after')}
+                path="/pedidos"
+                changed={m.visual_changed({ pct: pctA })}
+                pct={pctA}
+                onPress={noop}
+              />
+              <VisualPairRow
+                before={thumb('#1e1a24', '#342a44', '#403652', 'form-before')}
+                after={thumb('#1e1a24', '#3e765c', '#4c846c', 'form-after')}
+                path="/pedidos/novo"
+                changed={m.visual_changed({ pct: pctB })}
+                pct={pctB}
+                onPress={noop}
+              />
+            </VisualCardFrame>
+            {scene === 'pressing' ? <View style={styles.pressRing} /> : null}
+          </View>
         </View>
         <View style={[styles.contextPill, scene === 'dismissed' && styles.contextActive]}>
           <Icon name="Columns2" size={14} color={scene === 'dismissed' ? theme.tokens.accent.base : theme.tokens.text.muted} />
@@ -123,10 +120,11 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: superficie(theme, 0.6),
     overflow: 'hidden',
   },
-  scene: { minHeight: 224, justifyContent: 'space-between', gap: theme.base.space[3] },
+  scene: { justifyContent: 'space-between', gap: theme.base.space[3] },
   reply: { gap: theme.base.space[2] },
   bar: { height: 8, borderRadius: theme.base.radius.xs, backgroundColor: theme.tokens.border.default },
   cardWrap: { position: 'relative' },
+  cardHidden: { opacity: 0 },
   pressRing: {
     position: 'absolute',
     top: theme.base.space[3] + 6,

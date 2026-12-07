@@ -48,6 +48,8 @@ pub(super) struct Panel {
     mask_error: Option<String>,
     /// Pares dispensados do cartão na conversa por sessão (continuam na seção Telas do Contexto).
     dismissed: HashMap<(String, String), HashSet<String>>,
+    /// Nome antigo ainda exibido após renomeação antes de a sessão nova chegar à lista; limpo na troca de `owner`.
+    renamed_from: Option<(String, String)>,
     /// Sobe quando algum cartão é dispensado: recalcula `placed` na conversa.
     dismiss_gen: u64,
     /// Lugar dos cartões na conversa e a (leitura, dispensados, versão dos eventos, linhas) em que foi calculado.
@@ -59,8 +61,8 @@ pub(super) struct Panel {
 impl Default for Panel {
     fn default() -> Self {
         Self { owner: None, read: Remote::default(), reads: 0, round: 0, images: MediaCache::with_budget(IMAGE_BUDGET), failed: HashMap::new(),
-            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, dismissed: HashMap::new(), dismiss_gen: 0,
-            placed: None, compare: None }
+            toggling: false, toggle_error: None, saving_masks: false, mask_error: None, dismissed: HashMap::new(), renamed_from: None,
+            dismiss_gen: 0, placed: None, compare: None }
     }
 }
 
@@ -96,11 +98,29 @@ impl Panel {
     }
 
     /// Migra os pares dispensados quando a sessão é renomeada (os IDs dos pares seguem no servidor).
+    /// Se o painel ainda estiver exibindo o nome antigo (sessão nova ainda não entrou na lista), preserva
+    /// `old` em `dismissed` até `owner` trocar de fato, evitando reexibir cartões já dispensados.
     pub(in crate::app) fn rename_dismissed(&mut self, server: &str, old: &str, new: &str) {
         if old == new { return; }
-        let Some(ids) = self.dismissed.remove(&(server.to_owned(), old.to_owned())) else { return };
-        self.dismissed.entry((server.to_owned(), new.to_owned())).or_default().extend(ids);
-        self.dismiss_gen += 1;
+        let old_key = (server.to_owned(), old.to_owned());
+        let new_key = (server.to_owned(), new.to_owned());
+        let keeping_old = self.owner.as_ref() == Some(&old_key);
+        let Some(ids) = (if keeping_old { self.dismissed.get(&old_key).cloned() } else { self.dismissed.remove(&old_key) }) else { return };
+        self.dismissed.entry(new_key.clone()).or_default().extend(ids);
+        if keeping_old {
+            self.renamed_from = Some(old_key);
+        } else if self.owner.as_ref() == Some(&new_key) {
+            self.dismiss_gen += 1;
+        }
+    }
+
+    fn finish_pending_rename(&mut self, next_owner: &Option<(String, String)>) {
+        if let Some(old_key) = self.renamed_from.as_ref()
+            && next_owner.as_ref() != Some(old_key)
+        {
+            self.dismissed.remove(old_key);
+            self.renamed_from = None;
+        }
     }
 
     /// Recalcula onde vão os cartões quando a lista, os dispensados, os eventos ou as linhas mudaram; devolve os eventos cujo cartão mudou
@@ -237,6 +257,7 @@ impl Hangar {
 
     fn reset_visual(&mut self, owner: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.visual;
+        panel.finish_pending_rename(&owner);
         for image in panel.images.clear() { cx.drop_image(image, Some(window)); }
         panel.failed.clear();
         panel.round += 1;
@@ -613,8 +634,24 @@ mod tests {
     fn rename_dismissed_moves_hidden_pairs_to_new_session_name() {
         let mut panel = Panel::default();
         panel.owner = Some(("srv".into(), "old".into()));
+        let seq = panel.read.start();
+        panel.read.finish(seq, Ok(Some(Listing { enabled: true, session: None, pairs: vec![pair("p1", 150_000)] })));
+        panel.reads = 1;
+        let events = vec![event("user_msg", 100.), event("assistant_msg", 101.)];
+        let items = vec![Item::Event(0), Item::Event(1)];
         assert!(panel.dismiss(&["p1".into()]));
+        panel.place(&events, &items, 1);
+        assert_eq!(panel.card_at(1), None);
+
+        // Enquanto `owner` continua no nome antigo, a dispensa não desaparece nem reexibe o cartão.
         panel.rename_dismissed("srv", "old", "new");
+        assert!(panel.dismissed.get(&("srv".into(), "old".into())).is_some_and(|s| s.contains("p1")));
+        assert!(panel.dismissed.get(&("srv".into(), "new".into())).is_some_and(|s| s.contains("p1")));
+        panel.place(&events, &items, 2);
+        assert_eq!(panel.card_at(1), None);
+
+        // Ao efetivar a troca de owner para o nome novo, o nome antigo sai de `dismissed`.
+        panel.finish_pending_rename(&Some(("srv".into(), "new".into())));
         assert!(!panel.dismissed.contains_key(&("srv".into(), "old".into())));
         assert!(panel.dismissed.get(&("srv".into(), "new".into())).is_some_and(|s| s.contains("p1")));
     }

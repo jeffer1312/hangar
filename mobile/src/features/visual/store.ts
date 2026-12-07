@@ -1,9 +1,9 @@
 import { useEffect, useRef } from 'react';
 import { errorText, getVisual, reuseVisualPairs, type Server, type VisualListing, type VisualPair } from '@hangar/core';
 import { useServers } from '../../stores/servers';
-import { EMPTY, useVisualStore, visualKey, type VisualEntry } from './entries';
+import { EMPTY, renameVisualDismissed, useVisualStore, visualKey, type VisualEntry } from './entries';
 
-export { useVisualStore, visualKey, type VisualEntry };
+export { renameVisualDismissed, useVisualStore, visualKey, type VisualEntry };
 
 // Prints de antes e depois por sessão. Só lê com alguém mostrando (conversa aberta, aba Revisão): o SSE
 // `visual` e a reconexão do chat só pedem a releitura, e sessão sem tela não gasta pedido.

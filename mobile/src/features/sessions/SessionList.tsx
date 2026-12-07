@@ -31,6 +31,7 @@ import {
 import { ownServers, useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
+import { renameVisualDismissed } from '../visual/entries';
 import { HangarMark } from '../../ui/HangarMark';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
@@ -290,6 +291,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
           .then((r) => {
             toast.ok(r.name);
             useAparencia.getState().renameInOrder(pickKey(s.serverId, s.name), pickKey(s.serverId, r.name));
+            renameVisualDismissed(s.serverId, s.name, r.name);
           })
           .catch((e: unknown) => toast.erro(mensagemDe(e)));
       });
