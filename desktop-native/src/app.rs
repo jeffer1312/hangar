@@ -2033,6 +2033,7 @@ impl Hangar {
         self.computer = computer::Computer::default();
         self.whatsapp = whatsapp::WhatsApp::default();
         self.webhooks.reset();
+        self.ports.webhook_pop = None;
     }
 
     /// Sessão da lista do servidor ativo.

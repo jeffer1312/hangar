@@ -45,6 +45,16 @@ struct WebhookCreateInputs {
     allowed_ips: Entity<InputState>,
 }
 
+const REMOTE_PORTS_TTL: std::time::Duration = std::time::Duration::from_secs(15);
+const REMOTE_PORTS_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+struct RemotePortsCache {
+    identity: String,
+    fetched_at: std::time::Instant,
+    /// `None` quando a última leitura falhou sem snapshot prévio; preserva o último snapshot válido ao revalidar.
+    snapshot: Option<Vec<WebhookBridge>>,
+}
+
 #[derive(Default)]
 pub(in crate::app) struct WebhooksSettings {
     generation: u64,
@@ -73,9 +83,8 @@ pub(in crate::app) struct WebhooksSettings {
     sse_generation: u64,
     sse_abort: Option<tokio::task::AbortHandle>,
     _sse_task: Option<Task<()>>,
-    // Cache separado para a aba Portas quando a sessão aberta pertence a outra máquina.
-    // `Err(())` registra falha recente para evitar loop de `GET /api/webhooks` a cada render.
-    remote_ports_cache: Option<(String, Result<Vec<WebhookBridge>, ()>)>,
+    // Cache separado para a aba Portas quando a sessão aberta pertence a outra máquina, com TTL e backoff em erro.
+    remote_ports_cache: Option<RemotePortsCache>,
     remote_ports_loading: Option<String>,
     remote_ports_gen: u64,
 }
@@ -340,10 +349,14 @@ impl Hangar {
             return;
         }
         let identity = api.identity().to_owned();
-        if self.webhooks.remote_ports_cache.as_ref().is_some_and(|(id, _)| id == &identity)
-            || self.webhooks.remote_ports_loading.as_deref() == Some(identity.as_str())
-        {
+        if self.webhooks.remote_ports_loading.as_deref() == Some(identity.as_str()) {
             return;
+        }
+        if let Some(cache) = self.webhooks.remote_ports_cache.as_ref().filter(|c| c.identity == identity) {
+            let ttl = if cache.snapshot.is_some() { REMOTE_PORTS_TTL } else { REMOTE_PORTS_RETRY };
+            if cache.fetched_at.elapsed() < ttl {
+                return;
+            }
         }
         self.webhooks.remote_ports_gen += 1;
         let load_gen = self.webhooks.remote_ports_gen;
@@ -357,12 +370,27 @@ impl Hangar {
                     return;
                 }
                 this.webhooks.remote_ports_loading = None;
+                let now = std::time::Instant::now();
                 match result {
                     Ok(list) => {
-                        this.webhooks.remote_ports_cache = Some((identity, Ok(list.webhooks)));
+                        this.webhooks.remote_ports_cache = Some(RemotePortsCache {
+                            identity,
+                            fetched_at: now,
+                            snapshot: Some(list.webhooks),
+                        });
                     }
                     Err(_) => {
-                        this.webhooks.remote_ports_cache = Some((identity, Err(())));
+                        let prev = this
+                            .webhooks
+                            .remote_ports_cache
+                            .take()
+                            .filter(|c| c.identity == identity)
+                            .and_then(|c| c.snapshot);
+                        this.webhooks.remote_ports_cache = Some(RemotePortsCache {
+                            identity,
+                            fetched_at: now,
+                            snapshot: prev,
+                        });
                     }
                 }
                 cx.notify();
@@ -379,8 +407,8 @@ impl Hangar {
         self.webhooks
             .remote_ports_cache
             .as_ref()
-            .filter(|(id, _)| *id == identity)
-            .and_then(|(_, res)| res.as_ref().ok())
+            .filter(|c| c.identity == identity)
+            .and_then(|c| c.snapshot.as_ref())
             .cloned()
             .unwrap_or_default()
     }
@@ -669,10 +697,12 @@ impl Hangar {
                         } else {
                             this.webhooks.remote_ports_gen += 1;
                             this.webhooks.remote_ports_loading = None;
-                            if let Some((id, Ok(hooks))) = &mut this.webhooks.remote_ports_cache
-                                && id == &target_identity
+                            if let Some(cache) = &mut this.webhooks.remote_ports_cache
+                                && cache.identity == target_identity
+                                && let Some(hooks) = &mut cache.snapshot
                             {
                                 hooks.push(webhook);
+                                cache.fetched_at = std::time::Instant::now();
                             } else {
                                 this.webhooks.remote_ports_cache = None;
                                 this.load_webhooks_for_session_api(&api_reload, cx);
@@ -714,11 +744,13 @@ impl Hangar {
                             {
                                 *slot = updated;
                             }
-                        } else if let Some((id, Ok(hooks))) = &mut this.webhooks.remote_ports_cache
-                            && id == &target_identity
+                        } else if let Some(cache) = &mut this.webhooks.remote_ports_cache
+                            && cache.identity == target_identity
+                            && let Some(hooks) = &mut cache.snapshot
                             && let Some(slot) = hooks.iter_mut().find(|w| w.id == updated.id)
                         {
                             *slot = updated;
+                            cache.fetched_at = std::time::Instant::now();
                         }
                     }
                     Err(err) => this.webhooks.action_error = Some(failure_text(&err)),

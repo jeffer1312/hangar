@@ -341,7 +341,6 @@ impl Hangar {
             }
             None => Vec::new(),
         };
-        let session_identity = session_api.as_ref().map(|a| a.identity().to_owned());
         let same_as_main = session_api.as_ref().is_some_and(|s| self.api.as_ref().is_some_and(|m| m.identity() == s.identity()));
         let active_session = self.selected.as_ref().map(|s| s.name.clone());
         let webhook_busy = self.webhooks.busy;
@@ -349,13 +348,13 @@ impl Hangar {
             .ports
             .webhook_pop
             .as_ref()
-            .filter(|p| session_identity.as_deref() == Some(p.api.identity().as_str()))
+            .filter(|p| session_api.as_ref().is_some_and(|api| p.api.same_credential(api)))
             .map(|p| p.port);
         let pop_inputs = self
             .ports
             .webhook_pop
             .as_ref()
-            .filter(|p| session_identity.as_deref() == Some(p.api.identity().as_str()))
+            .filter(|p| session_api.as_ref().is_some_and(|api| p.api.same_credential(api)))
             .map(|p| (p.name.clone(), p.target_path.clone(), p.session_scope));
         // O erro da lista vai acima das linhas: as que estão à vista podem ser de antes dele.
         let error = list_error.map(|error| port_note(tr("ports_error").replace("{error}", &error), theme::warning()));
@@ -400,7 +399,7 @@ impl Hangar {
                         .child(buttons.webhook
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 let Some(api) = this.session_api() else { return };
-                                if this.ports.webhook_pop.as_ref().is_some_and(|p| p.port == port && p.api.identity() == api.identity()) {
+                                if this.ports.webhook_pop.as_ref().is_some_and(|p| p.port == port && p.api.same_credential(&api)) {
                                     this.ports.webhook_pop = None;
                                 } else {
                                     let default_name = if process.is_empty() { format!("Porta {port}") } else { process.clone() };
