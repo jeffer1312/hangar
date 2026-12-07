@@ -46,6 +46,20 @@ pub fn reference(value: &str) -> Option<Reference<'_>> {
 ///
 /// [`MissingVariable`] quando uma variável citada não existe e não traz padrão.
 pub fn expand_inline(text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, MissingVariable> {
+    expand_inline_with(text, lookup, false)
+}
+
+/// Como [`expand_inline`], mas a referência sem valor nem padrão fica como está: num comando
+/// (`sh -c "… ${x}"`) ela pode ser do próprio shell, e o comando já salvo continua igual.
+pub fn expand_inline_keeping_missing(text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> String {
+    expand_inline_with(text, lookup, true).unwrap_or_else(|_| text.to_owned())
+}
+
+fn expand_inline_with(
+    text: &str,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    keep_missing: bool,
+) -> Result<String, MissingVariable> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("${") {
@@ -53,12 +67,12 @@ pub fn expand_inline(text: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Res
         let tail = &rest[start..];
         match tail.find('}').and_then(|end| reference(&tail[..=end]).map(|found| (end, found))) {
             Some((end, found)) => {
-                let value = match (lookup(found.name), found.default) {
-                    (Some(value), _) => value,
-                    (None, Some(default)) => default.to_owned(),
+                match (lookup(found.name), found.default) {
+                    (Some(value), _) => out.push_str(&value),
+                    (None, Some(default)) => out.push_str(default),
+                    (None, None) if keep_missing => out.push_str(&tail[..=end]),
                     (None, None) => return Err(MissingVariable(found.name.to_owned())),
-                };
-                out.push_str(&value);
+                }
                 rest = &tail[end + 1..];
             }
             None => {
@@ -215,6 +229,7 @@ mod tests {
         assert_eq!(expand_inline("${1BAD} e ${", &lookup), Ok("${1BAD} e ${".into()));
         assert_eq!(expand_inline("a${NOPE}", &lookup), Err(MissingVariable("NOPE".into())));
         assert_eq!(names_inline("x ${A} y ${env:B:-z}"), vec!["A", "B"]);
+        assert_eq!(expand_inline_keeping_missing("echo ${x} ${GITHUB_TOKEN}", &lookup), "echo ${x} ghp-1");
     }
 
     #[test]

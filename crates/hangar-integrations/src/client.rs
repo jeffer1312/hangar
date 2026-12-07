@@ -1605,11 +1605,12 @@ async fn resolve_references(
     };
     let missing = |missing: crate::env_refs::MissingVariable| ClientError::MissingVariable(missing.0);
     let inline = |text: &str| crate::env_refs::expand_inline(text, &lookup).map_err(missing);
+    let in_command = |text: &str| crate::env_refs::expand_inline_keeping_missing(text, &lookup);
     let transport = match transport {
         Transport::LocalStdio { command, cwd, env_keys } => Transport::LocalStdio {
-            command: command.iter().map(|part| inline(part)).collect::<Result<_, _>>()?,
+            command: command.iter().map(|part| in_command(part)).collect(),
             cwd: match cwd.as_deref().and_then(std::path::Path::to_str) {
-                Some(dir) => Some(inline(dir)?.into()),
+                Some(dir) => Some(in_command(dir).into()),
                 None => cwd.clone(),
             },
             env_keys: env_keys.clone(),
