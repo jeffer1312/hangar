@@ -805,8 +805,8 @@ impl RuntimeRegistry {
                 },
                 Err(error)=>{
                     let screen=registry.take_start_screen(&name);
-                    tracing::warn!(session=%name,code=%error.code,tela=screen.as_deref().unwrap_or_default(),"a sessão adormecida não acordou");
-                    if provider=="claude" && matches!(error.code.as_str(),WAKE_LOGIN_NEEDED | super::claude_reopen::RELAUNCH_LOGIN_REFUSED) {
+                    tracing::warn!(session=%name,code=%error.code,"a sessão adormecida não acordou");
+                    if provider=="claude" && crate::session_write::limit_switch::login_refusal(&error.code) {
                         // Login acabado não volta com outra mensagem: o vigia troca para a conta logada de mais folga ou avisa.
                         let dir=match registry.claude_spec(&name).await { Some(Ok(spec))=>spec.account.config_dir().map(std::path::PathBuf::from), _=>None };
                         registry.auth_failed(&name,dir,&error.code);

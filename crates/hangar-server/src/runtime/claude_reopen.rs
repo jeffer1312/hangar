@@ -194,10 +194,8 @@ fn failed_terminal_pid(output: &MuxOutput) -> Result<Option<i64>, RuntimeError> 
 
 /// Liga ou desliga o `remain-on-exit` da janela da sessão; falhar só tira a tela do diagnóstico.
 async fn remain_on_exit(mux:&dyn crate::session_open::terminal::Mux,program:&str,window:&str,on:bool) {
-    let mut argv=vec![program.to_owned(),"set-option".into(),"-w".into()];
-    if !on { argv.push("-u".into()); }
-    argv.extend(["-t".into(),window.to_owned(),"remain-on-exit".into()]);
-    if on { argv.push("on".into()); }
+    let argv:Vec<String>=if on { [program,"set-option","-w","-t",window,"remain-on-exit","on"].map(str::to_owned).into() }
+        else { [program,"set-option","-wu","-t",window,"remain-on-exit"].map(str::to_owned).into() };
     let out=mux.run(argv).await;
     if out.code!=Some(0) { tracing::warn!(code="reopen_remain_on_exit",on,"o multiplexador não confirmou o remain-on-exit da tentativa"); }
 }
@@ -219,10 +217,7 @@ fn start_failure(exited:bool,screen:Option<&str>) -> RuntimeError {
         (false,true)=>("relaunch_exited","o Claude saiu antes de voltar na conversa"),
         (false,false)=>("relaunch_confirmation","o Claude não voltou no terminal na conversa e no modo pedidos em 5 minutos"),
     };
-    match screen {
-        Some(screen)=>refused(code,&format!("{what}; a tela dizia: {screen}")),
-        None=>refused(code,what),
-    }
+    refused(code,&screen.map_or_else(||what.to_owned(),|screen|format!("{what}; a tela dizia: {screen}")))
 }
 
 /// A pasta de login da conta Claude da sessão; motor e outros provedores não têm login do Claude.
@@ -1507,7 +1502,9 @@ impl RuntimeRegistry {
                 let keep_screen=!cfg!(windows);
                 if keep_screen { remain_on_exit(&mux,&program,&window,true).await; }
                 let deadline=tokio::time::Instant::now()+STARTUP_WAIT;
+                let mut turn=0u32;
                 loop {
+                    turn+=1;
                     if let Some(Ok(()))=watcher.adopt_claude(self,name).await
                         && let Some((target,_))=self.claude_terminal_entry(name).await
                         && target.binding.conversation==sid
@@ -1523,7 +1520,8 @@ impl RuntimeRegistry {
                             return Err(refused("reopen_identity","o Claude reabriu com uma identidade diferente da escolhida (conta, motor ou Fast)"));
                         }
                     }
-                    let exited=pane_exited(&mux.run(vec![program.clone(),"display-message".into(),"-p".into(),"-t".into(),session.clone(),"#{pane_dead}\t#{pane_dead_status}".into()]).await);
+                    // Uma consulta por segundo basta: saber da saída um segundo depois não muda nada.
+                    let exited=turn%5==0 && pane_exited(&mux.run(vec![program.clone(),"display-message".into(),"-p".into(),"-t".into(),session.clone(),"#{pane_dead}".into()]).await);
                     if exited || tokio::time::Instant::now()>=deadline {
                         let captured=mux.run(vec![program.clone(),"capture-pane".into(),"-p".into(),"-J".into(),"-t".into(),window.clone(),"-S".into(),"-60".into()]).await;
                         let screen=(captured.code==Some(0)).then(||last_screen_line(&captured.stdout)).flatten()

@@ -195,15 +195,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   sessões usam. Dois de mesmo nome, ou nenhum, dão `launch_cwd_missing`, definitiva. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
 - **O acordar não abre o Claude numa conta sem login, e a subida que não confirma guarda o que a tela dizia.**
-  Antes de acordar a sessão (`ParkWake`), a reabertura confere o login da conta no disco
-  (`LoginFacts::needs_login`). Login acabado: nada abre, a sessão segue adormecida com a fila, e a recusa
-  `wake_login_needed` vai ao vigia de login, que reabre na conta logada de mais folga ou avisa
-  `limit_switch_login_lost`. Na subida com terminal (`start_claude`), o pane fica com `remain-on-exit` até a
-  confirmação. Se o Claude sai antes, ou a sessão do multiplexador some, a tentativa desiste na hora
-  (`relaunch_exited`), sem esperar os 5 min. Antes de fechar a tentativa, a última linha da tela, passada pelo
-  `scrub`, vai ao log e ao campo `tela` do `sessao.acordada`. Se essa linha diz login recusado ou política da
-  organização ilegível, o código é `relaunch_login_refused`, e o acordar a manda ao vigia de login. Os dois
-  códigos gastam a conta como login recusado: refeito o login, ela volta. Ver
+  O acordar (`ParkWake`) confere o login no disco (`LoginFacts::needs_login`): acabado, nada abre e a sessão
+  vai ao vigia de login (`wake_login_needed`). Na subida com terminal o pane fica com `remain-on-exit` até a
+  confirmação; o Claude que sai antes desiste na hora (`relaunch_exited`), e a última linha da tela, passada
+  pelo `scrub`, vai ao log e ao `tela` do `sessao.acordada`. Tela de login recusado ou política ilegível é
+  `relaunch_login_refused`, também levada ao vigia. Os dois códigos gastam a conta como login recusado. Ver
   [acordar com o login vencido](#acordar-com-o-login-vencido-07122026).
 - **Claude com terminal segue o transcript que mudou de pasta.** `EnterWorktree` e `ExitWorktree`
   movem o `.jsonl` sem trocar a conversa. Com o arquivo do alvo ausente, a reconciliação do ator
