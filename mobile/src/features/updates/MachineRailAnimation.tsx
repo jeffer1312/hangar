@@ -86,6 +86,6 @@ const styles = StyleSheet.create((theme) => ({
   body: { flex: 1, minWidth: 0, padding: theme.base.space[4], gap: theme.base.space[3] },
   actions: { flexDirection: 'row', justifyContent: 'flex-end' },
   // O dedo sobre o anel do notebook, o segundo do trilho.
-  tap: { position: 'absolute', left: 18, top: 75, width: 28, height: 28, borderRadius: 14, borderWidth: 2,
+  tap: { position: 'absolute', left: 18, top: 75, width: 28, height: 28, borderRadius: theme.base.radius.full, borderWidth: 2,
     borderColor: theme.tokens.accent.base, backgroundColor: withAlpha(theme.tokens.accent.base, 0.2) },
 }));

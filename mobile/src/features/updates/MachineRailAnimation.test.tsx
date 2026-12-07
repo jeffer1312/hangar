@@ -6,6 +6,9 @@ import { railItems, remoteBad } from '../status/machines';
 import { MachineRailAnimation, remoteAt, samples } from './MachineRailAnimation';
 
 vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => true }));
+// O retrato de amostra vem da animação `saude-do-hangar`, que puxa os blocos da tela de Status.
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('../usage/ReportUI', () => ({ useChartColors: () => ['#1', '#2', '#3', '#4', '#5', '#6', '#7'], Composition: () => null }));
 vi.mock('../usage/CostsVisuals', () => ({
   Panel: ({ title, children }: { title: string; children: ReactNode }) => createElement('section', null, createElement('h3', null, title), children),
   GrowFill: () => null,
