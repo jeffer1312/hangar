@@ -866,6 +866,13 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   do destino. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#uma-configuração-do-jev-para-os-quatro-usos) e
   [plataforma.md](docs/decisoes/plataforma.md#jev-vê-o-print-21102026).
+- **O modelo auxiliar do Jev passa pelo proxy do servidor, que soma os tokens por chave.** Sessões
+  (`jev_pairs`) e o MCP do Computer Use (`jev_env`) recebem o endereço `/api/jev/aux/proxy` e uma senha
+  derivada do token do servidor (`hangar-jev-aux-usage`), nunca o endereço nem a chave do provedor; sem
+  como chegar ao proxy, a dúvida volta à sessão. A página do Computer Use mostra o auxiliar gravado
+  (`jev_shown`). `GET /api/jev/aux/uso` (só o dono) devolve a soma do `usage` da chave atual, com
+  `entrada` = `prompt_tokens` cru; trocar a chave zera. `LLM_*` que aponta para o proxy nunca é lido
+  como auxiliar antigo. [Decisão](docs/decisoes/plataforma.md#modelo-auxiliar-pelo-proxy-do-servidor-07122026).
 - **Hangar Connect entra por `127.0.0.1:8768`, que é do Rust, e nada que chega por ela é local.**
   O porteiro (`crates/hangar-server/src/connect/`) nega por padrão, recusa a senha do dono ali e só
   deixa passar o aparelho com credencial própria, aprovada na máquina; nunca decidir "local" por

@@ -1,0 +1,144 @@
+//! Proxy do modelo auxiliar do Jev: a sessão e o Computer Use chamam `/api/jev/aux/proxy/chat/completions` com a
+//! senha interna; o servidor troca pela chave gravada, repassa ao provedor e soma o `usage` da resposta
+//! (`hangar-jev-aux-usage`). `GET /api/jev/aux/uso` devolve o total da chave atual, só ao dono.
+
+use crate::routes::{AppState, cors, gate, pass};
+use crate::session_write::{detail_body, json_response};
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
+use hangar_jev_aux_usage as usage;
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Pedido com print de tela (Computer Use) passa folgado.
+const MAX_BODY: usize = 64 * 1024 * 1024;
+/// Resposta sem streaming lida inteira para achar o `usage`.
+const MAX_REPLY: usize = 16 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(300);
+
+fn failure(status: StatusCode, code: &str, msg: &str) -> Response { json_response(status, detail_body(code, msg, json!({}))) }
+
+fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+
+/// Endereço e chave gravados; sem endereço, o CLIProxy local, como o Computer Use já fazia.
+fn destination(claude_dir: &Path) -> Option<(reqwest::Url, String)> {
+    let (url, key) = crate::jev_aux::saved(claude_dir);
+    let url = if url.is_empty() { crate::jev_aux::CLIPROXY_URL.to_owned() } else { url };
+    Some((crate::jev_aux::normalized(&url)?, key))
+}
+
+fn runtime(claude_dir: &Path) -> Value {
+    std::fs::read(claude_dir.join("runtime-config.json")).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).unwrap_or(Value::Null)
+}
+
+/// Grava em segundo plano; falha vai ao log e nunca muda a resposta já entregue.
+fn record(home: PathBuf, key: String, model: String, counts: usage::Counts) {
+    tokio::task::spawn_blocking(move || {
+        if let Err(error) = usage::record(&home, &key, &model, counts, now()) {
+            tracing::warn!(code = "jev_aux_usage_record_failed", kind = ?error.kind(), "soma de tokens do auxiliar não gravada");
+        }
+    });
+}
+
+pub async fn proxy(State(st): State<Arc<AppState>>, req: Request) -> Response {
+    if req.method() != Method::POST { return StatusCode::METHOD_NOT_ALLOWED.into_response(); }
+    let presented = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("").trim().to_owned();
+    if !usage::token_matches(&st.cfg.auth_token, &presented) {
+        return failure(StatusCode::UNAUTHORIZED, "erro_jev_aux_proxy_senha", "senha do proxy do auxiliar inválida");
+    }
+    let Ok(body) = axum::body::to_bytes(req.into_body(), MAX_BODY).await else {
+        return failure(StatusCode::PAYLOAD_TOO_LARGE, "erro_corpo_invalido", "corpo grande demais");
+    };
+    let asked = serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["model"].as_str().map(str::to_owned));
+    let (claude_dir, home) = (st.voice.claude_dir().to_path_buf(), st.accounts.env.home.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        let config = runtime(&claude_dir);
+        (crate::jev_aux::session_helps(|k| config[k].clone()), destination(&claude_dir))
+    }).await;
+    let (by_session, target) = match read { Ok(read) => read, Err(_) => return failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_proxy", "leitura da configuração falhou") };
+    if by_session {
+        return failure(StatusCode::CONFLICT, "erro_jev_aux_pela_sessao", "o auxiliar está desligado: a ajuda é pela sessão");
+    }
+    let Some((base, key)) = target else {
+        return failure(StatusCode::BAD_GATEWAY, "erro_jev_aux_url", "o endereço do auxiliar não é http:// nem https://");
+    };
+    // Sem redirect: um 30x levaria a chave a outro host.
+    let client = match crate::http_client().timeout(TIMEOUT).redirect(reqwest::redirect::Policy::none()).build() {
+        Ok(client) => client,
+        Err(error) => return failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_proxy", &error.to_string()),
+    };
+    let mut url = base.clone();
+    url.set_path(&format!("{}/chat/completions", base.path().trim_end_matches('/')));
+    let mut request = client.post(url).header(header::CONTENT_TYPE, "application/json").body(body);
+    if !key.is_empty() { request = request.bearer_auth(&key); }
+    let upstream = match request.send().await {
+        Ok(upstream) => upstream,
+        Err(error) => return failure(StatusCode::BAD_GATEWAY, "erro_jev_aux_proxy", &crate::jev_aux::without_key(&error.to_string(), &key)),
+    };
+    let status = StatusCode::from_u16(upstream.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let kind = upstream.headers().get(header::CONTENT_TYPE).cloned();
+    let streaming = kind.as_ref().and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("text/event-stream"));
+    let mut response = if streaming && status.is_success() {
+        let scan = Arc::new(Mutex::new(Some(usage::StreamScan::default())));
+        let feed = scan.clone();
+        let chunks = upstream.bytes_stream().inspect(move |chunk| {
+            if let (Ok(bytes), Ok(mut scan)) = (chunk, feed.lock()) && let Some(scan) = scan.as_mut() { scan.feed(bytes); }
+        });
+        // Só depois do último pedaço; cliente que larga o stream no meio deixa a chamada sem soma.
+        let end = futures_util::stream::once(async move {
+            let done = scan.lock().ok().and_then(|mut scan| scan.take()).and_then(|scan| scan.finish(asked.as_deref()));
+            if let Some((model, counts)) = done { record(home, key, model, counts); }
+            Ok::<_, reqwest::Error>(bytes::Bytes::new())
+        });
+        Response::new(Body::from_stream(chunks.chain(end)))
+    } else {
+        let bytes = match read_capped(upstream).await {
+            Ok(bytes) => bytes,
+            Err(error) => return failure(StatusCode::BAD_GATEWAY, "erro_jev_aux_proxy", &crate::jev_aux::without_key(&error, &key)),
+        };
+        if status.is_success() && let Ok(reply) = serde_json::from_slice::<Value>(&bytes) && let Some(counts) = usage::usage_of(&reply) {
+            record(home, key, usage::model_of(&reply, asked.as_deref()), counts);
+        }
+        Response::new(Body::from(bytes))
+    };
+    *response.status_mut() = status;
+    if let Some(kind) = kind { response.headers_mut().insert(header::CONTENT_TYPE, kind); }
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn read_capped(mut upstream: reqwest::Response) -> Result<bytes::Bytes, String> {
+    let mut out = Vec::new();
+    while let Some(chunk) = upstream.chunk().await.map_err(|e| e.to_string())? {
+        if out.len() + chunk.len() > MAX_REPLY { return Err("resposta do provedor grande demais".into()); }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out.into())
+}
+
+pub async fn usage_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
+    if !owner { return pass(&st, req, &fwd).await; }
+    let (claude_dir, home) = (st.voice.claude_dir().to_path_buf(), st.accounts.env.home.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        let key = destination(&claude_dir).map(|(_, key)| key).unwrap_or_default();
+        usage::report(&home, &key, now())
+    }).await;
+    let mut resp = match read {
+        Ok(Ok(report)) => json_response(StatusCode::OK, serde_json::to_value(report).unwrap_or(Value::Null)),
+        Ok(Err(error)) => {
+            tracing::warn!(code = "jev_aux_usage_unreadable", kind = ?error.kind(), "soma de tokens do auxiliar ilegível");
+            failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_uso_ilegivel", "a soma de tokens do auxiliar não pôde ser lida")
+        }
+        Err(_) => failure(StatusCode::INTERNAL_SERVER_ERROR, "erro_jev_aux_uso_ilegivel", "a soma de tokens do auxiliar não pôde ser lida"),
+    };
+    cors(req.headers(), resp.headers_mut());
+    resp
+}

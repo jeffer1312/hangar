@@ -1238,6 +1238,9 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/presence/app", axum::routing::post(crate::presence::route).fallback(pass_registered))
         .route("/api/jev/aux/cliproxy", get(crate::jev_aux::cliproxy).fallback(pass_any))
         .route("/api/jev/aux/models", axum::routing::post(crate::jev_aux::models).fallback(pass_any))
+        .route("/api/jev/aux/uso", get(crate::jev_aux_proxy::usage_route).fallback(pass_any))
+        // A sessão e o Computer Use chegam com a senha interna do proxy, nunca com o token do dono.
+        .route("/api/jev/aux/proxy/chat/completions", axum::routing::post(crate::jev_aux_proxy::proxy))
         .route("/api/voice", get(crate::voice::routes::ws).options(crate::voice::routes::preflight))
         .route("/api/voice/settings", get(crate::voice::routes::settings_route).options(crate::voice::routes::preflight))
         // Mesmo caminho: o axum junta o PUT à rota de cima (um repasse só, o dela).

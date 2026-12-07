@@ -28,7 +28,18 @@ pub(super) fn write_typed(
     setup::write_json(path, data, private, expected, link)
 }
 impl RuntimeConfig {
+    /// O env do Jev que vai ao MCP do Computer Use: o auxiliar pelo proxy do servidor, que soma os tokens.
     pub(crate) fn jev_env(&self) -> Map<String, Value> {
+        self.jev_vars(true)
+    }
+
+    /// O mesmo env com o auxiliar como está gravado (endereço e chave do provedor): só para a página do
+    /// Computer Use mostrar, nunca para gravar no MCP.
+    pub(crate) fn jev_shown(&self) -> Map<String, Value> {
+        self.jev_vars(false)
+    }
+
+    fn jev_vars(&self, proxied: bool) -> Map<String, Value> {
         let mut output = Map::new();
         let key = self
             .get("jev_api_key")
@@ -51,21 +62,30 @@ impl RuntimeConfig {
                 json!(model.unwrap_or_else(|| "jev-latest".into())),
             );
         }
-        // Ajuda pela sessão: sem `LLM_*`, o Computer Use não manda a tela a nenhum modelo e devolve a dúvida.
-        let aux = if crate::jev_aux::session_helps(|key| self.get(key)) { [].as_slice() } else { [AUX[0], AUX[2], AUX[3], AUX[1]].as_slice() };
-        for (key, target) in aux.iter().copied().zip(LLM) {
-            let value = self.get(key).as_str().unwrap_or("").trim().to_owned();
-            if value.is_empty() {
-                continue;
-            }
-            let value = if key == AUX[0] {
-                let base = base_url(&value);
+        // Ajuda pela sessão, ou sem como chegar ao proxy: sem `LLM_*`, o Computer Use não manda a tela a
+        // nenhum modelo e devolve a dúvida. Com o proxy, endereço e senha são dele: a chave fica no servidor.
+        if crate::jev_aux::session_helps(|key| self.get(key)) {
+            return output;
+        }
+        let saved = |key: &str| self.get(key).as_str().unwrap_or("").trim().to_owned();
+        let (url, key) = if proxied {
+            let Some(proxy) = hangar_jev_aux_usage::ProxyAccess::from_env(|key| self.env.base.get(key).cloned()) else { return output };
+            (proxy.chat_completions_url(), proxy.token)
+        } else {
+            let base = saved(AUX[0]);
+            let url = if base.is_empty() {
+                base
+            } else {
+                let base = base_url(&base);
                 let split = base.find(['?', '#']).unwrap_or(base.len());
                 format!("{}/chat/completions{}", &base[..split], &base[split..])
-            } else {
-                value
             };
-            output.insert(target.into(), json!(value));
+            (url, saved(AUX[1]))
+        };
+        for (target, value) in LLM.into_iter().zip([url, saved(AUX[2]), saved(AUX[3]), key]) {
+            if !value.is_empty() {
+                output.insert(target.into(), json!(value));
+            }
         }
         output
     }

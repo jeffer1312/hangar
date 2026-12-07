@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-const CLIPROXY_URL: &str = "http://127.0.0.1:8317/v1";
+pub(crate) const CLIPROXY_URL: &str = "http://127.0.0.1:8317/v1";
 const OTHER_ADDRESS: &str = "erro_jev_aux_chave_outro_endereco";
 
 fn log(text: impl AsRef<str>) { tracing::warn!(target: "jev_aux", "{}", text.as_ref()); }
@@ -58,7 +58,7 @@ pub(crate) fn cliproxy_keys(home: &Path) -> Vec<String> {
 
 /// Endereço e chave salvos, pela regra do Python: o `jev_aux_*` assim que algum existe, senão o
 /// `jev_texto_*` de antes da migração.
-fn saved(claude_dir: &Path) -> (String, String) {
+pub(crate) fn saved(claude_dir: &Path) -> (String, String) {
     let runtime = match std::fs::read(claude_dir.join("runtime-config.json")) {
         Ok(bytes) => serde_json::from_slice::<Value>(&bytes).unwrap_or_else(|_| { log("runtime-config is not valid json"); Value::Null }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
@@ -70,7 +70,7 @@ fn saved(claude_dir: &Path) -> (String, String) {
 }
 
 /// Base do endpoint sem barra final e sem `/chat/completions`, com a query preservada.
-fn normalized(url: &str) -> Option<reqwest::Url> {
+pub(crate) fn normalized(url: &str) -> Option<reqwest::Url> {
     let mut url = reqwest::Url::parse(url.trim()).ok().filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())?;
     let path = url.path().trim_end_matches('/');
     let path = path.strip_suffix("/chat/completions").unwrap_or(path).to_string();
@@ -208,7 +208,7 @@ fn provider_phrase(parsed: &Value, text: &str, status: u16) -> String {
     if phrase.is_empty() { format!("o provedor respondeu {status}") } else { phrase }
 }
 
-fn without_key(text: &str, key: &str) -> String {
+pub(crate) fn without_key(text: &str, key: &str) -> String {
     if key.is_empty() { text.to_string() } else { text.replace(key, "***") }
 }
 

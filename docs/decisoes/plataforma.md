@@ -7082,3 +7082,37 @@ novo entre servidor e app: o laço já existia para o `appearance.json`.
 
 **Cor do sistema.** Linux: `org.freedesktop.appearance accent-color` do portal; sem ela, `AccentColor` do
 `kdeglobals` e o `accent-color` do GNOME. Windows: `AccentColor` do DWM, depois `ColorizationColor`. Relida a cada 30 s.
+
+## Modelo auxiliar pelo proxy do servidor (07/12/2026)
+
+Pedido da issue #741: ninguém sabia quanto cada chave de API do modelo auxiliar já tinha gastado,
+porque o `hangar-preview` (`JEV_AUX_*`) e o Computer Use (`LLM_PROXY_*`) chamavam o provedor direto.
+Uma ferramenta de fora lê o total periodicamente e soma por chave; o formato de
+`GET /api/jev/aux/uso` foi combinado com ela:
+`{"chave_mascara", "inicio_contagem", "modelos": {"<modelo>": {"entrada", "saida", "cache_escrita", "cache_leitura"}}}`.
+
+Decisões do dono:
+
+- `entrada` é o `prompt_tokens` como o provedor manda, que já inclui o cache lido. Quem precifica desconta.
+- A chave fica só no servidor. A sessão e o `.claude.json` do Computer Use recebem o endereço do proxy
+  (`http://127.0.0.1:<porta>/api/jev/aux/proxy`) e uma senha que é o HMAC do token do servidor, aceita
+  só nessa rota. O custo: com o servidor parado, o auxiliar não responde. A página do Computer Use
+  continua mostrando o endereço e o fim da chave gravados (`jev_shown`), não os do proxy.
+
+Campos do `usage` (documentação de cada provedor, conferida em 07/12/2026): cache lido em
+`usage.prompt_tokens_details.cached_tokens` e escrito em `usage.prompt_tokens_details.cache_write_tokens`
+(OpenAI e OpenRouter); a compatibilidade OpenAI da Anthropic não manda nenhum dos dois, e o cache vai 0.
+No streaming o `usage` vem num pedaço `data:` perto do fim (OpenAI só com
+`stream_options.include_usage`); stream cortado antes dele não entra na soma.
+
+A soma mora em `~/.hangar/jev-aux-usage.json` (crate `hangar-jev-aux-usage`), com a impressão SHA-256
+da chave e a máscara, nunca a chave. Chave diferente da gravada zera e começa um `inicio_contagem` novo,
+também na leitura, para o início não andar a cada `GET`. Falha ao gravar vai ao log
+(`jev_aux_usage_record_failed`) e não muda a resposta entregue.
+
+O `LLM_PROXY_URL` que aponta para o proxy nunca é lido como auxiliar antigo na migração
+(`legacy_aux_typed`): leria a senha como chave e faria o proxy chamar a si mesmo.
+
+Fora desta entrega: o Codex sem terminal ainda recebe o `jev_texto_*` de antes da configuração única
+direto (`runtime/codex_launch.rs`), e essas chamadas não passam pelo proxy. As que caem para a sessão
+(#739) também não entram na soma.

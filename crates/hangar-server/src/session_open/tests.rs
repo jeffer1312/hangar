@@ -1733,16 +1733,24 @@ fn what_the_creation_changed_by_itself_is_in_the_log() {
     }
 }
 
-/// O auxiliar do Jev de antes da configuração única vem do `jev_texto_*` sem o `/chat/completions`.
+fn aux_proxy() -> hangar_jev_aux_usage::ProxyAccess {
+    hangar_jev_aux_usage::ProxyAccess::new(8765, "token-do-servidor").unwrap()
+}
+
+/// O auxiliar do Jev de antes da configuração única (`jev_texto_*`) também vai pelo proxy: a sessão
+/// recebe o endereço e a senha dele, nunca o endereço nem a chave do provedor.
 #[test]
 fn the_jev_auxiliary_model_falls_back_to_the_browser_one() {
     let runtime = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_texto_base_url": "https://h/v1/chat/completions?api-version=2",
-        "jev_texto_modelo": "m", "jev_texto_cmd": "texto"});
-    let pairs = claude::jev_pairs(true, &runtime);
+        "jev_texto_api_key": "chave-do-provedor", "jev_texto_modelo": "m", "jev_texto_cmd": "texto"});
+    let proxy = aux_proxy();
+    let pairs = claude::jev_pairs(true, &runtime, Some(&proxy));
     let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_BASE_URL", "JEV_AUX_MODELO", "JEV_TEXTO_CMD"]);
-    assert_eq!(pairs[4].1, "https://h/v1?api-version=2");
-    assert_eq!(claude::jev_pairs(false, &runtime), [("HANGAR_JEV".to_owned(), "off".to_owned())]);
+    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_BASE_URL", "JEV_AUX_API_KEY", "JEV_AUX_MODELO", "JEV_TEXTO_CMD"]);
+    assert_eq!(pairs[4].1, "http://127.0.0.1:8765/api/jev/aux/proxy");
+    assert_eq!(pairs[5].1, proxy.token);
+    assert!(pairs.iter().all(|(_, v)| !v.contains("https://h") && !v.contains("chave-do-provedor")), "{pairs:?}");
+    assert_eq!(claude::jev_pairs(false, &runtime, Some(&proxy)), [("HANGAR_JEV".to_owned(), "off".to_owned())]);
 }
 
 /// Ajuda pela sessão: o auxiliar gravado não chega ao pane, e o marcador diz ao hangar-preview que a dúvida volta.
@@ -1750,16 +1758,20 @@ fn the_jev_auxiliary_model_falls_back_to_the_browser_one() {
 fn the_session_itself_helps_instead_of_the_auxiliary_model() {
     let runtime = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "session", "jev_aux_base_url": "https://api.anthropic.com/v1",
         "jev_aux_api_key": "sk-ant-x", "jev_aux_modelo": "claude-sonnet-5-5"});
-    let keys: Vec<String> = claude::jev_pairs(true, &runtime).into_iter().map(|(k, _)| k).collect();
+    let proxy = aux_proxy();
+    let keys: Vec<String> = claude::jev_pairs(true, &runtime, Some(&proxy)).into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"]);
     let unchosen = json!({"jev_api_key": "sk-or-x", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
-    let keys: Vec<String> = claude::jev_pairs(true, &unchosen).into_iter().map(|(k, _)| k).collect();
-    assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "sem escolha, o auxiliar gravado vem primeiro: {keys:?}");
-    let keys: Vec<String> = claude::jev_pairs(true, &json!({"jev_api_key": "sk-or-x"})).into_iter().map(|(k, _)| k).collect();
+    let pairs = claude::jev_pairs(true, &unchosen, Some(&proxy));
+    assert!(pairs.iter().any(|(k, v)| k == "JEV_AUX_API_KEY" && *v == proxy.token) && !pairs.iter().any(|(k, _)| k == "JEV_AUX_MODE"),
+        "sem escolha, o auxiliar gravado vem primeiro, pelo proxy: {pairs:?}");
+    let keys: Vec<String> = claude::jev_pairs(true, &json!({"jev_api_key": "sk-or-x"}), Some(&proxy)).into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"], "sem auxiliar gravado, a sessão ajuda");
     let api = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
-    let keys: Vec<String> = claude::jev_pairs(true, &api).into_iter().map(|(k, _)| k).collect();
+    let keys: Vec<String> = claude::jev_pairs(true, &api, Some(&proxy)).into_iter().map(|(k, _)| k).collect();
     assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "{keys:?}");
+    let keys: Vec<String> = claude::jev_pairs(true, &api, None).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"], "sem o proxy a chave não vai à sessão: a dúvida volta");
 }
 
 /// O prompt inicial do Claude com terminal é entregue (o Python o perdia calado): vai como o
