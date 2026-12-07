@@ -4,6 +4,15 @@
 //! painel. No terminal o marcador é ignorado; no app nativo ele substitui o corpo cru por blocos
 //! semânticos nativos (cabeçalho, grid de metadados, seções colapsáveis, listas, threads, estágios,
 //! alertas e barra de ações), mantendo toda interação ligada aos `Button` reais da árvore.
+//!
+//! Ação (bloco `actions`, `action` de item de lista e ações de `alert`) leva `label` e um destino, nesta ordem:
+//! `url` (http ou https, aberto no navegador), `copy` (texto copiado para a área de transferência), `pane_id`
+//! (troca de aba) ou `button_key` (`Button` real da árvore do mod). `url` de outro esquema sai, e a ação segue pelo
+//! outro destino; sem nenhum, ela sai inteira. A pílula de lista (`chips`) aceita `url` ou `button_key`; com `url` recusada ela usa o `button_key` e, sem ele, fica
+//! sem clique.
+//! Painel publicado pelo canal externo, que não tem `Button` na árvore, só manda `url`/`copy` quando o
+//! `registered.server_capabilities` traz `ui.panel.link.v1`.
+//! Num cartão (cabeçalho seguido dos blocos dele), `actions` depois de `kv`, `steps` ou `alert` fica dentro do cartão.
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::prelude::FluentBuilder;
@@ -11,8 +20,8 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::style::{
-    non_empty_str, parse_action, parse_alert, parse_badge, parse_tone, render_action_button,
-    render_alert_banner, render_badge, render_badge_icon, resolve_click, tone_colors, ActionSpec, AlertSpec, BadgeSpec,
+    action_click, non_empty_str, parse_action, parse_alert, parse_badge, parse_tone, render_action_button,
+    render_alert_banner, render_badge, render_badge_icon, resolve_click, tone_colors, url_click, ActionSpec, AlertSpec, BadgeSpec,
     ButtonIndex, Click, Tone,
 };
 use super::{children, chrome_chevron, View};
@@ -114,6 +123,8 @@ pub(super) struct ListChip {
     meta: Option<String>,
     meta_mono: bool,
     button_key: Option<String>,
+    /// Endereço http(s) do registro (ex. o build), aberto no navegador; vence `button_key`.
+    url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -470,7 +481,8 @@ fn render_facts(items: &[KvItem], site: &str, buttons: &ButtonIndex<'_>, view: &
         }))
 }
 
-fn find_marker_json(node: &Value) -> Option<&str> {
+/// O JSON do contrato no nó oculto do marcador, sem ler as subárvores escondidas.
+pub(super) fn find_marker_json(node: &Value) -> Option<&str> {
     if !node.is_object() {
         return None;
     }
@@ -609,6 +621,7 @@ fn parse_list_chip(value: &Value) -> Option<ListChip> {
         meta: non_empty_str(value, "meta"),
         meta_mono: value.get("meta_mono").and_then(Value::as_bool).unwrap_or(false),
         button_key: non_empty_str(value, "button_key"),
+        url: value.get("url").and_then(super::safe_href),
     })
 }
 
@@ -674,8 +687,7 @@ fn with_actions(fields: AnyElement, acts: &[ActionSpec], site: &str, buttons: &B
         .child(div().flex_1().min_w_0().child(fields))
         .child(div().min_w_0().ml_auto().flex().flex_row().flex_wrap().items_center().gap(px(6.))
             .children(acts.iter().enumerate().map(|(k, act)| {
-                let click = resolve_click(site, act.pane_id.as_deref(), act.button_key.as_deref(), buttons, view);
-                render_action_button(format!("{id}-act-{k}"), act, false, click)
+                render_action_button(format!("{id}-act-{k}"), act, false, action_click(site, act, buttons, view))
             })))
 }
 
@@ -701,8 +713,7 @@ fn render_block(
         PanelBlock::Alert(alert) => render_alert_banner(id, alert, buttons, site, view),
         PanelBlock::Actions(items) => div().w_full().flex().flex_row().flex_wrap().items_center().gap(px(6.)).pt(px(2.))
             .children(items.iter().enumerate().map(|(i, act)| {
-                let click = resolve_click(site, act.pane_id.as_deref(), act.button_key.as_deref(), buttons, view);
-                render_action_button(format!("{id}-act-{i}"), act, false, click)
+                render_action_button(format!("{id}-act-{i}"), act, false, action_click(site, act, buttons, view))
             }))
             .into_any_element(),
         PanelBlock::Divider => div().w_full().h(px(1.)).bg(theme::border()).my(px(2.)).into_any_element(),
@@ -868,8 +879,7 @@ fn render_list(
                         d.child(render_badge(format!("{id}-lb-{i}"), b, click))
                     })
                     .when_some(item.action.as_ref(), |d, act| {
-                        let click = resolve_click(site, act.pane_id.as_deref(), act.button_key.as_deref(), buttons, view);
-                        d.child(render_action_button(format!("{id}-la-{i}"), act, true, click))
+                        d.child(render_action_button(format!("{id}-la-{i}"), act, true, action_click(site, act, buttons, view)))
                     })
             });
 
@@ -882,7 +892,8 @@ fn render_list(
                     .when(chips.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(theme::faint())
                         .child(item.chips_empty.clone().unwrap_or_else(|| tr("plugin_list_no_chips")))))
                     .children(chips.iter().enumerate().map(|(c, chip)| {
-                        let click = resolve_click(site, None, chip.button_key.as_deref(), buttons, view);
+                        let click = chip.url.as_deref().map(url_click)
+                            .or_else(|| resolve_click(site, None, chip.button_key.as_deref(), buttons, view));
                         render_list_chip(format!("{id}-lc-{i}-{c}"), chip, click)
                     }));
                 return row.child(div().w_full().min_w_0().flex().flex_row().flex_wrap().items_center().gap(px(10.))
@@ -910,7 +921,7 @@ fn render_list(
         .into_any_element()
 }
 
-/// Pílula de um item: o texto em mono, o selo no tom dele e o tempo; clicável quando o mod deu `button_key`.
+/// Pílula de um item: o texto em mono, o selo no tom dele e o tempo; clicável quando o mod deu `url` ou `button_key`.
 fn render_list_chip(id: String, chip: &ListChip, click: Option<Click>) -> AnyElement {
     let tone = chip.badge.as_ref().map_or(Tone::Neutral, |b| b.tone);
     let (bg, border, fg) = tone_colors(tone);
@@ -1102,7 +1113,10 @@ fn render_steps_list(items: &[StepItem], id: &str) -> AnyElement {
 #[cfg(test)]
 mod tests {
     // Sem `super::*`: ele traz o `test` do gpui por cima do atributo padrão.
-    use super::{parse_block, parse_step_item, reading_width, steps_summary, units, with_trailing_actions, PanelBlock, SectionFilter, StepItem, Tone};
+    use super::{
+        arrange, parse_block, parse_list_item, parse_step_item, reading_width, steps_summary, units, with_trailing_actions,
+        Arrangement, PanelBlock, Run, SectionFilter, StepItem, Tone,
+    };
     use serde_json::{json, Value};
 
     #[test]
@@ -1124,6 +1138,41 @@ mod tests {
             vec![(0, None), (1, Some(2)), (3, None), (4, Some(5)), (6, None), (7, None)]);
         // Só o vizinho imediato: com o bloco do meio fora da lista, nada se junta.
         assert_eq!(with_trailing_actions(&blocks, &[1, 5]), vec![(1, None), (5, None)]);
+    }
+
+    #[test]
+    fn a_build_card_keeps_its_actions_below_the_steps_and_the_alert() {
+        let blocks: Vec<PanelBlock> = [
+            json!({"type": "header", "id": "pdesk#240", "badge": {"text": "falhou", "tone": "err"}}),
+            json!({"type": "steps", "items": [{"label": "Build", "state": "ok"}, {"label": "Testes", "state": "failed"}]}),
+            json!({"type": "alert", "tone": "err", "title": "Testes falharam"}),
+            json!({"type": "actions", "items": [{"label": "Abrir build", "url": "https://jenkins.exemplo/job/240"}]}),
+            json!({"type": "header", "id": "pdesk#241"}),
+            json!({"type": "steps", "items": [{"label": "Build", "state": "running"}]}),
+            json!({"type": "actions", "items": [
+                {"label": "Abrir build", "url": "https://jenkins.exemplo/job/241"},
+                {"label": "Copiar link", "copy": "https://jenkins.exemplo/job/241"},
+            ]}),
+        ].iter().map(|v| parse_block(v, 0).expect("bloco válido")).collect();
+        // Cada cabeçalho leva a trilha, o alerta e os botões que vêm depois dele: um cartão por build.
+        assert_eq!(units(&blocks), vec![vec![0, 1, 2, 3], vec![4, 5, 6]]);
+        let PanelBlock::Actions(acts) = &blocks[6] else { panic!("ações esperadas") };
+        assert_eq!(acts.len(), 2);
+        // Na tela larga, cada unidade vira um cartão próprio na grade.
+        assert_eq!(arrange(&blocks, 1400.), Arrangement::Flow(vec![Run::Cards(vec![vec![0], vec![1], vec![], vec![]])]));
+    }
+
+    #[test]
+    fn a_list_chip_and_a_list_action_open_only_a_safe_url() {
+        let item = parse_list_item(&json!({"title": "Push · pserver", "chips": [
+            {"text": "pdesk#240", "url": "https://jenkins.exemplo/job/240"},
+            {"text": "pdesk#241", "url": "javascript:alert(1)"},
+        ], "action": {"label": "Abrir", "url": "file:///etc/passwd"}})).expect("item válido");
+        let chips = item.chips.expect("pílulas presentes");
+        // A pílula com endereço recusado continua à vista, só sem clique.
+        assert_eq!(chips.iter().map(|c| (c.text.as_str(), c.url.as_deref())).collect::<Vec<_>>(),
+            [("pdesk#240", Some("https://jenkins.exemplo/job/240")), ("pdesk#241", None)]);
+        assert_eq!(item.action, None);
     }
 
     #[test]

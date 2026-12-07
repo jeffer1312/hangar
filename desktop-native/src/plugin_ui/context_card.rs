@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::Icon;
+use gpui_kit::component::{Icon, button::{Button, ButtonCustomVariant, ButtonVariants}};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde_json::Value;
@@ -93,6 +93,20 @@ impl ContextCardSpec {
         let item = self.item_for(pane)?;
         Some(render_badge(format!("plg-xtab-badge-{pane}"), item.badge.as_ref()?, None))
     }
+}
+
+/// A aba de um painel na tela grande, sem clique nem dica: a tela os põe, a miniatura da novidade a mostra como está.
+pub fn expanded_tab(pane: &str, name: String, badge: Option<AnyElement>, active: bool, cx: &App) -> Button {
+    Button::new(SharedString::from(format!("plugin-expanded-tab-{pane}")))
+        .custom(ButtonCustomVariant::new(cx)
+            .color(if active { theme::hover() } else { transparent_black() })
+            .foreground(if active { theme::text() } else { theme::muted() })
+            .hover(theme::hover()).active(theme::hover()))
+        .h(px(32.)).px(px(12.)).rounded(px(8.)).toggled(active)
+        .child(div().flex().items_center().gap(px(8.)).text_size(px(13.5))
+            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+            .child(name)
+            .children(badge))
 }
 
 /// Para onde vai o clique no cartão.

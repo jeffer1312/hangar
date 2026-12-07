@@ -176,7 +176,19 @@ impl Hangar {
     /// A área principal coberta por uma tela expandida (arquivos ou cartão): sem a lista e sem o painel direito.
     pub(super) fn main_expanded(&self) -> bool { self.files_expanded() || self.plugin_expanded_shown() }
 
+    /// Os botões do topo (`top_action` dos painéis), fora da área que rola: valem em qualquer aba.
+    fn render_top_bar(&self, buttons: Vec<crate::plugin_ui::TopButton>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if buttons.is_empty() { return None; }
+        // Encolhe e rola com muitos painéis: as abas e o Fechar continuam à vista.
+        Some(popup::anchor(div().id("plugin-expanded-top").relative().min_w_0().max_w(relative(0.5)).overflow_x_scroll()
+            .flex().items_center().gap(px(6.)),
+            crate::tour::anchors::EXPANDED_TOP_ACTIONS)
+            .children(buttons.into_iter().map(|button| top_button(button, cx)))
+            .into_any_element())
+    }
+
     pub(super) fn render_plugin_expanded(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let started = super::panes::count_frames().then(std::time::Instant::now);
         let (card, panes, tab) = self.plugin_expanded_parts()?;
         let mut view = self.plugin_view(cx);
         let navigate = self.expanded_navigate(card.expand_targets(&crate::plugin_ui::pane_ids(&self.plugin_panes)), cx);
@@ -190,18 +202,9 @@ impl Hangar {
             let name = crate::plugin_ui::pane_title(pane);
             let name = match card.tab_detail(&id) { Some(detail) => format!("{name} {detail}"), None => name };
             let target = id.clone();
-            tab_bar = tab_bar.child(Button::new(SharedString::from(format!("plugin-expanded-tab-{id}")))
-                .custom(ButtonCustomVariant::new(cx)
-                    .color(if active { theme::hover() } else { transparent_black() })
-                    .foreground(if active { theme::text() } else { theme::muted() })
-                    .hover(theme::hover()).active(theme::hover()))
-                .h(px(32.)).px(px(12.)).rounded(px(8.)).toggled(active)
+            tab_bar = tab_bar.child(crate::plugin_ui::expanded_tab(&id, name, card.tab_badge(&id), active, cx)
                 // Só as nove primeiras têm tecla: 1 a 9.
                 .when(index < 9, |button| button.tooltip(format!("{} {}", tr("plugin_expanded_tab_key"), index + 1)))
-                .child(div().flex().items_center().gap(px(8.)).text_size(px(13.5))
-                    .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                    .child(name)
-                    .children(card.tab_badge(&id)))
                 .on_click(cx.listener(move |this, _, _, cx| this.select_expanded_tab(target.clone(), cx))));
         }
         let header = div().h(px(56.)).flex_shrink_0().px_4().flex().items_center().gap_4()
@@ -212,12 +215,34 @@ impl Hangar {
                 .when_some(card.subtitle.clone(), |el, subtitle| el.child(div().max_w(px(320.)).truncate().text_size(px(12.))
                     .text_color(theme::muted()).child(subtitle))))
             .child(div().flex_1().min_w_0().flex().justify_center().child(tab_bar))
+            .children(self.render_top_bar(crate::plugin_ui::top_bar(panes.iter().map(|pane| pane.as_ref()), &tab), cx))
             .child(Button::new("plugin-expanded-close").ghost().small().icon(IconName::Close).label(tr("close"))
                 .tooltip(tr("close")).on_click(cx.listener(|this, _, window, cx| this.close_plugin_expanded(window, cx))));
-        Some(div().id("plugin-expanded").absolute().inset_0().occlude().flex().flex_col().min_h_0().bg(theme::surface())
+        let element = div().id("plugin-expanded").absolute().inset_0().occlude().flex().flex_col().min_h_0().bg(theme::surface())
             .child(header)
             .children(page)
-            .into_any_element())
+            .into_any_element();
+        if let Some(started) = started { super::panes::log_frame("Expanded", started); }
+        Some(element)
+    }
+}
+
+/// Um botão do topo: abre o endereço, abre o menu dos itens ou fica apagado com a dica. O da aba à vista fica destacado.
+fn top_button(button: crate::plugin_ui::TopButton, cx: &mut Context<Hangar>) -> AnyElement {
+    use crate::plugin_ui::TopOpen;
+    let base = button.face(cx);
+    let crate::plugin_ui::TopButton { pane, action, .. } = button;
+    match action.open {
+        TopOpen::Url(url) => base.tooltip(url.clone()).on_click(move |_, _, cx| cx.open_url(&url)).into_any_element(),
+        TopOpen::One(item) => base.tooltip(item.title()).on_click(move |_, _, cx| cx.open_url(&item.url)).into_any_element(),
+        TopOpen::Off(hint) => base.when_some(hint, |button, hint| button.tooltip(hint)).into_any_element(),
+        TopOpen::Menu(items) => base.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            let id = format!("plugin-expanded-top-{pane}");
+            items.iter().enumerate().fold(sidebar::menu_style(menu).min_w(px(300.)).scrollable(true), |menu, (i, item)| {
+                let (row, url, row_id) = (item.clone(), item.url.clone(), format!("{id}-item-{i}"));
+                menu.item(PopupMenuItem::element(move |_, _| row.row(&row_id)).on_click(move |_, _, cx| cx.open_url(&url)))
+            })
+        }).into_any_element(),
     }
 }
 

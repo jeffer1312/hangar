@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use crate::theme;
 use crate::appearance::{self, SurfaceMaterial};
 pub use crate::motion::ease_out;
-use std::{cell::Cell, marker::PhantomData, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 
 /// Batida das animações que se repetem: 15 por segundo, numa grade de tempo comum a todas. Cada batida redesenha a raiz,
 /// que pinta as marcas flutuantes, então a cadência é o custo da sessão trabalhando. Relógios próprios,
@@ -40,6 +40,20 @@ fn pulse_phase(period: Duration) -> f32 {
     (pulse_epoch().elapsed().as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
+/// Uma view que bate na grade: avisa a view e diz se ela anda (`None` quando a view saiu).
+type Beat = Box<dyn FnMut(&mut App) -> Option<bool>>;
+
+thread_local! {
+    /// As views que batem na grade, avisadas todas numa atualização só: assim a janela desenha um quadro por batida.
+    static BEATS: RefCell<Vec<Beat>> = RefCell::default();
+    /// A vez do relógio único de pé (0 = nenhum). Cada relógio novo leva um número novo, e o de vez trocada sai ao acordar.
+    static CLOCK: Cell<u64> = const { Cell::new(0) };
+    /// O último número dado a um relógio.
+    static CLOCKS: Cell<u64> = const { Cell::new(0) };
+    /// O relógio de pé está na espera longa, com todas as views paradas.
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Redesenha a view a cada batida da grade, a partir de `delay`, até ela sair da tela. Com movimento reduzido, com a
 /// janela sem foco, com desenho por software, ou com `awake` dizendo que ela não está à vista, não redesenha.
 fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>) {
@@ -47,18 +61,49 @@ fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>
         cx.background_executor().timer(delay).await;
         // Um desenho no fim da espera mesmo com movimento reduzido: o esqueleto nasce vazio e, sem ele, ficava vazio.
         if view.update(cx, |_, cx| cx.notify()).is_err() { return; }
-        loop {
-            let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
-            cx.background_executor().timer(PULSE_TICK - into).await;
-            let Ok(moving) = view.update(cx, |view, cx| {
-                let moving = motion_allowed(cx) && awake(view);
-                if moving { cx.notify() }
-                moving
-            }) else { break };
-            // Parada, a marca só confere de novo de tempos em tempos: 15 acordadas por segundo à toa custam CPU.
-            if !moving { cx.background_executor().timer(PULSE_PAUSED_CHECK).await; }
+        cx.update(|cx| join_beats(Box::new(move |cx| view.update(cx, |view, cx| {
+            let moving = motion_allowed(cx) && awake(view);
+            if moving { cx.notify() }
+            moving
+        }).ok()), cx));
+    }).detach();
+}
+
+/// Entra no relógio único, que nasce com a primeira view e para quando a última sai. Com ele na espera longa, a view
+/// que entra põe um relógio novo no lugar: senão ela esperaria até meio segundo para começar a andar.
+fn join_beats(beat: Beat, cx: &mut App) {
+    BEATS.with(|beats| beats.borrow_mut().push(beat));
+    if CLOCK.get() != 0 && !PAUSED.get() { return; }
+    let me = CLOCKS.get() + 1;
+    (CLOCKS.set(me), CLOCK.set(me), PAUSED.set(false));
+    cx.spawn(async move |cx| loop {
+        let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
+        cx.background_executor().timer(PULSE_TICK - into).await;
+        if CLOCK.get() != me { break; }
+        let (moving, left) = cx.update(beat_all);
+        if left == 0 { CLOCK.set(0); break; }
+        // Todas paradas, o relógio só confere de novo de tempos em tempos: acordar à toa custa CPU.
+        if !moving {
+            PAUSED.set(true);
+            cx.background_executor().timer(PULSE_PAUSED_CHECK).await;
+            if CLOCK.get() != me { break; }
+            PAUSED.set(false);
         }
     }).detach();
+}
+
+/// Uma batida: avisa todas as views juntas e tira as que saíram. Diz se alguma anda e quantas ficaram.
+fn beat_all(cx: &mut App) -> (bool, usize) {
+    // Fora do empréstimo: avisar uma view pode desenhar outra que entra no relógio agora.
+    let mut beats = BEATS.with(|beats| std::mem::take(&mut *beats.borrow_mut()));
+    let mut moving = false;
+    beats.retain_mut(|beat| beat(cx).inspect(|on| moving |= on).is_some());
+    BEATS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let joined = std::mem::replace(&mut *cell, beats);
+        cell.extend(joined);
+        (moving, cell.len())
+    })
 }
 
 /// Ciclo do balanço da antena do robô e a abertura dele para cada lado.

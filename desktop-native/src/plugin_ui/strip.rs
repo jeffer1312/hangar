@@ -10,7 +10,7 @@ use gpui_kit::*;
 use serde_json::Value;
 
 use super::style::{
-    non_empty_str, parse_action, parse_alert, parse_badge, render_action_button, render_alert_banner,
+    action_click, non_empty_str, parse_action, parse_alert, parse_badge, render_action_button, render_alert_banner,
     render_badge, resolve_click, ActionSpec, AlertSpec, BadgeSpec, ButtonIndex,
 };
 use super::{captured_pane, children, chrome_chevron, plain, text_of, View, BAND_SITE};
@@ -199,8 +199,7 @@ fn render_row(spec: &StripSpec, buttons: &ButtonIndex<'_>, view: &View<'_>, id_p
     let actions = (!spec.actions.is_empty()).then(|| {
         div().flex_shrink_0().max_w_full().ml_auto().flex().flex_row().flex_wrap().items_center().gap(px(5.))
             .children(spec.actions.iter().enumerate().map(|(ai, act)| {
-                let click = resolve_click(BAND_SITE, act.pane_id.as_deref(), act.button_key.as_deref(), buttons, view);
-                render_action_button(format!("{id_prefix}-a{ai}"), act, true, click)
+                render_action_button(format!("{id_prefix}-a{ai}"), act, true, action_click(BAND_SITE, act, buttons, view))
             }))
     });
 
