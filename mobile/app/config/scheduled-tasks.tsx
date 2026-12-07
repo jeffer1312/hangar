@@ -112,7 +112,7 @@ export default function ScheduledTasks() {
     return <TaskEditor key={editor.task ? `${editor.serverId}:${editor.task.id}:${editor.task.revision}` : 'new'} server={editorServer} timezone={editorData.timezone}
       clockOffset={slots[editor.serverId]?.clockOffset ?? 0} task={editor.task} onSave={save} onClose={() => setEditor(null)} onReload={reload}
       machines={servers.map((s) => ({ id: s.id, label: machines.get(s.id)?.label ?? s.label, disabled: !slots[s.id]?.data }))}
-      onMachine={editor.task ? undefined : (serverId) => setEditor((cur) => (cur && !cur.task ? { ...cur, serverId, requestId: newId() } : cur))} />;
+      onMachine={editor.task ? undefined : (serverId) => setEditor((cur) => (cur && !cur.task ? { ...cur, serverId } : cur))} />;
   }
 
   const shown = machineFilter !== ALL && byId(machineFilter) ? servers.filter((s) => s.id === machineFilter) : servers;

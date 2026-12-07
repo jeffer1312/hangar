@@ -191,7 +191,7 @@ fn storage_update_refuses_a_new_past_once_but_keeps_editing_the_unchanged_one() 
     };
     assert_eq!(
         store
-            .update(&task.id, past, task.revision, later, &Utc)
+            .update(&task.id, past, false, task.revision, later, &Utc)
             .unwrap_err()
             .status,
         400
@@ -203,7 +203,7 @@ fn storage_update_refuses_a_new_past_once_but_keeps_editing_the_unchanged_one() 
         at: "2026-11-12T10:00:00-03:00".into(),
     };
     let edited = store
-        .update(&task.id, renamed, task.revision, later, &Utc)
+        .update(&task.id, renamed, false, task.revision, later, &Utc)
         .unwrap();
     assert_eq!(edited.input.name, "Histórica");
 }
@@ -382,4 +382,19 @@ fn storage_rebind_follows_the_session_without_touching_the_revision() {
     let other = Target::Session { name: "outra".into(), session_key: Some("k-x".into()), conversation: None };
     assert!(!store.rebind(&task.id, &bound, other).unwrap(), "o destino já não é o que a execução leu");
     assert_eq!(store.get(&task.id).unwrap().input.target, followed);
+}
+
+#[test]
+fn storage_edit_without_target_keeps_the_followed_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
+    let now = at("2026-11-12T12:00:00Z");
+    let session = |key: &str| Target::Session { name: "api".into(), session_key: Some(key.into()), conversation: None };
+    let mut first = input();
+    first.target = session("k1");
+    let task = store.create(first.clone(), now, &Utc).unwrap();
+    assert!(store.rebind(&task.id, &session("k1"), session("k2")).unwrap());
+    let renamed = TaskInput { name: "Outra".into(), ..first };
+    let saved = store.update(&task.id, renamed, true, task.revision, now, &Utc).unwrap();
+    assert_eq!(saved.input.target, session("k2"), "a edição sem destino não desfaz o destino seguido");
 }

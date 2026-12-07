@@ -583,7 +583,15 @@ pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, c
     let Some(conversation) = conversation.map(str::to_owned).or_else(|| spec.conversation.clone()) else {
         return Err(failed(&missing_session().message, false, None));
     };
+    // Motor do spec: sem ele a retomada abriria o Claude comum.
+    let (engine, engine_account) = match &spec.account {
+        hangar_session_open_policy::Account::Engine { name, account, .. } => (Some(name.clone()), account.clone()),
+        _ => (None, None),
+    };
     let body = crate::session_open::archive::ArchiveBody {
+        model: engine.as_ref().and(spec.model.clone()),
+        engine,
+        engine_account,
         provider: spec.provider.name().to_owned(),
         name: Some(name.to_owned()),
         config_dir: spec.account.config_dir().map(str::to_owned),

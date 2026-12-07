@@ -167,10 +167,12 @@ impl Store {
         })
     }
 
+    /// `keep_target`: a edição não trouxe destino, e vale o gravado agora (a execução pode tê-lo seguido sem subir a revisão).
     pub fn update<T: TimeZone>(
         &self,
         id: &str,
-        input: TaskInput,
+        mut input: TaskInput,
+        keep_target: bool,
         revision: u64,
         now: DateTime<Utc>,
         zone: &T,
@@ -179,6 +181,10 @@ impl Store {
         self.transaction(|tx| {
             let mut task = read(tx, id)?;
             check_revision(&task, revision)?;
+            if keep_target {
+                input.target = task.input.target.clone();
+                crate::model::unbind_clear(&mut input);
+            }
             // Tarefa única já passada continua editável enquanto a data não muda.
             let rescheduled = !same_schedule(&task.input.schedule, &input.schedule);
             if rescheduled {

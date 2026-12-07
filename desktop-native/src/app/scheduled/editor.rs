@@ -393,8 +393,6 @@ impl Editor {
             json!({"kind":"new", "launch":{}, "worktree":false})
         };
         self.error = None;
-        // A chave contra criação em dobro vale por servidor: a da máquina anterior não protege esta.
-        self.request_id = Some(crate::app::accounts::idempotency_key());
         cx.notify();
     }
 

@@ -142,7 +142,7 @@ impl Engine {
             unbind_clear(&mut input);
         }
         let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
-        let updated = self.blocking(move |store| store.update(&key, input, revision, now, &zone)).await;
+        let updated = self.blocking(move |store| store.update(&key, input, !retarget, revision, now, &zone)).await;
         self.mutated(updated).await
     }
     pub async fn set_enabled(&self, id: &str, enabled: bool, revision: u64) -> Result<Task, Error> {

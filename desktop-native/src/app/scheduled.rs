@@ -111,10 +111,13 @@ impl Hangar {
             .server_choices()
             .into_iter()
             .filter_map(|s| {
-                let api = self
-                    .machine_api(&s.key)
-                    .or_else(|| self.scheduled.pages.get(&s.key).map(|page| page.read(cx).api.clone()))
-                    .or_else(|| Api::new(&s.address, &s.token).ok())?;
+                // A página guarda a rota já escolhida; credencial trocada na configuração vence a dela.
+                let configured = Api::new(&s.address, &s.token).ok();
+                let cached = self.scheduled.pages.get(&s.key).map(|page| page.read(cx).api.clone());
+                let api = self.machine_api(&s.key).or(match (cached, configured) {
+                    (Some(cached), Some(configured)) if !cached.same_credential(&configured) => Some(configured),
+                    (cached, configured) => cached.or(configured),
+                })?;
                 Some((s.key, api))
             })
             .collect();
