@@ -96,7 +96,7 @@ test("ponte do `whoami` recusada pelo backend novo: pergunta de novo e segue com
   const relogio = mock.clock(on, { now: 1_000_000 });
   const env: Record<string, string> = { HOME: "/home/x", TMUX_PANE: "%3" };
   const tokens = ["velha", "nova"];
-  const whoamis: number[] = [];
+  let whoamis = 0;
   const pulls: string[] = [];
   on("env.get", ($, e) => ({ value: env[e.name] }));
   on("fs.read", () => ({ value: '{"url":"http://127.0.0.1:1/api/plugin","chave":"k"}' }) as never);
@@ -109,7 +109,7 @@ test("ponte do `whoami` recusada pelo backend novo: pergunta de novo e segue com
     const path = e.url.slice(e.url.lastIndexOf("/") + 1);
     const resp = (status: number, text: string) => ({ value: { status, ok: status === 200, headers: {}, text } }) as never;
     if (path === "whoami") {
-      whoamis.push(Date.now());
+      whoamis += 1;
       return resp(200, JSON.stringify({ sessao: "s", token: tokens.shift() ?? "nova" }));
     }
     if (path !== "pull") return resp(200, '{"ok":true}');
@@ -122,7 +122,7 @@ test("ponte do `whoami` recusada pelo backend novo: pergunta de novo e segue com
   await relogio.advance(60);
   expect(pulls).toEqual(["velha"]);
   await relogio.advance(30_100);
-  expect(whoamis.length).toBe(2);
+  expect(whoamis).toBe(2);
   expect(pulls).toContain("nova");
 });
 

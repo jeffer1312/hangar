@@ -1,12 +1,13 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { mount, unmount, tick } from 'svelte';
 import type { ChatEvent, OrqDecidedBy, OrqEntry } from '@hangar/core';
 import * as m from '../paraglide/messages';
 import { dec } from '../lib/fmt';
 import OrqTimelineEvent from './OrqTimelineEvent.svelte';
 
-const NOW = Math.floor(Date.now() / 1000);
+const FIXED_NOW_MS = Date.parse('2026-06-15T12:00:00Z');
+const NOW = Math.floor(FIXED_NOW_MS / 1000);
 const BASE: OrqEntry = {
   kind: 'notice', task: null, line: null, origin: null, sender: null, mark: null, alarm: false,
   rejected_round: null, body: '', question: null, parecer: null, error: null, decided_by: null,
@@ -29,7 +30,8 @@ async function montar(props: { ev: ChatEvent; dayTs?: number }) {
   comp = mount(OrqTimelineEvent, { target: alvo, props });
   await tick();
 }
-afterEach(async () => { if (comp) await unmount(comp); comp = null; document.body.innerHTML = ''; });
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(FIXED_NOW_MS); });
+afterEach(async () => { vi.useRealTimers(); if (comp) await unmount(comp); comp = null; document.body.innerHTML = ''; });
 
 it('advance/opened vira linha curta com Task em negrito, sessões em código e hora', async () => {
   await montar({ ev: ev({ kind: 'advance', task: 4, line: { code: 'opened', sessions: [
