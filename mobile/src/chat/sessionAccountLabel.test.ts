@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { sessionAccountLabel } from './sessionAccountLabel';
 
 test.each([

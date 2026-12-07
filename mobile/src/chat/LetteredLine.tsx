@@ -4,7 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { hexParaRgb, type LetteredQuestion } from '@hangar/core';
 import { useTourAnchor } from '../features/tour/TourAnchor';
 import { superficie } from '../theme/superficie';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Botão de 40×36 com folga até 44×44; a folga lateral cabe no vão entre as letras.
 const HIT = { top: 4, bottom: 4, left: 2, right: 2 };

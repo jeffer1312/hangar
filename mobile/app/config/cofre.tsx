@@ -13,7 +13,7 @@ import { vaultErrorText } from '../../src/features/vault/errors';
 import { useServers } from '../../src/stores/servers';
 import { toast } from '../../src/ui/Toast';
 import { haptic } from '../../src/ui/haptics';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const STATE: Record<VaultState, () => string> = {
   open: m.vault_app_state_open,

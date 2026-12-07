@@ -11,7 +11,7 @@ import { animationFor } from '../../../src/features/updates/animations';
 import { dayLabel, forPhone, useNewsHistory } from '../../../src/features/updates/docs';
 import { DocStatus, EmptyText, KindPill } from '../../../src/features/updates/DocParts';
 import { useServers } from '../../../src/stores/servers';
-import * as m from '../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function NewsPage() {
   const { id } = useLocalSearchParams<{ id: string }>();

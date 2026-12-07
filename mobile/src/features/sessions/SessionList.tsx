@@ -59,7 +59,7 @@ import { useNoticeClock } from './useNoticeClock';
 import { RenameSheet } from './RenameSheet';
 import { WorktreeSheet } from '../worktrees/WorktreeSheet';
 import { moveMachines } from '../machineMove/machines';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor, useTourAnchor } from '../tour/TourAnchor';
 import { anchorsScrolled, reportTourAction, setHomeRows } from '../tour/anchors';
 import { superficie } from '../../theme/superficie';

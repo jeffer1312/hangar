@@ -9,7 +9,7 @@ import { STEPS, codeOf, isUpdateJob, minutesLeft, phrase, stepIndex, type Versio
 import { InstallItems } from '../accounts/InstallItems';
 import { superficie } from '../../theme/superficie';
 import { Icon, type IconName } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Partes da página WhatsApp das Configurações; a miniatura da novidade (features/updates) desenha as mesmas.
 

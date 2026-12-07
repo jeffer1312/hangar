@@ -3,8 +3,8 @@ import { act, createElement, useLayoutEffect, type ComponentProps, type ReactNod
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, configureLocale, type SubagentRun } from '@hangar/core';
-import { overwriteGetLocale } from '../../paraglide/runtime';
-import * as m from '../../paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { SubagentLive } from './SubagentLive';
 import * as subagentLive from './SubagentLive';
 

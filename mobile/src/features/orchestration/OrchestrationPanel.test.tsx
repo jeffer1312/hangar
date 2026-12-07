@@ -7,7 +7,7 @@ import { AppState, Linking } from 'react-native';
 import { toast } from '../../ui/Toast';
 import { useServers } from '../../stores/servers';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { OrchestrationContent, OrchestrationPanel } from './OrchestrationPanel';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

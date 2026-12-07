@@ -12,11 +12,9 @@ vi.mock('@hangar/core', () => ({ getCodexPermissions: api.get, setCodexPermissio
 vi.mock('../../stores/servers', () => ({
   useServers: (select: (state: typeof servers) => unknown) => select(servers),
 }));
-vi.mock('../../paraglide/messages', () => ({
-  comum_falha_aplicar: () => 'comum_falha_aplicar',
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), comum_falha_aplicar: () => 'comum_falha_aplicar',
   servidor_nao_existe: () => 'servidor_nao_existe',
-  chat_servidor_removido: () => 'chat_servidor_removido',
-}));
+  chat_servidor_removido: () => 'chat_servidor_removido' }));
 
 import { useCodexApproval } from './codexApproval';
 

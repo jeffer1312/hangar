@@ -1,7 +1,7 @@
 import { Text } from 'react-native';
 import type { ShortcutInternalAction } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export const NATIVE_LABEL: Record<ShortcutInternalAction, () => string> = {
   terminal: m.native_shortcuts_native_terminal,

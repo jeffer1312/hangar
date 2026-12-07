@@ -45,7 +45,7 @@ vi.mock('./syncCrypto', () => ({
 import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from '../connect/connectStore';
 import { LoginScreen } from './LoginScreen';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const GUEST_HOST = 'https://notebook.acme.hangar.dev.br';
 const MACHINE_HOST = 'https://pc2.acme.hangar.dev.br';

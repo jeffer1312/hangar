@@ -16,7 +16,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.React
 vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: React.ReactNode }) => children, isLiquidGlassAvailable: () => false }));
 import { MachineDevices } from './MachineDevices';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'devices-owner', label: 'fixture-owner', baseUrl: 'https://owner.test', token: 'owner-secret', deviceId: 'self' };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });

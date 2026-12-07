@@ -8,7 +8,7 @@ import type { CommandInfo, MotivoFim, Provider, QueueEdit, QueuePanel as QueuePa
 import { ComposerActions, ComposerBox, ComposerInput } from './ComposerField';
 import { DraftSaveError, uploadAttachment, type UploadedFields } from '../stores/attachmentUpload';
 import { Icon } from '../ui/Icon';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitting, settleDelivered } from '../stores/chat';
 import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';

@@ -7,7 +7,7 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { ReviewRowView } from '../reviews/review-ui';
 import { ReviewThreadView } from '../reviews/review-thread-view';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const STEPS = [2, 3.5];
 const noop = () => {};

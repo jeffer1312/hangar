@@ -26,7 +26,7 @@ import { LevelChoice } from '../pair/PairInviteSheet';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { notify } from '../../ui/notify';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { formatMemberLabel, isConnectUnlinkedError, orgErrorText } from './helpers';
 import { CompanyInvitesButton, useCompanyInvites } from './CompanyInvitesBanner';
 

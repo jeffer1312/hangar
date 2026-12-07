@@ -11,7 +11,7 @@ import { SettingsList } from '../../ui/SettingsList';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `antigravity-outra-conta`: o menu da conta do Google abre, a conta adicional é tocada, o menu
 // fecha e o modo passa a sem terminal, com a linha que explica.

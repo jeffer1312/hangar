@@ -6,7 +6,7 @@ import { WorkingLine } from '../../chat/LiveWork';
 import { NoticeLine } from '../../chat/MessageList';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `compactar-parada`: a conversa parada é compactada antes do cache vencer, e fica o aviso
 // "Contexto compactado" no lugar da linha de trabalho.

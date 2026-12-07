@@ -8,7 +8,7 @@ import { MachineGroup } from '../machines/MachineRows';
 import { TaskRow } from '../scheduledTasks/TaskRow';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const STEPS = [1.5, 3];
 const noop = () => {};

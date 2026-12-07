@@ -5,7 +5,7 @@ import Constants from 'expo-constants';
 import { parseInviteLink, redeemInvite, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function InvitePanel({ initialLink = '', initialError = '', onAccepted }: { initialLink?: string; initialError?: string; onAccepted: (server: Server, session: string) => void }) {
   const { theme } = useUnistyles();

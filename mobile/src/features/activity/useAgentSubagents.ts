@@ -4,7 +4,7 @@ import { useFocusEffect } from 'expo-router';
 import { codexSubagentActivityKey, getSubagents, projectCodexSubagent, registrarDiag, type CodexSubagents, type SubagentRun } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { ActivityTimeout, useActivityRequest } from './useActivityRequest';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const EMPTY: SubagentRun[] = [];
 export type AgentSubagents = ReturnType<typeof useAgentSubagents>;

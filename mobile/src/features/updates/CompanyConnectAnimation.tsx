@@ -7,7 +7,7 @@ import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const CYCLE = 6.0;
 const SENT = 2.0;

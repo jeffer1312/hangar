@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({ toast: vi.fn() }));
 vi.mock('../ui/Toast', () => ({ toast: { erro: h.toast, ok: () => {} } }));
-vi.mock('../paraglide/messages', () => ({ gallery_jump_not_found: () => 'not_found' }));
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), gallery_jump_not_found: () => 'not_found' }));
 
 import { consumeChatJump, JUMP_TTL_MS, requestChatJump, useChatJump } from './chatJump';
 

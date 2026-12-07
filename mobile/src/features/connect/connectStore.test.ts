@@ -22,7 +22,7 @@ vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 import { useServers } from '../../stores/servers';
 import { accessRequests, accountPhones, CONNECT_SERVICE_URL, deviceLegend, legendText, machineLegend, requestLegend, since, testGroup,
   useConnect } from './connectStore';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import codes from '../../../../packages/core/src/installCode.fixtures.json';
 
 const ACCOUNT_KEY = 'cp_connect_account_v1';

@@ -15,7 +15,7 @@ import { WorkflowDetailView } from './WorkflowDetailView';
 import { AgentDetailView } from './AgentDetailView';
 import { agentIdentities, agentModel, matchAgentSubagent } from './agentModel';
 import { SubagentLive, subagentProblemText, subagentStatus } from './SubagentLive';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { superficie } from '../../theme/superficie';
 import { HeaderBack } from '../../ui/glassHeader';
 import { Icon, type IconName } from '../../ui/Icon';

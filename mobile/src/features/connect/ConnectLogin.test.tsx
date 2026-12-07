@@ -36,7 +36,7 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => unde
 import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectLogin } from './ConnectLogin';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const notebook: Server = { id: 'g1', label: 'notebook', baseUrl: 'https://notebook.acme.hangar.dev.br', token: 'guest-token' };
 const desktop: Server = { id: 'g2', label: 'desktop', baseUrl: 'https://desktop.acme.hangar.dev.br', token: 'guest-token-2' };

@@ -4,7 +4,7 @@ import { useReducedMotion } from 'react-native-reanimated';
 import { placementReasonText, serverColor } from '@hangar/core';
 import { MachineMenu, type MachineEntry } from '../create/MachineMenu';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `maquina-sugerida`: no menu de máquinas da conversa nova, a marca passa para a sugerida, com o motivo.
 const CYCLE = 6;

@@ -52,7 +52,7 @@ vi.mock('react-native-svg', async (original) => ({
   default: ({ children, ...props }: { children?: ReactNode }) => createElement('svg', props, children),
   Path: (props: { d: string }) => createElement('path', props),
 }));
-vi.mock('../../paraglide/messages', async (importOriginal) => ({
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({
   ...await importOriginal<object>(),
   criar_modo_exec_headless: () => 'Sem terminal',
   ask_perguntas: () => 'ask_perguntas',
@@ -88,7 +88,7 @@ import { SessionRow } from './SessionRow';
 import { clearKeptRowSummaries, trackSessionSummaries } from './keptSummary';
 import { useRowOptions } from '../../stores/rowOptions';
 import { ROW_OPTIONS, type RowOption } from '@hangar/core';
-import * as msg from '../../paraglide/messages';
+import * as msg from '@hangar/core/src/paraglide/messages';
 import { HANGAR_MARK_ARCS } from '../../ui/HangarMark';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
 import { useVisualStore, visualKey } from '../visual/entries';

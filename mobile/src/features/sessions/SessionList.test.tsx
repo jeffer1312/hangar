@@ -94,7 +94,7 @@ vi.mock('../vault/VaultRequests', () => ({ VaultRequests: ({ byServer }: { bySer
   React.createElement('div', { 'data-vault-servers': byServer.map((bucket) => bucket.server.id).join(',') }) }));
 vi.mock('../integrations/IntegrationRequests', () => ({ IntegrationRequests: () => null }));
 vi.mock('../whatsapp/OutboxRequests', () => ({ OutboxRequests: () => null }));
-vi.mock('../../paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries((
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries((
   'lista_agrupar_nenhum lista_agrupar_servidor lista_agrupar_projeto lista_agrupar ' +
   'native_brand lista_buscar lista_filtrar lista_filtro_limpar native_connected config_modal_titulo switcher_buscar_conversas nav_custos ' +
   'native_new_chat_title native_sidebar_all_sessions lista_sessoes_plural sessao_expandir sessao_recolher ' +
@@ -192,7 +192,7 @@ import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
 import { SessionList } from './SessionList';
 import { useRowOptions } from '../../stores/rowOptions';
 import { groupColor, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
-import * as msg from '../../paraglide/messages';
+import * as msg from '@hangar/core/src/paraglide/messages';
 import { anchorNode } from '../tour/anchors';
 import { haptic } from '../../ui/haptics';
 

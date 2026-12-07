@@ -8,7 +8,7 @@ import { SessionSectionCard, SessionSectionHeader } from '../sessions/SessionSec
 import { buildSessionSections } from '../sessions/sessionSections';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `adormecer-ocultas`: a sessão em "Ocultas (1)" passa do prazo e ganha o selo Adormecida; a mensagem
 // seguinte a reabre na mesma conversa e ela volta a trabalhar.

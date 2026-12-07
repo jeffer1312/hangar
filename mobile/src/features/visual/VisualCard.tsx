@@ -8,7 +8,7 @@ import { superficie } from '../../theme/superficie';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { useTourAnchor } from '../tour/TourAnchor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Miniatura no tamanho do print, cortada no topo quando a página é alta: é o topo que a pessoa reconhece.
 const THUMB_MAX_RATIO = 0.75;

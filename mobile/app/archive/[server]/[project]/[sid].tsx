@@ -39,7 +39,7 @@ import { MessageList } from '../../../../src/chat/MessageList';
 import { CwdPicker } from '../../../../src/features/create/CwdPicker';
 import { QuietPill } from '../../../../src/features/create/QuietPill';
 import { superficie } from '../../../../src/theme/superficie';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? '';
 const noop = () => {};

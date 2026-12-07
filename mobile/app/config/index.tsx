@@ -13,7 +13,7 @@ import { useSessions } from '../../src/stores/sessions';
 import { useDocsEntry } from '../../src/features/updates/docs';
 import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
 import { TourAnchor } from '../../src/features/tour/TourAnchor';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Page = { route: string; icon: IconName; title: () => string; rows: Array<() => string> };
 

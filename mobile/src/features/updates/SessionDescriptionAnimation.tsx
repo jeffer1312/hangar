@@ -10,7 +10,7 @@ import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `descricao-da-sessao`: sem descrição o cabeçalho não tem a linha, então o caminho é o ⋯; a folha abre
 // com o campo vazio, a frase se digita letra a letra, o Confirmar fecha a folha e a linha aparece sob o nome.

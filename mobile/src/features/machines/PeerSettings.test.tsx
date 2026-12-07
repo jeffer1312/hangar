@@ -16,7 +16,7 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 import { PeerSettings } from './PeerSettings';
 import { useServers } from '../../stores/servers';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 const server = { id: 'peer-owner', label: 'fixture-owner', baseUrl: 'https://owner.test', token: 'owner-secret' };
 const remote = { baseUrl: 'https://remote.test', token: 'remote-secret', label: 'fixture-remote' };
 const peer = { id: 'remote', base_url: remote.baseUrl, token: '••••mask', enabled: true };

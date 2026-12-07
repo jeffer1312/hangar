@@ -6,7 +6,7 @@ import { Alert, AppState } from 'react-native';
 import { configureApi, _limparEsfriamentoParaTestes, type AggSession, type OrqGrupo, type OrqPolitica, type Papel, type Server, providerName } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { OrchestrationTeam } from './OrchestrationTeam';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

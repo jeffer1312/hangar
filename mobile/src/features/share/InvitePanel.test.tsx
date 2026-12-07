@@ -3,7 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InviteRedeemResult, Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const boundary = vi.hoisted(() => ({ redeem: vi.fn(), device: { deviceName: 'Test phone' as string | null }, vault: new Map<string, string>(), readFailure: false, writeFailure: false }));

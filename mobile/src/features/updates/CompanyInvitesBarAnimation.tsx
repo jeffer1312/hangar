@@ -9,7 +9,7 @@ import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { CompanyInvitesGlyph } from '../company/CompanyInvitesBanner';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const CYCLE = 6.5;
 const TOAST = 1.2;

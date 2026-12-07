@@ -6,8 +6,8 @@ import { configureLocale, localeAtual, type CostReport, type Server } from '@han
 import { HomeUsageCard } from './HomeUsageCard';
 import { useServers } from '../../stores/servers';
 import { useUsagePreferences } from './ReportUI';
-import * as m from '../../paraglide/messages';
-import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { getLocale, overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
 
 const net = vi.hoisted(() => ({ costs: vi.fn() }));
 vi.mock('@hangar/core', async (original) => ({ ...await original<typeof import('@hangar/core')>(), fetchCostsForServer: net.costs }));

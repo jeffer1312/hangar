@@ -7,7 +7,7 @@ import { MachineGroup } from '../machines/MachineRows';
 import { InstalledPluginRow, ReopenBannerView } from '../plugins/parts';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `plugins-do-claude`: caveman com versão nova à vista, a chave do humanizer liga e o aviso de
 // reabrir as sessões abertas aparece em cima da lista, como na tela.

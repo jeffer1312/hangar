@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { configureApi } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { verifyLoginMachine } from './loginMachine';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), fetch: vi.fn(), warning: vi.fn() }));
 vi.mock('expo-secure-store', () => ({

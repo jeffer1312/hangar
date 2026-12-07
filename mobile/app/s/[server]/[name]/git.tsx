@@ -9,7 +9,7 @@ import { useServers } from '../../../../src/stores/servers';
 import { HeaderBack, useGlassHeader } from '../../../../src/ui/glassHeader';
 import { Icon } from '../../../../src/ui/Icon';
 import { GitPanel } from '../../../../src/features/git/GitPanel';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export default function GitRoute() {
   const params = useLocalSearchParams<{ server: string; name: string }>();

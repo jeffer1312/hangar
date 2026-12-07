@@ -8,7 +8,7 @@ import { TerminalMirror } from './TerminalMirror';
 import { openTerminalSocket } from './terminalSocket';
 import { useServers } from '../../stores/servers';
 import { Icon, type IconName } from '../../ui/Icon';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function TerminalScreen({ serverId, name, focused, aviso }: {
   serverId: string; name: string; focused: boolean; aviso?: string;

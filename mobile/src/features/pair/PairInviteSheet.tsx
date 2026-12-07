@@ -8,7 +8,7 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { superficie } from '../../theme/superficie';
 import { OrgColleaguePicker } from '../company/OrgColleaguePicker';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface PairTarget { server: Server; name: string; members: string[] }
 

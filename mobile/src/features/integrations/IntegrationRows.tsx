@@ -15,7 +15,7 @@ import { useSettingsColors } from '../config/colors';
 import { haptic } from '../../ui/haptics';
 import { IntegrationIcon } from './IntegrationIcon';
 import { toast } from '../../ui/Toast';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function integrationStatusLabel(status: IntegrationStatus): string {
   switch (status) {

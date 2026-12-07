@@ -1,5 +1,5 @@
 import { intlLocale, statusBands, type StatusAttention, type StatusHealth, type StatusExit, type StatusPart, type StatusSessionUse, type StatusSnapshot, type StatusUpdateBlock } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const MIB = 1024 * 1024;
 const GIB = MIB * 1024;

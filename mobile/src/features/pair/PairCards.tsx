@@ -4,7 +4,7 @@ import type { PairLevel } from '@hangar/core';
 import { Chip } from '../../ui/Chip';
 import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Só peças de tela, sem loja nem módulo nativo: a animação da novidade importa daqui sem puxar a conversa.
 

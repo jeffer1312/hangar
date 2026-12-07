@@ -7,7 +7,7 @@ import { callTarget } from './fold';
 import { desktopFamily, desktopSummary } from './desktopLook';
 import { ExitCodeLine } from './ExitCodeLine';
 import { headLines } from './TerminalTool';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useSelectableToggle } from './useSelectableToggle';
 
 const SHOWN_CALLS = 40;

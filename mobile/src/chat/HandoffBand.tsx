@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import { AccessibilityInfo, Platform, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { cancelHandoffForServer, handoffTitle, modelDisplay } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
 import { Icon } from '../ui/Icon';

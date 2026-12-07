@@ -3,7 +3,7 @@ import { Pressable, StyleSheet as RNStyleSheet, Text, View } from 'react-native'
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Image } from 'expo-image';
 import { useReducedMotion } from 'react-native-reanimated';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import type { GalleryEntry } from '../features/attachments/gallery';
 import { GalleryContext } from './galleryContext';
 import { Icon } from '../ui/Icon';

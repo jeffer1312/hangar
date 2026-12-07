@@ -9,7 +9,7 @@ import { vaultErrorText } from './errors';
 import { ownerRequests } from '../requests/ownerRequests';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const vault = ownerRequests<VaultEvent, VaultRequest>({
   select: (s) => s.vault,

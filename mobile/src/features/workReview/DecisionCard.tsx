@@ -7,7 +7,7 @@ import { Icon } from '../../ui/Icon';
 import { MultilineInput } from '../../ui/MultilineInput';
 import { ZoomFrame } from './ZoomFrame';
 import { toneColors } from './tones';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Source = { uri: string; headers: Record<string, string> };
 

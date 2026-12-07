@@ -23,7 +23,7 @@ import { superficie } from '../../src/theme/superficie';
 import { Sheet } from '../../src/ui/Sheet';
 import { haptic } from '../../src/ui/haptics';
 import { useServers } from '../../src/stores/servers';
-import * as m from '../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Load = { status: 'loading' } | { status: 'error'; error: string; code?: string } | { status: 'ready'; data: WhatsAppState; seq: number };
 type Confirm = 'logout' | 'wipe' | 'remove' | 'migrate';

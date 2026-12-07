@@ -24,7 +24,7 @@ import { Notice } from '../machines/parts';
 import { InvitePanel } from '../share/InvitePanel';
 import { useServers } from '../../stores/servers';
 import { DEMO_BASE_URL, DEMO_TOKEN } from '../../net/demo';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Guest = { user: string; servers: Server[] };
 

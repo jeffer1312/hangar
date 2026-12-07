@@ -5,7 +5,7 @@ import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { useTourAnchor } from '../tour/TourAnchor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** O atalho do editor das linhas no cabeçalho da lista (e na barra do tablet): é ali que a dica do tour aponta. */
 export function RowLayoutButton({ style }: { style: StyleProp<ViewStyle> }) {

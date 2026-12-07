@@ -4,7 +4,7 @@ import { useKeyboardState } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { dismissRenameSuggestion, renameSession, requestRenameSuggestion, requestRenameSuggestionOnce, setSessionDescription, type RenameSuggestionResult } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useAparencia } from '../stores/aparencia';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';

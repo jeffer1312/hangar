@@ -1,5 +1,5 @@
 import { baseOf, type Server } from '@hangar/core';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function openTerminalSocket(server: Server, name: string, size: { cols: number; rows: number }, callbacks: {
   output: (bytes: number[]) => void;

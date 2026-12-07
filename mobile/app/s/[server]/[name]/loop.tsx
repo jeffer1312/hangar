@@ -15,7 +15,7 @@ import { useServers } from '../../../../src/stores/servers';
 import { LoopForm } from '../../../../src/features/loop/LoopForm';
 import { LoopStatus } from '../../../../src/features/loop/LoopStatus';
 import { cleanErr, isForm, isPolling } from '../../../../src/features/loop/loopSheet';
-import * as m from '../../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const screenOptions = { headerShown: false, headerTransparent: true, sheetAllowedDetents: [0.76], contentStyle: { backgroundColor: 'transparent' } };
 

@@ -34,7 +34,7 @@ import { Alert } from 'react-native';
 import { useServers } from '../../stores/servers';
 import { useConnect } from '../connect/connectStore';
 import { GuestsPage } from './GuestsPage';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const casa: Server = { id: 'casa', label: 'fixture-casa', baseUrl: 'https://casa.test', token: 'owner-casa' };
 const pc2: Server = { id: 'pc2', label: 'fixture-pc2', baseUrl: 'https://pc2.test', token: 'owner-pc2' };

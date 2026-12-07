@@ -12,7 +12,7 @@ import { forPhone, shortDay, useManual, useNewsHistory } from '../../../src/feat
 import { DocStatus, EmptyText, SearchField, ServerTag, articleIcon, categoryLabel } from '../../../src/features/updates/DocParts';
 import { useServers } from '../../../src/stores/servers';
 import { haptic } from '../../../src/ui/haptics';
-import * as m from '../../../src/paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const CATEGORIES: ManualCategoryId[] = ['comecar', 'sessoes', 'ferramentas', 'problemas'];
 // A busca olha o texto inteiro do artigo, não só a lista.

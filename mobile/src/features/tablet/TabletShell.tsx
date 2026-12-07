@@ -15,7 +15,7 @@ import { CompanyInvitesButton } from '../company/CompanyInvitesBanner';
 import { SessionsBar } from './SessionsBar';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { selected?: { serverId: string; name: string }; children: ReactNode; active?: boolean };
 

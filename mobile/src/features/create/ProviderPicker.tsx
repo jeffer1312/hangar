@@ -3,7 +3,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { providerName, SESSION_PROVIDERS } from '@hangar/core';
 import type { Provider } from '@hangar/core';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function ProviderPicker({
   value,

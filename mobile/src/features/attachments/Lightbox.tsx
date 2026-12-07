@@ -7,7 +7,7 @@ import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon, type IconName } from '../../ui/Icon';
 import { canShareFile, isAbort, saveImage, shareFile, type DownloadOptions } from './mediaCache';
 import { DownloadRing } from './DownloadRing';

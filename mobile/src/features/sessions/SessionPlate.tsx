@@ -5,7 +5,7 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { ACCOUNT_ICON_NAME } from '../tags/tagVisuals';
 import { SPACE } from '../../theme/scale';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type PlateMachine = { label: string; color: string; icon: IconName };
 export type PlateAccount = { label: string; name: string; color: string; icon: AccountIcon | null };

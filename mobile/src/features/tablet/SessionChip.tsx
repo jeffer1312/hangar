@@ -23,7 +23,7 @@ import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { superficie } from '../../theme/superficie';
 import { useWorkReviewSummary } from '../workReview/summaries';
 import { badgeColor } from '../workReview/tones';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { MachineMovePhase } from '../machineMove/MachineMovePhase';
 
 type Props = {

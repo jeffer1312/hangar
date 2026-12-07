@@ -13,7 +13,6 @@ vi.mock('@hangar/core', async (original) => ({
   resolverCitados: vi.fn(async () => ({ ok: {}, faltam: [] })),
   registrarDiag: vi.fn(),
 }));
-vi.mock('../../paraglide/messages', () => ({}));
 
 import { useGalleryMeta } from './useAttachmentMeta';
 

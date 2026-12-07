@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import type { Server } from '@hangar/core';
 import { prefs } from '../stores/prefs';
 import { toast } from '../ui/Toast';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { readQueueJev, type DeliveryControls, type DeliveryMode, type JevStatus } from './queueDelivery';
 
 const KEY = 'queue.deliveryMode';

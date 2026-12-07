@@ -25,7 +25,7 @@ import { haptic } from '../../ui/haptics';
 import { PieceSheet } from './PieceSheet';
 import { lookName, pieceName, refusalText, slotName, slotSub } from './texts';
 import { richestSession, sampleRowSession } from './sample';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const NOTICE_MS = 2600;
 const noop = () => {};

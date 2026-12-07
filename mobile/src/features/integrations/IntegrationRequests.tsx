@@ -21,7 +21,7 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { superficie } from '../../theme/superficie';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Pedido respondido sai da fila local na hora; o próximo evento `integrations_approvals` confirma.
 const answered = new Set<string>();

@@ -90,8 +90,8 @@ vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 
 import { AppState } from 'react-native';
 import { finishDictation, readDictation, readDraft, writeDictation, writeDraft } from '../stores/drafts';
-import { overwriteGetLocale } from '../paraglide/runtime';
-import * as m from '../paraglide/messages';
+import { overwriteGetLocale } from '@hangar/core/src/paraglide/runtime';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Composer } from './Composer';
 import { addContextRef, contextRefsSnapshot, useContextRefs } from '../stores/contextRefs';
 import { removeDraftAttachment } from './draftAttachments';

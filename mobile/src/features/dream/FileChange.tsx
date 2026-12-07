@@ -5,7 +5,7 @@ import { dreamLineDiff, type DreamFileChange } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
 import { MONO } from '../../theme/scale';
 import { useSettingsColors } from '../config/colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const KIND = { added: m.dream_file_added, removed: m.dream_file_removed, changed: m.dream_file_changed };
 // Uma memória enorme travaria a thread do JS desenhando cada linha.

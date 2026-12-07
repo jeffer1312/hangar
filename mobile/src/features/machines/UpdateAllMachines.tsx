@@ -12,7 +12,7 @@ import { haptic } from '../../ui/haptics';
 import { useRouter } from 'expo-router';
 import { useServers } from '../../stores/servers';
 import { createMachineChecks, loadArrivedNews, requestUpdateConfirm, whatsNewHref } from '../updates/pending';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 function statusText(value: UpdateAllState): string {
   switch (value.status) {

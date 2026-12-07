@@ -7,7 +7,7 @@ import { useServers } from '../../stores/servers';
 import { mkMarkdownStyle } from '../../chat/AssistantBubble';
 import { Icon } from '../../ui/Icon';
 import { Sheet } from '../../ui/Sheet';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../../ui/Toast';
 
 export function onOrqLinkPress({ url }: { url: string }) {

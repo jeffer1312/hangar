@@ -12,7 +12,7 @@ import { superficie } from '../../theme/superficie';
 import { FolderBranchMenu } from './FolderBranchMenu';
 import { FolderGitCard } from './FolderGitCard';
 import { samePath } from './folderGroups';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 type Props = { server: Server;
                /** A pasta cujo git se lê: com uma worktree escolhida, o repositório principal, porque ela fica fora das raízes liberadas. */

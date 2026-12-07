@@ -5,9 +5,9 @@ import { createRoot } from 'react-dom/client';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-vi.mock('../paraglide/messages', () => Object.fromEntries(
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), ...Object.fromEntries(
   'mermaid_drawing mermaid_retry mermaid_open mermaid_alt mermaid_file'.split(' ').map((k) => [k, () => k]),
-));
+) }));
 const renderMermaid = vi.fn();
 vi.mock('@hangar/core', async (orig) => ({
   ...(await orig<typeof import('@hangar/core')>()),

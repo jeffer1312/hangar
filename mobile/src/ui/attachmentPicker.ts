@@ -2,7 +2,7 @@ import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
 import type { DraftAttachment } from '../stores/drafts';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export type PickedAttachment = DraftAttachment & { size?: number };
 

@@ -10,7 +10,7 @@ import { FileChange } from '../dream/FileChange';
 import { TapRow } from '../dream/rows';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `sonho-da-memoria`: o projeto com conversas novas, Sonhar agora vira Sonhando… e a rodada
 // termina com o último sonho e os dois arquivos que ela mexeu, como nas telas da Memória.

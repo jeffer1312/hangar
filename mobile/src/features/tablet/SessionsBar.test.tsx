@@ -59,7 +59,7 @@ import { SessionChip } from './SessionChip';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../sessions/keptSummary';
 import { useUnistyles } from 'react-native-unistyles';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { useRowOptions } from '../../stores/rowOptions';
 import { defaultRowLayout, findPiece, groupColor, moveItem, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
 

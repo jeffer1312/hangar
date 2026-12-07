@@ -2,7 +2,7 @@ import { useMemo, type ComponentProps } from 'react';
 import { Pressable } from 'react-native';
 import { Stack } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { Glass } from './Glass';
 import { Icon } from './Icon';
 

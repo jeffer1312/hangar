@@ -6,7 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { NoticeBusy, NoticeLineView, NoticeMark, NoticePill } from '../../chat/NoticeParts';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Os botões são tocados e andam; depois os dois ficam resolvidos e a linha do resultado chega.
 const WORKING = 2;

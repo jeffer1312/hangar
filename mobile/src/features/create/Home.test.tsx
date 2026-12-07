@@ -59,10 +59,8 @@ vi.mock('./CreateSessionSheet', () => ({
       React.createElement('button', { 'aria-label': 'open-text', onClick: () => home?.onNewConversation(true) }),
       React.createElement('button', { 'aria-label': 'open-mic', onClick: () => home?.onNewConversation(false) })),
 }));
-vi.mock('../../paraglide/messages', () => ({
-  native_sessions: () => 'Sessões', maquinas_este_aparelho: () => 'machines', config_modal_titulo: () => 'settings', nav_custos: () => 'costs',
-  native_review_title: () => 'reviews', native_settings_row_layout_open: () => 'row-layout', maquinas_titulo: () => 'servers', mobile_machines_more: () => 'more',
-}));
+vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), native_sessions: () => 'Sessões', maquinas_este_aparelho: () => 'machines', config_modal_titulo: () => 'settings', nav_custos: () => 'costs',
+  native_review_title: () => 'reviews', native_settings_row_layout_open: () => 'row-layout', maquinas_titulo: () => 'servers', mobile_machines_more: () => 'more' }));
 
 import Index from '../../../app/index';
 import { useAparencia } from '../../stores/aparencia';

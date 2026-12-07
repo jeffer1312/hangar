@@ -9,7 +9,7 @@ import { autoContinueCancellable, autoContinueText, isApiError, isAutoContinue, 
 import { fixPreview, putNoticeIgnore, reinstallPlugin, serverOf, startFix, type FixPreview, type FixRequest } from '../features/notices/api';
 import { ApiErrorBox, IgnoredLine, NoticeBody, NoticeBusy, NoticeLineView, NoticeMark, NoticePill } from './NoticeParts';
 import { NoticeFixSheet } from './NoticeFixSheet';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const NO_KEYS: string[] = [];
 

@@ -7,7 +7,7 @@ import { toast } from '../../ui/Toast';
 import { SectionCard } from './SectionCard';
 import { SettingsRow } from './SettingsRow';
 import { InfoNotice } from './InfoNotice';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 export function LastErrorSection() {
   const [saved] = useState(() => {

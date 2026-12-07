@@ -70,7 +70,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.React
 import { UpdateConfirmSheet } from './UpdateConfirmSheet';
 import { WhatsNewSheet } from './WhatsNewSheet';
 import { createMachineChecks, loadArrivedNews, type ConfirmRequest } from './pending';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const server = { id: 'srv', label: 'fixture-machine', baseUrl: 'https://notes.test', token: 'fixture-token' };
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } });

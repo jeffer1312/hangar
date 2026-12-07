@@ -1,7 +1,7 @@
 import { formataErro, leavePair, type Server } from '@hangar/core';
 import { markLeavingPair } from '../../stores/sessions';
 import { toast } from '../../ui/Toast';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const mensagemDe = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 

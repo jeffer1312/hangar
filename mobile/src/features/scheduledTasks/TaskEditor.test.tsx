@@ -8,7 +8,7 @@ import { _resetApiEnvForTests } from '../../../../packages/core/src/apiEnv';
 import { useServers } from '../../stores/servers';
 import { _resetDiagForTests } from '../../../../packages/core/src/diag';
 import { TaskEditor } from './TaskEditor';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const server = { id: 's', label: 'server', baseUrl: 'https://example.test', token: 'owner' };

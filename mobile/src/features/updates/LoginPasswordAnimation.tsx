@@ -5,7 +5,7 @@ import { LoginField, LoginSubmit } from '../login/LoginFields';
 import { MachineGroup, MachineRow } from '../machines/MachineRows';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 // Roteiro do `login-usuario-senha`: usuário e senha são preenchidos, o Entrar é apertado e as máquinas da conta aparecem.
 const CYCLE = 6.5;

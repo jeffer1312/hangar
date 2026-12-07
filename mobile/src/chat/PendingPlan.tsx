@@ -4,7 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { planDisplayText } from '@hangar/core';
 import type { StateEvent } from '@hangar/core';
-import * as m from '../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 import { mkMarkdownStyle } from './AssistantBubble';
 import { OptionButtons } from './OptionButtons';
 import { superficie } from '../theme/superficie';

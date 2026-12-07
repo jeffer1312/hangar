@@ -11,7 +11,7 @@ import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { Pill } from './PageHeader';
 import { useSettingsColors } from './colors';
-import * as m from '../../paraglide/messages';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 const POLL_MS = 1000;
 // Só a padrão: com terminal o agy ignora a pasta de outra conta.
