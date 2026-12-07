@@ -108,12 +108,13 @@ fi
 # novidade, o CLIENT_API ou a marca de escape que um commit seguinte traz. Quem recusa é o gh pr create e o portão.
 # O git roda o hook na raiz da árvore; sem base comparável o script sai com 2 e nada é mostrado.
 if [[ -f scripts/check-pr-locally ]]; then
-    while read -r localref localsha _remoteref _remotesha; do
-        [[ "$localref" == refs/heads/* && "$localsha" != "$ZERO" ]] || continue
-        aviso="$(bash scripts/check-pr-locally --quiet --head "$localsha" </dev/null 2>&1)"
+    # Pelo ref remoto: `git push origin HEAD` chega aqui com o ref local `HEAD`.
+    while read -r _localref localsha remoteref _remotesha; do
+        [[ "$remoteref" == refs/heads/* && "$localsha" != "$ZERO" ]] || continue
+        warning="$(bash scripts/check-pr-locally --quiet --head "$localsha" </dev/null 2>&1)"
         (( $? == 1 )) || continue
-        printf '\n  \033[33maviso do portão em %s (o push segue; o PR vai falhar assim):\033[0m\n' "${localref#refs/heads/}" >&2
-        printf '%s\n' "$aviso" | sed 's/^/    /' >&2
+        printf '\n  \033[33maviso do portão em %s (o push segue; o PR vai falhar assim):\033[0m\n' "${remoteref#refs/heads/}" >&2
+        printf '%s\n' "$warning" | sed 's/^/    /' >&2
     done <<< "$ENTRADA"
 fi
 

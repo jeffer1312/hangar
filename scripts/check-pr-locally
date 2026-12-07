@@ -8,7 +8,7 @@
 #                do PR
 #   --head       padrão HEAD
 #   --body-file  confere também a descrição do PR ("## Revisão local"), lida do arquivo
-#   --pr         idem, com a descrição do PR <N> lida pelo gh
+#   --pr         idem, com a descrição do PR <N> lida pelo gh (as travas do diff seguem no --head, não na ponta do PR)
 #   --quiet      mostra só a saída das travas que falharam
 # Saída 0 = todas passaram; 1 = alguma falhou; 2 = uso errado ou sem base comparável.
 set -uo pipefail

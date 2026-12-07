@@ -59,8 +59,9 @@ try {
   const topo = execFileSync('git', ['-C', pasta, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   raizHangar = existsSync(join(topo, 'scripts', 'hook-pr-novidade.mjs'));
 } catch {}
-const motivos = [];
+const reasons = [];
 if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
+  reasons.push(...diffChecks());
   let corpo = dados?.tool_input?.command ?? '';
   let corpoVisto = true;
   const arquivo = achado[2].match(/(?:^|\s)(?:-F|--body-file)(?:\s+|=)(?:'([^']*)'|"([^"]*)"|(\S+))/);
@@ -74,7 +75,7 @@ if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
   }
   // A mesma regra do título está em scripts/check-local-review.py, que o portão roda; aqui o texto é o comando cru.
   if (corpoVisto && !/(?:^|["']|\\n)[ \t]*##[ \t]+Revisão local\b/m.test(corpo)) {
-    motivos.push(
+    reasons.push(
       '[revisão] A descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
         'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
         'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
@@ -84,19 +85,18 @@ if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
     );
   }
 }
-motivos.push(...travasDoDiff());
-if (motivos.length) {
+if (reasons.length) {
   console.log(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
-      permissionDecisionReason: `PR recusado.\n${motivos.join('\n\n')}`,
+      permissionDecisionReason: `PR recusado.\n${reasons.join('\n\n')}`,
     },
   }));
 }
 
 // As mesmas travas do job regras do gate.yml; sem script (worktree antiga) ou sem base comparável, o portão confere.
-function travasDoDiff() {
+function diffChecks() {
   const git = (cwd, ...args) =>
     execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
   let raiz, ponta;

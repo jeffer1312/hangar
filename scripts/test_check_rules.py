@@ -51,6 +51,12 @@ class CheckRules(unittest.TestCase):
         self.commit("docs")
         self.assertEqual(self.check()[0], 0)
 
+    def test_the_dependency_rule_reads_the_head_not_the_working_tree(self):
+        self.put("docs/x.md", "oi\n")
+        self.commit("docs")
+        self.put("crates/hangar-core/Cargo.toml", '[dependencies]\nhangar-server = { path = "../hangar-server" }\n')
+        self.assertEqual(self.check()[0], 0)
+
     def test_a_new_python_line_in_the_backend_is_refused(self):
         self.put("backend/app/x.py", "a = 1\nb = 2\nc = 3\n")
         self.commit("add")
