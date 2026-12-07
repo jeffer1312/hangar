@@ -2925,9 +2925,10 @@ async fn mcp_integration_tools_rechecks_shared_session_after_discovery() {
 #[tokio::test(flavor = "multi_thread")]
 async fn mcp_transport_failure_returns_the_wrapped_reason() {
     tokio::time::timeout(TEST_TIMEOUT, async {
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Porta presa sem listen: recusa a conexão e nenhum outro teste a pega emprestada.
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let closed_addr = closed.local_addr().unwrap();
-        drop(closed);
 
         let scene = SceneBuilder::new().build().await;
         scene.register_http("app-down", &format!("http://{closed_addr}/mcp"));

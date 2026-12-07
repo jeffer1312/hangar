@@ -1781,7 +1781,6 @@ async fn oauth_refresh_discards_token_if_integration_target_changed_during_refre
     handle_b.abort();
 }
 
-
 /// Servidor MCP sem estado que responde com HTTP 403 e corpo JSON-RPC de sucesso, como o MCP do
 /// Gmail quando a API do serviço está desligada no projeto do Google Cloud.
 async fn spawn_forbidden_result_server() -> (SocketAddr, tokio::task::JoinHandle<()>) {
