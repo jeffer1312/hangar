@@ -23,6 +23,14 @@ use crate::login_guests::store::Guest;
 use crate::routes::AppState;
 use crate::session_open::{OpenCaller, SessionOpenRequest};
 
+/// Chave do spec → tarefa que abriu a sessão: lido dos specs na primeira lista e acrescido a cada abertura.
+#[derive(Default)]
+struct Opened {
+    index: Option<Arc<HashMap<String, String>>>,
+    /// Aberturas de antes do índice existir: entram nele quando a leitura termina.
+    early: HashMap<String, String>,
+}
+
 #[derive(Default)]
 pub struct Service {
     /// Só a abertura que deu certo fica guardada: a que falhou tenta de novo no próximo pedido.
@@ -30,8 +38,7 @@ pub struct Service {
     dispatch: std::sync::OnceLock<DispatchHandle>,
     /// Se o despachante executa sozinho (`CP_AUTOMACOES`); vazio antes de ele nascer.
     automatic: std::sync::OnceLock<bool>,
-    /// Chave do spec → tarefa que abriu a sessão: lido dos specs na primeira lista e acrescido a cada abertura.
-    opened: Mutex<Option<Arc<HashMap<String, String>>>>,
+    opened: Mutex<Opened>,
 }
 impl Service {
     /// Costura para servidor isolado, sem inicializar produtores, sessões ou hooks da máquina.
@@ -56,21 +63,28 @@ impl Service {
     }
 
     fn remember_opened(&self, key: &str, task: &str) {
-        // Sem índice lido ainda, a primeira leitura acha o spec gravado.
-        if let Some(index) = self.opened.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
-            Arc::make_mut(index).insert(key.to_owned(), task.to_owned());
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        match opened.index.as_mut() {
+            Some(index) => { Arc::make_mut(index).insert(key.to_owned(), task.to_owned()); }
+            // A leitura em curso pode ter passado pela pasta antes do spec novo.
+            None => { opened.early.insert(key.to_owned(), task.to_owned()); }
         }
     }
 
     async fn opened_index(&self, home: &std::path::Path) -> Arc<HashMap<String, String>> {
-        if let Some(index) = self.opened.lock().unwrap_or_else(PoisonError::into_inner).clone() {
+        if let Some(index) = self.opened.lock().unwrap_or_else(PoisonError::into_inner).index.clone() {
             return index;
         }
         let dir = crate::session_open::record::dir(home);
         match tokio::task::spawn_blocking(move || scan_opened(&dir)).await {
-            Ok(Ok(index)) => {
+            Ok(Ok(mut index)) => {
+                let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(kept) = &opened.index {
+                    return kept.clone();
+                }
+                index.extend(std::mem::take(&mut opened.early));
                 let index = Arc::new(index);
-                *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = Some(index.clone());
+                opened.index = Some(index.clone());
                 index
             }
             // Leitura que falhou não fica guardada: a rodada seguinte lê de novo.
@@ -519,7 +533,12 @@ async fn live_key(state: &AppState, name: &str) -> Result<Option<String>, Error>
         crate::session_write::Write::Asleep(key) | crate::session_write::Write::Opening(key) => Ok(Some(key)),
         crate::session_write::Write::Busy => Err(busy_session()),
         crate::session_write::Write::Failed(_) => Err(Error::unavailable()),
-        _ => Ok(None),
+        // Nome ainda no multiplexador sem entrada no Rust: retomar pelo Arquivo brigaria pelo nome.
+        crate::session_write::Write::Unowned => {
+            let home = state.accounts.env.home.clone();
+            let local = crate::mcp::identity::Local { home: &home, mux: &state.list.env().mux };
+            if crate::mcp::identity::exists(&local, name).await { Err(Error::unavailable()) } else { Ok(None) }
+        }
     }
 }
 
@@ -546,7 +565,7 @@ pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, c
         return Err(failed(&missing_session().message, false, None));
     }
     let (home, lookup) = (state.accounts.env.home.clone(), key.to_owned());
-    // Registro ilegível ou ausente: sem renomeação conhecida, e a retomada usa só a conversa da tarefa.
+    // Registro ilegível ou ausente: sem renomeação conhecida, nem agente e conta para retomar.
     let recorded = tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &lookup))
         .await
         .ok()
@@ -558,14 +577,17 @@ pub async fn follow(state: &Arc<AppState>, guest: bool, name: &str, key: &str, c
     {
         return Ok((spec.name.clone(), key.to_owned()));
     }
-    let Some(conversation) = conversation.map(str::to_owned).or_else(|| recorded.as_ref().and_then(|spec| spec.conversation.clone())) else {
+    let Some(spec) = recorded else {
+        return Err(failed(&missing_session().message, false, None));
+    };
+    let Some(conversation) = conversation.map(str::to_owned).or_else(|| spec.conversation.clone()) else {
         return Err(failed(&missing_session().message, false, None));
     };
     let body = crate::session_open::archive::ArchiveBody {
-        provider: recorded.as_ref().map_or("claude", |spec| spec.provider.name()).to_owned(),
+        provider: spec.provider.name().to_owned(),
         name: Some(name.to_owned()),
-        config_dir: recorded.as_ref().and_then(|spec| spec.account.config_dir()).map(str::to_owned),
-        headless: recorded.as_ref().map(|spec| spec.surface == crate::session_open::Surface::Headless),
+        config_dir: spec.account.config_dir().map(str::to_owned),
+        headless: Some(spec.surface == crate::session_open::Surface::Headless),
         ..Default::default()
     };
     if let Err(error) = crate::session_open::server::resume_archived(state, "-", &conversation, body).await {

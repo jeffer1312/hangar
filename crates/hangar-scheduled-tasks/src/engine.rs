@@ -36,12 +36,14 @@ pub struct Engine {
     /// Acorda o despachante quando a lista muda: ele dorme até a próxima ocorrência.
     pub(crate) changed: tokio::sync::Notify,
     /// A última lista lida, para quem não pode esperar o SQLite (a lista de sessões a cada rodada).
-    published: std::sync::RwLock<Arc<Vec<Task>>>,
+    /// A lista e o número da leitura que a trouxe: leitura que termina depois de outra mais nova não a repõe.
+    published: std::sync::RwLock<(u64, Arc<Vec<Task>>)>,
+    reads: std::sync::atomic::AtomicU64,
 }
 
 impl Engine {
     pub fn new(store: Arc<Store>, timezone: Tz, host: Arc<dyn Host>, clock: Arc<dyn Clock>) -> Self {
-        Self { store, timezone, host, clock, changed: tokio::sync::Notify::new(), published: Default::default() }
+        Self { store, timezone, host, clock, changed: tokio::sync::Notify::new(), published: Default::default(), reads: Default::default() }
     }
     pub fn now(&self) -> DateTime<Utc> {
         self.clock.now()
@@ -69,13 +71,17 @@ impl Engine {
         let _ = self.list().await;
     }
     pub async fn list(&self) -> Result<Vec<Task>, Error> {
+        let ticket = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         let tasks = self.blocking(Store::list).await?;
-        *self.published.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(tasks.clone());
+        let mut published = self.published.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ticket > published.0 {
+            *published = (ticket, Arc::new(tasks.clone()));
+        }
         Ok(tasks)
     }
     /// A última lista lida, sem tocar o SQLite.
     pub fn published(&self) -> Arc<Vec<Task>> {
-        self.published.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.published.read().unwrap_or_else(std::sync::PoisonError::into_inner).1.clone()
     }
     /// O destino de sessão que a execução seguiu passa a ser o gravado (`Store::rebind`).
     pub async fn rebind(&self, id: &str, from: Target, to: Target) -> Result<bool, Error> {

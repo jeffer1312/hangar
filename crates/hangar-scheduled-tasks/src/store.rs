@@ -275,10 +275,11 @@ impl Store {
             };
             let session_name = hangar_session_open_policy::scheduled_base(&task.input.name);
             let previous_session = task.last_session.clone();
-            task.last_session = Some(match &task.input.target {
-                Target::Session { name, .. } => name.clone(),
-                Target::New { .. } => session_name.clone(),
-            });
+            task.last_session = match &task.input.target {
+                Target::Session { name, .. } => Some(name.clone()),
+                // O nome decidido só vem com a abertura (`-2` se em uso): o base pode ser outra sessão.
+                Target::New { .. } => None,
+            };
             write(tx, &task)?;
             Ok(Attempt {
                 task,
@@ -339,13 +340,9 @@ impl Store {
                     error
                 }
             };
-            // Resultado sem sessão conserva a que a reserva gravou, salvo a conversa nova que comprovadamente não abriu.
+            // Resultado sem sessão conserva a que a reserva gravou.
             if outcome.session.is_some() {
                 task.last_session = outcome.session;
-            } else if outcome.status == Status::Failed
-                && matches!(task.input.target, Target::New { .. })
-            {
-                task.last_session = None;
             }
             task.attempt = None;
             write(tx, &task)?;
@@ -358,12 +355,17 @@ impl Store {
     pub fn rebind(&self, id: &str, from: &Target, to: Target) -> Result<bool, Error> {
         self.transaction(|tx| {
             let mut task = read(tx, id)?;
-            if task.input.target != *from || !matches!(to, Target::Session { .. }) || task.input.target == to {
+            if task.input.target != *from || !matches!(to, Target::Session { .. }) {
                 return Ok(false);
             }
-            task.input.target = to;
-            crate::model::unbind_clear(&mut task.input);
-            validate(&task.input)?;
+            let mut next = task.input.clone();
+            next.target = to;
+            crate::model::unbind_clear(&mut next);
+            if next.target == task.input.target {
+                return Ok(false);
+            }
+            validate(&next)?;
+            task.input = next;
             write(tx, &task)?;
             Ok(true)
         })

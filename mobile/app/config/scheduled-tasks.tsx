@@ -26,8 +26,9 @@ type Filter = 'all' | 'on' | 'off';
 // `requestId` vale para toda a vida do editor de criação: a nova tentativa após resposta perdida não duplica.
 type Editing = { task?: ScheduledTask; serverId: string; requestId?: string };
 // Cada máquina responde sozinha; o erro de leitura conserva a última lista para um editor aberto não perder o servidor.
-type Slot = { data: ScheduledTasksList | null; error: string; loading: boolean; clockOffset: number };
-const EMPTY: Slot = { data: null, error: '', loading: false, clockOffset: 0 };
+// `offline`: a máquina não respondeu; com status HTTP ela respondeu e recusou.
+type Slot = { data: ScheduledTasksList | null; error: string; offline: boolean; loading: boolean; clockOffset: number };
+const EMPTY: Slot = { data: null, error: '', offline: false, loading: false, clockOffset: 0 };
 const ALL = 'all';
 
 export default function ScheduledTasks() {
@@ -53,14 +54,14 @@ export default function ScheduledTasks() {
   const [editor, setEditor] = useState<Editing | null>(null);
   const [notice, setNotice] = useState('');
   const install = useCallback((id: string, value: ScheduledTasksList) => setSlots((p) => ({ ...p, [id]: {
-    data: { ...value, tasks: reuseUnchangedTasks(p[id]?.data?.tasks, value.tasks) }, error: '', loading: false, clockOffset: Date.parse(value.server_time) - Date.now(),
+    data: { ...value, tasks: reuseUnchangedTasks(p[id]?.data?.tasks, value.tasks) }, error: '', offline: false, loading: false, clockOffset: Date.parse(value.server_time) - Date.now(),
   } })), []);
   const load = useCallback(async (server: Server) => {
     const current = (generations.current[server.id] ?? 0) + 1;
     generations.current[server.id] = current;
-    setSlots((p) => ({ ...p, [server.id]: { ...(p[server.id] ?? EMPTY), loading: true, error: '' } }));
+    setSlots((p) => ({ ...p, [server.id]: { ...(p[server.id] ?? EMPTY), loading: true, error: '', offline: false } }));
     try { const value = await getScheduledTasks(server); if (generations.current[server.id] === current) install(server.id, value); }
-    catch (e) { if (generations.current[server.id] === current) setSlots((p) => ({ ...p, [server.id]: { ...(p[server.id] ?? EMPTY), loading: false, error: scheduledError(e) } })); }
+    catch (e) { if (generations.current[server.id] === current) setSlots((p) => ({ ...p, [server.id]: { ...(p[server.id] ?? EMPTY), loading: false, error: scheduledError(e), offline: (e as { status?: number } | null)?.status === undefined } })); }
   }, [install]);
   const serversRef = useRef(servers);
   serversRef.current = servers;
@@ -109,7 +110,7 @@ export default function ScheduledTasks() {
     return <TaskEditor key={editor.task ? `${editor.serverId}:${editor.task.id}:${editor.task.revision}` : 'new'} server={editorServer} timezone={editorData.timezone}
       clockOffset={slots[editor.serverId]?.clockOffset ?? 0} task={editor.task} onSave={save} onClose={() => setEditor(null)} onReload={reload}
       machines={servers.map((s) => ({ id: s.id, label: machines.get(s.id)?.label ?? s.label, disabled: !slots[s.id]?.data }))}
-      onMachine={editor.task ? undefined : (serverId) => setEditor((cur) => (cur && !cur.task ? { ...cur, serverId } : cur))} />;
+      onMachine={editor.task ? undefined : (serverId) => setEditor((cur) => (cur && !cur.task ? { ...cur, serverId, requestId: newId() } : cur))} />;
   }
 
   const shown = machineFilter !== ALL && byId(machineFilter) ? servers.filter((s) => s.id === machineFilter) : servers;
@@ -141,7 +142,7 @@ export default function ScheduledTasks() {
     {notice ? <Notice text={notice} /> : null}
     {error ? <Notice text={error} error /> : null}
     {failed.map(({ server, slot }) => <Fragment key={`off:${server.id}`}>
-      <Notice text={m.scheduled_machine_offline({ machine: label(server) })} error />
+      <Notice text={slot.offline ? m.scheduled_machine_offline({ machine: label(server) }) : label(server)} error />
       <MachineGroup><MachineRow title={m.scheduled_retry()} description={slot.error} action disabled={busy || slot.loading} onPress={() => void load(server)} /></MachineGroup>
     </Fragment>)}
     {loading && !ready.length && !failed.length ? <InfoNotice text={m.scheduled_loading()} />

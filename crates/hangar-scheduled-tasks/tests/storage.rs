@@ -246,7 +246,7 @@ fn storage_failed_new_conversation_without_session_drops_the_reserved_name() {
     assert_eq!(store.list().unwrap()[0].last_session, None);
 }
 #[test]
-fn storage_uncertain_result_without_session_keeps_the_reserved_name() {
+fn storage_uncertain_new_conversation_without_session_records_no_name() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("tasks.sqlite")).unwrap();
     let now = at("2026-11-12T12:00:00Z");
@@ -266,10 +266,7 @@ fn storage_uncertain_result_without_session_keeps_the_reserved_name() {
         )
             .unwrap()
     );
-    assert_eq!(
-        store.list().unwrap()[0].last_session.as_deref(),
-        Some(attempt.session_name.as_str())
-    );
+    assert_eq!(store.list().unwrap()[0].last_session, None);
 }
 #[test]
 fn storage_repeated_request_id_returns_the_first_task_even_on_an_old_file() {
