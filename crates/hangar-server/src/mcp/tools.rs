@@ -769,7 +769,7 @@ const CHILD_WINDOWS: [usize; 2] = [400, 4000];
 /// A rota junta a fila do Hangar e as notas dos avisos da CLI; o retorno lê sem elas. Mantidas, a nota viraria a
 /// resposta e o recado ainda na fila abriria um turno vazio, e `returned` não bateria com o `returned_key` gravado.
 /// `queued-agent:` e afins (com `:`) vêm do próprio transcript e ficam.
-pub(super) fn transcript_only(e: &ChatEvent) -> bool {
+pub(crate) fn transcript_only(e: &ChatEvent) -> bool {
     let queued = e.id.starts_with("local-") || e.id.strip_prefix("queued-").is_some_and(|rest| !rest.contains(':'));
     !queued && !crate::transcript::is_cli_note(&e.id)
 }
@@ -1693,7 +1693,15 @@ impl Tools {
                                 if unconfirmed(status, &wrapped) {
                                     Ok(dict(answer_unconfirmed()))
                                 } else {
-                                    Err(remote_child_error(&crate::groups::peers::PeerError::Refused { status, detail }, &server))
+                                    let sent = detail["params"]["maybe_sent"]
+                                        .as_bool()
+                                        .unwrap_or_else(|| link_return::answer_maybe_sent(status, &wrapped));
+                                    let erro = remote_child_error(&crate::groups::peers::PeerError::Refused { status, detail }, &server);
+                                    if sent {
+                                        Err(format!("{erro} — a resposta pode ter chegado em '{server}'; confira com `child_status` antes de tentar de novo"))
+                                    } else {
+                                        Err(erro)
+                                    }
                                 }
                             }
                             Err((error, true)) => Err(remote_child_error(&error, &server)),
@@ -1763,19 +1771,11 @@ impl Tools {
     /// O fim do histórico até o último pedido, pulando o continue sozinho como o retorno. Rota com erro ou corpo torto é erro, nunca página vazia.
     /// `listed`: a filha está na lista; sem transcript ainda, ela acabou de nascer e não tem resposta.
     async fn child_events(&self, me: &str, alvo: &str, listed: bool) -> Result<Vec<ChatEvent>, String> {
-        let mut events = Vec::new();
-        for limit in CHILD_WINDOWS {
+        collect_child_events(alvo, listed, |limit| async move {
             let path = format!("/api/sessions/{}/history?limit={limit}&no_reopen=1", segment(alvo));
-            let (status, value) = self.route_from(Some(me), Method::GET, &path, None).await;
-            if listed && not_born_yet(status, &value) { return Ok(Vec::new()); }
-            if !(200..300).contains(&status) { return Err(format!("child_status_history_failed: {}", coded(status, &value))); }
-            events = serde_json::from_value::<Vec<ChatEvent>>(value)
-                .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({e})"))?;
-            let exhausted = events.len() < limit;
-            events.retain(transcript_only);
-            if exhausted || events.iter().any(link_return::user_request) { break; }
-        }
-        Ok(events)
+            Ok(self.route_from(Some(me), Method::GET, &path, None).await)
+        })
+        .await
     }
 
     /// O navegador fica no app que mostrou a sessão por último: o de outra máquina quando ele a mostrou depois do app
@@ -3301,10 +3301,35 @@ where
     }))
 }
 
-/// Fallback de leitura do histórico direto pelo handler `routes::history` (para `linked-child-status` fora do MCP).
-pub(crate) async fn direct_child_events(st: &Arc<AppState>, alvo: &str, listed: bool, peer: SocketAddr) -> Result<Vec<ChatEvent>, String> {
+/// Laço comum de seleção de janela de histórico para `child_status` (local e remoto).
+async fn collect_child_events<F, Fut>(alvo: &str, listed: bool, mut fetch: F) -> Result<Vec<ChatEvent>, String>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<(u16, Value), String>>,
+{
     let mut events = Vec::new();
     for limit in CHILD_WINDOWS {
+        let (status, value) = fetch(limit).await?;
+        if listed && not_born_yet(status, &value) {
+            return Ok(Vec::new());
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("child_status_history_failed: {}", coded(status, &value)));
+        }
+        events = serde_json::from_value::<Vec<ChatEvent>>(value)
+            .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({e})"))?;
+        let exhausted = events.len() < limit;
+        events.retain(transcript_only);
+        if exhausted || events.iter().any(link_return::user_request) {
+            break;
+        }
+    }
+    Ok(events)
+}
+
+/// Fallback de leitura do histórico direto pelo handler `routes::history` (para `linked-child-status` fora do MCP).
+pub(crate) async fn direct_child_events(st: &Arc<AppState>, alvo: &str, listed: bool, peer: SocketAddr) -> Result<Vec<ChatEvent>, String> {
+    collect_child_events(alvo, listed, |limit| async move {
         let path = format!("/api/sessions/{}/history?limit={limit}&no_reopen=1", segment(alvo));
         let Ok(req) = Request::builder()
             .method(Method::GET)
@@ -3328,21 +3353,9 @@ pub(crate) async fn direct_child_events(st: &Arc<AppState>, alvo: &str, listed: 
             .map_err(|e| format!("child_status_history_failed: resposta ilegível ({e})"))?;
         let value = serde_json::from_slice::<Value>(&raw)
             .unwrap_or_else(|_| json!({"detail": String::from_utf8_lossy(&raw)}));
-        if listed && not_born_yet(status, &value) {
-            return Ok(Vec::new());
-        }
-        if !(200..300).contains(&status) {
-            return Err(format!("child_status_history_failed: {}", coded(status, &value)));
-        }
-        events = serde_json::from_value::<Vec<ChatEvent>>(value)
-            .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({e})"))?;
-        let exhausted = events.len() < limit;
-        events.retain(transcript_only);
-        if exhausted || events.iter().any(link_return::user_request) {
-            break;
-        }
-    }
-    Ok(events)
+        Ok((status, value))
+    })
+    .await
 }
 
 fn unshared_failed(why: &str) -> String {

@@ -142,8 +142,8 @@ hangar-send — mensagem entre sessões Claude via hangar.
                                  se o item aceita) ou "texto:resposta livre" (o prefixo manda como
                                  texto mesmo o que parece número; sem ele só vale texto sem
                                  algarismo, e "1 3" ou "opção 2" é recusado). interaction_id é o
-                                 do aviso mais recente da filha. Só
-                                 filha desta máquina; quem responde é esta sessão, pela identidade
+                                 do aviso mais recente da filha. A filha precisa estar ligada a
+                                 esta sessão; quem responde é esta sessão, pela identidade
                                  dela (nunca o cliente tmux anexado). Pergunta de senha ou token
                                  não se responde por aqui: fica com o dono, na filha. Saída 0
                                  respondida (ou "enviada, sem confirmação": não repita), 1 recusa

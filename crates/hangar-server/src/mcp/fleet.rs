@@ -20,8 +20,8 @@ const MAX_SEARCH_LIMIT: usize = 50;
 const DEFAULT_READ_LIMIT: usize = 12;
 const MAX_READ_LIMIT: usize = 50;
 const DEFAULT_MAX_CHARS: usize = 12_000;
-const MIN_MAX_CHARS: usize = 1_000;
 const MAX_MAX_CHARS: usize = 40_000;
+const ARCHIVE_PROVIDERS: [&str; 6] = ["claude", "codex", "antigravity", "pi", "omp", "kimi"];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,6 +41,14 @@ pub(super) struct SessionReadArgs {
     pub(super) limit: Option<usize>,
     #[serde(default)]
     pub(super) max_chars: Option<usize>,
+    #[serde(default)]
+    pub(super) provider: Option<String>,
+    #[serde(default)]
+    pub(super) project: Option<String>,
+    #[serde(default)]
+    pub(super) codex_account: Option<String>,
+    #[serde(default)]
+    pub(super) config_dir: Option<String>,
 }
 
 struct RankedHit {
@@ -65,6 +73,18 @@ struct ArchiveLocator {
     codex_account: Option<String>,
     session_name: Option<String>,
     cwd: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PeekPayload {
+    events: Vec<ChatEvent>,
+    total_messages: usize,
+    has_more: bool,
+}
+
+enum FetchOutcome {
+    Response(u16, Value),
+    MissingRoute,
 }
 
 /// Busca paralela em `/api/search?q=...` nas máquinas online do dono + correspondências na frota conhecida.
@@ -101,11 +121,35 @@ pub(super) async fn fleet_search(tools: &Tools, headers: &HeaderMap, a: FleetSea
     );
     let single_explicit = requested_machine.is_some();
 
+    // Executa busca local, fan-out remoto e leitura do cache da frota no mesmo escopo concorrente,
+    // antes da revalidação final da guarda (nenhum `.await` permanece após o último `ensure_unshared`).
+    let local_fut = async {
+        if fetch_local {
+            Some(tools.route(Method::GET, &search_path, None).await)
+        } else {
+            None
+        }
+    };
+    let remote_fut = futures_util::future::join_all(remote_peers.iter().cloned().map(|peer_id| {
+        let peers = tools.st.peers.clone();
+        let path = search_path.clone();
+        async move {
+            let res = tokio::time::timeout(
+                SEARCH_TIMEOUT,
+                peers.call(&peer_id, reqwest::Method::GET, &path, None),
+            )
+            .await;
+            (peer_id, res)
+        }
+    }));
+    let cached_fleet_fut = tools.st.fleet.cached(&tools.st.hangar_dir);
+
+    let (local_res, remote_results, cached_snap) = tokio::join!(local_fut, remote_fut, cached_fleet_fut);
+
     let mut ranked: Vec<RankedHit> = Vec::new();
     let mut errors: Vec<Value> = Vec::new();
 
-    if fetch_local {
-        let (status, value) = tools.route(Method::GET, &search_path, None).await;
+    if let Some((status, value)) = local_res {
         if (200..300).contains(&status) {
             if let Some(items) = value.as_array() {
                 for item in items {
@@ -119,41 +163,27 @@ pub(super) async fn fleet_search(tools: &Tools, headers: &HeaderMap, a: FleetSea
         }
     }
 
-    if !remote_peers.is_empty() {
-        let calls = remote_peers.iter().cloned().map(|peer_id| {
-            let peers = tools.st.peers.clone();
-            let path = search_path.clone();
-            async move {
-                let res = tokio::time::timeout(
-                    SEARCH_TIMEOUT,
-                    peers.call(&peer_id, reqwest::Method::GET, &path, None),
-                )
-                .await;
-                (peer_id, res)
-            }
-        });
-        for (peer_id, res) in futures_util::future::join_all(calls).await {
-            match res {
-                Ok(Ok(Some(Value::Array(items)))) => {
-                    for item in &items {
-                        ranked.push(normalize_hit(item, &peer_id, false));
-                    }
+    for (peer_id, res) in remote_results {
+        match res {
+            Ok(Ok(Some(Value::Array(items)))) => {
+                for item in &items {
+                    ranked.push(normalize_hit(item, &peer_id, false));
                 }
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
-                Err(_) if single_explicit => {
-                    return Err(format!("{peer_id}: sem resposta em {} ms", SEARCH_TIMEOUT.as_millis()));
-                }
-                Ok(Err(e)) => errors.push(json!({"server": peer_id, "error": peer_failed(&e, &peer_id)})),
-                Err(_) => errors.push(json!({
-                    "server": peer_id,
-                    "error": format!("sem resposta em {} ms", SEARCH_TIMEOUT.as_millis()),
-                })),
             }
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
+            Err(_) if single_explicit => {
+                return Err(format!("{peer_id}: sem resposta em {} ms", SEARCH_TIMEOUT.as_millis()));
+            }
+            Ok(Err(e)) => errors.push(json!({"server": peer_id, "error": peer_failed(&e, &peer_id)})),
+            Err(_) => errors.push(json!({
+                "server": peer_id,
+                "error": format!("sem resposta em {} ms", SEARCH_TIMEOUT.as_millis()),
+            })),
         }
     }
 
-    // Revalida guarda após fan-out remoto (evita TOCTOU se a sessão foi compartilhada durante a busca).
+    // Revalida guarda após todos os `.await`s (evita TOCTOU tanto em `hits` quanto em `machines`).
     if !voice {
         shared_guard::ensure_unshared(&tools.st, &tools.api, &me, shared_guard::FLEET).await?;
     }
@@ -166,7 +196,7 @@ pub(super) async fn fleet_search(tools: &Tools, headers: &HeaderMap, a: FleetSea
     let total = ranked.len();
     let hits: Vec<Value> = ranked.into_iter().take(limit).map(|h| h.value).collect();
 
-    let matched_machines = match tools.st.fleet.cached(&tools.st.hangar_dir).await {
+    let matched_machines = match cached_snap {
         Some(snap) => {
             let scope: Vec<crate::fleet::FleetMachine> = snap
                 .machines
@@ -214,7 +244,11 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
         return Err("session_read: informe `alvo` (nome da sessão, `session_id` ou `servidor::sessao`)".into());
     }
     let limit = a.limit.unwrap_or(DEFAULT_READ_LIMIT).clamp(1, MAX_READ_LIMIT);
-    let max_chars = a.max_chars.unwrap_or(DEFAULT_MAX_CHARS).clamp(MIN_MAX_CHARS, MAX_MAX_CHARS);
+    let max_chars = a.max_chars.unwrap_or(DEFAULT_MAX_CHARS).clamp(1, MAX_MAX_CHARS);
+    let explicit_provider = a.provider.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let explicit_project = a.project.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let explicit_codex_account = a.codex_account.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let explicit_config_dir = a.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
 
     let (remote_server, target_name) = match remote_target(alvo)? {
         Some((server, name)) => match tools.resolve_peer_target(&server).await? {
@@ -233,65 +267,80 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
         None => target_name.clone(),
     };
 
-    // 1. Tenta sessão viva com `no_reopen=1` (nunca acorda/reabre sessão falha ou dormindo).
-    let fetch_limit = (limit * 8).clamp(80, 400);
-    let live_path = format!(
-        "/api/sessions/{}/history?limit={fetch_limit}&no_reopen=1",
-        segment(&target_name)
-    );
-    let (live_status, live_body) = fetch_json(tools, remote_server.as_deref(), &live_path).await?;
-    if (200..300).contains(&live_status) {
-        let events: Vec<ChatEvent> = serde_json::from_value(live_body)
-            .map_err(|e| format!("session_read: histórico de '{alvo}' ilegível ({e})"))?;
-        let (messages, total_messages, truncated) = select_messages(&events, limit, max_chars);
+    // 1. Tenta leitura silenciosa de sessão viva via `/api/sessions/{name}/peek?tail={limit}`
+    //    (rota dedicada que nunca chama `request_reopen` e recorta sobre mensagens de texto).
+    let peek_path = format!("/api/sessions/{}/peek?tail={limit}", segment(&target_name));
+    match fetch_json(tools, remote_server.as_deref(), &peek_path).await? {
+        FetchOutcome::Response(status, body) if (200..300).contains(&status) => {
+            let peek: PeekPayload = serde_json::from_value(body)
+                .map_err(|e| format!("session_read: histórico de '{alvo}' ilegível ({e})"))?;
+            let (messages, _, char_truncated) = select_messages(&peek.events, limit, max_chars);
+            let truncated = peek.has_more || char_truncated;
 
-        let meta = match fetch_json(tools, remote_server.as_deref(), "/api/sessions").await {
-            Ok((status, Value::Array(rows))) if (200..300).contains(&status) => {
-                rows.into_iter().find(|r| r["name"].as_str() == Some(target_name.as_str()))
+            let meta = match fetch_json(tools, remote_server.as_deref(), "/api/sessions").await {
+                Ok(FetchOutcome::Response(st, Value::Array(rows))) if (200..300).contains(&st) => {
+                    rows.into_iter().find(|r| r["name"].as_str() == Some(target_name.as_str()))
+                }
+                _ => None,
+            };
+
+            if !voice {
+                shared_guard::ensure_unshared(&tools.st, &tools.api, &me, shared_guard::FLEET).await?;
             }
-            _ => None,
-        };
 
-        if !voice {
-            shared_guard::ensure_unshared(&tools.st, &tools.api, &me, shared_guard::FLEET).await?;
-        }
-
-        let mut out = Map::from_iter([
-            ("alvo".into(), json!(canonical_target)),
-            ("server".into(), json!(server_label)),
-            ("live".into(), json!(true)),
-            ("session_name".into(), json!(target_name)),
-            ("total_messages".into(), json!(total_messages)),
-            ("truncated".into(), json!(truncated)),
-            ("messages".into(), messages_to_json(&messages)),
-        ]);
-        if let Some(m) = meta {
-            for field in ["state", "cwd", "provider", "branch", "description"] {
-                if let Some(val) = m.get(field).filter(|v| !v.is_null() && v.as_str() != Some("")) {
-                    out.insert(field.into(), val.clone());
+            let mut out = Map::from_iter([
+                ("alvo".into(), json!(canonical_target)),
+                ("server".into(), json!(server_label)),
+                ("live".into(), json!(true)),
+                ("session_name".into(), json!(target_name)),
+                ("total_messages".into(), json!(peek.total_messages)),
+                ("truncated".into(), json!(truncated)),
+                ("messages".into(), messages_to_json(&messages)),
+            ]);
+            if let Some(m) = meta {
+                for field in ["state", "cwd", "provider", "branch", "description"] {
+                    if let Some(val) = m.get(field).filter(|v| !v.is_null() && v.as_str() != Some("")) {
+                        out.insert(field.into(), val.clone());
+                    }
                 }
             }
+            return Ok(dict(Value::Object(out)));
         }
-        return Ok(dict(Value::Object(out)));
-    }
-    if live_status != 404 {
-        return Err(coded(live_status, &live_body));
+        FetchOutcome::Response(404, _) => {
+            // Sessão não está viva: segue para leitura do Arquivo abaixo.
+        }
+        FetchOutcome::Response(status, body) => {
+            return Err(coded(status, &body));
+        }
+        FetchOutcome::MissingRoute => {
+            // Peer numa versão anterior sem `/peek`: nunca cai em `/history` (que dispara `request_reopen`).
+            // Confere na lista somente-leitura se `target_name` é sessão viva; se for, pede atualização do peer.
+            let is_live_on_old_peer = match fetch_json(tools, remote_server.as_deref(), "/api/sessions").await? {
+                FetchOutcome::Response(st, Value::Array(rows)) if (200..300).contains(&st) => {
+                    rows.iter().any(|r| r["name"].as_str() == Some(target_name.as_str()))
+                }
+                _ => false,
+            };
+            if is_live_on_old_peer {
+                return Err(format!(
+                    "{server_label} está numa versão do Hangar sem leitura silenciosa de sessão viva (`/peek`); atualize o Hangar lá"
+                ));
+            }
+        }
     }
 
-    // 2. Sessão não está viva: localiza no Arquivo (recentes -> busca -> fallback direto por session_id).
-    let locator = locate_archived(tools, remote_server.as_deref(), &target_name).await?;
-    let (archive_status, archive_body, resolved) = match locator {
-        Some(loc) => {
-            let path = archive_history_path(&loc, limit);
-            let (status, body) = fetch_json(tools, remote_server.as_deref(), &path).await?;
-            (status, body, Some(loc))
-        }
-        None => {
-            let direct = format!("/api/archive/-/{}/history?tail={limit}", segment(&target_name));
-            let (status, body) = fetch_json(tools, remote_server.as_deref(), &direct).await?;
-            (status, body, None)
-        }
-    };
+    // 2. Sessão não está viva: localiza no Arquivo (hints explícitos -> recentes -> busca -> probe por provedor).
+    let (archive_status, archive_body, resolved) = read_archived_session(
+        tools,
+        remote_server.as_deref(),
+        &target_name,
+        limit,
+        explicit_provider,
+        explicit_project,
+        explicit_codex_account,
+        explicit_config_dir,
+    )
+    .await?;
 
     if (200..300).contains(&archive_status) {
         let events: Vec<ChatEvent> = serde_json::from_value(archive_body)
@@ -333,17 +382,84 @@ pub(super) async fn session_read(tools: &Tools, headers: &HeaderMap, a: SessionR
     Err(coded(archive_status, &archive_body))
 }
 
-async fn fetch_json(tools: &Tools, remote_server: Option<&str>, path: &str) -> Result<(u16, Value), String> {
+#[allow(clippy::too_many_arguments)]
+async fn read_archived_session(
+    tools: &Tools,
+    remote_server: Option<&str>,
+    target_name: &str,
+    limit: usize,
+    explicit_provider: Option<String>,
+    explicit_project: Option<String>,
+    explicit_codex_account: Option<String>,
+    explicit_config_dir: Option<String>,
+) -> Result<(u16, Value, Option<ArchiveLocator>), String> {
+    if let Some(provider) = explicit_provider {
+        let loc = ArchiveLocator {
+            project: explicit_project.unwrap_or_else(|| "-".into()),
+            session_id: target_name.to_owned(),
+            provider,
+            config_dir: explicit_config_dir,
+            codex_account: explicit_codex_account,
+            session_name: None,
+            cwd: None,
+        };
+        let path = archive_history_path(&loc, limit);
+        return match fetch_json(tools, remote_server, &path).await? {
+            FetchOutcome::Response(status, body) => Ok((status, body, Some(loc))),
+            FetchOutcome::MissingRoute => Ok((404, Value::Null, None)),
+        };
+    }
+
+    if let Some(mut loc) = locate_archived(tools, remote_server, target_name).await? {
+        if let Some(project) = explicit_project { loc.project = project; }
+        if let Some(acc) = explicit_codex_account { loc.codex_account = Some(acc); }
+        if let Some(dir) = explicit_config_dir { loc.config_dir = Some(dir); }
+        let path = archive_history_path(&loc, limit);
+        return match fetch_json(tools, remote_server, &path).await? {
+            FetchOutcome::Response(status, body) => Ok((status, body, Some(loc))),
+            FetchOutcome::MissingRoute => Ok((404, Value::Null, None)),
+        };
+    }
+
+    // Conversa fora dos 100 mais recentes cujo UUID não aparece no texto: testa cada provedor por UUID.
+    let project = explicit_project.unwrap_or_else(|| "-".into());
+    for provider in ARCHIVE_PROVIDERS {
+        let loc = ArchiveLocator {
+            project: project.clone(),
+            session_id: target_name.to_owned(),
+            provider: provider.to_owned(),
+            config_dir: explicit_config_dir.clone(),
+            codex_account: if provider == "codex" { explicit_codex_account.clone() } else { None },
+            session_name: None,
+            cwd: None,
+        };
+        let path = archive_history_path(&loc, limit);
+        match fetch_json(tools, remote_server, &path).await? {
+            FetchOutcome::Response(status, body) if (200..300).contains(&status) => {
+                return Ok((status, body, Some(loc)));
+            }
+            FetchOutcome::Response(400 | 404, _) | FetchOutcome::MissingRoute => continue,
+            FetchOutcome::Response(status, body) => return Ok((status, body, Some(loc))),
+        }
+    }
+    Ok((404, Value::Null, None))
+}
+
+async fn fetch_json(tools: &Tools, remote_server: Option<&str>, path: &str) -> Result<FetchOutcome, String> {
     match remote_server {
-        None => Ok(tools.route(Method::GET, path, None).await),
+        None => {
+            let (status, value) = tools.route(Method::GET, path, None).await;
+            Ok(FetchOutcome::Response(status, value))
+        }
         Some(server) => match tokio::time::timeout(
             READ_TIMEOUT,
             tools.st.peers.call_status(server, reqwest::Method::GET, path, None),
         )
         .await
         {
-            Ok(Ok((status, val))) => Ok((status, val.unwrap_or(Value::Null))),
-            Ok(Err(PeerError::Refused { status, detail })) => Ok((status, json!({"detail": detail}))),
+            Ok(Ok((status, val))) => Ok(FetchOutcome::Response(status, val.unwrap_or(Value::Null))),
+            Ok(Err(error)) if error.missing_route() => Ok(FetchOutcome::MissingRoute),
+            Ok(Err(PeerError::Refused { status, detail })) => Ok(FetchOutcome::Response(status, json!({"detail": detail}))),
             Ok(Err(e)) => Err(peer_failed(&e, server)),
             Err(_) => Err(format!("{server}: sem resposta em {} s", READ_TIMEOUT.as_secs())),
         },
@@ -355,7 +471,7 @@ async fn locate_archived(
     remote_server: Option<&str>,
     needle: &str,
 ) -> Result<Option<ArchiveLocator>, String> {
-    if let Ok((status, Value::Array(items))) =
+    if let Ok(FetchOutcome::Response(status, Value::Array(items))) =
         fetch_json(tools, remote_server, "/api/archive/recent?cap=100").await
         && (200..300).contains(&status)
         && let Some(loc) = match_archive_entry(&items, needle)
@@ -366,7 +482,8 @@ async fn locate_archived(
         "/api/search?{}",
         form_urlencoded::Serializer::new(String::new()).append_pair("q", needle).finish()
     );
-    if let Ok((status, Value::Array(items))) = fetch_json(tools, remote_server, &search_path).await
+    if let Ok(FetchOutcome::Response(status, Value::Array(items))) =
+        fetch_json(tools, remote_server, &search_path).await
         && (200..300).contains(&status)
         && let Some(loc) = match_archive_entry(&items, needle)
     {
@@ -484,7 +601,7 @@ fn normalize_hit(item: &Value, server: &str, is_local: bool) -> RankedHit {
     if let Some(name) = session_name {
         out.insert("session_name".into(), json!(name));
     }
-    for field in ["cwd", "provider", "role", "preview"] {
+    for field in ["cwd", "provider", "role", "preview", "codex_account", "config_dir"] {
         if let Some(v) = item.get(field).filter(|v| !v.is_null() && v.as_str() != Some("")) {
             out.insert(field.into(), v.clone());
         }
@@ -634,12 +751,14 @@ mod tests {
         assert_eq!(live_remote.value["server"], "workstation-02");
 
         let archived_remote = normalize_hit(
-            &json!({"project": "p1", "session_id": "sid-2", "name": "fechada", "live": false, "mtime": 90.0, "whole": false, "line": "old"}),
+            &json!({"project": "p1", "session_id": "sid-2", "name": "fechada", "live": false, "mtime": 90.0, "whole": false, "line": "old", "provider": "codex", "codex_account": "work"}),
             "workstation-02",
             false,
         );
         assert_eq!(archived_remote.value["target"], "workstation-02::sid-2");
         assert_eq!(archived_remote.value["session_name"], "fechada");
+        assert_eq!(archived_remote.value["provider"], "codex");
+        assert_eq!(archived_remote.value["codex_account"], "work");
 
         let live_local = normalize_hit(
             &json!({"project": "p1", "session_id": "sid-3", "session_name": "local-s", "live": true, "mtime": 80.0, "whole": true, "line": "ok"}),

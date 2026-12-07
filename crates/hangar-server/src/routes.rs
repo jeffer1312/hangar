@@ -825,6 +825,7 @@ where H: axum::handler::Handler<T, Arc<AppState>>, T: 'static {
         .route("/api/sessions", get(crate::list::hub::list).post(crate::session_open::create).fallback(fallback.clone()))
         .route("/api/sessions/events", get(crate::list::hub::events).fallback(fallback.clone()))
         .route("/api/sessions/{name}/history", get(history).fallback(fallback.clone()))
+        .route("/api/sessions/{name}/peek", get(peek).fallback(fallback.clone()))
         .route("/api/sessions/{name}/events", get(events).fallback(fallback.clone()))
         .route("/api/sessions/{name}/shell", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/shell/", axum::routing::any(crate::session_tools::public))
@@ -1977,6 +1978,114 @@ pub(crate) async fn history(
     }
     cors(req.headers(), resp.headers_mut());
     resp
+}
+
+/// `GET /api/sessions/{name}/peek[?tail=N]`: leitura somente-leitura e silenciosa das últimas `tail`
+/// mensagens de texto (`user_msg`/`assistant_msg`) de uma sessão viva. Nunca chama `request_reopen` e
+/// aplica o corte apenas sobre mensagens de texto (nunca sobre eventos de ferramenta).
+pub(crate) async fn peek(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    path: Result<Path<String>, PathRejection>,
+    req: Request,
+) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &req).await {
+        return response;
+    }
+    let name = match path {
+        Ok(Path(n)) if req.method() == Method::GET => n,
+        _ => return hangar_core::http::detail(StatusCode::BAD_REQUEST, "erro_corpo_invalido", "sessão inválida", serde_json::json!({})),
+    };
+    let tail = match auth::query_param(req.uri().query(), "tail") {
+        None => 12usize,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) if n > 0 => n.min(50),
+            _ => return invalid_history_limit(raw, req.headers()),
+        },
+    };
+    let Ok(info) = st.info(&name).await else {
+        return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
+    };
+    let missing = |headers: &HeaderMap| {
+        let mut response = hangar_core::http::detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente",
+            "session or transcript not found", serde_json::json!({}));
+        cors(headers, response.headers_mut());
+        response
+    };
+    let Some(info) = info else { return missing(req.headers()) };
+    let raw_events = if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
+        let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
+        let log_name = name.clone();
+        match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, None)).await {
+            Ok(Ok(events)) => events,
+            Ok(Err(e)) => {
+                tracing::warn!(session = %name, kind = ?e.kind(), "peek sem jsonl no Rust falhou");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
+            }
+            Err(e) => {
+                tracing::warn!(session = %name, panic = e.is_panic(), cancelled = e.is_cancelled(), "peek sem jsonl no Rust caiu");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
+            }
+        }
+    } else {
+        if info.jsonl.as_ref().is_none_or(|p| p.as_os_str().is_empty()) { return missing(req.headers()) }
+        let claude = || InternalInfo { provider: "claude".into(), ..info.clone() }.history_request(None);
+        let Some(mut hreq) = info.history_request(None).or_else(claude) else { return missing(req.headers()) };
+        let fresh = Binding::from_info(&info);
+        if let Some(bound) = st.side.hubs.bound(&name).filter(|b| fresh.as_ref().is_some_and(|f| !b.changes_at_once(f))) {
+            hreq.jsonl = bound.jsonl;
+        }
+        let log_name = name.clone();
+        let handoff_home = history_handoff_home(
+            hreq.provider,
+            st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
+        );
+        match tokio::task::spawn_blocking(move || -> std::io::Result<Vec<hangar_api::chat::ChatEvent>> {
+            let mut composed_info = info.clone();
+            composed_info.jsonl = Some(hreq.jsonl.clone());
+            let composed = handoff_home
+                .as_ref()
+                .map(|home| crate::speech::history::transfer_history::published_history(home, &log_name, &composed_info, usize::MAX))
+                .transpose()?
+                .flatten();
+            match composed {
+                Some(events) => Ok(events),
+                None => merged_history_with_notices(&hreq),
+            }
+        })
+        .await
+        {
+            Ok(Ok(events)) => events,
+            Ok(Err(e)) => {
+                tracing::warn!(session = %name, kind = ?e.kind(), "peek no Rust falhou");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
+            }
+            Err(e) => {
+                tracing::warn!(session = %name, panic = e.is_panic(), cancelled = e.is_cancelled(), "peek no Rust caiu");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
+            }
+        }
+    };
+    let text_events: Vec<hangar_api::chat::ChatEvent> = raw_events
+        .into_iter()
+        .filter(|e| {
+            crate::mcp::tools::transcript_only(e)
+                && matches!(e.kind, hangar_api::chat::ChatKind::UserMsg | hangar_api::chat::ChatKind::AssistantMsg)
+                && e.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+        })
+        .collect();
+    let total_messages = text_events.len();
+    let has_more = total_messages > tail;
+    let events: Vec<hangar_api::chat::ChatEvent> = text_events
+        .into_iter()
+        .skip(total_messages.saturating_sub(tail))
+        .collect();
+    let mut response = crate::session_write::json_response(
+        StatusCode::OK,
+        serde_json::json!({"events": events, "total_messages": total_messages, "has_more": has_more}),
+    );
+    cors(req.headers(), response.headers_mut());
+    response
 }
 
 fn history_handoff_home(

@@ -68,6 +68,10 @@ async fn answer(tools: Arc<Tools>, child: String, headers: HeaderMap, body: Byte
                             respond(StatusCode::OK, value, sent)
                         }
                         Ok(None) => respond(StatusCode::OK, json!({"ok": true}), true),
+                        Err((error, _)) if error.missing_route() => {
+                            let msg = format!("{peer_server} está numa versão do Hangar sem suporte remoto para filha ligada; atualize o Hangar lá");
+                            respond(StatusCode::BAD_GATEWAY, detail_body("peer_old_version", &msg, json!({})), false)
+                        }
                         Err((PeerError::Refused { status, detail }, _)) => {
                             let wrapped = json!({"detail": detail});
                             if unconfirmed(status, &wrapped) {
@@ -79,11 +83,7 @@ async fn answer(tools: Arc<Tools>, child: String, headers: HeaderMap, body: Byte
                             respond(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), wrapped, sent)
                         }
                         Err((error, unsent)) => {
-                            let msg = if error.missing_route() {
-                                format!("{peer_server} está numa versão do Hangar sem suporte remoto para filha ligada; atualize o Hangar lá")
-                            } else {
-                                peer_failed(&error, &peer_server)
-                            };
+                            let msg = peer_failed(&error, &peer_server);
                             let status = if unsent { StatusCode::BAD_GATEWAY } else { StatusCode::GATEWAY_TIMEOUT };
                             respond(status, detail_body("child_answer_failed", &msg, json!({})), !unsent)
                         }

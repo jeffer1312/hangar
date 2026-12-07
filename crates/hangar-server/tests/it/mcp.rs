@@ -2183,15 +2183,17 @@ async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
     assert!(sc.get("placement").is_none(), "machine: local nunca deve virar auto: {res}");
 }
 
-/// Issue #813: `fleet_search` agrega buscas entre máquinas online + frota, `session_read` lê sessões vivas
-/// (com `no_reopen=1`) e arquivadas (local e remota, com apelido), e ambas respeitam guarda de convidado/compartilhamento.
+/// `fleet_search` agrega buscas entre máquinas online e frota, `session_read` lê sessões vivas
+/// (via `/peek`, sem acordar) e arquivadas (local e remota, com apelido), respeitando guarda de compartilhamento.
 #[tokio::test(flavor = "multi_thread")]
 async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards() {
     use axum::routing::get;
     use hangar_server::groups::peers::{PeerBook, PeerClient};
 
-    let saw_no_reopen = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let no_reopen_ref = saw_no_reopen.clone();
+    let saw_peek_tail = Arc::new(Mutex::new(None::<String>));
+    let peek_tail_ref = saw_peek_tail.clone();
+    let history_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let history_called_ref = history_called.clone();
 
     let peer_app = axum::Router::new()
         .route("/api/placement/facts", get(|| async {
@@ -2250,21 +2252,31 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
                 }
             ]))
         }))
-        .route("/api/sessions/{name}/history", get(move |axum::extract::Path(name): axum::extract::Path<String>, req: axum::extract::Request| {
-            let no_reopen_ref = no_reopen_ref.clone();
+        .route("/api/sessions/{name}/peek", get(move |axum::extract::Path(name): axum::extract::Path<String>, req: axum::extract::Request| {
+            let peek_tail_ref = peek_tail_ref.clone();
             async move {
-                if req.uri().query().is_some_and(|q| q.contains("no_reopen=1")) {
-                    no_reopen_ref.store(true, std::sync::atomic::Ordering::SeqCst);
-                }
+                let tail = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                    .find_map(|(k, v)| (k == "tail").then(|| v.into_owned()));
+                *peek_tail_ref.lock().unwrap() = tail;
                 if name == "task-101" {
-                    hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
-                        {"kind": "user_msg", "id": "u1", "text": "verifica o timeout", "ts": 100.0},
-                        {"kind": "tool_use", "id": "t1", "tool_name": "Read", "ts": 101.0},
-                        {"kind": "assistant_msg", "id": "a1", "text": "timeout ajustado para 30s", "ts": 102.0}
-                    ]))
+                    hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                        "events": [
+                            {"kind": "user_msg", "id": "u1", "text": "verifica o timeout", "ts": 100.0},
+                            {"kind": "assistant_msg", "id": "a1", "text": "timeout ajustado para 30s", "ts": 102.0}
+                        ],
+                        "total_messages": 5,
+                        "has_more": true
+                    }))
                 } else {
                     hangar_core::http::json_response(axum::http::StatusCode::NOT_FOUND, json!({"detail": {"code": "erro_sessao_inexistente", "msg": "not found"}}))
                 }
+            }
+        }))
+        .route("/api/sessions/{name}/history", get(move || {
+            let history_called_ref = history_called_ref.clone();
+            async move {
+                history_called_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                hangar_core::http::json_response(axum::http::StatusCode::INTERNAL_SERVER_ERROR, json!({"detail": "should not call history"}))
             }
         }))
         .route("/api/archive/recent", get(|| async {
@@ -2284,22 +2296,75 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
                 {"kind": "user_msg", "id": "u0", "text": "nota arquivada", "ts": 50.0},
                 {"kind": "assistant_msg", "id": "a0", "text": "decisão salva no arquivo", "ts": 55.0}
             ]))
+        }))
+        .route("/api/archive/-/codex-uuid-old/history", get(|req: axum::extract::Request| async move {
+            let provider = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                .find_map(|(k, v)| (k == "provider").then(|| v.into_owned()));
+            if provider.as_deref() == Some("codex") {
+                hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                    {"kind": "assistant_msg", "id": "c1", "text": "sessão codex fora dos 100 recentes", "ts": 70.0}
+                ]))
+            } else {
+                hangar_core::http::json_response(axum::http::StatusCode::NOT_FOUND, json!({"detail": {"code": "erro_transcript_nao_encontrado", "msg": "not found"}}))
+            }
+        }));
+
+    // Peer antigo sem rota `/peek`: deve recusar leitura viva sem chamar `/history`.
+    let old_peer_history_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let old_hist_ref = old_peer_history_called.clone();
+    let old_peer_app = axum::Router::new()
+        .route("/api/sessions", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {"name": "legacy-live", "state": "idle", "cwd": "/tmp", "provider": "claude", "headless": true}
+            ]))
+        }))
+        .route("/api/sessions/{name}/history", get(move || {
+            let old_hist_ref = old_hist_ref.clone();
+            async move {
+                old_hist_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                hangar_core::http::json_response(axum::http::StatusCode::OK, json!([]))
+            }
         }));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let peer_addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
 
+    let old_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old_peer_addr = old_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(old_listener, old_peer_app).await.unwrap(); });
+
     let dir = tempfile::tempdir().unwrap();
     let peers_file = dir.path().join("peers.json");
     write_json(&peers_file, json!({
-        "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-ws"}
+        "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-ws"},
+        "old-peer": {"base_url": format!("http://{old_peer_addr}"), "token": "tok-old"}
     }));
     let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
     let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, isolated_accounts).await;
     let _ = s.state.fleet.refresh(&s.state).await;
 
-    // Cria também uma conversa Claude arquivada local para validar `/api/archive/-/{sid}/history`.
+    // Transcript local com 90 eventos de ferramenta após as 2 últimas mensagens de texto (prova corte por mensagem).
+    let w0 = s.home.parent().unwrap().join("w0");
+    let w0_proj = s.home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(w0.to_str().unwrap()));
+    let mut local_lines = vec![
+        json!({"type": "user", "uuid": "lu1", "timestamp": "2026-10-02T10:00:00.000Z", "message": {"role": "user", "content": "pergunta local"}}),
+        json!({"type": "assistant", "uuid": "la1", "timestamp": "2026-10-02T10:00:01.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "resposta antes de muitas tools"}]}}),
+    ];
+    for i in 0..90 {
+        local_lines.push(json!({
+            "type": "assistant",
+            "uuid": format!("lt-{i}"),
+            "timestamp": "2026-10-02T10:00:02.000Z",
+            "message": {"role": "assistant", "content": [{"type": "tool_use", "id": format!("tu-{i}"), "name": "Read", "input": {"file_path": "/tmp/x"}}]}
+        }));
+    }
+    std::fs::write(
+        w0_proj.join("00000000-0000-0000-0000-000000000000.jsonl"),
+        local_lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    ).unwrap();
+
+    // Conversa Claude arquivada local para exercitar `/api/archive/-/{sid}/history` diretamente.
     let local_arch_dir = s.home.join(".claude/projects/-home-user-demo");
     std::fs::create_dir_all(&local_arch_dir).unwrap();
     let local_sid = "11111111-1111-1111-1111-111111111111";
@@ -2330,30 +2395,59 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
     assert!(!failed(&scoped), "{scoped}");
     assert_eq!(scoped["structuredContent"]["hits"].as_array().unwrap().len(), 1);
 
-    // 3. `session_read` remoto vivo usando apelido: passa `no_reopen=1` e filtra `tool_use`.
-    let live = mcp.call("session_read", json!({"alvo": "workstation 2::task-101"})).await;
+    // 3. `session_read` remoto vivo usa `/peek?tail=2`, não chama `/history` e respeita `max_chars` < 1000.
+    let live = mcp.call("session_read", json!({"alvo": "workstation 2::task-101", "limit": 2})).await;
     assert!(!failed(&live), "{live}");
-    assert!(saw_no_reopen.load(std::sync::atomic::Ordering::SeqCst), "session_read deve enviar no_reopen=1");
+    assert_eq!(saw_peek_tail.lock().unwrap().as_deref(), Some("2"));
+    assert!(!history_called.load(std::sync::atomic::Ordering::SeqCst), "session_read nunca deve chamar /history");
     let lsc = &live["structuredContent"];
-    assert_eq!((&lsc["live"], &lsc["server"], &lsc["branch"]), (&json!(true), &json!("workstation-02"), &json!("feat/task-101")));
-    let msgs = lsc["messages"].as_array().unwrap();
-    assert_eq!(msgs.len(), 2, "{lsc}");
-    assert_eq!(msgs[1]["text"], "timeout ajustado para 30s");
+    assert_eq!((&lsc["live"], &lsc["server"], &lsc["branch"], &lsc["truncated"], &lsc["total_messages"]),
+        (&json!(true), &json!("workstation-02"), &json!("feat/task-101"), &json!(true), &json!(5)));
+    assert_eq!(lsc["messages"][1]["text"], "timeout ajustado para 30s");
 
-    // 4. `session_read` remoto arquivado pelo nome fechado (`antiga-win`).
+    let small_budget = mcp.call("session_read", json!({"alvo": "workstation 2::task-101", "max_chars": 10})).await;
+    assert!(!failed(&small_budget), "{small_budget}");
+    let sm = &small_budget["structuredContent"];
+    assert_eq!(sm["truncated"], true);
+    assert_eq!(sm["messages"].as_array().unwrap().len(), 1);
+    assert!(sm["messages"][0]["text"].as_str().unwrap().chars().count() <= 10, "{sm}");
+
+    // 4. `session_read` local vivo ignora 90 eventos de ferramenta e devolve as 2 mensagens de texto.
+    let local_live = mcp.call("session_read", json!({"alvo": "s0", "limit": 2})).await;
+    assert!(!failed(&local_live), "{local_live}");
+    let ll = &local_live["structuredContent"];
+    assert_eq!(ll["messages"].as_array().unwrap().len(), 2, "{ll}");
+    assert_eq!(ll["messages"][1]["text"], "resposta antes de muitas tools");
+
+    // 5. Peer antigo sem `/peek` recusa leitura viva com pedido de atualização e nunca chama `/history`.
+    let old_live = mcp.call("session_read", json!({"alvo": "old-peer::legacy-live"})).await;
+    assert!(failed(&old_live) && first_text(&old_live).contains("atualize o Hangar"), "{old_live}");
+    assert!(!old_peer_history_called.load(std::sync::atomic::Ordering::SeqCst));
+
+    // 6. `session_read` remoto arquivado pelo nome fechado (`antiga-win`) e por UUID Codex fora dos 100 recentes.
     let arch = mcp.call("session_read", json!({"alvo": "workstation 2::antiga-win"})).await;
     assert!(!failed(&arch), "{arch}");
     let asc = &arch["structuredContent"];
     assert_eq!((&asc["live"], &asc["session_id"]), (&json!(false), &json!("sid-old-1")));
     assert_eq!(asc["messages"][1]["text"], "decisão salva no arquivo");
 
-    // 5. `session_read` local arquivado diretamente por UUID Claude (`project == "-"`).
-    let local_arch = mcp.call("session_read", json!({"alvo": local_sid})).await;
-    assert!(!failed(&local_arch), "{local_arch}");
-    assert_eq!(local_arch["structuredContent"]["live"], false);
-    assert_eq!(local_arch["structuredContent"]["messages"][1]["text"], "resposta arquivada local");
+    let codex_arch = mcp.call("session_read", json!({"alvo": "workstation 2::codex-uuid-old"})).await;
+    assert!(!failed(&codex_arch), "{codex_arch}");
+    assert_eq!(codex_arch["structuredContent"]["provider"], "codex");
+    assert_eq!(codex_arch["structuredContent"]["messages"][0]["text"], "sessão codex fora dos 100 recentes");
 
-    // 6. Sessão compartilhada (convite ativo) é recusada em ambas as tools.
+    // 7. Rota direta `/api/archive/-/{sid}/history` (project="-") resolve a conversa Claude sem depender de `/recent`.
+    let direct_arch = client()
+        .get(format!("http://{}/api/archive/-/{local_sid}/history?tail=5", s.addr))
+        .bearer_auth(OWNER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct_arch.status(), 200);
+    let direct_events: Value = direct_arch.json().await.unwrap();
+    assert_eq!(direct_events.as_array().unwrap()[1]["text"], "resposta arquivada local");
+
+    // 8. Sessão compartilhada (convite ativo) é recusada em ambas as tools.
     s.state.share.as_ref().unwrap().store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
     let denied_search = mcp.call("fleet_search", json!({"query": "acme"})).await;
     assert!(failed(&denied_search) && first_text(&denied_search).starts_with("fleet_shared_session:"), "{denied_search}");
@@ -2361,17 +2455,20 @@ async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards()
     assert!(failed(&denied_read) && first_text(&denied_read).starts_with("fleet_shared_session:"), "{denied_read}");
 }
 
-/// Issue #813: `child_status`, `child_answer` e `hangar-send --responder` (`/child-answer`) alcançam
+/// `child_status`, `child_answer` e `hangar-send --responder` (`/child-answer`) alcançam
 /// filhas ligadas noutra máquina (`servidor::filha`), validando vínculo no destino e bloqueando convidados.
 #[tokio::test(flavor = "multi_thread")]
 async fn remote_child_status_child_answer_and_responder_validate_link_on_destination() {
+    use axum::routing::post;
     use hangar_server::groups::peers::{PeerBook, PeerClient};
     use hangar_server::interactions::{InteractionKind, native_target};
+
+    const REMOTE_ANSWER_LEN: usize = 9200;
 
     // Servidor destino (`lab`) com rotas reais de grupos (`linked-child-status` e `linked-child-answer`)
     // e uma filha `s0` ligada ao pai remoto `casa::beta`.
     let lab = scene_owned().await;
-    let answer_text = format!("{}{}", "a".repeat(8000), "b".repeat(1200));
+    let answer_text = format!("{}{}", "a".repeat(8000), "b".repeat(REMOTE_ANSWER_LEN - 8000));
     let cwd = lab.home.parent().unwrap().join("w0");
     let proj = lab.home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(cwd.to_str().unwrap()));
     std::fs::write(
@@ -2394,27 +2491,48 @@ async fn remote_child_status_child_answer_and_responder_validate_link_on_destina
         .unwrap()
         .unwrap();
 
-    // Servidor pai (`casa`) apontando para `lab` no `peers.json`.
+    // Peer que devolve recusa com `maybe_sent: true` + peer antigo sem a rota `linked-child-answer`.
+    let uncertain_app = axum::Router::new().route(
+        "/api/sessions/{name}/linked-child-answer",
+        post(|| async {
+            hangar_core::http::json_response(
+                axum::http::StatusCode::CONFLICT,
+                json!({"detail": {"code": "erro_terminal_ocupado", "msg": "terminal ocupado", "params": {"maybe_sent": true}}, "maybe_sent": true}),
+            )
+        }),
+    );
+    let unc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unc_addr = unc_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(unc_listener, uncertain_app).await.unwrap(); });
+
+    let old_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old_addr = old_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(old_listener, axum::Router::new()).await.unwrap(); });
+
+    // Servidor pai (`casa`) apontando para `lab`, `uncertain` e `legacy` no `peers.json`.
     let dir = tempfile::tempdir().unwrap();
     let peers_file = dir.path().join("peers.json");
     write_json(&peers_file, json!({
-        "lab": {"base_url": format!("http://{}", lab.addr), "token": OWNER}
+        "lab": {"base_url": format!("http://{}", lab.addr), "token": OWNER},
+        "uncertain": {"base_url": format!("http://{unc_addr}"), "token": OWNER},
+        "legacy": {"base_url": format!("http://{old_addr}"), "token": OWNER}
     }));
     let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
     let casa = scene_tuned(true, Some(peers), false, "casa", Share::Absent, isolated_accounts).await;
 
     let mut mcp = Mcp::open(casa.addr, &[("x-hangar-pane", "%7")]).await;
 
-    // 1. `child_status` remoto pagina a resposta de 9200 chars e valida cursor `answer_key`.
+    // 1. `child_status` remoto pagina a resposta longa e valida o cursor `answer_key`.
     let page1 = mcp.call("child_status", json!({"alvo": "lab::s0", "offset": 0})).await;
     assert!(!failed(&page1), "{page1}");
     let sc1 = &page1["structuredContent"];
-    assert_eq!((&sc1["answer"]["offset"], &sc1["answer"]["total_chars"], &sc1["answer"]["next_offset"]), (&json!(0), &json!(9200), &json!(8000)));
+    assert_eq!((&sc1["answer"]["offset"], &sc1["answer"]["total_chars"], &sc1["answer"]["next_offset"]),
+        (&json!(0), &json!(REMOTE_ANSWER_LEN), &json!(8000)));
     let key = sc1["answer"]["answer_key"].as_str().unwrap().to_owned();
 
     let page2 = mcp.call("child_status", json!({"alvo": "lab::s0", "offset": 8000, "answer_key": key})).await;
     assert!(!failed(&page2), "{page2}");
-    assert_eq!(page2["structuredContent"]["answer"]["text"], "b".repeat(1200));
+    assert_eq!(page2["structuredContent"]["answer"]["text"], "b".repeat(REMOTE_ANSWER_LEN - 8000));
     assert_eq!(page2["structuredContent"]["answer"]["next_offset"], Value::Null);
 
     let expired = mcp.call("child_status", json!({"alvo": "lab::s0", "offset": 8000, "answer_key": "outra"})).await;
@@ -2424,12 +2542,15 @@ async fn remote_child_status_child_answer_and_responder_validate_link_on_destina
     let not_linked = mcp.call("child_status", json!({"alvo": "lab::s1"})).await;
     assert!(failed(&not_linked) && first_text(&not_linked).starts_with("erro_nao_ligada"), "{not_linked}");
 
-    // 3. `child_answer` remoto recusa menu (`erro_permissao_do_dono`) e sessão não ligada (`erro_nao_ligada`).
+    // 3. `child_answer` remoto recusa menu (`erro_permissao_do_dono`), sessão não ligada (`erro_nao_ligada`)
+    //    e preserva o aviso de envio incerto quando o destino responde `maybe_sent: true`.
     let answers = json!([{"kind": "option", "indices": [0], "multi": false, "labels": ["sim"]}]);
     let menu_denied = mcp.call("child_answer", json!({"alvo": "lab::s0", "interaction_id": menu_id, "answers": answers})).await;
     assert!(failed(&menu_denied) && first_text(&menu_denied).starts_with("erro_permissao_do_dono"), "{menu_denied}");
     let unlinked_answer = mcp.call("child_answer", json!({"alvo": "lab::s1", "interaction_id": "q1", "answers": answers})).await;
     assert!(failed(&unlinked_answer) && first_text(&unlinked_answer).starts_with("erro_nao_ligada"), "{unlinked_answer}");
+    let uncertain = mcp.call("child_answer", json!({"alvo": "uncertain::s0", "interaction_id": "q1", "answers": answers})).await;
+    assert!(failed(&uncertain) && first_text(&uncertain).contains("pode ter chegado"), "{uncertain}");
 
     // 4. Rota `/api/sessions/lab%3A%3A.../child-answer` (`hangar-send --responder`):
     //    - Sessão não ligada no destino devolve 403 `erro_nao_ligada` e `maybe_sent: false`.
@@ -2444,6 +2565,20 @@ async fn remote_child_status_child_answer_and_responder_validate_link_on_destina
     assert_eq!(resp_unlinked.status(), 403);
     let body_unlinked: Value = resp_unlinked.json().await.unwrap();
     assert_eq!((body_unlinked["detail"]["code"].as_str(), &body_unlinked["maybe_sent"]), (Some("erro_nao_ligada"), &json!(false)), "{body_unlinked}");
+
+    //    - Peer antigo sem `linked-child-answer` devolve orientação de atualização e `maybe_sent: false`.
+    let resp_legacy = client()
+        .post(format!("http://{}/api/sessions/legacy%3A%3As0/child-answer", casa.addr))
+        .bearer_auth(OWNER)
+        .header("x-hangar-pane", "%7")
+        .json(&json!({"interaction_id": "q1", "replies": ["1"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_legacy.status(), 502);
+    let body_legacy: Value = resp_legacy.json().await.unwrap();
+    assert_eq!((body_legacy["detail"]["code"].as_str(), &body_legacy["maybe_sent"]), (Some("peer_old_version"), &json!(false)), "{body_legacy}");
+    assert!(body_legacy["detail"]["msg"].as_str().unwrap_or_default().contains("atualize o Hangar"), "{body_legacy}");
 
     //    - Convidado com login tentando `--responder` remoto é recusado com 403 `erro_fora_do_convidado` e `maybe_sent: false`.
     let guests = casa.state.login_guests.store.clone();
