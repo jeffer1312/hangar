@@ -48,7 +48,7 @@ conversation_slot! {
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
-    capsule_scrolls: HashMap<String, (ScrollHandle, usize)>,
+    capsule_scrolls: HashMap<String, capsule_look::CapsuleScroll>,
     orq_days: HashSet<String>,
     table_column: HashMap<String, usize>,
     tables: HashMap<String, (String, std::rc::Rc<[crate::tables::Table]>)>,

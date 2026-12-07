@@ -120,6 +120,13 @@ impl Default for Follow {
     }
 }
 
+/// Diz se um container rolável interno (`max_y`, `offset_y`) ainda pode rolar na direção de `delta_y`
+/// (`delta_y > 0` = subir em direção ao topo `0`; `delta_y < 0` = descer em direção ao fim `-max_y`).
+pub(super) fn inner_can_scroll(max_y: f32, offset_y: f32, delta_y: f32) -> bool {
+    if max_y <= 1. || delta_y == 0. { return false; }
+    if delta_y > 0. { offset_y < -0.5 } else { offset_y > -max_y + 0.5 }
+}
+
 impl Hangar {
     pub(super) fn watch_user_scroll(list: &ListState, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
@@ -318,6 +325,11 @@ impl Hangar {
                     return;
                 };
                 if lines.y == 0. { return; }
+                // Quando o cursor está sobre uma caixa rolável da cápsula que ainda tem folga nessa direção,
+                // deixa a roda seguir para ela (o handler interno para a propagação antes da lista da conversa).
+                if view.read_with(cx, |this, _| this.capsule_scroll_handles_wheel(event.position, lines.y)).unwrap_or(false) {
+                    return;
+                }
                 if cx.reduce_motion() {
                     // Sem deslize a lista rola sozinha, mas o gesto começado na conversa continua sendo dela.
                     view.update(cx, |this, _| this.pages.wheel_latch.set(Some(Instant::now()))).ok();
@@ -465,5 +477,21 @@ mod tests {
         assert_eq!((step, left), (10., 0.));
         let (step, left) = super::wheel_step(-100., super::FRAME_MS, 0.);
         assert!(step < 0. && left < 0. && left > -100.);
+    }
+
+    #[test]
+    fn inner_can_scroll_respects_bounds_and_chains_at_edges() {
+        // Sem overflow ou delta zero: nunca consome a roda.
+        assert!(!super::inner_can_scroll(0., 0., 1.));
+        assert!(!super::inner_can_scroll(200., -50., 0.));
+        // No topo: subir passa para a conversa; descer rola a caixa interna.
+        assert!(!super::inner_can_scroll(200., 0., 1.));
+        assert!(super::inner_can_scroll(200., 0., -1.));
+        // No fim: descer passa para a conversa; subir rola a caixa interna.
+        assert!(!super::inner_can_scroll(200., -200., -1.));
+        assert!(super::inner_can_scroll(200., -200., 1.));
+        // No meio: consome nos dois sentidos.
+        assert!(super::inner_can_scroll(200., -80., 1.));
+        assert!(super::inner_can_scroll(200., -80., -1.));
     }
 }
