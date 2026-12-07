@@ -38,13 +38,42 @@ fn provider_of_credential(credential_id: &str) -> String {
 pub(super) async fn start(st: Arc<AppState>, runtime: Arc<RuntimeRegistry>, name: String, request: TransferRequest,
     headers: &axum::http::HeaderMap) -> Response {
     let view = hangar_api::session::Handoff { state: HandoffState::Waiting, provider: provider_of_credential(&request.credential_id), model: request.model.clone(),
-        effort: request.effort.clone(), account: request.credential_id.clone(), code: None };
+        effort: request.effort.clone(), account: request.credential_id.clone(), code: None, ..Default::default() };
     let Some(generation) = runtime.hold_handoff(&name, view.clone()) else {
         return super::account::transfer_refusal(headers, hangar_conversation_transfer::TransferError::new("session_transfer_busy"));
     };
     st.list.invalidate();
     tokio::spawn(run(st, runtime, name, request, generation));
     reply(Some(headers), StatusCode::ACCEPTED, json!({"pending": true, "handoff": view}))
+}
+
+/// A espera do fim do turno que as duas mudanças usam: troca de agente e mudança de máquina. O cancelamento é o
+/// da entrada segurada (`cancel_handoff`), e o teto conta desde a primeira espera.
+pub(crate) struct TurnWait { started: tokio::time::Instant, events: tokio::sync::broadcast::Receiver<crate::runtime::protocol::RuntimeEvent>, key: Option<String> }
+
+impl TurnWait {
+    pub(crate) async fn new(runtime: &RuntimeRegistry, name: &str) -> Self {
+        let events = runtime.subscribe();
+        let key = runtime.session_spec_for_transfer(name).await.and_then(Result::ok).map(|spec| spec.key);
+        Self { started: tokio::time::Instant::now(), events, key }
+    }
+
+    /// `Ok(true)`: a sessão está livre agora; `Ok(false)`: cancelada ou substituída. `machine_move` também
+    /// aceita Pi e omp, que a troca de agente não leva.
+    pub(crate) async fn ready(&mut self, runtime: &RuntimeRegistry, name: &str, generation: u64, machine_move: bool) -> Result<bool, String> {
+        loop {
+            if !runtime.handoff_live(name, generation) { return Ok(false); }
+            if self.started.elapsed() > MAX_WAIT { return Err("session_transfer_wait_expired".to_owned()); }
+            let ready = if machine_move { runtime.move_ready(name).await } else { runtime.transfer_ready(name).await.map_err(|error| error.code) };
+            match ready {
+                Err(code) if waits(&code) => self.pause().await,
+                Err(code) => return Err(code),
+                Ok(()) => return Ok(true),
+            }
+        }
+    }
+
+    pub(crate) async fn pause(&mut self) { next_turn_signal(&mut self.events, self.key.as_deref()).await }
 }
 
 /// Espera o próximo evento do ator desta sessão (fim de turno, troca de estado) ou o teto, o que vier antes.
@@ -66,16 +95,12 @@ async fn next_turn_signal(events: &mut tokio::sync::broadcast::Receiver<crate::r
 }
 
 async fn run(st: Arc<AppState>, runtime: Arc<RuntimeRegistry>, name: String, request: TransferRequest, generation: u64) {
-    let started = tokio::time::Instant::now();
-    let mut events = runtime.subscribe();
-    let key = runtime.session_spec_for_transfer(&name).await.and_then(Result::ok).map(|spec| spec.key);
+    let mut wait = TurnWait::new(&runtime, &name).await;
     let outcome = loop {
-        if !runtime.handoff_live(&name, generation) { break None; }
-        if started.elapsed() > MAX_WAIT { break Some(Err("session_transfer_wait_expired".to_owned())); }
-        match runtime.transfer_ready(&name).await {
-            Err(error) if waits(&error.code) => { next_turn_signal(&mut events, key.as_deref()).await; continue; }
-            Err(error) => break Some(Err(error.code)),
-            Ok(()) => {}
+        match wait.ready(&runtime, &name, generation, false).await {
+            Ok(true) => {}
+            Ok(false) => break None,
+            Err(code) => break Some(Err(code)),
         }
         // Cancelar só vale enquanto espera: daqui em diante a troca segue até o fim ou até restaurar a origem.
         if !runtime.handoff_mark(&name, generation, HandoffState::Running, None) { break None; }
@@ -86,7 +111,7 @@ async fn run(st: Arc<AppState>, runtime: Arc<RuntimeRegistry>, name: String, req
             Err(error) if waits(&error.code) => {
                 if !runtime.handoff_mark(&name, generation, HandoffState::Waiting, None) { break None; }
                 st.list.invalidate();
-                next_turn_signal(&mut events, key.as_deref()).await;
+                wait.pause().await;
             }
             Err(error) => break Some(Err(error.code)),
         }

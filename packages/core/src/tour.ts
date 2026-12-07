@@ -107,6 +107,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'pair-access', anchor: 'pair-access', need: 'none', screen: 'chat' },
   // Webhooks pelo Hangar Connect: URL pública fixa para portas locais sem ngrok.
   { id: 'webhooks', anchor: 'settings-webhooks', need: 'none', screen: 'settings' },
+  // Mudar de máquina mora no ⋯ da conversa: só aparece para quem tem outra máquina no app.
+  { id: 'session-machine-move', anchor: 'chat-machine-move', need: 'none', screen: 'chat' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

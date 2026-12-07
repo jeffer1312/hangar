@@ -132,6 +132,7 @@ pub mod work_review_watch;
 pub mod visual;
 pub mod whatsapp_outbox;
 pub mod machine_peers;
+pub mod machine_move;
 pub mod install_root;
 pub mod update;
 pub mod ui;
