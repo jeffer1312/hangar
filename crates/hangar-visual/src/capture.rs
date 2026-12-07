@@ -49,7 +49,8 @@ struct Turns {
     turn: HashMap<String, u64>,
 }
 
-/// De onde veio o pedido de antes: o automático só vale com o interruptor da conversa ligado e página local.
+/// De onde veio a captura: o automático só vale com o interruptor da conversa ligado e página local, e descarta
+/// pares de 0% (sem regiões mudadas) sem gravar nem avisar.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Origin {
     Auto,
@@ -237,7 +238,8 @@ impl Visual {
     }
 
     /// Print de depois de cada antes da sessão (só o de `url`, quando dado): mesma página, mesma rolagem.
-    pub async fn after(&self, b: &dyn Browser, name: &str, url: Option<&str>) -> Vec<Result<Pair, String>> {
+    /// Na captura automática (`Origin::Auto`), pares sem mudança (0%, sem regiões) são descartados sem gravar nem avisar.
+    pub async fn after(&self, b: &dyn Browser, name: &str, origin: Origin, url: Option<&str>) -> Vec<Result<Pair, String>> {
         let taken: Vec<Pending> = {
             let mut turns = self.turns();
             let list = turns.pending.entry(name.to_owned()).or_default();
@@ -247,17 +249,24 @@ impl Visual {
         };
         let mut out = Vec::new();
         for p in taken {
-            let done = self.finish(b, name, &p).await;
-            if done.is_err() { let _ = self.store.discard(name, &p.id); self.store.drop_empty(name); }
-            out.push(done);
+            let keep_unchanged = origin == Origin::Tool || p.source == "tool";
+            match self.finish(b, name, &p, keep_unchanged).await {
+                Ok(Some(pair)) => out.push(Ok(pair)),
+                Ok(None) => {}
+                Err(error) => {
+                    let _ = self.store.discard(name, &p.id);
+                    self.store.drop_empty(name);
+                    out.push(Err(error));
+                }
+            }
         }
         if out.iter().any(Result::is_ok) { b.announce(name); }
         out
     }
 
-    async fn finish(&self, b: &dyn Browser, name: &str, p: &Pending) -> Result<Pair, String> {
+    async fn finish(&self, b: &dyn Browser, name: &str, p: &Pending, keep_unchanged: bool) -> Result<Option<Pair>, String> {
         let current = b.verb(name, "url", &[]).await.ok().and_then(|a| ok_value(&a)).map(|u| normal(&u)).unwrap_or_default();
-        if current == p.url { b.verb(name, "reload", &[]).await?; } else { b.verb(name, "goto", &[p.url.clone()]).await?; }
+        if current == p.url { b.verb(name, "reload", &[]).await?; } else { b.verb(name, "goto", std::slice::from_ref(&p.url)).await?; }
         b.verb(name, "eval", &[SETTLE.into()]).await?;
         let path = self.store.file(name, &p.id, "after").map_err(|e| e.to_string())?;
         // Congela antes de rolar: a rolagem suave da página levaria o print para o meio do caminho.
@@ -268,8 +277,14 @@ impl Visual {
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         shot?;
         let (store, name, p) = (self.store.clone(), name.to_owned(), p.clone());
-        tokio::task::spawn_blocking(move || store.complete(&name, &p.id, &p.url, p.source, p.created_at, p.life))
-            .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+        tokio::task::spawn_blocking(move || {
+            if keep_unchanged {
+                store.complete(&name, &p.id, &p.url, p.source, p.created_at, p.life).map(Some)
+            } else {
+                store.complete_if_changed(&name, &p.id, &p.url, p.source, p.created_at, p.life)
+            }
+        })
+        .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
     }
 
     /// O texto que volta ao agente: quanto mudou e onde está a imagem da diferença.
@@ -323,7 +338,9 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         calls: Mutex<Vec<String>>,
+        announced: Mutex<Vec<String>>,
         fail_scroll: bool,
+        change_after: bool,
         hook: Mutex<Option<(&'static str, Hook)>>,
     }
 
@@ -335,8 +352,9 @@ mod tests {
                 let answer = match verb {
                     "url" => Ok(format!("ok: {}", serde_json::to_string(PAGE).unwrap())),
                     "shot" => {
+                        let color = if self.change_after && arg.ends_with("after.png") { [240, 240, 240, 255] } else { [1, 2, 3, 255] };
                         let mut png = Vec::new();
-                        image::RgbaImage::from_pixel(10, 10, image::Rgba([1, 2, 3, 255]))
+                        image::RgbaImage::from_pixel(10, 10, image::Rgba(color))
                             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
                         std::fs::write(&arg, png).unwrap();
                         Ok("ok".into())
@@ -351,7 +369,7 @@ mod tests {
 
         fn session_ports<'a>(&'a self, _name: &'a str) -> Fut<'a, Vec<u16>> { Box::pin(async { Vec::new() }) }
 
-        fn announce(&self, _name: &str) {}
+        fn announce(&self, name: &str) { self.announced.lock().unwrap().push(name.to_owned()); }
     }
 
     fn setup() -> (tempfile::TempDir, Arc<Visual>, Fake) {
@@ -364,15 +382,53 @@ mod tests {
 
     #[tokio::test]
     async fn a_pending_before_follows_a_rename_and_is_published_there() {
-        let (dir, visual, b) = setup();
+        let (dir, visual, mut b) = setup();
+        b.change_after = true;
         assert_eq!(visual.before(&b, "s", Origin::Auto, None, None).await, Ok(Some(PAGE.to_owned())));
         assert!(visual.has_pending("s"));
         visual.rename("s", "t").unwrap();
         assert!(!visual.has_pending("s") && visual.has_pending("t"));
-        let pairs = visual.after(&b, "t", None).await;
+        let pairs = visual.after(&b, "t", Origin::Auto, None).await;
         assert!(matches!(pairs.as_slice(), [Ok(_)]), "{pairs:?}");
         assert_eq!(visual.store.list("t").len(), 1);
+        assert_eq!(b.announced.lock().unwrap().as_slice(), ["t"]);
         assert!(!dir.path().join(crate::store::folder("s")).exists());
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_automatic_capture_is_discarded_without_announcing_or_reporting() {
+        let (dir, visual, b) = setup();
+        assert_eq!(visual.before(&b, "s", Origin::Auto, None, None).await, Ok(Some(PAGE.to_owned())));
+        let pairs = visual.after(&b, "s", Origin::Auto, None).await;
+        assert!(pairs.is_empty(), "{pairs:?}");
+        assert!(visual.report("s", &pairs).is_none());
+        assert!(visual.store.list("s").is_empty());
+        assert!(b.announced.lock().unwrap().is_empty());
+        assert!(!dir.path().join(crate::store::folder("s")).exists(), "par de 0% descartado não deixa pasta vazia");
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_tool_capture_is_kept_and_reported() {
+        let (_dir, visual, b) = setup();
+        assert_eq!(visual.before(&b, "s", Origin::Tool, None, None).await, Ok(Some(PAGE.to_owned())));
+        let pairs = visual.after(&b, "s", Origin::Tool, None).await;
+        assert!(matches!(pairs.as_slice(), [Ok(p)] if p.changed == 0.0 && p.regions.is_empty()), "{pairs:?}");
+        let report = visual.report("s", &pairs).expect("tool devolve o relatório de 0%");
+        assert!(report.contains("0% da tela mudou"), "{report}");
+        assert_eq!(visual.store.list("s").len(), 1);
+        assert_eq!(b.announced.lock().unwrap().as_slice(), ["s"]);
+
+        // Antes automático reutilizado por uma chamada explícita da tool também devolve 0% em vez de "não há print de antes".
+        assert_eq!(visual.before(&b, "u", Origin::Auto, None, None).await, Ok(Some(PAGE.to_owned())));
+        let pairs = visual.after(&b, "u", Origin::Tool, None).await;
+        assert!(matches!(pairs.as_slice(), [Ok(p)] if p.changed == 0.0), "{pairs:?}");
+        assert!(visual.report("u", &pairs).is_some());
+
+        // Antes pedido pela tool que sobra até o Stop automático também é mantido.
+        assert_eq!(visual.before(&b, "v", Origin::Tool, None, None).await, Ok(Some(PAGE.to_owned())));
+        let pairs = visual.after(&b, "v", Origin::Auto, None).await;
+        assert!(matches!(pairs.as_slice(), [Ok(p)] if p.changed == 0.0), "{pairs:?}");
+        assert!(visual.report("v", &pairs).is_some());
     }
 
     #[tokio::test]
@@ -400,7 +456,7 @@ mod tests {
         let v = visual.clone();
         // Fechada antes do print de depois: o print não recria a pasta.
         after_verb(&b, "reload", move || v.forget("u").unwrap());
-        let pairs = visual.after(&b, "u", None).await;
+        let pairs = visual.after(&b, "u", Origin::Auto, None).await;
         assert!(matches!(pairs.as_slice(), [Err(_)]), "{pairs:?}");
         assert!(!dir.path().join(crate::store::folder("u")).exists(), "o par da sessão fechada não volta ao disco");
     }
@@ -411,7 +467,7 @@ mod tests {
         b.fail_scroll = true;
         visual.before(&b, "s", Origin::Auto, None, None).await.unwrap();
         b.calls.lock().unwrap().clear();
-        let pairs = visual.after(&b, "s", None).await;
+        let pairs = visual.after(&b, "s", Origin::Auto, None).await;
         assert!(matches!(pairs.as_slice(), [Err(_)]), "{pairs:?}");
         assert_eq!(b.calls.lock().unwrap().last().map(String::as_str), Some(UNFREEZE));
     }

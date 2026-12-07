@@ -6971,7 +6971,9 @@ e na Revisão do celular.
   NotebookEdit chama `/api/plugin/visual` (`moment` `before`) antes da primeira edição do turno, com prazo de 12 s (sem resposta, a
   edição segue). O `classic.Stop` chama o depois, com prazo de 60 s, e devolve o relatório como `block`: o modelo
   continua o mesmo turno, lê a imagem da diferença e confere. Outro Stop só pede depois de nova edição, no máximo 3
-  avisos por turno; bloqueio de outro hook recebe o aviso junto, nunca é trocado. O servidor desiste do antes em 10 s
+  avisos por turno; bloqueio de outro hook recebe o aviso junto, nunca é trocado. Quando a captura automática dá 0%
+  (sem regiões mudadas), o par é descartado sem gravar, sem anunciar aos apps e sem bloquear o Stop; na tool
+  `visual_check`, o retorno de 0% é mantido. O servidor desiste do antes em 10 s
   (o plugin em 12 s): um antes tirado com a edição já aplicada mostraria 0%. O `turn.start` descarta o antes de um
   turno interrompido. O estilo que congela animações sai da página logo depois de cada print.
 - **Os prints seguem a sessão:** renomear move a pasta; fechar ou reaproveitar o nome apaga. Nome de pasta com

@@ -35,6 +35,14 @@ struct Settings {
     enabled: Option<bool>,
 }
 
+struct PairMeta<'a> {
+    id: &'a str,
+    url: &'a str,
+    source: &'a str,
+    created_at: u64,
+    life: u64,
+}
+
 pub struct Store {
     root: PathBuf,
     /// Publicar um par, fechar e trocar de nome passam por esta trava: par de uma vida encerrada não volta ao disco.
@@ -146,15 +154,31 @@ impl Store {
     /// Com antes e depois gravados, calcula a diferença e registra o par; os mais velhos que KEPT saem. `life`: a
     /// vida do nome quando o print começou; encerrada, nada é publicado.
     pub fn complete(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Pair> {
-        let mut pair = Pair { id: id.to_owned(), url: url.to_owned(), source: source.to_owned(), created_at, width: 0, height: 0,
-            before_bytes: size(&self.file(name, id, "before")?), after_bytes: size(&self.file(name, id, "after")?), changed: 0.0,
-            regions: Vec::new(), masks: Vec::new() };
-        let png = self.analyze(name, &mut pair)?;
+        self.finish(name, PairMeta { id, url, source, created_at, life }, true)?
+            .ok_or_else(|| io::Error::other("par inesperado descartado"))
+    }
+
+    /// Como `complete`, mas quando a diferença dá 0% (sem regiões mudadas) descarta o par sem publicar nem podar e
+    /// devolve `Ok(None)`.
+    pub fn complete_if_changed(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Option<Pair>> {
+        self.finish(name, PairMeta { id, url, source, created_at, life }, false)
+    }
+
+    fn finish(&self, name: &str, meta: PairMeta<'_>, keep_unchanged: bool) -> io::Result<Option<Pair>> {
+        let mut pair = Pair { id: meta.id.to_owned(), url: meta.url.to_owned(), source: meta.source.to_owned(), created_at: meta.created_at,
+            width: 0, height: 0, before_bytes: size(&self.file(name, meta.id, "before")?), after_bytes: size(&self.file(name, meta.id, "after")?),
+            changed: 0.0, regions: Vec::new(), masks: Vec::new() };
+        let png = self.analyze(name, &mut pair, keep_unchanged)?;
         let lives = self.lives();
-        if !lives.is(name, life) { return Err(ended()) }
+        if !lives.is(name, meta.life) { return Err(ended()) }
+        let Some(png) = png else {
+            self.discard(name, meta.id)?;
+            self.drop_empty(name);
+            return Ok(None)
+        };
         self.publish(&lives, name, &pair, &png)?;
         self.prune(name)?;
-        Ok(pair)
+        Ok(Some(pair))
     }
 
     /// Troca as máscaras e refaz a diferença (o cache de diff.png vale para as máscaras gravadas). Cada máscara é
@@ -168,22 +192,24 @@ impl Store {
             let r = Rect { x, y, w: m.x.saturating_add(m.w).min(w) - x, h: m.y.saturating_add(m.h).min(h) - y };
             (r.w > 0 && r.h > 0).then_some(r)
         }).collect();
-        let png = self.analyze(name, &mut pair)?;
+        let png = self.analyze(name, &mut pair, true)?.ok_or_else(|| io::Error::other("diferença ausente"))?;
         let lives = self.lives();
         if !lives.is(name, life) { return Err(ended()) }
         self.publish(&lives, name, &pair, &png)?;
         Ok(pair)
     }
 
-    /// Calcula a diferença e preenche o par; devolve o diff.png, ainda sem gravar.
-    fn analyze(&self, name: &str, pair: &mut Pair) -> io::Result<Vec<u8>> {
+    /// Calcula a diferença e preenche o par; devolve o diff.png, ainda sem gravar (`None` quando `keep_unchanged` é
+    /// falso e a tela não mudou).
+    fn analyze(&self, name: &str, pair: &mut Pair, keep_unchanged: bool) -> io::Result<Option<Vec<u8>>> {
         let before = decode(&self.file(name, &pair.id, "before")?)?;
         let after = decode(&self.file(name, &pair.id, "after")?)?;
         let c = compare(&before, &after, &pair.masks, &Options::default());
+        (pair.width, pair.height, pair.changed, pair.regions) = (c.width, c.height, c.changed, c.regions);
+        if !keep_unchanged && pair.changed == 0.0 && pair.regions.is_empty() { return Ok(None) }
         let mut png = Vec::new();
         c.image.write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png).map_err(io::Error::other)?;
-        (pair.width, pair.height, pair.changed, pair.regions) = (c.width, c.height, c.changed, c.regions);
-        Ok(png)
+        Ok(Some(png))
     }
 
     /// diff.png e pair.json como uma revisão só: os dois ficam prontos ao lado antes de trocar qualquer um, e a
@@ -399,6 +425,36 @@ mod tests {
         assert!(!store.enabled("s"));
         store.set_session_enabled("s", None).unwrap();
         assert!(store.enabled("s"));
+    }
+
+    #[test]
+    fn an_unchanged_pair_is_discarded_when_only_changes_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_owned());
+        let life = store.life("s");
+        store.save("s", "1-0", "before", &png([255, 255, 255, 255])).unwrap();
+        store.save("s", "1-0", "after", &png([255, 255, 255, 255])).unwrap();
+        assert_eq!(store.complete_if_changed("s", "1-0", "u", "auto", 1, life).unwrap(), None);
+        assert!(store.list("s").is_empty());
+        assert!(!dir.path().join(folder("s")).exists(), "par de 0% descartado não deixa pasta vazia");
+
+        // Com um par anterior real, o de 0% sai sem mexer nele.
+        store.save("s", "2-0", "before", &png([255, 255, 255, 255])).unwrap();
+        store.save("s", "2-0", "after", &png([0, 0, 0, 255])).unwrap();
+        let kept = store.complete_if_changed("s", "2-0", "u", "auto", 2, store.life("s")).unwrap().unwrap();
+        store.save("s", "3-0", "before", &png([0, 0, 0, 255])).unwrap();
+        store.save("s", "3-0", "after", &png([0, 0, 0, 255])).unwrap();
+        assert_eq!(store.complete_if_changed("s", "3-0", "u", "auto", 3, store.life("s")).unwrap(), None);
+        assert_eq!(store.list("s"), vec![kept]);
+        assert!(!store.dir("s", "3-0").unwrap().exists());
+
+        // Vida encerrada antes de terminar: devolve erro e não apaga nada da vida nova.
+        let ended_life = store.life("s");
+        store.forget("s").unwrap();
+        store.save("s", "4-0", "before", &png([10, 10, 10, 255])).unwrap();
+        store.save("s", "4-0", "after", &png([10, 10, 10, 255])).unwrap();
+        assert_eq!(store.complete_if_changed("s", "4-0", "u", "auto", 4, ended_life).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(store.dir("s", "4-0").unwrap().exists(), "vida encerrada não apaga pasta da nova vida");
     }
 
     #[test]
