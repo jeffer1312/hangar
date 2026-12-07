@@ -10866,6 +10866,13 @@ impl Hangar {
             if !self.side.open { self.toggle_side(cx); }
             self.choose_side_tab(crate::appearance::SideTab::Context, window, cx);
         }
+        // O destaque mora na barra do navegador (local no Linux, remoto em qualquer sistema).
+        if note.anchor == crate::tour::anchors::BROWSER_POPOUT
+            && self.selected.is_some()
+            && (cfg!(target_os = "linux") || self.session_is_remote())
+        {
+            self.open_browser(window, cx);
+        }
         self.tour.show_news(note);
         cx.notify();
     }

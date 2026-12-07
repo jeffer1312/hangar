@@ -3,8 +3,8 @@
 use std::{net::{IpAddr, Ipv4Addr, Ipv6Addr}, time::Duration};
 
 use super::*;
-use super::ports_panel::{open_text, owner_server};
-use crate::port_forward::{ForwardState, OpenError};
+use super::ports_panel::{forward_text, open_text, owner_server};
+use crate::port_forward::{ForwardError, ForwardState, OpenError};
 
 /// Conteúdo hospedado por uma janela destacada do navegador.
 #[derive(Clone)]
@@ -47,10 +47,21 @@ pub(crate) fn detached_placeholder_view(title: String, body: String, focus: Butt
         .child(div().flex().flex_wrap().items_center().justify_center().gap_2().pt_1().child(focus).child(dock))
 }
 
+/// Classificação de URLs loopback para abertura pelo túnel remoto.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum LoopbackTarget {
+    /// Destino suportado pelo túnel: `(url_parseada, porta, host_loopback)`.
+    /// `host_loopback` é `None` para `localhost`/`*.localhost` (escolha automática do servidor) ou `Some(127.0.0.1)` /
+    /// `Some(::1)` para IP explícito.
+    Forward(url::Url, u16, Option<IpAddr>),
+    /// Outro IP de loopback explícito (ex.: `127.0.0.2`), não aceito como `host` pelo `/api/port-tunnel`.
+    UnsupportedIp,
+}
+
 /// Se `raw` for `http(s)://localhost:<porta>/...` (ou `127.0.0.1` / `[::1]` / `*.localhost`),
-/// devolve `(url_parseada, porta, host_loopback)` para abrir pelo túnel; `host_loopback` é `None` para `localhost`
-/// (escolha automática do servidor) ou `Some(127.0.0.1)` / `Some(::1)` para IP explícito.
-pub(super) fn loopback_open_target(raw: &str) -> Option<(url::Url, u16, Option<IpAddr>)> {
+/// devolve `Some(LoopbackTarget::Forward(...))`; outros IPs loopback (como `127.0.0.2`) devolvem
+/// `Some(LoopbackTarget::UnsupportedIp)`; endereços públicos ou não HTTP(S) devolvem `None`.
+pub(super) fn loopback_open_target(raw: &str) -> Option<LoopbackTarget> {
     let url = url::Url::parse(raw.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") { return None; }
     let host = match url.host()? {
@@ -62,12 +73,37 @@ pub(super) fn loopback_open_target(raw: &str) -> Option<(url::Url, u16, Option<I
                 return None;
             }
         }
-        url::Host::Ipv4(ip) if ip.is_loopback() => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        url::Host::Ipv6(ip) if ip.is_loopback() => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        url::Host::Ipv4(ip) if ip == Ipv4Addr::LOCALHOST => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        url::Host::Ipv4(ip) if ip.is_loopback() => return Some(LoopbackTarget::UnsupportedIp),
+        url::Host::Ipv6(ip) if ip == Ipv6Addr::LOCALHOST => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        url::Host::Ipv6(ip) if ip.is_loopback() => return Some(LoopbackTarget::UnsupportedIp),
         _ => return None,
     };
     let port = url.port_or_known_default()?;
-    Some((url, port, host))
+    Some(LoopbackTarget::Forward(url, port, host))
+}
+
+fn notify_browser_error(notify_handle: Option<gpui::AnyWindowHandle>, main_window: &mut Window, msg: String, cx: &mut App) {
+    let shown = notify_handle.is_some_and(|handle| {
+        handle != main_window.window_handle()
+            && handle.update(cx, |_, popout_window, cx| {
+                popout_window.push_notification(Notification::error(msg.clone()), cx);
+            }).is_ok()
+    });
+    if !shown {
+        main_window.push_notification(Notification::error(msg), cx);
+    }
+}
+
+fn notify_browser_error_async(notify_handle: Option<gpui::AnyWindowHandle>, msg: String, cx: &mut gpui::AsyncWindowContext) {
+    let shown = notify_handle.is_some_and(|handle| {
+        handle.update(cx, |_, popout_window, cx| {
+            popout_window.push_notification(Notification::error(msg.clone()), cx);
+        }).is_ok()
+    });
+    if !shown {
+        let _ = cx.update(|window, cx| window.push_notification(Notification::error(msg), cx));
+    }
 }
 
 /// Substitui a porta pela porta local do túnel, normalizando hosts IP loopback (`[::1]`, `127.0.0.2`, …) para
@@ -115,8 +151,20 @@ impl Hangar {
             .then(|| self.machine_api(server))
             .flatten()
             .filter(|api| !api.is_loopback());
-        let (Some(api), Some((parsed, port, host))) = (remote_api, loopback_open_target(&url)) else {
+        let (Some(api), Some(target)) = (remote_api, loopback_open_target(&url)) else {
             return cx.open_url(&url);
+        };
+        // Se o clique saiu de uma janela destacada, mostra eventual erro lá (caindo para a principal se fechou).
+        let notify_handle = self.side.detached_browsers
+            .get(&(key.to_owned(), from_remote_view))
+            .map(|d| d.handle);
+        let (parsed, port, host) = match target {
+            LoopbackTarget::Forward(parsed, port, host) => (parsed, port, host),
+            LoopbackTarget::UnsupportedIp => {
+                let msg = tr("browser_open_out_failed").replace("{error}", &tr("browser_open_out_unsupported_host"));
+                notify_browser_error(notify_handle, window, msg, cx);
+                return;
+            }
         };
         // No Windows/macOS o navegador embutido local já navega na porta local encaminhada; o remoto mostra a porta de lá.
         if !from_remote_view && cfg!(not(target_os = "linux")) && already_forwarded_local(&self.ports.forwards.list(&api.identity()), port) {
@@ -125,15 +173,27 @@ impl Hangar {
         let Some(opening) = self.forward_port_for(server, port, host, Some(key.to_owned()), false, cx) else {
             return cx.open_url(&url);
         };
-        // Se o clique saiu de uma janela destacada, mostra eventual erro lá (caindo para a principal se fechou).
-        let notify_handle = self.side.detached_browsers
-            .get(&(key.to_owned(), from_remote_view))
-            .map(|d| d.handle);
+        let token = self.server_token(server);
+        let runtime = self.runtime.handle().clone();
         cx.spawn_in(window, async move |_, cx| {
             match opening.wait().await {
                 Some(Ok(local)) => {
-                    let target = replace_port(parsed, local);
-                    let _ = cx.update(|_, cx| cx.open_url(&target));
+                    // Confirma que o destino remoto `(port, host)` aceita o túnel antes de abrir a aba no navegador do sistema.
+                    let check = runtime.spawn(async move { crate::port_forward::tunnel(&api, &token, port, host).await }).await;
+                    match check {
+                        Ok(Ok(_socket)) => {
+                            let target = replace_port(parsed, local);
+                            let _ = cx.update(|_, cx| cx.open_url(&target));
+                        }
+                        Ok(Err(error)) => {
+                            let msg = tr("browser_open_out_failed").replace("{error}", &forward_text(error));
+                            notify_browser_error_async(notify_handle, msg, cx);
+                        }
+                        Err(_) => {
+                            let msg = tr("browser_open_out_failed").replace("{error}", &forward_text(ForwardError::Network));
+                            notify_browser_error_async(notify_handle, msg, cx);
+                        }
+                    }
                 }
                 // Servidor é esta mesma máquina acessada por outro endereço (ex.: Tailscale): abre direto.
                 Some(Err(OpenError::SameMachine)) => {
@@ -141,14 +201,7 @@ impl Hangar {
                 }
                 Some(Err(error)) => {
                     let msg = tr("browser_open_out_failed").replace("{error}", &open_text(error));
-                    let shown = notify_handle.is_some_and(|handle| {
-                        handle.update(cx, |_, popout_window, cx| {
-                            popout_window.push_notification(Notification::error(msg.clone()), cx);
-                        }).is_ok()
-                    });
-                    if !shown {
-                        let _ = cx.update(|window, cx| window.push_notification(Notification::error(msg), cx));
-                    }
+                    notify_browser_error_async(notify_handle, msg, cx);
                 }
                 None => {}
             }
@@ -372,24 +425,23 @@ mod tests {
 
     #[test]
     fn loopback_open_target_accepts_loopback_and_ignores_public_or_non_http() {
-        let (url, port, host) = loopback_open_target("http://localhost:3000/app?tab=2#top").unwrap();
+        let Some(LoopbackTarget::Forward(url, port, host)) = loopback_open_target("http://localhost:3000/app?tab=2#top") else { panic!("expected forward") };
         assert_eq!((port, host), (3000, None));
         assert_eq!(replace_port(url, 41234), "http://localhost:41234/app?tab=2#top");
 
-        let (url, port, host) = loopback_open_target("http://127.0.0.1:5173/login").unwrap();
+        let Some(LoopbackTarget::Forward(url, port, host)) = loopback_open_target("http://127.0.0.1:5173/login") else { panic!("expected forward") };
         assert_eq!((port, host), (5173, Some(IpAddr::V4(Ipv4Addr::LOCALHOST))));
         assert_eq!(replace_port(url, 5174), "http://127.0.0.1:5174/login");
 
         // PortForwards escuta em 127.0.0.1 (a URL local normaliza para 127.0.0.1), mas preserva ::1 no túnel remoto.
-        let (url, port, host) = loopback_open_target("http://[::1]:8080/api").unwrap();
+        let Some(LoopbackTarget::Forward(url, port, host)) = loopback_open_target("http://[::1]:8080/api") else { panic!("expected forward") };
         assert_eq!((port, host), (8080, Some(IpAddr::V6(Ipv6Addr::LOCALHOST))));
         assert_eq!(replace_port(url, 18080), "http://127.0.0.1:18080/api");
 
-        let (url, port, host) = loopback_open_target("http://127.0.0.2:8080/api").unwrap();
-        assert_eq!((port, host), (8080, Some(IpAddr::V4(Ipv4Addr::LOCALHOST))));
-        assert_eq!(replace_port(url, 18080), "http://127.0.0.1:18080/api");
+        // IPs de loopback fora de 127.0.0.1 / ::1 não são substituídos por outro destino.
+        assert_eq!(loopback_open_target("http://127.0.0.2:8080/api"), Some(LoopbackTarget::UnsupportedIp));
 
-        let (url, port, host) = loopback_open_target("http://app.localhost:4000/").unwrap();
+        let Some(LoopbackTarget::Forward(url, port, host)) = loopback_open_target("http://app.localhost:4000/") else { panic!("expected forward") };
         assert_eq!((port, host), (4000, None));
         assert_eq!(replace_port(url, 14000), "http://app.localhost:14000/");
 

@@ -5824,6 +5824,7 @@
   "native_browser_copy": "Copiar endereço",
   "native_browser_open_out": "Abrir no navegador do sistema",
   "native_browser_open_out_failed": "Não foi possível abrir pelo túnel: {error}",
+  "native_browser_open_out_unsupported_host": "apenas 127.0.0.1 e ::1 são suportados como IP explícito.",
   "native_browser_popout": "Destacar em janela própria",
   "native_browser_popout_failed": "Não foi possível abrir a janela separada do navegador.",
   "native_browser_dock": "Encaixar no painel",

@@ -9,4 +9,4 @@ ancora: browser-popout
 
 Agora você pode destacar o navegador da sessão para uma janela separada e ganhar a tela inteira ou levá-lo para outro monitor, mantendo a página, o login e o controle do agente; ao fechar a janela ou clicar em encaixar, ele volta ao painel. O destaque funciona no navegador local (Linux) e no navegador remoto (todos os sistemas).
 
-Nas sessões de outra máquina, o botão de abrir no navegador do sistema também abre o túnel automaticamente quando o endereço aponta para `localhost`, preservando o caminho e os parâmetros da página.
+Nas sessões remotas do dono, o botão de abrir no navegador do sistema também abre o túnel automaticamente quando o endereço aponta para `localhost`, preservando o caminho e os parâmetros da página.
