@@ -130,3 +130,52 @@ try {
     Unregister-ScheduledTask -TaskName $nome -Confirm:$false -ErrorAction SilentlyContinue
     Remove-Item $marcador -Force -ErrorAction SilentlyContinue
 }
+
+# Pasta de trabalho perdida (a tarefa antiga apontava para ~\.hangar\current\backend): o Agendador
+# recusa o inicio com 0x8007010B, e o Repair-HangarTaskDirectory troca a pasta sem perder o resto.
+$nomePasta = 'hangar-teste-pasta'
+$perfil = Join-Path $env:TEMP "hangar-teste-perfil-$PID"
+$perdida = Join-Path $perfil '.hangar\current\backend'
+$marcadorPasta = Join-Path $env:TEMP "hangar-teste-pasta-$PID.txt"
+$perfilReal = $env:USERPROFILE
+function Esperar-Ate([scriptblock]$pronto, [string]$motivo) {
+    foreach ($i in 1..100) {
+        if (& $pronto) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    $info = Get-ScheduledTaskInfo -TaskName $nomePasta
+    throw ("{0} em 10 s: {1} {2} 0x{3:X8}" -f $motivo, (Get-ScheduledTask -TaskName $nomePasta).State, $info.LastRunTime, $info.LastTaskResult)
+}
+try {
+    New-Item -ItemType Directory -Force (Join-Path $perfil '.hangar') | Out-Null
+    . "$PSScriptRoot/windows-tasks.ps1"
+    $acaoPerdida = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument "/c cd > ""$marcadorPasta""" -WorkingDirectory $perdida
+    Register-ScheduledTask -TaskName $nomePasta -Action $acaoPerdida -Trigger $gatilho -Settings $cfg `
+        -Principal $principal -Force | Out-Null
+    Start-ScheduledTask -TaskName $nomePasta
+    Esperar-Ate { (([int64](Get-ScheduledTaskInfo -TaskName $nomePasta).LastTaskResult) -band 0xFFFFFFFFL) -eq 0x8007010BL } `
+        'Pasta inexistente nao reproduziu o 0x8007010B'
+    Assert (-not (Test-Path -LiteralPath $marcadorPasta)) 'A tarefa rodou com a pasta inexistente'
+
+    $env:USERPROFILE = $perfil
+    $saida = Repair-HangarTaskDirectory $nomePasta
+    $trocada = Get-ScheduledTask -TaskName $nomePasta
+    Assert ($trocada.Actions.WorkingDirectory -eq (Join-Path $perfil '.hangar')) "Pasta nao trocada: $($trocada.Actions.WorkingDirectory)"
+    Assert ($trocada.Actions.Execute -eq 'cmd.exe' -and $trocada.Settings.RestartCount -eq 3 -and
+            $trocada.Settings.MultipleInstances -eq 'IgnoreNew' -and $trocada.Principal.LogonType -eq 'Interactive' -and
+            $trocada.Triggers.Count -eq 1) 'Troca da pasta perdeu acao, recuperacao, logon ou gatilho'
+    Assert ("$saida" -like "hangar-tarefa: $nomePasta pasta $perdida trocada por*") "Troca fora do diario: $saida"
+    Assert (-not (Repair-HangarTaskDirectory $nomePasta)) 'Pasta existente foi trocada de novo'
+
+    # O LastRunTime tem resolucao de segundo e nao separa esta execucao da anterior: o marcador separa.
+    Start-ScheduledTask -TaskName $nomePasta
+    Esperar-Ate { (Test-Path -LiteralPath $marcadorPasta) -and (Get-Content -LiteralPath $marcadorPasta -ErrorAction SilentlyContinue) } 'Tarefa com a pasta trocada nao rodou'
+    $rodouEm = (Get-Content -LiteralPath $marcadorPasta | Select-Object -First 1).Trim()
+    Assert ($rodouEm -eq (Join-Path $perfil '.hangar')) "Tarefa rodou fora da pasta trocada: $rodouEm"
+    Write-Output 'OK: pasta de trabalho perdida reproduz 0x8007010B e a troca faz a tarefa rodar'
+} finally {
+    $env:USERPROFILE = $perfilReal
+    Unregister-ScheduledTask -TaskName $nomePasta -Confirm:$false -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $perfil -ErrorAction SilentlyContinue
+    Remove-Item -Force $marcadorPasta -ErrorAction SilentlyContinue
+}
