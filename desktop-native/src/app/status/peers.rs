@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use hangar_api::status::StatusSnapshot;
+use hangar_api::status::{MachineState, StatusSnapshot};
 
 use super::*;
 use super::device::DeviceReply;
@@ -40,6 +40,11 @@ struct Peer {
     error: Option<Failure>,
     busy: bool,
     tried: Option<Instant>,
+    /// Falhas seguidas: espaçam o próximo pedido (`backoff`); zeram com resposta, com o tentar de novo ou com o estado
+    /// da máquina mudando na lista desta.
+    fails: u32,
+    /// O estado da máquina na lista desta da última vez que o trilho foi montado.
+    state: Option<MachineState>,
 }
 
 /// O estado de um retrato de `age` atrás (`None`: nenhum ainda): o último bom vale até ficar velho, mesmo com o pedido
@@ -47,13 +52,20 @@ struct Peer {
 fn look(age: Option<Duration>, failed: bool) -> Reach {
     match age {
         Some(age) if age < STALE => Reach::Ready,
-        _ if failed => Reach::Unreachable,
+        _ if failed => Reach::Failed,
         _ => Reach::Loading,
     }
 }
 
 /// Um pedido por máquina; o próximo só depois do prazo, com meio relógio de folga (os dois não andam no mesmo compasso).
 fn due(busy: bool, since: Option<Duration>, every: Duration) -> bool { !busy && since.is_none_or(|since| since + TICK / 2 >= every) }
+
+/// A espera mínima depois de `fails` falhas seguidas: máquina de pé que sempre recusa (Hangar antigo, 502) não é pedida
+/// no ritmo normal para sempre, enchendo o log e o diário.
+fn backoff(fails: u32) -> Duration {
+    const STEPS: [u64; 5] = [30, 60, 120, 300, 600];
+    match fails { 0 => Duration::ZERO, n => Duration::from_secs(STEPS[(n as usize - 1).min(STEPS.len() - 1)]) }
+}
 
 impl Peer {
     /// O estado para a tela e, pronto, o retrato. `full`: só o completo serve (a página); o leve conta como nenhum.
@@ -63,7 +75,12 @@ impl Peer {
         (reach, self.snapshot.as_ref().filter(|_| reach == Reach::Ready && (self.full || !full)).map(|(snapshot, _)| &**snapshot))
     }
 
-    fn due(&self, now: Instant, every: Duration) -> bool { due(self.busy, self.tried.map(|at| now.saturating_duration_since(at)), every) }
+    fn due(&self, now: Instant, every: Duration) -> bool {
+        match self.tried { None => !self.busy, Some(at) => self.due_after(now.saturating_duration_since(at), every) }
+    }
+
+    /// Já passou o prazo, `since` depois do último pedido, contando a espera das falhas.
+    fn due_after(&self, since: Duration, every: Duration) -> bool { due(self.busy, Some(since), every.max(backoff(self.fails))) }
 }
 
 #[derive(Default)]
@@ -110,8 +127,9 @@ impl Peers {
     /// Pede essa máquina no próximo giro, sem esperar o prazo; `retry` também volta ao carregando.
     pub(super) fn soon(&mut self, id: &str, retry: bool) {
         let peer = self.map.entry(id.to_owned()).or_default();
-        peer.tried = None;
-        if retry { peer.error = None; }
+        // A máquina que vem falhando só é pedida antes da espera pelo tentar de novo da pessoa.
+        if retry { (peer.error, peer.fails) = (None, 0); }
+        if peer.fails == 0 { peer.tried = None; }
     }
 }
 
@@ -120,11 +138,19 @@ impl Hangar {
     pub(in crate::app) fn health_rail(&self) -> &[RailItem] { &self.status_feed.rail }
 
     /// Remonta o trilho guardado: retrato novo, resposta de outra máquina, o relógio (retrato que envelheceu) ou o
-    /// tentar de novo.
-    pub(super) fn status_rail_refresh(&mut self) {
-        let (peers, now) = (&self.status_feed.peers, Instant::now());
-        let rail = self.status_feed.snapshot.as_deref().map(|local| pulse::rail(local, |id| peers.reading(id, now, false))).unwrap_or_default();
-        self.status_feed.rail = rail;
+    /// tentar de novo. Diz se mudou.
+    pub(super) fn status_rail_refresh(&mut self) -> bool {
+        let feed = &mut self.status_feed;
+        // A máquina que mudou de estado na lista desta volta a ser pedida no ritmo normal.
+        for m in feed.snapshot.as_deref().into_iter().flat_map(pulse::listed).filter(|m| !m.this_machine) {
+            let peer = feed.peers.map.entry(m.id.clone()).or_default();
+            if peer.state.replace(m.state).is_some_and(|before| before != m.state) { peer.fails = 0; }
+        }
+        let (peers, now) = (&feed.peers, Instant::now());
+        let rail = feed.snapshot.as_deref().map(|local| pulse::rail(local, |id| peers.reading(id, now, false))).unwrap_or_default();
+        let changed = rail != feed.rail;
+        feed.rail = rail;
+        changed
     }
 
     /// O ícone desta máquina, o com os problemas sérios das outras somados e quantos em cada uma.
@@ -232,13 +258,15 @@ impl Hangar {
                 let peer = self.status_feed.peers.map.entry(id.clone()).or_default();
                 peer.busy = false;
                 match result.and_then(|value| serde_json::from_value::<StatusSnapshot>(value).map_err(|_| Failure::local("invalid_response"))) {
-                    Ok(snapshot) => (peer.snapshot, peer.full, peer.error) = (Some((Box::new(snapshot), Instant::now())), full, None),
+                    Ok(snapshot) => (peer.snapshot, peer.full, peer.error, peer.fails) = (Some((Box::new(snapshot), Instant::now())), full, None, 0),
                     Err(error) => {
-                        // Falha de acompanhamento: vai ao log, não à tela (o pedido HTTP já foi ao diário pela Api).
-                        crate::log_line(&format!("status: status_peer_failed: {id} {} {}",
+                        peer.fails += 1;
+                        // Falha de acompanhamento: vai ao log, não à tela (o pedido HTTP já foi ao diário pela Api); só a
+                        // primeira da sequência.
+                        if peer.fails == 1 { crate::log_line(&format!("status: status_peer_failed: {id} {} {}",
                             error.status.map_or_else(|| "-".to_owned(), |s| s.to_string()),
                             // Sem resposta HTTP, o `detail` já é o código local; com ela, só o código do envelope (o texto fica fora).
-                            if error.status.is_none() { error.detail.as_str() } else { error.code.as_deref().unwrap_or("-") }));
+                            if error.status.is_none() { error.detail.as_str() } else { error.code.as_deref().unwrap_or("-") })); }
                         peer.error = Some(error);
                     }
                 }
@@ -249,11 +277,13 @@ impl Hangar {
                 Some(id)
             }
         };
-        // O relógio também conta: um retrato que envelheceu tira o número do ícone sem resposta nova.
-        self.status_rail_refresh();
-        let page = id.is_some() && self.settings == Some(Page::Status) && self.status_feed.peers.page == id;
+        // O relógio também conta: um retrato que envelheceu muda o trilho e tira o número do ícone sem resposta nova.
+        let rail = self.status_rail_refresh();
+        let on_page = self.settings == Some(Page::Status);
+        let page = id.is_some() && on_page && self.status_feed.peers.page == id;
         if page { self.status_page_sync(cx); }
-        self.status_redraw(page || (self.health_open && id.is_some()), cx);
+        // O trilho está à vista no popover aberto e nos chips da página.
+        self.status_redraw(page || (self.health_open && id.is_some()) || (rail && (self.health_open || on_page)), cx);
     }
 }
 
@@ -268,10 +298,10 @@ mod tests {
         let secs = Duration::from_secs;
         assert_eq!(look(Some(secs(89)), false), Reach::Ready);
         assert_eq!(look(Some(secs(91)), false), Reach::Loading, "velho e sem falha: espera o próximo");
-        assert_eq!(look(Some(secs(91)), true), Reach::Unreachable, "velho e sem resposta: apagada no trilho");
+        assert_eq!(look(Some(secs(91)), true), Reach::Failed, "velho e sem resposta: falhou, não fora do ar");
         assert_eq!(look(Some(secs(30)), true), Reach::Ready, "uma falha não apaga o retrato ainda novo");
         assert_eq!(look(None, false), Reach::Loading);
-        assert_eq!(look(None, true), Reach::Unreachable);
+        assert_eq!(look(None, true), Reach::Failed);
     }
 
     #[test]
@@ -280,5 +310,14 @@ mod tests {
         assert!(!due(true, None, PAGE_EVERY), "um pedido em curso por máquina");
         let since = Some(Duration::from_secs(5));
         assert!(due(false, since, PAGE_EVERY) && !due(false, since, OPEN_EVERY) && !due(false, since, CLOSED_EVERY));
+    }
+
+    #[test]
+    fn a_machine_that_keeps_failing_waits_longer_up_to_ten_minutes() {
+        let secs = Duration::from_secs;
+        assert_eq!([0, 1, 2, 3, 4, 5, 40].map(backoff), [secs(0), secs(30), secs(60), secs(120), secs(300), secs(600), secs(600)]);
+        let peer = |fails, since: u64| Peer { fails, ..Peer::default() }.due_after(secs(since), CLOSED_EVERY);
+        assert!(peer(0, 25) && !peer(1, 25) && peer(1, 30), "a primeira falha espera 30 s");
+        assert!(!peer(4, 200) && peer(4, 300));
     }
 }

@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { haptic } from '../../ui/haptics';
+import { useTourAnchor } from '../tour/TourAnchor';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
@@ -55,7 +56,11 @@ export const MachineRail = memo(function MachineRail({ items, selected, onSelect
 
 /** A mesma escolha no topo da tela de Status, em pílulas que rolam de lado. */
 export const MachineChips = memo(function MachineChips({ items, selected, onSelect }: { items: RailItem[]; selected: string; onSelect: (id: string) => void }) {
-  return <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SPACE[2], paddingTop: SPACE[1] }}>
-    {items.map((it) => <MachineButton key={it.id} chip item={it} on={it.id === selected} onSelect={onSelect} />)}
-  </ScrollView>;
+  // A dica fica nas pílulas da tela de Status: o trilho mora no painel do ícone, por cima do balão do tour.
+  const anchor = useTourAnchor('status-machines');
+  return <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: SPACE[2], paddingTop: SPACE[1] }}>
+      {items.map((it) => <MachineButton key={it.id} chip item={it} on={it.id === selected} onSelect={onSelect} />)}
+    </ScrollView>
+  </View>;
 });

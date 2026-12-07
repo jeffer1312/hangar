@@ -75,9 +75,10 @@ pub(crate) struct Top { pub name: String, pub provider: String, pub cpu: f64, pu
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Panel { pub health: Health, pub sessions: Option<u32>, pub memory: Option<Tile>, pub cpu: Option<Tile>, pub top: Vec<Top> }
 
-/// Se o retrato de uma máquina está na tela: o desta sempre; o de outra chegou, vem a caminho ou não vem.
+/// Se o retrato de uma máquina está na tela: o desta sempre; o de outra chegou, vem a caminho, a leitura falhou (ela
+/// segue de pé na lista desta) ou ela está fora do ar na lista desta.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reach { Ready, Loading, Unreachable }
+pub(crate) enum Reach { Ready, Loading, Failed, Unreachable }
 
 /// Uma máquina no trilho do popover e nos chips da página: os anéis e o número dela, como no ícone.
 #[derive(Clone, Debug, PartialEq)]

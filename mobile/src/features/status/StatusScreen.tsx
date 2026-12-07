@@ -16,7 +16,7 @@ import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCar
   SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
 import { bandsOf, duration, memoryGroups } from './format';
 import { usePeerStatus, useStatus } from './useStatus';
-import { railItems } from './machines';
+import { useRailItems } from './machines';
 import { MachineChips } from './MachineRail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -31,7 +31,7 @@ export default function StatusScreen() {
   // A máquina mostrada vem do pedido (`machine`): o painel do ícone abre direto nela, e as pílulas só trocam o pedido.
   const { machine } = useLocalSearchParams<{ machine?: string }>();
   // Com outra máquina na tela, a daqui só alimenta a pílula: basta o retrato leve.
-  const { view, retry, serverId, server } = useStatus(machine ? 'icon' : 'screen', focused);
+  const { view, retry, serverId, server, live } = useStatus(machine ? 'icon' : 'screen', focused);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -42,9 +42,10 @@ export default function StatusScreen() {
   const others = useMemo(() => peerIds(machines).filter((id) => id !== chosen?.id), [machines, chosen?.id]);
   const full = useMemo(() => (chosen?.state === 'ok' ? [chosen.id] : []), [chosen?.state, chosen?.id]);
   // As pílulas leem as outras leves a cada 25 s; a escolhida vem completa a cada 5 s.
-  const { peers: light } = usePeerStatus(server, others, { light: true, every: 25_000, active: focused });
-  const { peers: fullPeers, reload } = usePeerStatus(server, full, { light: false, every: 5_000, active: focused });
-  const items = useMemo(() => (snap ? railItems(snap, { ...light, ...fullPeers }) : null), [snap, light, fullPeers]);
+  const { peers: light } = usePeerStatus(server, others, { light: true, every: 25_000, active: focused && !!live });
+  const { peers: fullPeers, reload } = usePeerStatus(server, full, { light: false, every: 5_000, active: focused && !!live });
+  const merged = useMemo(() => ({ ...light, ...fullPeers }), [light, fullPeers]);
+  const items = useRailItems(snap, merged);
   const remote = chosen ? items?.find((it) => it.id === chosen.id) : undefined;
   const local = items?.find((it) => it.local);
   const localId = local?.id;

@@ -65,4 +65,15 @@ describe('trilho de máquinas', () => {
     expect(mergedHealth(healthOf(snap()), railItems(local, {}, NOW), false)).toEqual({ badge: null, glow: 'ok', where: '' });
     expect(mergedHealth(health, items, true).badge).toBe('!');
   });
+
+  it('linha que não mudou mantém o mesmo objeto; a que mudou vem nova', () => {
+    const peers = { note: { snap: snap({ host, attention: [bad()] }), at: NOW } };
+    const first = railItems(local, peers, NOW)!;
+    const next = railItems({ ...local }, peers, NOW, first)!;
+    expect(next[1]).toBe(first[1]);
+    expect(next[2]).toBe(first[2]);
+    // A daqui ganhou retrato novo: linha nova.
+    expect(next[0]).not.toBe(first[0]);
+    expect(railItems(local, { note: { snap: snap({ host }), at: NOW } }, NOW, first)![1]).not.toBe(first[1]);
+  });
 });

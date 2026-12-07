@@ -208,7 +208,8 @@ export function _resetStatusFeedsForTests(): void {
   peerFeeds.clear();
   peerStates.clear();
   peerBusy.clear();
-  peerFailed.clear();
+  peerBackoff.clear();
+  peerAway.clear();
 }
 
 // Só em desenvolvimento: `EXPO_PUBLIC_STATUS_PREVIEW` com a URL de um retrato em JSON alimenta o ícone e a tela sem
@@ -312,8 +313,12 @@ type PeerFeed = { subs: Set<PeerSub>; fetch: (light: boolean) => Promise<StatusS
 const peerFeeds = new Map<string, PeerFeed>();
 const peerStates = new Map<string, PeerState & { light?: boolean }>();
 const peerBusy = new Set<string>();
-// Uma linha no diário por queda, não uma por releitura.
-const peerFailed = new Set<string>();
+// Falhas seguidas esperam cada vez mais antes de tentar de novo; a série some com leitura boa, "Tentar de novo" ou a
+// máquina saindo e voltando à lista daqui. O diário leva uma linha por série, não uma por releitura.
+const PEER_BACKOFF_MS = [30_000, 60_000, 120_000, 300_000, 600_000];
+const peerBackoff = new Map<string, { streak: number; until: number }>();
+// Máquinas que saíram da lista daqui (fora ou removidas): ao voltar, a série recomeça.
+const peerAway = new Set<string>();
 const peerKey = (conn: string, id: string) => `${conn}\n#${id}`;
 
 function publishPeer(key: string, next: PeerState & { light?: boolean }) {
@@ -321,20 +326,31 @@ function publishPeer(key: string, next: PeerState & { light?: boolean }) {
   watchers.get(key)?.forEach((fn) => fn());
 }
 
-function loadPeer(key: string) {
+const wantsFull = (feed: PeerFeed) => [...feed.subs].some((s) => !s.light);
+
+/** `force`: pedido da pessoa, que passa por cima da espera das falhas. */
+function loadPeer(key: string, force = false) {
   const feed = peerFeeds.get(key);
   if (!feed || peerBusy.has(key)) return;
+  if (force) peerBackoff.delete(key);
+  else if ((peerBackoff.get(key)?.until ?? 0) > Date.now()) return;
   peerBusy.add(key);
-  const light = [...feed.subs].every((s) => s.light);
+  const light = !wantsFull(feed);
   feed.fetch(light).then((snap) => {
-    peerFailed.delete(key);
+    peerBackoff.delete(key);
     publishPeer(key, { snap: keepUnchanged(peerStates.get(key)?.snap, snap), at: Date.now(), light });
   }, (e: unknown) => {
     const failure = failureOf(e);
-    if (!peerFailed.has(key)) registrarDiag({ evento: 'status.peer_failed', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
-    peerFailed.add(key);
+    const streak = (peerBackoff.get(key)?.streak ?? 0) + 1;
+    if (streak === 1) registrarDiag({ evento: 'status.peer_failed', nivel: 'aviso', codigo: failure.reason ?? (failure.code ? String(failure.code) : 'rede') });
+    peerBackoff.set(key, { streak, until: Date.now() + PEER_BACKOFF_MS[Math.min(streak, PEER_BACKOFF_MS.length) - 1] });
     publishPeer(key, { ...peerStates.get(key), failure });
-  }).finally(() => peerBusy.delete(key));
+  }).finally(() => {
+    peerBusy.delete(key);
+    // Leitura leve que terminou com alguém já pedindo a completa: a completa sai agora, sem esperar o intervalo.
+    const now = peerFeeds.get(key);
+    if (light && now && wantsFull(now)) loadPeer(key);
+  });
 }
 
 function subscribePeer(key: string, fetch: PeerFeed['fetch'], sub: PeerSub): () => void {
@@ -374,6 +390,15 @@ export function usePeerStatus(server: Server | undefined, ids: readonly string[]
     const offs = list.split('\n').map((id) => watch(peerKey(conn, id), () => setVersion((v) => v + 1)));
     return () => offs.forEach((off) => off());
   }, [conn, list]);
+  // Máquina que saiu da lista com esta tela aberta e voltou: o estado dela mudou, a série de falhas recomeça.
+  const shown = useRef<string | null>(null);
+  useEffect(() => {
+    if (!conn) return;
+    const now = new Set(list ? list.split('\n') : []);
+    for (const id of shown.current ? shown.current.split('\n') : []) if (!now.has(id)) peerAway.add(peerKey(conn, id));
+    for (const id of now) if (peerAway.delete(peerKey(conn, id))) peerBackoff.delete(peerKey(conn, id));
+    shown.current = list;
+  }, [conn, list]);
   useEffect(() => {
     if (!active || !conn || !list) return;
     const sub = { every, light };
@@ -393,7 +418,7 @@ export function usePeerStatus(server: Server | undefined, ids: readonly string[]
     // `version` é o aviso de que um retrato mudou.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conn, list, light, version]);
-  const reload = useCallback((id: string) => { if (conn) loadPeer(peerKey(conn, id)); }, [conn]);
+  const reload = useCallback((id: string) => { if (conn) loadPeer(peerKey(conn, id), true); }, [conn]);
   return { peers, reload };
 }
 

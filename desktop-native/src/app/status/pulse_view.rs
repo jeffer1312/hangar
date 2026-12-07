@@ -14,7 +14,7 @@ use super::model;
 use super::pulse::{self, Badge, Glow, Pill, RailItem, Reach, Tile, Top};
 use super::super::settings::Page;
 use super::super::sidebar::Target;
-use crate::tour::anchors::HEALTH_ICON;
+use crate::tour::anchors::{HEALTH_ICON, HEALTH_MACHINES};
 
 /// Um quadro do choque e da linha de batimento: o bastante para a onda parecer contínua sem redesenhar a 60 quadros.
 const PULSE_STEP: Duration = Duration::from_millis(50);
@@ -249,6 +249,7 @@ fn bad_at(n: usize, machine: &str) -> String {
 fn machine_text(item: &RailItem) -> String {
     match (item.reach, item.icon.badge) {
         (Reach::Unreachable, _) => tr("status_peer_unreachable").replace("{machine}", &item.label),
+        (Reach::Failed, _) => tr("status_peer_no_answer_short").replace("{machine}", &item.label),
         (_, Badge::Count(n)) => format!("{} · {}", item.label, bad_text(n)),
         _ => item.label.clone(),
     }
@@ -363,9 +364,10 @@ pub(crate) type HealthClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// O corpo do popover com a máquina de pé: cabeçalho, avisos sérios, memória e CPU, sessões que mais gastam, avisos leves
 /// e "Abrir Status". `remote`: o nome da outra máquina mostrada, cujas sessões não abrem. `keys`: as das barras que andam.
+/// `machines`: as pílulas das máquinas, quando não há trilho.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn health_body(panel: pulse::Panel, items: Vec<(String, AttentionTarget)>, uptime: Option<String>, remote: Option<String>, still: bool,
-    keys: [&'static str; 2], mut wire: impl FnMut(HealthAct) -> Option<HealthClick>) -> Vec<AnyElement> {
+    keys: [&'static str; 2], machines: Option<AnyElement>, mut wire: impl FnMut(HealthAct) -> Option<HealthClick>) -> Vec<AnyElement> {
     let health = panel.health;
     let (share, color, center, title) = match health.glow {
         Glow::Bad => (0.6, theme::danger(), div().child(health.bad.to_string()).into_any_element(), bad_text(health.bad)),
@@ -393,6 +395,7 @@ pub(crate) fn health_body(panel: pulse::Panel, items: Vec<(String, AttentionTarg
         let clicks: Vec<_> = panel.top.iter().map(|item| remote.is_none().then(|| wire(HealthAct::Session(item.name.clone()))).flatten()).collect();
         out.push(top_block(&panel.top, clicks));
     }
+    out.extend(machines);
     if health.warn > 0 {
         let text = if health.warn == 1 { tr("status_pulse_soft_one") } else { tr("status_pulse_soft_many").replace("{n}", &health.warn.to_string()) };
         let soft = div().id("health-soft").flex().items_center().gap(px(6.)).cursor_pointer().role(Role::Button).text_size(px(11.5))
@@ -522,15 +525,18 @@ impl Hangar {
             let body = match self.status_peer_reading(id, false) {
                 (_, Some(snapshot)) => {
                     let (panel, (items, uptime)) = (pulse::panel(snapshot), serious(snapshot));
-                    self.health_up(panel, items, uptime, Some(label), cx)
+                    self.health_up(panel, items, uptime, Some(label), None, cx)
                 }
-                (Reach::Unreachable, _) => self.health_peer_failed(id, label, self.status_peer_up(id), cx),
+                (reach @ (Reach::Failed | Reach::Unreachable), _) => self.health_peer_failed(id, label, reach == Reach::Failed, cx),
                 _ => vec![popup::skeleton("health", 3).into_any_element()],
             };
             (body, false)
         } else if let Some(snapshot) = self.status_snapshot() {
             let (panel, (items, uptime)) = (pulse::panel(snapshot), serious(snapshot));
-            (self.health_up(panel, items, uptime, None, cx), false)
+            // Uma máquina só, sem trilho: as pílulas de antes, com o estado e a latência de cada uma.
+            let machines = if rail.is_empty() { pills(&pulse::pills(snapshot), false, wave) } else { None };
+            let pulsing = wave.is_some() && machines.is_some();
+            (self.health_up(panel, items, uptime, None, machines, cx), pulsing)
         } else {
             (self.health_waiting(cx), false)
         };
@@ -542,14 +548,14 @@ impl Hangar {
 
     /// O trilho: uma máquina por linha, com os anéis e o nome; clicar troca o popover para ela.
     fn health_rail_view(&self, rail: &[RailItem], pick: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
-        rail_column(rail.iter().enumerate().map(|(i, item)| {
+        popup::anchor(rail_column(rail.iter().enumerate().map(|(i, item)| {
             let id = (!item.this).then(|| item.id.clone());
             rail_item(i, item, picked(item, pick), false).on_click(cx.listener(move |this, _, _, cx| {
                 this.status_feed.peers.selected = id.clone();
                 match &id { Some(id) => this.status_peer_now(id, false), None => this.status_peers_poll() }
                 this.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx);
             }))
-        })).into_any_element()
+        })), HEALTH_MACHINES).into_any_element()
     }
 
     /// Os chips das máquinas no alto da página Status: os mesmos anéis e número do trilho; escolhem a máquina da página.
@@ -571,7 +577,8 @@ impl Hangar {
     fn health_peer_failed(&self, id: &str, label: String, retry: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let id = id.to_owned();
         let center = chrome::small_icon(IconName::Clock, 16., theme::muted()).into_any_element();
-        let mut out = vec![head(score(1., theme::faint(), center), label, tr("status_peer_no_answer"))];
+        let sub = if retry { tr("status_peer_no_answer") } else { tr("status_peer_down") };
+        let mut out = vec![head(score(1., theme::faint(), center), label, sub)];
         if retry {
             out.push(div().flex().justify_end().child(Button::new("health-peer-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -584,8 +591,8 @@ impl Hangar {
 
     /// `remote`: o nome da outra máquina mostrada; sem as ações deste servidor e sem abrir as sessões dela.
     fn health_up(&self, panel: pulse::Panel, items: Vec<(String, AttentionTarget)>, uptime: Option<String>, remote: Option<String>,
-        cx: &mut Context<Self>) -> Vec<AnyElement> {
-        health_body(panel, items, uptime, remote, cx.reduce_motion(), ["health-tile-memory", "health-tile-cpu"], |act| {
+        machines: Option<AnyElement>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        health_body(panel, items, uptime, remote, cx.reduce_motion(), ["health-tile-memory", "health-tile-cpu"], machines, |act| {
             let click: HealthClick = match act {
                 HealthAct::See(target) => Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.health_open_status(Some(target), window, cx))),
                 HealthAct::Soft | HealthAct::Open => Box::new(cx.listener(|this, _: &ClickEvent, window, cx| this.health_open_status(None, window, cx))),

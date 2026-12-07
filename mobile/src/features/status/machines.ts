@@ -1,4 +1,5 @@
 import { healthOf, peerSnap, railMachines, statusBands, type PeerState, type StatusGlow, type StatusHealth, type StatusSnapshot } from '@hangar/core';
+import { useMemo, useRef } from 'react';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 export interface RailItem {
@@ -18,18 +19,28 @@ export interface RailItem {
   bad: number;
 }
 
-export function railItems(local: StatusSnapshot, peers: Record<string, PeerState>, now = Date.now()): RailItem[] | null {
+/** Mesma máquina, mesmo retrato e mesmo estado: a linha de antes serve. */
+const sameRow = (a: RailItem, b: Omit<RailItem, 'bands' | 'bad'>) => a.id === b.id && a.label === b.label && a.local === b.local
+  && a.unreachable === b.unreachable && a.failed === b.failed && a.snap === b.snap;
+
+/** `prev`: a lista anterior; a linha que não mudou mantém o mesmo objeto, e o botão em `memo` não redesenha. */
+export function railItems(local: StatusSnapshot, peers: Record<string, PeerState>, now = Date.now(), prev?: RailItem[] | null): RailItem[] | null {
   const list = railMachines(local);
   if (!list) return null;
   return list.map((mc) => {
     const unreachable = !mc.this_machine && mc.state !== 'ok';
     const snap = mc.this_machine ? local : unreachable ? undefined : peerSnap(peers[mc.id], now);
-    return {
-      id: mc.id, label: mc.label, local: mc.this_machine, unreachable,
-      failed: !unreachable && !snap && !!peers[mc.id]?.failure,
-      snap, bands: snap ? statusBands(snap) : null, bad: snap ? healthOf(snap).bad : 0,
-    };
+    const row = { id: mc.id, label: mc.label, local: mc.this_machine, unreachable, failed: !unreachable && !snap && !!peers[mc.id]?.failure, snap };
+    const before = prev?.find((it) => it.id === mc.id);
+    if (before && sameRow(before, row)) return before;
+    return { ...row, bands: snap ? statusBands(snap) : null, bad: snap ? healthOf(snap).bad : 0 };
   });
+}
+
+/** `railItems` recalculado só com retrato novo, daqui ou de fora, guardando as linhas que não mudaram. */
+export function useRailItems(local: StatusSnapshot | undefined, peers: Record<string, PeerState>): RailItem[] | null {
+  const prev = useRef<RailItem[] | null>(null);
+  return useMemo(() => (prev.current = local ? railItems(local, peers, Date.now(), prev.current) : null), [local, peers]);
 }
 
 /** Problemas sérios das outras máquinas com retrato válido: somam ao número do ícone. */

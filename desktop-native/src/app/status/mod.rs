@@ -272,8 +272,9 @@ impl Hangar {
                 page.view.set(Ok(blocks));
                 page.detail = None;
             }
-            (pulse::Reach::Unreachable, _) => {
-                page.view.set(Err(model::fill(tr("status_peer_failed"), &[("machine", &label)])));
+            (reach @ (pulse::Reach::Failed | pulse::Reach::Unreachable), _) => {
+                let key = if reach == pulse::Reach::Failed { "status_peer_failed" } else { "status_peer_down_page" };
+                page.view.set(Err(model::fill(tr(key), &[("machine", &label)])));
                 // Fora do ar na lista desta não houve pedido: sem detalhe técnico.
                 page.detail = error.map(|e| format!("GET /api/status/peer/{id} · {} · {}",
                     e.status.map_or_else(|| "—".to_owned(), |code| code.to_string()), e.detail));

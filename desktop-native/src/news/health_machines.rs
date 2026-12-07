@@ -74,7 +74,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let shown = machines[f.pick].as_ref().unwrap_or(local);
     let remote = (f.pick != 0).then(|| items[f.pick].label.clone());
     let (alerts, uptime) = parts::serious(shown);
-    let body = parts::health_body(parts::panel(shown), alerts, uptime, remote, still, ["news-health-tile-memory", "news-health-tile-cpu"], |_| None);
+    let body = parts::health_body(parts::panel(shown), alerts, uptime, remote, still, ["news-health-tile-memory", "news-health-tile-cpu"], None, |_| None);
     let popover = div().w(px(parts::HEALTH_WIDE_WIDTH)).max_w_full().child(chrome::popover(div().flex().child(rail)
         .child(div().flex_1().min_w_0().p(px(16.)).flex().flex_col().gap(px(12.)).children(body)).into_any_element(), false));
     div().id("news-health-machines").relative().w(width).p(px(14.)).rounded(px(9.)).border_1()

@@ -10,7 +10,7 @@ import { RADIUS, SPACE } from '../../theme/scale';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
 import { bandsOf, healthTitle } from './format';
 import { usePeerStatus, useStatus } from './useStatus';
-import { mergedHealth, railItems } from './machines';
+import { mergedHealth, useRailItems } from './machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Carregado na primeira abertura: o painel (e o teclado do AnchoredPanel) só nasce quando alguém o pede.
@@ -61,7 +61,7 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const ids = useMemo(() => peerIds(machines), [machines]);
   const { peers, reload } = usePeerStatus(server, ids, { light: true, every: open ? 10_000 : 25_000, active: !covered && !!live && !!snap });
   // Recalculado só com retrato novo, daqui ou de fora: o vencimento dos 90 s anda junto com as releituras.
-  const items = useMemo(() => (snap ? railItems(snap, peers) : null), [snap, peers]);
+  const items = useRailItems(snap, peers);
   const bands = snap && !down ? bandsOf(snap) : null;
   // Com problema noutra máquina, o leitor de tela diz em qual.
   const { badge, glow, where } = mergedHealth(health, items, down);
