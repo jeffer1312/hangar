@@ -103,6 +103,8 @@ export default function ScheduledTasks() {
     const reload = async () => {
       const opened = editor;
       const fresh = await getScheduledTasks(editorServer);
+      // Leitura da lista ainda em voo é mais velha que esta: não cobre o que o editor acabou de ler.
+      generations.current[editorServer.id] = (generations.current[editorServer.id] ?? 0) + 1;
       install(editorServer.id, fresh);
       const task = fresh.tasks.find((t) => t.id === opened.task?.id);
       setEditor((cur) => (cur === opened ? (task ? { task, serverId: opened.serverId } : null) : cur));

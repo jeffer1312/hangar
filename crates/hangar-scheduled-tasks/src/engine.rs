@@ -68,7 +68,9 @@ impl Engine {
     async fn publish_change(&self) {
         self.changed.notify_one();
         // Leitura que falha deixa a lista anterior: a próxima mudança relê.
-        let _ = self.list().await;
+        if let Err(error) = self.list().await {
+            tracing::warn!(code = error.code, "lista de tarefas agendadas não relida após mudança");
+        }
     }
     pub async fn list(&self) -> Result<Vec<Task>, Error> {
         let ticket = self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
