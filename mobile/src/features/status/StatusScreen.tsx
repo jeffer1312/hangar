@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Platform, ScrollView, Text, View, useWindowDimensions, type LayoutChangeEvent } from 'react-native';
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useHeaderHeight } from 'expo-router/react-navigation';
@@ -16,7 +16,7 @@ import { CpuLiveCard, DaysCard, dayStartOf, HangarPartsCard, HealthCard, HostCar
   SessionsCard, SessionsKindCard, SessionTableCard, SlowCard, type Place } from './StatusBlocks';
 import { bandsOf, duration, memoryGroups } from './format';
 import { usePeerStatus, useStatus, type StatusFailure } from './useStatus';
-import { peerIds, peerSnap, railItems, railMachines } from './machines';
+import { peerIds, railItems, railMachines } from './machines';
 import { MachineChips } from './MachineRail';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -28,30 +28,33 @@ export default function StatusScreen() {
   // A conexão só fica aberta com a tela em foco.
   const [focused, setFocused] = useState(false);
   useFocusEffect(useCallback(() => { setFocused(true); return () => setFocused(false); }, []));
-  const { view, retry, serverId, server } = useStatus('screen', focused);
+  // A máquina mostrada vem do pedido (`machine`): o painel do ícone abre direto nela, e as pílulas só trocam o pedido.
+  const { machine } = useLocalSearchParams<{ machine?: string }>();
+  // Com outra máquina na tela, a daqui só alimenta a pílula: basta o retrato leve.
+  const { view, retry, serverId, server } = useStatus(machine ? 'icon' : 'screen', focused);
   const c = useSettingsColors();
   const { theme } = useUnistyles();
   const router = useRouter();
   const scroll = useRef<ScrollView | null>(null);
-  // A máquina mostrada vem do pedido (`machine`): o painel do ícone abre direto nela, e as pílulas só trocam o pedido.
-  const { machine } = useLocalSearchParams<{ machine?: string }>();
   const snap = view.kind === 'ok' ? view.snap : undefined;
   const chosen = railMachines(snap)?.find((mc) => mc.id === machine && !mc.this_machine);
+  const machines = snap?.machines;
+  const others = useMemo(() => peerIds(machines).filter((id) => id !== chosen?.id), [machines, chosen?.id]);
+  const full = useMemo(() => (chosen?.state === 'ok' ? [chosen.id] : []), [chosen?.state, chosen?.id]);
   // As pílulas leem as outras leves a cada 30 s; a escolhida vem completa a cada 5 s.
-  const { peers: light } = usePeerStatus(server, peerIds(snap).filter((id) => id !== chosen?.id), { light: true, every: 30_000, active: focused });
-  const { peers: full, reload } = usePeerStatus(server, chosen?.state === 'ok' ? [chosen.id] : [], { light: false, every: 5_000, active: focused });
-  const items = snap ? railItems(snap, chosen ? { ...light, [chosen.id]: full[chosen.id] } : light) : null;
+  const { peers: light } = usePeerStatus(server, others, { light: true, every: 30_000, active: focused });
+  const { peers: fullPeers, reload } = usePeerStatus(server, full, { light: false, every: 5_000, active: focused });
+  const items = useMemo(() => (snap ? railItems(snap, { ...light, ...fullPeers }) : null), [snap, light, fullPeers]);
   const remote = chosen ? items?.find((it) => it.id === chosen.id) : undefined;
   const local = items?.find((it) => it.local);
   const localId = local?.id;
   const select = useCallback((id: string) => router.setParams({ machine: id === localId ? undefined : id }), [router, localId]);
-  const remoteSnap = remote ? peerSnap(full[remote.id], Date.now()) : undefined;
   return <Pagina scrollRef={scroll}>
     <Stack.Screen options={{ title: m.status_title() }} />
     {view.kind === 'none' ? <InfoNotice text={m.maquinas_vazio()} /> : <>
       {items && local ? <MachineChips items={items} selected={remote?.id ?? local.id} onSelect={select} /> : null}
       <Text numberOfLines={1} style={{ color: c.faint, fontSize: theme.base.text.xs, marginBottom: -SPACE[2] }}>{remote?.label ?? view.label}</Text>
-      {remote ? remoteSnap ? <Body key={remote.id} snap={remoteSnap} scroll={scroll} machine={remote.label} />
+      {remote ? remote.snap ? <Body key={remote.id} snap={remote.snap} scroll={scroll} machine={remote.label} />
         : remote.unreachable ? <Unreachable label={remote.label} onRetry={remote.down ? undefined : () => reload(remote.id)} /> : <Loading />
         : view.kind === 'loading' ? <Loading /> : view.kind === 'down' ? <Down label={view.label} since={view.since} onRetry={retry} />
         : view.kind === 'error' ? <Failed label={view.label} failure={view.failure} onRetry={retry} /> : <Body key="local" snap={view.snap} scroll={scroll} serverId={serverId} />}

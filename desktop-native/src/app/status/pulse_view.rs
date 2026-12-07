@@ -11,7 +11,6 @@ use super::*;
 use super::agent_view::fix_button;
 use super::down::{silent_for, start_button};
 use super::model;
-use super::peers::Reading;
 use super::pulse::{self, Badge, Glow, RailItem, Reach, Tile, Top};
 use super::super::settings::Page;
 use super::super::sidebar::Target;
@@ -181,19 +180,24 @@ fn glow_color(glow: Glow) -> Hsla {
 /// marca. O ícone da barra e a animação da novidade desenham por aqui.
 pub(crate) fn health_glyph(side: f32, glow: Glow, memory: &[f32], cpu: &[f32]) -> Div {
     let glow = glow_color(glow);
-    let (memory, cpu) = (arcs(memory), arcs(cpu));
     let (stroke, outer, inner, inset) = (side * 0.074, side * 0.968, side * 0.726, side * 0.1);
+    let (memory, cpu) = (arcs(memory), arcs(cpu));
     div().relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
         // O brilho do mock (`filter: blur(10px)`, opacidade .55): só a sombra de um círculo sem fundo. A sombra do GPUI
         // usa metade do raio como desvio, então o dobro do blur do CSS; mais apertado, o brilho vira um disco que cobre os anéis.
         .child(div().absolute().left(px(inset)).top(px(inset)).size(px(side - 2. * inset)).rounded_full()
             .shadow(vec![BoxShadow { color: glow.opacity(0.5), offset: point(px(0.), px(0.)), blur_radius: px(side * 0.53),
                 spread_radius: px(0.), inset: false }]))
-        .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
-            chrome::paint_ring_on(bounds, outer, stroke, band_track(), &memory, window);
-            chrome::paint_ring_on(bounds, inner, stroke, band_track(), &cpu, window);
-        }).absolute().inset_0())
+        .child(rings(memory, cpu, outer, inner, stroke))
         .child(chrome::hangar_mark(side * 0.47, theme::text()))
+}
+
+/// Os dois anéis das faixas, a memória por fora e a CPU por dentro, sobre a caixa inteira de quem os leva.
+fn rings(memory: Vec<(f32, f32, Hsla)>, cpu: Vec<(f32, f32, Hsla)>, outer: f32, inner: f32, stroke: f32) -> impl IntoElement {
+    canvas(|_, _, _| (), move |bounds, _, window, _| {
+        chrome::paint_ring_on(bounds, outer, stroke, band_track(), &memory, window);
+        chrome::paint_ring_on(bounds, inner, stroke, band_track(), &cpu, window);
+    }).absolute().inset_0()
 }
 
 fn bad_text(n: usize) -> String {
@@ -231,8 +235,10 @@ fn alert(text: String, action: Option<Stateful<Div>>) -> AnyElement {
         .into_any_element()
 }
 
-/// A largura do trilho das máquinas à esquerda do popover; o popover cresce o mesmo tanto.
-pub(crate) const RAIL_WIDTH: f32 = 64.;
+/// A largura do trilho das máquinas à esquerda do popover.
+const RAIL_WIDTH: f32 = 64.;
+/// O popover de saúde com o trilho: a largura dos outros (`chrome::popover`) mais a do trilho.
+pub(crate) const HEALTH_WIDE_WIDTH: f32 = 380. + RAIL_WIDTH;
 
 fn bad_at(n: usize, machine: &str) -> String {
     let text = if n == 1 { tr("status_pulse_bad_at_one") } else { tr("status_pulse_bad_at_many").replace("{n}", &n.to_string()) };
@@ -255,10 +261,7 @@ fn machine_rings(item: &RailItem, side: f32) -> Div {
     let (stroke, outer, inner) = (side * 0.08, side * 0.9, side * 0.63);
     let count = match item.icon.badge { Badge::Count(n) => Some(n), _ => None };
     div().relative().size(px(side)).flex_shrink_0().when(item.reach == Reach::Unreachable, |el| el.opacity(0.45))
-        .child(canvas(|_, _, _| (), move |bounds, _, window, _| {
-            chrome::paint_ring_on(bounds, outer, stroke, band_track(), &memory, window);
-            chrome::paint_ring_on(bounds, inner, stroke, band_track(), &cpu, window);
-        }).absolute().inset_0())
+        .child(rings(memory, cpu, outer, inner, stroke))
         .children(count.map(|n| div().absolute().top(px(-4.)).right(px(-7.)).min_w(px(15.)).h(px(15.)).px(px(3.)).rounded(px(8.))
             .bg(theme::danger()).border_1().border_color(theme::background()).flex().items_center().justify_center()
             .text_size(px(9.)).font_weight(FontWeight::BOLD).text_color(on_danger()).child(n.to_string())))
@@ -309,17 +312,25 @@ pub(crate) fn rail_column(items: impl IntoIterator<Item = Stateful<Div>>) -> Sta
         .children(items)
 }
 
-/// Uma máquina do trilho: os anéis, o nome embaixo e o realce da escolhida; o clique é de quem usa.
-pub(crate) fn rail_item(i: usize, item: &RailItem, on: bool) -> Stateful<Div> {
+/// Uma máquina: no trilho, os anéis com o nome embaixo; `chip`, a pílula do alto da página Status, com o nome ao lado.
+/// O realce marca a escolhida; o clique é de quem usa.
+pub(crate) fn rail_item(i: usize, item: &RailItem, on: bool, chip: bool) -> Stateful<Div> {
     let text = machine_text(item);
     let tip = text.clone();
-    div().id(SharedString::from(format!("health-rail-{i}"))).relative().w_full().flex().flex_col().items_center().gap(px(3.)).px(px(4.)).py(px(6.))
-        .rounded(px(8.)).cursor_pointer().role(Role::Tab).aria_selected(on).aria_label(text)
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .map(|el| if on { el.bg(theme::accent().opacity(0.2)) } else { el.hover(|el| el.bg(theme::hover())) })
-        .child(machine_rings(item, 26.))
-        .child(div().w_full().truncate().text_center().text_size(px(9.5)).text_color(if on { theme::text() } else { theme::muted() })
-            .child(item.label.clone()))
+    let id = if chip { format!("status-machine-chip-{i}") } else { format!("health-rail-{i}") };
+    let el = div().id(SharedString::from(id)).relative().cursor_pointer().role(Role::Tab).aria_selected(on).aria_label(text)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
+    let (el, label) = if chip {
+        (el.flex().items_center().gap(px(8.)).pl(px(6.)).pr(px(12.)).py(px(5.)).rounded_full().border_1()
+            .map(|el| if on { el.bg(theme::accent().opacity(0.2)).border_color(theme::accent().opacity(0.5)) }
+                else { el.bg(theme::inset()).border_color(theme::border()).hover(|el| el.bg(theme::hover())) })
+            .child(machine_rings(item, 22.)), div().max_w(px(160.)).truncate().text_size(px(12.5)))
+    } else {
+        (el.w_full().flex().flex_col().items_center().gap(px(3.)).px(px(4.)).py(px(6.)).rounded(px(8.))
+            .map(|el| if on { el.bg(theme::accent().opacity(0.2)) } else { el.hover(|el| el.bg(theme::hover())) })
+            .child(machine_rings(item, 26.)), div().w_full().truncate().text_center().text_size(px(9.5)))
+    };
+    el.child(label.text_color(if on { theme::text() } else { theme::muted() }).child(item.label.clone()))
 }
 
 /// O que um clique do corpo do popover faz; quem desenha só para ver (a animação da novidade) não liga nada.
@@ -411,7 +422,8 @@ impl Hangar {
     /// A marca do Hangar viva: anel de fora a memória do PC, de dentro a CPU, nas três faixas; brilho no estado e o selo com
     /// os problemas sérios. `anchored`: esta é a cópia à vista (na troca de forma da barra as duas desenham).
     pub(in crate::app) fn render_health_icon(&self, side: f32, anchored: bool, cx: &mut Context<Self>) -> AnyElement {
-        let (model, remote) = self.health_icon();
+        let health = self.health_icon();
+        let model = health.icon;
         let still = cx.reduce_motion();
         let (scale, growing) = icon_scale(still);
         // O ícone cresce por dentro e a margem negativa segura o lugar dele na barra.
@@ -426,11 +438,11 @@ impl Hangar {
         let label = match model.badge {
             Badge::None => title,
             Badge::Down => format!("{title}: {}", tr("status_pulse_down_title")),
-            Badge::Count(n) if remote.is_empty() => format!("{title}: {}", bad_text(n)),
+            Badge::Count(n) if health.remote.is_empty() => format!("{title}: {}", bad_text(n)),
             // Onde estão: os desta máquina primeiro, depois os de cada outra pelo nome.
-            Badge::Count(n) => {
-                let mine = n.saturating_sub(remote.iter().map(|(_, n)| n).sum());
-                let parts: Vec<String> = (mine > 0).then(|| bad_text(mine)).into_iter().chain(remote.iter().map(|(machine, n)| bad_at(*n, machine))).collect();
+            Badge::Count(_) => {
+                let mine = match health.local.badge { Badge::Count(n) => Some(bad_text(n)), _ => None };
+                let parts: Vec<String> = mine.into_iter().chain(health.remote.iter().map(|(machine, n)| bad_at(*n, machine))).collect();
                 format!("{title}: {}", parts.join(" · "))
             }
         };
@@ -478,19 +490,19 @@ impl Hangar {
         let still = cx.reduce_motion() || !window.is_window_active();
         let wave = (!still).then(|| phase(MACHINE_PULSE));
         let down = self.server_down();
-        let rail = if down { Vec::new() } else { self.health_rail() };
+        let rail = if down { Vec::new() } else { self.health_rail().to_vec() };
         let pick = self.status_feed.peers.selected.clone().filter(|id| rail.iter().any(|item| !item.this && item.id == *id));
         let (body, animate) = if down {
             (self.health_down(wave, cx), wave.is_some())
         } else if let Some(id) = pick.as_deref() {
             let label = self.status_peer_label(id);
             let body = match self.status_feed.peers.reading(id, Instant::now()) {
-                Reading::Ready(snapshot) => {
+                (_, Some(snapshot)) => {
                     let (panel, (items, uptime)) = (pulse::panel(snapshot), serious(snapshot));
                     self.health_up(panel, items, uptime, Some(label), cx)
                 }
-                Reading::Loading => vec![popup::skeleton("health", 3).into_any_element()],
-                Reading::Failed => self.health_peer_failed(id, label, cx),
+                (Reach::Unreachable, _) => self.health_peer_failed(id, label, cx),
+                _ => vec![popup::skeleton("health", 3).into_any_element()],
             };
             (body, false)
         } else if let Some(snapshot) = self.status_snapshot() {
@@ -509,10 +521,9 @@ impl Hangar {
     fn health_rail_view(&self, rail: &[RailItem], pick: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         rail_column(rail.iter().enumerate().map(|(i, item)| {
             let id = (!item.this).then(|| item.id.clone());
-            rail_item(i, item, picked(item, pick)).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(id) = &id { this.status_feed.peers.soon(id, false); }
+            rail_item(i, item, picked(item, pick), false).on_click(cx.listener(move |this, _, _, cx| {
                 this.status_feed.peers.selected = id.clone();
-                this.status_peers_poll();
+                match &id { Some(id) => this.status_peer_now(id, false), None => this.status_peers_poll() }
                 this.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx);
             }))
         })).into_any_element()
@@ -525,19 +536,9 @@ impl Hangar {
         let pick = self.status_feed.peers.page.clone();
         Some(div().id("status-machine-chips").flex().flex_wrap().gap(px(8.)).role(Role::TabList).aria_label(tr("status_machines_title"))
             .children(rail.iter().enumerate().map(|(i, item)| {
-                let on = picked(item, pick.as_deref());
-                let text = machine_text(item);
-                let tip = text.clone();
                 let id = (!item.this).then(|| item.id.clone());
-                div().id(SharedString::from(format!("status-machine-chip-{i}"))).flex().items_center().gap(px(8.)).pl(px(6.)).pr(px(12.)).py(px(5.))
-                    .rounded_full().border_1().cursor_pointer().role(Role::Tab).aria_selected(on).aria_label(text)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .map(|el| if on { el.bg(theme::accent().opacity(0.2)).border_color(theme::accent().opacity(0.5)) }
-                        else { el.bg(theme::inset()).border_color(theme::border()).hover(|el| el.bg(theme::hover())) })
-                    .child(machine_rings(item, 22.))
-                    .child(div().max_w(px(160.)).truncate().text_size(px(12.5)).text_color(if on { theme::text() } else { theme::muted() })
-                        .child(item.label.clone()))
-                    .on_click(cx.listener(move |this, _, _, cx| this.status_page_pick(id.clone(), cx)))
+                rail_item(i, item, picked(item, pick.as_deref()), true)
+                    .on_click(cx.listener(move |this, _, _, cx| this.status_page_pick(id.clone(), false, cx)))
             }))
             .into_any_element())
     }
@@ -548,8 +549,7 @@ impl Hangar {
         vec![head(score(1., theme::danger(), div().child("!").into_any_element()), label, tr("status_peer_no_answer")),
             div().flex().justify_end().child(Button::new("health-peer-retry").outline().small().icon(IconName::RotateCw).label(tr("status_retry"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.status_feed.peers.soon(&id, true);
-                    this.status_peers_poll();
+                    this.status_peer_now(&id, true);
                     this.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx);
                 }))).into_any_element()]
     }
@@ -618,7 +618,7 @@ impl Hangar {
         let pick = self.status_feed.peers.selected.clone();
         self.close_popups();
         self.open_settings(Page::Status, window, cx);
-        if pick.is_some() { self.status_page_pick(pick, cx); }
+        if pick.is_some() { self.status_page_pick(pick, false, cx); }
         if let Some(target) = target { self.status_jump(target, cx); }
     }
 

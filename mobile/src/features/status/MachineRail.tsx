@@ -1,16 +1,17 @@
 import { memo } from 'react';
 import { Pressable, ScrollView, Text, View } from 'react-native';
-import Svg from 'react-native-svg';
 import { useUnistyles } from 'react-native-unistyles';
 import { haptic } from '../../ui/haptics';
 import { useSettingsColors, withAlpha } from '../config/colors';
-import { INK, RADIUS, SPACE } from '../../theme/scale';
-import { RingArcs, bandParts, useBandColors } from './StatusParts';
+import { RADIUS, SPACE } from '../../theme/scale';
+import { HealthGlyph, type GlyphDims } from './StatusParts';
 import type { RailItem } from './machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const RING = 26;
 const RAIL_WIDTH = 64;
+const DIMS: GlyphDims = { size: RING, glow: 0, blur: 0, outer: 10.7, inner: 7.2, stroke: 2.1, mark: 0,
+  badge: { top: -SPACE[1], right: -SPACE[2], side: 16, text: 'xxxs' } };
 
 /** O nome falado da máquina: fora do ar ou com os problemas sérios dela. */
 export function machineLabel(it: RailItem): string {
@@ -21,17 +22,8 @@ export function machineLabel(it: RailItem): string {
 
 /** Os dois anéis do ícone em miniatura (fora memória, dentro CPU) e o número vermelho; fora do ar, apagados e vazios. */
 function MiniRings({ item }: { item: RailItem }) {
-  const { theme } = useUnistyles();
-  const colors = useBandColors();
   return <View style={{ width: RING, height: RING, opacity: item.unreachable ? 0.45 : 1 }}>
-    <Svg width={RING} height={RING}>
-      <RingArcs cx={RING / 2} r={10.7} width={2.1} parts={bandParts(item.bands?.mem, colors)} />
-      <RingArcs cx={RING / 2} r={7.2} width={2.1} parts={bandParts(item.bands?.cpu, colors)} />
-    </Svg>
-    {item.bad > 0 ? <View style={{ position: 'absolute', top: -SPACE[1], right: -SPACE[2], minWidth: 16, height: 16, paddingHorizontal: SPACE[0.5],
-      borderRadius: RADIUS.full, alignItems: 'center', justifyContent: 'center', backgroundColor: theme.tokens.status.error }}>
-      <Text style={{ color: INK.onAccent, fontSize: theme.base.text.xxxs, fontWeight: theme.base.weight.bold }}>{String(item.bad)}</Text>
-    </View> : null}
+    <HealthGlyph dims={DIMS} glow={null} bands={item.bands} badge={item.bad > 0 ? String(item.bad) : null} mark={false} />
   </View>;
 }
 

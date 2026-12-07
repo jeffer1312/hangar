@@ -16,8 +16,6 @@ const BACK_POINT: f32 = 4.6;
 const BACK: f32 = 5.4;
 /// A memória usada desta máquina, da outra (o problema sério, acima de 93 %) e da terceira.
 const MEMORY: [f64; 3] = [58., 94., 71.];
-/// Largura do popover com o trilho, como no app.
-const POPOVER: f32 = 380. + 64.;
 /// Altura fixa: o cartão não pula quando o corpo troca de máquina.
 const STAGE_HEIGHT: f32 = 520.;
 
@@ -68,7 +66,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         _ => (parts::Reach::Ready, machines[2].as_ref()),
     });
     let rail = parts::rail_column(items.iter().enumerate().map(|(i, item)| {
-        parts::rail_item(i, item, i == f.pick).tab_stop(false)
+        parts::rail_item(i, item, i == f.pick, false).tab_stop(false)
             .when(f.pointer == Some(i) && i != f.pick, |el| el.bg(theme::hover()))
             .when(f.pointer == Some(i), |el| el.child(chrome::small_icon(IconName::MousePointerClick, 16., theme::text())
                 .absolute().left(px(30.)).top(px(24.))))
@@ -77,7 +75,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let remote = (f.pick != 0).then(|| items[f.pick].label.clone());
     let (alerts, uptime) = parts::serious(shown);
     let body = parts::health_body(parts::panel(shown), alerts, uptime, remote, still, ["news-health-tile-memory", "news-health-tile-cpu"], |_| None);
-    let popover = div().w(px(POPOVER)).max_w_full().child(chrome::popover(div().flex().child(rail)
+    let popover = div().w(px(parts::HEALTH_WIDE_WIDTH)).max_w_full().child(chrome::popover(div().flex().child(rail)
         .child(div().flex_1().min_w_0().p(px(16.)).flex().flex_col().gap(px(12.)).children(body)).into_any_element(), false));
     div().id("news-health-machines").relative().w(width).p(px(14.)).rounded(px(9.)).border_1()
         .border_color(theme::border().alpha(0.06)).overflow_hidden().text_color(theme::text())

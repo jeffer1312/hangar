@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { StatusMachine, StatusSnapshot } from '@hangar/core';
-import { PEER_STALE_MS, peerIds, railItems, railMachines, remoteBad } from './machines';
+import * as m from '@hangar/core/src/paraglide/messages';
+import { healthOf } from '@hangar/core';
+import { PEER_STALE_MS, mergedHealth, peerIds, railItems, railMachines, remoteBad } from './machines';
 
 const NOW = 1_000_000_000;
 const machine = (id: string, extra: Partial<StatusMachine> = {}): StatusMachine =>
@@ -23,7 +25,7 @@ describe('trilho de máquinas', () => {
 
   it('pula "app:" e lê só as outras de pé', () => {
     expect(railMachines(local)!.map((mc) => mc.id)).toEqual(['pc', 'note', 'vps']);
-    expect(peerIds(local)).toEqual(['note']);
+    expect(peerIds(local.machines)).toEqual(['note']);
   });
 
   it('itens: a daqui pelo retrato local, a outra pelo dela, a fora apagada', () => {
@@ -51,5 +53,15 @@ describe('trilho de máquinas', () => {
   it('falha com retrato ainda válido segue mostrando o retrato', () => {
     const items = railItems(local, { note: { snap: snap({ attention: [bad()] }), at: NOW - 1000, failure: { detail: '502' } } }, NOW)!;
     expect(items[1]).toMatchObject({ bad: 1, unreachable: false });
+  });
+
+  it('ícone: soma, brilho vermelho e onde estão os problemas', () => {
+    const items = railItems(local, { note: { snap: snap({ attention: [bad(), bad()] }), at: NOW } }, NOW);
+    const health = healthOf(local);
+    expect(mergedHealth(health, items, false)).toEqual({ badge: '3', glow: 'bad',
+      where: `${m.mobile_status_bad_at_one({ name: 'PC' })}, ${m.mobile_status_bad_at({ count: '2', name: 'NOTE' })}` });
+    // Sem problema fora daqui: o de sempre, sem dizer onde.
+    expect(mergedHealth(healthOf(snap()), railItems(local, {}, NOW), false)).toEqual({ badge: null, glow: 'ok', where: '' });
+    expect(mergedHealth(health, items, true).badge).toBe('!');
   });
 });

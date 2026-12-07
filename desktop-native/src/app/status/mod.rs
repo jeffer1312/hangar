@@ -18,13 +18,13 @@ pub(crate) mod parts {
     pub(crate) use super::down::{down_head, silent_for, start_button};
     pub(crate) use super::model::{Block, Pc, view_model};
     pub(crate) use super::pulse::{Badge, Glow, Reach, icon, panel, rail};
-    pub(crate) use super::pulse_view::{health_body, health_glyph, rail_column, rail_item, serious};
+    pub(crate) use super::pulse_view::{HEALTH_WIDE_WIDTH, health_body, health_glyph, rail_column, rail_item, serious};
     pub(crate) use super::view::{health_card, status_days, status_hangar_parts};
 }
 
 use hangar_api::status::{AttentionTarget, StatusSnapshot};
 
-pub(super) use pulse_view::RAIL_WIDTH;
+pub(super) use pulse_view::HEALTH_WIDE_WIDTH;
 
 use super::*;
 use super::device::{DeviceReply, Remote};
@@ -63,6 +63,8 @@ pub(super) struct StatusFeed {
     drawn: Option<pulse::Icon>,
     /// Os retratos das outras máquinas, pedidos por este servidor; saem com ele.
     peers: peers::Peers,
+    /// O trilho das máquinas, remontado a cada retrato; quem desenha só o lê.
+    rail: Vec<pulse::RailItem>,
 }
 
 impl Drop for StatusFeed {
@@ -204,7 +206,7 @@ impl Hangar {
             FeedAction::Stop => self.status_feed.stop(),
             FeedAction::Keep => {}
         }
-        self.status_peers_ensure(wanted);
+        self.status_peers_ensure();
     }
 
     /// Conexão nova (outro servidor, o mesmo religado ou nenhum): nada do anterior fica.
@@ -259,38 +261,33 @@ impl Hangar {
         let peers = &self.status_feed.peers;
         let page = &mut self.device.status;
         match peers.reading(id, std::time::Instant::now()) {
-            peers::Reading::Ready(snapshot) => {
+            (_, Some(snapshot)) => {
                 let blocks = model::view_model(snapshot);
                 page.rings.aim(model::ring_values(&blocks));
                 page.view.set(Ok(blocks));
                 page.detail = None;
             }
-            peers::Reading::Failed => {
+            (pulse::Reach::Unreachable, _) => {
                 let error = peers.error(id);
                 let code = error.and_then(|e| e.status).map_or_else(|| "—".to_owned(), |code| code.to_string());
                 page.view.set(Err(model::fill(tr("status_peer_failed"), &[("machine", &label)])));
                 page.detail = Some(format!("GET /api/status/peer/{id} · {code} · {}", error.map_or("", |e| e.detail.as_str())));
             }
-            peers::Reading::Loading => { page.view.reset(); page.view.loading = true; page.detail = None; }
+            _ => { page.view.reset(); page.view.loading = true; page.detail = None; }
         }
     }
 
-    /// Troca a máquina da página; a outra é pedida já, completa.
-    fn status_page_pick(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        if let Some(id) = &id { self.status_feed.peers.soon(id, false); }
-        self.status_feed.peers.page = id;
-        self.status_peers_poll();
+    /// Troca a máquina da página; a outra é pedida já, completa. `retry`: o tentar de novo, que volta ao carregando.
+    fn status_page_pick(&mut self, id: Option<String>, retry: bool, cx: &mut Context<Self>) {
+        self.status_feed.peers.page = id.clone();
+        if let Some(id) = &id { self.status_peer_now(id, retry); }
         self.status_page_sync(cx);
         cx.notify();
     }
 
     fn status_retry(&mut self, cx: &mut Context<Self>) {
         if let Some(id) = self.status_page_peer().filter(|_| self.settings == Some(Page::Status)) {
-            self.status_feed.peers.soon(&id, true);
-            self.status_peers_poll();
-            self.status_page_sync(cx);
-            cx.notify();
-            return;
+            return self.status_page_pick(Some(id), true, cx);
         }
         self.status_feed_reset();
         self.status_page_sync(cx);
@@ -322,13 +319,14 @@ impl Hangar {
         // A queda de outra máquina só a conexão do retrato confirma: o ícone a vê com as configurações fechadas.
         let down = self.status_down_sync();
         if !changed && !down { return; }
+        self.status_rail_refresh();
+        // A lista desta pode ter ganhado ou perdido a outra máquina de pé que o relógio pede.
+        self.status_peers_ensure();
         let page = self.settings == Some(Page::Status);
-        if page { self.status_page_sync(cx); }
+        // A outra máquina na página se atualiza pela resposta dela; esta checagem só a tira se saiu da lista.
+        if page && self.status_page_peer().is_none() { self.status_page_sync(cx); }
         // Fora da página, só o ícone (valor arredondado, selo e brilho) e o popover aberto pedem desenho.
-        let icon = self.health_icon().0;
-        let moved = self.status_feed.drawn.replace(icon) != Some(icon);
-        if !page && !moved && !down && !self.health_open { return; }
-        if self.settings.is_some() { cx.notify(); } else { self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx); }
+        self.status_redraw(page || down || self.health_open, cx);
     }
 
     /// O ponto na linha "Status" da navegação: só o estado do servidor selecionado. Vermelho quando ele não responde,
@@ -359,6 +357,7 @@ impl Hangar {
         if !down { self.status_feed.stop(); }
         self.status_preview_peers(&snapshot);
         (self.status_feed.snapshot, self.status_feed.live) = (Some(Box::new(snapshot)), !down);
+        self.status_rail_refresh();
         // `health-popover@<id>` e `status-page@peer:<id>`: abre já na outra máquina.
         let peer = match (name, jump) {
             ("status-page", Some(key)) => key.strip_prefix("peer:"),
@@ -367,7 +366,7 @@ impl Hangar {
         }.map(str::to_owned);
         if name == "status-page" {
             self.open_settings(Page::Status, window, cx);
-            if peer.is_some() { self.status_page_pick(peer, cx); }
+            if peer.is_some() { self.status_page_pick(peer, false, cx); }
             let target = match jump {
                 Some("machines") => Some(AttentionTarget::Machines),
                 Some("sessions") => Some(AttentionTarget::Sessions),
@@ -386,8 +385,8 @@ impl Hangar {
     /// As outras máquinas de pé da fixture com retratos de amostra, cada uma de um jeito: a primeira com a memória a
     /// 94 % e um problema sério, as outras normais. A fora do ar segue apagada; nada é pedido de verdade.
     fn status_preview_peers(&mut self, base: &StatusSnapshot) {
-        use hangar_api::status::{Attention, MachineState, Severity};
-        let ids: Vec<String> = pulse::listed(base).filter(|m| !m.this_machine && m.state == MachineState::Ok).map(|m| m.id.clone()).collect();
+        use hangar_api::status::{Attention, Severity};
+        let ids: Vec<String> = pulse::peer_ids(base).map(|m| m.id.clone()).collect();
         for (i, id) in ids.iter().enumerate() {
             let mut snapshot = base.clone();
             snapshot.machines = None;

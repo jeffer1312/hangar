@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useContext, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
@@ -10,7 +10,7 @@ import { RADIUS, SPACE } from '../../theme/scale';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
 import { bandsOf, healthTitle } from './format';
 import { usePeerStatus, useStatus } from './useStatus';
-import { peerIds, railItems, remoteBad } from './machines';
+import { mergedHealth, peerIds, railItems } from './machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Carregado na primeira abertura: o painel (e o teclado do AnchoredPanel) só nasce quando alguém o pede.
@@ -57,16 +57,14 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const health = snap ? healthOf(snap) : undefined;
   const down = view.kind === 'down';
   // As outras máquinas: a cada 10 s com o painel aberto, a cada 30 s com ele fechado, só enquanto o ícone lê o daqui.
-  const { peers, reload } = usePeerStatus(server, peerIds(snap), { light: true, every: open ? 10_000 : 30_000, active: !covered && !!live && !!snap });
-  const items = snap ? railItems(snap, peers) : null;
-  const elsewhere = remoteBad(items);
+  const machines = snap?.machines;
+  const ids = useMemo(() => peerIds(machines), [machines]);
+  const { peers, reload } = usePeerStatus(server, ids, { light: true, every: open ? 10_000 : 30_000, active: !covered && !!live && !!snap });
+  // Recalculado só com retrato novo, daqui ou de fora: o vencimento dos 90 s anda junto com as releituras.
+  const items = useMemo(() => (snap ? railItems(snap, peers) : null), [snap, peers]);
   const bands = snap && !down ? bandsOf(snap) : null;
-  const glow = down || elsewhere > 0 ? 'bad' : health?.glow ?? null;
-  const bad = (health?.bad ?? 0) + elsewhere;
-  const badge = down ? '!' : bad > 0 ? String(bad) : null;
   // Com problema noutra máquina, o leitor de tela diz em qual.
-  const where = elsewhere > 0 && items ? items.filter((it) => it.bad > 0)
-    .map((it) => (it.bad === 1 ? m.mobile_status_bad_at_one({ name: it.label }) : m.mobile_status_bad_at({ count: String(it.bad), name: it.label }))).join(', ') : '';
+  const { badge, glow, where } = mergedHealth(health, items, down);
   const state = down ? m.status_dot_down() : where || (health ? healthTitle(health) : '');
   return <>
     <Pressable

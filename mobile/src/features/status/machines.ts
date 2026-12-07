@@ -1,5 +1,6 @@
-import { healthOf, statusBands, type StatusMachine, type StatusSnapshot } from '@hangar/core';
+import { healthOf, statusBands, type StatusGlow, type StatusHealth, type StatusMachine, type StatusSnapshot } from '@hangar/core';
 import type { StatusFailure } from './useStatus';
+import * as m from '@hangar/core/src/paraglide/messages';
 
 /** Retrato de outra máquina sem leitura boa há mais que isto deixa de valer: anéis vazios e fora do número do ícone. */
 export const PEER_STALE_MS = 90_000;
@@ -17,8 +18,8 @@ export function railMachines(snap: StatusSnapshot | undefined): StatusMachine[] 
 }
 
 /** Outras máquinas que o bloco local diz estarem de pé: só elas são lidas. */
-export const peerIds = (snap: StatusSnapshot | undefined): string[] =>
-  (railMachines(snap) ?? []).filter((mc) => !mc.this_machine && mc.state === 'ok').map((mc) => mc.id);
+export const peerIds = (machines: StatusMachine[] | undefined): string[] =>
+  (machines ?? []).filter((mc) => !mc.id.startsWith('app:') && !mc.this_machine && mc.state === 'ok').map((mc) => mc.id);
 
 export interface RailItem {
   id: string;
@@ -51,3 +52,15 @@ export function railItems(local: StatusSnapshot, peers: Record<string, PeerState
 /** Problemas sérios das outras máquinas com retrato válido: somam ao número do ícone. */
 export const remoteBad = (items: RailItem[] | null): number =>
   (items ?? []).reduce((n, it) => (it.local ? n : n + it.bad), 0);
+
+/**
+ * O ícone com as outras máquinas: o número soma os problemas sérios delas, o brilho fica vermelho com problema em
+ * qualquer uma e `where` diz em quais (vazio sem problema fora daqui). Servidor fora (`down`) é o "!".
+ */
+export function mergedHealth(health: StatusHealth | undefined, items: RailItem[] | null, down: boolean): { badge: string | null; glow: StatusGlow | null; where: string } {
+  const elsewhere = remoteBad(items);
+  const bad = (health?.bad ?? 0) + elsewhere;
+  const where = elsewhere > 0 && items ? items.filter((it) => it.bad > 0)
+    .map((it) => (it.bad === 1 ? m.mobile_status_bad_at_one({ name: it.label }) : m.mobile_status_bad_at({ count: String(it.bad), name: it.label }))).join(', ') : '';
+  return { badge: down ? '!' : bad > 0 ? String(bad) : null, glow: down || elsewhere > 0 ? 'bad' : health?.glow ?? null, where };
+}

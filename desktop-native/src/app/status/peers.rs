@@ -3,12 +3,15 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use hangar_api::status::{MachineState, StatusSnapshot};
+use hangar_api::status::StatusSnapshot;
 use serde_json::Value;
 
 use super::*;
 use super::device::DeviceReply;
-use super::pulse::{self, Reach, RailItem};
+use super::pulse::{self, Icon, Reach, RailItem};
+
+/// O ícone da barra: o desta máquina, o com as outras somadas e os problemas de cada outra, pelo nome.
+pub(in crate::app) struct HealthIcon { pub local: Icon, pub icon: Icon, pub remote: Vec<(String, usize)> }
 use super::settings::Page;
 
 /// O relógio que decide quem pede de novo; os prazos abaixo são múltiplos dele.
@@ -27,10 +30,6 @@ pub(in crate::app) enum PeerReply {
     Snapshot { id: String, result: Result<Value, Failure> },
 }
 
-/// Como está o retrato de uma máquina para a tela.
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Reading<'a> { Ready(&'a StatusSnapshot), Loading, Failed }
-
 #[derive(Default)]
 struct Peer {
     snapshot: Option<(Box<StatusSnapshot>, Instant)>,
@@ -41,14 +40,11 @@ struct Peer {
 
 /// O estado de um retrato de `age` atrás (`None`: nenhum ainda): o último bom vale até ficar velho, mesmo com o pedido
 /// seguinte falhando.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Look { Ready, Loading, Failed }
-
-fn look(age: Option<Duration>, failed: bool) -> Look {
+fn look(age: Option<Duration>, failed: bool) -> Reach {
     match age {
-        Some(age) if age < STALE => Look::Ready,
-        _ if failed => Look::Failed,
-        _ => Look::Loading,
+        Some(age) if age < STALE => Reach::Ready,
+        _ if failed => Reach::Unreachable,
+        _ => Reach::Loading,
     }
 }
 
@@ -56,13 +52,11 @@ fn look(age: Option<Duration>, failed: bool) -> Look {
 fn due(busy: bool, since: Option<Duration>, every: Duration) -> bool { !busy && since.is_none_or(|since| since + TICK / 2 >= every) }
 
 impl Peer {
-    fn reading(&self, now: Instant) -> Reading<'_> {
+    /// O estado para a tela e, pronto, o retrato.
+    fn reading(&self, now: Instant) -> (Reach, Option<&StatusSnapshot>) {
         let age = self.snapshot.as_ref().map(|(_, at)| now.saturating_duration_since(*at));
-        match (look(age, self.error.is_some()), &self.snapshot) {
-            (Look::Ready, Some((snapshot, _))) => Reading::Ready(snapshot),
-            (Look::Failed, _) => Reading::Failed,
-            _ => Reading::Loading,
-        }
+        let reach = look(age, self.error.is_some());
+        (reach, self.snapshot.as_ref().filter(|_| reach == Reach::Ready).map(|(snapshot, _)| &**snapshot))
     }
 
     fn due(&self, now: Instant, every: Duration) -> bool { due(self.busy, self.tried.map(|at| now.saturating_duration_since(at)), every) }
@@ -87,7 +81,9 @@ impl Drop for Peers {
 }
 
 impl Peers {
-    pub(super) fn reading(&self, id: &str, now: Instant) -> Reading<'_> { self.map.get(id).map_or(Reading::Loading, |peer| peer.reading(now)) }
+    pub(super) fn reading(&self, id: &str, now: Instant) -> (Reach, Option<&StatusSnapshot>) {
+        self.map.get(id).map_or((Reach::Loading, None), |peer| peer.reading(now))
+    }
 
     pub(super) fn error(&self, id: &str) -> Option<&Failure> { self.map.get(id)?.error.as_ref() }
 
@@ -116,24 +112,38 @@ impl Peers {
 }
 
 impl Hangar {
-    /// O trilho das máquinas, a partir do retrato desta; vazio com uma máquina só ou sem retrato.
-    pub(in crate::app) fn health_rail(&self) -> Vec<RailItem> {
-        let Some(local) = self.status_snapshot() else { return Vec::new() };
+    /// O trilho das máquinas, montado a cada retrato (desta ou de outra); vazio com uma máquina só ou sem retrato.
+    pub(in crate::app) fn health_rail(&self) -> &[RailItem] { &self.status_feed.rail }
+
+    /// Remonta o trilho guardado: retrato novo, resposta de outra máquina, o relógio (retrato que envelheceu) ou o
+    /// tentar de novo.
+    pub(super) fn status_rail_refresh(&mut self) {
         let (peers, now) = (&self.status_feed.peers, Instant::now());
-        pulse::rail(local, |id| match peers.reading(id, now) {
-            Reading::Ready(snapshot) => (Reach::Ready, Some(snapshot)),
-            Reading::Loading => (Reach::Loading, None),
-            Reading::Failed => (Reach::Unreachable, None),
-        })
+        let rail = self.status_feed.snapshot.as_deref().map(|local| pulse::rail(local, |id| peers.reading(id, now))).unwrap_or_default();
+        self.status_feed.rail = rail;
     }
 
-    /// O ícone com os problemas sérios das outras máquinas somados, e quantos em cada uma.
-    pub(in crate::app) fn health_icon(&self) -> (pulse::Icon, Vec<(String, usize)>) {
+    /// O ícone desta máquina, o com os problemas sérios das outras somados e quantos em cada uma.
+    pub(in crate::app) fn health_icon(&self) -> HealthIcon {
         let down = self.server_down();
         let local = pulse::icon(self.status_snapshot(), down);
-        if down { return (local, Vec::new()); }
-        let remote = pulse::remote_bad(&self.health_rail());
-        (pulse::merged(local, &remote), remote)
+        let remote = if down { Vec::new() } else { pulse::remote_bad(self.health_rail()) };
+        HealthIcon { local, icon: pulse::merged(local, &remote), remote }
+    }
+
+    /// Retrato novo desta ou de outra máquina: redesenha quando o ícone mudou ou `force` (a página, o popover aberto).
+    pub(super) fn status_redraw(&mut self, force: bool, cx: &mut Context<Self>) {
+        let icon = self.health_icon().icon;
+        let moved = self.status_feed.drawn.replace(icon) != Some(icon);
+        if !force && !moved { return; }
+        if self.settings.is_some() { cx.notify(); } else { self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx); }
+    }
+
+    /// Pede essa máquina já, sem esperar o relógio; `retry` também volta ao carregando.
+    pub(super) fn status_peer_now(&mut self, id: &str, retry: bool) {
+        self.status_feed.peers.soon(id, retry);
+        self.status_rail_refresh();
+        self.status_peers_poll();
     }
 
     /// O nome de uma máquina da lista do retrato desta.
@@ -141,8 +151,10 @@ impl Hangar {
         self.status_snapshot().and_then(|s| pulse::listed(s).find(|m| m.id == id)).map_or_else(|| id.to_owned(), |m| m.label.clone())
     }
 
-    /// Liga ou desliga o relógio das outras máquinas junto da conexão do retrato (`status_ensure`).
-    pub(super) fn status_peers_ensure(&mut self, wanted: bool) {
+    /// Liga o relógio das outras máquinas junto da conexão do retrato, só com outra máquina de pé na lista desta.
+    pub(super) fn status_peers_ensure(&mut self) {
+        let wanted = feed_wanted(self.api.is_some(), self.active_invite(), self.window_tray.hidden)
+            && self.status_snapshot().is_some_and(|s| pulse::peer_ids(s).next().is_some());
         match (wanted, self.status_feed.peers.ticker.is_some()) {
             (true, false) => {
                 let done = self.device_send_later();
@@ -171,7 +183,7 @@ impl Hangar {
         let Some(local) = self.status_feed.snapshot.as_deref() else { return };
         let page = self.status_feed.peers.page.clone().filter(|_| self.settings == Some(Page::Status));
         let open = self.health_open;
-        let ids: Vec<String> = pulse::listed(local).filter(|m| !m.this_machine && m.state == MachineState::Ok).map(|m| m.id.clone()).collect();
+        let ids: Vec<String> = pulse::peer_ids(local).map(|m| m.id.clone()).collect();
         let now = Instant::now();
         let generation = self.status_feed.peers.generation;
         for id in ids {
@@ -203,13 +215,11 @@ impl Hangar {
                 Some(id)
             }
         };
+        // O relógio também conta: um retrato que envelheceu tira o número do ícone sem resposta nova.
+        self.status_rail_refresh();
         let page = id.is_some() && self.settings == Some(Page::Status) && self.status_feed.peers.page == id;
         if page { self.status_page_sync(cx); }
-        // O relógio também conta: um retrato que envelheceu tira o número do ícone sem resposta nova.
-        let icon = self.health_icon().0;
-        let moved = self.status_feed.drawn.replace(icon) != Some(icon);
-        if !page && !moved && !(self.health_open && id.is_some()) { return; }
-        if self.settings.is_some() { cx.notify(); } else { self.notify_areas(panes::AreaSet::NAV | panes::AreaSet::TOP, cx); }
+        self.status_redraw(page || (self.health_open && id.is_some()), cx);
     }
 }
 
@@ -222,12 +232,12 @@ mod tests {
     #[test]
     fn a_remote_snapshot_goes_stale_after_ninety_seconds() {
         let secs = Duration::from_secs;
-        assert_eq!(look(Some(secs(89)), false), Look::Ready);
-        assert_eq!(look(Some(secs(91)), false), Look::Loading, "velho e sem falha: espera o próximo");
-        assert_eq!(look(Some(secs(91)), true), Look::Failed);
-        assert_eq!(look(Some(secs(30)), true), Look::Ready, "uma falha não apaga o retrato ainda novo");
-        assert_eq!(look(None, false), Look::Loading);
-        assert_eq!(look(None, true), Look::Failed);
+        assert_eq!(look(Some(secs(89)), false), Reach::Ready);
+        assert_eq!(look(Some(secs(91)), false), Reach::Loading, "velho e sem falha: espera o próximo");
+        assert_eq!(look(Some(secs(91)), true), Reach::Unreachable, "velho e sem resposta: apagada no trilho");
+        assert_eq!(look(Some(secs(30)), true), Reach::Ready, "uma falha não apaga o retrato ainda novo");
+        assert_eq!(look(None, false), Reach::Loading);
+        assert_eq!(look(None, true), Reach::Unreachable);
     }
 
     #[test]

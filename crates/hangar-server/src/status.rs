@@ -452,12 +452,7 @@ pub async fn snapshot(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
         Ok(()) => {
             let mut subscription = st.status.subscribe(&st, light);
             match tokio::time::timeout(FIRST_WAIT, subscription.first()).await {
-                Ok(Some(json)) => {
-                    let mut response = Response::new(Body::from(json.to_string()));
-                    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                    response
-                }
+                Ok(Some(json)) => json_no_store(json.to_string()),
                 _ => crate::session_write::detail(StatusCode::SERVICE_UNAVAILABLE, "status_unavailable",
                     "o retrato do status não ficou pronto", json!({})),
             }
@@ -476,17 +471,20 @@ pub async fn peer(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInf
     let mut response = match admit(&st, addr, &req).await {
         Err(response) => response,
         Ok(()) => match st.peers.call(&id, reqwest::Method::GET, path, None).await {
-            Ok(Some(body)) => {
-                let mut response = Response::new(Body::from(body.to_string()));
-                response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
-                response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-                response
-            }
+            Ok(Some(body)) => json_no_store(body.to_string()),
             Ok(None) => peer_failed(None),
             Err(error) => peer_failed(Some(&error)),
         },
     };
     cors(&headers, response.headers_mut());
+    response
+}
+
+/// O retrato em JSON, nunca guardado em cache.
+fn json_no_store(body: String) -> Response {
+    let mut response = Response::new(Body::from(body));
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
 }
 

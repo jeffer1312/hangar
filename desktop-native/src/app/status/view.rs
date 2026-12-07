@@ -456,7 +456,7 @@ impl Hangar {
     fn status_page_live(&self) -> bool {
         match self.status_feed.peers.page.as_deref() {
             None => self.status_live(),
-            Some(id) => matches!(self.status_feed.peers.reading(id, Instant::now()), super::peers::Reading::Ready(_)),
+            Some(id) => self.status_feed.peers.reading(id, Instant::now()).1.is_some(),
         }
     }
 

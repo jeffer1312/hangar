@@ -88,6 +88,11 @@ pub(crate) fn listed(snapshot: &StatusSnapshot) -> impl Iterator<Item = &Machine
     snapshot.machines.iter().flatten().filter(|m| !m.id.starts_with("app:"))
 }
 
+/// As outras máquinas de pé na lista desta: as que se pede o retrato.
+pub(crate) fn peer_ids(snapshot: &StatusSnapshot) -> impl Iterator<Item = &Machine> {
+    listed(snapshot).filter(|m| !m.this_machine && m.state == MachineState::Ok)
+}
+
 /// O trilho, só com duas máquinas ou mais. Fora do ar na lista desta, ou sem resposta, os anéis ficam vazios.
 pub(crate) fn rail<'a>(local: &StatusSnapshot, remote: impl Fn(&str) -> (Reach, Option<&'a StatusSnapshot>)) -> Vec<RailItem> {
     if listed(local).nth(1).is_none() { return Vec::new(); }

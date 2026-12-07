@@ -75,10 +75,10 @@ function MachinePill({ mc }: { mc: StatusMachine }) {
 
 /**
  * O resumo do retrato: avisos sérios, memória e CPU do PC por faixa, sessões que mais gastam e máquinas (sem o trilho).
- * `remote`: retrato de outra máquina, cujas sessões o aparelho pode não alcançar.
+ * Sem `serverId` (retrato de outra máquina), as sessões só informam: o aparelho pode não alcançar aquele servidor.
  */
-export function Summary({ snap, serverId, remote, pills, go, openStatus }: {
-  snap: StatusSnapshot; serverId?: string; remote?: boolean; pills: boolean; go: (path: string) => void; openStatus: (target?: StatusAttentionTarget) => void;
+export function Summary({ snap, serverId, pills, go, openStatus }: {
+  snap: StatusSnapshot; serverId?: string; pills: boolean; go: (path: string) => void; openStatus: (target?: StatusAttentionTarget) => void;
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
@@ -125,7 +125,7 @@ export function Summary({ snap, serverId, remote, pills, go, openStatus }: {
         <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{m.status_pop_top()}</Text>
         <Text style={{ color: c.muted, fontSize: theme.base.text.xxs }}>{m.status_server_cpu()}</Text>
       </View>
-      {top.map((s) => { const tone = (s.cpu_pct ?? 0) > 50 ? theme.tokens.status.warning : colors.agents; return <Pressable key={s.name} disabled={remote} accessibilityRole={remote ? undefined : 'button'} accessibilityLabel={`${s.name}, ${pct(s.cpu_pct)}`}
+      {top.map((s) => { const tone = (s.cpu_pct ?? 0) > 50 ? theme.tokens.status.warning : colors.agents; return <Pressable key={s.name} disabled={!serverId} accessibilityRole={serverId ? 'button' : undefined} accessibilityLabel={`${s.name}, ${pct(s.cpu_pct)}`}
         onPress={() => { haptic.selection(); if (serverId) go(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(s.name)}`); }}
         style={({ pressed }) => ({ minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: SPACE[2], paddingHorizontal: SPACE[1.5],
           borderRadius: RADIUS.sm, backgroundColor: pressed ? c.hover : 'transparent' })}>

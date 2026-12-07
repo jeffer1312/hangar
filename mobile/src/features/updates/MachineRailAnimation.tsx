@@ -71,7 +71,7 @@ export function MachineRailAnimation({ width }: { width: number }) {
     <MachineRail items={items} selected={shown.id} onSelect={noop} />
     {tapping ? <Animated.View entering={FadeIn.duration(160)} style={styles.tap} /> : null}
     <Animated.View key={shown.id} entering={still ? undefined : FadeIn.duration(240)} style={styles.body}>
-      {shown.snap ? <Summary snap={shown.snap} remote={remote} pills={false} go={noop} openStatus={noop} /> : null}
+      {shown.snap ? <Summary snap={shown.snap} pills={false} go={noop} openStatus={noop} /> : null}
       <View style={styles.actions}>
         <ActionButton primary icon="Activity" label={remote ? m.mobile_status_open_on({ name: shown.label }) : m.status_pop_open()} onPress={noop} />
       </View>
