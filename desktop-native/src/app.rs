@@ -1028,8 +1028,8 @@ pub struct Hangar {
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
-    /// Rolagem persistida dos blocos roláveis da cápsula (lista e raciocínio) e o tamanho do conteúdo visto.
-    capsule_scrolls: HashMap<String, (ScrollHandle, usize)>,
+    /// Rolagem persistida dos blocos roláveis da cápsula (lista e raciocínio) e a assinatura do conteúdo visto.
+    capsule_scrolls: HashMap<String, capsule_look::CapsuleScroll>,
     // O `expanded`, os filtros de cápsula e as âncoras de grupos das conversas que saíram da tela: tudo volta igual.
     kept_expanded: HashMap<SessionKey, HashSet<String>>,
     kept_capsule_filters: HashMap<SessionKey, HashMap<String, capsule_look::CapsuleFilter>>,
@@ -6063,16 +6063,22 @@ impl Hangar {
         let mark = if preview { div().size(px(14.)).flex_shrink_0().flex().items_center().justify_center()
                 .child(div().size(px(7.)).rounded_full().bg(theme::accent())).into_any_element() }
             else { self.working_mark_slot(panes::Area::Conversation, "working-line", 14., theme::accent()) };
-        // Conversa nova: o que acontece agora vem primeiro, em português e na cor do texto; o verbo do terminal vai para a
-        // dica. Depois o tempo do turno ("· há 12 s") e os tokens ditos como do turno, com um filete separando da conversa.
+        // Conversa nova: o que acontece agora vem primeiro (com o status vivo do terminal quando houver, ex. `Reading file…`,
+        // ou "Trabalhando"/"Pensando"), em texto cinza com onda de destaque; o verbo completo fica na dica.
         let beta = appearance::conversation_beta() && !sending;
+        let live_label = (!sending).then(|| live_activity_label(self.chat.state.label.as_deref())).flatten();
         let row = if beta {
-            let act = if self.chat.live_thinking.is_empty() { tr("beta_working") } else { tr("beta_thinking") };
+            let act = live_label.unwrap_or_else(|| if self.chat.live_thinking.is_empty() { tr("beta_working") } else { tr("beta_thinking") });
             let mark = if preview { mark } else { self.working_mark_slot(panes::Area::Conversation, "working-line", 16., theme::accent()) };
             let tokens = tokens.map(|t| SharedString::from(turn_tokens_text(&t)));
+            let act_el = if preview {
+                div().min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(act).into_any_element()
+            } else {
+                self.accent_shimmer_slot(panes::Area::Conversation, "working-beta-shimmer", act, 14.5, FontWeight::SEMIBOLD)
+            };
             let row = working_line_box().border_t_1().border_color(theme::border()).gap(px(10.)).child(mark)
-                .child(div().id("working-beta").flex_none().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
-                    .child(act).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(verb.clone()).build(window, cx)));
+                .child(div().id("working-beta").flex_none().min_w_0().max_w(px(320.))
+                    .child(act_el).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(verb.clone()).build(window, cx)));
             // O tempo e os tokens no mesmo lugar pintado fora da conversa: o tempo cresce sem invadir os tokens.
             match since.filter(|_| !preview) {
                 Some(since) => row.child(self.ago_slot(panes::Area::Conversation, "working-ago", since, tokens,
@@ -6080,7 +6086,18 @@ impl Hangar {
                 None => row.when_some(tokens, |el, text| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(text))),
             }
         } else {
-            working_line(mark, verb).map(|el| match since.filter(|_| !preview) {
+            let line = if preview || sending {
+                working_line(mark, verb)
+            } else {
+                working_line_box().child(mark).child(self.accent_shimmer_slot(
+                    panes::Area::Conversation,
+                    "working-verb-shimmer",
+                    verb,
+                    12.,
+                    FontWeight::NORMAL,
+                ))
+            };
+            line.map(|el| match since.filter(|_| !preview) {
                 Some(since) => el.child(self.elapsed_slot(panes::Area::Conversation, "working-elapsed", since, tokens)),
                 // Sem começo conhecido não há segundos, mas os tokens do terminal valem sozinhos.
                 None => el.when_some(tokens, |el, tokens| el.child(div().min_w_0().truncate().pt(px(1.)).text_size(px(11.)).text_color(theme::faint()).child(tokens))),
@@ -9850,9 +9867,18 @@ fn orphan_label(parent: &str) -> String { tr_shared("session_orphaned_from", &[(
 
 /// O verbo do spinner do terminal ("Sketching… (6s · esc to interrupt)" → "Sketching…"); rótulo sem ele, "Trabalhando…".
 /// Os segundos são contados por nós, então os do terminal saem junto com o resto dos parênteses.
+/// Extrai o rótulo vivo do spinner (aceita `…` do Claude/Codex e `...` do Antigravity CLI, normalizando para `…`).
+pub(super) fn live_activity_label(label: Option<&str>) -> Option<String> {
+    let head = label?.split(" (").next()?.trim();
+    if let Some(stem) = head.strip_suffix("...") {
+        let stem = stem.trim_end();
+        return (!stem.is_empty()).then(|| format!("{stem}…"));
+    }
+    (head.ends_with('…') && head.chars().count() > 1).then(|| head.to_owned())
+}
+
 fn working_verb(label: Option<&str>) -> String {
-    label.and_then(|label| label.split(" (").next()).map(str::trim).filter(|verb| verb.ends_with('…'))
-        .map(str::to_owned).unwrap_or_else(|| tr("working_line"))
+    live_activity_label(label).unwrap_or_else(|| tr("working_line"))
 }
 
 /// "↓ 28.9k tokens" do terminal como a conversa nova diz: "↓ 28,9k tokens neste turno", com a vírgula do português.
@@ -12063,6 +12089,9 @@ mod tests {
     fn working_line_takes_the_terminal_verb_and_counts_its_own_seconds() {
         assert_eq!(working_verb(Some("Sketching… (6s · esc to interrupt)")), "Sketching…");
         assert_eq!(working_verb(Some("Writing tests…")), "Writing tests…");
+        assert_eq!(working_verb(Some("Reading file...")), "Reading file…");
+        assert_eq!(working_verb(Some("Running command...")), "Running command…");
+        assert_eq!(working_verb(Some("...")), tr("working_line"));
         // Rótulo sem verbo (outro harness) ou ausente: a palavra nossa.
         assert_eq!(working_verb(Some("Running")), tr("working_line"));
         assert_eq!(working_verb(None), tr("working_line"));
