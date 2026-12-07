@@ -175,6 +175,8 @@ mod ports_panel;
 #[cfg(not(target_os = "macos"))]
 mod browser_host;
 mod browser_use_view;
+mod browser_window;
+pub(crate) use browser_window::detached_placeholder_view;
 mod terminal;
 mod sidebar;
 mod machines_tray;
@@ -1383,7 +1385,10 @@ impl Hangar {
         let tray_owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(this) = tray_owner.upgrade() else { return true };
-            if !this.read(cx).closes_to_tray() { return true; }
+            if !this.read(cx).closes_to_tray() {
+                this.update(cx, |this, cx| this.close_all_detached_browsers(cx));
+                return true;
+            }
             this.update(cx, |this, cx| this.hide_to_tray(window, cx));
             false
         });

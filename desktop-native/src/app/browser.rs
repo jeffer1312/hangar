@@ -40,6 +40,11 @@ pub(super) enum PanelEvent {
     RefreshProxy { key: String, agent: bool },
     /// A última aba fechou: o navegador da sessão sai, pelo mesmo caminho do verbo `close`.
     Close { key: String },
+    /// Abrir a URL atual no navegador do sistema (com túnel automático quando a sessão é de outra máquina).
+    OpenOut { key: String, url: String },
+    /// Destacar o navegador embutido em janela própria ou encaixá-lo de volta no painel (Linux).
+    #[cfg(target_os = "linux")]
+    TogglePopout { key: String },
 }
 
 #[cfg(all(test, not(target_os = "macos")))]
@@ -585,6 +590,8 @@ pub(super) struct BrowserPanel {
     page_zoom: (f32, f32, f32),
     /// Decidido pelo `Hangar` a cada quadro (`browser_visible`).
     shown: bool,
+    /// O painel está hospedado numa janela secundária destacada.
+    detached: bool,
     /// Último quadro da página, mostrado no lugar dela enquanto um diálogo ou aviso a cobre (Windows: a página nativa
     /// fica por cima de tudo e precisa sair da frente).
     #[cfg(target_os = "windows")]
@@ -653,6 +660,44 @@ pub(super) struct BrowserPanel {
     _subscriptions: [Subscription; 5],
 }
 
+/// Executa `f` no `BrowserPanel` usando a janela atualmente vinculada em `panel.window`, acompanhando
+/// destaque e encaixe. Devolve `false` apenas quando o próprio `BrowserPanel` foi solto; erro transitório
+/// de janela em fechamento não encerra o laço de `drain`.
+fn update_in_current_window(
+    this: &WeakEntity<BrowserPanel>,
+    cx: &mut AsyncApp,
+    f: impl FnOnce(&mut BrowserPanel, &mut Window, &mut Context<BrowserPanel>),
+) -> bool {
+    let Ok(handle) = this.read_with(cx, |panel, _| panel.window) else { return false };
+    let _ = handle.update(cx, |_, window, cx| {
+        let _ = this.update(cx, |panel, cx| f(panel, window, cx));
+    });
+    true
+}
+
+/// Executa `f` no `BrowserPanel` usando a janela que atualmente o hospeda (principal ou destacada).
+fn update_browser_in_window(
+    browser: &Entity<BrowserPanel>,
+    main_window: &mut Window,
+    cx: &mut App,
+    f: impl FnOnce(&mut BrowserPanel, &mut Window, &mut Context<BrowserPanel>),
+) {
+    let mut f = Some(f);
+    let target = browser.read(cx).window;
+    if target != main_window.window_handle()
+        && target.update(cx, |_, popout_window, cx| {
+            if let Some(f) = f.take() {
+                browser.update(cx, |panel, cx| f(panel, popout_window, cx));
+            }
+        }).is_ok()
+    {
+        return;
+    }
+    if let Some(f) = f.take() {
+        browser.update(cx, |panel, cx| f(panel, main_window, cx));
+    }
+}
+
 impl BrowserPanel {
     fn new(key: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address = cx.new(|cx| InputState::new(window, cx).placeholder(tr("browser_address")));
@@ -690,8 +735,54 @@ impl BrowserPanel {
             downloads: Vec::new(), download_line: None, downloads_open: false, downloads_unseen: false,
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
             #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
-            origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
+            origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, detached: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
             #[cfg(not(target_os = "macos"))] agent_seq: 0, #[cfg(not(target_os = "macos"))] paused: None, #[cfg(not(target_os = "macos"))] session_working: false, #[cfg(target_os = "windows")] agent_finished_at: None, #[cfg(not(target_os = "macos"))] _activity: None, #[cfg(target_os = "linux")] cdp_clients: Default::default(), #[cfg(not(target_os = "macos"))] idle: Cell::new(0), #[cfg(not(target_os = "macos"))] sidecar: Default::default(), #[cfg(target_os = "linux")] scale: Rc::default(), _drain: None, _subscriptions: subscriptions }
+    }
+
+    fn maybe_anchor(&self, el: Div, id: &'static str) -> Div {
+        if self.detached { el } else { popup::anchor(el, id) }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn set_detached(&mut self, detached: bool, cx: &mut Context<Self>) {
+        if self.detached == detached { return; }
+        self.detached = detached;
+        cx.notify();
+    }
+
+    /// Revincula campo de endereço, diálogo e observadores de foco quando o painel muda entre a janela principal
+    /// e a janela destacada.
+    #[cfg(target_os = "linux")]
+    pub(super) fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let addr_value = self.address.read(cx).value().to_string();
+        let dialog_value = self.dialog_input.read(cx).value().to_string();
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder(tr("browser_address")));
+        if !addr_value.is_empty() {
+            address.update(cx, |input, cx| input.set_value(addr_value, window, cx));
+        }
+        let dialog_input = cx.new(|cx| InputState::new(window, cx));
+        if !dialog_value.is_empty() {
+            dialog_input.update(cx, |input, cx| input.set_value(dialog_value, window, cx));
+        }
+        let address_focus = address.focus_handle(cx);
+        let focus = self.focus.clone();
+        self._subscriptions = [
+            cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event { this.submit(window, cx); }
+            }),
+            cx.on_focus(&address_focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.release_focus() }),
+            cx.on_blur(&address_focus, window, |this, window, cx| if std::mem::take(&mut this.address_stale) {
+                let url = this.page.url.clone().unwrap_or_default();
+                this.address.update(cx, |input, cx| input.set_value(url, window, cx));
+            }),
+            cx.on_focus(&focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(true) }),
+            cx.on_blur(&focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(false) }),
+        ];
+        self.address = address;
+        self.dialog_input = dialog_input;
+        self.window = window.window_handle();
+        self.scale.set(0.);
+        cx.notify();
     }
 
     /// A aba na tela; 0 só depois de a última fechar.
@@ -748,11 +839,13 @@ impl BrowserPanel {
     }
 
     /// Entrega os eventos de um motor ao painel, com a aba dele. `slot` diz a aba: a que ainda vai entrar na faixa só
-    /// recebe o número depois.
-    fn drain(slot: Rc<Cell<TabId>>, received: async_channel::Receiver<crate::browser::Event>, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn_in(window, async move |this, cx| {
+    /// recebe o número depois. Sempre consulta `self.window` para acompanhar o painel entre a janela principal e a destacada.
+    fn drain(slot: Rc<Cell<TabId>>, received: async_channel::Receiver<crate::browser::Event>, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
             while let Ok(event) = received.recv().await {
-                if this.update_in(cx, |this, window, cx| this.receive(slot.get(), event, window, cx)).is_err() { break; }
+                if !update_in_current_window(&this, cx, |this, window, cx| this.receive(slot.get(), event, window, cx)) {
+                    break;
+                }
             }
         })
     }
@@ -940,6 +1033,7 @@ impl BrowserPanel {
     /// da faixa e vira a ativa. Sem lugar, o endereço abre na aba que pediu. A vaga é reservada antes de a página nascer
     /// (no Windows, pelo `Starter`, que decide antes do motor existir).
     #[cfg(not(target_os = "macos"))]
+    #[cfg_attr(target_os = "linux", allow(unused_variables))]
     fn page_opened_tab(&mut self, from: TabId, new: crate::browser::NewTab, window: &mut Window, cx: &mut Context<Self>) {
         let Some(opener) = self.tab_engine(from) else {
             // A aba que pediu já fechou: ninguém vai adotar a página nova. No Linux o alvo fecha aqui; no Windows a WebView
@@ -962,9 +1056,9 @@ impl BrowserPanel {
             let slot = Rc::new(Cell::new(0));
             let adopting = opener.adopt_tab(new.target.clone(), events, self.download_sink(slot.clone()));
             let (target, opener) = (new.target, Rc::downgrade(&opener));
-            cx.spawn_in(window, async move |this, cx| {
+            cx.spawn(async move |this, cx| {
                 let adopted = adopting.await;
-                let _ = this.update_in(cx, |this, window, cx| {
+                let _ = update_in_current_window(&this, cx, |this, window, cx| {
                     match adopted {
                         Ok(engine) => if let Err(engine) = this.adopt_tab(Rc::new(engine), received, slot, agent, None, window, cx) {
                             // Antes de o motor adotado sair, que fecha o alvo: o `open_here` ainda lê o endereço dele.
@@ -1016,7 +1110,7 @@ impl BrowserPanel {
         let Ok(id) = self.tabs.open(Rc::new(RefCell::new(PageTab::blank()))) else { return Err(engine) };
         self.tabs_changed();
         slot.set(id);
-        self._drain = Some(Self::drain(slot, received, window, cx));
+        self._drain = Some(Self::drain(slot, received, cx));
         self.engine = Some(Ok(engine.clone()));
         #[cfg(target_os = "linux")]
         { self.engine_agent = agent; }
@@ -1219,13 +1313,13 @@ impl BrowserPanel {
 
     /// Motor próprio no popup; a página da sessão sai da tela e o controlador do agente passa a ele.
     #[cfg(target_os = "linux")]
-    fn adopt_popup(&mut self, tab: TabId, target: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn adopt_popup(&mut self, tab: TabId, target: String, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(Ok(origin)) = &self.engine else { return };
         let (events, received) = async_channel::unbounded();
         let (adopting, origin) = (origin.adopt(target, events), Rc::downgrade(origin));
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let adopted = adopting.await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = update_in_current_window(&this, cx, |this, window, cx| {
                 let engine = match adopted {
                     Ok(engine) => Rc::new(engine),
                     Err(e) if e.starts_with(crate::browser::POPUP_GONE) => return,
@@ -1238,9 +1332,11 @@ impl BrowserPanel {
                 // A página que abriu o popup foi trocada no meio, ou a aba saiu da tela: ele cai junto (o `Drop` fecha o alvo).
                 if this.tabs.active() != Some(tab) { return; }
                 if !matches!((&this.engine, origin.upgrade()), (Some(Ok(now)), Some(was)) if Rc::ptr_eq(now, &was)) { return; }
-                let drain = cx.spawn_in(window, async move |this, cx| {
+                let drain = cx.spawn(async move |this, cx| {
                     while let Ok(event) = received.recv().await {
-                        if this.update_in(cx, |this, window, cx| this.receive_popup(tab, event, window, cx)).is_err() { break; }
+                        if !update_in_current_window(&this, cx, |this, window, cx| this.receive_popup(tab, event, window, cx)) {
+                            break;
+                        }
                     }
                 });
                 if !engine.alive() { return; }
@@ -1307,7 +1403,8 @@ impl BrowserPanel {
             let replaced = engine.texture_replaced();
             let weak = Rc::downgrade(&engine);
             window.on_next_frame(move |_, _| if let Some(engine) = weak.upgrade() { engine.frame_seen() });
-            if replaced || !crate::motion::tick_root(cx) { cx.notify(); }
+            // `motion::tick_root` só invalida a janela principal; destacado em outra janela precisa notificar o próprio painel.
+            if self.detached || replaced || !crate::motion::tick_root(cx) { cx.notify(); }
             return;
         }
         if let crate::browser::Event::State(page) = event {
@@ -1540,13 +1637,13 @@ impl BrowserPanel {
         let (events, received) = async_channel::unbounded();
         let slot = Rc::new(Cell::new(tab));
         let downloads = self.download_sink(slot.clone());
-        self._drain = Some(Self::drain(slot, received, window, cx));
+        self._drain = Some(Self::drain(slot, received, cx));
         #[cfg(target_os = "linux")]
         let proxy = match agent {
             true => self.agent_proxy.clone().map(|p| p.map(|port| (port, crate::socks::AGENT_BYPASS))),
             false => self.proxy.clone().map(|p| p.map(|port| (port, crate::socks::BYPASS))),
         }.transpose();
-        self._start = Some(cx.spawn_in(window, async move |this, cx| {
+        self._start = Some(cx.spawn(async move |this, cx| {
             // Corpo da tarefa, fora de `update`: a App não está emprestada, então o laço de mensagens que o WebView2
             // roda até nascer pode executar outras tarefas da GPUI sem pânico.
             // No Linux o motor nasce sem travar a interface; o WebView2 nasce numa chamada síncrona.
@@ -1559,7 +1656,7 @@ impl BrowserPanel {
             let engine = starter.and_then(|start| start(events, downloads)).map(Rc::new);
             if let Err(e) = &engine { eprintln!("[nav] motor do navegador falhou: {e}"); }
             // Painel ou aba fechados no meio: o motor cai junto com o resultado.
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = update_in_current_window(&this, cx, |this, window, cx| {
                 this.in_tab(tab, window, cx, |this, active, window, cx| {
                     #[cfg(target_os = "linux")]
                     { this.engine_agent = agent; }
@@ -2166,7 +2263,7 @@ impl BrowserPanel {
                 .on_click(cx.listener(move |this, _, window, cx| { this.switch_tab(id, window, cx); }))
         }).collect::<Vec<_>>();
         let full = tabs.len() >= MAX_TABS;
-        popup::anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_TABS)
+        self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_TABS)
             // Com o painel estreito as abas param na largura mínima e a faixa rola na horizontal, como a do terminal.
             .child(div().id("browser-tabs").w_full().min_w_0().flex().items_end().gap(px(2.)).px_2().pt(px(4.)).overflow_x_scroll()
                 .border_b_1().border_color(theme::border())
@@ -2181,7 +2278,7 @@ impl BrowserPanel {
     #[cfg(not(target_os = "macos"))]
     fn downloads_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.downloads.iter().any(|d| d.item.state == model::DownloadState::InProgress);
-        popup::anchor(div().flex_shrink_0().relative(), crate::tour::anchors::BROWSER_DOWNLOADS)
+        self.maybe_anchor(div().flex_shrink_0().relative(), crate::tour::anchors::BROWSER_DOWNLOADS)
             .child(chrome::icon_button("browser-downloads", IconName::Download, tr("browser_downloads"), cx).selected(self.downloads_open)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.downloads_open = !this.downloads_open;
@@ -2643,7 +2740,7 @@ impl BrowserPanel {
 
     /// Diz se mudou. Escondida, a página não se posiciona no desenho e a janela nativa some.
     /// O controlador põe um viewport fixo na página escondida, para ela seguir desenhando para o hangar-preview.
-    fn set_shown(&mut self, shown: bool, covered: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn set_shown(&mut self, shown: bool, covered: bool, cx: &mut Context<Self>) -> bool {
         if self.shown == shown { return false; }
         self.shown = shown;
         #[cfg(not(target_os = "macos"))]
@@ -2985,7 +3082,7 @@ impl Render for BrowserPanel {
             .on_click(cx.listener({ let url = url.clone(); move |this, _, _, cx| this.copy_address(url.clone(), cx) }));
         let open_out = chrome::icon_button("browser-open-out", IconName::ExternalLink, tr("browser_open_out"), cx)
             .disabled(url.is_none())
-            .on_click(cx.listener(move |_, _, _, cx| if let Some(url) = &url { cx.open_url(url) }));
+            .on_click(cx.listener(move |this, _, _, cx| if let Some(url) = &url { cx.emit(PanelEvent::OpenOut { key: this.key.clone(), url: url.clone() }); }));
         let address = div().flex_1().min_w_0()
             .capture_action(cx.listener(|this, _: &Escape, window, cx| { cx.stop_propagation(); this.restore_address(window, cx); }))
             .child(Input::new(&self.address).id("browser-address").small().aria_label(tr("browser_address"))
@@ -3003,13 +3100,23 @@ impl Render for BrowserPanel {
                 .child(if self.error_count == 1 { tr("browser_errors_one") } else { tr("browser_errors_count").replace("{n}", &self.error_count.to_string()) })
                 .on_click(cx.listener(|this, _, _, cx| { this.errors_open = !this.errors_open; cx.notify(); }))))
             .child(copy).child(open_out);
+        #[cfg(target_os = "linux")]
+        {
+            let popout_btn = chrome::icon_button(
+                "browser-popout",
+                if self.detached { IconName::PanelRight } else { IconName::Maximize },
+                tr(if self.detached { "browser_dock" } else { "browser_popout" }),
+                cx,
+            ).on_click(cx.listener(|this, _, _, cx| cx.emit(PanelEvent::TogglePopout { key: this.key.clone() })));
+            toolbar = toolbar.child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_POPOUT).child(popout_btn));
+        }
         // Botão que traz o login do Chrome real do usuário (só onde o motor fala CDP).
         #[cfg(not(target_os = "macos"))]
         {
             toolbar = toolbar.child(chrome::icon_button("browser-shot", IconName::Image, tr("browser_send_shot"), cx)
                 .disabled(!ready || self.page.url.is_none() || self.shooting)
                 .on_click(cx.listener(|this, _, _, cx| this.send_shot(cx))));
-            toolbar = toolbar.child(popup::anchor(div().flex_shrink_0(), crate::tour::anchors::PICK_ELEMENT).child(self.pick_button(ready, cx)));
+            toolbar = toolbar.child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::PICK_ELEMENT).child(self.pick_button(ready, cx)));
             toolbar = toolbar.child(self.downloads_button(cx));
             toolbar = toolbar.child(Button::new("browser-cookies")
                 .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
@@ -3249,7 +3356,7 @@ impl Hangar {
         if self.session_is_remote() {
             // O agente não usa a máquina da sessão: a aba mostra o navegador deste app, não a tela de lá.
             let elsewhere = self.pin_place().is_some_and(|place| place != super::browser_use_view::Place::Session);
-            if elsewhere || self.remote_browser_for(cx).is_some() { self.show_browser_tab(window, cx); }
+            if elsewhere || self.remote_browser_for(window, cx).is_some() { self.show_browser_tab(window, cx); }
             return;
         }
         let Some(key) = self.browser_key() else { return };
@@ -3257,7 +3364,7 @@ impl Hangar {
         { self.side.warm = Engine::warm(window, cx).inspect_err(|e| eprintln!("[nav] Chromium nao subiu antes do endereco: {e}")).ok(); }
         let browser = self.browser_for(key, window, cx);
         self.show_browser_tab(window, cx);
-        browser.update(cx, |panel, cx| panel.focus_address(window, cx));
+        update_browser_in_window(&browser, window, cx, |panel, window, cx| panel.focus_address(window, cx));
     }
 
     /// "Abrir no painel" do site da conversa: o mesmo endereço no navegador desta sessão, à frente.
@@ -3266,7 +3373,7 @@ impl Hangar {
         // Sem sessão com painel o link não se perde: vai ao navegador do sistema.
         let Some(key) = self.browser_key() else { return cx.open_url(&url) };
         let browser = self.browser_for(key, window, cx);
-        browser.update(cx, |panel, cx| panel.go(url, By::User, window, cx));
+        update_browser_in_window(&browser, window, cx, |panel, window, cx| panel.go(url, By::User, window, cx));
         self.show_browser_tab(window, cx);
     }
 
@@ -3277,7 +3384,7 @@ impl Hangar {
         let key = format!("{}::{}", super::servers::norm(&session.server), session.name);
         let shown = self.browser_key().as_deref() == Some(key.as_str());
         let browser = self.browser_for(key.clone(), window, cx);
-        browser.update(cx, |panel, cx| panel.go(url, By::User, window, cx));
+        update_browser_in_window(&browser, window, cx, |panel, window, cx| panel.go(url, By::User, window, cx));
         if shown { self.show_browser_tab(window, cx); } else {
             self.side.browser_open.insert(key.clone());
             self.side.tabs.insert(key, SideTab::Browser);
@@ -3296,10 +3403,17 @@ impl Hangar {
     /// página.
     pub(super) fn close_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let showing = self.side_tab() == SideTab::Browser;
-        if let Some(key) = self.side_key() { self.side.browser_open.remove(&key); }
+        if let Some(key) = self.side_key() {
+            self.side.browser_open.remove(&key);
+            self.dock_all_for_key(&key, window, cx);
+        }
         #[cfg(target_os = "linux")]
         { self.side.warm = None; }
-        for browser in self.side.browsers.values().cloned().collect::<Vec<_>>() { browser.update(cx, |panel, cx| { panel.set_shown(false, false, cx); }); }
+        for (key, browser) in self.side.browsers.iter().map(|(k, b)| (k.clone(), b.clone())).collect::<Vec<_>>() {
+            if !self.is_local_browser_detached(&key, browser.entity_id()) {
+                browser.update(cx, |panel, cx| { panel.set_shown(false, false, cx); });
+            }
+        }
         if showing { self.choose_side_tab(SideTab::Context, window, cx); } else { cx.notify(); }
     }
 
@@ -3324,7 +3438,7 @@ impl Hangar {
     pub(super) fn session_is_remote(&self) -> bool { self.session_api().is_some_and(|api| !api.is_loopback()) }
 
     /// Tela remota da sessão aberta, criada na primeira vez com a conexão e o token da máquina dela.
-    pub(super) fn remote_browser_for(&mut self, cx: &mut Context<Self>) -> Option<Entity<super::remote_browser::RemoteBrowser>> {
+    pub(super) fn remote_browser_for(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<super::remote_browser::RemoteBrowser>> {
         let key = self.side_key()?;
         if let Some(remote) = self.side.remote_browsers.get(&key) { return Some(remote.clone()); }
         let (api, name, server) = (self.session_api()?, self.selected.as_ref()?.name.clone(), self.open_server());
@@ -3333,6 +3447,15 @@ impl Hangar {
             else { self.server_entry(&server).map(|s| s.token.clone()).unwrap_or_default() };
         let runtime = self.runtime.handle().clone();
         let remote = cx.new(|cx| super::remote_browser::RemoteBrowser::new(name, api, token, runtime, cx));
+        let sub_key = key.clone();
+        cx.subscribe_in(&remote, window, move |this, _, event: &super::remote_browser::RemoteBrowserEvent, window, cx| match event {
+            super::remote_browser::RemoteBrowserEvent::OpenOut { url } => {
+                this.open_browser_url_outside(&sub_key, url.clone(), true, window, cx);
+            }
+            super::remote_browser::RemoteBrowserEvent::TogglePopout => {
+                this.toggle_browser_popout(&sub_key, true, window, cx);
+            }
+        }).detach();
         self.side.remote_browsers.insert(key, remote.clone());
         Some(remote)
     }
@@ -3377,13 +3500,14 @@ impl Hangar {
             // Sem página deste app na aba (app recém-aberto), a tela de lá aparece sem esperar troca.
             let bare = self.pin_place() == Some(super::browser_use_view::Place::Session) && !self.side.browsers.contains_key(&key)
                 && !self.side.remote_browsers.contains_key(&key);
-            if due || bare { self.remote_browser_for(cx); }
+            if due || bare { self.remote_browser_for(window, cx); }
         }
         let (visible, covered) = self.browser_visible(window, cx);
         // A tela remota é desenhada pela GPUI: camada por cima não a esconde, só sair de vista a desconecta.
         let remote = self.remote_browser_shown().map(|r| r.entity_id());
-        for (_, view) in self.side.remote_browsers.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>() {
-            let shown = (visible || covered) && remote == Some(view.entity_id());
+        for (key, view) in self.side.remote_browsers.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>() {
+            let detached = self.is_remote_browser_detached(&key, view.entity_id());
+            let shown = detached || ((visible || covered) && remote == Some(view.entity_id()));
             view.update(cx, |view, cx| view.set_shown(shown, cx));
         }
         let current = self.browser_key();
@@ -3396,13 +3520,14 @@ impl Hangar {
                 let working = self.sessions_of(server).iter().any(|s| s.name == name && s.state == "working");
                 if browser.read(cx).session_working != working { browser.update(cx, |panel, cx| panel.set_session_working(working, cx)); }
             }
+            let detached = self.is_local_browser_detached(&key, browser.entity_id());
             // A tela remota na aba esconde a página deste app: no Windows ela é uma janela por cima de tudo.
-            let shown = visible && mine && remote.is_none();
+            let shown = detached || (visible && mine && remote.is_none());
             #[cfg(target_os = "windows")]
             if !browser.read(cx).released.is_empty() {
                 for image in browser.update(cx, |panel, _| std::mem::take(&mut panel.released)) { super::release_image(image, window, cx); }
             }
-            if browser.update(cx, |panel, cx| panel.set_shown(shown, covered && mine, cx)) && shown {
+            if browser.update(cx, |panel, cx| panel.set_shown(shown, !detached && covered && mine, cx)) && shown && !detached {
                 // O painel é guardado entre quadros: sem um redesenho dele, a página não volta a se posicionar.
                 let id = browser.entity_id();
                 window.on_next_frame(move |_, cx| cx.notify(id));
@@ -3444,9 +3569,12 @@ impl Hangar {
                     let proxy = this.session_proxy(key);
                     browser.update(cx, |panel, _| panel.proxy = proxy);
                 }
-                browser.update(cx, |panel, cx| panel.proxy_reread(window, cx));
+                update_browser_in_window(&browser, window, cx, |panel, window, cx| panel.proxy_reread(window, cx));
             }
             PanelEvent::Close { key } => { this.drop_browser(key, cx); }
+            PanelEvent::OpenOut { key, url } => { this.open_browser_url_outside(key, url.clone(), false, window, cx); }
+            #[cfg(target_os = "linux")]
+            PanelEvent::TogglePopout { key } => { this.toggle_browser_popout(key, false, window, cx); }
         }).detach();
         self.side.browsers.insert(key, browser.clone());
         browser
@@ -3714,6 +3842,7 @@ impl Hangar {
     /// Tira o navegador da sessão `key` (verbo `close`, o × da última aba e sessão encerrada): sidecar, cópias de
     /// upload e a aba do painel lateral saem junto. Diz se havia navegador.
     fn drop_browser(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        self.close_detached_browser(key, cx);
         let Some(browser) = self.side.browsers.remove(key) else { return false };
         #[cfg(not(target_os = "macos"))]
         {
@@ -3743,6 +3872,7 @@ impl Hangar {
         for key in keys {
             #[cfg(not(target_os = "macos"))]
             self.drop_browser(&key, cx);
+            self.close_detached_browser(&key, cx);
             if let Some(remote) = self.side.remote_browsers.remove(&key) {
                 remote.update(cx, |view, cx| view.set_shown(false, cx));
             }

@@ -114,7 +114,7 @@ fn forward_text(error: ForwardError) -> String {
     }
 }
 
-fn open_text(error: OpenError) -> String {
+pub(super) fn open_text(error: OpenError) -> String {
     match error {
         OpenError::SameMachine => tr("ports_err_same_machine"),
         OpenError::Unavailable(Some(reason)) => forward_text(reason),
@@ -139,29 +139,47 @@ impl Hangar {
         self.ports.origin.insert((server, port), session);
     }
 
-    /// A sonda e a busca de porta livre rodam no runtime; enquanto isso a linha diz "abrindo…".
-    fn forward_port(&mut self, port: u16, cx: &mut Context<Self>) -> Option<Opening> {
-        let Some(api) = self.session_api() else {
+    /// Encaminha `port` da máquina `server` para este computador (usado pela aba Portas e pelo "Abrir no navegador do
+    /// sistema" de sessões remotas). Quando `record_same_machine` é `false`, `OpenError::SameMachine` não suja `failed`.
+    pub(super) fn forward_port_for(
+        &mut self,
+        server: &str,
+        port: u16,
+        session_key: Option<String>,
+        record_same_machine: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Opening> {
+        let Some(api) = self.machine_api(server) else {
             self.no_connection(port);
             return None;
         };
         let key = (api.identity(), port);
-        // O token vai na URL do túnel: é o da máquina da sessão.
-        let token = self.server_token(&self.open_server());
+        let token = self.server_token(server);
         self.ports.failed.remove(&key);
         self.ports.failed.remove(&(String::new(), port));
-        if let Some(session) = self.side_key() { self.note_forward_origin(key.0.clone(), port, session); }
+        if let Some(session) = session_key { self.note_forward_origin(key.0.clone(), port, session); }
         let opening = self.ports.forwards.open(self.runtime.handle(), &api, &token, port);
         let result = opening.clone();
         cx.spawn(async move |this, cx| {
             let result = result.wait().await;
             let _ = this.update(cx, |this, cx| {
-                // Parado antes de abrir (`None`) não é falha.
-                if let Some(Err(error)) = result { this.ports.failed.insert(key, open_text(error)); }
+                // Parado antes de abrir (`None`) não é falha; `SameMachine` só vira erro quando não há abertura direta.
+                if let Some(Err(error)) = result
+                    && (record_same_machine || !matches!(error, OpenError::SameMachine))
+                {
+                    this.ports.failed.insert(key, open_text(error));
+                }
                 cx.notify();
             });
         }).detach();
         Some(opening)
+    }
+
+    /// A sonda e a busca de porta livre rodam no runtime; enquanto isso a linha diz "abrindo…".
+    fn forward_port(&mut self, port: u16, cx: &mut Context<Self>) -> Option<Opening> {
+        let server = self.open_server();
+        let session = self.side_key();
+        self.forward_port_for(&server, port, session, true, cx)
     }
 
     /// Servidor desta máquina: a página direto; de outra, pelo encaminhamento até este computador.
@@ -195,8 +213,11 @@ impl Hangar {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn open_port_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         // A aba Navegador de sessão remota mostra a tela do app de lá; o localhost encaminhado só existe aqui.
-        if self.session_is_remote() && let Some(remote) = self.side_key().and_then(|key| self.side.remote_browsers.remove(&key)) {
-            remote.update(cx, |view, cx| view.set_shown(false, cx));
+        if self.session_is_remote() && let Some(key) = self.side_key() {
+            self.close_detached_if_remote(&key, cx);
+            if let Some(remote) = self.side.remote_browsers.remove(&key) {
+                remote.update(cx, |view, cx| view.set_shown(false, cx));
+            }
         }
         self.open_in_browser_panel(url, window, cx);
     }

@@ -543,6 +543,7 @@ impl Hangar {
     /// motor nasce aqui com `url`.
     fn host_open_panel(&mut self, key: &str, url: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // A aba Navegador da sessão remota mostrava a tela do app de lá; agora a página é a deste app.
+        self.close_detached_if_remote(key, cx);
         if let Some(remote) = self.side.remote_browsers.remove(key) { remote.update(cx, |view, cx| view.set_shown(false, cx)); }
         let browser = self.browser_for(key.to_owned(), window, cx);
         #[cfg(target_os = "linux")]
