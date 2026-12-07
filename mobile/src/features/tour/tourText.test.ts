@@ -64,6 +64,13 @@ describe('texto das dicas do celular', () => {
     expect(tourText('session-machine-move')).toEqual({ title: m.machine_move_tip_title(), body: m.machine_move_tip_body() });
   });
 
+  it('a das integrações achadas aponta a seção nas Integrações e fala de trazer os MCPs dos agentes', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' });
+    expect(tourText('integrations-found')).toEqual({
+      title: m.mobile_tour_tip_integrations_found_title(), body: m.mobile_tour_tip_integrations_found_body(),
+    });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

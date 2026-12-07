@@ -532,7 +532,7 @@ fn parse_http_parts(url: &str) -> Option<(String, String, bool)> {
     Some((scheme, host.to_ascii_lowercase(), false))
 }
 
-fn canonicalize_url_for_fingerprint(raw: &str) -> String {
+pub(crate) fn canonicalize_url_for_fingerprint(raw: &str) -> String {
     let without_fragment = raw.trim().split('#').next().unwrap_or("");
     let Ok(uri) = without_fragment.parse::<http::Uri>() else {
         return without_fragment.to_owned();

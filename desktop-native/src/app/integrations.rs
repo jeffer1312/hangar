@@ -1,7 +1,7 @@
 //! Página Integrações do servidor conectado: catálogo pronto, cadastro HTTP/stdio sem expor segredos,
 //! OAuth 2.1, teste de conexão e liberação por ferramenta.
 use super::*;
-use super::settings::{COMFORT_WIDTH, PageHeader, SettingsPage, section_head, settings_box};
+use super::settings::{COMFORT_WIDTH, PageHeader, SettingsPage, section_head, settings_alert_banner, settings_box};
 use super::vault::{alert, alert_banner, chip, field_error, muted};
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, Serialize};
@@ -228,6 +228,106 @@ enum OAuthStartResponse {
     },
 }
 
+/// Os agentes na ordem da tela, com o nome de produto; agente que o servidor mandar e não estiver aqui aparece pelo id.
+const FOUND_AGENTS: [(&str, &str); 6] = [
+    ("claude", "Claude"),
+    ("codex", "Codex"),
+    ("antigravity", "Antigravity"),
+    ("pi", "Pi"),
+    ("omp", "omp"),
+    ("kimi", "Kimi"),
+];
+
+/// Variável ou cabeçalho achado na configuração de um agente; `to_enter` chega sem valor, para a pessoa digitar.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct FoundValue {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub to_enter: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum FoundTransport {
+    LocalStdio {
+        command: Vec<String>,
+        #[serde(default)]
+        cwd: Option<String>,
+        #[serde(default)]
+        env: Vec<FoundValue>,
+    },
+    RemoteHttp {
+        url: String,
+        #[serde(default)]
+        headers: Vec<FoundValue>,
+        #[serde(default)]
+        bearer: Option<FoundValue>,
+        #[serde(default)]
+        oauth_client_id: Option<String>,
+        #[serde(default)]
+        oauth: bool,
+    },
+}
+
+/// Onde o MCP apareceu. O agente fica texto: agente novo de um servidor mais novo não derruba a leitura.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct FoundSource {
+    pub agent: String,
+    #[serde(default)]
+    pub account: String,
+    pub file: String,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+/// MCP que algum agente desta máquina carrega (`GET /api/integrations/catalog/agents`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(crate) struct FoundServer {
+    pub name: String,
+    pub suggested_id: String,
+    /// Ausente quando o Hangar não fala o transporte (`unsupported`).
+    #[serde(default)]
+    pub transport: Option<FoundTransport>,
+    #[serde(default)]
+    pub unsupported: Option<String>,
+    #[serde(default)]
+    pub dropped: Vec<String>,
+    #[serde(default)]
+    pub sources: Vec<FoundSource>,
+    #[serde(default)]
+    pub added_as: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub(super) struct UnreadableAgentFile {
+    pub file: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub(super) struct AgentScan {
+    #[serde(default)]
+    pub servers: Vec<FoundServer>,
+    #[serde(default)]
+    pub unreadable: Vec<UnreadableAgentFile>,
+}
+
+/// O que o Adicionar de "Encontradas nos seus agentes" traz ao formulário além dos campos de sempre.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct FoundPrefill {
+    /// Agentes de onde veio (ícones da nota do topo) e o resumo "Claude, Codex · N arquivos".
+    agents: Vec<String>,
+    summary: String,
+    dropped: Vec<String>,
+    /// Variáveis (stdio) ou cabeçalhos (HTTP), cada um no próprio campo do formulário.
+    values: Vec<FoundValue>,
+    bearer_to_enter: bool,
+    oauth_again: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum TransportKind {
     RemoteHttp,
@@ -280,6 +380,8 @@ enum FormMode {
     Preset(CatalogPreset),
     Custom,
     Edit(IntegrationItem, Option<CatalogPreset>),
+    /// Adicionar de "Encontradas nos seus agentes": a criação de sempre, já preenchida.
+    Found(FoundServer),
 }
 
 /// Retorno da última ação numa integração (Testar, Autenticar, Ativa…), mostrado no card dela.
@@ -323,6 +425,11 @@ pub(super) struct IntegrationsPage {
     reveal: Rc<Cell<bool>>,
     notice: Option<String>,
     handoff: Option<PendingHandoff>,
+    found_seq: u64,
+    /// MCPs achados na configuração dos agentes desta máquina.
+    found: Option<Result<AgentScan, String>>,
+    /// Agente escolhido em "Mostrar de"; `None` = todos.
+    found_filter: Option<String>,
 }
 
 struct IntegrationForm {
@@ -360,6 +467,10 @@ struct IntegrationForm {
     original_command: Option<(String, Vec<String>)>,
     original_transport: Option<Transport>,
     original_policy: Option<PermissionPolicy>,
+    found: Option<FoundPrefill>,
+    /// Um campo por valor de `found.values`; só entram no rascunho no transporte de onde vieram.
+    found_inputs: Vec<Entity<InputState>>,
+    found_transport: TransportKind,
     saving: bool,
     error: Option<String>,
 }
@@ -388,6 +499,8 @@ struct InitialFormValues {
     original_command: Option<(String, Vec<String>)>,
     original_transport: Option<Transport>,
     original_policy: Option<PermissionPolicy>,
+    bearer: String,
+    found: Option<FoundPrefill>,
 }
 
 impl IntegrationsPage {
@@ -422,6 +535,9 @@ impl IntegrationsPage {
             reveal: Rc::new(Cell::new(false)),
             notice: None,
             handoff: None,
+            found_seq: 0,
+            found: None,
+            found_filter: None,
         };
         page.load(window, cx);
         page
@@ -482,6 +598,33 @@ impl IntegrationsPage {
                                 .map_err(|_| tr("invalid_response"))
                         }),
                 );
+            },
+        );
+        self.load_found(true, window, cx);
+        cx.notify();
+    }
+
+    /// Relê os MCPs dos agentes. `reset` volta ao "carregando" (Atualizar, Tentar de novo); depois de salvar, a lista
+    /// antiga fica na tela até a nova chegar.
+    fn load_found(&mut self, reset: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.found_seq += 1;
+        let seq = self.found_seq;
+        if reset {
+            self.found = None;
+        }
+        let api = self.api.clone();
+        run(
+            &self.runtime,
+            async move { api.server_read(&["integrations", "catalog", "agents"], &[], READ_SECONDS).await },
+            window,
+            cx,
+            move |this: &mut Self, result, _, _| {
+                if seq != this.found_seq {
+                    return;
+                }
+                this.found = Some(result.map_err(|e| integrations_failure(&e)).and_then(|v| {
+                    serde_json::from_value::<AgentScan>(v).map_err(|_| tr("invalid_response"))
+                }));
             },
         );
         cx.notify();
@@ -576,7 +719,7 @@ impl IntegrationsPage {
     fn open_form(&mut self, mode: FormMode, window: &mut Window, cx: &mut Context<Self>) {
         let title = match &mode {
             FormMode::Preset(p) => p.name.clone(),
-            FormMode::Custom => tr_shared("integrations_add_custom", &[]),
+            FormMode::Custom | FormMode::Found(_) => tr_shared("integrations_add_custom", &[]),
             FormMode::Edit(item, _) => format!("{} · {}", tr_shared("integrations_edit", &[]), item.name),
         };
         let existing = self
@@ -632,6 +775,8 @@ impl IntegrationsPage {
         if should_auto_start_oauth(created, &item) {
             self.start_oauth(item.id.clone(), window, cx);
         }
+        // O achado com o mesmo destino passa a "Já adicionada".
+        self.load_found(false, window, cx);
         cx.notify();
     }
 
@@ -1007,6 +1152,7 @@ impl IntegrationsPage {
                         }
                         this.feedback.remove(&id);
                         this.notice = Some(tr_shared("integrations_removed", &[]));
+                        this.load_found(false, window, cx);
                     }
                     Err(error) => {
                         this.feedback.insert(id, Feedback::Error(integrations_failure(&error)));
@@ -1667,6 +1813,176 @@ impl IntegrationsPage {
             .child(div().flex().justify_end().child(connect))
             .into_any_element()
     }
+
+    /// "Encontradas nos seus agentes": os MCPs que cada agente desta máquina carrega, com o Adicionar que abre a
+    /// criação de sempre já preenchida.
+    fn render_found(&self, cx: &mut Context<Self>) -> AnyElement {
+        let scan = match &self.found {
+            Some(Ok(scan)) => Some(scan),
+            _ => None,
+        };
+        let agents = scan
+            .map(|scan| found_agents(scan.servers.iter().flat_map(|server| &server.sources)))
+            .unwrap_or_default();
+        // Agente escolhido que sumiu na releitura volta a "todos".
+        let filter = self.found_filter.clone().filter(|agent| agents.contains(agent));
+        let picker = if agents.len() > 1 {
+            Some(self.found_filter_button(agents, filter.clone(), cx).into_any_element())
+        } else {
+            None
+        };
+        let head = found_head(picker);
+        let unreadable = scan.filter(|scan| !scan.unreadable.is_empty()).map(|scan| {
+            let files: Vec<&str> = scan.unreadable.iter().map(|file| file.file.as_str()).collect();
+            settings_alert_banner(
+                theme::Alert::Warning,
+                tr_shared("integrations_found_unreadable", &[("files", &files.join(", "))]),
+            )
+            .id("integrations-found-unreadable")
+            .role(Role::Status)
+        });
+        let body = match &self.found {
+            None => settings_box()
+                .child(
+                    div()
+                        .id("integrations-found-loading")
+                        .role(Role::Status)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_4()
+                        .py(px(12.))
+                        .text_size(px(13.))
+                        .text_color(theme::muted())
+                        .child(chrome::Spinner::new("integrations-found-spin", IconName::LoaderCircle, px(14.), theme::muted()))
+                        .child(tr_shared("integrations_found_loading", &[])),
+                )
+                .into_any_element(),
+            Some(Err(err)) => settings_box()
+                .child(
+                    div()
+                        .id("integrations-found-error")
+                        .role(Role::Alert)
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px_4()
+                        .py(px(12.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(div().text_size(px(13.5)).child(tr_shared("integrations_found_error", &[])))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(theme::danger_text())
+                                        .whitespace_normal()
+                                        .child(err.clone()),
+                                ),
+                        )
+                        .child(
+                            Button::new("integrations-found-retry")
+                                .outline()
+                                .xsmall()
+                                .label(tr_shared("integrations_retry", &[]))
+                                .on_click(cx.listener(|this, _, window, cx| this.load_found(true, window, cx))),
+                        ),
+                )
+                .into_any_element(),
+            Some(Ok(scan)) if scan.servers.is_empty() => settings_box()
+                .child(
+                    div()
+                        .px_4()
+                        .py(px(12.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(div().text_size(px(13.5)).child(tr_shared("integrations_found_empty", &[])))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .text_color(theme::muted())
+                                .whitespace_normal()
+                                .child(tr_shared("integrations_found_empty_hint", &[])),
+                        ),
+                )
+                .into_any_element(),
+            Some(Ok(scan)) => self.render_found_table(scan, filter.as_deref(), cx),
+        };
+        let section = div().relative().flex().flex_col().gap_2().child(head).children(unreadable).child(body);
+        // A dica só aparece com algo para adicionar.
+        if scan.is_some_and(|scan| !scan.servers.is_empty()) {
+            popup::anchor(section, crate::tour::anchors::INTEGRATIONS_FOUND).into_any_element()
+        } else {
+            section.into_any_element()
+        }
+    }
+
+    /// "Mostrar de": todos os agentes ou um só; só existe com dois agentes ou mais.
+    fn found_filter_button(&self, agents: Vec<String>, current: Option<String>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let weak = cx.entity().downgrade();
+        found_filter_face(current.as_deref())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let all = weak.clone();
+                let mut menu = sidebar::menu_style(menu).item(
+                    PopupMenuItem::new(tr_shared("integrations_found_filter_all", &[]))
+                        .checked(current.is_none())
+                        .on_click(move |_, _, cx| {
+                            let _ = all.update(cx, |this, cx| {
+                                this.found_filter = None;
+                                cx.notify();
+                            });
+                        }),
+                );
+                for agent in &agents {
+                    let (weak, pick, shown) = (weak.clone(), agent.clone(), agent.clone());
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .children(chrome::provider_logo(&shown, 12., theme::text()))
+                                .child(agent_name(&shown).to_owned())
+                        })
+                        .checked(current.as_deref() == Some(agent.as_str()))
+                        .on_click(move |_, _, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.found_filter = Some(pick.clone());
+                                cx.notify();
+                            });
+                        }),
+                    );
+                }
+                menu
+            })
+    }
+
+    fn render_found_table(&self, scan: &AgentScan, filter: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
+        let shown = scan
+            .servers
+            .iter()
+            .filter(|server| filter.is_none_or(|agent| server.sources.iter().any(|source| source.agent == agent)));
+        found_table_view(FOUND_WIDTHS, shown.enumerate().map(|(ix, server)| self.render_found_row(ix, server, cx)))
+            .into_any_element()
+    }
+
+    /// Linha do achado; o Adicionar abre a criação de sempre já preenchida.
+    fn render_found_row(&self, ix: usize, server: &FoundServer, cx: &mut Context<Self>) -> AnyElement {
+        found_row_view(ix, server, FOUND_WIDTHS, |button| {
+            let found = server.clone();
+            button
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_form(FormMode::Found(found.clone()), window, cx);
+                }))
+                .into_any_element()
+        })
+        .into_any_element()
+    }
 }
 
 impl InitialFormValues {
@@ -1705,6 +2021,8 @@ impl InitialFormValues {
                     original_command: None,
                     original_transport: None,
                     original_policy: None,
+                    bearer: String::new(),
+                    found: None,
                 }
             }
             FormMode::Custom => Self {
@@ -1731,7 +2049,76 @@ impl InitialFormValues {
                 original_command: None,
                 original_transport: None,
                 original_policy: None,
+                bearer: String::new(),
+                found: None,
             },
+            FormMode::Found(server) => {
+                let agents = found_agents(&server.sources);
+                let summary = found_summary(&server.sources);
+                let mut found = FoundPrefill { agents, summary, dropped: server.dropped, ..FoundPrefill::default() };
+                let (mut transport, mut url, mut command, mut cwd) =
+                    (TransportKind::RemoteHttp, String::new(), String::new(), String::new());
+                let (mut auth_kind, mut client_id, mut bearer, mut original_command) =
+                    (AuthKindChoice::None, String::new(), String::new(), None);
+                match server.transport {
+                    Some(FoundTransport::LocalStdio { command: argv, cwd: dir, env }) => {
+                        transport = TransportKind::LocalStdio;
+                        command = format_command_for_input(&argv);
+                        // O vetor original vai inteiro enquanto o comando não for reeditado.
+                        original_command = Some((command.clone(), argv));
+                        cwd = dir.unwrap_or_default();
+                        found.values = env;
+                    }
+                    Some(FoundTransport::RemoteHttp { url: address, headers, bearer: token, oauth_client_id, oauth }) => {
+                        url = address;
+                        found.values = headers;
+                        match (token, oauth_client_id) {
+                            (Some(token), _) => {
+                                auth_kind = AuthKindChoice::Bearer;
+                                found.bearer_to_enter = token.to_enter;
+                                bearer = token.value;
+                            }
+                            (None, Some(id)) => {
+                                auth_kind = AuthKindChoice::OAuthManualClient;
+                                client_id = id;
+                            }
+                            (None, None) if oauth => {
+                                auth_kind = AuthKindChoice::OAuthDcr;
+                                found.oauth_again = true;
+                            }
+                            (None, None) => {}
+                        }
+                    }
+                    None => {}
+                }
+                Self {
+                    is_edit: false,
+                    id: server.suggested_id,
+                    name: server.name,
+                    preset: None,
+                    url_editable: true,
+                    preset_auth: None,
+                    setup_guide: None,
+                    enabled: true,
+                    transport,
+                    url,
+                    existing_headers: Vec::new(),
+                    command,
+                    cwd,
+                    existing_env_keys: Vec::new(),
+                    auth_kind,
+                    client_id,
+                    scopes: String::new(),
+                    policy: PermissionPolicy::default(),
+                    pinned: false,
+                    projects: String::new(),
+                    original_command,
+                    original_transport: None,
+                    original_policy: None,
+                    bearer,
+                    found: Some(found),
+                }
+            }
             FormMode::Edit(item, preset_meta) => {
                 let original_transport = Some(item.transport.clone());
                 let (transport, url, existing_headers, command, cwd, existing_env_keys, original_command) =
@@ -1802,6 +2189,8 @@ impl InitialFormValues {
                     original_command,
                     original_transport,
                     original_policy: Some(item.policy),
+                    bearer: String::new(),
+                    found: None,
                 }
             }
         }
@@ -1876,7 +2265,22 @@ impl IntegrationForm {
         let client_id_input = input(initial.client_id, String::new(), window, cx);
         let client_secret_input = masked_input(secret_hint.clone(), window, cx);
         let scopes_input = input(initial.scopes, tr_shared("integrations_optional", &[]), window, cx);
-        let bearer_input = masked_input(secret_hint, window, cx);
+        let bearer = initial.bearer;
+        let bearer_input = cx.new(|cx| InputState::new(window, cx).masked(true).default_value(bearer).placeholder(secret_hint));
+        // Chave escrita no arquivo do agente chega vazia e mascarada; referência `${NOME}` chega preenchida.
+        let found_inputs = initial.found.as_ref().map_or_else(Vec::new, |found| {
+            found
+                .values
+                .iter()
+                .map(|value| {
+                    if value.to_enter {
+                        masked_input(String::new(), window, cx)
+                    } else {
+                        input(value.value.clone(), String::new(), window, cx)
+                    }
+                })
+                .collect()
+        });
         let projects_input = area(
             initial.projects,
             tr_shared("integrations_field_projects_hint", &[]),
@@ -1920,6 +2324,9 @@ impl IntegrationForm {
             original_command: initial.original_command,
             original_transport: initial.original_transport,
             original_policy: initial.original_policy,
+            found_transport: initial.transport,
+            found: initial.found,
+            found_inputs,
             saving: false,
             error: None,
         }
@@ -1934,6 +2341,13 @@ impl IntegrationForm {
     }
 
     fn draft(&self, cx: &App) -> FormDraft {
+        let found = self.found_typed(cx);
+        let typed_headers = self.headers_input.read(cx).value().to_string();
+        let typed_env = self.env_input.read(cx).value().to_string();
+        let (new_headers_raw, new_env_raw) = match self.transport {
+            TransportKind::RemoteHttp => (found_lines(self.transport, &found, &typed_headers), typed_env),
+            TransportKind::LocalStdio => (typed_headers, found_lines(self.transport, &found, &typed_env)),
+        };
         FormDraft {
             is_edit: self.is_edit,
             id: self.id_input.read(cx).value().to_string(),
@@ -1944,12 +2358,12 @@ impl IntegrationForm {
             url: self.url_input.read(cx).value().to_string(),
             existing_headers: self.existing_headers.clone(),
             removed_headers: self.removed_headers.clone(),
-            new_headers_raw: self.headers_input.read(cx).value().to_string(),
+            new_headers_raw,
             command_raw: self.command_input.read(cx).value().to_string(),
             cwd: self.cwd_input.read(cx).value().to_string(),
             existing_env_keys: self.existing_env_keys.clone(),
             removed_env_keys: self.removed_env_keys.clone(),
-            new_env_raw: self.env_input.read(cx).value().to_string(),
+            new_env_raw,
             auth_kind: self.effective_auth(),
             client_id: self.client_id_input.read(cx).value().to_string(),
             client_secret: self.client_secret_input.read(cx).value().to_string(),
@@ -1971,6 +2385,47 @@ impl IntegrationForm {
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.headers_input.update(cx, |input, cx| input.set_value("", window, cx));
         self.env_input.update(cx, |input, cx| input.set_value("", window, cx));
+        for found in &self.found_inputs {
+            found.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+    }
+
+    /// Os valores achados como estão nos campos agora; só valem no transporte de onde vieram.
+    fn found_typed(&self, cx: &App) -> Vec<(String, String)> {
+        match &self.found {
+            Some(found) if self.transport == self.found_transport => found
+                .values
+                .iter()
+                .zip(&self.found_inputs)
+                .map(|(value, input)| (value.name.clone(), input.read(cx).value().to_string()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// As variáveis ou cabeçalhos achados no agente, cada um com o próprio campo; o de chave escrita no arquivo vem
+    /// vazio, com a borda de aviso até a pessoa digitar.
+    fn found_value_rows(&self, off: bool, cx: &App) -> Option<Div> {
+        let found = self
+            .found
+            .as_ref()
+            .filter(|found| !found.values.is_empty() && self.transport == self.found_transport)?;
+        Some(div().flex().flex_col().gap(px(6.)).children(found.values.iter().zip(&self.found_inputs).map(
+            |(value, state)| {
+                let mut control = Input::new(state)
+                    .small()
+                    .flex_1()
+                    .disabled(off)
+                    .aria_label(value.name.clone());
+                if value.to_enter {
+                    control = control.mask_toggle();
+                    if state.read(cx).value().is_empty() {
+                        control = control.border_color(theme::warning());
+                    }
+                }
+                found_value_row(value.name.clone(), control, value.to_enter)
+            },
+        )))
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2174,6 +2629,7 @@ impl Render for IntegrationsPage {
         };
 
         page.child(self.render_configured(items, window, cx))
+            .child(self.render_found(cx))
             .child(self.render_catalog(items, window, cx))
     }
 }
@@ -2181,17 +2637,14 @@ impl Render for IntegrationsPage {
 impl Render for IntegrationForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let off = self.saving;
-        let field = |label: String, hint: Option<String>, control: AnyElement| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(5.))
-                .child(div().font_weight(FontWeight::MEDIUM).child(label))
-                .child(control)
-                .when_some(hint, |el, h| el.child(muted(h).text_size(px(12.))))
-        };
+        let field = form_field;
 
         let mut body = div().flex().flex_col().gap(px(12.)).text_size(px(13.));
+
+        if let Some(found) = &self.found {
+            body = body.child(found_note_view(&found.agents, &found.summary, &found.dropped));
+        }
+        let found_rows = self.found_value_rows(off, cx);
 
         if let Some(guide) = &self.setup_guide {
             let docs_url = guide.docs_url.clone().and_then(|url| safe_authorize_url(&url));
@@ -2352,6 +2805,8 @@ impl Render for IntegrationForm {
                 ));
 
                 let auth_options = self.auth_options();
+                let oauth_again = self.found.as_ref().is_some_and(|found| found.oauth_again)
+                    && self.effective_auth() == AuthKindChoice::OAuthDcr;
                 if auth_options.len() > 1 {
                     let radios = div().flex().flex_wrap().gap_2().children(auth_options.into_iter().map(
                         |choice| {
@@ -2369,7 +2824,15 @@ impl Render for IntegrationForm {
                     body = body.child(field(
                         tr_shared("integrations_field_auth", &[]),
                         None,
-                        radios.into_any_element(),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(radios)
+                            .when(oauth_again, |el| {
+                                el.child(enter_again_line(tr_shared("integrations_found_oauth_again", &[])))
+                            })
+                            .into_any_element(),
                     ));
                 }
 
@@ -2450,15 +2913,27 @@ impl Render for IntegrationForm {
                         ));
                     }
                     AuthKindChoice::Bearer => {
+                        let enter_again = self.found.as_ref().is_some_and(|found| found.bearer_to_enter);
+                        let mut token = Input::new(&self.bearer_input)
+                            .small()
+                            .mask_toggle()
+                            .disabled(off)
+                            .aria_label(tr_shared("integrations_field_bearer", &[]));
+                        if enter_again && self.bearer_input.read(cx).value().is_empty() {
+                            token = token.border_color(theme::warning());
+                        }
                         body = body.child(field(
                             tr_shared("integrations_field_bearer", &[]),
                             self.is_edit
                                 .then(|| tr_shared("integrations_secret_kept_hint", &[])),
-                            Input::new(&self.bearer_input)
-                                .small()
-                                .mask_toggle()
-                                .disabled(off)
-                                .aria_label(tr_shared("integrations_field_bearer", &[]))
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(token)
+                                .when(enter_again, |el| {
+                                    el.child(enter_again_line(tr_shared("integrations_found_enter_again", &[])))
+                                })
                                 .into_any_element(),
                         ));
                     }
@@ -2478,17 +2953,19 @@ impl Render for IntegrationForm {
                         existing_headers.join(", ")
                     )
                 });
+                let headers_label = if found_rows.is_none() {
+                    format!("{} ({})", tr_shared("integrations_field_headers", &[]), tr_shared("integrations_optional", &[]))
+                } else {
+                    tr_shared("integrations_found_headers_heading", &[]).to_string()
+                };
                 body = body.child(field(
-                    format!(
-                        "{} ({})",
-                        tr_shared("integrations_field_headers", &[]),
-                        tr_shared("integrations_optional", &[])
-                    ),
+                    headers_label,
                     headers_hint,
                     div()
                         .flex()
                         .flex_col()
                         .gap_1()
+                        .children(found_rows)
                         .when(!existing_headers.is_empty(), |el| {
                             el.child(div().flex().flex_wrap().gap_1().children(existing_headers.into_iter().map(
                                 |name| {
@@ -2553,16 +3030,17 @@ impl Render for IntegrationForm {
                             .into_any_element(),
                     ))
                     .child(field(
-                        format!(
-                            "{} ({})",
-                            tr_shared("integrations_field_env", &[]),
-                            tr_shared("integrations_optional", &[])
-                        ),
+                        if found_rows.is_none() {
+                            format!("{} ({})", tr_shared("integrations_field_env", &[]), tr_shared("integrations_optional", &[]))
+                        } else {
+                            tr_shared("integrations_found_env_heading", &[]).to_string()
+                        },
                         env_hint,
                         div()
                             .flex()
                             .flex_col()
                             .gap_1()
+                            .children(found_rows)
                             .when(!existing_env.is_empty(), |el| {
                                 el.child(div().flex().flex_wrap().gap_1().children(existing_env.into_iter().map(
                                     |key| {
@@ -2719,6 +3197,383 @@ pub(super) fn integrations_failure(error: &Failure) -> String {
         }
         _ => Hangar::fetch_failure(error),
     }
+}
+
+/// Agentes de onde um MCP veio, na ordem da tela; agente desconhecido vai no fim, na ordem em que apareceu.
+pub(crate) fn found_agents<'a>(sources: impl IntoIterator<Item = &'a FoundSource>) -> Vec<String> {
+    let sources: Vec<&FoundSource> = sources.into_iter().collect();
+    let mut agents: Vec<String> = FOUND_AGENTS
+        .iter()
+        .filter(|(id, _)| sources.iter().any(|source| source.agent == *id))
+        .map(|(id, _)| (*id).to_owned())
+        .collect();
+    for source in sources {
+        if !agents.contains(&source.agent) {
+            agents.push(source.agent.clone());
+        }
+    }
+    agents
+}
+
+fn agent_name(agent: &str) -> &str {
+    FOUND_AGENTS.iter().find(|(id, _)| *id == agent).map_or(agent, |(_, name)| *name)
+}
+
+/// "Claude, Codex · 6 arquivos": o mesmo arquivo com o servidor no usuário e num projeto conta uma vez.
+pub(crate) fn found_summary(sources: &[FoundSource]) -> String {
+    let names = found_agents(sources).iter().map(|agent| agent_name(agent).to_owned()).collect::<Vec<_>>().join(", ");
+    let files: BTreeSet<&str> = sources.iter().map(|source| source.file.as_str()).collect();
+    if files.len() > 1 {
+        format!("{names} · {}", tr_shared("integrations_found_files", &[("n", &files.len().to_string())]))
+    } else {
+        names
+    }
+}
+
+/// A lista completa da dica da coluna "De": por agente, uma linha por lugar onde o MCP aparece.
+fn found_detail(sources: &[FoundSource]) -> Vec<(String, Vec<String>)> {
+    found_agents(sources)
+        .into_iter()
+        .map(|agent| {
+            let lines = sources.iter().filter(|source| source.agent == agent).map(found_source_line).collect();
+            (agent, lines)
+        })
+        .collect()
+}
+
+fn found_source_line(source: &FoundSource) -> String {
+    let account = if source.account.is_empty() || source.account == "default" {
+        tr_shared("integrations_found_default_account", &[])
+    } else {
+        source.account.clone()
+    };
+    let mut parts = vec![account, source.file.clone()];
+    if let Some(project) = &source.project {
+        parts.push(tr_shared("integrations_found_project", &[("path", project)]));
+    }
+    if source.disabled {
+        parts.push(tr_shared("integrations_found_disabled", &[]));
+    }
+    parts.join(" · ")
+}
+
+fn found_detail_view(detail: &[(String, Vec<String>)]) -> Div {
+    div().flex().flex_col().gap(px(4.)).text_size(px(12.)).children(detail.iter().map(|(agent, lines)| {
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .children(chrome::provider_logo(agent, 12., theme::text()))
+                    .child(agent_name(agent).to_owned()),
+            )
+            .children(lines.iter().map(|line| div().pl(px(18.)).text_color(theme::muted()).child(line.clone())))
+    }))
+}
+
+/// Larguras das colunas fixas da tabela de achados (servidor, de onde veio, ação); o endereço estica no que sobra.
+pub(crate) const FOUND_WIDTHS: [f32; 3] = [200., 250., 130.];
+
+/// Cabeçalho da seção "Encontradas nos seus agentes"; o seletor de agente, quando há, fica à direita.
+pub(crate) fn found_head(picker: Option<AnyElement>) -> Div {
+    section_head(
+        IconName::Bot,
+        tr_shared("integrations_found_heading", &[]),
+        Some(tr_shared("integrations_found_hint", &[])),
+        picker,
+        px(0.),
+    )
+}
+
+/// A face do "Mostrar de", com o agente escolhido ou todos; o menu é a tela que liga.
+pub(crate) fn found_filter_face(current: Option<&str>) -> Button {
+    let choice = match current {
+        Some(agent) => div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .children(chrome::provider_logo(agent, 12., theme::text()))
+            .child(agent_name(agent).to_owned()),
+        None => div().child(tr_shared("integrations_found_filter_all", &[])),
+    };
+    Button::new("integrations-found-filter")
+        .outline()
+        .xsmall()
+        .accessibility_label(tr_shared("integrations_found_filter", &[]))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(format!("{}:", tr_shared("integrations_found_filter", &[])))
+                .child(choice),
+        )
+        .dropdown_caret(true)
+}
+
+/// A tabela de achados: a linha dos títulos das colunas e as linhas já montadas.
+pub(crate) fn found_table_view(widths: [f32; 3], rows: impl IntoIterator<Item = AnyElement>) -> Stateful<Div> {
+    let head = found_columns(widths, [
+        tr_shared("integrations_found_col_server", &[]).into_any_element(),
+        tr_shared("integrations_found_col_address", &[]).into_any_element(),
+        tr_shared("integrations_found_col_from", &[]).into_any_element(),
+        div().into_any_element(),
+    ])
+    .h(px(32.))
+    .text_size(px(11.5))
+    .text_color(theme::faint())
+    .border_b_1()
+    .border_color(theme::border());
+    settings_box()
+        .id("integrations-found")
+        .role(Role::List)
+        .aria_label(tr_shared("integrations_found_heading", &[]))
+        .child(head)
+        .children(rows)
+}
+
+/// Ícone e nome do achado; já adicionado ou não suportado fica esmaecido.
+pub(crate) fn found_name_cell(server: &FoundServer) -> Div {
+    let stdio = matches!(server.transport, Some(FoundTransport::LocalStdio { .. }));
+    let quiet = server.added_as.is_some() || server.transport.is_none();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .min_w_0()
+        .when(quiet, |el| el.opacity(0.55))
+        .child(integration_icon(None, &server.name, stdio, 18.))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(13.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(server.name.clone()),
+        )
+}
+
+/// O Adicionar do achado, sem o clique: quem desenha decide o que ele faz.
+pub(crate) fn found_add_button(server: &FoundServer) -> Button {
+    Button::new(SharedString::from(format!("integrations-found-add-{}", server.suggested_id)))
+        .outline()
+        .xsmall()
+        .label(tr_shared("integrations_found_add", &[]))
+        .accessibility_label(format!("{} · {}", tr_shared("integrations_found_add", &[]), server.name))
+}
+
+/// Linha do achado: já adicionado ou não suportado fica esmaecido, com o motivo na dica em vez do botão. `add` recebe
+/// o Adicionar sem clique.
+pub(crate) fn found_row_view(
+    ix: usize,
+    server: &FoundServer,
+    widths: [f32; 3],
+    add: impl FnOnce(Button) -> AnyElement,
+) -> Stateful<Div> {
+    let key = server.suggested_id.clone();
+    let quiet = server.added_as.is_some() || server.transport.is_none();
+    let address = match &server.transport {
+        Some(FoundTransport::RemoteHttp { url, .. }) => url.clone(),
+        Some(FoundTransport::LocalStdio { command, .. }) => command.join(" "),
+        None => server.unsupported.as_deref().unwrap_or_default().to_uppercase(),
+    };
+    let name_cell = found_name_cell(server);
+    let address_cell = div()
+        .font_family(theme::MONO)
+        .text_size(px(12.))
+        .text_color(theme::muted())
+        .truncate()
+        .child(address);
+    let detail = found_detail(&server.sources);
+    let from_cell = div()
+        .id(SharedString::from(format!("integrations-found-from-{key}")))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .min_w_0()
+        .text_size(px(12.))
+        .text_color(theme::muted())
+        .when(quiet, |el| el.opacity(0.55))
+        .child(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .gap(px(3.))
+                .children(found_agents(&server.sources).iter().filter_map(|agent| chrome::provider_logo(agent, 12., theme::muted()))),
+        )
+        .child(div().min_w_0().truncate().child(found_summary(&server.sources)))
+        .tooltip(move |window, cx| {
+            let detail = detail.clone();
+            gpui_kit::component::tooltip::Tooltip::element(move |_, _| found_detail_view(&detail)).build(window, cx)
+        });
+    let action = match (&server.transport, &server.added_as) {
+        (None, _) => {
+            let tip = (server.unsupported.as_deref() == Some("sse"))
+                .then(|| tr_shared("integrations_found_unsupported_sse", &[]));
+            div()
+                .id(SharedString::from(format!("integrations-found-unsupported-{key}")))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(12.))
+                .text_color(theme::muted())
+                .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::warning()))
+                .child(tr_shared("integrations_found_unsupported", &[]))
+                .when_some(tip, |el, tip| {
+                    el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                })
+                .into_any_element()
+        }
+        (Some(_), Some(id)) => {
+            let tip = tr_shared("integrations_found_added_as", &[("id", id)]);
+            div()
+                .id(SharedString::from(format!("integrations-found-added-{key}")))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .text_size(px(12.))
+                .text_color(theme::muted())
+                .child(chrome::small_icon(IconName::Check, 12., theme::muted()))
+                .child(tr_shared("integrations_found_added", &[]))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                .into_any_element()
+        }
+        (Some(_), None) => add(found_add_button(server)),
+    };
+    found_columns(widths, [
+        name_cell.into_any_element(),
+        address_cell.into_any_element(),
+        from_cell.into_any_element(),
+        action,
+    ])
+    .id(SharedString::from(format!("integrations-found-row-{key}")))
+    .role(Role::ListItem)
+    .aria_label(server.name.clone())
+    .min_h(px(44.))
+    .py(px(6.))
+    .when(ix > 0, |el| el.border_t_1().border_color(theme::border()))
+}
+
+/// A nota do topo do formulário preenchido: de onde o MCP veio e o que ficou de fora.
+pub(crate) fn found_note_view(agents: &[String], summary: &str, dropped: &[String]) -> Stateful<Div> {
+    // A origem entra no meio da frase, com os ícones dos agentes antes do resumo.
+    let marker = "\u{1}";
+    let note = tr_shared("integrations_found_from_note", &[("from", marker)]);
+    let (before, after) = note.split_once(marker).unwrap_or((note.as_str(), ""));
+    div()
+        .id("integrations-form-found-note")
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .px(px(9.))
+        .py(px(7.))
+        .rounded(px(6.))
+        .bg(theme::inset())
+        .text_size(px(12.))
+        .text_color(theme::muted())
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(4.))
+                .child(before.trim_end().to_owned())
+                .children(agents.iter().filter_map(|agent| chrome::provider_logo(agent, 12., theme::muted())))
+                // Palavra por palavra: a frase longa quebra junto dos ícones, não numa linha própria.
+                .children(format!("{summary}{after}").split_whitespace().map(str::to_owned).collect::<Vec<_>>()),
+        )
+        .when(!dropped.is_empty(), |el| {
+            el.child(
+                div()
+                    .whitespace_normal()
+                    .child(tr_shared("integrations_found_dropped", &[("settings", &dropped.join(", "))])),
+            )
+        })
+}
+
+/// Uma variável ou cabeçalho achado: o nome, o campo e, na chave que o agente não entrega, o aviso.
+pub(crate) fn found_value_row(name: String, control: impl IntoElement, to_enter: bool) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .w(px(140.))
+                        .flex_shrink_0()
+                        .px(px(9.))
+                        .py(px(5.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(theme::border())
+                        .bg(theme::inset())
+                        .font_family(theme::MONO)
+                        .text_size(px(12.))
+                        .truncate()
+                        .child(name),
+                )
+                .child(control),
+        )
+        .when(to_enter, |el| {
+            el.child(enter_again_line(tr_shared("integrations_found_enter_again", &[])).pl(px(146.)))
+        })
+}
+
+/// Um campo do formulário de integração: rótulo, controle e a dica embaixo.
+pub(crate) fn form_field(label: String, hint: Option<String>, control: AnyElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .child(div().font_weight(FontWeight::MEDIUM).child(label))
+        .child(control)
+        .when_some(hint, |el, h| el.child(muted(h).text_size(px(12.))))
+}
+
+/// As quatro colunas da tabela de achados: servidor, endereço (estica), de onde veio e a ação.
+fn found_columns([server_w, from_w, action_w]: [f32; 3], [server, address, from, action]: [AnyElement; 4]) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .px(px(16.))
+        .child(div().w(px(server_w)).flex_shrink_0().min_w_0().child(server))
+        .child(div().flex_1().min_w_0().child(address))
+        .child(div().w(px(from_w)).flex_shrink_0().min_w_0().child(from))
+        .child(div().w(px(action_w)).flex_shrink_0().flex().justify_end().child(action))
+}
+
+/// Junta os valores achados ao texto digitado, no formato do campo (`NOME=valor`, `Nome: valor`). Campo vazio fica
+/// de fora; o digitado vem depois e vence a mesma chave.
+fn found_lines(transport: TransportKind, found: &[(String, String)], typed: &str) -> String {
+    if found.is_empty() {
+        return typed.to_owned();
+    }
+    let separator = match transport {
+        TransportKind::LocalStdio => "=",
+        TransportKind::RemoteHttp => ": ",
+    };
+    found
+        .iter()
+        .filter(|(_, value)| !value.trim().is_empty())
+        .map(|(name, value)| format!("{name}{separator}{value}"))
+        .chain((!typed.trim().is_empty()).then(|| typed.to_owned()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Aviso sob um campo que o agente não entrega (chave escrita no arquivo, login OAuth).
+fn enter_again_line(text: String) -> Div {
+    div().text_size(px(12.)).text_color(theme::warning_text()).whitespace_normal().child(text)
 }
 
 /// Ícone da integração: o logo do serviço sobre a cor da marca; sem marca, a inicial do nome, ou o terminal se for
@@ -3220,7 +4075,7 @@ fn quote_command_arg(arg: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn format_command_for_input(command: &[String]) -> String {
+pub(crate) fn format_command_for_input(command: &[String]) -> String {
     command
         .iter()
         .map(|part| quote_command_arg(part))
@@ -3896,5 +4751,197 @@ mod tests {
         assert!(!should_auto_start_oauth(true, &mk(AuthConfig::Bearer, remote.clone(), true)));
         assert!(!should_auto_start_oauth(true, &mk(AuthConfig::OAuthDcr, remote, false)));
         assert!(!should_auto_start_oauth(true, &mk(AuthConfig::OAuthDcr, stdio, true)));
+    }
+
+    fn contract_scan() -> AgentScan {
+        serde_json::from_value(json!({
+            "servers": [
+                {
+                    "name": "rea",
+                    "suggested_id": "rea",
+                    "transport": {
+                        "kind": "local_stdio",
+                        "command": ["node", "/opt/rea/server.js", "--root", "my dir"],
+                        "cwd": "/opt/rea",
+                        "env": [
+                            {"name": "REA_TOKEN", "value": "", "to_enter": true},
+                            {"name": "REA_HOME", "value": "${HOME}/rea", "to_enter": false}
+                        ]
+                    },
+                    "dropped": ["timeout"],
+                    "sources": [
+                        {"agent": "codex", "account": "default", "file": "~/.codex/config.toml"},
+                        {"agent": "claude", "account": "default", "file": "~/.claude.json"},
+                        {"agent": "claude", "account": "default", "file": "~/.claude.json", "project": "/w/site", "disabled": true},
+                        {"agent": "claude", "account": "jefferson", "file": "~/.claude-jefferson/.claude.json"}
+                    ]
+                },
+                {
+                    "name": "github",
+                    "suggested_id": "github",
+                    "transport": {
+                        "kind": "remote_http",
+                        "url": "https://api.githubcopilot.com/mcp/",
+                        "headers": [{"name": "X-Org", "value": "", "to_enter": true}],
+                        "bearer": {"name": "Authorization", "value": "${GITHUB_TOKEN}", "to_enter": false},
+                        "oauth": false
+                    },
+                    "dropped": [],
+                    "sources": [{"agent": "kimi", "account": "default", "file": "~/.kimi-code/config.toml"}],
+                    "added_as": "github-2"
+                },
+                {
+                    "name": "legacy",
+                    "suggested_id": "legacy",
+                    "unsupported": "sse",
+                    "dropped": [],
+                    "sources": [{"agent": "newagent", "account": "default", "file": "~/.new/mcp.json"}]
+                }
+            ],
+            "unreadable": [{"agent": "pi", "account": "default", "file": "~/.pi/agent/mcp.json", "reason": "invalid"}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn agent_scan_reads_the_contract_response() {
+        let scan = contract_scan();
+        assert_eq!(scan.servers.len(), 3);
+        assert_eq!(scan.unreadable, vec![UnreadableAgentFile { file: "~/.pi/agent/mcp.json".into() }]);
+        let rea = &scan.servers[0];
+        assert_eq!(rea.dropped, vec!["timeout".to_owned()]);
+        assert_eq!(rea.added_as, None);
+        assert!(rea.sources[2].disabled && rea.sources[2].project.as_deref() == Some("/w/site"));
+        let Some(FoundTransport::LocalStdio { command, cwd, env }) = &rea.transport else { panic!("stdio esperado") };
+        assert_eq!(command.len(), 4);
+        assert_eq!(cwd.as_deref(), Some("/opt/rea"));
+        assert!(env[0].to_enter && env[0].value.is_empty());
+        let github = &scan.servers[1];
+        assert_eq!(github.added_as.as_deref(), Some("github-2"));
+        let Some(FoundTransport::RemoteHttp { bearer, oauth_client_id, oauth, .. }) = &github.transport else {
+            panic!("http esperado")
+        };
+        assert_eq!(bearer.as_ref().map(|b| b.value.as_str()), Some("${GITHUB_TOKEN}"));
+        assert!(oauth_client_id.is_none() && !oauth);
+        let legacy = &scan.servers[2];
+        assert!(legacy.transport.is_none());
+        assert_eq!(legacy.unsupported.as_deref(), Some("sse"));
+        assert_eq!(serde_json::from_value::<AgentScan>(json!({})).unwrap(), AgentScan::default());
+    }
+
+    #[test]
+    fn found_origin_orders_agents_and_counts_each_file_once() {
+        let scan = contract_scan();
+        let rea = &scan.servers[0].sources;
+        assert_eq!(found_agents(rea), ["claude", "codex"]);
+        let files = tr_shared("integrations_found_files", &[("n", "3")]);
+        assert_eq!(found_summary(rea), format!("Claude, Codex · {files}"));
+        assert_eq!(found_summary(&scan.servers[1].sources), "Kimi");
+        assert_eq!(found_agents(&scan.servers[2].sources), ["newagent"]);
+
+        let detail = found_detail(rea);
+        assert_eq!(detail.iter().map(|(agent, _)| agent.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
+        let default = tr_shared("integrations_found_default_account", &[]);
+        let project = tr_shared("integrations_found_project", &[("path", "/w/site")]);
+        let disabled = tr_shared("integrations_found_disabled", &[]);
+        assert_eq!(
+            detail[0].1,
+            [
+                format!("{default} · ~/.claude.json"),
+                format!("{default} · ~/.claude.json · {project} · {disabled}"),
+                "jefferson · ~/.claude-jefferson/.claude.json".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn found_stdio_server_prefills_the_local_creation_form() {
+        let server = contract_scan().servers.remove(0);
+        let values = InitialFormValues::from_mode(FormMode::Found(server), &[]);
+        assert!(!values.is_edit);
+        assert_eq!((values.id.as_str(), values.name.as_str()), ("rea", "rea"));
+        assert_eq!(values.preset, None);
+        assert_eq!(values.transport, TransportKind::LocalStdio);
+        assert_eq!(values.command, "node /opt/rea/server.js --root \"my dir\"");
+        assert_eq!(
+            values.original_command.as_ref().map(|(_, argv)| argv.clone()),
+            Some(vec!["node".into(), "/opt/rea/server.js".into(), "--root".into(), "my dir".into()])
+        );
+        assert_eq!(values.cwd, "/opt/rea");
+        assert_eq!(values.auth_kind, AuthKindChoice::None);
+        assert_eq!(values.policy, PermissionPolicy::ReadFreeAskWrite);
+        assert!(!values.pinned && values.enabled);
+        let found = values.found.unwrap();
+        assert_eq!(found.agents, ["claude", "codex"]);
+        assert_eq!(found.dropped, ["timeout"]);
+        assert_eq!(found.values.iter().map(|v| (v.name.as_str(), v.value.as_str(), v.to_enter)).collect::<Vec<_>>(), [
+            ("REA_TOKEN", "", true),
+            ("REA_HOME", "${HOME}/rea", false)
+        ]);
+    }
+
+    #[test]
+    fn found_remote_server_maps_token_client_id_and_oauth() {
+        let remote = |transport: Value| -> InitialFormValues {
+            let server: FoundServer = serde_json::from_value(json!({
+                "name": "svc", "suggested_id": "svc-2", "transport": transport, "sources": []
+            }))
+            .unwrap();
+            InitialFormValues::from_mode(FormMode::Found(server), &[])
+        };
+        let base = || json!({"kind": "remote_http", "url": "https://mcp.example.com/mcp", "headers": [], "oauth": false});
+
+        let mut with_token = base();
+        with_token["bearer"] = json!({"name": "Authorization", "value": "", "to_enter": true});
+        with_token["oauth"] = json!(true);
+        let token = remote(with_token);
+        assert_eq!(token.id, "svc-2");
+        assert_eq!(token.transport, TransportKind::RemoteHttp);
+        assert_eq!(token.url, "https://mcp.example.com/mcp");
+        assert_eq!(token.auth_kind, AuthKindChoice::Bearer);
+        assert!(token.bearer.is_empty() && token.found.as_ref().unwrap().bearer_to_enter);
+
+        let mut reference = base();
+        reference["bearer"] = json!({"name": "Authorization", "value": "${GITHUB_TOKEN}", "to_enter": false});
+        let reference = remote(reference);
+        assert_eq!(reference.bearer, "${GITHUB_TOKEN}");
+        assert!(!reference.found.unwrap().bearer_to_enter);
+
+        let mut manual = base();
+        manual["oauth_client_id"] = json!("cid");
+        manual["oauth"] = json!(true);
+        let manual = remote(manual);
+        assert_eq!(manual.auth_kind, AuthKindChoice::OAuthManualClient);
+        assert_eq!(manual.client_id, "cid");
+        assert!(!manual.found.unwrap().oauth_again);
+
+        let mut dcr = base();
+        dcr["oauth"] = json!(true);
+        let dcr = remote(dcr);
+        assert_eq!(dcr.auth_kind, AuthKindChoice::OAuthDcr);
+        assert!(dcr.found.unwrap().oauth_again);
+
+        assert_eq!(remote(base()).auth_kind, AuthKindChoice::None);
+    }
+
+    #[test]
+    fn found_values_join_the_typed_ones_and_empty_secrets_stay_out() {
+        let found = vec![("REA_TOKEN".to_owned(), String::new()), ("REA_HOME".to_owned(), "${HOME}/rea".to_owned())];
+        assert_eq!(found_lines(TransportKind::LocalStdio, &found, ""), "REA_HOME=${HOME}/rea");
+        assert_eq!(
+            found_lines(TransportKind::LocalStdio, &found, "REA_HOME=/tmp\n"),
+            "REA_HOME=${HOME}/rea\nREA_HOME=/tmp\n"
+        );
+        assert_eq!(found_lines(TransportKind::RemoteHttp, &[("X-Org".into(), "acme".into())], ""), "X-Org: acme");
+        assert_eq!(found_lines(TransportKind::LocalStdio, &[], " typed "), " typed ");
+
+        let mut draft = sample_draft();
+        draft.preset = None;
+        draft.transport = TransportKind::LocalStdio;
+        draft.command_raw = "node server.js".into();
+        draft.new_env_raw = found_lines(TransportKind::LocalStdio, &found, "REA_HOME=/tmp");
+        let body = build_create_body(&draft).unwrap();
+        assert_eq!(body["secrets"]["env"], json!({ "REA_HOME": "/tmp" }));
+        assert_eq!(body["transport"]["env_keys"], json!(["REA_HOME"]));
     }
 }

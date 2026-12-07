@@ -66,6 +66,7 @@ import { CompanyInvitesBarAnimation } from './CompanyInvitesBarAnimation';
 import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
 import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
 import { MachineMoveAnimation } from './MachineMoveAnimation';
+import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -136,6 +137,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'pair-access-level': PairAccessLevelAnimation,
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
+  'mcps-dos-agentes': AgentMcpsAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

@@ -92,6 +92,8 @@ pub enum ClientError {
     RemoteError { code: i32, message: String },
     Registry(RegistryError),
     Secrets(SecretStoreError),
+    /// Variável citada por `${NOME}` num valor da integração, sem padrão e sem definição.
+    MissingVariable(String),
 }
 
 impl fmt::Display for ClientError {
@@ -109,6 +111,10 @@ impl fmt::Display for ClientError {
             }
             Self::Registry(error) => write!(f, "{error}"),
             Self::Secrets(error) => write!(f, "{error}"),
+            Self::MissingVariable(name) => write!(
+                f,
+                "variável de ambiente {name} não definida no servidor do Hangar nem no shell de login"
+            ),
         }
     }
 }
@@ -1531,6 +1537,8 @@ async fn connect_transport(
     ),
     ConnectFailure,
 > {
+    let expanded = expand_references(secrets).await.map_err(ConnectFailure::Other)?;
+    let secrets = expanded.as_ref().unwrap_or(secrets);
     match &config.transport {
         Transport::LocalStdio { command, cwd, .. } => {
             connect_stdio(command, cwd.as_deref(), secrets, pending_stdio).await
@@ -1540,6 +1548,44 @@ async fn connect_transport(
             connect_http(url, &config.auth, config_fp, secrets, override_oauth_token).await
         }
     }
+}
+
+/// Resolve as referências `${NOME}` dos valores; `None` quando não há nenhuma.
+async fn expand_references(
+    secrets: &IntegrationSecrets,
+) -> Result<Option<IntegrationSecrets>, ClientError> {
+    let names: Vec<&str> = secrets
+        .env
+        .values()
+        .chain(secrets.headers.values())
+        .chain(secrets.bearer_token.iter())
+        .filter_map(|value| crate::env_refs::reference(value).map(|found| found.name))
+        .collect();
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let login = if names.iter().any(|name| std::env::var_os(name).is_none()) {
+        crate::env_refs::login_shell_env().await
+    } else {
+        HashMap::new()
+    };
+    let lookup = |name: &str| std::env::var(name).ok().or_else(|| login.get(name).cloned());
+    let resolve = |value: &mut Zeroizing<String>| -> Result<(), ClientError> {
+        if let Some(resolved) = crate::env_refs::expand(value, &lookup)
+            .map_err(|missing| ClientError::MissingVariable(missing.0))?
+        {
+            *value = Zeroizing::new(resolved);
+        }
+        Ok(())
+    };
+    let mut out = secrets.clone();
+    for value in out.env.values_mut().chain(out.headers.values_mut()) {
+        resolve(value)?;
+    }
+    if let Some(bearer) = out.bearer_token.as_mut() {
+        resolve(bearer)?;
+    }
+    Ok(Some(out))
 }
 
 async fn connect_stdio(

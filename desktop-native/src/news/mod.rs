@@ -3,6 +3,7 @@
 mod account_tags;
 mod agy_account;
 mod agent_fix;
+mod agent_mcps;
 mod agy_terms;
 mod antigravity;
 mod auto_continue;
@@ -188,6 +189,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "cartao-em-chips" => Some(context_chips::render),
         "temas-prontos" => Some(ready_themes::render),
         "webhooks-connect" => Some(webhooks_connect::render),
+        "mcps-dos-agentes" => Some(agent_mcps::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
         _ => None,
     }

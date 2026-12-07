@@ -2,6 +2,7 @@ import { useMemo, useState, type Dispatch, type SetStateAction } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
+  agentMcpEditorDraft,
   createIntegration,
   formatCommandArgs,
   isValidIntegrationUrl,
@@ -11,6 +12,8 @@ import {
   parseLines,
   parseScopes,
   updateIntegration,
+  type AgentMcpServer,
+  type AgentMcpValue,
   type CreateIntegrationInput,
   type IntegrationAuthConfig,
   type IntegrationPreset,
@@ -28,6 +31,7 @@ import { MachineSheet, Notice } from '../machines/parts';
 import { Segmented } from '../config/Segmented';
 import { useSettingsColors } from '../config/colors';
 import { IntegrationPolicyRows, SetupGuideBlock } from './IntegrationRows';
+import { ImportedValueField } from './FoundAgentPieces';
 import { integrationErrorText } from './errors';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
@@ -82,11 +86,12 @@ function presetAuthChoices(preset: IntegrationPreset): AuthKind[] {
   return [defaultAuthForPreset(preset)];
 }
 
-/** Folha para criar (preset do catálogo ou customizada) ou editar uma integração existente. */
+/** Folha para criar (preset do catálogo, customizada ou achada nos agentes) ou editar uma integração existente. */
 export function IntegrationEditorSheet({
   server,
   preset = null,
   editing = null,
+  imported = null,
   existingIds,
   existingIntegrations = [],
   onClose,
@@ -95,46 +100,53 @@ export function IntegrationEditorSheet({
   server: Server;
   preset?: IntegrationPreset | null;
   editing?: IntegrationView | null;
+  /** MCP achado nos agentes: abre a criação customizada já preenchida. */
+  imported?: AgentMcpServer | null;
   existingIds: string[];
   existingIntegrations?: readonly Pick<IntegrationView, 'id' | 'name' | 'can_reuse_google_credentials'>[];
   onClose: () => void;
   onSaved: (integration: IntegrationView, opts: { isNew: boolean }) => void;
 }) {
+  const [draft] = useState(() => (!editing && !preset && imported ? agentMcpEditorDraft(imported) : null));
   const initialSlug = useMemo(
-    () => (editing ? editing.id : preset ? suggestPresetSlug(preset.id, existingIds) : ''),
-    [editing, preset, existingIds],
+    () => (editing ? editing.id : preset ? suggestPresetSlug(preset.id, existingIds) : draft?.id ?? ''),
+    [editing, preset, existingIds, draft],
   );
+  // Comando achado vale como o salvo: sem edição, o vetor do agente vai inteiro, sem passar pelo texto.
   const [originalCommand] = useState<string[] | null>(() => (
-    editing?.transport.kind === 'local_stdio' ? editing.transport.command : null
+    editing?.transport.kind === 'local_stdio'
+      ? editing.transport.command
+      : draft?.transport === 'local_stdio' ? draft.command : null
   ));
   const [initialCommandText] = useState(() => (
     originalCommand ? formatCommandArgs(originalCommand) : ''
   ));
   const [id, setId] = useState(initialSlug);
-  const [name, setName] = useState(editing?.name ?? preset?.name ?? '');
+  const [name, setName] = useState(editing?.name ?? preset?.name ?? draft?.name ?? '');
   const [transportKind, setTransportKind] = useState<TransportKind>(
-    editing?.transport.kind ?? 'remote_http',
+    editing?.transport.kind ?? draft?.transport ?? 'remote_http',
   );
   const [url, setUrl] = useState(
-    editing?.transport.kind === 'remote_http' ? editing.transport.url : preset?.url ?? '',
+    editing?.transport.kind === 'remote_http' ? editing.transport.url : preset?.url ?? draft?.url ?? '',
   );
   const [headersText, setHeadersText] = useState('');
   const [commandText, setCommandText] = useState(initialCommandText);
   const [cwd, setCwd] = useState(
-    editing?.transport.kind === 'local_stdio' ? editing.transport.cwd ?? '' : '',
+    editing?.transport.kind === 'local_stdio' ? editing.transport.cwd ?? '' : draft?.cwd ?? '',
   );
   const [envText, setEnvText] = useState('');
+  const [importedValues, setImportedValues] = useState<AgentMcpValue[]>(() => draft?.values ?? []);
 
   // Cloudflare criada antes do preset público, ainda na URL padrão: a edição já propõe "Sem autenticação".
   const [authKind, setAuthKind] = useState<AuthKind>(() => {
-    if (!editing) return defaultAuthForPreset(preset);
+    if (!editing) return draft ? draft.auth : defaultAuthForPreset(preset);
     const publicDefault = preset?.auth_kind === 'none'
       && editing.transport.kind === 'remote_http'
       && editing.transport.url === preset.url;
     return publicDefault && editing.auth.kind === 'oauth_dcr' ? 'none' : editing.auth.kind;
   });
   const [clientId, setClientId] = useState(
-    editing?.auth.kind === 'oauth_manual_client' ? editing.auth.client_id : '',
+    editing?.auth.kind === 'oauth_manual_client' ? editing.auth.client_id : draft?.clientId ?? '',
   );
   const [clientSecret, setClientSecret] = useState('');
   const [reuseGoogleCredentialsFrom, setReuseGoogleCredentialsFrom] = useState<string | null>(null);
@@ -145,7 +157,7 @@ export function IntegrationEditorSheet({
     originalScopes ? originalScopes.join(' ') : preset?.default_scopes.join(' ') ?? ''
   ));
   const [scopesText, setScopesText] = useState(initialScopesText);
-  const [bearerToken, setBearerToken] = useState('');
+  const [bearerToken, setBearerToken] = useState(draft?.bearer?.value ?? '');
 
   const [policy, setPolicy] = useState<PermissionPolicy>(editing?.policy ?? 'read_free_ask_write');
   const [pinned, setPinned] = useState<boolean>(editing?.pinned ?? false);
@@ -212,6 +224,16 @@ export function IntegrationEditorSheet({
   const keptEnvKeys = existingEnvKeys.filter((k) => !removedEnvKeys.includes(k));
   const commandUnchanged = !!originalCommand && commandText.trim() === initialCommandText.trim();
   const scopesUnchanged = !!originalScopes && scopesText === initialScopesText;
+  // Valores achados entram como linhas dos campos de texto: mesma validação e mesmo envio de hoje.
+  // Vazio a digitar de novo não vai: segredo vazio não serve, como o token em branco.
+  const importedShown = !!draft && draft.transport === transportKind && importedValues.length > 0;
+  const importedLines = importedShown
+    ? importedValues
+      .filter((v) => v.value !== '' || (transportKind === 'local_stdio' && !v.to_enter))
+      .map((v) => (transportKind === 'remote_http' ? `${v.name}: ${v.value}` : `${v.name}=${v.value}`))
+    : [];
+  const headersSource = transportKind === 'remote_http' ? [...importedLines, headersText].join('\n') : headersText;
+  const envSource = transportKind === 'local_stdio' ? [...importedLines, envText].join('\n') : envText;
 
   const validate = (): string | null => {
     if (!editing && !SLUG_RE.test(id.trim())) return m.integrations_validation_id();
@@ -223,7 +245,7 @@ export function IntegrationEditorSheet({
       if (!urlCheck.valid) {
         return urlCheck.insecure ? m.integrations_validation_url_insecure() : m.integrations_validation_url();
       }
-      const headersResult = parseHeaders(headersText);
+      const headersResult = parseHeaders(headersSource);
       if (!headersResult.ok) return headerErrorText(headersResult);
       if (headersResult.names.length > 0) {
         const withNewHeaders = isValidIntegrationUrl(url, { hasAuthOrHeaders: true });
@@ -239,7 +261,7 @@ export function IntegrationEditorSheet({
         if (!parsedCmd.ok) return m.integrations_validation_command_quotes();
         if (parsedCmd.args.length === 0) return m.integrations_validation_command();
       }
-      const envResult = parseEnvVars(envText);
+      const envResult = parseEnvVars(envSource);
       if (!envResult.ok) return envErrorText(envResult);
     }
     if (effectiveAuth === 'oauth_manual_client' && !reuseGoogleCredentialsFrom && !clientId.trim()) {
@@ -258,7 +280,7 @@ export function IntegrationEditorSheet({
     }
 
     const parsedHeaders = transportKind === 'remote_http'
-      ? parseHeaders(headersText)
+      ? parseHeaders(headersSource)
       : { ok: true as const, names: [], map: Object.create(null) as Record<string, string> };
     if (!parsedHeaders.ok) {
       setValidationError(headerErrorText(parsedHeaders));
@@ -266,7 +288,7 @@ export function IntegrationEditorSheet({
       return;
     }
     const parsedEnv = transportKind === 'local_stdio'
-      ? parseEnvVars(envText)
+      ? parseEnvVars(envSource)
       : { ok: true as const, keys: [], map: Object.create(null) as Record<string, string> };
     if (!parsedEnv.ok) {
       setValidationError(envErrorText(parsedEnv));
@@ -393,10 +415,12 @@ export function IntegrationEditorSheet({
     }
   };
 
-  const title = editing ? editing.name : preset ? preset.name : m.integrations_add_custom();
+  const title = editing ? editing.name : preset ? preset.name : draft ? m.integrations_found_add() : m.integrations_add_custom();
 
   return (
     <MachineSheet title={title} onClose={onClose}>
+      {draft ? <MachineHelp>{draft.from}</MachineHelp> : null}
+      {draft?.dropped ? <MachineHelp>{draft.dropped}</MachineHelp> : null}
       {preset?.setup_guide ? (
         <>
           <MachineHelp>{m.integrations_setup_guide_title()}</MachineHelp>
@@ -516,6 +540,24 @@ export function IntegrationEditorSheet({
       {transportKind === 'local_stdio' ? (
         <MachineHelp>{`${m.integrations_field_command_hint()} · ${m.integrations_field_env_hint()}`}</MachineHelp>
       ) : null}
+      {importedShown ? (
+        <>
+          <MachineHelp>{transportKind === 'remote_http' ? m.integrations_found_headers_heading() : m.integrations_found_env_heading()}</MachineHelp>
+          <MachineGroup>
+            {importedValues.map((entry, idx) => (
+              <ImportedValueField
+                key={entry.name}
+                entry={entry}
+                disabled={busy}
+                onChangeText={(value) => {
+                  clearValidation();
+                  setImportedValues((cur) => cur.map((item, i) => (i === idx ? { ...item, value } : item)));
+                }}
+              />
+            ))}
+          </MachineGroup>
+        </>
+      ) : null}
       {editing && transportKind === 'remote_http' && existingHeaderNames.length > 0 ? (
         <MachineGroup>
           {existingHeaderNames.map((headerName) => (
@@ -561,6 +603,7 @@ export function IntegrationEditorSheet({
           />
         ))}
       </MachineGroup>
+      {draft?.oauthAgain && effectiveAuth === 'oauth_dcr' ? <FoundWarning text={m.integrations_found_oauth_again()} /> : null}
 
       {googleCredentialSources.length > 0 || googleCredentialSourceMissing ? (
         <>
@@ -636,6 +679,9 @@ export function IntegrationEditorSheet({
           />
         </MachineGroup>
       ) : null}
+      {effectiveAuth === 'bearer' && draft?.bearer?.to_enter && !bearerToken ? (
+        <FoundWarning text={m.integrations_found_enter_again()} />
+      ) : null}
 
       <MachineHelp>{m.integrations_field_policy()}</MachineHelp>
       <MachineGroup>
@@ -679,6 +725,12 @@ export function IntegrationEditorSheet({
       </MachineGroup>
     </MachineSheet>
   );
+}
+
+/** Aviso do que não veio do agente: a pessoa precisa agir antes de salvar. */
+function FoundWarning({ text }: { text: string }) {
+  const { theme } = useUnistyles();
+  return <Text style={[styles.foundWarning, { color: theme.tokens.status.warning }]}>{text}</Text>;
 }
 
 function ExistingSecretRow({
@@ -749,4 +801,5 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.base.radius.sm,
   },
   secretActionText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
+  foundWarning: { paddingHorizontal: theme.base.space[4], fontSize: theme.base.text.xs, lineHeight: 19 },
 }));

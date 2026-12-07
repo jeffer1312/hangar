@@ -1,0 +1,149 @@
+//! Referências a variável de ambiente nos valores de uma integração (`${NOME}`, `${env:NOME}`,
+//! `${NOME:-padrão}`, sozinhas ou depois de `Bearer `/`Basic `/`Token `), resolvidas ao conectar.
+//! Valor que não é só uma referência segue como está: pode ser a própria chave.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use crate::agent_import::valid_var_name;
+
+const SCHEMES: [&str; 3] = ["Bearer ", "Basic ", "Token "];
+/// O shell de login muda pouco; reler a cada conexão custaria um processo por chamada.
+const LOGIN_ENV_TTL: Duration = Duration::from_secs(60);
+const LOGIN_ENV_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A variável citada não está definida e a referência não tem padrão.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingVariable(pub String);
+
+/// Uma referência reconhecida: o esquema na frente, o nome e o padrão.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reference<'a> {
+    pub scheme: &'a str,
+    pub name: &'a str,
+    pub default: Option<&'a str>,
+}
+
+/// Reconhece o valor que é só uma referência.
+pub fn reference(value: &str) -> Option<Reference<'_>> {
+    let scheme = SCHEMES.iter().copied().find(|scheme| value.starts_with(scheme)).unwrap_or("");
+    let inner = value[scheme.len()..].strip_prefix("${")?.strip_suffix('}')?;
+    let inner = inner.strip_prefix("env:").unwrap_or(inner);
+    let (name, default) = match inner.split_once(":-") {
+        Some((name, default)) => (name, Some(default)),
+        None => (inner, None),
+    };
+    valid_var_name(name).then_some(Reference { scheme, name, default })
+}
+
+/// `Ok(None)`: não é referência, usa-se o valor como está.
+///
+/// # Errors
+///
+/// [`MissingVariable`] quando a variável não existe e a referência não traz padrão.
+pub fn expand(value: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<Option<String>, MissingVariable> {
+    let Some(found) = reference(value) else { return Ok(None) };
+    let resolved = match (lookup(found.name), found.default) {
+        (Some(value), _) => value,
+        (None, Some(default)) => default.to_owned(),
+        (None, None) => return Err(MissingVariable(found.name.to_owned())),
+    };
+    Ok(Some(format!("{}{resolved}", found.scheme)))
+}
+
+static LOGIN_ENV: Mutex<Option<(Instant, HashMap<String, String>)>> = Mutex::new(None);
+
+/// Ambiente do shell de login de quem roda o servidor: o serviço do sistema não vê o `export` do perfil.
+pub async fn login_shell_env() -> HashMap<String, String> {
+    if let Some((at, env)) = LOGIN_ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
+        && at.elapsed() < LOGIN_ENV_TTL
+    {
+        return env.clone();
+    }
+    let env = read_login_shell().await.unwrap_or_default();
+    *LOGIN_ENV.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((Instant::now(), env.clone()));
+    env
+}
+
+#[cfg(unix)]
+async fn read_login_shell() -> Option<HashMap<String, String>> {
+    let shell = std::env::var("SHELL").ok().filter(|shell| !shell.is_empty())?;
+    let mut command = tokio::process::Command::new(shell);
+    command
+        .args(["-l", "-c", "env -0"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
+    for key in hangar_core::terminal_process::PRIVATE_ENV_KEYS {
+        command.env_remove(key);
+    }
+    let output = tokio::time::timeout(LOGIN_ENV_TIMEOUT, command.output()).await.ok()?.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(parse_env0(&output.stdout))
+}
+
+#[cfg(not(unix))]
+async fn read_login_shell() -> Option<HashMap<String, String>> {
+    None
+}
+
+fn parse_env0(bytes: &[u8]) -> HashMap<String, String> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter_map(|entry| std::str::from_utf8(entry).ok()?.split_once('='))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lookup(name: &str) -> Option<String> {
+        match name {
+            "GITHUB_TOKEN" => Some("ghp-1".into()),
+            "EMPTY" => Some(String::new()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_plain_reference_takes_the_variable_value() {
+        assert_eq!(expand("${GITHUB_TOKEN}", &lookup), Ok(Some("ghp-1".into())));
+        assert_eq!(expand("${env:GITHUB_TOKEN}", &lookup), Ok(Some("ghp-1".into())));
+    }
+
+    #[test]
+    fn the_scheme_in_front_is_kept() {
+        assert_eq!(expand("Bearer ${GITHUB_TOKEN}", &lookup), Ok(Some("Bearer ghp-1".into())));
+    }
+
+    #[test]
+    fn a_missing_variable_uses_the_default_or_is_an_error() {
+        assert_eq!(expand("${NOPE:-fallback}", &lookup), Ok(Some("fallback".into())));
+        assert_eq!(expand("${NOPE:-}", &lookup), Ok(Some(String::new())));
+        assert_eq!(expand("${NOPE}", &lookup), Err(MissingVariable("NOPE".into())));
+    }
+
+    #[test]
+    fn a_set_but_empty_variable_is_used_as_is() {
+        assert_eq!(expand("${EMPTY:-x}", &lookup), Ok(Some(String::new())));
+    }
+
+    #[test]
+    fn a_written_value_is_not_expanded() {
+        assert_eq!(expand("sk-live-123", &lookup), Ok(None));
+        assert_eq!(expand("pre-${GITHUB_TOKEN}", &lookup), Ok(None));
+        assert_eq!(expand("${1BAD}", &lookup), Ok(None));
+    }
+
+    #[test]
+    fn env0_output_is_split_on_nul() {
+        let env = parse_env0(b"A=1\0B=x=y\0\0");
+        assert_eq!(env.get("A").map(String::as_str), Some("1"));
+        assert_eq!(env.get("B").map(String::as_str), Some("x=y"));
+    }
+}

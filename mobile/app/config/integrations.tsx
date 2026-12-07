@@ -2,10 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppState, RefreshControl } from 'react-native';
 import { Stack } from 'expo-router';
 import {
+  agentMcpAddress,
   fold,
+  keepSameAgentMcpScan,
+  listAgentMcpServers,
   listCatalog,
   listIntegrations,
   registrarDiag,
+  type AgentMcpScan,
+  type AgentMcpServer,
   type IntegrationPreset,
   type IntegrationView,
 } from '@hangar/core';
@@ -15,15 +20,18 @@ import { MachineGroup, MachineHelp, MachineRow } from '../../src/features/machin
 import { Notice } from '../../src/features/machines/parts';
 import { PluginsField } from '../../src/features/plugins/parts';
 import { CatalogPresetRow, ConfiguredIntegrationRow } from '../../src/features/integrations/IntegrationRows';
+import { FoundAgentServerRow } from '../../src/features/integrations/FoundAgentPieces';
 import { IntegrationDetailSheet } from '../../src/features/integrations/IntegrationSheets';
 import { IntegrationEditorSheet } from '../../src/features/integrations/IntegrationEditorSheet';
 import { integrationErrorText } from '../../src/features/integrations/errors';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { useServers } from '../../src/stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 type EditorDraft =
   | { mode: 'custom' }
   | { mode: 'preset'; preset: IntegrationPreset }
+  | { mode: 'imported'; found: AgentMcpServer }
   | { mode: 'edit'; integration: IntegrationView };
 
 type EditorState = EditorDraft & {
@@ -52,11 +60,15 @@ export default function IntegrationsScreen() {
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState<SelectionState | null>(null);
   const [editor, setEditor] = useState<EditorState | null>(null);
+  const [found, setFound] = useState<AgentMcpScan | null>(null);
+  const [foundError, setFoundError] = useState('');
 
   const generation = useRef(0);
   const hasLoadedRef = useRef(false);
   const manualLoadingRef = useRef(false);
   const editorSeqRef = useRef(0);
+  const foundGeneration = useRef(0);
+  const foundLoadedRef = useRef(false);
   const activeEditorInstanceRef = useRef<number | null>(null);
   const serverRef = useRef(server);
   serverRef.current = server;
@@ -77,6 +89,39 @@ export default function IntegrationsScreen() {
     setEditor(null);
   }, []);
 
+  // Lista própria: falhar ao ler os agentes não pode derrubar as Integrações já configuradas.
+  const loadFound = useCallback((opts?: { silent?: boolean }) => {
+    const silent = opts?.silent ?? false;
+    const now = ++foundGeneration.current;
+    const current = serverRef.current;
+    const currentKey = serverKeyRef.current;
+    if (!current || !currentKey) return;
+    if (!silent) setFoundError('');
+    void listAgentMcpServers(current)
+      .then((next) => {
+        if (now !== foundGeneration.current || serverKeyRef.current !== currentKey) return;
+        foundLoadedRef.current = true;
+        setFoundError('');
+        setFound((prev) => keepSameAgentMcpScan(prev, next));
+      })
+      .catch((e: unknown) => {
+        if (now !== foundGeneration.current || serverKeyRef.current !== currentKey) return;
+        if (silent && foundLoadedRef.current) {
+          registrarDiag({
+            evento: 'integrations.refresh_failed',
+            nivel: 'aviso',
+            tela: 'integrations',
+            codigo: typeof (e as { code?: unknown } | null)?.code === 'string'
+              ? (e as { code: string }).code
+              : e instanceof Error ? e.name : 'erro',
+            detalhe: 'found_silent_refresh_failed',
+          }, current.baseUrl);
+          return;
+        }
+        setFoundError(integrationErrorText(e));
+      });
+  }, []);
+
   const load = useCallback((opts?: { silent?: boolean }) => {
     const silent = opts?.silent ?? false;
     const now = ++generation.current;
@@ -88,6 +133,7 @@ export default function IntegrationsScreen() {
       setLoading(true);
       setError('');
     }
+    loadFound(opts);
     void Promise.all([listIntegrations(current), listCatalog(current)])
       .then(([list, catalog]) => {
         if (now !== generation.current || serverKeyRef.current !== currentKey) return;
@@ -128,7 +174,7 @@ export default function IntegrationsScreen() {
           setLoading(false);
         }
       });
-  }, []);
+  }, [loadFound]);
 
   useEffect(() => {
     hasLoadedRef.current = false;
@@ -140,9 +186,13 @@ export default function IntegrationsScreen() {
     setError('');
     setSelection(null);
     setEditor(null);
+    foundLoadedRef.current = false;
+    setFound(null);
+    setFoundError('');
     load();
     return () => {
       generation.current++;
+      foundGeneration.current++;
       manualLoadingRef.current = false;
       activeEditorInstanceRef.current = null;
     };
@@ -167,6 +217,14 @@ export default function IntegrationsScreen() {
     if (!q) return presets;
     return presets.filter((p) => fold(`${p.name} ${p.id} ${p.description}`).includes(q));
   }, [presets, q]);
+
+  const foundShown = useMemo(() => {
+    if (!found) return [];
+    if (!q) return found.servers;
+    return found.servers.filter((s) => fold(`${s.name} ${s.suggested_id} ${agentMcpAddress(s)}`).includes(q));
+  }, [found, q]);
+
+  const addFound = useCallback((picked: AgentMcpServer) => openEditor({ mode: 'imported', found: picked }), [openEditor]);
 
   const countByPreset = useMemo(() => {
     const map = new Map<string, number>();
@@ -239,6 +297,33 @@ export default function IntegrationsScreen() {
             </MachineGroup>
           )}
 
+          <MachineHelp>{m.integrations_found_heading()}</MachineHelp>
+          <MachineHelp>{m.integrations_found_hint()}</MachineHelp>
+          {found && foundError ? <Notice text={foundError} error /> : null}
+          {found && found.unreadable.length > 0 ? (
+            <InfoNotice text={m.integrations_found_unreadable({ files: found.unreadable.map((u) => u.file).join(', ') })} />
+          ) : null}
+          {found && found.servers.length > 0 && foundShown.length === 0 ? (
+            <InfoNotice text={m.native_settings_search_none()} />
+          ) : (
+            <TourAnchor id="settings-integrations-found">
+              <MachineGroup>
+                {!found && foundError ? (
+                  <>
+                    <MachineRow title={m.integrations_found_error()} description={foundError} danger />
+                    <MachineRow title={m.integrations_retry()} action onPress={() => loadFound()} />
+                  </>
+                ) : !found ? (
+                  <MachineRow title={m.integrations_found_loading()} />
+                ) : found.servers.length === 0 ? (
+                  <MachineRow title={m.integrations_found_empty()} description={m.integrations_found_empty_hint()} />
+                ) : (
+                  foundShown.map((item) => <FoundAgentServerRow key={item.suggested_id} server={item} onAdd={addFound} />)
+                )}
+              </MachineGroup>
+            </TourAnchor>
+          )}
+
           <MachineGroup>
             <MachineRow
               title={m.integrations_add_custom()}
@@ -309,6 +394,7 @@ export default function IntegrationsScreen() {
                 : null
           }
           editing={activeEditor.mode === 'edit' ? activeEditor.integration : null}
+          imported={activeEditor.mode === 'imported' ? activeEditor.found : null}
           existingIds={existingIds}
           existingIntegrations={integrations ?? []}
           onClose={() => {
