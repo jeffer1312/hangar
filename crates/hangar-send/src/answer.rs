@@ -14,8 +14,10 @@ const MAY_HAVE_LEFT: &str = "a resposta pode ter saído: não repita; confira a 
 pub(crate) fn run(cx: &Ctx, args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let [child, id, replies @ ..] = args else { return usage(err) };
     if child.is_empty() || id.is_empty() || replies.is_empty() { return usage(err); }
-    if child.contains("::") {
-        let _ = writeln!(err, "erro: --responder só alcança filha desta máquina");
+    if let Some((server, name)) = child.split_once("::")
+        && (server.is_empty() || name.is_empty() || name.contains("::"))
+    {
+        let _ = writeln!(err, "erro: nome inválido '{child}': use servidor::nome (um '::' só)");
         return 2;
     }
     // O servidor resolve quem chama pelos cabeçalhos; o cliente anexado é palpite e não responde por ninguém.

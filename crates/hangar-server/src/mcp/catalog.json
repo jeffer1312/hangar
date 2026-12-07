@@ -192,7 +192,7 @@
  },
  {
   "name": "new_session",
-  "description": "Cria outra sessão, como `hangar-send --new <nome> <cwd>`. Nunca `tmux new-session` cru. `provider`: claude|codex|pi|omp|kimi. Também `antigravity` (CLI `agy` do Google, só na conta Google padrão). `cwd` vazio: a home da máquina. `nome` como `servidor::nome` abre NAQUELA máquina (peers.json), com as contas e os padrões salvos de lá: vai só o que você passou, nada herda de quem chama (`inherit: true` recusado), e `conta` é o rótulo ou a pasta de uma conta de lá; com `link`, ela abre lá pelo servidor daqui, que faz a ligação. A herança abaixo vale só nesta máquina. Modelo, esforço e modo de permissão omitidos vêm do padrão salvo no servidor (a caixinha da tela de criar); sem padrão salvo, o modo vem de quem chama (claude; `plan` herda o modo de base). `inherit: true`: o modo vem de quem chama mesmo com padrão salvo. O resto omitido HERDA de quem chama: a conta (claude/pi/omp; a Claude vai para a de mais folga por hora até o reset semanal) e o sem terminal (`headless`, só claude/codex/antigravity). Parâmetro explícito vence: `headless: false` força terminal, `conta` (caminho do config dir) força outra conta. Conta com 95% ou mais de uso, herdada ou passada em `conta`/`codex_account`, nasce noutra conta com folga (como `--conta auto`), salvo `forcar_conta: true`, que mantém a passada em `conta`/`codex_account` (sem ela, é recusado); a resposta devolve `config_dir` e `account_source` (`inherited`, `explicit` ou `quota`) — confira. Pra conta que ainda precisa ser preparada, use o CLI (`hangar-send --new --conta <nome>`). `jev`: a sessão nasce com a chave do Jev no ambiente, e só aí o `hangar-preview objetivo` (o laço que navega e preenche tela sozinho) funciona nela. Omitido, vale o padrão do servidor. `code_mode`: Code Mode do Claude Code na sessão (só claude); omitido, vale o padrão do servidor (tela Beta). `service_tier`: `priority` liga o Fast, `default` desliga; só Codex ou Claude com motor GPT no CLIProxyAPI local. Worktree: `branch` com `new_branch: true` e `base` cria uma branch nova numa cópia separada de `cwd`; `branch` sem `new_branch` usa uma branch que já existe. `codex_account`: id da conta Codex cadastrada. `subagent_model`: modelo dos subagentes (claude sem motor). `initial_prompt`: primeira mensagem da sessão nova. `engine_account`: conta do motor. `omp_profile`: perfil do omp (já define a conta). `claude_customizations`: plugins e skills da conversa, como na tela de criação. `inherit: false`: o omitido não herda nada de quem chama (fica no padrão salvo e no da conta). `remember_provider`: o provider vira o padrão das próximas sessões. `resume`: id de uma conversa que existe no disco; a sessão nova a retoma (a pasta vem da conversa e o `cwd` é ignorado), com `nome`, `headless`, `provider`, `conta`, `model`, `engine`, `engine_account` e `codex_account`; o resto não combina com ela. `link`: liga a sessão nova a esta: entra no seu grupo sem aviso, aparece na sua linha de subagentes, você pode interrompê-la (`interrupt`) e a resposta final da tarefa que você der volta sozinha como `[de: <filha>]` (filhas Claude, Codex e Antigravity; de outra máquina, `[de: servidor::filha]`). Delegar: filha ligada para subtarefa longa e independente que pede sessão própria (outro repositório, outro agente, trabalho que você acompanha enquanto segue); busca ou leitura curta vai no subagente nativo. Dê a tarefa inteira no `initial_prompt`, que a filha Claude, Codex ou Antigravity recebe aberto por uma linha dizendo que a resposta final volta sozinha. Não espere com `sleep` nem peça a resposta por recado: o estado e a resposta inteira saem de `child_status`, e a pergunta que a filha fizer chega a você e se responde por `child_answer` (os dois só alcançam filha desta máquina). Máquina: sem `servidor::nome` nem `machine`, o servidor escolhe onde abrir (balanceamento: mesma pasta e trabalho não publicado ficam aqui, regras do dono e limites de carga decidem o resto); `machine` com o id de uma máquina abre nela, com a pasta traduzida para o mesmo projeto lá. A resposta traz `placement` (`server`, `reason`, `text`: onde e por quê) e `target`: use `target`, e não o nome, em `send`, `close_session` e `interrupt`, senão o nome cai numa homônima desta máquina. `placement_ask`: o dono pediu para perguntar; mostre a sugestão à pessoa e abra de novo com a `machine` escolhida.",
+  "description": "Cria outra sessão, como `hangar-send --new <nome> <cwd>`. Nunca `tmux new-session` cru. `provider`: claude|codex|pi|omp|kimi. Também `antigravity` (CLI `agy` do Google, só na conta Google padrão). `cwd` vazio: a home da máquina. `nome` como `servidor::nome` abre NAQUELA máquina (peers.json), com as contas e os padrões salvos de lá: vai só o que você passou, nada herda de quem chama (`inherit: true` recusado), e `conta` é o rótulo ou a pasta de uma conta de lá; com `link`, ela abre lá pelo servidor daqui, que faz a ligação. A herança abaixo vale só nesta máquina. Modelo, esforço e modo de permissão omitidos vêm do padrão salvo no servidor (a caixinha da tela de criar); sem padrão salvo, o modo vem de quem chama (claude; `plan` herda o modo de base). `inherit: true`: o modo vem de quem chama mesmo com padrão salvo. O resto omitido HERDA de quem chama: a conta (claude/pi/omp; a Claude vai para a de mais folga por hora até o reset semanal) e o sem terminal (`headless`, só claude/codex/antigravity). Parâmetro explícito vence: `headless: false` força terminal, `conta` (caminho do config dir) força outra conta. Conta com 95% ou mais de uso, herdada ou passada em `conta`/`codex_account`, nasce noutra conta com folga (como `--conta auto`), salvo `forcar_conta: true`, que mantém a passada em `conta`/`codex_account` (sem ela, é recusado); a resposta devolve `config_dir` e `account_source` (`inherited`, `explicit` ou `quota`) — confira. Pra conta que ainda precisa ser preparada, use o CLI (`hangar-send --new --conta <nome>`). `jev`: a sessão nasce com a chave do Jev no ambiente, e só aí o `hangar-preview objetivo` (o laço que navega e preenche tela sozinho) funciona nela. Omitido, vale o padrão do servidor. `code_mode`: Code Mode do Claude Code na sessão (só claude); omitido, vale o padrão do servidor (tela Beta). `service_tier`: `priority` liga o Fast, `default` desliga; só Codex ou Claude com motor GPT no CLIProxyAPI local. Worktree: `branch` com `new_branch: true` e `base` cria uma branch nova numa cópia separada de `cwd`; `branch` sem `new_branch` usa uma branch que já existe. `codex_account`: id da conta Codex cadastrada. `subagent_model`: modelo dos subagentes (claude sem motor). `initial_prompt`: primeira mensagem da sessão nova. `engine_account`: conta do motor. `omp_profile`: perfil do omp (já define a conta). `claude_customizations`: plugins e skills da conversa, como na tela de criação. `inherit: false`: o omitido não herda nada de quem chama (fica no padrão salvo e no da conta). `remember_provider`: o provider vira o padrão das próximas sessões. `resume`: id de uma conversa que existe no disco; a sessão nova a retoma (a pasta vem da conversa e o `cwd` é ignorado), com `nome`, `headless`, `provider`, `conta`, `model`, `engine`, `engine_account` e `codex_account`; o resto não combina com ela. `link`: liga a sessão nova a esta: entra no seu grupo sem aviso, aparece na sua linha de subagentes, você pode interrompê-la (`interrupt`) e a resposta final da tarefa que você der volta sozinha como `[de: <filha>]` (filhas Claude, Codex e Antigravity; de outra máquina, `[de: servidor::filha]`). Delegar: filha ligada para subtarefa longa e independente que pede sessão própria (outro repositório, outro agente, trabalho que você acompanha enquanto segue); busca ou leitura curta vai no subagente nativo. Dê a tarefa inteira no `initial_prompt`, que a filha Claude, Codex ou Antigravity recebe aberto por uma linha dizendo que a resposta final volta sozinha. Não espere com `sleep` nem peça a resposta por recado: o estado e a resposta inteira saem de `child_status`, e a pergunta que a filha fizer se responde por `child_answer` (local ou `servidor::filha`). Máquina: sem `servidor::nome` nem `machine`, o servidor escolhe onde abrir (balanceamento: mesma pasta e trabalho não publicado ficam aqui, regras do dono e limites de carga decidem o resto); `machine` com o id de uma máquina abre nela, com a pasta traduzida para o mesmo projeto lá. A resposta traz `placement` (`server`, `reason`, `text`: onde e por quê) e `target`: use `target`, e não o nome, em `send`, `close_session` e `interrupt`, senão o nome cai numa homônima desta máquina. `placement_ask`: o dono pediu para perguntar; mostre a sugestão à pessoa e abra de novo com a `machine` escolhida.",
   "inputSchema": {
    "properties": {
     "nome": {
@@ -545,7 +545,7 @@
  },
  {
   "name": "child_status",
-  "description": "Estado e resposta final de uma filha desta máquina que você abriu com `link` (filha noutra máquina: a resposta final volta sozinha como recado), sem esperar com `sleep` nem pedir a resposta por recado. Volta `state`, `question`, `options` e `interaction_id` (pergunta ou menu aberto nela), `last_reply_at`, `returned` (a resposta final já voltou sozinha a você), `notified` (no lugar dela você recebeu um aviso: turno sem resposta, laço ou turno longo demais para conferir) e `answer`: a resposta final do último turno, em páginas de 8000 caracteres (`text`, `offset`, `total_chars`, `next_offset`, nulo na última, e `answer_key`, a identidade da resposta; peça a próxima com `offset` e o `answer_key` da página lida: se a filha já respondeu outra coisa, volta child_status_cursor_expired em vez de juntar pedaços de duas respostas). `answer` nulo = a filha ainda trabalha ou pergunta, ou o turno terminou sem resposta em texto. Só alcança filhas ligadas a você; qualquer outra é recusada com erro_nao_ligada.",
+  "description": "Estado e resposta final de uma filha que você abriu com `link` (desta máquina ou `servidor::filha`, aceitando apelido/rótulo da máquina), sem esperar com `sleep` nem pedir a resposta por recado. Volta `state`, `question`, `options` e `interaction_id` (pergunta ou menu aberto nela), `last_reply_at`, `returned` (a resposta final já voltou sozinha a você), `notified` (no lugar dela você recebeu um aviso: turno sem resposta, laço ou turno longo demais para conferir) e `answer`: a resposta final do último turno, em páginas de 8000 caracteres (`text`, `offset`, `total_chars`, `next_offset`, nulo na última, e `answer_key`, a identidade da resposta; peça a próxima com `offset` e o `answer_key` da página lida: se a filha já respondeu outra coisa, volta child_status_cursor_expired em vez de juntar pedaços de duas respostas). `answer` nulo = a filha ainda trabalha ou pergunta, ou o turno terminou sem resposta em texto. Só alcança filhas ligadas a você; qualquer outra é recusada com erro_nao_ligada.",
   "inputSchema": {
    "properties": {
     "alvo": {
@@ -591,7 +591,7 @@
  },
  {
   "name": "child_answer",
-  "description": "Responde a pergunta (AskUserQuestion) que uma filha desta máquina que você abriu com `link` está esperando, a que chega a você como `[de: <filha>] pergunta (interaction_id …)`. `interaction_id` é o do recado (ou o de `child_status`). `answers`: um item por pergunta, na ordem; escolha `{\"kind\": \"option\", \"indices\": [0], \"multi\": false, \"labels\": [\"<rótulo>\"]}` (índice a partir de 0: a opção 1 do recado é o 0; `multi: true` com vários índices) ou texto livre `{\"kind\": \"text\", \"value\": \"<texto>\", \"type_index\": <número de opções da pergunta>, \"labels\": [\"<texto>\"]}`. Só pergunta: menu, aprovação de plano e permissão são do dono e voltam erro_permissao_do_dono. `erro_interacao_desatualizada` = a pergunta mudou ou já foi respondida (pelo dono, talvez): confira com `child_status`. `confirmed: false` = a resposta foi enviada sem confirmação: não tente de novo. Só alcança filhas ligadas a você; qualquer outra é recusada com erro_nao_ligada.",
+  "description": "Responde a pergunta (AskUserQuestion) que uma filha que você abriu com `link` está esperando (desta máquina ou `servidor::filha`, aceitando apelido/rótulo da máquina), a que chega a você como `[de: <filha>] pergunta (interaction_id …)` ou vista em `child_status`. `interaction_id` é o do recado (ou o de `child_status`). `answers`: um item por pergunta, na ordem; escolha `{\"kind\": \"option\", \"indices\": [0], \"multi\": false, \"labels\": [\"<rótulo>\"]}` (índice a partir de 0: a opção 1 do recado é o 0; `multi: true` com vários índices) ou texto livre `{\"kind\": \"text\", \"value\": \"<texto>\", \"type_index\": <número de opções da pergunta>, \"labels\": [\"<texto>\"]}`. Só pergunta: menu, aprovação de plano e permissão são do dono e voltam erro_permissao_do_dono. `erro_interacao_desatualizada` = a pergunta mudou ou já foi respondida (pelo dono, talvez): confira com `child_status`. `confirmed: false` = a resposta foi enviada sem confirmação: não tente de novo. Só alcança filhas ligadas a você; qualquer outra é recusada com erro_nao_ligada.",
   "inputSchema": {
    "properties": {
     "alvo": {
@@ -2171,6 +2171,146 @@
   "outputSchema": {
    "additionalProperties": true,
    "title": "machinesDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "fleet_search",
+  "description": "Busca em paralelo por assunto, projeto, arquivo ou conversa em todas as máquinas online do dono (conversas vivas e arquivadas via `/api/search` + máquinas/projetos conhecidos). Use quando o usuário mencionar algo tratado em outro PC ou conversa anterior sem precisar abrir ou acordar sessões lá. `query`: termos a buscar. `machine`: opcional, restringe a uma máquina (aceita id, rótulo ou apelido). `limit`: máximo de hits (padrão 20, teto 50). Cada hit traz `server`, `target` (use em `session_read` para vivas ou arquivadas; em `send` apenas quando `live: true`), `live`, `session_name`, `session_id`, `provider`, `project`, `cwd`, `mtime` e `line` (trecho). Só em sessões privadas do dono.",
+  "inputSchema": {
+   "properties": {
+    "query": {
+     "title": "Query",
+     "type": "string"
+    },
+    "machine": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Machine"
+    },
+    "limit": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Limit"
+    }
+   },
+   "required": [
+    "query"
+   ],
+   "title": "fleet_searchArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "fleet_searchDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "session_read",
+  "description": "Lê em modo somente-leitura as últimas mensagens de outra sessão (viva ou arquivada, nesta máquina ou em outro PC do dono como `servidor::sessao` / `apelido::sessao`), sem enviar prompt nem acordar/reabrir a sessão destino. Aceita nome de sessão viva, nome fechado ou `session_id` retornado por `fleet_search`. `limit`: número de mensagens de texto recentes (padrão 12, teto 50). `max_chars`: orçamento total de caracteres nas mensagens (padrão 12000, teto 40000). `provider`, `project`, `codex_account`, `config_dir`: opcionais (aceleram a leitura direta de hits arquivados retornados por `fleet_search`). Só em sessões privadas do dono.",
+  "inputSchema": {
+   "properties": {
+    "alvo": {
+     "title": "Alvo",
+     "type": "string"
+    },
+    "limit": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Limit"
+    },
+    "max_chars": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Chars"
+    },
+    "provider": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Provider"
+    },
+    "project": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Project"
+    },
+    "codex_account": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Codex Account"
+    },
+    "config_dir": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Config Dir"
+    }
+   },
+   "required": [
+    "alvo"
+   ],
+   "title": "session_readArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "session_readDictOutput",
    "type": "object"
   }
  }
