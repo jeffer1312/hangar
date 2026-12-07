@@ -326,8 +326,9 @@ impl Hangar {
                 };
                 if lines.y == 0. { return; }
                 // Quando o cursor está sobre uma caixa rolável da cápsula que ainda tem folga nessa direção,
-                // deixa a roda seguir para ela (o handler interno para a propagação antes da lista da conversa).
+                // cancela eventual rolagem pendente da conversa e deixa a roda seguir para a cápsula.
                 if view.read_with(cx, |this, _| this.capsule_scroll_handles_wheel(event.position, lines.y)).unwrap_or(false) {
+                    view.update(cx, |this, _| { this.follow.wheel = 0.; this.follow.wheel_tick = None; }).ok();
                     return;
                 }
                 if cx.reduce_motion() {

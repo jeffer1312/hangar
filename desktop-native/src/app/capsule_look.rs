@@ -26,12 +26,11 @@ pub(super) fn should_follow_bottom(max_y: f32, offset_y: f32) -> bool {
 /// interno ainda tem folga na direção pedida. Ao chegar no topo ou no fim, deixa seguir para o pai.
 fn stop_wheel_when_scrollable(el: Stateful<Div>, handle: ScrollHandle) -> Stateful<Div> {
     el.on_scroll(move |event, window, cx| {
-        let delta = event.delta.pixel_delta(window.line_height());
-        let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
-        // Em gesto diagonal predominantemente horizontal, `paint_scroll_listener` (com `allow_concurrent_scroll = false`)
-        // zera `delta.y` e não move `offset.y`; não subtrair `dy` nem prender a propagação nesse caso.
-        if dx.abs() > dy.abs() { return; }
-        // `paint_scroll_listener` já somou `dy` ao offset neste mesmo evento (antes do clamp no layout).
+        let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+        // Em gesto puramente horizontal (`dy == 0`), deixa passar para descendentes com rolagem horizontal.
+        // Nos demais casos, como o container usa só `overflow_y_scroll()`, `paint_scroll_listener` já somou `dy`
+        // ao `offset.y` (mesmo em gestos diagonais) antes do clamp no layout.
+        if dy == 0. { return; }
         let prev_y = f32::from(handle.offset().y) - dy;
         if super::follow::inner_can_scroll(f32::from(handle.max_offset().y), prev_y, dy) {
             cx.stop_propagation();
@@ -1248,7 +1247,7 @@ mod tests {
     fn should_follow_bottom_tracks_overflow_and_respects_user_scrolling_up() {
         // Sem overflow: acompanha para já nascer no fim quando estourar o limite.
         assert!(super::should_follow_bottom(0., 0.));
-        // No fim ou até 48 px do fim: continua acompanhando.
+        // No fim ou perto dele: continua acompanhando.
         assert!(super::should_follow_bottom(300., -300.));
         assert!(super::should_follow_bottom(300., -260.));
         // Pessoa rolou para cima para ler os primeiros pensamentos: respeita a posição dela.
