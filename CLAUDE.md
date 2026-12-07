@@ -101,6 +101,7 @@ scripts/cargo-pinned build -p hangar-server   # um build por vez na máquina, jo
 scripts/verificar-local                    # opcional: só o ligado aos arquivos mudados (quem trava o PR é o CI)
 scripts/verificar-local --completo         # o que o CI rodaria para o commit (Linux + VM Windows)
 scripts/verificar-local --passos rust      # repete só um passo (o que já passou nesta árvore fica gravado)
+scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
 ./scripts/test-wrappers.sh                 # claude-engine (bash/zsh/fish) against a fake `claude`, no tmux
 ./scripts/test-statusline.sh               # statusline.js contract (engine sessions suppress cost), needs node
 node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subagente do Pi não rouba o pane
@@ -117,8 +118,8 @@ máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra desc
 que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
 testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila em três binários paralelos para
 quatro fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
-diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
-`gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
+diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push não
+exige nada local; no Claude Code, o hook do `gh pr create` roda o `scripts/check-pr-locally`. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
 `HANGAR_<REGRA>_AUTORIZADO: <motivo>` só entra num commit com a autorização dita pelo dono; decisão em
 [instalacao.md](docs/decisoes/instalacao.md#portão-do-pr-compila-e-testa-o-que-mudou-24112026).
@@ -617,12 +618,13 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   lista (`shortcut_terminals`), nunca por SSE próprio; convidado não vê.
 - **Revisão de código: o PR nasce pronto para mesclar.** Antes do `gh pr create`, o autor mescla a
   `origin/main`, roda `simplify` e depois `code-review high` no diff, confere as regras deste arquivo e
-  de `docs/decisoes/` que o diff toca e corrige o que achar. PR que muda uma regra muda o texto dela no
+  de `docs/decisoes/` que o diff toca, roda `scripts/check-pr-locally` (as travas de diff do portão) e corrige o
+  que achar. PR que muda uma regra muda o texto dela no
   mesmo PR e a lista em `## Regras alteradas` na descrição, com o motivo; a descrição traz
   `## Revisão local` com o commit em que a revisão rodou. Quem barra é o portão do CI (job `description`,
   `scripts/check-local-review.py`), qualquer que seja o agente ou a pessoa que abriu o PR; editar a
   descrição reexecuta o check sem commit novo (`pr-description.yml`). No Claude Code, o hook do
-  `gh pr create` avisa antes, recusando a abertura sem a seção. No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
+  `gh pr create` avisa antes, recusando a abertura sem a seção ou com trava do diff falhando; o pre-push só avisa. No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
   até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. CodeRabbit
   sem cota (check NEUTRAL) não segura o merge: vale a revisão local do head. Quem mescla corrige
   na branch do PR o que achar com razão (conversa do CodeRabbit, CI que falha por causa do PR, conflito

@@ -7000,6 +7000,14 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
 - **Por que no CI (05/12/2026).** A trava só existia no hook do Claude Code: PR aberto pelo Codex, pelo
   Antigravity ou à mão passava sem a seção.
+- **As travas do diff antes do PR (07/12/2026).** `scripts/check-pr-locally` roda, na ordem do portão, o
+  `check-rules.py`, o passo de atualização, o `CLIENT_API` e a novidade contra a `origin/main` (ou `--base`), e
+  a descrição com `--body-file` ou `--pr`; junta as falhas num resumo e sai com 1. O job `regras` do `gate.yml`
+  chama o mesmo script, então a lista mora num lugar só; o job `description` segue no `check-local-review.py`, que o
+  script também chama. O hook do `gh pr create` recusa a abertura quando uma trava falha. O pre-push só avisa:
+  branch em andamento pode ainda não ter a novidade, o `CLIENT_API` ou a marca de escape que um commit seguinte
+  traz, e a descrição nem existe no push. **Por quê:** as travas só rodavam juntas no CI, e o autor descobria a
+  falha depois do PR aberto; no Codex, no Antigravity ou à mão nada as rodava antes.
 - **Seção acrescentada depois.** O `pr-description.yml` roda quando a descrição muda e reexecuta só o job
   `description` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
   atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
