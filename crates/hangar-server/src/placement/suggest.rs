@@ -64,15 +64,23 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
     let local = st.current_server_id();
     let Some(machine) = request.machine.as_deref() else { return Step::Here(None) };
     let auto = machine == AUTO;
-    if !auto && machine == local { return Step::Here(None) }
+    if !auto && (machine == local || machine.eq_ignore_ascii_case("local")) { return Step::Here(None) }
     let kept = local_only(st, request, caller).await;
     let here = |why: &str| Step::Here(Some(wire(&not_balanced(&local, why))));
     // Daqui em diante `machine` explícita é a chave do `peers.json`, que alcança a máquina.
     let key;
     let machine = if !auto && kept.is_none() {
-        match machine_key(st, machine).await {
-            Some(found) => { key = found; key.as_str() }
-            None => {
+        match resolve_explicit_machine(st, machine).await {
+            ExplicitMachine::Local => return Step::Here(None),
+            ExplicitMachine::Peer(found) => { key = found; key.as_str() }
+            ExplicitMachine::Ambiguous(ids) => {
+                return Step::Refused(OpenError::new(
+                    400,
+                    "placement_machine_ambiguous",
+                    format!("a máquina '{machine}' é ambígua entre: {} — informe o id exato", ids.join(", ")),
+                ).with_params(json!({"server": machine, "candidates": ids})));
+            }
+            ExplicitMachine::Unknown => {
                 let mut error = forward::machine_unknown(machine);
                 error.msg.push_str(" nem é o id informado por uma delas");
                 return Step::Refused(error);
@@ -92,11 +100,20 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
             Err(code) => { skipped(st, code); return here(code) }
         }
     } else { PlacementConfig::default() };
-    let ctx = match context::build(st, &st.placement_reservations, Some(&request.cwd), true).await {
-        Ok(ctx) => ctx,
-        Err(code) if auto => { skipped(st, code); return here(code) }
-        Err(code) => return Step::Refused(OpenError::new(503, "placement_context_unavailable",
-            "não consegui ler a pasta pedida nesta máquina para abri-la na outra").with_params(json!({"detalhe": code}))),
+    let remote_short_repo = !auto
+        && crate::fleet::is_short_repo_name(&request.cwd)
+        && !std::path::Path::new(&request.cwd).exists()
+        && !crate::worktree_context::expanded(&request.cwd, &st.accounts.env).exists();
+    let foreign_os_cwd = !auto && crate::fleet::is_foreign_os_path(&request.cwd);
+    let ctx = if remote_short_repo || foreign_os_cwd {
+        OpenContext { local_id: local.clone(), plain_dir_not_home: true, agent: true, ..Default::default() }
+    } else {
+        match context::build(st, &st.placement_reservations, Some(&request.cwd), true).await {
+            Ok(ctx) => ctx,
+            Err(code) if auto => { skipped(st, code); return here(code) }
+            Err(code) => return Step::Refused(OpenError::new(503, "placement_context_unavailable",
+                "não consegui ler a pasta pedida nesta máquina para abri-la na outra").with_params(json!({"detalhe": code}))),
+        }
     };
     // Repositório sem `origin` de projeto só existe nesta pasta: lá não há o que abrir nem clonar. No `auto` ele
     // já ficou aqui.
@@ -143,7 +160,20 @@ async fn choose_step(st: &Arc<AppState>, request: &SessionOpenRequest, caller: &
         };
         dest.repos.push(KnownRepo { project: project.clone(), root });
     }
-    match forward::body(request, &ctx, &dest, &inherited) {
+    let mut forwarded_request = request.clone();
+    if remote_short_repo {
+        match crate::fleet::find_repo_root(&dest.repos, &request.cwd) {
+            Some(root) => forwarded_request.cwd = root,
+            None => {
+                return Step::Refused(OpenError::new(
+                    404,
+                    "placement_repo_not_found",
+                    format!("repositório '{}' não encontrado em {server} (veja os repos na tool `machines`)", request.cwd),
+                ).with_params(json!({"server": server, "repo": request.cwd})));
+            }
+        }
+    }
+    match forward::body(&forwarded_request, &ctx, &dest, &inherited) {
         Some(mut body) => {
             // A sessão do clone novo instala o que o projeto pede antes do resto.
             if cloned {
@@ -272,14 +302,36 @@ async fn gather(st: &Arc<AppState>, project: Option<&ProjectId>, local: &str) ->
         .filter(|(_, f)| f.server_id != local).collect()
 }
 
-/// A chave do `peers.json` de `machine`: ela mesma, ou a da máquina cujo id informado (o `CP_SERVER_ID` de lá, nos
-/// fatos) é esse; a escolha e as mensagens dão o id, que pode diferir da chave daqui.
-async fn machine_key(st: &AppState, machine: &str) -> Option<String> {
+enum ExplicitMachine {
+    Local,
+    Peer(String),
+    Ambiguous(Vec<String>),
+    Unknown,
+}
+
+/// Resolve a máquina explícita pela chave do `peers.json`, pelo cache da frota (id, rótulo, apelido
+/// ou grafia tolerante como `"workstation 2"` → `"workstation-02"`) ou, como fallback, pelos fatos dos peers.
+async fn resolve_explicit_machine(st: &Arc<AppState>, machine: &str) -> ExplicitMachine {
     let keys = st.peers.addressable().await;
-    if keys.contains(machine) { return Some(machine.to_owned()) }
+    if keys.contains(machine) {
+        return ExplicitMachine::Peer(machine.to_owned());
+    }
+    match st.fleet.resolve_machine(st, machine).await {
+        crate::fleet::ResolveResult::Local => return ExplicitMachine::Local,
+        crate::fleet::ResolveResult::Peer(id) if keys.contains(&id) => return ExplicitMachine::Peer(id),
+        crate::fleet::ResolveResult::Ambiguous(ids) => return ExplicitMachine::Ambiguous(ids),
+        _ => {}
+    }
     let path = facts_path(None);
-    join_all(keys.into_iter().map(|key| peer_facts(st, key, &path))).await.into_iter().flatten()
+    match join_all(keys.into_iter().map(|key| peer_facts(st, key, &path)))
+        .await
+        .into_iter()
+        .flatten()
         .find_map(|(key, f)| (f.server_id == machine).then_some(key))
+    {
+        Some(key) => ExplicitMachine::Peer(key),
+        None => ExplicitMachine::Unknown,
+    }
 }
 
 /// Por que uma máquina ficou fora da escolha: o código do diário e a causa. `answered`: ela respondeu, recusando
@@ -595,7 +647,7 @@ mod tests {
 
     fn machine(id: &str, working: u32) -> MachineFacts {
         MachineFacts { server_id: id.into(), version: "1".into(), capable: true, mem_total: 0, mem_available: 0, working, open: Some(working),
-            cpu_pct: None, repos: Vec::new(), clone_dir: None }
+            cpu_pct: None, repos: Vec::new(), clone_dir: None, ..Default::default() }
     }
 
     fn reserved_for(server: &str) -> OpenContext {

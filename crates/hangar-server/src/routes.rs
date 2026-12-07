@@ -190,6 +190,8 @@ pub struct AppState {
     pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,
     /// Pasta → máquina das aberturas balanceadas dos últimos 30 s.
     pub placement_reservations: Arc<crate::placement::context::Reservations>,
+    /// Cache em memória + disco da frota de máquinas do dono.
+    pub fleet: Arc<crate::fleet::Fleet>,
     /// Cache de `TerminalEnv::local` para evitar chamar `systemctl --user` a cada abertura de sessão.
     pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
 }
@@ -361,6 +363,7 @@ impl AppState {
             org_shares: Arc::new(crate::orgs::LocalShareStore::open(hangar_dir.join("org_local_shares.json"))),
             connect_devices,
             connect_supervisor,
+            fleet: Arc::default(),
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
             diag_report_base: crate::diag_report::WORKER_BASE.to_owned(),
             vault: Arc::new(crate::vault::Vault::system()),
@@ -495,6 +498,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.list.keyring.clone()));
     // A curva da última hora da tela Status existe com ou sem tela aberta.
     let _status_sampler = crate::AbortOnDrop(crate::status::spawn_sampler(&state));
+    let _fleet_refresh = crate::AbortOnDrop(crate::fleet::spawn(state.clone()));
     let _vault_backup = crate::AbortOnDrop(crate::vault::backup::spawn(state.clone()));
     let _vault_files = crate::AbortOnDrop(tokio::spawn(crate::vault::files::sweep_at_start()));
     let _auto_report = crate::AbortOnDrop(crate::diag_report::auto::spawn(state.clone()));
@@ -1162,6 +1166,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/placement/facts", get(crate::placement::facts::facts))
         .route("/api/placement/suggest", axum::routing::post(crate::placement::suggest::suggest))
         .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))
+        .route("/api/fleet", get(crate::fleet::fleet_route))
+        .route("/api/machine/profile", axum::routing::get(crate::fleet::profile_route).put(crate::fleet::profile_route))
         // A sessão que chega de outra máquina do dono: só o dono, nunca na 8766 nem repassada.
         .route("/api/machine-moves/incoming", axum::routing::post(crate::machine_move::incoming::offer))
         .route("/api/machine-moves/incoming/{id}", get(crate::machine_move::incoming::state))
@@ -1220,6 +1226,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Tela Status: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/status", get(crate::status::snapshot))
         .route("/api/status/events", get(crate::status::events))
+        .route("/api/status/peer/{id}", get(crate::status::peer))
         .route("/api/config-sync/manifest", axum::routing::get(crate::config_sync::http::handle))
         .route("/api/config-sync/bundle", axum::routing::get(crate::config_sync::http::handle))
         .route("/api/config-sync/apply", axum::routing::any(crate::config_sync::apply_http::handle))

@@ -52,6 +52,7 @@ mod scheduled_session;
 mod hide_from_list;
 mod group_tags;
 mod health_icon;
+mod health_machines;
 mod image_reveal;
 mod linked_children;
 mod lettered_answers;
@@ -182,6 +183,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
+        "saude-outras-maquinas" => Some(health_machines::render),
         "empresa-connect" => Some(company_connect::render),
         "company-invites-bar" => Some(company_invites_bar::render),
         "pair-access-level" => Some(pair_access_level::render),

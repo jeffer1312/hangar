@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, net::SocketAddr, path::Path, sync::Arc, time::D
 
 use axum::{extract::{ConnectInfo, Request, State}, http::StatusCode, response::Response};
 use hangar_core::project::ProjectId;
-use hangar_placement::{KnownRepo, MachineFacts};
+use hangar_placement::{KnownRepo, MachineCapabilities, MachineFacts, MachineProfile, MachineService};
 use hangar_workspace::worktrees;
 use serde_json::json;
 
@@ -38,11 +38,11 @@ pub(crate) async fn local(st: &Arc<AppState>, project: Option<&ProjectId>, with_
     let rows = sub.wait_rows(LIST_WAIT);
     let scan = {
         let st = st.clone();
-        tokio::task::spawn_blocking(move || if with_repos { scan(&st) } else { Ok((Vec::new(), None, hangar_status::host::placement_load())) })
+        tokio::task::spawn_blocking(move || if with_repos { scan(&st) } else { Ok((Vec::new(), None, hangar_status::host::placement_load(), LocalMeta::default())) })
     };
     let (rows, scan) = tokio::join!(rows, scan);
     let rows = rows.ok_or("placement_facts_list_unavailable")?;
-    let (mut roots, clone_dir, load) = scan.map_err(|_| "placement_facts_unavailable")??;
+    let (mut roots, clone_dir, load, meta) = scan.map_err(|_| "placement_facts_unavailable")??;
     let working = u32::try_from(rows.iter().filter(|row| row.state == "working").count()).unwrap_or(u32::MAX);
     // Sessão morta (até ser dispensada) e adormecida seguem na lista sem processo: não ocupam a máquina.
     let open = u32::try_from(rows.iter().filter(|row| row.state != "dead" && !row.asleep).count()).unwrap_or(u32::MAX);
@@ -61,6 +61,12 @@ pub(crate) async fn local(st: &Arc<AppState>, project: Option<&ProjectId>, with_
         server_id: st.current_server_id(), version, capable: true,
         mem_total: load.mem_total, mem_available: load.mem_available, working, open: Some(open), cpu_pct: load.cpu_pct,
         repos, clone_dir,
+        os: Some(std::env::consts::OS.to_owned()),
+        arch: Some(std::env::consts::ARCH.to_owned()),
+        profile: meta.profile,
+        services: meta.services,
+        providers: meta.providers,
+        capabilities: meta.capabilities,
     })
 }
 
@@ -97,7 +103,53 @@ async fn collect_known_repos(roots: Vec<String>, project: Option<&ProjectId>) ->
     Ok(out)
 }
 
-type Scan = (Vec<String>, Option<String>, hangar_status::host::PlacementLoad);
+#[derive(Default)]
+struct LocalMeta {
+    profile: Option<MachineProfile>,
+    services: Vec<MachineService>,
+    providers: Vec<String>,
+    capabilities: Option<MachineCapabilities>,
+}
+
+type Scan = (Vec<String>, Option<String>, hangar_status::host::PlacementLoad, LocalMeta);
+
+fn collect_local_meta(st: &AppState) -> LocalMeta {
+    let home = &st.accounts.env.home;
+    let profile = match hangar_placement::profile::load_profile(home) {
+        Ok(p) if !p.is_empty() => Some(p),
+        Ok(_) => None,
+        Err(_) => {
+            st.diag.report("rust.placement_facts_failed", "", "machine_profile_unreadable", "perfil da máquina ilegível");
+            None
+        }
+    };
+    let services = hangar_placement::profile::load_services(home);
+    let mut providers = Vec::new();
+    for (name, cli) in [
+        ("claude", "claude"),
+        ("codex", "codex"),
+        ("antigravity", "agy"),
+        ("pi", "pi"),
+        ("omp", "omp"),
+        ("kimi", "kimi"),
+    ] {
+        if crate::cli_probe::resolve_program(cli, &st.accounts.env).is_some() {
+            providers.push(name.to_owned());
+        }
+    }
+    let desktop = hangar_nav_client::local_app(home).unwrap_or(false);
+    let whatsapp = match st.whatsapp.get() {
+        Some(wa) => wa.is_installed(),
+        None => hangar_optional_skills::whatsapp_installed(home),
+    };
+    let vault_owner = matches!(crate::vault::config::placement(&st.hangar_dir), Ok(crate::vault::config::Placement::Owner));
+    LocalMeta {
+        profile,
+        services,
+        providers,
+        capabilities: Some(MachineCapabilities { desktop, whatsapp, vault_owner }),
+    }
+}
 
 /// Raízes das pastas recentes e da varredura, a pasta de clone com um nível dela, e a carga.
 fn scan(st: &AppState) -> Result<Scan, &'static str> {
@@ -129,7 +181,7 @@ fn scan(st: &AppState) -> Result<Scan, &'static str> {
             .map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>();
         roots.extend(worktrees::main_repos(children.iter().map(String::as_str)));
     }
-    Ok((roots, clone_dir, hangar_status::host::placement_load()))
+    Ok((roots, clone_dir, hangar_status::host::placement_load(), collect_local_meta(st)))
 }
 
 /// A pasta-mãe da maioria das raízes; empate fica com a primeira em ordem alfabética.

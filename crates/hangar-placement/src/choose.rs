@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use hangar_core::project::ProjectId;
 
+use crate::profile::{MachineCapabilities, MachineProfile, MachineService};
 use crate::rules::PlacementConfig;
 
 /// O que uma máquina responde em `GET /api/placement/facts`.
@@ -27,6 +28,24 @@ pub struct MachineFacts {
     pub repos: Vec<KnownRepo>,
     /// Onde a máquina clonaria um repositório que não tem.
     pub clone_dir: Option<String>,
+    /// Sistema operacional (`linux`, `windows`, `macos`); ausente em versões antigas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    /// Arquitetura (`x86_64`, `aarch64`); ausente em versões antigas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    /// Perfil configurado pelo dono nesta máquina (rótulo, apelidos e nota).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<MachineProfile>,
+    /// Serviços/projetos cadastrados em `~/.hangar/config/projects.json`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<MachineService>,
+    /// Providers de agente disponíveis nesta máquina (`claude`, `codex`, `antigravity`, ...).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<String>,
+    /// Capacidades detectadas automaticamente nesta máquina.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<MachineCapabilities>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,6 +269,7 @@ mod tests {
             cpu_pct: Some(10.0),
             repos: vec![KnownRepo { project: hangar(), root: format!("/home/{id}/hangar") }],
             clone_dir: Some(format!("/home/{id}/Projetos")),
+            ..Default::default()
         }
     }
 

@@ -2,9 +2,9 @@
 //! do grupo depois de /clear, compactação e retomada (o prompt do `--pair` some; o sidecar fica). Só
 //! disco, sem rede nem token: funciona com o servidor parado. Qualquer falha = sem saída e código 0,
 //! porque o hook roda na abertura de toda sessão; a que não é "fora de grupo" vai ao diário do Hangar.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -35,20 +35,141 @@ fn context(pair_dir: &Path) -> Option<String> {
     Some(pyjson::dumps(&json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}), false))
 }
 
-/// O protocolo do grupo desta sessão em texto, para o hook de abertura de um agente; `harness` é o agente que
-/// o recebe (diz se ele tem o MCP). `None` fora de grupo ou em falha, já relatada.
+/// O protocolo do grupo desta sessão (e, para sessões privadas do dono, o resumo compacto da frota) em texto,
+/// para o hook de abertura de um agente; `harness` é o agente que o recebe (diz se ele tem o MCP).
 pub fn protocol_text(pair_dir: &Path, harness: &str) -> Option<String> {
     let me = session_name()?;
     let path = pair_dir.join(format!("{}.json", file_stem(&me)));
-    let raw = match std::fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(e) => return failed("pair_context_sidecar_unreadable", format!("{}: {e}", path.display())),
+    let (group_text, local_members) = match std::fs::read_to_string(&path) {
+        Ok(raw) => match pyjson::loads_lossless(&raw) {
+            Some(Value::Object(sidecar)) => {
+                let locals = fleet_eligible_locals(&me, &sidecar);
+                (protocol(pair_dir, &me, &sidecar, harness), locals)
+            }
+            _ => (failed("pair_context_sidecar_unreadable", format!("{}: não é um objeto JSON", path.display())), None),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (None, Some(vec![me.clone()])),
+        Err(e) => (failed("pair_context_sidecar_unreadable", format!("{}: {e}", path.display())), None),
     };
-    let Some(Value::Object(sidecar)) = pyjson::loads_lossless(&raw) else {
-        return failed("pair_context_sidecar_unreadable", format!("{}: não é um objeto JSON", path.display()));
+    let fleet_text = match local_members {
+        Some(ref locals) => {
+            let member_refs: Vec<&str> = locals.iter().map(String::as_str).collect();
+            if is_private_owner_group(pair_dir, &member_refs) {
+                fleet_summary_from_disk()
+            } else {
+                None
+            }
+        }
+        None => None,
     };
-    protocol(pair_dir, &me, &sidecar, harness)
+    match (group_text, fleet_text) {
+        (Some(group), Some(fleet)) => Some(format!("{group}\n\n{fleet}")),
+        (Some(group), None) => Some(group),
+        (None, Some(fleet)) => Some(fleet),
+        (None, None) => None,
+    }
+}
+
+/// Devolve os membros locais do grupo elegíveis para receber o resumo da frota, ou `None` (fail-closed)
+/// quando o sidecar é ilegível, tem federação ou tem membro remoto (`::`) cuja visibilidade não dá para conferir offline.
+fn fleet_eligible_locals(me: &str, sidecar: &Map<String, Value>) -> Option<Vec<String>> {
+    if sidecar.get("orq") == Some(&Value::Bool(true)) {
+        return Some(vec![me.to_owned()]);
+    }
+    let parsed = Sidecar::parse(me, sidecar)?;
+    if parsed.fed.is_some() || parsed.peers.iter().any(|p| p.contains("::")) {
+        return None;
+    }
+    let mut locals = Vec::with_capacity(1 + parsed.peers.len());
+    locals.push(me.to_owned());
+    locals.extend(parsed.peers);
+    Some(locals)
+}
+
+/// Fail-closed: só injeta o resumo da frota do dono se nenhum membro local do grupo tiver par externo,
+/// convidado com login (incluindo `sees_owner: true`) ou convite ativo em `shares.json`.
+fn is_private_owner_group(pair_dir: &Path, locals: &[&str]) -> bool {
+    if external_registry_mentions(pair_dir, locals) {
+        return false;
+    }
+    let Some(claude_base) = pair_dir.parent() else {
+        return false;
+    };
+    if guests_see_any(claude_base, locals) {
+        return false;
+    }
+    !shares_have_active(claude_base, locals)
+}
+
+/// Fail-closed: se `external_pairs.json` existe e está ilegível ou cita algum membro local, bloqueia.
+fn external_registry_mentions(pair_dir: &Path, locals: &[&str]) -> bool {
+    match std::fs::read_to_string(pair_dir.join("external_pairs.json")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Ok(raw) => pyjson::loads_lossless(&raw)
+            .and_then(|v| registered(&v, locals))
+            .map_or(true, |found| !found.is_empty()),
+        Err(_) => true,
+    }
+}
+
+/// Fail-closed: lê `guests.json` via `login_guests::store::Store` (sem gravar em disco) e bloqueia se
+/// ilegível, se algum convidado tiver `sees_owner: true`, ou se qualquer membro local for de convidado.
+fn guests_see_any(claude_base: &Path, locals: &[&str]) -> bool {
+    let store = crate::login_guests::store::Store::new(claude_base.join("guests.json"));
+    let Some(doc) = store.snapshot(false) else {
+        return true;
+    };
+    for member in locals {
+        if doc["sessions"].get(*member).is_some() {
+            return true;
+        }
+        match store.seen_by_any_guest(member, None) {
+            Ok(false) => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Fail-closed e somente leitura: verifica `shares.json` (sem quarentenar arquivo corrompido) para
+/// qualquer convite ativo de algum membro local do grupo.
+fn shares_have_active(claude_base: &Path, locals: &[&str]) -> bool {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    if let Ok(raw) = std::env::var("HANGAR_SHARES_FILE")
+        && !raw.trim().is_empty()
+    {
+        paths.push(PathBuf::from(raw));
+    }
+    paths.push(claude_base.join("shares.json"));
+    if let Some(home) = std::env::home_dir() {
+        let fallback = home.join(".hangar").join("shares.json");
+        if !paths.contains(&fallback) {
+            paths.push(fallback);
+        }
+    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    paths.iter().any(|path| shares_file_has_active(path, locals, now))
+}
+
+fn shares_file_has_active(path: &Path, locals: &[&str], now: f64) -> bool {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    match serde_json::from_slice::<Vec<hangar_core::guest::Share>>(&bytes) {
+        Ok(records) => records.iter().any(|s| locals.contains(&s.session.as_str()) && s.active(now)),
+        Err(_) => true,
+    }
+}
+
+fn fleet_summary_from_disk() -> Option<String> {
+    let hangar_dir = std::env::home_dir()?.join(".hangar");
+    let snap = crate::fleet::load_snapshot(&hangar_dir)?;
+    crate::fleet::render_context_summary(&snap)
 }
 
 fn protocol(pair_dir: &Path, me: &str, d: &Map<String, Value>, harness: &str) -> Option<String> {
@@ -166,10 +287,17 @@ async fn tmux(args: &[&str]) -> Option<std::process::Output> {
 /// Sessão sem terminal: a chave do processo não muda no rename nem no /clear.
 fn headless_name() -> Option<String> {
     let key = std::env::var("CP_SESSION_KEY").ok().filter(|k| !k.is_empty())?;
-    let dir = std::env::home_dir()?.join(".hangar").join("claude-headless");
-    std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        // Sidecar alheio em escrita ou corrompido não esconde o certo.
-        .filter_map(|p| serde_json::from_str::<Value>(&std::fs::read_to_string(p).ok()?).ok())
-        .find_map(|meta| (meta.get("key")?.as_str()? == key).then(|| meta.get("name")?.as_str().filter(|n| !n.is_empty()).map(str::to_owned)).flatten())
+    let hangar = std::env::home_dir()?.join(".hangar");
+    for folder in ["claude-headless", "codex-sessions", "antigravity-sessions"] {
+        let dir = hangar.join(folder);
+        let found = std::fs::read_dir(dir).ok().into_iter().flatten().flatten().map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            // Sidecar alheio em escrita ou corrompido não esconde o certo.
+            .filter_map(|p| serde_json::from_str::<Value>(&std::fs::read_to_string(p).ok()?).ok())
+            .find_map(|meta| (meta.get("key")?.as_str()? == key).then(|| meta.get("name")?.as_str().filter(|n| !n.is_empty()).map(str::to_owned)).flatten());
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
 }

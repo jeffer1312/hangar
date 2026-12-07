@@ -14,7 +14,7 @@ const a: Server = { id: 'a', label: 'Casa', baseUrl: 'https://a.test', token: 't
 
 type Bucket = { server: Server; error: string | null; offlineSince?: number };
 const calls = vi.hoisted(() => ({
-  getStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(), scrollTo: vi.fn(),
+  getStatus: vi.fn(), getPeerStatus: vi.fn(), openStream: vi.fn(), parked: vi.fn(), reconnect: vi.fn(), push: vi.fn(), setParams: vi.fn(), scrollTo: vi.fn(),
   params: {} as { jump?: string }, paramsListeners: new Set<() => void>(), pathname: '/',
   // Com valor, todo View informa essa posição ao montar (o mock do react-native não mede nada).
   layoutY: undefined as number | undefined,
@@ -35,6 +35,7 @@ vi.mock('react-native', async (original) => {
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   getStatus: calls.getStatus,
+  getPeerStatus: calls.getPeerStatus,
   openStatusStream: calls.openStream,
   isServerParked: calls.parked,
   registrarDiag: () => {},
@@ -124,6 +125,8 @@ beforeEach(() => {
   calls.activeId = 'a';
   calls.byServer = [{ server: a, error: null }];
   calls.parked.mockReturnValue(false);
+  // As outras máquinas da fixture ficam carregando: estes testes são da máquina daqui.
+  calls.getPeerStatus.mockReturnValue(new Promise(() => {}));
   calls.params = {};
   calls.pathname = '/';
   calls.layoutY = undefined;

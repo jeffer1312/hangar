@@ -5,6 +5,7 @@
 
 mod choose;
 pub mod clone;
+pub mod profile;
 mod rules;
 pub mod store;
 mod text;
@@ -13,5 +14,6 @@ pub use choose::{
     choose, pinned, CloneTarget, Exclusion, KnownRepo, MachineFacts, OpenContext, Placement, ReasonCode,
     Unpublished, Warning,
 };
+pub use profile::{MachineCapabilities, MachineProfile, MachineService, normalize_machine_token};
 pub use rules::{AgentMode, Limits, PlacementConfig, ProjectRule, ScheduleRule, UiMode};
 pub use text::{text, why_text};
