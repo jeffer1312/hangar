@@ -29,6 +29,7 @@ mod controls;
 pub(crate) use controls::control_option;
 mod plan_review;
 mod create;
+mod folder_picker;
 mod device;
 mod follow;
 mod row_patch;
@@ -792,8 +793,9 @@ impl SystemNotifications {
 }
 
 /// Conferência dos arquivos citados de uma sessão: mensagens já lidas, caminhos já perguntados e os que não abrem.
+/// `scanned` guarda o conteúdo conferido de cada mensagem: a mesma mensagem reescrita no lugar é conferida de novo.
 #[derive(Default)]
-struct CiteCheck { owner: Option<SessionKey>, scanned: HashSet<String>, checked: HashSet<String>, dead: HashSet<String> }
+struct CiteCheck { owner: Option<SessionKey>, scanned: HashMap<String, u64>, checked: HashSet<String>, dead: HashSet<String> }
 
 /// Cartão de um arquivo citado depois de Abrir ou Baixar: preparando a página, baixando (quanto chegou e o tamanho, se
 /// o servidor disse), baixado (onde), vazio, inexistente ou a falha.
@@ -1282,6 +1284,8 @@ pub struct Hangar {
     new_chat_focus: FocusHandle,
     /// O menu aberto da tela sem sessão (máquina, pasta, modelo, conta, branch): a tela escreve; a camada da raiz lê.
     new_chat_folders: std::rc::Rc<std::cell::Cell<Option<create::Menu>>>,
+    /// As escolhas da sessão nova do aceite de par aberto: as leituras dela voltam por `receive_create`.
+    pair_new_chat: Option<WeakEntity<create::NewSession>>,
     /// A chegada da primeira mensagem da tela sem sessão (`landing.rs`).
     landing: Option<landing::Landing>,
     /// A mensagem mandada da tela sem sessão, mostrada como enviada até o transcript trazer a real (`landing.rs`).
@@ -1536,6 +1540,9 @@ impl Hangar {
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
+                        "company-pair" => this.company_pair_preview(None, window, cx),
+                        "company-pair-folder" => this.company_pair_preview(Some(create::Menu::Folder), window, cx),
+                        "company-pair-model" => this.company_pair_preview(Some(create::Menu::Model), window, cx),
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
                         "tour" | "tour-new" => this.tour_preview(&name, cx),
                         _ => crate::news::open_preview(name, window, cx),
@@ -1624,7 +1631,7 @@ impl Hangar {
             act: activity::ActivityState::new(cx), files: files::Files::new(window, cx), keyboard: keyboard::Keyboard::new(window, cx), session_picker: Default::default(),
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
-            new_chat_folders: Default::default(), landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
+            new_chat_folders: Default::default(), pair_new_chat: None, landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
             machine_moves: Default::default(), servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
@@ -1950,7 +1957,7 @@ impl Hangar {
     /// A lista do servidor voltou: o que foi lido uma vez só e falhou na queda (atalhos, nova conversa) é lido de novo.
     fn server_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.active_invite() && self.side.shortcuts_failed() { self.load_notification_preferences(); }
-        for view in [self.new_chat.clone(), self.new_session.clone()].into_iter().flatten() {
+        for view in self.new_session_views() {
             view.update(cx, |view, cx| view.server_back(window, cx));
         }
         // A atualização automática reinicia o servidor sem passar pelo app: a versão relida abre "O que chegou".
@@ -2134,6 +2141,11 @@ impl Hangar {
         // A busca era da conversa anterior.
         self.find.reset();
         row_patch::reset_rows(&mut self.row_ids, &mut self.arrived, &mut self.tree_folds);
+        self.row_signatures.clear();
+        self.row_assets.clear();
+        self.prepared.clear();
+        self.tree_parts.clear();
+        self.part_arrived.clear();
         self.list_state.reset(0);
         self.follow_reset();
         let key = self.session_server().and_then(|server| SessionKey::for_open_chat(&server, &session));
@@ -3887,9 +3899,11 @@ impl Hangar {
                 let finished = self.chat.state.state == "working" && state.state != "working";
                 let resumed = self.chat.state.state == "awaiting_input" && state.state == "working";
                 let turned = (self.chat.state.state == "working") != (state.state == "working");
-                // A duração sai do começo antes de ele ser zerado: é ela que a linha final mostra.
-                if finished { self.chat.turn_done = Some(turn_done_text(self.turn_start(), received_at)); }
-                else if state.state == "working" { self.chat.turn_done = None; }
+                // A duração sai do começo antes de ele ser zerado; a decisão de exibir ou omitir o resumo é fixada
+                // logo após `update_state`, já com a visibilidade real da barra de rodapé no estado encerrado.
+                let finished_text = finished.then(|| turn_done_text(self.turn_start(), received_at));
+                let live_label_changed = live_activity_label(self.chat.state.label.as_deref())
+                    != live_activity_label(state.label.as_deref());
                 // Estado vazio é a conversa recém-aberta: o turno já corria, e quem conta é o último envio.
                 if turned { self.turn_seen = (state.state == "working" && !self.chat.state.state.is_empty()).then_some(received_at); }
                 if state.state == "working" { self.sent_until = None; }
@@ -3905,7 +3919,25 @@ impl Hangar {
                 let had_ask = self.chat.ask.is_some();
                 // Página pendente só aparece num turno: entrar ou sair dele refaz as linhas.
                 let pages_turned = !self.chat.pending_pages.is_empty() && self.chat.in_turn() != matches!(state.state.as_str(), "working" | "awaiting_input");
+                let tasks_on_bar = self.trailing_active_tasks().is_some();
                 self.chat.update_state(state);
+                let tasks_moved = tasks_on_bar != self.trailing_active_tasks().is_some();
+                let rebuilt_rows = pages_turned || native_changed || stalled_changed;
+                if let Some(text) = finished_text {
+                    self.chat.turn_done = Some(text);
+                    let events_pending = self.chat.peek_unsynced() < self.chat.events.len()
+                        || self.chat.events.len() != self.conversation.cursor();
+                    if native_changed || pages_turned || stalled_changed || events_pending {
+                        self.chat.turn_done_pending_latch = true;
+                    } else {
+                        self.chat.turn_done_suppressed = self.footer_bar_shown();
+                        self.chat.turn_done_pending_latch = false;
+                    }
+                } else if self.chat.state.state == "working" {
+                    self.chat.turn_done = None;
+                    self.chat.turn_done_suppressed = false;
+                    self.chat.turn_done_pending_latch = false;
+                }
                 if pages_turned && !native_changed && !stalled_changed { self.sync_rows(cx); self.redraw(panes::Area::Conversation, cx); }
                 if native_changed { self.sync_codex_subagents(cx); self.sync_rows(cx); }
                 if stalled_changed {
@@ -3914,12 +3946,15 @@ impl Hangar {
                     self.redraw(panes::Area::Conversation, cx);
                     self.redraw(panes::Area::Bottom, cx);
                 }
-                if turned {
+                if turned || (tasks_moved && !rebuilt_rows) {
                     self.sync_tail_rows(cx);
                     self.redraw(panes::Area::Conversation, cx);
-                    self.restart_subagent_count(cx);
+                    if turned { self.restart_subagent_count(cx); }
                 } else {
                     self.sync_working_row(cx);
+                    if live_label_changed && self.chat.state.state == "working" {
+                        self.redraw(panes::Area::Conversation, cx);
+                    }
                 }
                 self.sync_activity(cx);
                 if finished { self.discover_plan(); }
@@ -5398,6 +5433,10 @@ impl Hangar {
         } else if had_activity != self.has_activity() {
             self.redraw(panes::Area::Side, cx);
         }
+        if self.chat.turn_done_pending_latch {
+            self.chat.turn_done_suppressed = self.footer_bar_shown();
+            self.chat.turn_done_pending_latch = false;
+        }
         self.orq_days = if self.selected.as_ref().is_some_and(SessionInfo::orq) { orq_timeline::day_starts(self.chat.events.iter().filter(|event| event.orq.is_some())) } else { HashSet::new() };
         api::open_trace(|| format!("sync_rows built {} items, {} rows unchanged", self.conversation.items.len(), delta.from));
         self.sync_row_ids(Some(delta), cx);
@@ -5440,8 +5479,17 @@ impl Hangar {
     /// os eventos são os mesmos, e os itens, o texto preparado e as assinaturas da última reconstrução continuam valendo.
     fn sync_tail_rows(&mut self, cx: &mut Context<Self>) {
         let prefix_items = self.prefix_items().len();
-        // Lista zerada (troca de sessão, reset) ainda sem os itens: só a reconstrução inteira sabe as linhas.
-        let full = self.row_ids.len() < prefix_items;
+        // Lista zerada (troca de sessão, reset), eventos pendentes de projeção (ex.: lote SSE) ou prefixo deslocado
+        // (ex.: `Item::Tasks` entrando ou saindo da barra de rodapé): só `sync_rows` mantém projeção e caches alinhados.
+        let full = row_patch::tail_needs_full_sync(
+            prefix_items,
+            self.row_ids.len(),
+            self.row_signatures.len(),
+            self.row_assets.len(),
+            self.chat.peek_unsynced(),
+            self.chat.events.len(),
+            self.conversation.cursor(),
+        );
         if full { self.sync_rows(cx) } else { self.sync_row_ids(None, cx) }
     }
 
@@ -5455,7 +5503,13 @@ impl Hangar {
         let has_live_thinking = !self.chat.live_thinking.trim().is_empty();
         let absorbs_live = cap_live_last && has_live_thinking;
         let had_cap_live = items > 0 && self.row_signatures.get(items - 1).is_some_and(|s| s.contains("|cap-live"));
-        let base_from = rebuilt.map_or(items, |delta| delta.from).min(items).min(self.row_ids.len());
+        let base_from = row_patch::suffix_from(
+            rebuilt.map(|delta| delta.from),
+            items,
+            self.row_ids.len(),
+            self.row_signatures.len(),
+            self.row_assets.len(),
+        );
         let from = if (cap_live_last || had_cap_live) && items > 0 { base_from.min(items - 1) } else { base_from };
         let stable = rebuilt.map_or(self.chat.events.len(), |delta| delta.stable_events);
         let opening = self.opening_row_shown();
@@ -5704,8 +5758,16 @@ impl Hangar {
         let mut fresh = Vec::new();
         let mut revived = false;
         for event in &self.chat.events[stable..] {
-            if !(event.kind == "assistant_msg" || peer_of(event).is_some()) || !self.cites.scanned.insert(event.id.clone()) { continue; }
-            for path in composer::citation_paths(&composer::citation_markdown(&display_body(event))) {
+            if !(event.kind == "assistant_msg" || peer_of(event).is_some()) { continue; }
+            let body = display_body(event);
+            let digest = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                body.hash(&mut h);
+                h.finish()
+            };
+            if self.cites.scanned.insert(event.id.clone(), digest) == Some(digest) { continue; }
+            for path in composer::citation_paths(&composer::citation_markdown(&body)) {
                 // Mensagem nova citando um que não abria ("vou criar x.rs" e depois "criei x.rs"): confere de novo.
                 if self.cites.dead.remove(&path) { revived = true; fresh.push(path); }
                 else if self.cites.checked.insert(path.clone()) { fresh.push(path); }
@@ -6003,11 +6065,14 @@ impl Hangar {
     }
 
     /// A linha de trabalhando fica sob a última linha quando não absorvida pela barra única do rodapé,
-    /// e também durante o envio e no resumo de turno encerrado.
+    /// durante o envio e no resumo de turno encerrado (omitido quando o rodapé já absorveu o fim daquele turno,
+    /// salvo se houver aviso excepcional em `turn_note`).
     fn working_row_shown(&self) -> bool {
+        let has_turn_note = self.chat.state.turn_note.as_deref().is_some_and(|n| !n.is_empty());
         (self.chat.state.state == "working" && !self.working_in_footer_bar())
             || self.sending_shown()
-            || self.chat.turn_done.is_some()
+            || (self.chat.turn_done.is_some()
+                && (!(self.chat.turn_done_suppressed || self.chat.turn_done_pending_latch) || has_turn_note))
     }
 
     /// Envio pendente, ou entregue há pouco e ainda sem o turno: sem esta ponte a linha sairia e voltaria no meio.

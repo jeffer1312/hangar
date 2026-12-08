@@ -125,11 +125,13 @@ pub(crate) fn pair_externals(peers: &[String], pair_dir: &Path) -> Vec<PairExter
 pub fn mark_pair_levels<'a>(rows: impl IntoIterator<Item = &'a mut SessionRow>, share: &crate::share::ShareState) {
     let mut rows = rows.into_iter().filter(|r| r.pair_externals.as_ref().is_some_and(|e| !e.is_empty())).peekable();
     if rows.peek().is_none() { return }
+    let store_unreadable = share.store.unreadable();
     let full_by_root = share.store.full_sessions();
     let none = std::collections::HashSet::new();
-    // endereço → (raiz, ponta daqui, sessões com acesso completo); o primeiro registro vence, como no `by_address`.
+    // endereço → (raiz, ponta daqui, sessões com acesso completo); o primeiro registro vivo vence.
     let mut by_address = std::collections::HashMap::new();
     for rec in share.pairs.all() {
+        if !store_unreadable && !share.store.has_active_pair_root(&rec.share_id) { continue }
         let full = full_by_root.get(&rec.share_id).unwrap_or(&none);
         by_address.entry(rec.address()).or_insert((rec.share_id, rec.local_session, full));
     }

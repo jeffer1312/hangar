@@ -78,8 +78,28 @@ impl PairStore {
         let mut state = self.lock();
         let Some(i) = state.iter().position(|r| r.share_id == share_id) else { return Ok(None) };
         let rec = state.remove(i);
-        self.save(&state)?;
+        if let Err(error) = self.save(&state) {
+            state.insert(i, rec);
+            return Err(error);
+        }
         Ok(Some(rec))
+    }
+
+    /// Remove todos os pares cujos `share_id` estejam em `share_ids`, gravando uma única vez.
+    /// Se a gravação falhar, o estado em memória permanece intacto.
+    pub fn remove_many(&self, share_ids: &HashSet<String>) -> io::Result<Vec<ExternalPair>> {
+        if share_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut state = self.lock();
+        if !state.iter().any(|r| share_ids.contains(&r.share_id)) {
+            return Ok(Vec::new());
+        }
+        let (removed, kept): (Vec<_>, Vec<_>) =
+            state.iter().cloned().partition(|r| share_ids.contains(&r.share_id));
+        self.save(&kept)?;
+        *state = kept;
+        Ok(removed)
     }
 
     /// `Ok(false)`: nenhum par no nome velho.

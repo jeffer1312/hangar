@@ -30,6 +30,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { formatMemberLabel, isConnectUnlinkedError, orgErrorText } from './helpers';
 import { CompanyInvitesButton, useCompanyInvites } from './CompanyInvitesBanner';
 import { OrgPhoto } from './OrgPhoto';
+import { CreateSessionSheet, type PairOpenBody } from '../create/CreateSessionSheet';
 
 export { CompanyInvitesButton, useCompanyInvites };
 
@@ -193,7 +194,8 @@ export function CompanyInvitesSheet() {
   const [pendingShareNav, setPendingShareNav] = useState<Record<string, { serverId: string; session: string }>>({});
   const [level, setLevel] = useState<OrgPairLevel>('view');
   const [newName, setNewName] = useState('');
-  const [newCwd, setNewCwd] = useState('');
+  // O pedido de abertura montado pelas escolhas da nova sessão (pasta, agente, conta, modo); `null` enquanto carrega.
+  const [pairBody, setPairBody] = useState<PairOpenBody | null>(null);
   const [busy, setBusy] = useState(false);
   const lastPairInviteIdRef = useRef<string | null>(null);
 
@@ -232,6 +234,9 @@ export function CompanyInvitesSheet() {
     : pickedRow
       ? [pickedRow.name, ...(pickedRow.pair_peers ?? []).filter((p) => !p.includes('::'))]
       : [];
+
+  // Sessão nova só sai com as escolhas lidas da máquina da caixa.
+  const confirmDisabled = busy || (mode === 'new' && !pairBody);
 
   const retryComplete = async (id: string) => {
     if (!originServer || busy) return;
@@ -295,16 +300,14 @@ export function CompanyInvitesSheet() {
   };
 
   const confirmPair = async () => {
-    if (!originServer || !responding || busy) return;
+    if (!originServer || !responding || confirmDisabled) return;
     setBusy(true);
     try {
       let completePending = false;
       if (mode === 'new') {
         const name = newName.trim();
         if (!name) throw new Error(m.company_inbox_new_name_placeholder());
-        const newSession: Record<string, unknown> = { name };
-        if (newCwd.trim()) newSession.cwd = newCwd.trim();
-        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: newSession, level });
+        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, name }, level });
         completePending = Boolean(res.complete_pending);
       } else {
         const picked = ownRows.find((r) => `${r.serverId}::${r.name}` === chosenKey);
@@ -432,7 +435,7 @@ export function CompanyInvitesSheet() {
             <View style={styles.rowBtns}>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => setMode('existing')}
+                onPress={() => { setMode('existing'); setPairBody(null); }}
                 style={[styles.modeBtn, { borderColor: mode === 'existing' ? theme.tokens.accent.base : theme.tokens.border.default }]}
               >
                 <Text style={[styles.modeBtnText, { color: mode === 'existing' ? theme.tokens.accent.base : theme.tokens.text.primary }]}>
@@ -486,13 +489,13 @@ export function CompanyInvitesSheet() {
                   placeholderTextColor={theme.tokens.text.muted}
                   style={[styles.input, { color: theme.tokens.text.primary, borderColor: theme.tokens.border.default }]}
                 />
-                <TextInput
-                  value={newCwd}
-                  onChangeText={setNewCwd}
-                  placeholder={m.company_inbox_new_cwd_placeholder()}
-                  placeholderTextColor={theme.tokens.text.muted}
-                  style={[styles.input, { color: theme.tokens.text.primary, borderColor: theme.tokens.border.default }]}
-                />
+                {/* As escolhas da nova sessão, na máquina da caixa: o aceite leva o mesmo pedido da criação. */}
+                {/* Com o aceite em voo as escolhas travam: o pedido já saiu com as de antes. */}
+                {originServer ? (
+                  <View pointerEvents={busy ? 'none' : 'auto'} accessibilityState={{ disabled: busy }} style={busy ? styles.locked : undefined}>
+                    <CreateSessionSheet key={responding.id} layout="pair" initial={{ server: originServer.id }} onPairBody={setPairBody} pairName={newName.trim()} />
+                  </View>
+                ) : null}
               </>
             )}
 
@@ -502,7 +505,8 @@ export function CompanyInvitesSheet() {
               <Pressable accessibilityRole="button" disabled={busy} onPress={() => setResponding(null)} style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}>
                 <Text style={[styles.modeBtnText, { color: theme.tokens.text.primary }]}>{m.comum_voltar()}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" disabled={busy} onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy ? 0.5 : 1 }]}>
+              <Pressable accessibilityRole="button" disabled={confirmDisabled} accessibilityState={{ disabled: confirmDisabled, busy }}
+                onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: confirmDisabled ? 0.5 : 1 }]}>
                 <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
                   {busy ? m.company_inbox_working() : m.company_inbox_confirm_pair()}
                 </Text>
@@ -569,10 +573,10 @@ export function CompanyInvitesSheet() {
                               if (isPair) {
                                 if (lastPairInviteIdRef.current !== inv.id) {
                                   setNewName('');
-                                  setNewCwd('');
                                   lastPairInviteIdRef.current = inv.id;
                                 }
                                 setResponding(inv);
+                                setPairBody(null);
                                 setMode(ownRows.length > 0 ? 'existing' : 'new');
                                 setChosenKey(ownRows[0] ? `${ownRows[0].serverId}::${ownRows[0].name}` : null);
                                 setLevel('view');
@@ -666,6 +670,7 @@ const styles = StyleSheet.create((theme) => ({
   input: { minHeight: 44, borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], fontSize: theme.base.text.sm },
   sentRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[1.5], borderBottomWidth: StyleSheet.hairlineWidth },
   flex1: { flex: 1 },
+  locked: { opacity: 0.6 },
   fromRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   cancelTap: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
