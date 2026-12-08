@@ -190,6 +190,7 @@ pub(super) struct Central {
     local_widget_spans: Option<BTreeMap<String, WidgetSpan>>,
     local_grid_columns: Option<u8>,
     local_active_profile_id: Option<String>,
+    local_native_visibility_migrated: Option<bool>,
     dragged_id: Option<String>,
     drag_over_id: Option<String>,
     resize_drag: Option<CentralResizeDrag>,
@@ -312,6 +313,7 @@ impl Hangar {
             self.central.local_widget_spans = None;
             self.central.local_grid_columns = None;
             self.central.local_active_profile_id = None;
+            self.central.local_native_visibility_migrated = None;
             self.central.dragged_id = None;
             self.central.drag_over_id = None;
             self.central.resize_drag = None;
@@ -583,6 +585,16 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         self.central.remote_refresh_counter = self.central.remote_refresh_counter.wrapping_add(1);
         let seq = self.central.remote_refresh_counter;
+        let start_gen = match id.as_str() {
+            "github-trending" => self.central.remote_trending_cfg_seq,
+            "kubernetes" => self.central.remote_k8s_cfg_seq,
+            _ => 0,
+        };
+        let start_filter_key = match id.as_str() {
+            "github-trending" => self.current_trending_since(),
+            "kubernetes" => serde_json::to_string(&self.current_k8s_selected()).unwrap_or_default(),
+            _ => String::new(),
+        };
         self.central.remote_refresh_seq.insert(id.clone(), seq);
         cx.notify();
         let connection = self.connection;
@@ -597,24 +609,23 @@ impl Hangar {
             };
             let _ = this.update(cx, |this, cx| {
                 if this.connection != connection { return; }
-                // Só aplica a resposta se nenhum refresh mais novo do mesmo widget foi disparado.
+                // Só aplica a resposta se nenhum refresh mais novo ou mudança de filtro ocorreu enquanto estava em voo.
                 if this.central.remote_refresh_seq.get(&id) != Some(&seq) {
                     return;
                 }
+                let current_gen = match id.as_str() {
+                    "github-trending" => this.central.remote_trending_cfg_seq,
+                    "kubernetes" => this.central.remote_k8s_cfg_seq,
+                    _ => 0,
+                };
                 this.central.remote_refresh_seq.remove(&id);
+                if current_gen != start_gen {
+                    cx.notify();
+                    return;
+                }
                 if let Some(snap) = reply {
-                    let filter_key = match snap.id.as_str() {
-                        "github-trending" => this.current_trending_since(),
-                        "kubernetes" => serde_json::to_string(&this.current_k8s_selected()).unwrap_or_default(),
-                        _ => String::new(),
-                    };
-                    let widget_gen = match snap.id.as_str() {
-                        "github-trending" => this.central.remote_trending_cfg_seq,
-                        "kubernetes" => this.central.remote_k8s_cfg_seq,
-                        _ => 0,
-                    };
-                    this.central.snapshot_cfg_gen.insert(snap.id.clone(), widget_gen);
-                    this.central.snapshot_filter_key.insert(snap.id.clone(), filter_key);
+                    this.central.snapshot_cfg_gen.insert(snap.id.clone(), start_gen);
+                    this.central.snapshot_filter_key.insert(snap.id.clone(), start_filter_key);
                     if snap.status == WidgetStatus::Error || snap.refresh_error.is_some() {
                         this.central.remote_manual_refresh_failed.insert(snap.id.clone());
                     } else {
@@ -652,6 +663,7 @@ impl Hangar {
         self.central.local_widget_spans = None;
         self.central.local_grid_columns = None;
         self.central.local_active_profile_id = None;
+        self.central.local_native_visibility_migrated = None;
     }
 
     pub(super) fn end_central_drag(&mut self, cx: &mut Context<Self>) {
@@ -695,9 +707,11 @@ impl Hangar {
 
         if trending_changed {
             self.central.remote_trending_cfg_seq = self.central.remote_trending_cfg_seq.wrapping_add(1);
+            self.central.remote_refresh_seq.remove("github-trending");
         }
         if k8s_changed {
             self.central.remote_k8s_cfg_seq = self.central.remote_k8s_cfg_seq.wrapping_add(1);
+            self.central.remote_refresh_seq.remove("kubernetes");
         }
         if profile_changed {
             self.central.remote_refresh_seq.clear();
@@ -722,7 +736,7 @@ impl Hangar {
             return;
         }
         let structural = is_structural_profile_patch(&patch);
-        let expected_profile_id = if structural {
+        let expected_profile_id = if is_profile_switch_or_mutation(&patch) {
             None
         } else {
             Some(self.current_active_profile_id())
@@ -731,9 +745,11 @@ impl Hangar {
         self.central.remote_config_seq = self.central.remote_config_seq.wrapping_add(1);
         if patch.trending_since.is_some() {
             self.central.remote_trending_cfg_seq = self.central.remote_trending_cfg_seq.wrapping_add(1);
+            self.central.remote_refresh_seq.remove("github-trending");
         }
         if patch.k8s_selected.is_some() {
             self.central.remote_k8s_cfg_seq = self.central.remote_k8s_cfg_seq.wrapping_add(1);
+            self.central.remote_refresh_seq.remove("kubernetes");
         }
         // Aplica otimisticamente apenas nos campos `local_*`, mantendo `confirmed_config` e `remote_last_ok`
         // com o último estado confirmado pelo servidor para detecção precisa de mudanças.
@@ -748,6 +764,9 @@ impl Hangar {
         }
         if let Some(hidden) = &patch.hidden_widgets {
             self.central.local_hidden_widgets = Some(hidden.clone());
+        }
+        if let Some(migrated) = patch.native_visibility_migrated {
+            self.central.local_native_visibility_migrated = Some(migrated);
         }
         if let Some(spans) = &patch.widget_spans {
             self.central.local_widget_spans = Some(spans.clone());
@@ -814,6 +833,8 @@ impl Hangar {
             && confirmed.active_profile_id != *expected
         {
             self.central.pending_config_queue.clear();
+            self.central.config_reconcile_needed = false;
+            self.central.pending_profile_reload = false;
             self.clear_central_local_overrides();
             let ids = self.current_remote_widget_ids(appearance::get().central_widgets);
             self.central.remote_ids_sig = ids.join(",");
@@ -953,8 +974,8 @@ impl Hangar {
     }
 
     fn server_owns_visibility(&self) -> bool {
-        if self.central.local_hidden_widgets.is_some() {
-            return true;
+        if let Some(migrated) = self.central.local_native_visibility_migrated {
+            return migrated;
         }
         if let Some(cfg) = &self.central.confirmed_config {
             return cfg.native_visibility_migrated;
@@ -1285,7 +1306,13 @@ impl Hangar {
         if !self.central_bento_supported(cx) {
             return;
         }
-        let saved_cols = self.span_for_widget(&id).cols.clamp(1, 8);
+        let saved_cols = self
+            .current_widget_spans()
+            .get(&id)
+            .copied()
+            .unwrap_or_else(|| bento::default_span(&id))
+            .cols
+            .clamp(1, 8);
         self.central.resize_drag = Some(CentralResizeDrag {
             id,
             origin_x: f32::from(origin.x),
@@ -3440,12 +3467,15 @@ fn apply_config_reply_to_response(resp: &mut CentralWidgetsResponse, cfg: &Centr
     resp.native_visibility_migrated = cfg.native_visibility_migrated;
 }
 
-fn is_structural_profile_patch(patch: &CentralConfigPatch) -> bool {
+fn is_profile_switch_or_mutation(patch: &CentralConfigPatch) -> bool {
     patch.active_profile_id.is_some()
         || patch.create_profile.is_some()
         || patch.rename_profile.is_some()
         || patch.delete_profile.is_some()
-        || patch.reset_layout == Some(true)
+}
+
+fn is_structural_profile_patch(patch: &CentralConfigPatch) -> bool {
+    is_profile_switch_or_mutation(patch) || patch.reset_layout == Some(true)
 }
 
 fn merge_field_patch(dst: &mut CentralConfigPatch, src: CentralConfigPatch) {

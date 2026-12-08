@@ -814,6 +814,9 @@ impl Updater {
         if self.local.as_ref().map(Api::identity) != local.as_ref().map(Api::identity) {
             (self.known_channel, self.arrived) = (None, ArrivedState::default());
         }
+        if self.active.as_ref().map(Api::identity) != active.as_ref().map(Api::identity) {
+            (self.active_state, self.active_api) = (None, None);
+        }
         self.local = local;
         self.active = active;
         self.resume(cx);
