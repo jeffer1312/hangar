@@ -83,9 +83,11 @@ mod tests {
     fn the_default_account_runs_agy_acp_without_the_operator_pane_or_inherited_google_settings() {
         let launch = launch_env(&base(),&json!({"name":"ag","key":"k1"})).unwrap();
         assert_eq!(launch.program,["agy","acp"]);
-        for gone in ["TMUX","TMUX_PANE","SSH_CONNECTION","GEMINI_API_KEY","GOOGLE_CLOUD_REGION","GEMINI_HOME"] {
+        for gone in ["TMUX","TMUX_PANE","GEMINI_API_KEY","GOOGLE_CLOUD_REGION","GEMINI_HOME"] {
             assert!(!launch.env.contains_key(gone),"{gone} herdado");
         }
+        // O SSH_CONNECTION herdado vira o do Hangar: o login da padrão fica no arquivo dela, não no chaveiro.
+        assert_eq!(launch.env["SSH_CONNECTION"],hangar_antigravity::env::SEPARATE_LOGIN);
         assert_eq!(launch.env["AGY_CLI_DISABLE_AUTO_UPDATE"],"1");
         assert_eq!((launch.env["CP_SESSION_KEY"].as_str(),launch.env["HANGAR_CANO_KEY"].as_str()),("k1","k1"));
         assert_eq!(launch.env["HANGAR_CANO_OWNER"],"/h");

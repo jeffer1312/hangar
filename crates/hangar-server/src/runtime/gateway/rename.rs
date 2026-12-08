@@ -18,8 +18,8 @@ pub struct Detached {
 enum Kind {
     Terminal(Box<super::super::terminal::TerminalTarget>),
     Other(Box<super::super::other_terminal::OtherTarget>),
-    ClaudeHeadless,
-    CodexHeadless,
+    /// O agente (provider) da sessão sem terminal, que escolhe o sidecar da reabertura.
+    Headless(String),
 }
 
 impl RuntimeRegistry {
@@ -63,13 +63,8 @@ impl RuntimeRegistry {
                 target.projection_dir.clone(),
             ),
             EntryHandle::Headless(_) => {
-                let kind = if provider == "codex" {
-                    Kind::CodexHeadless
-                } else {
-                    Kind::ClaudeHeadless
-                };
                 (
-                    kind,
+                    Kind::Headless(provider),
                     super::super::codex_terminal::queue_files(&queue_dir, &key).0,
                     queue_dir,
                 )
@@ -164,17 +159,9 @@ impl RuntimeRegistry {
                 let _guard = barrier.lock().await;
                 self.open_other_terminal_locked(next).await?;
             }
-            Kind::ClaudeHeadless => self
-                .open_claude_headless(name, false)
-                .await
-                .ok_or_else(missing)??,
-            Kind::CodexHeadless => self
-                .watcher
-                .get()
-                .cloned()
-                .ok_or_else(missing)?
-                .open_parked(self, name)
-                .await
+            Kind::Headless(provider) => self
+                .reopen_headless(&provider, name, false)
+                .await?
                 .ok_or_else(missing)??,
         }
         Ok(())

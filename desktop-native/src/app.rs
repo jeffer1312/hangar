@@ -10856,6 +10856,11 @@ impl Hangar {
         Some(seen)
     }
 
+    /// O painel suspenso vai fechar: a dica de dentro dele que já foi lida conta como vista.
+    pub(super) fn popup_tip_closed(&mut self) {
+        if self.tour.popup_closed(tour_clock()) { self.save_tour(); }
+    }
+
     fn save_tour(&mut self) {
         let Some(seen) = self.save_tour_local() else { return };
         // Na hora, não só na próxima conexão: outro computador do mesmo servidor aberto antes repetiria o tour.
@@ -11039,9 +11044,10 @@ impl Hangar {
     fn render_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.tour.shown = None;
         let gate = crate::tour::Gate {
-            // O painel do compositor fica abaixo do balão: com ele aberto, o balão o cobriria e roubaria o clique.
-            dialogs_open: self.connection_dialog || self.setup.is_some() || window.has_active_dialog(cx) || self.popup_open()
-                || self.search.open,
+            dialogs_open: self.connection_dialog || self.setup.is_some() || window.has_active_dialog(cx) || self.search.open,
+            // O painel do compositor fica abaixo do balão: com ele aberto, o balão o cobriria e roubaria o clique; só a dica de
+            // uma peça de dentro dele aparece.
+            popup: self.popup_tip_anchors(),
             window_visible: !self.window_tray.hidden,
             server_read: self.tour.server_read && self.api.is_some(),
         };
@@ -11059,12 +11065,16 @@ impl Hangar {
             });
             match placed {
                 Some((anchor, bounds)) => { surface.anchor = anchor; break (surface, bounds); }
-                None if surface.kind == crate::tour::Kind::Tip && tries > 1 => { self.tour.defer_tip(); tries -= 1; }
+                // Com o painel aberto só a dica de dentro dele concorre: adiar não traria outra.
+                None if surface.kind == crate::tour::Kind::Tip && tries > 1 && gate.popup.is_none() => {
+                    self.tour.defer_tip(&surface.id);
+                    tries -= 1;
+                }
                 None => return None,
             }
         };
         self.tour.last_target = Some((surface.anchor.clone(), target));
-        self.tour.showing(surface.kind);
+        self.tour.showing(&surface, tour_clock());
         self.tour.shown = surface.celebrating.is_none().then(|| (surface.id.clone(), surface.kind));
         let id = surface.id.clone();
         let choose = cx.listener(move |this, choice: &crate::tour::Choice, window, cx| this.tour_choice(&id, *choice, window, cx));
@@ -11607,6 +11617,12 @@ impl Render for Hangar {
                 .with_priority(gpui_kit::base::POPUP_PRIORITY + 1)))
             .into_any_element()
     }
+}
+
+/// O relógio do tour: o tempo desde a primeira leitura.
+fn tour_clock() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
 }
 
 /// Troca de agente em andamento (seletor, modal ou limite): mantém a conversa na tela até ela concluir.

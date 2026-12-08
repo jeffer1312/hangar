@@ -48,6 +48,8 @@ export interface AntigravityAccount {
   /** O mesmo id da linha em `/api/credenciais` (`antigravity:<pasta>`). */
   credencial: string;
   logado: boolean | null;
+  /** E-mail com que o agy da conta entrou, lido do log dele; só com login. Servidor antigo não manda. */
+  email?: string | null;
   termos_aceitos: boolean;
   /** Há um agy aberto nesta conta: a pasta não pode ser apagada. */
   em_uso: boolean;

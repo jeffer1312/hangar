@@ -2228,6 +2228,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sse-stream",
  "tempfile",
  "tokio",
  "toml",
