@@ -196,7 +196,7 @@ impl Hangar {
             })))
     }
 
-    fn open_work_review(&mut self, target: &super::sidebar::Target, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_work_review(&mut self, target: &super::sidebar::Target, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_hover();
         if self.select_target(target, window, cx).is_none() { return; }
         self.work_review.reads += 1;
@@ -218,9 +218,10 @@ impl Hangar {
     }
 
     /// Depois de guardar o evento `work_reviews` da máquina `server`: aba, selo e corpo moram no painel lateral, que o
-    /// redesenho da lista não alcança.
+    /// redesenho da lista não alcança; com a Central aberta, o cartão Caixa de atenção mora em `Area::Bottom`.
     pub(super) fn work_reviews_changed(&self, server: &str, cx: &mut Context<Self>) {
         if self.side.open && server == self.open_server() { self.redraw(super::panes::Area::Side, cx); }
+        if self.new_chat_screen() && self.central_enabled() { self.redraw(super::panes::Area::Bottom, cx); }
     }
 
     /// Selo da aba: esperando, quantas decisões faltam aqui (um ponto até a leitura chegar); rodando, ponto pulsando;

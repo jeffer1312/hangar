@@ -3,6 +3,9 @@
 //! - Nenhuma consulta em segundo plano quando a Central está fechada;
 //! - Single-flight por chave via canal `watch` com guarda `Drop` (cancel-safe);
 //! - Integração com conectores externos que declaram a capacidade `central_widgets`.
+pub mod ci_pipelines;
+pub mod docker_ports;
+pub mod git_worktrees;
 pub mod github_activity;
 pub mod github_trending;
 pub mod gitlab_activity;
@@ -28,8 +31,13 @@ use std::future::Future;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
+
+/// Callback assíncrono que devolve diretórios recentes de sessões/worktrees para os coletores Git e CI.
+pub type RepoPathsFn =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Vec<PathBuf>> + Send>> + Send + Sync>;
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
@@ -211,6 +219,7 @@ pub struct CentralWidgetService {
     home_dir: PathBuf,
     http: reqwest::Client,
     connectors: Arc<hangar_connectors::Host>,
+    repo_paths: Option<RepoPathsFn>,
     config: Mutex<CentralConfig>,
     cache: Arc<Mutex<BTreeMap<String, WidgetSnapshot>>>,
     /// Última tentativa que falhou, com o retrato dela: sem retrato bom em cache, é ele que vale no intervalo.
@@ -223,6 +232,15 @@ pub struct CentralWidgetService {
 
 impl CentralWidgetService {
     pub fn new(hangar_dir: PathBuf, home_dir: PathBuf, connectors: Arc<hangar_connectors::Host>) -> Arc<Self> {
+        Self::new_with_repo_paths(hangar_dir, home_dir, connectors, None)
+    }
+
+    pub fn new_with_repo_paths(
+        hangar_dir: PathBuf,
+        home_dir: PathBuf,
+        connectors: Arc<hangar_connectors::Host>,
+        repo_paths: Option<RepoPathsFn>,
+    ) -> Arc<Self> {
         let mut config = load_json::<CentralConfig>(&hangar_dir.join(CONFIG_FILE)).unwrap_or_default();
         config.normalize();
         let disk = load_json::<DiskCache>(&hangar_dir.join(CACHE_FILE)).unwrap_or_default();
@@ -231,6 +249,7 @@ impl CentralWidgetService {
             home_dir,
             http: reqwest::Client::new(),
             connectors,
+            repo_paths,
             config: Mutex::new(config),
             cache: Arc::new(Mutex::new(disk.entries)),
             last_failure: Arc::new(Mutex::new(HashMap::new())),
@@ -239,6 +258,13 @@ impl CentralWidgetService {
             save_lock: Arc::new(Mutex::new(())),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    async fn resolve_repo_paths(&self) -> Vec<PathBuf> {
+        let Some(provider) = &self.repo_paths else {
+            return Vec::new();
+        };
+        provider().await
     }
 
     pub fn config_snapshot(&self) -> CentralConfigSnapshot {
@@ -407,6 +433,9 @@ impl CentralWidgetService {
                 github_activity::ID.to_owned(),
                 gitlab_activity::ID.to_owned(),
                 kubernetes::ID.to_owned(),
+                git_worktrees::ID.to_owned(),
+                docker_ports::ID.to_owned(),
+                ci_pipelines::ID.to_owned(),
             ],
         };
 
@@ -642,6 +671,15 @@ impl CentralWidgetService {
                 github_activity::ID => Some(github_activity::fetch().await),
                 gitlab_activity::ID => Some(gitlab_activity::fetch().await),
                 kubernetes::ID => Some(kubernetes::fetch(k8s_selected).await),
+                git_worktrees::ID => {
+                    let dirs = self.resolve_repo_paths().await;
+                    Some(git_worktrees::fetch(dirs).await)
+                }
+                docker_ports::ID => Some(docker_ports::fetch().await),
+                ci_pipelines::ID => {
+                    let dirs = self.resolve_repo_paths().await;
+                    Some(ci_pipelines::fetch(dirs).await)
+                }
                 _ => None,
             }
         })
@@ -1047,7 +1085,13 @@ struct ConnectorWidgetRef {
 fn is_builtin(id: &str) -> bool {
     matches!(
         id,
-        github_trending::ID | github_activity::ID | gitlab_activity::ID | kubernetes::ID
+        github_trending::ID
+            | github_activity::ID
+            | gitlab_activity::ID
+            | kubernetes::ID
+            | git_worktrees::ID
+            | docker_ports::ID
+            | ci_pipelines::ID
     )
 }
 

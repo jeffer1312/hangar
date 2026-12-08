@@ -103,23 +103,46 @@ pub(super) fn empty_state() -> AnyElement {
 
 /// Renderiza os blocos declarativos de um `WidgetSnapshot`.
 pub(crate) fn render_blocks(snap: &WidgetSnapshot, widget_key: &str) -> Vec<AnyElement> {
+    render_blocks_filtered(snap, widget_key, |_| true, None, None)
+}
+
+/// Renderiza os blocos declarativos com filtro opcional sobre itens de lista e modo de cópia de URL.
+pub(super) fn render_blocks_filtered<F>(
+    snap: &WidgetSnapshot,
+    widget_key: &str,
+    mut keep_item: F,
+    empty_list_notice: Option<String>,
+    copy_mode: Option<(Option<String>, std::sync::Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>)>,
+) -> Vec<AnyElement>
+where
+    F: FnMut(&ListItem) -> bool,
+{
     if snap.status == WidgetStatus::Ready && !has_visible_content(&snap.blocks) {
         return vec![empty_state()];
     }
-    snap.blocks
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, block)| match block {
+    let mut out = Vec::new();
+    for (idx, block) in snap.blocks.iter().enumerate() {
+        match block {
             WidgetBlock::MetricSpark { value, secondary, series, footer } => {
-                Some(render_metric_spark(value, secondary.as_deref(), series, footer))
+                out.push(render_metric_spark(value, secondary.as_deref(), series, footer));
             }
-            WidgetBlock::Meters { items } if !items.is_empty() => Some(render_meters(items)),
-            WidgetBlock::List { items } if !items.is_empty() => Some(render_list(items, widget_key, idx)),
-            WidgetBlock::StatusGrid { items } if !items.is_empty() => Some(render_status_grid(items)),
-            WidgetBlock::Notice { text, tone } if !text.trim().is_empty() => Some(render_notice(text, *tone)),
-            _ => None,
-        })
-        .collect()
+            WidgetBlock::Meters { items } if !items.is_empty() => out.push(render_meters(items)),
+            WidgetBlock::List { items } if !items.is_empty() => {
+                let filtered: Vec<&ListItem> = items.iter().filter(|item| keep_item(item)).collect();
+                if filtered.is_empty() {
+                    if let Some(msg) = &empty_list_notice {
+                        out.push(render_notice(msg, WidgetTone::Neutral));
+                    }
+                } else {
+                    out.push(render_list_refs(&filtered, widget_key, idx, copy_mode.as_ref()));
+                }
+            }
+            WidgetBlock::StatusGrid { items } if !items.is_empty() => out.push(render_status_grid(items)),
+            WidgetBlock::Notice { text, tone } if !text.trim().is_empty() => out.push(render_notice(text, *tone)),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn render_metric_spark(value: &str, secondary: Option<&str>, series: &[f64], footer: &[String]) -> AnyElement {
@@ -228,7 +251,12 @@ fn safe_external_url(raw: &str) -> Option<String> {
     (matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()).then(|| parsed.to_string())
 }
 
-fn render_list(items: &[ListItem], widget_key: &str, block_idx: usize) -> AnyElement {
+fn render_list_refs(
+    items: &[&ListItem],
+    widget_key: &str,
+    block_idx: usize,
+    copy_mode: Option<&(Option<String>, std::sync::Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>)>,
+) -> AnyElement {
     div()
         .w_full()
         .flex()
@@ -238,6 +266,10 @@ fn render_list(items: &[ListItem], widget_key: &str, block_idx: usize) -> AnyEle
             let badge_color = tone_color(item.tone);
             let safe_url = item.url.as_deref().and_then(safe_external_url);
             let clickable = safe_url.is_some();
+            let copied_here = safe_url.as_deref().is_some_and(|u| {
+                copy_mode.and_then(|(copied, _)| copied.as_deref()) == Some(u)
+            });
+            let copy_cb = copy_mode.map(|(_, cb)| cb.clone());
             div()
                 .id(SharedString::from(format!("central-list-{widget_key}-{block_idx}-{row_idx}")))
                 .px(px(8.))
@@ -245,10 +277,16 @@ fn render_list(items: &[ListItem], widget_key: &str, block_idx: usize) -> AnyEle
                 .rounded(px(5.))
                 .bg(theme::inset())
                 .border_1()
-                .border_color(theme::border())
+                .border_color(if copied_here { theme::success().opacity(0.6) } else { theme::border() })
                 .when(clickable, |el| el.cursor_pointer().hover(|s| s.border_color(theme::border_strong())))
                 .when_some(safe_url, |el, url| {
-                    el.on_click(move |_, _, cx| cx.open_url(&url))
+                    el.on_click(move |_, window, cx| {
+                        if let Some(cb) = &copy_cb {
+                            cb(url.clone(), window, cx);
+                        } else {
+                            cx.open_url(&url);
+                        }
+                    })
                 })
                 .flex()
                 .items_center()
@@ -270,7 +308,12 @@ fn render_list(items: &[ListItem], widget_key: &str, block_idx: usize) -> AnyEle
                                 .text_color(theme::text())
                                 .child(item.title.clone()),
                         )
-                        .when(item.subtitle.is_some() || item.meta.is_some(), |el| {
+                        .when(item.subtitle.is_some() || item.meta.is_some() || copied_here, |el| {
+                            let meta_text = if copied_here {
+                                Some(tr("central_copied"))
+                            } else {
+                                item.meta.clone()
+                            };
                             el.child(
                                 div()
                                     .flex()
@@ -279,8 +322,13 @@ fn render_list(items: &[ListItem], widget_key: &str, block_idx: usize) -> AnyEle
                                     .font_family(theme::MONO)
                                     .text_size(px(10.))
                                     .text_color(theme::faint())
-                                    .when_some(item.meta.as_ref(), |row, m| {
-                                        row.child(div().flex_shrink_0().text_color(theme::muted()).child(m.clone()))
+                                    .when_some(meta_text, |row, m| {
+                                        row.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_color(if copied_here { theme::success() } else { theme::muted() })
+                                                .child(m),
+                                        )
                                     })
                                     .when_some(item.subtitle.as_ref(), |row, sub| {
                                         row.child(div().min_w_0().truncate().child(sub.clone()))
