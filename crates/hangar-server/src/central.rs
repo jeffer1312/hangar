@@ -374,6 +374,11 @@ impl CentralWidgetService {
                 && existing.status == WidgetStatus::Ready
             {
                 existing.refresh_error = Some(snap.message.unwrap_or_default());
+                // Vencido e a nova tentativa falhou: `stale` faz o cliente voltar logo (o cache não muda).
+                let age = now.saturating_sub(existing.fetched_at.unwrap_or(0)).max(0) as u64;
+                if age >= existing.ttl_secs {
+                    existing.stale = true;
+                }
                 return Some(existing);
             }
             return Some(snap);
