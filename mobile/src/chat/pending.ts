@@ -72,7 +72,9 @@ function slashCommand(text: string): string | null {
 export function sameMessage(sent: string, incoming: string): boolean {
   const s = sent.trim();
   const t = incoming.trim();
-  return s === t || (!!cap(s) && cap(s) === cap(t)) || (s.startsWith('/') && slashCommand(s) === slashCommand(t));
+  if (s === t || (!!cap(s) && cap(s) === cap(t))) return true;
+  const command = slashCommand(s);
+  return command !== null && command === slashCommand(t);
 }
 
 // Remove do pending o que o evento recém-chegado já cobre.
