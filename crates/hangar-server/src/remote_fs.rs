@@ -54,6 +54,10 @@ const DEFAULT_SKIP_DIRS: &[&str] = &[
     "__pycache__",
     ".venv",
     "venv",
+    ".cache",
+    ".cargo",
+    ".rustup",
+    ".npm",
 ];
 
 /// Cofres de credencial do sistema e da nuvem que nunca podem ser lidos nem varridos remotamente.
@@ -68,12 +72,9 @@ const SENSITIVE_DIRS: &[&str] = &[
     ".docker",
     ".password-store",
     ".pki",
-    ".vault",
     "keyrings",
     "keychains",
 ];
-
-const SENSITIVE_DIR_PREFIXES: &[&str] = &[".vault"];
 
 /// Subpastas sensíveis dentro de `.config/`.
 const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
@@ -190,16 +191,12 @@ pub(crate) struct SensitiveGuard {
 
 impl SensitiveGuard {
     pub(crate) fn from_state(st: &AppState) -> Self {
-        let mut protected = Vec::new();
-        let mut push_dir = |path: &Path| {
-            let resolved = real(path);
-            if !protected.contains(&resolved) {
-                protected.push(resolved);
-            }
-        };
-        push_dir(&st.hangar_dir.join("vault"));
-        push_dir(&st.accounts.env.home.join("vault"));
-        Self { protected_dirs: protected }
+        Self {
+            protected_dirs: vec![
+                real(&st.hangar_dir.join("vault")),
+                real(&st.accounts.env.home.join("vault")),
+            ],
+        }
     }
 
     #[cfg(test)]
@@ -221,7 +218,7 @@ impl SensitiveGuard {
             })
             .collect();
 
-        let Some((last, parents)) = components.split_last() else {
+        let Some(last) = components.last() else {
             return false;
         };
 
@@ -241,14 +238,7 @@ impl SensitiveGuard {
             }
         }
 
-        // Qualquer pasta pai chamada `.vault` já foi pega acima; aqui conferimos o nome final do item.
-        if is_sensitive_filename(last) {
-            return true;
-        }
-        // Pasta `vault` direta sob `.config` ou com nome `.vault*` já foi bloqueada; se qualquer pasta pai
-        // tem nome exato `.vault` ou arquivo tem nome `vault` já retornou true acima.
-        let _ = parents;
-        false
+        is_sensitive_filename(last)
     }
 }
 
@@ -1387,10 +1377,7 @@ fn has_git_component(path: &Path) -> bool {
 }
 
 fn is_sensitive_dir_name(normalized: &str) -> bool {
-    SENSITIVE_DIRS.contains(&normalized)
-        || SENSITIVE_DIR_PREFIXES
-            .iter()
-            .any(|prefix| normalized.starts_with(prefix))
+    SENSITIVE_DIRS.contains(&normalized) || normalized.starts_with(".vault")
 }
 
 fn is_sensitive_config_subdir(normalized: &str) -> bool {
