@@ -145,7 +145,8 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   const initialEngine = initial?.engine && (!initial.server || initial.server === target?.id) ? initial.engine : undefined;
   // Sem a máquina da caixa na lista não há de onde ler as escolhas: o motivo aparece no lugar delas.
   if (layout === 'pair' && !target) return <Text style={styles.error} accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
-  return target ? <CreateSessionForm key={`${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
+  // No aceite a máquina é fixa: trocar só a rota (rede local, Connect) não pode apagar as escolhas.
+  return target ? <CreateSessionForm key={layout === 'pair' ? target.id : `${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
     machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine}
     onPairBody={onPairBody} />
     : home?.mode === 'sessions' ? <View style={{ flex: 1 }}>{home.sessions}</View>
@@ -828,7 +829,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const opening = { ...settings, ...(fastAvailable && serviceTier ? { service_tier: serviceTier } : {}), remember_provider: true };
   const body = picked && choicesReady ? { ...opening, cwd: picked, ...(name.trim() ? { name: name.trim() } : {}), ...(worktree ?? {}) } : null;
   // O aceite de par pede o mesmo corpo, com a pasta opcional; o nome é do campo do aceite.
-  const pairBody: PairOpenBody | null = layout === 'pair' && choicesReady ? { ...opening, ...(picked && picked !== NO_PROJECT_CWD ? { cwd: picked } : {}), ...(worktree ?? {}) } : null;
+  // Os mesmos bloqueios do Criar: branch nova com nome já usado ou contexto do Codex sendo gravado.
+  const pairBlocked = contextBusy || !!(worktree?.new_branch && branchTaken);
+  const pairBody: PairOpenBody | null = layout === 'pair' && choicesReady && !pairBlocked ? { ...opening, ...(picked && picked !== NO_PROJECT_CWD ? { cwd: picked } : {}), ...(worktree ?? {}) } : null;
   // O corpo é objeto novo a cada desenho: o pai só ouve quando o conteúdo muda.
   const pairKey = pairBody ? JSON.stringify(pairBody) : '';
   const pairListener = useRef(onPairBody);
@@ -1563,7 +1566,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             </Pressable>
           ) : null}
           <Pressable onPress={() => setFolderOpen((open) => !open)} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button"
-            accessibilityLabel={m.native_new_chat_folder()} accessibilityState={{ expanded: folderOpen }}>
+            accessible={false} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
             <Icon name={folderOpen ? 'ChevronUp' : 'ChevronDown'} size={16} color={theme.tokens.text.muted} />
           </Pressable>
         </View>

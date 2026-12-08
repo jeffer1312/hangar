@@ -104,3 +104,16 @@ it('sem o pedido das escolhas pronto, Parear agora não manda nada', async () =>
   await press(company_inbox_confirm_pair());
   expect(calls.accept).not.toHaveBeenCalled();
 });
+
+it('worktree nova sem nome de branch leva o nome da sessão como branch, como na criação', async () => {
+  calls.pairBody = { provider: 'claude', cwd: '/r/app', new_branch: true, base: 'main' };
+  const { company_inbox_respond_pair, company_inbox_open_new, company_inbox_confirm_pair } = await import('@hangar/core/src/paraglide/messages');
+  await press(company_inbox_respond_pair());
+  await press(company_inbox_open_new());
+  await typeName('Revisão API');
+  await press(company_inbox_confirm_pair());
+  expect(calls.accept).toHaveBeenCalledWith(server, 'inv-1', {
+    new_session: { provider: 'claude', cwd: '/r/app', new_branch: true, base: 'main', branch: 'Revisao-API', name: 'Revisão API' },
+    level: 'view',
+  });
+});

@@ -15,6 +15,7 @@ import {
   redeemInvite,
   registrarDiag,
   revokeLocalOrgSessionInvite,
+  sanitizeSessionName,
   type OrgPairLevel,
   type OrgSessionInvite,
   type Server,
@@ -300,15 +301,16 @@ export function CompanyInvitesSheet() {
   };
 
   const confirmPair = async () => {
-    if (!originServer || !responding || busy) return;
+    if (!originServer || !responding || confirmDisabled) return;
     setBusy(true);
     try {
       let completePending = false;
       if (mode === 'new') {
         const name = newName.trim();
         if (!name) throw new Error(m.company_inbox_new_name_placeholder());
-        if (!pairBody) return;
-        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, name }, level });
+        // Worktree nova sem nome de branch: a branch é o nome da sessão, como na criação.
+        const branch = pairBody?.new_branch && !pairBody.branch?.trim() ? { branch: sanitizeSessionName(name) } : {};
+        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, ...branch, name }, level });
         completePending = Boolean(res.complete_pending);
       } else {
         const picked = ownRows.find((r) => `${r.serverId}::${r.name}` === chosenKey);
@@ -436,7 +438,7 @@ export function CompanyInvitesSheet() {
             <View style={styles.rowBtns}>
               <Pressable
                 accessibilityRole="button"
-                onPress={() => setMode('existing')}
+                onPress={() => { setMode('existing'); setPairBody(null); }}
                 style={[styles.modeBtn, { borderColor: mode === 'existing' ? theme.tokens.accent.base : theme.tokens.border.default }]}
               >
                 <Text style={[styles.modeBtnText, { color: mode === 'existing' ? theme.tokens.accent.base : theme.tokens.text.primary }]}>
@@ -572,6 +574,7 @@ export function CompanyInvitesSheet() {
                                   lastPairInviteIdRef.current = inv.id;
                                 }
                                 setResponding(inv);
+                                setPairBody(null);
                                 setMode(ownRows.length > 0 ? 'existing' : 'new');
                                 setChosenKey(ownRows[0] ? `${ownRows[0].serverId}::${ownRows[0].name}` : null);
                                 setLevel('view');
