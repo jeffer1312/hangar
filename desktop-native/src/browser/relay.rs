@@ -11,18 +11,30 @@ use super::server::{Request, respond};
 use crate::ws::{self, Error};
 
 /// O que o `navsock` manda. Fica de fora o que lê a página (`Runtime.evaluate`) e a emulação, que é do controlador.
-pub const RELAYED: [&str; 8] = [
+pub const RELAYED: [&str; 14] = [
     "Page.enable",
     "Page.startScreencast",
     "Page.stopScreencast",
     "Page.screencastFrameAck",
     "Page.captureScreenshot",
+    "Page.navigate",
+    "Page.getFrameTree",
+    "Page.getNavigationHistory",
+    "Page.navigateToHistoryEntry",
+    "Page.reload",
+    "Page.stopLoading",
     "Input.dispatchMouseEvent",
     "Input.insertText",
     "Input.dispatchKeyEvent",
 ];
 /// Eventos que o espectador recebe.
-pub const WATCHED: [&str; 2] = ["Page.screencastFrame", "Page.frameNavigated"];
+pub const WATCHED: [&str; 5] = [
+    "Page.screencastFrame",
+    "Page.frameNavigated",
+    "Page.navigatedWithinDocument",
+    "Page.frameStartedLoading",
+    "Page.frameStoppedLoading",
+];
 /// Quadros esperando a escrita no socket; o mais velho sai quando chega um novo.
 const QUEUE: usize = 4;
 /// O `Page.captureScreenshot` do `navsock` espera 20 s; a resposta daqui não pode desistir antes dele.
@@ -157,6 +169,20 @@ async fn call(bytes: &[u8], key: &str, requests: &async_channel::Sender<Request>
     let method = v["method"].as_str().unwrap_or_default().to_owned();
     if !RELAYED.contains(&method.as_str()) { return error(format!("{method} fora do repasse do app nativo")); }
     let params = if v["params"].is_object() { v["params"].clone() } else { json!({}) };
+    if method == "Page.navigate" {
+        let valid_url = params["url"].as_str().is_some_and(|raw| {
+            !raw.chars().any(char::is_control)
+                && url::Url::parse(raw).ok().is_some_and(|u| {
+                    matches!(u.scheme(), "http" | "https")
+                        && u.host_str().is_some()
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                })
+        });
+        if !valid_url {
+            return error("Page.navigate aceita apenas endereços http:// ou https://".into());
+        }
+    }
     let (tx, rx) = oneshot::channel();
     if requests.send(Request::Cdp { key: key.to_owned(), method, params, reply: tx }).await.is_err() {
         return error("o app nativo esta fechando".into());
@@ -290,6 +316,12 @@ mod tests {
             ("Page.stopScreencast", json!({})),
             ("Page.screencastFrameAck", json!({"sessionId": 1})),
             ("Page.captureScreenshot", json!({"format": "jpeg", "quality": 55})),
+            ("Page.navigate", json!({"url": "http://localhost:3000/convenios"})),
+            ("Page.getFrameTree", json!({})),
+            ("Page.getNavigationHistory", json!({})),
+            ("Page.navigateToHistoryEntry", json!({"entryId": 2})),
+            ("Page.reload", json!({})),
+            ("Page.stopLoading", json!({})),
             ("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": 400, "y": 300, "button": "left", "clickCount": 1})),
             ("Input.insertText", json!({"text": "ação 🎯"})),
             ("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8, "modifiers": 0})),
@@ -303,7 +335,14 @@ mod tests {
             reply.send(Ok(json!({"accepted": id}))).unwrap();
             assert_eq!(bounded_text(&mut client).await.1, json!({"id": id, "result": {"accepted": id}}));
         }
-        for method in ["Runtime.evaluate", "Emulation.setDeviceMetricsOverride", "Page.navigate", "Browser.close", "Target.attachToTarget", ""] {
+        for bad_url in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "http://user:pass@example.test/", ""] {
+            client.write_all(&client_text(&json!({"id": 98, "method": "Page.navigate", "params": {"url": bad_url}}).to_string())).await.unwrap();
+            let refused = bounded_text(&mut client).await.1;
+            assert_eq!(refused["id"], json!(98));
+            assert_eq!(refused["error"]["code"], json!(-32601));
+            assert!(ui.is_empty());
+        }
+        for method in ["Runtime.evaluate", "Emulation.setDeviceMetricsOverride", "Browser.close", "Target.attachToTarget", ""] {
             client.write_all(&client_text(&json!({"id": 99, "method": method}).to_string())).await.unwrap();
             let refused = bounded_text(&mut client).await.1;
             assert_eq!(refused, json!({"id": 99, "error": {"code": -32601, "message": format!("{method} fora do repasse do app nativo")}}));
@@ -313,6 +352,9 @@ mod tests {
         for (method, params) in [
             ("Page.screencastFrame", chromium["frame"].clone()),
             ("Page.frameNavigated", json!({"frame": {"id": "main", "url": "http://example.test/"}})),
+            ("Page.navigatedWithinDocument", json!({"frameId": "main", "url": "http://example.test/#detalhe"})),
+            ("Page.frameStartedLoading", json!({"frameId": "main"})),
+            ("Page.frameStoppedLoading", json!({"frameId": "main"})),
         ] {
             assert_eq!(deliver(&events, method, &params), None);
             assert_eq!(bounded_text(&mut client).await.1, json!({"method": method, "params": params}));
