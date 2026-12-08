@@ -373,6 +373,33 @@ mod stop_intent_tests {
         assert!(!hangar.join(crate::update::stop_intent::FILE).exists(), "na mão nada para");
     }
 
+    /// O script do Windows preso depois de o backend subir não desfaz a versão: a saúde que vem depois
+    /// decide. Preso antes disso, segue falha. O `powershell` é falso, no PATH.
+    #[cfg(unix)]
+    #[test]
+    fn a_windows_restart_stuck_after_the_backend_came_up_is_left_to_the_health() {
+        let sleep = String::from_utf8(std::process::Command::new("sh").args(["-c", "command -v sleep"]).output().unwrap().stdout).unwrap();
+        for (line, up) in [("hangar-tarefa: hangar-backend tentativa=1 porta=sim estado=Running ms=10", true),
+                           ("hangar-tarefa: hangar-backend tentativa=3 porta=nao estado=Ready ms=20000", false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (home, root, bin) = (dir.path().join("home"), dir.path().join("repo"), dir.path().join("bin"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&bin).unwrap();
+            let source = dir.path().join("programa");
+            std::fs::write(&source, format!("#!/bin/sh\necho '{line}'\nexec {} 30\n", sleep.trim())).unwrap();
+            assert!(std::process::Command::new("install").arg("-m").arg("755").arg(&source).arg(bin.join("powershell")).status().unwrap().success());
+            let environment = [("PATH".to_owned(), bin.display().to_string()), ("HOME".to_owned(), home.display().to_string())].into();
+            let service = Service::new(home.clone(), root, dir.path().join("claude"), environment);
+            let restarted = service.restart_service("windows", 8123, RestartIntent::new(ExitKind::Update, "checkout"));
+            assert_eq!(restarted.is_ok(), up, "{line}: {restarted:?}");
+            let mut account = crate::accounts::environment::AccountEnvironment::from_map(service.environment.clone());
+            account.home = home;
+            let diary: String = crate::diag::diary_dir_in(&account).and_then(|dir| std::fs::read_dir(dir).ok())
+                .map(|files| files.flatten().filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect()).unwrap_or_default();
+            assert_eq!(diary.contains("rust.update_restart_stuck"), up, "{line}: {diary}");
+        }
+    }
+
     /// Com serviço (systemd, Windows, launchd) a marca vai antes do reinício, com `de`/`para`; o
     /// reinício recusado com o servidor ainda de pé a apaga. Os programas do serviço são falsos, no PATH.
     #[cfg(unix)]

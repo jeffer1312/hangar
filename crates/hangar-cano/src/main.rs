@@ -24,29 +24,53 @@ use protocol::Tracker;
 
 enum Frame {
     Line(Vec<u8>),
-    /// Linha acima do teto, já consumida até o `\n` sem ser guardada; o valor é o tamanho dela sem o `\n`.
-    Oversized(usize),
+    /// Linha acima do teto, já consumida até o `\n` sem ser guardada.
+    Oversized,
 }
+
+const REUSE_BUF_CAP: usize = 64 * 1024;
 
 async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> io::Result<Option<Frame>> {
     let mut frame = Vec::new();
+    match read_frame_into(reader, &mut frame, limit).await? {
+        None => Ok(None),
+        Some(ReadResult::Line) => Ok(Some(Frame::Line(frame))),
+        Some(ReadResult::Oversized(_)) => Ok(Some(Frame::Oversized)),
+    }
+}
+
+enum ReadResult {
+    Line,
+    Oversized(usize),
+}
+
+async fn read_frame_into<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    frame: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<Option<ReadResult>> {
+    frame.clear();
+    if frame.capacity() > REUSE_BUF_CAP {
+        frame.shrink_to(REUSE_BUF_CAP);
+    }
     let mut skipped: Option<usize> = None;
     loop {
         let bytes = reader.fill_buf().await?;
-        if bytes.is_empty() { return Ok(skipped.map(Frame::Oversized)); }
+        if bytes.is_empty() { return Ok(skipped.map(ReadResult::Oversized)); }
         let end = bytes.iter().position(|b| *b == b'\n');
         let take = end.map_or(bytes.len(), |n| n + 1);
         if let Some(size) = skipped.as_mut() {
             *size += take;
         } else if frame.len() + take > limit + 1 {
             skipped = Some(frame.len() + take);
-            frame = Vec::new();
+            frame.clear();
+            frame.shrink_to(REUSE_BUF_CAP);
         } else {
             frame.extend_from_slice(&bytes[..take]);
         }
         reader.consume(take);
         if end.is_some() {
-            return Ok(Some(match skipped { Some(size) => Frame::Oversized(size - 1), None => Frame::Line(frame) }));
+            return Ok(Some(match skipped { Some(size) => ReadResult::Oversized(size - 1), None => ReadResult::Line }));
         }
     }
 }
@@ -147,7 +171,8 @@ fn parse_args(raw: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
 // ── estado compartilhado (cano.py:37-54) ───────────────────────────────────────────────────
 
 enum Out {
-    Line(String),
+    /// Linha já terminada em `\n`, pronta para uma única escrita no socket.
+    Line(Vec<u8>),
     Exit(String),
 }
 
@@ -176,7 +201,8 @@ impl State {
     /// `cano.py:162`. Só enfileira; quem escreve no socket é a tarefa do cliente. Sem cliente, a
     /// linha é descartada: o snapshot carrega o que importa. Quando a fila enche, apenas frames
     /// descartáveis (deltas de streaming) são descartados primeiro; frames críticos têm folga maior.
-    fn send(&mut self, line: String, droppable: bool) {
+    /// `build` só roda quando há cliente com folga na fila, evitando serialização desperdiçada.
+    fn send_bytes(&mut self, droppable: bool, build: impl FnOnce() -> Vec<u8>) {
         let Some(c) = self.client.as_mut() else { return };
         let limit = if droppable { QUEUE_LIMIT } else { CRITICAL_QUEUE_LIMIT };
         if c.queued.load(Ordering::Relaxed) >= limit {
@@ -190,8 +216,16 @@ impl State {
             }
             return;
         }
+        let payload = build();
         c.queued.fetch_add(1, Ordering::Relaxed);
-        let _ = c.tx.send(Out::Line(line));
+        let _ = c.tx.send(Out::Line(payload));
+    }
+
+    fn send(&mut self, mut line: String, droppable: bool) {
+        self.send_bytes(droppable, move || {
+            line.push('\n');
+            line.into_bytes()
+        });
     }
 }
 
@@ -264,12 +298,13 @@ async fn pump_stdout<R: AsyncRead + Unpin>(
     mut rc: watch::Receiver<Option<i64>>,
 ) {
     let mut r = BufReader::new(out);
+    let mut buf = Vec::new();
     loop {
-        let buf = match read_frame(&mut r, protocol::MAX_FRAME).await {
+        match read_frame_into(&mut r, &mut buf, protocol::MAX_FRAME).await {
             Ok(None) => break,
-            Ok(Some(Frame::Line(buf))) => buf,
+            Ok(Some(ReadResult::Line)) => {}
             // O eco de um tool_result enorme (`--replay-user-messages`) passa do teto: só ele se perde.
-            Ok(Some(Frame::Oversized(size))) => {
+            Ok(Some(ReadResult::Oversized(size))) => {
                 log(&format!("linha do claude acima do teto pulada: {size} bytes"));
                 continue;
             }
@@ -280,7 +315,7 @@ async fn pump_stdout<R: AsyncRead + Unpin>(
                 push_stderr(&mut inner.state(), &reason);
                 break;
             }
-        };
+        }
         let text = String::from_utf8_lossy(&buf);
         let line = text.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
@@ -288,7 +323,7 @@ async fn pump_stdout<R: AsyncRead + Unpin>(
         }
         let mut st = inner.state();
         let droppable = st.tracker.observe_child(line);
-        st.send(serde_json::json!({"type":"cano_output","frame":line}).to_string(), droppable);
+        st.send_bytes(droppable, || protocol::output_line(line));
     }
     let code = rc.wait_for(Option::is_some).await.ok().and_then(|v| *v).unwrap_or(-1);
     let _ = tokio::time::timeout(STDERR_GRACE, stderr_task).await;
@@ -412,9 +447,9 @@ async fn write_client<W: AsyncWrite + Unpin>(
         write_line(&mut w, &snapshot).await?;
         while let Some(out) = rx.recv().await {
             match out {
-                Out::Line(line) => {
+                Out::Line(bytes) => {
                     queued.fetch_sub(1, Ordering::Relaxed);
-                    write_line(&mut w, &line).await?;
+                    w.write_all(&bytes).await?;
                 }
                 Out::Exit(line) => {
                     write_line(&mut w, &line).await?;
@@ -636,7 +671,7 @@ async fn read_client<R: AsyncRead + Unpin>(
         }
         else { log("stdin do filho sem confirmação de escrita"); }
         if let Some(operation_id) = operation && st.client.as_ref().is_some_and(|c| c.id == id) {
-            st.send(serde_json::json!({"type":"cano_input_ack","operation_id":operation_id,"outcome":outcome}).to_string(), false);
+            st.send_bytes(false, || protocol::input_ack_line(&operation_id, outcome));
         }
     }
 }
@@ -681,6 +716,13 @@ fn listen(spec: &str) -> io::Result<Listener> {
     Ok(Listener::Tcp(sock.listen(2)?))
 }
 
+/// Desliga Nagle no socket TCP aceito, para não atrasar quadros pequenos com Delayed ACK.
+fn configure_tcp_stream(stream: &tokio::net::TcpStream) {
+    if let Err(e) = stream.set_nodelay(true) {
+        log(&format!("TCP_NODELAY falhou no socket aceito: {e}"));
+    }
+}
+
 /// Uma tarefa por cliente: em série, quem chega só recebe o snapshot quando o ligado sai, e o
 /// backend que não recebe snapshot a tempo mata o cano como mudo.
 async fn accept_loop(listener: Listener, inner: Arc<Inner>) {
@@ -691,6 +733,7 @@ async fn accept_loop(listener: Listener, inner: Arc<Inner>) {
                 tokio::spawn(serve_client(inner.clone(), s));
             }),
             Listener::Tcp(l) => l.accept().await.map(|(s, _)| {
+                configure_tcp_stream(&s);
                 tokio::spawn(serve_client(inner.clone(), s));
             }),
         };
@@ -872,7 +915,7 @@ mod tests {
         tokio::spawn(pump_stdout(inner, Broken, tokio::spawn(async {}), rc_rx));
         let wait = Duration::from_secs(5);
         let Some(Out::Line(line)) = tokio::time::timeout(wait, rx.recv()).await.unwrap() else { panic!("sem aviso") };
-        let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let line: serde_json::Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(line["type"], "cano_stderr");
         assert!(line["linha"].as_str().unwrap().contains("pipe quebrado"), "{line}");
         rc_tx.send(Some(-9)).unwrap();
@@ -953,7 +996,7 @@ mod tests {
         let mut received = Vec::new();
         while let Ok(out) = rx.try_recv() {
             if let Out::Line(line) = out {
-                received.push(line);
+                received.push(String::from_utf8(line).unwrap());
             }
         }
         let has_child = |needle: &str| received.iter().any(|l| l.contains(needle));
@@ -1201,5 +1244,16 @@ mod tests {
         drop(c1_r);
         let _ = tokio::time::timeout(Duration::from_secs(5), t1).await;
         let _ = tokio::time::timeout(Duration::from_secs(5), t2).await;
+    }
+
+    #[tokio::test]
+    async fn tcp_accept_enables_nodelay() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connect = tokio::spawn(async move { tokio::net::TcpStream::connect(addr).await.unwrap() });
+        let (accepted, _) = listener.accept().await.unwrap();
+        configure_tcp_stream(&accepted);
+        assert!(accepted.nodelay().unwrap(), "socket aceito pelo cano deve ligar TCP_NODELAY");
+        let _client = connect.await.unwrap();
     }
 }
