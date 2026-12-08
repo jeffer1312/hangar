@@ -127,7 +127,9 @@ pub async fn fetch() -> WidgetSnapshot {
                 format!("{} · {}", c.image, c.status)
             };
             let meta = c.host_port.map(|p| format!(":{p}"));
-            let url = c.host_port.map(|p| format!("http://{}:{p}", url_host(&c.host_bind)));
+            let url = c
+                .host_port
+                .and_then(|p| url_host(&c.host_bind).map(|host| format!("http://{host}:{p}")));
             list_items.push(ListItem {
                 title: c.name,
                 subtitle: Some(subtitle),
@@ -145,12 +147,13 @@ pub async fn fetch() -> WidgetSnapshot {
                 format!("{} · {}", p.process, p.bind)
             };
             let host = url_host(&p.bind);
+            let shown_host = host.clone().unwrap_or_else(|| p.bind.clone());
             list_items.push(ListItem {
                 title: format!(":{}", p.port),
                 subtitle: Some(subtitle),
                 badge: Some("porta".to_owned()),
-                meta: Some(format!("{host}:{}", p.port)),
-                url: Some(format!("http://{host}:{}", p.port)),
+                meta: Some(format!("{shown_host}:{}", p.port)),
+                url: host.map(|host| format!("http://{host}:{}", p.port)),
                 tone: WidgetTone::Accent,
             });
         }
@@ -394,20 +397,27 @@ fn split_host_port(addr: &str) -> Option<(String, u16)> {
 }
 
 fn normalize_bind(host: &str) -> String {
-    let without_scope = host.split('%').next().unwrap_or(host);
-    match without_scope.trim_matches(['[', ']']) {
+    // `[fe80::1]%eth0` (ss) e `[fe80::1%5]` (netstat): sem colchetes, a zona fica depois do `%`.
+    let bare = host.replace(['[', ']'], "");
+    let (addr, scope) = bare.split_once('%').map_or((bare.as_str(), None), |(a, s)| (a, Some(s)));
+    match addr {
         "" | "*" | "0.0.0.0" | "::" => "0.0.0.0".to_owned(),
         "::1" | "127.0.0.1" => "127.0.0.1".to_owned(),
-        other => other.to_owned(),
+        other => match scope {
+            Some(scope) => format!("{other}%{scope}"),
+            None => other.to_owned(),
+        },
     }
 }
 
 /// Host da URL: o próprio IP quando o serviço escuta só nele; `localhost` quando escuta em todos ou no loopback.
-fn url_host(bind: &str) -> String {
+/// IPv6 com zona (`fe80::1%eth0`) não forma URL que o navegador abra: fica só o endereço, sem cópia.
+fn url_host(bind: &str) -> Option<String> {
     match bind {
-        "" | "0.0.0.0" | "127.0.0.1" => "localhost".to_owned(),
-        ip if ip.contains(':') => format!("[{ip}]"),
-        ip => ip.to_owned(),
+        "" | "0.0.0.0" | "127.0.0.1" => Some("localhost".to_owned()),
+        ip if ip.contains('%') => None,
+        ip if ip.contains(':') => Some(format!("[{ip}]")),
+        ip => Some(ip.to_owned()),
     }
 }
 
@@ -460,16 +470,17 @@ LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))
         assert_eq!(ports.len(), 4);
         assert_eq!(ports[0], PortItem { port: 3000, bind: "0.0.0.0".into(), process: "node".into() });
         assert_eq!(ports[1], PortItem { port: 5173, bind: "127.0.0.1".into(), process: "vite".into() });
-        assert_eq!(ports[2], PortItem { port: 8080, bind: "fe80::1".into(), process: "caddy".into() });
+        assert_eq!(ports[2], PortItem { port: 8080, bind: "fe80::1%eth0".into(), process: "caddy".into() });
         assert_eq!(ports[3], PortItem { port: 54321, bind: "127.0.0.1".into(), process: "ephemeral".into() });
     }
 
     #[test]
     fn url_uses_the_listening_address_when_it_is_not_every_interface() {
-        assert_eq!(url_host("0.0.0.0"), "localhost");
-        assert_eq!(url_host("127.0.0.1"), "localhost");
-        assert_eq!(url_host("192.168.1.10"), "192.168.1.10");
-        assert_eq!(url_host("fe80::1"), "[fe80::1]");
+        assert_eq!(url_host("0.0.0.0").as_deref(), Some("localhost"));
+        assert_eq!(url_host("127.0.0.1").as_deref(), Some("localhost"));
+        assert_eq!(url_host("192.168.1.10").as_deref(), Some("192.168.1.10"));
+        assert_eq!(url_host("2001:db8::5").as_deref(), Some("[2001:db8::5]"));
+        assert_eq!(url_host("fe80::1%eth0"), None);
         assert_eq!(extract_first_host_port(":::6379->6379/tcp"), Some(("0.0.0.0".into(), 6379)));
         assert_eq!(extract_first_host_port("192.168.1.20:8080->80/tcp"), Some(("192.168.1.20".into(), 8080)));
     }
