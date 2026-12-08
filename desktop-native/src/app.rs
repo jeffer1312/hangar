@@ -11372,8 +11372,9 @@ impl Render for Hangar {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.plugin_expanded_key(event, window, cx) { cx.stop_propagation(); }
             }))
-            // Sessão solta fora da lista: nada acontece, só termina o arrasto.
+            // Sessão ou cartão da Central soltos fora da lista: nada acontece, só termina o arrasto.
             .on_drop(cx.listener(|this, _: &grouping::SessionDrag, _, cx| this.end_session_drag(cx)))
+            .on_drop(cx.listener(|this, _: &central::CentralCardDrag, _, cx| this.end_central_drag(cx)))
             .bg(if !chat_background { theme::window_fill() }
                 else if cutout { transparent_black().into() }
                 else { theme::background().alpha(1.).into() })

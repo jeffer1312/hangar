@@ -15,7 +15,8 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use chrono::Utc;
 use hangar_api::central::{
-    CentralConfigPatch, CentralWidgetsResponse, WidgetSnapshot, WidgetStatus,
+    CentralConfigPatch, CentralProfile, CentralWidgetsResponse, WidgetSnapshot, WidgetSpan,
+    WidgetStatus,
 };
 use hangar_connectors::central_widgets::CAPABILITY as WIDGETS_CAP;
 use hangar_core::edge::Edge;
@@ -32,12 +33,15 @@ use tokio::sync::watch;
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_PROFILES: usize = 12;
 const FAILED_ATTEMPT_COOLDOWN_SECS: i64 = 90;
 const COLD_CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 /// `connector:` + id do conector (até 64) + `:` + id do widget (até 64), o contrato do Host.
 const MAX_WIDGET_ID_LEN: usize = "connector:".len() + 64 + 1 + 64;
 const CONFIG_FILE: &str = "central-widgets.json";
 const CACHE_FILE: &str = "central-widgets-cache.json";
+const DEFAULT_PROFILE_ID: &str = "default";
+const DEFAULT_PROFILE_NAME: &str = "Padrão";
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct CentralConfig {
@@ -49,6 +53,115 @@ struct CentralConfig {
     widget_order: Vec<String>,
     #[serde(default)]
     hidden_widgets: Vec<String>,
+    #[serde(default)]
+    widget_spans: BTreeMap<String, WidgetSpan>,
+    #[serde(default)]
+    grid_columns: u8,
+    #[serde(default)]
+    active_profile_id: String,
+    #[serde(default)]
+    profiles: Vec<CentralProfile>,
+    #[serde(default)]
+    native_visibility_migrated: bool,
+}
+
+impl CentralConfig {
+    /// Garante ao menos um perfil ativo, migrando automaticamente arquivos legados sem `profiles`.
+    fn normalize(&mut self) {
+        if self.profiles.is_empty() {
+            self.profiles.push(CentralProfile {
+                id: DEFAULT_PROFILE_ID.to_owned(),
+                name: DEFAULT_PROFILE_NAME.to_owned(),
+                k8s_selected: self.k8s_selected.clone(),
+                trending_since: normalize_since(&self.trending_since).to_owned(),
+                widget_order: self.widget_order.clone(),
+                hidden_widgets: self.hidden_widgets.clone(),
+                widget_spans: sanitize_spans(self.widget_spans.clone()),
+                grid_columns: normalize_grid_columns(self.grid_columns),
+            });
+            self.active_profile_id = DEFAULT_PROFILE_ID.to_owned();
+        }
+        let mut seen_ids = HashSet::with_capacity(self.profiles.len());
+        self.profiles.retain(|p| !p.id.is_empty() && seen_ids.insert(p.id.clone()));
+        if self.profiles.is_empty() {
+            self.profiles.push(CentralProfile {
+                id: DEFAULT_PROFILE_ID.to_owned(),
+                name: DEFAULT_PROFILE_NAME.to_owned(),
+                trending_since: default_since(),
+                ..Default::default()
+            });
+        }
+        for profile in &mut self.profiles {
+            profile.trending_since = normalize_since(&profile.trending_since).to_owned();
+            profile.grid_columns = normalize_grid_columns(profile.grid_columns);
+            profile.widget_spans = sanitize_spans(std::mem::take(&mut profile.widget_spans));
+        }
+        if !self.profiles.iter().any(|p| p.id == self.active_profile_id) {
+            self.active_profile_id = self.profiles[0].id.clone();
+        }
+        self.sync_flat_fields();
+    }
+
+    fn active_profile(&self) -> &CentralProfile {
+        self.profiles
+            .iter()
+            .find(|p| p.id == self.active_profile_id)
+            .unwrap_or(&self.profiles[0])
+    }
+
+    fn active_profile_mut(&mut self) -> &mut CentralProfile {
+        let idx = self
+            .profiles
+            .iter()
+            .position(|p| p.id == self.active_profile_id)
+            .unwrap_or(0);
+        &mut self.profiles[idx]
+    }
+
+    /// Espelha o perfil ativo nos campos planos do JSON para compatibilidade retroativa.
+    fn sync_flat_fields(&mut self) {
+        let active = self.active_profile().clone();
+        self.k8s_selected = active.k8s_selected;
+        self.trending_since = active.trending_since;
+        self.widget_order = active.widget_order;
+        self.hidden_widgets = active.hidden_widgets;
+        self.widget_spans = active.widget_spans;
+        self.grid_columns = active.grid_columns;
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CentralConfigSnapshot {
+    pub k8s_selected: Vec<String>,
+    pub trending_since: String,
+    pub widget_order: Vec<String>,
+    pub hidden_widgets: Vec<String>,
+    pub widget_spans: BTreeMap<String, WidgetSpan>,
+    pub grid_columns: u8,
+    pub active_profile_id: String,
+    pub profiles: Vec<CentralProfile>,
+    pub native_visibility_migrated: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConfigUpdateError {
+    Validation(String),
+    Storage(String),
+}
+
+impl ConfigUpdateError {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Validation(_) => StatusCode::BAD_REQUEST,
+            Self::Storage(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        }
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Validation(msg) | Self::Storage(msg) => msg,
+        }
+    }
 }
 
 fn default_since() -> String {
@@ -110,7 +223,8 @@ pub struct CentralWidgetService {
 
 impl CentralWidgetService {
     pub fn new(hangar_dir: PathBuf, home_dir: PathBuf, connectors: Arc<hangar_connectors::Host>) -> Arc<Self> {
-        let config = load_json::<CentralConfig>(&hangar_dir.join(CONFIG_FILE)).unwrap_or_default();
+        let mut config = load_json::<CentralConfig>(&hangar_dir.join(CONFIG_FILE)).unwrap_or_default();
+        config.normalize();
         let disk = load_json::<DiskCache>(&hangar_dir.join(CACHE_FILE)).unwrap_or_default();
         Arc::new(Self {
             hangar_dir,
@@ -127,24 +241,94 @@ impl CentralWidgetService {
         })
     }
 
-    pub fn config_snapshot(&self) -> (Vec<String>, String, Vec<String>, Vec<String>) {
+    pub fn config_snapshot(&self) -> CentralConfigSnapshot {
         let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
-        (
-            cfg.k8s_selected.clone(),
-            normalize_since(&cfg.trending_since).to_owned(),
-            cfg.widget_order.clone(),
-            cfg.hidden_widgets.clone(),
-        )
+        let active = cfg.active_profile();
+        CentralConfigSnapshot {
+            k8s_selected: active.k8s_selected.clone(),
+            trending_since: normalize_since(&active.trending_since).to_owned(),
+            widget_order: active.widget_order.clone(),
+            hidden_widgets: active.hidden_widgets.clone(),
+            widget_spans: active.widget_spans.clone(),
+            grid_columns: active.grid_columns,
+            active_profile_id: active.id.clone(),
+            profiles: cfg.profiles.clone(),
+            native_visibility_migrated: cfg.native_visibility_migrated,
+        }
     }
 
-    pub fn update_config(
-        &self,
-        patch: CentralConfigPatch,
-    ) -> Result<(Vec<String>, String, Vec<String>, Vec<String>), String> {
+    pub fn update_config(&self, patch: CentralConfigPatch) -> Result<CentralConfigSnapshot, ConfigUpdateError> {
         // Adquire `save_lock` antes de ler e gravar para manter leitura, patch, disco e publicação
         // na mesma ordem entre clientes concorrentes, e só publica após a gravação ter sucesso.
         let _save_guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        next.normalize();
+
+        // Se a migração inicial de visibilidade dos widgets nativos chegou junto com a criação de perfil,
+        // aplica no perfil atual antes de clonar para o novo perfil, preservando ambos coerentes.
+        let mut hidden_already_migrated = false;
+        if patch.native_visibility_migrated == Some(true) {
+            if !next.native_visibility_migrated && patch.create_profile.is_some()
+                && let Some(hidden) = patch.hidden_widgets.clone()
+            {
+                next.active_profile_mut().hidden_widgets = sanitize_id_list(hidden, 64);
+                hidden_already_migrated = true;
+            }
+            next.native_visibility_migrated = true;
+        }
+
+        if let Some(raw_name) = patch.create_profile {
+            let name = sanitize_profile_name(&raw_name)
+                .ok_or_else(|| ConfigUpdateError::Validation("nome de perfil inválido".to_owned()))?;
+            if next.profiles.len() >= MAX_PROFILES {
+                return Err(ConfigUpdateError::Validation(format!(
+                    "limite de {MAX_PROFILES} perfis atingido"
+                )));
+            }
+            let id = make_profile_id(&name, &next.profiles);
+            let mut cloned = next.active_profile().clone();
+            cloned.id = id.clone();
+            cloned.name = name;
+            next.profiles.push(cloned);
+            next.active_profile_id = id;
+        }
+        if let Some(target_id) = patch.active_profile_id {
+            if next.profiles.iter().any(|p| p.id == target_id) {
+                next.active_profile_id = target_id;
+            } else {
+                return Err(ConfigUpdateError::Validation("perfil não encontrado".to_owned()));
+            }
+        }
+        if let Some(rename) = patch.rename_profile {
+            let name = sanitize_profile_name(&rename.name)
+                .ok_or_else(|| ConfigUpdateError::Validation("nome de perfil inválido".to_owned()))?;
+            let profile = next
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == rename.id)
+                .ok_or_else(|| ConfigUpdateError::Validation("perfil não encontrado".to_owned()))?;
+            profile.name = name;
+        }
+        if let Some(delete_id) = patch.delete_profile {
+            if next.profiles.len() <= 1 {
+                return Err(ConfigUpdateError::Validation("não é possível excluir o único perfil".to_owned()));
+            }
+            let before = next.profiles.len();
+            next.profiles.retain(|p| p.id != delete_id);
+            if next.profiles.len() == before {
+                return Err(ConfigUpdateError::Validation("perfil não encontrado".to_owned()));
+            }
+            if next.active_profile_id == delete_id {
+                next.active_profile_id = next.profiles[0].id.clone();
+            }
+        }
+
+        let active = next.active_profile_mut();
+        if patch.reset_layout == Some(true) {
+            active.widget_spans.clear();
+            active.widget_order.clear();
+            active.grid_columns = 0;
+        }
         if let Some(selected) = patch.k8s_selected {
             let mut clean = Vec::new();
             for ctx in selected {
@@ -155,35 +339,52 @@ impl CentralWidgetService {
                     break;
                 }
             }
-            next.k8s_selected = clean;
+            active.k8s_selected = clean;
         }
         if let Some(since) = patch.trending_since {
-            next.trending_since = normalize_since(&since).to_owned();
+            active.trending_since = normalize_since(&since).to_owned();
         }
         if let Some(order) = patch.widget_order {
-            next.widget_order = sanitize_id_list(order, 32);
+            active.widget_order = sanitize_id_list(order, 32);
         }
-        if let Some(hidden) = patch.hidden_widgets {
-            next.hidden_widgets = sanitize_id_list(hidden, 64);
+        if !hidden_already_migrated
+            && let Some(hidden) = patch.hidden_widgets
+        {
+            active.hidden_widgets = sanitize_id_list(hidden, 64);
         }
-        save_json_atomic(&self.hangar_dir.join(CONFIG_FILE), &next)?;
+        if let Some(spans) = patch.widget_spans {
+            active.widget_spans = sanitize_spans(spans);
+        }
+        if let Some(cols) = patch.grid_columns {
+            active.grid_columns = normalize_grid_columns(cols);
+        }
+
+        next.sync_flat_fields();
+        save_json_atomic(&self.hangar_dir.join(CONFIG_FILE), &next)
+            .map_err(ConfigUpdateError::Storage)?;
         *self.config.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
-        Ok((
-            next.k8s_selected,
-            next.trending_since,
-            next.widget_order,
-            next.hidden_widgets,
-        ))
+        let active = next.active_profile();
+        Ok(CentralConfigSnapshot {
+            k8s_selected: active.k8s_selected.clone(),
+            trending_since: active.trending_since.clone(),
+            widget_order: active.widget_order.clone(),
+            hidden_widgets: active.hidden_widgets.clone(),
+            widget_spans: active.widget_spans.clone(),
+            grid_columns: active.grid_columns,
+            active_profile_id: active.id.clone(),
+            profiles: next.profiles,
+            native_visibility_migrated: next.native_visibility_migrated,
+        })
     }
 
     pub async fn update_config_async(
         self: &Arc<Self>,
         patch: CentralConfigPatch,
-    ) -> Result<(Vec<String>, String, Vec<String>, Vec<String>), String> {
+    ) -> Result<CentralConfigSnapshot, ConfigUpdateError> {
         let svc = Arc::clone(self);
         tokio::task::spawn_blocking(move || svc.update_config(patch))
             .await
-            .map_err(|e| format!("falha interna ao salvar configuração: {e}"))?
+            .map_err(|e| ConfigUpdateError::Storage(format!("falha interna ao salvar configuração: {e}")))?
     }
 
     /// Devolve os retratos dos widgets pedidos (e eventuais widgets de conectores habilitados),
@@ -193,7 +394,7 @@ impl CentralWidgetService {
         requested_ids: Option<&[String]>,
         allow_stale: bool,
     ) -> CentralWidgetsResponse {
-        let (k8s_selected, trending_since, widget_order, hidden_widgets) = self.config_snapshot();
+        let cfg = self.config_snapshot();
         let home = self.home_dir.clone();
         let k8s_contexts = tokio::task::spawn_blocking(move || kubernetes::discover_contexts(&home))
             .await
@@ -214,8 +415,8 @@ impl CentralWidgetService {
         for id in builtins_raw {
             if is_builtin(&id) && seen_builtins.insert(id.clone()) {
                 let svc = Arc::clone(self);
-                let sel = k8s_selected.clone();
-                let since = trending_since.clone();
+                let sel = cfg.k8s_selected.clone();
+                let since = cfg.trending_since.clone();
                 handles.push(tokio::spawn(async move {
                     svc.resolve_widget(&id, &sel, &since, false, allow_stale).await
                 }));
@@ -241,19 +442,24 @@ impl CentralWidgetService {
         CentralWidgetsResponse {
             widgets,
             k8s_contexts,
-            k8s_selected,
-            trending_since,
-            widget_order,
-            hidden_widgets,
+            k8s_selected: cfg.k8s_selected,
+            trending_since: cfg.trending_since,
+            widget_order: cfg.widget_order,
+            hidden_widgets: cfg.hidden_widgets,
+            widget_spans: cfg.widget_spans,
+            grid_columns: cfg.grid_columns,
+            active_profile_id: cfg.active_profile_id,
+            profiles: cfg.profiles,
+            native_visibility_migrated: cfg.native_visibility_migrated,
         }
     }
 
     /// Força atualização imediata de um único widget (botão manual de atualizar).
     pub async fn refresh_one(self: &Arc<Self>, id: &str) -> Result<WidgetSnapshot, String> {
-        let (k8s_selected, trending_since, _, _) = self.config_snapshot();
+        let cfg = self.config_snapshot();
         if is_builtin(id) {
             return self
-                .resolve_widget(id, &k8s_selected, &trending_since, true, false)
+                .resolve_widget(id, &cfg.k8s_selected, &cfg.trending_since, true, false)
                 .await
                 .ok_or_else(|| format!("widget desconhecido: {id}"));
         }
@@ -753,6 +959,66 @@ fn sanitize_id_list(items: Vec<String>, limit: usize) -> Vec<String> {
     clean
 }
 
+fn sanitize_spans(spans: BTreeMap<String, WidgetSpan>) -> BTreeMap<String, WidgetSpan> {
+    let mut clean = BTreeMap::new();
+    for (id, span) in spans {
+        let t = id.trim().to_owned();
+        if !t.is_empty() && !t.chars().any(char::is_control) && t.len() <= MAX_WIDGET_ID_LEN {
+            clean.insert(t, WidgetSpan::new(span.cols.clamp(1, 8), span.rows.clamp(1, 4)));
+        }
+        if clean.len() >= 64 {
+            break;
+        }
+    }
+    clean
+}
+
+fn normalize_grid_columns(cols: u8) -> u8 {
+    match cols {
+        4 | 6 | 8 => cols,
+        _ => 0,
+    }
+}
+
+fn sanitize_profile_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let clean: String = trimmed.chars().take(40).collect();
+    (!clean.trim().is_empty()).then(|| clean.trim().to_owned())
+}
+
+fn make_profile_id(name: &str, existing: &[CentralProfile]) -> String {
+    let mut base = String::new();
+    let mut last_dash = false;
+    for ch in name.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            base.push(lower);
+            last_dash = false;
+        } else if !last_dash && !base.is_empty() {
+            base.push('-');
+            last_dash = true;
+        }
+        if base.len() >= 28 {
+            break;
+        }
+    }
+    let base = base.trim_matches('-');
+    let stem = if base.is_empty() { "perfil" } else { base };
+    if !existing.iter().any(|p| p.id == stem) {
+        return stem.to_owned();
+    }
+    for n in 2..=99 {
+        let candidate = format!("{stem}-{n}");
+        if !existing.iter().any(|p| p.id == candidate) {
+            return candidate;
+        }
+    }
+    format!("perfil-{}", existing.len() + 1)
+}
+
 fn prune_cache(map: &mut BTreeMap<String, WidgetSnapshot>) {
     while map.len() > MAX_CACHE_ENTRIES {
         let oldest = map
@@ -923,16 +1189,8 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Err(e) => return detail(StatusCode::BAD_REQUEST, "invalid_body", &format!("JSON inválido: {e}"), json!({})),
         };
         return match state.service.update_config_async(patch).await {
-            Ok((k8s_selected, trending_since, widget_order, hidden_widgets)) => json_response(
-                StatusCode::OK,
-                json!({
-                    "k8s_selected": k8s_selected,
-                    "trending_since": trending_since,
-                    "widget_order": widget_order,
-                    "hidden_widgets": hidden_widgets
-                }),
-            ),
-            Err(err) => detail(StatusCode::INTERNAL_SERVER_ERROR, "central_config_failed", &err, json!({})),
+            Ok(snap) => json_response(StatusCode::OK, json!(snap)),
+            Err(err) => detail(err.status(), "central_config_failed", err.message(), json!({})),
         };
     }
 
@@ -952,7 +1210,7 @@ mod tests {
         let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
         let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
 
-        let (sel, since, order, hidden) = svc
+        let snap = svc
             .update_config(CentralConfigPatch {
                 k8s_selected: Some(vec![
                     "dev ".into(),
@@ -964,24 +1222,110 @@ mod tests {
                 trending_since: Some("weekly".into()),
                 widget_order: Some(vec!["github-trending".into(), "quotas".into()]),
                 hidden_widgets: Some(vec!["connector:demo:notas".into()]),
+                ..Default::default()
             })
             .unwrap();
-        assert_eq!(sel, vec!["dev ", "prod-cluster"]);
-        assert_eq!(since, "weekly");
-        assert_eq!(order, vec!["github-trending", "quotas"]);
-        assert_eq!(hidden, vec!["connector:demo:notas"]);
+        assert_eq!(snap.k8s_selected, vec!["dev ", "prod-cluster"]);
+        assert_eq!(snap.trending_since, "weekly");
+        assert_eq!(snap.widget_order, vec!["github-trending", "quotas"]);
+        assert_eq!(snap.hidden_widgets, vec!["connector:demo:notas"]);
 
         // Recarrega do disco para confirmar persistência.
         let host2 = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
         let svc2 = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host2);
-        assert_eq!(
-            svc2.config_snapshot(),
-            (
-                vec!["dev ".into(), "prod-cluster".into()],
-                "weekly".into(),
-                vec!["github-trending".into(), "quotas".into()],
-                vec!["connector:demo:notas".into()]
-            )
+        let loaded = svc2.config_snapshot();
+        assert_eq!(loaded.k8s_selected, vec!["dev ", "prod-cluster"]);
+        assert_eq!(loaded.trending_since, "weekly");
+        assert_eq!(loaded.widget_order, vec!["github-trending", "quotas"]);
+        assert_eq!(loaded.hidden_widgets, vec!["connector:demo:notas"]);
+    }
+
+    #[test]
+    fn profiles_lifecycle_migrates_legacy_and_isolates_bento_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        // Grava um arquivo legado sem `profiles` para validar migração retroativa.
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            r#"{"k8s_selected":["prod"],"trending_since":"weekly","widget_order":["quotas"],"hidden_widgets":["fleet"]}"#,
+        )
+        .unwrap();
+        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+
+        let initial = svc.config_snapshot();
+        assert_eq!(initial.active_profile_id, "default");
+        assert_eq!(initial.profiles.len(), 1);
+        assert_eq!(initial.k8s_selected, vec!["prod"]);
+        assert_eq!(initial.hidden_widgets, vec!["fleet"]);
+        assert!(!initial.native_visibility_migrated);
+
+        // Cria perfil "Infra" com migração de visibilidade dos nativos: aplica no atual antes de clonar.
+        let mut infra_spans = BTreeMap::new();
+        infra_spans.insert("kubernetes".into(), WidgetSpan::new(3, 3));
+        infra_spans.insert("machine".into(), WidgetSpan::new(9, 7)); // clampado para 8x4
+        let infra = svc
+            .update_config(CentralConfigPatch {
+                create_profile: Some("Infra DevOps".into()),
+                widget_spans: Some(infra_spans),
+                grid_columns: Some(6),
+                hidden_widgets: Some(vec!["fleet".into(), "usage".into()]),
+                native_visibility_migrated: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(infra.active_profile_id, "infra-devops");
+        assert_eq!(infra.profiles.len(), 2);
+        assert!(infra.native_visibility_migrated);
+        assert_eq!(infra.widget_spans.get("kubernetes"), Some(&WidgetSpan::new(3, 3)));
+        assert_eq!(infra.widget_spans.get("machine"), Some(&WidgetSpan::new(8, 4)));
+        assert_eq!(infra.grid_columns, 6);
+        assert_eq!(infra.hidden_widgets, vec!["fleet", "usage"]);
+
+        // Personaliza hidden_widgets apenas no perfil "infra-devops".
+        let infra_custom = svc
+            .update_config(CentralConfigPatch {
+                hidden_widgets: Some(vec!["github-trending".into()]),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(infra_custom.hidden_widgets, vec!["github-trending"]);
+
+        // Volta para o perfil "default": spans vazios e hidden migrados preservados sem contaminação.
+        let back = svc
+            .update_config(CentralConfigPatch {
+                active_profile_id: Some("default".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(back.active_profile_id, "default");
+        assert!(back.widget_spans.is_empty());
+        assert_eq!(back.hidden_widgets, vec!["fleet", "usage"]);
+
+        // Renomeia e exclui o perfil "infra-devops"; recusar excluir o último restante.
+        let renamed = svc
+            .update_config(CentralConfigPatch {
+                rename_profile: Some(hangar_api::central::CentralProfileRename {
+                    id: "infra-devops".into(),
+                    name: "Operação".into(),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(renamed.profiles[1].name, "Operação");
+
+        let after_del = svc
+            .update_config(CentralConfigPatch {
+                delete_profile: Some("infra-devops".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(after_del.profiles.len(), 1);
+        assert!(
+            svc.update_config(CentralConfigPatch {
+                delete_profile: Some("default".into()),
+                ..Default::default()
+            })
+            .is_err()
         );
     }
 

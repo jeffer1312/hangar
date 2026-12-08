@@ -1,6 +1,7 @@
 //! Contrato declarativo dos widgets externos e sob demanda da Central (Beta),
 //! compartilhado entre o servidor Rust, conectores externos e o cliente desktop nativo.
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::BTreeMap;
 
 /// Lê decimais via `serde_json::Number` para sobreviver ao buffer de enums etiquetados
 /// quando `serde_json/arbitrary_precision` está habilitado no workspace.
@@ -148,6 +149,46 @@ pub struct K8sContextOption {
     pub current: bool,
 }
 
+/// Tamanho de um cartão na grade Bento 2D (colunas × linhas).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WidgetSpan {
+    pub cols: u8,
+    pub rows: u8,
+}
+
+impl WidgetSpan {
+    pub const fn new(cols: u8, rows: u8) -> Self {
+        Self { cols, rows }
+    }
+}
+
+/// Perfil salvo de widgets, layout Bento 2D e filtros da Central (Beta).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CentralProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub k8s_selected: Vec<String>,
+    #[serde(default = "default_trending_since")]
+    pub trending_since: String,
+    #[serde(default)]
+    pub widget_order: Vec<String>,
+    #[serde(default)]
+    pub hidden_widgets: Vec<String>,
+    #[serde(default)]
+    pub widget_spans: BTreeMap<String, WidgetSpan>,
+    /// Densidade desejada de colunas (`0` = automático pela largura; `4`, `6` ou `8` quando couber).
+    #[serde(default)]
+    pub grid_columns: u8,
+}
+
+/// Pedido para renomear um perfil salvo em `PUT /api/central/config`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CentralProfileRename {
+    pub id: String,
+    pub name: String,
+}
+
 /// Resposta de `GET /api/central/widgets`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CentralWidgetsResponse {
@@ -163,6 +204,17 @@ pub struct CentralWidgetsResponse {
     pub widget_order: Vec<String>,
     #[serde(default)]
     pub hidden_widgets: Vec<String>,
+    #[serde(default)]
+    pub widget_spans: BTreeMap<String, WidgetSpan>,
+    #[serde(default)]
+    pub grid_columns: u8,
+    #[serde(default)]
+    pub active_profile_id: String,
+    #[serde(default)]
+    pub profiles: Vec<CentralProfile>,
+    /// Indica se os widgets nativos já tiveram sua visibilidade migrada do cliente para `hidden_widgets` por perfil.
+    #[serde(default)]
+    pub native_visibility_migrated: bool,
 }
 
 /// Corpo de `PUT /api/central/config`.
@@ -176,6 +228,22 @@ pub struct CentralConfigPatch {
     pub widget_order: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden_widgets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_spans: Option<BTreeMap<String, WidgetSpan>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_columns: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_profile_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub create_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename_profile: Option<CentralProfileRename>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_layout: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_visibility_migrated: Option<bool>,
 }
 
 fn default_trending_since() -> String {
