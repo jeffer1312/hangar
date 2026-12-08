@@ -1,6 +1,7 @@
 //! Conectores do Hangar: contrato por capacidade, registro por servidor e host de processos.
 //!
 //! O host não conhece fornecedor (Help, Jira, Linear): só o manifesto e o contrato de cada capacidade.
+pub mod central_widgets;
 pub mod cli;
 pub mod error;
 pub mod host;

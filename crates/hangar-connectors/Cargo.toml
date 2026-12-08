@@ -12,6 +12,7 @@ path = "src/bin/fixture_connector.rs"
 # Mesmas features do hangar-server: sem elas, compilar este crate sozinho guarda outra cópia de cada
 # dependência no target (ver o comentário do serde_json em hangar-server/Cargo.toml).
 [dependencies]
+hangar-api.workspace = true
 hangar-core.workspace = true
 axum = { workspace = true }
 base64.workspace = true

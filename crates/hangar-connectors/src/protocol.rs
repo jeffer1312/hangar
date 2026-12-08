@@ -11,10 +11,11 @@ pub const INITIALIZE: &str = "initialize";
 pub const SHUTDOWN: &str = "shutdown";
 
 /// Capacidades conhecidas e a versão de cada uma que o host entende.
-pub const CAPABILITIES: [(&str, u32); 3] = [
+pub const CAPABILITIES: [(&str, u32); 4] = [
     (crate::work_tracking::CAPABILITY, crate::work_tracking::VERSION),
     (crate::work_actions::CAPABILITY, crate::work_actions::VERSION),
     (crate::work_review::CAPABILITY, crate::work_review::VERSION),
+    (crate::central_widgets::CAPABILITY, crate::central_widgets::VERSION),
 ];
 
 /// As capacidades aceitas, como o conector as declara no manifesto: quem instala confere antes de
