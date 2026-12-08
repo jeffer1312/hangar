@@ -131,6 +131,8 @@ impl SystemRestarter {
         let stuck_up = run.code.is_none()
             && run.output.lines().any(|line| line.trim().strip_prefix("hangar-tarefa: hangar-backend ").is_some_and(backend_up));
         if stuck_up {
+            // O diário pode não gravar; o log fica como segunda prova do prazo que virou sucesso.
+            tracing::warn!(saida = %tail(&run.output), "o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide");
             attempts.push(serde_json::json!({
                 "evento": "rust.update_restart_stuck",
                 "nivel": "aviso",
