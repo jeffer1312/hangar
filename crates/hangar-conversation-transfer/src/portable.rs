@@ -4,8 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use hangar_transcript::handoff::{HANDOFF_CLOSE_TAG, HANDOFF_OPEN_PREFIX};
-pub use hangar_transcript::handoff::strip_inline_dossier;
+use hangar_transcript::handoff::{envelope, strip_inline_dossier};
 
 use crate::{ImportedContext, TransferError, digest, reconstruct_chain};
 
@@ -201,18 +200,6 @@ pub fn dossier_text(context: &ImportedContext) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-fn envelope(attributes: &str, body: &str) -> String {
-    // Neutraliza marcas literais no corpo para que só o envelope abra e feche o bloco.
-    let body = body
-        .replace(HANDOFF_OPEN_PREFIX, "&lt;hangar-handoff-context")
-        .replace(HANDOFF_CLOSE_TAG, "&lt;/hangar-handoff-context&gt;");
-    if body.is_empty() {
-        format!("<hangar-handoff-context {attributes}>\n</hangar-handoff-context>")
-    } else {
-        format!("<hangar-handoff-context {attributes}>\n{body}\n</hangar-handoff-context>")
-    }
 }
 
 /// Nota de mudança de máquina no envelope do dossiê: diz de onde a conversa veio e qual pasta vale agora, porque

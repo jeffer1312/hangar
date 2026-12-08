@@ -1036,7 +1036,7 @@ pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
         ChatEvent { text, ..event(ChatKind::AssistantMsg, format!("local-{id}")) }
     } else {
         ChatEvent {
-            text: text.map(|t| crate::handoff::strip_inline_dossier(&t)),
+            text: entry.get("text").and_then(Value::as_str).map(crate::handoff::strip_inline_dossier),
             queued_delivered: entry.get("delivered").and_then(Value::as_bool),
             desistiu: py::truthy(entry.get("desistiu")).then_some(true),
             queued_consumed: (entry.get("consumed") == Some(&Value::Bool(true))).then_some(true),

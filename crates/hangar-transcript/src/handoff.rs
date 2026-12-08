@@ -4,6 +4,19 @@
 pub const HANDOFF_OPEN_PREFIX: &str = "<hangar-handoff-context";
 pub const HANDOFF_CLOSE_TAG: &str = "</hangar-handoff-context>";
 
+/// Monta o envelope com os atributos e o corpo.
+pub fn envelope(attributes: &str, body: &str) -> String {
+    // Neutraliza marcas literais no corpo para que só o envelope abra e feche o bloco.
+    let body = body
+        .replace(HANDOFF_OPEN_PREFIX, "&lt;hangar-handoff-context")
+        .replace(HANDOFF_CLOSE_TAG, "&lt;/hangar-handoff-context&gt;");
+    if body.is_empty() {
+        format!("<hangar-handoff-context {attributes}>\n</hangar-handoff-context>")
+    } else {
+        format!("<hangar-handoff-context {attributes}>\n{body}\n</hangar-handoff-context>")
+    }
+}
+
 /// Remove o envelope `<hangar-handoff-context ...>...</hangar-handoff-context>` do começo do texto e as linhas em
 /// branco seguintes.
 ///
@@ -22,7 +35,7 @@ pub fn strip_inline_dossier(text: &str) -> String {
 }
 
 /// Fim do envelope que abre o texto: a tag de abertura numa linha só e a primeira tag de fechamento depois dela,
-/// que é a real porque quem monta o envelope neutraliza as do corpo.
+/// que é a real porque `envelope` neutraliza as do corpo.
 fn leading_envelope_end(text: &str) -> Option<usize> {
     let after_prefix = HANDOFF_OPEN_PREFIX.len();
     let rest = text.strip_prefix(HANDOFF_OPEN_PREFIX)?;
