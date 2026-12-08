@@ -239,12 +239,12 @@ describe('orgMembersCached', () => {
 
   it('quem acompanha a empresa recebe a lista nova da tela Empresa e a da busca, só do seu servidor e empresa', async () => {
     const seen: number[] = [];
-    const stop = subscribeOrgMembers(server, 'acme', (list) => seen.push(list[0].avatar_version));
+    const stop = subscribeOrgMembers(server, 'acme', (list) => seen.push(list[0].avatar_version ?? 0));
     rememberOrgMembers(server, 'acme', [member('ana', 2)]);
     rememberOrgMembers({ ...server, id: 'outro' }, 'acme', [member('ana', 7)]);
     rememberOrgMembers(server, 'outra', [member('ana', 8)]);
     forgetOrgCaches();
-    const again = subscribeOrgMembers(server, 'acme', (list) => seen.push(list[0].avatar_version));
+    const again = subscribeOrgMembers(server, 'acme', (list) => seen.push(list[0].avatar_version ?? 0));
     await orgMembersCached(server, 'acme', vi.fn().mockResolvedValue(reply([member('ana', 3)])));
     again();
     rememberOrgMembers(server, 'acme', [member('ana', 4)]);
