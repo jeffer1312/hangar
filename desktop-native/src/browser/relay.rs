@@ -1,11 +1,11 @@
 //! Tela remota do navegador no celular, servida pelo app nativo: o backend (`navsock.py`) abre `GET /cdp` como
 //! abriria a porta de depuração do Electron, e aqui só passa a lista fechada de comandos que ele usa. Sem porta de
 //! depuração, nada além disso chega ao WebView2.
-use std::{sync::atomic::{AtomicU64, Ordering}, time::Duration};
+use std::{collections::VecDeque, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
 
 use futures::channel::oneshot;
 use serde_json::{Value, json};
-use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpStream};
+use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpStream, sync::Notify};
 
 use super::server::{Request, respond};
 use crate::ws::{self, Error};
@@ -55,28 +55,121 @@ pub enum ViewerEvent {
     Detached(&'static str),
 }
 
+/// Fila FIFO de eventos de controle/navegação com prioridade de descarte: preserva estritamente a ordem relativa
+/// entre `Page.frameNavigated`, `"hangar-tab"`, `Page.navigatedWithinDocument` e carregamento, mas em caso de estouro
+/// descarta primeiro eventos não prioritários (subframes/loading) antes de tocar navegações do quadro principal;
+/// `detached` fica em slot próprio e nunca sofre evicção.
+struct ControlQueue {
+    events: VecDeque<(bool, String)>,
+    detached: Option<&'static str>,
+    closed: bool,
+}
+
+struct ControlChannel {
+    queue: Mutex<ControlQueue>,
+    notify: Notify,
+}
+
+impl ControlChannel {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(ControlQueue { events: VecDeque::new(), detached: None, closed: false }),
+            notify: Notify::new(),
+        })
+    }
+
+    fn push(&self, priority: bool, text: String) {
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if q.closed { return; }
+        if q.events.len() >= CONTROL_QUEUE {
+            if let Some(ix) = q.events.iter().position(|(p, _)| !*p) {
+                q.events.remove(ix);
+            } else {
+                q.events.pop_front();
+            }
+        }
+        q.events.push_back((priority, text));
+        drop(q);
+        self.notify.notify_one();
+    }
+
+    fn detach(&self, reason: &'static str) {
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.detached.get_or_insert(reason);
+        q.closed = true;
+        drop(q);
+        self.notify.notify_waiters();
+    }
+
+    fn close(&self) {
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.closed = true;
+        drop(q);
+        self.notify.notify_waiters();
+    }
+
+    fn try_pop(&self) -> Result<ViewerEvent, async_channel::TryRecvError> {
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, text)) = q.events.pop_front() {
+            return Ok(ViewerEvent::Cdp { text, frame: None });
+        }
+        if let Some(reason) = q.detached.take() {
+            return Ok(ViewerEvent::Detached(reason));
+        }
+        if q.closed { Err(async_channel::TryRecvError::Closed) } else { Err(async_channel::TryRecvError::Empty) }
+    }
+
+    async fn recv(&self) -> Result<ViewerEvent, ()> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.try_pop() {
+                Ok(ev) => return Ok(ev),
+                Err(async_channel::TryRecvError::Closed) => return Err(()),
+                Err(async_channel::TryRecvError::Empty) => notified.await,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn is_closed(&self) -> bool {
+        let q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.closed && q.events.is_empty() && q.detached.is_none()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        let q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.events.is_empty() && q.detached.is_none()
+    }
+}
+
 /// Quem está olhando a tela remota de um navegador. Só um por vez: o WebView2 tem uma sessão CDP só.
 pub struct Viewer {
     pub id: u64,
     /// Fila curta dos quadros de screencast (`force_send` descarta o mais velho e devolve o `sessionId` para ack).
     pub frames: async_channel::Sender<ViewerEvent>,
-    /// Fila separada para eventos de navegação e controle (`Page.frameNavigated`, `Detached`, etc.).
-    pub control: async_channel::Sender<ViewerEvent>,
+    /// Fila FIFO única de controle/navegação com descarte prioritário de subframes/loading e slot imune para `Detached`.
+    control: Arc<ControlChannel>,
 }
 
-/// Lado leitor das duas filas de um `Viewer` (controle com prioridade sobre quadros).
+impl Drop for Viewer {
+    fn drop(&mut self) { self.control.close(); }
+}
+
+/// Lado leitor das filas de um `Viewer` (controle em ordem FIFO com prioridade sobre quadros).
 pub struct ViewerStream {
     pub frames: async_channel::Receiver<ViewerEvent>,
-    pub control: async_channel::Receiver<ViewerEvent>,
+    control: Arc<ControlChannel>,
 }
 
 impl ViewerStream {
     #[cfg(test)]
     pub fn try_recv(&self) -> Result<ViewerEvent, async_channel::TryRecvError> {
-        match self.control.try_recv() {
+        match self.control.try_pop() {
             Ok(ev) => Ok(ev),
-            Err(async_channel::TryRecvError::Empty) => self.frames.try_recv(),
-            Err(async_channel::TryRecvError::Closed) => self.frames.try_recv(),
+            Err(_) => self.frames.try_recv(),
         }
     }
 
@@ -90,26 +183,32 @@ impl ViewerStream {
 impl Viewer {
     pub fn pair(id: u64) -> (Self, ViewerStream) { Self::pair_with_cap(id, QUEUE) }
 
-    pub fn pair_with_cap(id: u64, frame_cap: usize) -> (Self, ViewerStream) {
+    fn pair_with_cap(id: u64, frame_cap: usize) -> (Self, ViewerStream) {
         let (frames, frames_rx) = async_channel::bounded(frame_cap);
-        let (control, control_rx) = async_channel::bounded(CONTROL_QUEUE);
-        (Self { id, frames, control }, ViewerStream { frames: frames_rx, control: control_rx })
+        let control = ControlChannel::new();
+        (Self { id, frames, control: control.clone() }, ViewerStream { frames: frames_rx, control })
     }
 
-    /// Entrega um evento. Quadros vão para `frames` (devolvendo o `sessionId` descartado para ack); eventos de
-    /// navegação e controle vão para `control` sem competir com quadros.
+    /// Entrega um evento. Quadros vão para `frames` (devolvendo o `sessionId` descartado para ack);
+    /// eventos de navegação e controle mantêm ordem FIFO estrita em `control`, preservando navegações do quadro
+    /// principal (`Page.frameNavigated` sem `parentId` e `Page.navigatedWithinDocument`) em caso de estouro.
     pub fn deliver(&self, method: &str, params: &Value) -> Option<i64> {
         if method == "Page.screencastFrame" {
             deliver(&self.frames, method, params)
         } else {
             let text = json!({"method": method, "params": params}).to_string();
-            let _ = self.control.force_send(ViewerEvent::Cdp { text, frame: None });
+            let is_main_nav = (method == "Page.frameNavigated"
+                && params["frame"]["parentId"].as_str().is_none_or(str::is_empty)
+                && params["frame"]["parentId"].as_i64().is_none()
+                && !params["frame"]["parentId"].as_bool().unwrap_or(false))
+                || method == "Page.navigatedWithinDocument";
+            self.control.push(is_main_nav, text);
             None
         }
     }
 
     /// Avisa o motivo e solta o canal; a tarefa do socket fecha depois de escrever o aviso.
-    pub fn detach(self, reason: &'static str) { let _ = self.control.force_send(ViewerEvent::Detached(reason)); }
+    pub fn detach(self, reason: &'static str) { self.control.detach(reason); }
 }
 
 /// `Viewer::deliver` para quem só tem o canal (a thread do pipe no Linux).
@@ -190,10 +289,10 @@ async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, eve
                         ws::write_server_frame(&mut writer, 1, detached(reason).as_bytes()).await?;
                         return ws::write_server_frame(&mut writer, 8, &1000u16.to_be_bytes()).await;
                     }
+                    Ok(text) = answers.recv() => ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?,
                     Ok(ViewerEvent::Cdp { text, .. }) = events.frames.recv() => {
                         ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?;
                     }
-                    Ok(text) = answers.recv() => ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?,
                 }
             }
         };
@@ -300,10 +399,16 @@ mod tests {
         assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 7})), None);
         // Fila de quadros cheia: o quadro 7 sai, e quem chamou confirma o 7.
         assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 8})), Some(7));
-        // Evento de navegação usa fila própria: não desloca o quadro 8 nem é deslocado por novos quadros.
-        assert_eq!(viewer.deliver("Page.frameNavigated", &json!({"frame": {"url": "http://a.test/"}})), None);
+        // Evento de navegação principal + SPA mantêm ordem FIFO estrita e sobrevivem a rajada de >64 eventos de iframes.
+        assert_eq!(viewer.deliver("Page.frameNavigated", &json!({"frame": {"url": "http://a.test/login"}})), None);
+        assert_eq!(viewer.deliver("Page.navigatedWithinDocument", &json!({"frameId": "main", "url": "http://a.test/dashboard"})), None);
         assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 9})), Some(8));
-        assert!(matches!(received.control.try_recv(), Ok(ViewerEvent::Cdp { ref text, frame: None }) if text.contains("http://a.test/")));
+        for i in 0..80 {
+            assert_eq!(viewer.deliver("Page.frameNavigated", &json!({"frame": {"id": format!("sub-{i}"), "parentId": "main", "url": "http://iframe.test/"}})), None);
+            assert_eq!(viewer.deliver("Page.frameStartedLoading", &json!({"frameId": format!("sub-{i}")})), None);
+        }
+        assert!(matches!(received.control.try_pop(), Ok(ViewerEvent::Cdp { ref text, frame: None }) if text.contains("http://a.test/login")));
+        assert!(matches!(received.control.try_pop(), Ok(ViewerEvent::Cdp { ref text, frame: None }) if text.contains("http://a.test/dashboard")));
         assert!(matches!(received.frames.try_recv(), Ok(ViewerEvent::Cdp { frame: Some(9), .. })));
         drop(received);
         assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 10})), Some(10));

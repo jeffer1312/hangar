@@ -81,10 +81,10 @@ const WAIT_FOR_SETTLE_MS: u32 = 10_000;
 const QUIET_WINDOW_MS: u32 = 500;
 
 /// Monta o script de estabilização: exige `document.readyState === 'complete'`, fontes carregadas (limitadas pelo
-/// teto global `max_ms`), desaparecimento de skeletons/indicadores de carregamento na viewport, eventual `wait_for`
-/// (texto ou `css=seletor`, sem exigir interseção com a viewport em `y=0`), conteúdo mínimo compatível com o `before`
-/// quando `wait_for` não foi informado, e uma janela quieta sem mutações de DOM nem novos recursos de rede.
-/// Sem `rAF` (aba escondida não dispara quadros).
+/// teto global `max_ms`), desaparecimento de skeletons/indicadores de carregamento na viewport, ausência de `fetch`/`XHR`
+/// iniciados durante a espera ainda em voo, eventual `wait_for` (texto ou `css=seletor`, sem exigir interseção com a
+/// viewport em `y=0`), conteúdo mínimo compatível com o `before` quando `wait_for` não foi informado, e uma janela
+/// quieta sem mutações de DOM nem novos recursos de rede. Sem `rAF` (aba escondida não dispara quadros).
 fn build_settle_js(wait_for: Option<&str>, min_text_len: usize, ignore_loading: bool, max_ms: u32) -> String {
     let wait_json = serde_json::to_string(&wait_for).unwrap_or_else(|_| "null".into());
     format!(
@@ -94,11 +94,24 @@ ignoreLoading={ignore_loading},waitFor={wait_json};\
 const matchesWait=()=>{{if(!waitFor)return true;if(waitFor.startsWith('css=')){{try{{return Array.from(document.querySelectorAll(waitFor.slice(4))).some(isRendered)}}catch{{return false}}}}\
 return (document.body&&document.body.innerText||'').includes(waitFor)}};\
 const docReady=()=>document.readyState==='complete';\
-let lastChange=Date.now(),resCount=(performance&&performance.getEntriesByType)?performance.getEntriesByType('resource').length:0,obs=null,done=false,hardTimer=null;\
-const finish=(ready,loading,waitMatched,complete)=>{{if(done)return;done=true;if(hardTimer)clearTimeout(hardTimer);if(obs)try{{obs.disconnect()}}catch{{}}\
-resolve(JSON.stringify({{ready,loading,wait_matched:waitMatched,doc_ready:complete,text_len:textLen(),waited_ms:Date.now()-start}}))}};\
-hardTimer=setTimeout(()=>{{const complete=docReady(),loading=ignoreLoading?false:hasLoading(),waitOk=matchesWait(),textOk=Boolean(waitFor)||minText===0||textLen()>=minText;\
-finish(complete&&!loading&&waitOk&&textOk,loading,waitOk,complete)}},maxMs);\
+let lastChange=Date.now(),inFlight=0,readers=new Set(),resCount=(performance&&performance.getEntriesByType)?performance.getEntriesByType('resource').length:0,obs=null,done=false,hardTimer=null;\
+const origFetch=window.fetch,origXhrSend=window.XMLHttpRequest&&XMLHttpRequest.prototype.send;\
+if(typeof origFetch==='function'){{window.fetch=function(...a){{inFlight++;lastChange=Date.now();let dec=false;\
+const drop=()=>{{if(!dec){{dec=true;inFlight=Math.max(0,inFlight-1);lastChange=Date.now()}}}};\
+try{{const p=origFetch.apply(this,a);return Promise.resolve(p).then(res=>{{try{{const ct=(res&&res.headers&&res.headers.get('content-type'))||'';\
+if(res&&res.body&&!ct.toLowerCase().includes('text/event-stream')&&typeof res.clone==='function'){{const clone=res.clone();\
+if(clone.body&&typeof clone.body.getReader==='function'){{const r=clone.body.getReader();readers.add(r);\
+const pump=()=>r.read().then(ch=>ch.done?undefined:pump());\
+pump().catch(()=>{{}}).finally(()=>{{readers.delete(r);drop()}})}}else{{drop()}}}}else{{drop()}}}}catch{{drop()}}return res}},err=>{{drop();throw err}})}}catch(e){{drop();throw e}}}}}};\
+if(typeof origXhrSend==='function'){{XMLHttpRequest.prototype.send=function(...a){{inFlight++;lastChange=Date.now();let dec=false;\
+const drop=()=>{{if(!dec){{dec=true;inFlight=Math.max(0,inFlight-1);lastChange=Date.now()}}}};\
+try{{this.addEventListener('loadend',drop,{{once:true}});return origXhrSend.apply(this,a)}}catch(e){{drop();throw e}}}}}};\
+const restoreNet=()=>{{for(const r of readers){{try{{r.cancel().catch(()=>{{}})}}catch{{}}}}readers.clear();\
+if(typeof origFetch==='function')window.fetch=origFetch;if(typeof origXhrSend==='function'&&window.XMLHttpRequest)XMLHttpRequest.prototype.send=origXhrSend}};\
+const finish=(ready,loading,waitMatched,complete,netBusy)=>{{if(done)return;done=true;if(hardTimer)clearTimeout(hardTimer);if(obs)try{{obs.disconnect()}}catch{{}};restoreNet();\
+resolve(JSON.stringify({{ready,loading,wait_matched:waitMatched,doc_ready:complete,network_busy:netBusy,text_len:textLen(),waited_ms:Date.now()-start}}))}};\
+hardTimer=setTimeout(()=>{{const complete=docReady(),loading=ignoreLoading?false:hasLoading(),waitOk=matchesWait(),textOk=Boolean(waitFor)||minText===0||textLen()>=minText,netBusy=!waitFor&&inFlight>0;\
+finish(complete&&!loading&&!netBusy&&waitOk&&textOk,loading,waitOk,complete,netBusy)}},maxMs);\
 const startPoll=()=>{{if(done)return;if(document.body&&typeof MutationObserver!=='undefined'){{obs=new MutationObserver(muts=>{{for(const m of muts){{if(!inDev(m.target)){{lastChange=Date.now();break}}}}}});\
 obs.observe(document.body,{{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','aria-busy','data-loading','data-state','style']}})}};\
 const tick=()=>{{if(done)return;const now=Date.now();\
@@ -106,9 +119,10 @@ if(performance&&performance.getEntriesByType){{const n=performance.getEntriesByT
 const complete=docReady(),loading=ignoreLoading?false:hasLoading();\
 const waitOk=matchesWait();\
 const textOk=Boolean(waitFor)||minText===0||textLen()>=minText;\
-const quiet=(now-lastChange)>=quietMs;\
-if(complete&&!loading&&waitOk&&textOk&&quiet)return finish(true,false,true,true);\
-if(now-start>=maxMs)return finish(complete&&!loading&&waitOk&&textOk,loading,waitOk,complete);\
+const netBusy=!waitFor&&inFlight>0;\
+const quiet=inFlight===0&&(now-lastChange)>=quietMs;\
+if(complete&&!loading&&!netBusy&&waitOk&&textOk&&quiet)return finish(true,false,true,true,false);\
+if(now-start>=maxMs)return finish(complete&&!loading&&!netBusy&&waitOk&&textOk,loading,waitOk,complete,netBusy);\
 setTimeout(tick,120)}};setTimeout(tick,120)}};\
 const afterLoad=()=>{{if(done)return;const fonts=document.fonts?document.fonts.ready.catch(()=>{{}}):Promise.resolve();\
 Promise.race([fonts,new Promise(r=>setTimeout(r,Math.min(2000,maxMs)))]).then(()=>{{lastChange=Date.now();startPoll()}})}};\
@@ -153,7 +167,7 @@ fn parse_settle(answer: &str) -> SettleOutcome {
         loading: v["loading"].as_bool().unwrap_or(false),
         wait_matched: v["wait_matched"].as_bool().unwrap_or(true),
         doc_ready: v["doc_ready"].as_bool().unwrap_or(true),
-        network_busy: false,
+        network_busy: v["network_busy"].as_bool().unwrap_or(false),
         text_len: v["text_len"].as_u64().unwrap_or(0) as usize,
         waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
     }
@@ -382,10 +396,27 @@ impl Visual {
         let js = build_settle_js(wait_for, min_text_len, ignore_loading, remaining_ms);
         let answer = b.verb(name, "eval", &[js]).await?;
         let mut outcome = parse_settle(&answer);
+        outcome.waited_ms = outcome.waited_ms.saturating_add(idle_elapsed as u64);
         if network_busy && wait_for.is_none() {
-            outcome.ready = false;
-            outcome.network_busy = true;
-            outcome.waited_ms = outcome.waited_ms.saturating_add(idle_elapsed.max(idle_budget) as u64);
+            // Se o DOM estabilizou nos segundos restantes após o primeiro `wait --idle`, reconfirma rapidamente
+            // se a requisição pendente já concluiu antes de devolver `NotReady`.
+            let still_busy = if outcome.ready {
+                let recheck_ms = max_ms.saturating_sub(outcome.waited_ms.min(max_ms as u64) as u32).max(800);
+                let recheck_started = std::time::Instant::now();
+                let busy = match b.verb(name, "wait", &["--idle".into(), "--timeout".into(), recheck_ms.to_string()]).await {
+                    Ok(ans) => ans.trim_start().starts_with("erro:"),
+                    Err(err) if err.contains("wait --idle") => true,
+                    Err(err) => return Err(err),
+                };
+                outcome.waited_ms = outcome.waited_ms.saturating_add(recheck_started.elapsed().as_millis() as u64);
+                busy
+            } else {
+                true
+            };
+            if still_busy {
+                outcome.ready = false;
+                outcome.network_busy = true;
+            }
         }
         Ok(outcome)
     }
@@ -409,7 +440,11 @@ impl Visual {
         if origin == Origin::Auto && (!self.store.enabled(name) || self.has_pending(name)) { return Ok(None) }
         let wait_for = wait_for.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let (turn, life) = (self.turn(name), self.store.life(name));
-        if let Some(url) = url { b.verb(name, "goto", &[url.to_owned()]).await?; }
+        if let Some(url) = url {
+            // Habilita o domínio `Network` antes da navegação para capturar requisições disparadas no primeiro carregamento.
+            let _ = b.verb(name, "network", &[]).await;
+            b.verb(name, "goto", &[url.to_owned()]).await?;
+        }
         let current = match b.verb(name, "url", &[]).await {
             Ok(answer) => normal(&ok_value(&answer).unwrap_or_default()),
             Err(_) if origin == Origin::Auto => return Ok(None),
@@ -508,7 +543,7 @@ impl Visual {
         let mut out = Vec::new();
         for p in taken {
             let keep_unchanged = origin == Origin::Tool || p.source == "tool";
-            match self.finish(b, name, &p, keep_unchanged, wait_override).await {
+            match self.finish(b, name, &p, origin, keep_unchanged, wait_override).await {
                 Ok(FinishOutcome::Done(pair)) => out.push(Ok(pair)),
                 Ok(FinishOutcome::Discarded) => {}
                 Ok(FinishOutcome::NotReady(settled, used_wait)) => {
@@ -545,16 +580,19 @@ impl Visual {
         out
     }
 
-    async fn finish(&self, b: &dyn Browser, name: &str, p: &Pending, keep_unchanged: bool, wait_override: Option<&str>) -> Result<FinishOutcome, String> {
+    async fn finish(&self, b: &dyn Browser, name: &str, p: &Pending, origin: Origin, keep_unchanged: bool, wait_override: Option<&str>) -> Result<FinishOutcome, String> {
         let current = b.verb(name, "url", &[]).await.ok().and_then(|a| ok_value(&a)).map(|u| normal(&u)).unwrap_or_default();
+        // Garante `Network` habilitado antes do reload/goto para o `wait --idle` ver fetches iniciados no mount.
+        let _ = b.verb(name, "network", &[]).await;
         if current == p.url { b.verb(name, "reload", &[]).await?; } else { b.verb(name, "goto", std::slice::from_ref(&p.url)).await?; }
         let effective_wait = wait_override.or(p.wait_for.as_deref());
         // Quando o `before` já tinha conteúdo substancial (ex.: tabela/lista preenchida) e nenhum `wait_for` explícito
         // foi informado, exige pelo menos um terço do texto visível no `after` para evitar comparar tela pronta contra
         // tela ainda vazia/carregando.
         let min_text_len = if effective_wait.is_none() && p.before_text_len >= 200 { p.before_text_len / 3 } else { 0 };
-        // Em captura automática (`!keep_unchanged`), nunca ignorar skeletons para evitar publicar falso positivo de carregamento.
-        let ignore_loading = keep_unchanged && p.before_loading;
+        // Só chamada explícita da tool (`origin == Origin::Tool`) pode tolerar loader permanente visto no `before`;
+        // finalização automática (`Origin::Auto`) nunca ignora skeletons, mesmo fechando um `before` da tool.
+        let ignore_loading = origin == Origin::Tool && p.before_loading;
         let settled = self.settle(b, name, effective_wait, min_text_len, ignore_loading).await?;
         if !settled.ready {
             return Ok(FinishOutcome::NotReady(settled, effective_wait.map(str::to_owned)));
@@ -889,5 +927,23 @@ mod tests {
         let pairs = visual.after(&b, "tool-net", Origin::Tool, None).await;
         assert!(matches!(pairs.as_slice(), [Err(msg)] if msg.contains("requisições de rede pendentes") && msg.contains("preservado")), "{pairs:?}");
         assert!(visual.has_pending("tool-net"));
+
+        // Requisição iniciada durante o `eval` (reportada pelo `build_settle_js`) também gera `NotReady`.
+        b.wait_idle_timeout = false;
+        b.settle_reply = Some(r#"{"ready":false,"loading":false,"wait_matched":true,"doc_ready":true,"network_busy":true,"text_len":200,"waited_ms":8000}"#.into());
+        let pairs_eval_net = visual.after(&b, "tool-net", Origin::Tool, None).await;
+        assert!(matches!(pairs_eval_net.as_slice(), [Err(msg)] if msg.contains("requisições de rede pendentes") && msg.contains("preservado")), "{pairs_eval_net:?}");
+
+        // Finalização `Origin::Auto` sobre um `before` de `Origin::Tool` com `before_loading = true` nunca ativa `ignoreLoading=true`.
+        b.settle_reply = None;
+        b.before_loading = true;
+        assert_eq!(visual.before_with_wait(&b, "tool-auto-finish", Origin::Tool, None, None, None).await, Ok(Some(PAGE.to_owned())));
+        b.calls.lock().unwrap().clear();
+        b.settle_reply = Some(r#"{"ready":false,"loading":true,"wait_matched":true,"doc_ready":true,"network_busy":false,"text_len":20,"waited_ms":8000}"#.into());
+        let auto_finish = visual.after(&b, "tool-auto-finish", Origin::Auto, None).await;
+        assert!(auto_finish.is_empty(), "finalização automática em skeleton deve descartar mesmo com before de tool");
+        let settle_js = b.calls.lock().unwrap().iter().find(|c| c.starts_with("new Promise(resolve=>")).cloned().unwrap();
+        assert!(settle_js.contains("ignoreLoading=false"), "Origin::Auto não pode passar ignoreLoading=true");
+        assert!(settle_js.contains("origFetch") && settle_js.contains("origXhrSend"), "settle deve acompanhar fetch/XHR em voo");
     }
 }

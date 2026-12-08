@@ -505,8 +505,12 @@ impl<P: Page> Controller<P> {
             }
             "Network.responseReceived" if p["response"]["url"].as_str().is_some_and(|u| u.starts_with("chrome-extension:")) => {}
             "Network.responseReceived" => {
-                // A resposta encerra a espera do `--idle` mesmo em stream (SSE), que nunca termina de carregar.
-                if let Some(id) = p["requestId"].as_str() { s.inflight.remove(id); }
+                // Streams (SSE) e respostas sem corpo nunca encerram via `loadingFinished`; requisições comuns só saem
+                // de `inflight` quando o corpo termina em `Network.loadingFinished` (ou falha em `loadingFailed`).
+                let status = p["response"]["status"].as_u64().unwrap_or(0);
+                let mime = p["response"]["mimeType"].as_str().unwrap_or("");
+                let is_stream_or_empty = mime.eq_ignore_ascii_case("text/event-stream") || matches!(status, 101 | 204 | 304);
+                if is_stream_or_empty && let Some(id) = p["requestId"].as_str() { s.inflight.remove(id); }
                 let url = p["response"]["url"].as_str().unwrap_or("");
                 // Respondeu: o servidor subiu, e o endereço volta a contar a partir da próxima.
                 let revived = s.noise.remove(without_query(url));
@@ -515,7 +519,14 @@ impl<P: Page> Controller<P> {
                 push(&mut s.network, format!("{method} {} {}", p["response"]["status"], p["response"]["url"].as_str().unwrap_or("")));
             }
             "Network.loadingFinished" | "Network.loadingFailed" if p["requestId"].as_str().is_some_and(|id| s.extension_requests.remove(id)) => {}
-            "Network.loadingFinished" => { if let Some(id) = p["requestId"].as_str() { s.requests.remove(id); } }
+            "Network.loadingFinished" => {
+                if let Some(id) = p["requestId"].as_str() {
+                    s.inflight.remove(id);
+                    if let Some((_, url)) = s.requests.remove(id) && !s.ignored(&url) {
+                        s.last_network = Instant::now();
+                    }
+                }
+            }
             "Network.loadingFailed" => {
                 let id = p["requestId"].as_str().unwrap_or("");
                 s.inflight.remove(id);
@@ -547,7 +558,9 @@ impl<P: Page> Controller<P> {
                 push(&mut s.console, "seletor de arquivo aberto pela pagina (entregue os arquivos com upload <caminho...>)".into());
             },
             // Só o quadro principal: iframe navegando não invalida as refs da página.
-            "Page.frameNavigated" if p["frame"]["parentId"].is_null() => { s.navigated = true; s.navs += 1; s.chooser = None; }
+            // Requisição cancelada do documento anterior nem sempre vira `loadingFailed`: limpa `inflight` aqui no
+            // commit da navegação, antes dos fetches do novo documento entrarem (nunca depois em `after_navigation()`).
+            "Page.frameNavigated" if p["frame"]["parentId"].is_null() => { s.navigated = true; s.navs += 1; s.chooser = None; s.inflight.clear(); }
             "Page.navigatedWithinDocument" => s.navs += 1,
             _ => {}
         }
@@ -699,8 +712,6 @@ impl<P: Page> Controller<P> {
             let mut s = self.state.borrow_mut();
             s.refs.clear();
             s.marked.clear();
-            // Requisição cancelada pela navegação nem sempre vira loadingFailed.
-            s.inflight.clear();
         }
         // O tema emulado se perde ao navegar; o tamanho não.
         if self.state.borrow().theme != "sistema" && let Err(e) = self.apply_theme().await { eprintln!("[nav] tema nao reaplicado: {e}"); }
@@ -1920,6 +1931,20 @@ mod tests {
         c.on_event("Network.responseReceived", &json!({"requestId": "2", "response": {"status": 200, "url": hub}}));
         start("7", hub);
         assert!(c.state.borrow().inflight.contains("7"));
+        // Requisição comum permanece em `inflight` até `loadingFinished`, enquanto SSE sai nos cabeçalhos.
+        c.on_event("Network.responseReceived", &json!({"requestId": "4", "response": {"status": 200, "mimeType": "application/json", "url": "http://localhost:3000/api/x"}}));
+        assert!(c.state.borrow().inflight.contains("4"), "corpo JSON ainda em transferência segue em inflight");
+        c.on_event("Network.loadingFinished", &json!({"requestId": "4"}));
+        assert!(!c.state.borrow().inflight.contains("4"));
+        start("8", "http://localhost:3000/api/events");
+        c.on_event("Network.responseReceived", &json!({"requestId": "8", "response": {"status": 200, "mimeType": "text/event-stream", "url": "http://localhost:3000/api/events"}}));
+        assert!(!c.state.borrow().inflight.contains("8"), "stream SSE não prende wait --idle");
+        // Commit da navegação limpa `inflight` do documento antigo, mas `after_navigation` preserva fetches do novo documento.
+        c.on_event("Page.frameNavigated", &json!({"frame": {"id": "main", "url": "http://localhost:3000/nova"}}));
+        assert!(c.state.borrow().inflight.is_empty(), "requisições do documento anterior saem no commit da navegação");
+        start("9", "http://localhost:3000/api/dados");
+        block_on(c.after_navigation());
+        assert!(c.state.borrow().inflight.contains("9"), "after_navigation não pode apagar fetches já iniciados na página nova");
     }
 
     #[test]
