@@ -132,9 +132,10 @@ pub fn render(surface: &Surface, target: Bounds<Pixels>, on_choice: OnChoice, wi
                         el.child(div().id("tour-news-scroll").max_h(px(news_room)).overflow_y_scroll()
                             .child(TextView::markdown(SharedString::from(format!("tour-news-body-{}", surface.id)), surface.body.clone()).scrollable(false)))
                     } else { el.child(surface.body.clone()) }))
-                .when(surface.kind == Kind::Tour, |el| el.child(waiting(wave)))
-                .child(footer(surface.kind, surface.can_back, surface.progress.is_some_and(|(at, total)| at == total), on_choice))
-                .when(surface.kind == Kind::Tour, |el| el.child(keys_hint())),
+                // Quem já viu o tour recebe só o passo novo: o balão avisa e não espera a ação.
+                .when(surface.kind == Kind::Tour && !surface.fresh, |el| el.child(waiting(wave)))
+                .child(footer(surface.kind, surface.can_back, surface.progress, on_choice))
+                .when(surface.kind == Kind::Tour && surface.progress.is_some_and(|(_, total)| total > 1), |el| el.child(keys_hint())),
         });
     let balloon = div().id("tour-balloon").absolute().left(px(placed.left)).w(px(placed.width))
         .map(|el| match (placed.top, placed.bottom) { (Some(top), _) => el.top(px(top)), (_, Some(bottom)) => el.bottom(px(bottom)), _ => el })
@@ -196,7 +197,7 @@ pub(crate) fn header(surface: &Surface) -> Div {
     match (surface.kind, surface.progress) {
         (Kind::Tour, Some((at, total))) => row
             .when(surface.fresh, |row| row.child(tag(tr("tour_new_tag"), theme::accent(), theme::on_accent())))
-            .children((1..=total).map(|n| div().size(px(6.)).rounded_full()
+            .children((total > 1).then_some(1..=total).into_iter().flatten().map(|n| div().size(px(6.)).rounded_full()
                 .bg(if n == at { theme::accent() } else if n < at { muted_color() } else { faint_color() })))
             .child(div().flex_1())
             .child(div().text_size(px(11.)).text_color(muted_color())
@@ -224,13 +225,15 @@ pub(crate) fn waiting(wave: Option<f32>) -> Div {
         .child(tr("tour_waiting"))
 }
 
-fn footer(kind: Kind, can_back: bool, last: bool, on_choice: OnChoice) -> Div {
+fn footer(kind: Kind, can_back: bool, progress: Option<(usize, usize)>, on_choice: OnChoice) -> Div {
     let row = div().flex().items_center().justify_end().gap(px(6.)).pt(px(2.));
+    let (last, single) = progress.map_or((false, false), |(at, total)| (at == total, total == 1));
     match kind {
-        Kind::Tour => row.child(button("tour-skip-all", tr("tour_skip_all"), false, Choice::SkipTour, on_choice.clone()))
+        // Um passo só: não há o que pular nem para onde voltar.
+        Kind::Tour => row.when(!single, |row| row.child(button("tour-skip-all", tr("tour_skip_all"), false, Choice::SkipTour, on_choice.clone())))
             .child(div().flex_1())
             .child(button("tour-later", tr("tour_later"), false, Choice::Later, on_choice.clone()))
-            .child(button("tour-back", tr("tour_back"), false, Choice::Back, on_choice.clone()).when(!can_back, |el| el.opacity(0.35)))
+            .when(!single, |row| row.child(button("tour-back", tr("tour_back"), false, Choice::Back, on_choice.clone()).when(!can_back, |el| el.opacity(0.35))))
             .child(button("tour-skip", tr(if last { "tour_done" } else { "tour_skip" }), true, Choice::Skip, on_choice)),
         Kind::Tip => row.child(button("tour-tips-off", tr("tour_tips_off"), false, Choice::TipsOff, on_choice.clone()))
             .child(button("tour-tip-ok", tr("tour_tip_ok"), true, Choice::TipOk, on_choice)),

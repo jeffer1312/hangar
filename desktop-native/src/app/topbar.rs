@@ -102,12 +102,12 @@ impl Hangar {
                         .on_click(move |_, _, cx| { let _ = weak.update(cx, |this, cx| this.start_tour(which, cx)); })
                 };
                 let (count, seen) = overview;
-                let overview_sub = if seen { format!("{} · {}", tr("tours_steps").replace("{n}", &count.to_string()), tr("tours_seen")) }
-                    else { tr("tours_steps").replace("{n}", &count.to_string()) };
+                let overview_sub = if seen { format!("{} · {}", crate::tour::steps::steps_label(count), tr("tours_seen")) }
+                    else { crate::tour::steps::steps_label(count) };
                 let menu = super::sidebar::menu_style(menu).min_w(px(290.)).label(tr("tours_menu_title"))
                     .item(item(TourId::Overview, overview_sub, false));
                 let menu = areas.iter().fold(menu, |menu, (which, count, off)| {
-                    let sub = off.map_or_else(|| tr("tours_steps").replace("{n}", &count.to_string()), tr);
+                    let sub = off.map_or_else(|| crate::tour::steps::steps_label(*count), tr);
                     menu.item(item(*which, sub, off.is_some()))
                 });
                 let toggle = weak.clone();

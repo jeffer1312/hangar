@@ -8049,6 +8049,7 @@
   "native_tours_conversation": "Conversation",
   "native_tours_shortcuts": "Shortcuts",
   "native_tours_steps": "{n} steps",
+  "native_tours_step": "1 step",
   "native_tours_seen": "seen",
   "native_tours_need_session": "Open your first conversation to see this tour",
   "native_tours_need_open": "Open a conversation to see this tour",

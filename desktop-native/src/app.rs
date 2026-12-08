@@ -1535,6 +1535,7 @@ impl Hangar {
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
+                        n if n.starts_with("tour") => this.tour_preview(n, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
@@ -10958,9 +10959,21 @@ impl Hangar {
     /// Sessões na lista, de todas as máquinas.
     fn session_count(&self) -> usize { self.sessions.len() + self.remote.values().map(|list| list.sessions.len()).sum::<usize>() }
 
-    /// Com a primeira lista lida, só então se sabe se o tour começa pela primeira sessão; e passo que virou dica entra na
-    /// fila quando a condição dele chega. Só quando algo do retrato mudou (`tour_dirty`): a sessão de antes reabre
-    /// (`pending_open`) num desenho seguinte e marca de novo, para os passos da sessão aberta entrarem.
+    /// `HANGAR_NATIVE_PREVIEW=tour` (build de debug): a visão geral desde o começo, sem servidor e sem gravar nada;
+    /// `=tour-new`, a de quem já viu a versão anterior (só o passo novo).
+    #[cfg(debug_assertions)]
+    fn tour_preview(&mut self, name: &str, cx: &mut Context<Self>) {
+        use crate::tour::{state::{Outcome, Seen}, steps};
+        let seen = if name == "tour-new" { Seen { tour: Some(Outcome::Skipped), ..Default::default() } } else { Seen::default() };
+        self.tour = crate::tour::Tour::new(seen);
+        // Como a leitura falha do `tour.json`: nada é gravado, nem no arquivo nem no servidor.
+        (self.tour.server_read, self.tour.read_failed) = (true, true);
+        self.tour.set_steps(steps::plan(steps::TourId::Overview, &self.tour_snapshot(cx)));
+        cx.notify();
+    }
+
+    /// A visão geral entra quando a primeira lista é lida (o passo das abas depende de haver sessão), e de novo no "Ver o
+    /// tour de novo". Só quando algo do retrato mudou (`tour_dirty`).
     fn plan_tour(&mut self, cx: &App) {
         if !std::mem::take(&mut self.tour_dirty) || !self.tour_planner.due() { return; }
         let steps = self.tour_planner.plan(&self.tour_snapshot(cx));

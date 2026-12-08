@@ -48,6 +48,7 @@ pub enum TourEvent {
 }
 
 impl TourEvent {
+    #[cfg(test)]
     pub const ALL: [TourEvent; 10] = [TourEvent::SessionCreated, TourEvent::MenuOpened, TourEvent::GroupClosed, TourEvent::AccountMoved,
         TourEvent::SearchOpened, TourEvent::NumberedSession, TourEvent::ContextAdded, TourEvent::DictationStarted,
         TourEvent::PermissionCycled, TourEvent::ToursOpened];

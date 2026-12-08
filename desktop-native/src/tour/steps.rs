@@ -121,10 +121,19 @@ pub fn plan(which: TourId, s: &Snapshot) -> Vec<Step> {
     area(which, s).into_iter().filter(|(_, need)| need.holds(s)).map(|(step, _)| step).collect()
 }
 
-/// Por que o tour de área não abre agora (o item do menu fica desabilitado com este texto); `None` = abre.
+/// Por que o tour de área não abre agora (o item do menu fica desabilitado com este texto); `None` = abre. A lista
+/// vazia só teria o botão de nova sessão, que a visão geral já mostra.
 pub fn unavailable(which: TourId, s: &Snapshot) -> Option<&'static str> {
-    if !plan(which, s).is_empty() { return None; }
-    Some(if which == TourId::List { "tours_need_session" } else { "tours_need_open" })
+    match which {
+        TourId::List if s.sessions == 0 => Some("tours_need_session"),
+        TourId::Conversation if plan(which, s).is_empty() => Some("tours_need_open"),
+        _ => None,
+    }
+}
+
+/// O "N passos" do menu.
+pub fn steps_label(n: usize) -> String {
+    if n == 1 { crate::i18n::tr("tours_step") } else { crate::i18n::tr("tours_steps").replace("{n}", &n.to_string()) }
 }
 
 /// A dica do celular: aparece com o primeiro celular conectado (`tour::has_phone`).
@@ -262,7 +271,8 @@ mod tests {
         assert_eq!(unavailable(TourId::Conversation, &EMPTY), Some("tours_need_open"));
         assert_eq!(unavailable(TourId::Conversation, &FULL), None);
         assert_eq!(unavailable(TourId::Shortcuts, &EMPTY), None, "a busca existe sem conversa");
-        assert_eq!(ids(&plan(TourId::List, &EMPTY)), ["new"]);
+        assert_eq!(unavailable(TourId::List, &EMPTY), Some("tours_need_session"), "sem conversa a lista só teria o botão de nova");
+        assert_eq!(unavailable(TourId::List, &FULL), None);
     }
 
     #[test]
@@ -285,7 +295,7 @@ mod tests {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../messages");
         let keys: Vec<&str> = every_step().iter().chain(TIPS.iter().map(|tip| &tip.step)).flat_map(|step| [step.title_key, step.body_key])
             .chain(TourId::AREAS.iter().chain([&TourId::Overview]).map(|which| which.title_key()))
-            .chain(["tours_need_session", "tours_need_open"]).collect();
+            .chain(["tours_need_session", "tours_need_open", "tours_step", "tours_steps", "tours_seen"]).collect();
         for language in ["pt.json", "en.json"] {
             let text = std::fs::read_to_string(dir.join(language)).unwrap();
             let dict: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap();
