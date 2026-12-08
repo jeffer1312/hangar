@@ -971,6 +971,8 @@ impl ClaudeEngine {
             }
         }
         if outcome != WriteOutcome::Written && self.steer_now.as_deref() == Some(operation_id.as_str()) { self.steer_now = None; }
+        // Escrita não entregue nunca entrou na CLI: tira de `gentle` para não disparar `interrupt` fantasma nem `RecheckInputs`.
+        if outcome == WriteOutcome::NotWritten { self.gentle.retain(|_,id| id != &operation_id); }
         // `NotWritten` sempre solta o turno; `Unknown` só solta quando o stream ainda não comprovou
         // a execução (`!proven`), preservando `active_input` e `in_progress` até o `result` quando
         // `command_lifecycle`/`hook_started`/eco já chegou antes de um ACK tardio.
@@ -2419,5 +2421,36 @@ mod tests {
         assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-4")),
             "Steer com pergunta aberta deve ser recusado: {effects:?}");
         assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
+    }
+
+    #[test]
+    fn not_written_gentle_steer_is_removed_from_gentle_and_rejects_steer_written() {
+        let mut engine = turn();
+        let effects = engine.command(RuntimeCommand {
+            operation_id: "g-1".into(),
+            kind: OperationKind::Steer,
+            payload: json!({"text": "na conversa", "entry_id": "g-1", "conversation": true}),
+        }, clock(11.5)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Write { operation_id: Some(id), .. } if id == "g-1")));
+
+        // Cano recusa com `NotWritten`: remove `g-1` de `gentle`.
+        let ack = engine.apply(EngineInput::WriteAck { operation_id: "g-1".into(), outcome: WriteOutcome::NotWritten }, clock(12.0)).unwrap();
+        assert!(ack.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "g-1")));
+
+        // "Enviar agora" (`SteerWritten`) não pode disparar `interrupt` fantasma.
+        let now = engine.command(RuntimeCommand {
+            operation_id: "cut-1".into(),
+            kind: OperationKind::SteerWritten,
+            payload: json!({"entry_id": "g-1"}),
+        }, clock(12.5)).unwrap();
+        assert!(now.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, payload }
+            if operation_id == "cut-1" && payload["code"] == "steer_not_pending")),
+            "SteerWritten para entrada não escrita deve recusar com steer_not_pending: {now:?}");
+        assert!(!now.iter().any(|e| matches!(e, Effect::Write { .. })), "não pode emitir interrupt fantasma");
+
+        // Evento `user` seguinte não pode rearmar `CONFIRM_POLL` via `RecheckInputs` por causa da entrada não escrita.
+        let user_effects = line(&mut engine, json!({"type": "user", "message": {"role": "user", "content": "eco outro"}}), 13.0);
+        assert!(!user_effects.iter().any(|e| matches!(e, Effect::RecheckInputs)),
+            "gentle vazio não deve disparar RecheckInputs à toa: {user_effects:?}");
     }
 }

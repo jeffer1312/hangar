@@ -3609,3 +3609,311 @@ async fn deferred_input_never_unclaims_entry_already_steered_by_steer_queue() {
     drop(push_tx);
     server.await.unwrap();
 }
+
+/// Sob rajada contínua de deltas de streaming (< 50 ms entre eventos), o `CONFIRM_POLL` não pode
+/// sofrer starvation e precisa confirmar a entrada pelo transcript enquanto o stream ainda corre.
+#[tokio::test(start_paused = true)]
+async fn confirm_poll_does_not_starve_under_fast_streaming_burst() {
+    use std::io::Write;
+    use std::time::Duration;
+
+    let (handle, _events, push_tx, _seen, server, dir) = spawn_claude_steer_fixture().await;
+    let transcript = dir.path().join("chat.jsonl");
+
+    let sent = handle.command(RuntimeCommand {
+        operation_id: "fast-stream-in".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text": "mensagem durante streaming"}),
+    }).await.unwrap();
+    assert_eq!(sent.disposition, Disposition::Accepted);
+
+    // Escreve o eco no transcript (sem enviar `isReplay` pelo cano): só o `CONFIRM_POLL` confirma.
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "user", "uuid": "u-stream-1", "sessionId": "sid-1", "message": {"role": "user", "content": "mensagem durante streaming"}})
+        ).unwrap();
+    }
+
+    // Simula rajada contínua de `stream_event` a cada 10 ms (< CONFIRM_POLL = 50 ms) por 300 ms virtuais.
+    // Se `CONFIRM_POLL` recriar `sleep(50 ms)` a cada volta do `select!`, ele nunca vence durante a rajada.
+    let mut confirmed_at_step = None;
+    for step in 1..=30 {
+        let delta = json!({
+            "type": "stream_event",
+            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}
+        });
+        push_tx.send(delta).unwrap();
+        // Sincroniza o laço do ator antes e depois de avançar 10 ms (sempre < 50 ms) e espera
+        // qualquer `confirm_poll_job` em `spawn_blocking`/fila concluir sem contagem mágica de yields.
+        let _ = handle.view().await.unwrap();
+        tokio::time::advance(Duration::from_millis(10)).await;
+        let _ = handle.view().await.unwrap();
+        tokio::task::spawn_blocking(|| {}).await.unwrap();
+        let _ = handle.queue(format!("burst-sync-{step}"), Action::Load).await.unwrap();
+
+        let state = queue_state(dir.path());
+        if state.rows.iter().any(|r| r["id"] == "fast-stream-in" && r["confirmed"] == true) {
+            confirmed_at_step = Some(step);
+            break;
+        }
+    }
+
+    handle.stop().await.unwrap();
+    drop(push_tx);
+    server.await.unwrap();
+
+    let step = confirmed_at_step.expect(
+        "CONFIRM_POLL sofreu starvation sob rajada contínua de eventos a cada 10 ms (300 ms virtuais sem confirmar)"
+    );
+    eprintln!("[bench:2A] confirm_poll sob rajada contínua (10 ms/evento): confirmou no passo {step} (~{} ms virtuais)", step * 10);
+}
+
+/// Assim que todas as entradas despachadas confirmam (pelo eco `isReplay` da CLI), o `CONFIRM_POLL`
+/// de 50 ms precisa desligar imediatamente, sem ficar rodando 600 ticks por 30 s.
+#[tokio::test(start_paused = true)]
+async fn confirm_poll_disarms_immediately_once_all_dispatched_entries_confirm() {
+    use std::io::Write;
+    use std::time::Duration;
+
+    let (handle, _events, push_tx, seen, server, dir) = spawn_claude_steer_fixture().await;
+    let transcript = dir.path().join("chat.jsonl");
+
+    let sent = handle.command(RuntimeCommand {
+        operation_id: "echo-in".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text": "confirmada pelo eco"}),
+    }).await.unwrap();
+    assert_eq!(sent.disposition, Disposition::Accepted);
+
+    // Captura o `uuid` enviado no frame `user` e devolve o eco `isReplay: true` pela CLI.
+    let frame: Value = serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    let uuid = frame["uuid"].as_str().unwrap().to_owned();
+    push_tx.send(json!({
+        "type": "user",
+        "uuid": uuid,
+        "isReplay": true,
+        "session_id": "sid-1",
+        "message": {"role": "user", "content": [{"type": "text", "text": "confirmada pelo eco"}]}
+    })).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut sync_n = 0u64;
+        loop {
+            let state = queue_state(dir.path());
+            if state.rows.iter().any(|r| r["id"] == "echo-in" && r["confirmed"] == true) {
+                break;
+            }
+            sync_n += 1;
+            let _ = handle.queue(format!("echo-wait-{sync_n}"), Action::Load).await.unwrap();
+            let _ = handle.view().await.unwrap();
+        }
+    }).await.expect("eco isReplay deve confirmar a entrada");
+    // Sincroniza fila e laço do ator para garantir que `Job::InputConfirmed` já desarmou `confirm_until`.
+    for i in 0..2 {
+        let _ = handle.queue(format!("echo-settle-{i}"), Action::Load).await.unwrap();
+        let _ = handle.view().await.unwrap();
+    }
+
+    // Insere uma entrada entregue + operação despachada com cursor + eco no transcript sem mandar
+    // `Message::Command` (não rearma `confirm_until`). Se `confirm_until` ainda estivesse armado
+    // pelos 30 s, avançar o relógio virtual dispara o poll de 50 ms e confirma `probe-row`.
+    let cursor = hangar_server::runtime::receipt::ReceiptIndex::new("claude", "sid-1")
+        .capture(&transcript)
+        .unwrap();
+    handle.queue(
+        "append-probe".into(),
+        Action::Append {
+            text: "sonda-pos-confirmacao".into(),
+            delivered: true,
+            ts: None,
+            pre_transcript: false,
+            entry_id: Some("probe-row".into()),
+        },
+    ).await.unwrap();
+    handle.queue(
+        "prepare-probe".into(),
+        Action::Prepare {
+            id: "probe-row".into(),
+            entry_id: Some("probe-row".into()),
+            payload: json!({"kind": "input"}),
+        },
+    ).await.unwrap();
+    handle.queue(
+        "cursor-probe".into(),
+        Action::BindDispatch {
+            id: "probe-row".into(),
+            cursor: serde_json::to_value(cursor).unwrap(),
+        },
+    ).await.unwrap();
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "user", "uuid": "u-probe", "sessionId": "sid-1", "message": {"role": "user", "content": "sonda-pos-confirmacao"}})
+        ).unwrap();
+    }
+
+    // Avança o relógio virtual em ciclos de 60 ms (> CONFIRM_POLL = 50 ms) e sincroniza ator,
+    // `spawn_blocking` e `QueueActor` a cada ciclo.
+    for i in 0..5 {
+        tokio::time::advance(Duration::from_millis(60)).await;
+        let _ = handle.view().await.unwrap();
+        tokio::task::spawn_blocking(|| {}).await.unwrap();
+        let _ = handle.queue(format!("sync-{i}"), Action::Load).await.unwrap();
+        let _ = handle.view().await.unwrap();
+    }
+    let state_after_wait = queue_state(dir.path());
+    let probe_confirmed_by_poll = state_after_wait
+        .rows
+        .iter()
+        .any(|r| r["id"] == "probe-row" && r["confirmed"] == true);
+    assert!(
+        !probe_confirmed_by_poll,
+        "CONFIRM_POLL continuou ativo após todas as entradas confirmarem (confirmou sonda sem rearmar)"
+    );
+
+    // Confirmação explícita (ou idle) ainda precisa conseguir confirmar a sonda normalmente.
+    let manual = handle.confirm().await.unwrap();
+    assert_eq!(manual["confirmed"], 1, "confirm explícito deve confirmar a sonda: {manual}");
+
+    handle.stop().await.unwrap();
+    drop(push_tx);
+    server.await.unwrap();
+}
+
+/// No Codex sem terminal, se o turno encerrar (`idle`) enquanto `confirm_poll_job` está em voo,
+/// `Job::ConfirmPoll` precisa drenar `confirm_again`, confirmar a entrada pós-idle e desarmar `CONFIRM_POLL`.
+#[tokio::test(start_paused = true)]
+async fn confirm_poll_drains_confirm_again_when_codex_turns_idle_mid_poll() {
+    use std::io::Write;
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rollout = dir.path().join("rollout.jsonl");
+    std::fs::write(&rollout, "").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut header = String::new();
+        reader.read_line(&mut header).await.unwrap();
+        assert_eq!(header, "secret-test\n");
+        let snapshot = json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
+            "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
+        write.write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
+        loop {
+            let mut raw = String::new();
+            tokio::select! {
+                ok = next_line(&mut reader, &mut raw) => {
+                    if !ok { break; }
+                    let envelope: Value = serde_json::from_str(&raw).unwrap();
+                    let wire = envelope["operation_id"].as_str().unwrap();
+                    let frame: Value = serde_json::from_str(envelope["frame"].as_str().unwrap()).unwrap();
+                    let result = if frame["method"] == "turn/start" {
+                        json!({"turn": {"id": "turn-1", "status": "inProgress"}})
+                    } else {
+                        json!({"data": []})
+                    };
+                    let ack = json!({"type": "cano_input_ack", "operation_id": wire, "outcome": "written"});
+                    let reply = json!({"type": "cano_output", "frame": json!({"id": frame["id"], "result": result}).to_string()});
+                    write.write_all(format!("{ack}\n{reply}\n").as_bytes()).await.unwrap();
+                }
+                Some(extra) = push_rx.recv() => {
+                    let out = json!({"type": "cano_output", "frame": extra.to_string()});
+                    if write.write_all(format!("{out}\n").as_bytes()).await.is_err() { break; }
+                }
+            }
+        }
+    });
+
+    let target = RuntimeTarget {
+        key: "key".into(), generation: 1, name: "session".into(), provider: "codex".into(),
+        metadata: json!({"name": "session", "headless": true, "thread_id": "thread-1", "initialized": true, "ready": true, "rollout_path": rollout}),
+        binding: CanoBinding { pid: 42, escuta: format!("tcp:{address}"), token: "secret-test".into(), versao: 2 },
+        lease_path: dir.path().join("key.lock"),
+        state_path: dir.path().join("key.queue-state.json"),
+        projection_dir: dir.path().join("projection"),
+        transcript: rollout.clone(),
+        created: 0.0,
+    };
+    let lease = acquire_lease(&target.lease_path).unwrap();
+    let store = Store::open(&target.state_path, &target.projection_dir, State::new("key", 1, "session", vec![])).unwrap();
+    let queue = QueueActor::start(store, lease);
+    let connection = cano::connect(&target.binding).await.unwrap();
+    let engine = test_engine("codex", target.metadata.clone(), 1, clock_fixture()).unwrap();
+    let handle = RuntimeActor::spawn(target, queue, connection, engine);
+
+    let sent = handle.command(RuntimeCommand {
+        operation_id: "codex-in".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text": "mensagem codex"}),
+    }).await.unwrap();
+    assert_eq!(sent.disposition, Disposition::Accepted);
+
+    // 1º tick de 50 ms dispara `confirm_poll_job` com o rollout ainda vazio (`seen = Some(0)`).
+    tokio::time::advance(Duration::from_millis(55)).await;
+    let _ = handle.view().await.unwrap();
+    tokio::task::spawn_blocking(|| {}).await.unwrap();
+    let _ = handle.queue("sync-poll-1".into(), Action::Load).await.unwrap();
+
+    // Dispara 2º tick de 50 ms (rollout ainda igual a `seen = Some(0)` → voltará `Job::ConfirmPoll`)
+    // e simultaneamente encerra o turno (`turn/completed`) + grava o eco no rollout.
+    tokio::time::advance(Duration::from_millis(55)).await;
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+        writeln!(file, "{}", json!({"timestamp": "2026-12-08T12:00:00.000Z", "type": "session_meta", "payload": {"id": "thread-1"}})).unwrap();
+        writeln!(file, "{}", json!({"timestamp": "2026-12-08T12:00:01.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "mensagem codex"}]}})).unwrap();
+    }
+    push_tx.send(json!({"method": "turn/completed", "params": {"turn": {"id": "turn-1", "status": "completed"}}})).unwrap();
+
+    // Sem avançar mais nenhum tick de `CONFIRM_POLL`, o `idle` / `confirm_again` drenado precisa confirmar `codex-in`.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut step = 0u64;
+        loop {
+            let state = queue_state(dir.path());
+            if state.rows.iter().any(|r| r["id"] == "codex-in" && r["confirmed"] == true) {
+                break;
+            }
+            step += 1;
+            let _ = handle.view().await.unwrap();
+            tokio::task::spawn_blocking(|| {}).await.unwrap();
+            let _ = handle.queue(format!("sync-idle-{step}"), Action::Load).await.unwrap();
+        }
+    }).await.expect("confirm_again drenado após Job::ConfirmPoll deve confirmar entrada no idle");
+
+    // E depois de confirmar no idle, `confirm_again` está limpo e `CONFIRM_POLL` desarmou (sonda não confirma).
+    for i in 0..2 {
+        let _ = handle.queue(format!("settle-codex-{i}"), Action::Load).await.unwrap();
+        let _ = handle.view().await.unwrap();
+    }
+    let cursor = hangar_server::runtime::receipt::ReceiptIndex::new("codex", "thread-1").capture(&rollout).unwrap();
+    handle.queue("p-app".into(), Action::Append { text: "sonda-codex".into(), delivered: true, ts: None, pre_transcript: false, entry_id: Some("p-codex".into()) }).await.unwrap();
+    handle.queue("p-prep".into(), Action::Prepare { id: "p-codex".into(), entry_id: Some("p-codex".into()), payload: json!({"kind": "input"}) }).await.unwrap();
+    handle.queue("p-cur".into(), Action::BindDispatch { id: "p-codex".into(), cursor: serde_json::to_value(cursor).unwrap() }).await.unwrap();
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&rollout).unwrap();
+        writeln!(file, "{}", json!({"timestamp": "2026-12-08T12:00:02.000Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "sonda-codex"}]}})).unwrap();
+    }
+    for i in 0..4 {
+        tokio::time::advance(Duration::from_millis(60)).await;
+        let _ = handle.view().await.unwrap();
+        tokio::task::spawn_blocking(|| {}).await.unwrap();
+        let _ = handle.queue(format!("after-codex-{i}"), Action::Load).await.unwrap();
+        let _ = handle.view().await.unwrap();
+    }
+    assert!(
+        !queue_state(dir.path()).rows.iter().any(|r| r["id"] == "p-codex" && r["confirmed"] == true),
+        "CONFIRM_POLL deve estar desarmado após confirm_again confirmar a última entrada no idle"
+    );
+
+    handle.stop().await.unwrap();
+    drop(push_tx);
+    server.await.unwrap();
+}

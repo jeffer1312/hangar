@@ -1,13 +1,15 @@
 //! O PTY de um painel: `tmux attach` na sessão, leitor e escritor em threads, desmontagem que
 //! solta só o NOSSO cliente e devolve à janela o tamanho de antes.
+use std::future::Future;
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use portable_pty::{CommandBuilder, MasterPty, PtySize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use super::resolve::tmux;
 use super::TermConfig;
@@ -24,6 +26,34 @@ pub const SIZE_OPTION: &str = "@hangar_term_size";
 const READY_MARK: &[u8] = b"\x1b[?1049h";
 const READY_WAIT: Duration = Duration::from_secs(5);
 const HELD_MAX: usize = 64 * 1024;
+
+/// Sinalização entre `term-read` e `term-write` para acordar o portão sem polling por relógio.
+pub(crate) struct ReadySignal {
+    ready: AtomicBool,
+    notify: Notify,
+}
+
+impl ReadySignal {
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self { ready: AtomicBool::new(false), notify: Notify::new() })
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn mark_ready(&self) {
+        self.ready.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+}
+
+struct ThreadWake(std::thread::Thread);
+
+impl Wake for ThreadWake {
+    fn wake(self: Arc<Self>) { self.0.unpark(); }
+    fn wake_by_ref(self: &Arc<Self>) { self.0.unpark(); }
+}
 
 pub struct Pty {
     master: Box<dyn MasterPty + Send>,
@@ -103,7 +133,7 @@ pub(crate) fn spawn(cmd: CommandBuilder, cols: u16, rows: u16, slot: Arc<dyn Sen
     let (out_tx, output) = mpsc::channel(OUTPUT_SLOTS);
     let (input, in_rx) = mpsc::channel(INPUT_SLOTS);
     let (gate, held_failure) = if gated {
-        let ready = Arc::new(AtomicBool::new(false));
+        let ready = ReadySignal::new();
         reader = Box::new(Marked { inner: reader, ready: ready.clone(), tail: Vec::new() });
         let (failed, rx) = oneshot::channel();
         (Some(Gate { ready, wait: READY_WAIT, max: HELD_MAX, failed }), Some(rx))
@@ -124,17 +154,17 @@ pub(crate) fn spawn(cmd: CommandBuilder, cols: u16, rows: u16, slot: Arc<dyn Sen
 /// Leitor que acende `ready` quando a saída passa pelo `READY_MARK`, mesmo partido entre leituras.
 pub(crate) struct Marked<R> {
     pub(crate) inner: R,
-    pub(crate) ready: Arc<AtomicBool>,
+    pub(crate) ready: Arc<ReadySignal>,
     pub(crate) tail: Vec<u8>,
 }
 
 impl<R: Read> Read for Marked<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.inner.read(buf)?;
-        if n > 0 && !self.ready.load(Ordering::Relaxed) {
+        if n > 0 && !self.ready.is_ready() {
             self.tail.extend_from_slice(&buf[..n]);
             if self.tail.windows(READY_MARK.len()).any(|w| w == READY_MARK) {
-                self.ready.store(true, Ordering::Release);
+                self.ready.mark_ready();
                 self.tail = Vec::new();
             } else {
                 let keep = self.tail.len().saturating_sub(READY_MARK.len() - 1);
@@ -146,7 +176,7 @@ impl<R: Read> Read for Marked<R> {
 }
 
 pub(crate) struct Gate {
-    pub(crate) ready: Arc<AtomicBool>,
+    pub(crate) ready: Arc<ReadySignal>,
     pub(crate) wait: Duration,
     pub(crate) max: usize,
     pub(crate) failed: oneshot::Sender<&'static str>,
@@ -158,12 +188,23 @@ pub(crate) struct Gate {
 fn hold(writer: &mut impl Write, rx: &mut mpsc::Receiver<Bytes>, gate: Gate) -> bool {
     let until = Instant::now() + gate.wait;
     let mut held = Vec::new();
+    let waker = Waker::from(Arc::new(ThreadWake(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut notified = std::pin::pin!(gate.ready.notify.notified());
     let code = loop {
-        if gate.ready.load(Ordering::Acquire) {
+        if gate.ready.is_ready() {
             break None;
         }
-        match rx.try_recv() {
-            Ok(b) => {
+        // Registra o waker no `Notify` antes de rechecar `is_ready()` para não perder o sinal do leitor.
+        if notified.as_mut().poll(&mut cx).is_ready() {
+            notified.set(gate.ready.notify.notified());
+            continue;
+        }
+        if gate.ready.is_ready() {
+            break None;
+        }
+        match rx.poll_recv(&mut cx) {
+            Poll::Ready(Some(b)) => {
                 let (cpr, rest) = split_cpr(&b);
                 if !cpr.is_empty() && writer.write_all(&cpr).is_err() {
                     let _ = gate.failed.send("input_write_failed");
@@ -174,11 +215,15 @@ fn hold(writer: &mut impl Write, rx: &mut mpsc::Receiver<Bytes>, gate: Gate) -> 
                     break Some("input_held_overflow");
                 }
             }
-            Err(mpsc::error::TryRecvError::Empty) if Instant::now() >= until => break Some("ready_timeout"),
-            // ponytail: espera curta em vez de acordar pelo leitor; só dura a partida do attach.
-            Err(mpsc::error::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
+            Poll::Pending => {
+                let remaining = until.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break Some("ready_timeout");
+                }
+                std::thread::park_timeout(remaining);
+            }
             // O painel fechou: não há mais quem receba o que estava segurado.
-            Err(mpsc::error::TryRecvError::Disconnected) => return false,
+            Poll::Ready(None) => return false,
         }
     };
     let delivered = held.is_empty() || writer.write_all(&held).is_ok();
@@ -506,7 +551,7 @@ mod gate_tests {
     struct Gated {
         sink: Sink,
         tx: mpsc::Sender<Bytes>,
-        ready: Arc<AtomicBool>,
+        ready: Arc<ReadySignal>,
         failed: oneshot::Receiver<&'static str>,
         writer: std::thread::JoinHandle<()>,
     }
@@ -514,7 +559,7 @@ mod gate_tests {
     fn gated(wait: Duration, max: usize) -> Gated {
         let sink = Sink::default();
         let (tx, rx) = mpsc::channel(INPUT_SLOTS);
-        let ready = Arc::new(AtomicBool::new(false));
+        let ready = ReadySignal::new();
         let (failed_tx, failed) = oneshot::channel();
         let gate = Gate { ready: ready.clone(), wait, max, failed: failed_tx };
         let out = sink.clone();
@@ -542,7 +587,7 @@ mod gate_tests {
         }
         // A segunda resposta vem no último quadro: com ela escrita, os três já passaram pelo portão.
         assert_eq!(written(&g, "\x1b[3;7R\x1b[12;1R"), "\x1b[3;7R\x1b[12;1R", "antes do sinal só a resposta do cursor passa");
-        g.ready.store(true, Ordering::Release);
+        g.ready.mark_ready();
         g.tx.blocking_send(Bytes::from_static(b"e")).unwrap();
         drop(g.tx);
         g.writer.join().unwrap();
@@ -577,22 +622,60 @@ mod gate_tests {
 
     #[test]
     fn ready_mark_split_between_reads() {
-        let ready = Arc::new(AtomicBool::new(false));
+        let ready = ReadySignal::new();
         let chunks = [&b"\x1b[6n\x1b]0;tmux\x07\x1b[?10"[..], b"49h\x1b[H"];
         let inner = std::io::Read::chain(chunks[0], chunks[1]);
         let mut r = Marked { inner, ready: ready.clone(), tail: Vec::new() };
         let mut buf = [0u8; 64];
         let n = r.read(&mut buf).unwrap();
         assert_eq!(n, chunks[0].len());
-        assert!(!ready.load(Ordering::Acquire), "o preâmbulo do conhost não é o sinal");
+        assert!(!ready.is_ready(), "o preâmbulo do conhost não é o sinal");
         let n = r.read(&mut buf).unwrap();
         assert_eq!(n, chunks[1].len());
         assert_eq!(&buf[..n], chunks[1]);
-        assert!(ready.load(Ordering::Acquire));
+        assert!(ready.is_ready());
     }
 
     #[test]
     fn cpr_split() {
         assert_eq!(split_cpr(b"a\x1b[1;1Rb\x1b[;1R\x1b[2;3"), (b"\x1b[1;1R".to_vec(), b"ab\x1b[;1R\x1b[2;3".to_vec()));
+    }
+
+    #[test]
+    fn ready_signal_wakes_hold_without_waiting_for_deadline() {
+        struct NotifySink {
+            buf: Arc<Mutex<Vec<u8>>>,
+            written_tx: std::sync::mpsc::Sender<Vec<u8>>,
+        }
+        impl Write for NotifySink {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.buf.lock().unwrap().extend_from_slice(b);
+                let _ = self.written_tx.send(b.to_vec());
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+
+        let buf = Arc::new(Mutex::new(Vec::new()));
+        let (written_tx, written_rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel(INPUT_SLOTS);
+        let ready = ReadySignal::new();
+        let (failed_tx, mut failed) = oneshot::channel();
+        let gate = Gate { ready: ready.clone(), wait: Duration::from_secs(30), max: HELD_MAX, failed: failed_tx };
+        let sink = NotifySink { buf: buf.clone(), written_tx };
+        let writer = std::thread::spawn(move || write_loop(sink, rx, Some(gate)));
+
+        // Envia resposta CPR (passa direto) seguida de tecla segurada; ao receber a CPR, sabemos
+        // que `hold` já processou a fila e está estacionado em `park_timeout`.
+        tx.blocking_send(Bytes::from_static(b"held\x1b[1;1R")).unwrap();
+        assert_eq!(written_rx.recv_timeout(Duration::from_secs(5)).unwrap(), b"\x1b[1;1R");
+
+        // Aciona o sinal de pronto: `hold` deve acordar por `Notify`/`unpark` e entregar `held`.
+        ready.mark_ready();
+        assert_eq!(written_rx.recv_timeout(Duration::from_secs(5)).unwrap(), b"held");
+        drop(tx);
+        writer.join().unwrap();
+        assert!(failed.try_recv().is_err());
+        assert_eq!(buf.lock().unwrap().as_slice(), b"\x1b[1;1Rheld");
     }
 }

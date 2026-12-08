@@ -105,6 +105,10 @@ impl Service {
         self.run(&argv, &self.root, seconds)
     }
     pub fn run(&self, args: &[String], cwd: &Path, seconds: u64) -> Result<ProcessOutput, String> {
+        self.run_raw(args, cwd, seconds).map_err(|error| error.to_string())
+    }
+    /// O `run` com o erro do processo inteiro: o prazo estourado traz a saída que chegou até ele.
+    pub fn run_raw(&self, args: &[String], cwd: &Path, seconds: u64) -> Result<ProcessOutput, crate::update::process::ProcessError> {
         let state = self.state();
         run_with_env(
             args,
@@ -117,7 +121,6 @@ impl Service {
                 }
             },
         )
-        .map_err(|error| error.to_string())
     }
     pub fn preflight(&self) -> Result<Value, String> {
         let missing = ["git", "node", "npm"]
