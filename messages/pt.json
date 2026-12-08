@@ -14177,7 +14177,7 @@
   "company_photo_hint": "PNG, JPEG ou WebP. O app reduz para 128 px antes de enviar.",
   "company_photo_saved": "Foto atualizada.",
   "company_photo_removed": "Foto removida.",
-  "company_photo_too_big": "Imagem grande demais: mesmo reduzida, passou de 64 KiB.",
+  "company_photo_too_big": "Imagem grande demais: mesmo reduzida, passou de 128 KiB.",
   "company_photo_bad_type": "O servidor recusou o tipo da imagem. Use PNG, JPEG ou WebP.",
   "company_photo_unreadable": "Não deu para abrir essa imagem.",
   "company_members_title": "Colegas ({n})",

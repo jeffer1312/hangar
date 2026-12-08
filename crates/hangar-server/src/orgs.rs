@@ -36,8 +36,8 @@ use crate::share::pair_routes::{
 use crate::share::store::{Kind, ShareStore};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// O mesmo teto de corpo do Connect para a foto (imagem de 64 KiB em base64 mais o JSON).
-const AVATAR_BODY_MAX: usize = 96 * 1024;
+/// O mesmo teto de corpo do Connect para a foto (imagem de 128 KiB em base64 mais o JSON).
+const AVATAR_BODY_MAX: usize = 192 * 1024;
 
 type St = State<Arc<OrgState>>;
 

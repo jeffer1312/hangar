@@ -121,9 +121,9 @@ export function updateOrgProfile(server: Server, displayName: string | null): Pr
 
 export const ORG_AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
 export type OrgAvatarType = (typeof ORG_AVATAR_TYPES)[number];
-/** Lado da miniatura que o app envia; o Connect guarda até 64 KiB. */
+/** Lado da miniatura que o app envia; o Connect guarda até 128 KiB. */
 export const ORG_AVATAR_SIDE = 128;
-export const ORG_AVATAR_MAX_BYTES = 64 * 1024;
+export const ORG_AVATAR_MAX_BYTES = 128 * 1024;
 
 export interface OrgAvatar {
   content_type: string;

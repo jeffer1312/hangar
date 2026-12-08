@@ -68,9 +68,9 @@ describe('company helpers', () => {
     expect(orgAvatarPayload(`${data.slice(0, 20)}\n${data.slice(20)}`)).toEqual({ contentType: 'image/jpeg', dataBase64: data });
   });
 
-  it('photo above 64 KiB is refused in the app, exactly 64 KiB goes', () => {
-    expect(orgAvatarPayload(b64(PNG, 64 * 1024))).toEqual({ contentType: 'image/png', dataBase64: b64(PNG, 64 * 1024) });
-    expect(orgAvatarPayload(b64(PNG, 64 * 1024 + 1))).toBe('too_big');
+  it('photo above 128 KiB is refused in the app, exactly 128 KiB goes', () => {
+    expect(orgAvatarPayload(b64(PNG, 128 * 1024))).toEqual({ contentType: 'image/png', dataBase64: b64(PNG, 128 * 1024) });
+    expect(orgAvatarPayload(b64(PNG, 128 * 1024 + 1))).toBe('too_big');
   });
 
   it('photo in another format or empty is unreadable, never sent with a guessed type', () => {

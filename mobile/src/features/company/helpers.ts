@@ -66,7 +66,7 @@ export function orgAvatarTypeFromBytes(head: readonly number[]): OrgAvatarType |
 }
 
 /** A miniatura lida do disco pronta para `uploadOrgAvatar`: base64 sem `data:`, tipo pelos bytes (o cache do
- *  expo-image escolhe o formato) e recusa acima de 64 KiB antes de mandar. */
+ *  expo-image escolhe o formato) e recusa acima de 128 KiB antes de mandar. */
 export function orgAvatarPayload(base64: string): OrgAvatarPayload | 'too_big' | 'unreadable' {
   const data = base64.replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
   // Os 16 primeiros caracteres (12 bytes) bastam para reconhecer o tipo.

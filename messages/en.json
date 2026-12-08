@@ -14177,7 +14177,7 @@
   "company_photo_hint": "PNG, JPEG or WebP. The app shrinks it to 128 px before sending.",
   "company_photo_saved": "Photo updated.",
   "company_photo_removed": "Photo removed.",
-  "company_photo_too_big": "Image too large: even shrunk, it is over 64 KiB.",
+  "company_photo_too_big": "Image too large: even shrunk, it is over 128 KiB.",
   "company_photo_bad_type": "The server refused the image type. Use PNG, JPEG or WebP.",
   "company_photo_unreadable": "Couldn't open that image.",
   "company_members_title": "Teammates ({n})",

@@ -5,9 +5,9 @@ use super::*;
 use std::time::{Duration, Instant};
 use crate::api::orgs::{OrgMember, OrgSummary};
 
-/// Lado da miniatura enviada; o Connect guarda até 64 KiB.
+/// Lado da miniatura enviada; o Connect guarda até 128 KiB.
 pub(super) const UPLOAD_SIDE: u32 = 128;
-pub(super) const UPLOAD_MAX_BYTES: usize = 64 * 1024;
+pub(super) const UPLOAD_MAX_BYTES: usize = 128 * 1024;
 /// Arquivo escolhido acima disso nem é lido: nenhuma foto de perfil precisa tanto.
 pub(super) const PICK_MAX_BYTES: u64 = 40 * 1024 * 1024;
 /// Lado decodificado para desenhar: o dobro do maior círculo, para tela densa.
