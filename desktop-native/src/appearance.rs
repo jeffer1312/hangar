@@ -234,17 +234,35 @@ impl Default for ModeColors {
 pub struct CentralWidgets {
     pub quotas: bool,
     pub machine: bool,
+    pub attention_inbox: bool,
     pub usage: bool,
+    pub usage_breakdown: bool,
+    pub git_worktrees: bool,
+    pub docker_ports: bool,
+    pub ci_pipelines: bool,
     pub fleet: bool,
     pub scheduled: bool,
+    pub github_trending: bool,
+    pub github_activity: bool,
+    pub gitlab_activity: bool,
+    pub kubernetes: bool,
 }
 
 const CENTRAL_WIDGETS_DEFAULT: CentralWidgets = CentralWidgets {
     quotas: true,
     machine: true,
+    attention_inbox: true,
     usage: true,
+    usage_breakdown: true,
+    git_worktrees: true,
+    docker_ports: true,
+    ci_pipelines: true,
     fleet: true,
     scheduled: true,
+    github_trending: true,
+    github_activity: true,
+    gitlab_activity: true,
+    kubernetes: true,
 };
 
 impl Default for CentralWidgets {

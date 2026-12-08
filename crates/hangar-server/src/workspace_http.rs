@@ -6,6 +6,7 @@ use crate::orchestration::{body, codec};
 
 pub(crate) const ROUTES: &[(&str, &str)] = &[
     ("/api/fs/roots","GET"), ("/api/fs/scan","GET"), ("/api/fs/mkdir","POST"),
+    ("/api/fs/read","GET"), ("/api/fs/list","GET"), ("/api/fs/status","GET"),
     ("/api/fs/branches","GET"), ("/api/fs/git","GET"), ("/api/fs/git/fetch","POST"),
     ("/api/fs/git/pull","POST"), ("/api/fs/git/switch","POST"), ("/api/fs/git/branch","POST"),
     ("/api/sessions/{name}/branches","GET"), ("/api/sessions/{name}/checkout","POST"),
@@ -167,6 +168,7 @@ pub(crate) fn query(tail: &str, method: &Method, raw: Option<&str>) -> Result<Ha
     let required = match tail {
         "files/read" | "file" => Some("path"), "file/text" if *method == Method::GET => Some("path"),
         "files/search" => Some("q"),
+        "/api/fs/read" => Some("path"),
         "/api/fs/scan" | "/api/fs/branches" | "/api/fs/git" => Some("root"),
         t if t.starts_with("git/commit/") && t.ends_with("/diff") => Some("path"), _ => None,
     };
@@ -177,7 +179,13 @@ pub(crate) fn query(tail: &str, method: &Method, raw: Option<&str>) -> Result<Ha
             None => errors.push(error("int_parsing",json!(["query","n"]),&json!(raw),None)),
         }
     } }
-    let bools: &[&str] = match tail { "files/list" => &["so_modificados"], "file" => &["download"], _ => &[] };
+    let bools: &[&str] = match tail {
+        "files/list" => &["so_modificados"],
+        "file" => &["download"],
+        "/api/fs/list" => &["include_hidden"],
+        "/api/fs/status" => &["include_ports"],
+        _ => &[],
+    };
     for key in bools { if let Some(raw) = q.get(*key) { match crate::value_coercion::boolean(&json!(raw)) {
         Some(value) => { q.insert((*key).into(), value.to_string()); }
         None => errors.push(error("bool_parsing",json!(["query",key]),&json!(raw),None)),

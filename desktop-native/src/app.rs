@@ -2562,7 +2562,12 @@ impl Hangar {
                     }
                     self.remote_changed(&key, window, cx);
                     if changed {
-                        self.notify_areas(panes::AreaSet::NAV, cx);
+                        let areas = if self.new_chat_screen() && self.central_enabled() {
+                            panes::AreaSet::NAV | panes::AreaSet::BOTTOM
+                        } else {
+                            panes::AreaSet::NAV
+                        };
+                        self.notify_areas(areas, cx);
                     }
                     // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção.
                     self.forget_closed(&key, &gone, cx);
@@ -2625,7 +2630,12 @@ impl Hangar {
                 self.receive_mentions(seq, result, cx);
             }
             Payload::Sessions(Ok(sessions)) => {
-                notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
+                // A Central (Beta) desenha a caixa de atenção na área de baixo com esta mesma lista.
+                notify_areas = Some(if self.new_chat_screen() && self.central_enabled() {
+                    panes::AreaSet::NAV | panes::AreaSet::TOP | panes::AreaSet::BOTTOM
+                } else {
+                    panes::AreaSet::NAV | panes::AreaSet::TOP
+                });
                 let selected_before = self.selected.clone();
                 self.list_error = None;
                 self.list_down_since = None;
@@ -2811,6 +2821,8 @@ impl Hangar {
                                 // Se a sessão aberta mudou (pré-thread, estado/problema, contadores Git, conta, rótulo), invalida todas as áreas.
                                 if self.selected != selected_before {
                                     notify_areas = None;
+                                } else if changed && self.new_chat_screen() && self.central_enabled() {
+                                    notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::BOTTOM);
                                 }
                                 true
                             }
@@ -11374,8 +11386,9 @@ impl Render for Hangar {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.plugin_expanded_key(event, window, cx) { cx.stop_propagation(); }
             }))
-            // Sessão solta fora da lista: nada acontece, só termina o arrasto.
+            // Sessão ou cartão da Central soltos fora da lista: nada acontece, só termina o arrasto.
             .on_drop(cx.listener(|this, _: &grouping::SessionDrag, _, cx| this.end_session_drag(cx)))
+            .on_drop(cx.listener(|this, _: &central::CentralCardDrag, _, cx| this.end_central_drag(cx)))
             .bg(if !chat_background { theme::window_fill() }
                 else if cutout { transparent_black().into() }
                 else { theme::background().alpha(1.).into() })

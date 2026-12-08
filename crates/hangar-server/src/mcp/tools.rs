@@ -592,7 +592,7 @@ struct HtmlRender { title: String, html: Option<String>, url: Option<String>, he
 struct Browser { verbo: String, args: Option<Value>, aba: Option<i64>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
-struct VisualCheck { state: String, url: Option<String>, #[serde(default)] sessao: String }
+struct VisualCheck { state: String, url: Option<String>, #[serde(default)] wait_for: Option<String>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
 struct Batch { #[serde(deserialize_with = "steps")] passos: Vec<Map<String, Value>>, #[serde(default)] sessao: String }
@@ -845,6 +845,9 @@ impl Tools {
             "machines" => match args(name, raw) { Ok(a) => self.machines(headers, a).await, Err(e) => Err(e) },
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
             "session_read" => match args(name, raw) { Ok(a) => super::fleet::session_read(self, headers, a).await, Err(e) => Err(e) },
+            "remote_read" => match args(name, raw) { Ok(a) => super::remote_fs::remote_read(self, headers, a).await, Err(e) => Err(e) },
+            "remote_list" => match args(name, raw) { Ok(a) => super::remote_fs::remote_list(self, headers, a).await, Err(e) => Err(e) },
+            "remote_status" => match args(name, raw) { Ok(a) => super::remote_fs::remote_status(self, headers, a).await, Err(e) => Err(e) },
             "send" => match args(name, raw) { Ok(a) => self.send(headers, a).await, Err(e) => Err(e) },
             "group" => match args(name, raw) { Ok(a) => self.group(headers, a).await, Err(e) => Err(e) },
             "pair" => match args(name, raw) { Ok(a) => self.pair(headers, a).await, Err(e) => Err(e) },
@@ -2245,6 +2248,7 @@ impl Tools {
     async fn visual_check(&self, headers: &HeaderMap, a: VisualCheck) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
         let url = a.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        let wait_for = a.wait_for.as_deref().map(str::trim).filter(|s| !s.is_empty());
         match a.state.as_str() {
             "before" => {
                 // Sem navegador nesta sessão, abre na `url` pelo mesmo caminho do `browser_open`.
@@ -2255,7 +2259,7 @@ impl Tools {
                 }
                 let lock = self.nav_lock(&me);
                 let _held = lock.lock().await;
-                let page = self.st.visual.before(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, None).await?
+                let page = self.st.visual.before_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, wait_for, None).await?
                     .ok_or("nenhuma página para fotografar")?;
                 let mut result = text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after."));
                 result.structured_content = Some(json!({"page": page}));
@@ -2265,8 +2269,15 @@ impl Tools {
                 let pairs = {
                     let lock = self.nav_lock(&me);
                     let _held = lock.lock().await;
-                    self.st.visual.after(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, url).await
+                    self.st.visual.after_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, url, wait_for).await
                 };
+                if pairs.is_empty() {
+                    return Err("não há print de antes desta tela: chame visual_check com state before, antes da mudança".into());
+                }
+                if pairs.iter().all(Result::is_err) {
+                    let errors: Vec<&str> = pairs.iter().filter_map(|r| r.as_ref().err().map(String::as_str)).collect();
+                    return Err(errors.join("; "));
+                }
                 let report = self.st.visual.report(&me, &pairs)
                     .ok_or("não há print de antes desta tela: chame visual_check com state before, antes da mudança")?;
                 let mut blocks = vec![ContentBlock::text(report.clone())];
@@ -2647,10 +2658,11 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 30] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 33] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
-            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "fleet_search", "session_read"];
+            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "fleet_search", "session_read",
+            "remote_read", "remote_list", "remote_status"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
         }

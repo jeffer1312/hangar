@@ -176,6 +176,7 @@ pub struct AppState {
     pub ticket_actions: std::sync::OnceLock<Arc<hangar_ticket_actions::Engine>>,
     /// WhatsApp: leitura e envio de rascunho aprovado (`hangar-whatsapp`); nasce com o roteador, pela pasta pessoal das contas.
     pub whatsapp: std::sync::OnceLock<Arc<hangar_whatsapp::WhatsApp>>,
+    pub central_widgets: std::sync::OnceLock<Arc<crate::central::CentralWidgetService>>,
     /// Continuar sozinho depois de parada passageira: a agenda e o registro, ligados na subida com o runtime.
     pub auto_continue: std::sync::OnceLock<Arc<crate::auto_continue::AutoContinue>>,
     /// Tela Status: hub do retrato e amostrador do processo; o teste troca a coleta.
@@ -376,6 +377,7 @@ impl AppState {
             mission_notify,
             ticket_actions: Default::default(),
             whatsapp: Default::default(),
+            central_widgets: Default::default(),
             auto_continue: Default::default(),
             status: Arc::default(),
             work_review,
@@ -1263,6 +1265,44 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(hangar_shortcut_transfer::router(state.edge(), state.shortcut_host()))
         // Conectores: só o dono, nunca repassados (o Python não tem as rotas).
         .merge(hangar_connectors::http::router(state.edge(), state.connectors.clone()))
+        // Widgets da Central (Beta): cache/TTL sob demanda, só o dono.
+        .merge(crate::central::router(
+            state.edge(),
+            state
+                .central_widgets
+                .get_or_init(|| {
+                    let weak = Arc::downgrade(&state);
+                    let repo_paths: crate::central::RepoPathsFn = Arc::new(move || {
+                        let weak = weak.clone();
+                        Box::pin(async move {
+                            let st = weak.upgrade()?;
+                            let ctx = crate::worktree_context::load(st).await.ok()?;
+                            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+                            let mut push = |raw: &str| {
+                                if !raw.is_empty() {
+                                    dirs.push(std::path::PathBuf::from(raw));
+                                }
+                            };
+                            for s in &ctx.sessions {
+                                if let Some(p) = s.worktree_path.as_deref() { push(p); }
+                                if let Some(p) = s.git_cwd.as_deref() { push(p); }
+                                if let Some(p) = s.cwd.as_deref() { push(p); }
+                            }
+                            for cwd in &ctx.cwds {
+                                push(cwd);
+                            }
+                            Some(dirs)
+                        })
+                    });
+                    crate::central::CentralWidgetService::new_with_repo_paths(
+                        state.hangar_dir.clone(),
+                        state.accounts.env.home.clone(),
+                        state.connectors.clone(),
+                        Some(repo_paths),
+                    )
+                })
+                .clone(),
+        ))
         .merge(hangar_mission::http::router(state.edge(), state.mission.clone(), state.mission_notify.clone()))
         .merge(hangar_ticket_actions::http::router(state.edge(),
             state.ticket_actions.get_or_init(|| hangar_ticket_actions::Engine::new(hangar_ticket_actions::Ledger::new(state.hangar_dir.join("ticket-actions")),

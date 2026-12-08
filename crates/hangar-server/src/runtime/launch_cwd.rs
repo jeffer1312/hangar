@@ -160,7 +160,7 @@ mod tests {
         spec(home.path(), &gone, &missing, json!({"branch": "PM-5", "new_branch": true, "base": null, "path": missing}));
         assert_eq!(record::fill_worktree_origins(home.path()), 1);
         let origin = |key: &str| record::read(home.path(), key).unwrap().unwrap().worktree.unwrap().origin;
-        assert_eq!(origin(&alive).as_deref(), main.to_str());
+        assert_eq!(origin(&alive).as_deref().map(Path::new), Some(main.as_path()));
         assert_eq!(origin(&gone), None);
     }
 

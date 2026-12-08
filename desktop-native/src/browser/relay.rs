@@ -1,30 +1,45 @@
 //! Tela remota do navegador no celular, servida pelo app nativo: o backend (`navsock.py`) abre `GET /cdp` como
 //! abriria a porta de depuração do Electron, e aqui só passa a lista fechada de comandos que ele usa. Sem porta de
 //! depuração, nada além disso chega ao WebView2.
-use std::{sync::atomic::{AtomicU64, Ordering}, time::Duration};
+use std::{collections::VecDeque, sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}}, time::Duration};
 
 use futures::channel::oneshot;
 use serde_json::{Value, json};
-use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpStream};
+use tokio::{io::{AsyncRead, AsyncWrite}, net::TcpStream, sync::Notify};
 
 use super::server::{Request, respond};
 use crate::ws::{self, Error};
 
 /// O que o `navsock` manda. Fica de fora o que lê a página (`Runtime.evaluate`) e a emulação, que é do controlador.
-pub const RELAYED: [&str; 8] = [
+pub const RELAYED: [&str; 14] = [
     "Page.enable",
     "Page.startScreencast",
     "Page.stopScreencast",
     "Page.screencastFrameAck",
     "Page.captureScreenshot",
+    "Page.navigate",
+    "Page.getFrameTree",
+    "Page.getNavigationHistory",
+    "Page.navigateToHistoryEntry",
+    "Page.reload",
+    "Page.stopLoading",
     "Input.dispatchMouseEvent",
     "Input.insertText",
     "Input.dispatchKeyEvent",
 ];
 /// Eventos que o espectador recebe.
-pub const WATCHED: [&str; 2] = ["Page.screencastFrame", "Page.frameNavigated"];
+pub const WATCHED: [&str; 5] = [
+    "Page.screencastFrame",
+    "Page.frameNavigated",
+    "Page.navigatedWithinDocument",
+    "Page.frameStartedLoading",
+    "Page.frameStoppedLoading",
+];
 /// Quadros esperando a escrita no socket; o mais velho sai quando chega um novo.
 const QUEUE: usize = 4;
+/// Fila dedicada a eventos de controle/navegação (`Page.frameNavigated`, `Detached`, etc.), separada dos quadros para
+/// que rajadas de screencast nunca descartem troca de URL ou fechamento.
+const CONTROL_QUEUE: usize = 64;
 /// O `Page.captureScreenshot` do `navsock` espera 20 s; a resposta daqui não pode desistir antes dele.
 const REPLY_SECS: u64 = 25;
 /// `reason` do `Inspector.detached` quando outro aparelho assume; o `navsock` o traduz para a tela.
@@ -40,19 +55,160 @@ pub enum ViewerEvent {
     Detached(&'static str),
 }
 
+/// Fila FIFO de eventos de controle/navegação com prioridade de descarte: preserva estritamente a ordem relativa
+/// entre `Page.frameNavigated`, `"hangar-tab"`, `Page.navigatedWithinDocument` e carregamento, mas em caso de estouro
+/// descarta primeiro eventos não prioritários (subframes/loading) antes de tocar navegações do quadro principal;
+/// `detached` fica em slot próprio e nunca sofre evicção.
+struct ControlQueue {
+    events: VecDeque<(bool, String)>,
+    detached: Option<&'static str>,
+    closed: bool,
+}
+
+struct ControlChannel {
+    queue: Mutex<ControlQueue>,
+    notify: Notify,
+}
+
+impl ControlChannel {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(ControlQueue { events: VecDeque::new(), detached: None, closed: false }),
+            notify: Notify::new(),
+        })
+    }
+
+    fn push(&self, priority: bool, text: String) {
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if q.closed { return; }
+        if q.events.len() >= CONTROL_QUEUE {
+            if let Some(ix) = q.events.iter().position(|(p, _)| !*p) {
+                q.events.remove(ix);
+            } else {
+                q.events.pop_front();
+            }
+        }
+        q.events.push_back((priority, text));
+        drop(q);
+        self.notify.notify_one();
+    }
+
+    fn detach(&self, reason: &'static str) {
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.detached.get_or_insert(reason);
+        q.closed = true;
+        drop(q);
+        self.notify.notify_waiters();
+    }
+
+    fn close(&self) {
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.closed = true;
+        drop(q);
+        self.notify.notify_waiters();
+    }
+
+    fn try_pop(&self) -> Result<ViewerEvent, async_channel::TryRecvError> {
+        let mut q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, text)) = q.events.pop_front() {
+            return Ok(ViewerEvent::Cdp { text, frame: None });
+        }
+        if let Some(reason) = q.detached.take() {
+            return Ok(ViewerEvent::Detached(reason));
+        }
+        if q.closed { Err(async_channel::TryRecvError::Closed) } else { Err(async_channel::TryRecvError::Empty) }
+    }
+
+    async fn recv(&self) -> Result<ViewerEvent, ()> {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.try_pop() {
+                Ok(ev) => return Ok(ev),
+                Err(async_channel::TryRecvError::Closed) => return Err(()),
+                Err(async_channel::TryRecvError::Empty) => notified.await,
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn is_closed(&self) -> bool {
+        let q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.closed && q.events.is_empty() && q.detached.is_none()
+    }
+
+    #[cfg(test)]
+    fn is_empty(&self) -> bool {
+        let q = self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        q.events.is_empty() && q.detached.is_none()
+    }
+}
+
 /// Quem está olhando a tela remota de um navegador. Só um por vez: o WebView2 tem uma sessão CDP só.
 pub struct Viewer {
     pub id: u64,
-    pub events: async_channel::Sender<ViewerEvent>,
+    /// Fila curta dos quadros de screencast (`force_send` descarta o mais velho e devolve o `sessionId` para ack).
+    pub frames: async_channel::Sender<ViewerEvent>,
+    /// Fila FIFO única de controle/navegação com descarte prioritário de subframes/loading e slot imune para `Detached`.
+    control: Arc<ControlChannel>,
+}
+
+impl Drop for Viewer {
+    fn drop(&mut self) { self.control.close(); }
+}
+
+/// Lado leitor das filas de um `Viewer` (controle em ordem FIFO com prioridade sobre quadros).
+pub struct ViewerStream {
+    pub frames: async_channel::Receiver<ViewerEvent>,
+    control: Arc<ControlChannel>,
+}
+
+impl ViewerStream {
+    #[cfg(test)]
+    pub fn try_recv(&self) -> Result<ViewerEvent, async_channel::TryRecvError> {
+        match self.control.try_pop() {
+            Ok(ev) => Ok(ev),
+            Err(_) => self.frames.try_recv(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_closed(&self) -> bool { self.control.is_closed() && self.frames.is_closed() }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool { self.control.is_empty() && self.frames.is_empty() }
 }
 
 impl Viewer {
-    /// Entrega um evento. Devolve o `sessionId` do quadro que ficou sem entrega (o descartado, ou o próprio sem
-    /// ninguém para ler): ele precisa de ack aqui, senão o Chromium para de mandar quadros esperando.
-    pub fn deliver(&self, method: &str, params: &Value) -> Option<i64> { deliver(&self.events, method, params) }
+    pub fn pair(id: u64) -> (Self, ViewerStream) { Self::pair_with_cap(id, QUEUE) }
+
+    fn pair_with_cap(id: u64, frame_cap: usize) -> (Self, ViewerStream) {
+        let (frames, frames_rx) = async_channel::bounded(frame_cap);
+        let control = ControlChannel::new();
+        (Self { id, frames, control: control.clone() }, ViewerStream { frames: frames_rx, control })
+    }
+
+    /// Entrega um evento. Quadros vão para `frames` (devolvendo o `sessionId` descartado para ack);
+    /// eventos de navegação e controle mantêm ordem FIFO estrita em `control`, preservando navegações do quadro
+    /// principal (`Page.frameNavigated` sem `parentId` e `Page.navigatedWithinDocument`) em caso de estouro.
+    pub fn deliver(&self, method: &str, params: &Value) -> Option<i64> {
+        if method == "Page.screencastFrame" {
+            deliver(&self.frames, method, params)
+        } else {
+            let text = json!({"method": method, "params": params}).to_string();
+            let is_main_nav = (method == "Page.frameNavigated"
+                && params["frame"]["parentId"].as_str().is_none_or(str::is_empty)
+                && params["frame"]["parentId"].as_i64().is_none()
+                && !params["frame"]["parentId"].as_bool().unwrap_or(false))
+                || method == "Page.navigatedWithinDocument";
+            self.control.push(is_main_nav, text);
+            None
+        }
+    }
 
     /// Avisa o motivo e solta o canal; a tarefa do socket fecha depois de escrever o aviso.
-    pub fn detach(self, reason: &'static str) { let _ = self.events.force_send(ViewerEvent::Detached(reason)); }
+    pub fn detach(self, reason: &'static str) { self.control.detach(reason); }
 }
 
 /// `Viewer::deliver` para quem só tem o canal (a thread do pipe no Linux).
@@ -89,9 +245,9 @@ pub fn navigated(url: &str) -> Value { json!({"frame": {"id": "hangar-tab", "url
 /// `GET /cdp` com token já conferido: registra o espectador, completa o upgrade e repassa até alguém fechar.
 pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: async_channel::Sender<Request>) {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let (events, received) = async_channel::bounded(QUEUE);
+    let (viewer, received) = Viewer::pair(id);
     let (tx, rx) = oneshot::channel();
-    if requests.send(Request::Watch { key: key.clone(), viewer: Viewer { id, events }, reply: tx }).await.is_err() {
+    if requests.send(Request::Watch { key: key.clone(), viewer, reply: tx }).await.is_err() {
         return respond(&mut stream, 500, "erro: o app nativo esta fechando").await;
     }
     match tokio::time::timeout(Duration::from_secs(10), rx).await {
@@ -109,7 +265,7 @@ pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: a
 }
 
 /// Laço do socket: comandos do backend para a interface, respostas e eventos de volta.
-async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, events: async_channel::Receiver<ViewerEvent>,
+async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, events: ViewerStream,
     requests: &async_channel::Sender<Request>) -> Result<(), Error> {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let (answer, answers) = async_channel::unbounded::<String>();
@@ -121,8 +277,9 @@ async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, eve
             tokio::pin!(next);
             loop {
                 tokio::select! {
+                    biased;
                     frame = &mut next => break frame?,
-                    event = events.recv() => {
+                    event = events.control.recv() => {
                         let reason = match event {
                             Ok(ViewerEvent::Cdp { text, .. }) => { ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?; continue; }
                             Ok(ViewerEvent::Detached(reason)) => reason,
@@ -133,6 +290,9 @@ async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, eve
                         return ws::write_server_frame(&mut writer, 8, &1000u16.to_be_bytes()).await;
                     }
                     Ok(text) = answers.recv() => ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?,
+                    Ok(ViewerEvent::Cdp { text, .. }) = events.frames.recv() => {
+                        ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?;
+                    }
                 }
             }
         };
@@ -157,6 +317,20 @@ async fn call(bytes: &[u8], key: &str, requests: &async_channel::Sender<Request>
     let method = v["method"].as_str().unwrap_or_default().to_owned();
     if !RELAYED.contains(&method.as_str()) { return error(format!("{method} fora do repasse do app nativo")); }
     let params = if v["params"].is_object() { v["params"].clone() } else { json!({}) };
+    if method == "Page.navigate" {
+        let valid_url = params["url"].as_str().is_some_and(|raw| {
+            !raw.chars().any(char::is_control)
+                && url::Url::parse(raw).ok().is_some_and(|u| {
+                    matches!(u.scheme(), "http" | "https")
+                        && u.host_str().is_some()
+                        && u.username().is_empty()
+                        && u.password().is_none()
+                })
+        });
+        if !valid_url {
+            return error("Page.navigate aceita apenas endereços http:// ou https://".into());
+        }
+    }
     let (tx, rx) = oneshot::channel();
     if requests.send(Request::Cdp { key: key.to_owned(), method, params, reply: tx }).await.is_err() {
         return error("o app nativo esta fechando".into());
@@ -221,14 +395,23 @@ mod tests {
 
     #[test]
     fn displaced_frame_is_handed_back_for_ack() {
-        let (events, received) = async_channel::bounded(1);
-        let viewer = Viewer { id: 1, events };
+        let (viewer, received) = Viewer::pair_with_cap(1, 1);
         assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 7})), None);
-        // Fila cheia: o quadro 7 sai, e quem chamou confirma o 7.
+        // Fila de quadros cheia: o quadro 7 sai, e quem chamou confirma o 7.
         assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 8})), Some(7));
-        assert_eq!(viewer.deliver("Page.frameNavigated", &json!({"frame": {}})), Some(8));
+        // Evento de navegação principal + SPA mantêm ordem FIFO estrita e sobrevivem a rajada de >64 eventos de iframes.
+        assert_eq!(viewer.deliver("Page.frameNavigated", &json!({"frame": {"url": "http://a.test/login"}})), None);
+        assert_eq!(viewer.deliver("Page.navigatedWithinDocument", &json!({"frameId": "main", "url": "http://a.test/dashboard"})), None);
+        assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 9})), Some(8));
+        for i in 0..80 {
+            assert_eq!(viewer.deliver("Page.frameNavigated", &json!({"frame": {"id": format!("sub-{i}"), "parentId": "main", "url": "http://iframe.test/"}})), None);
+            assert_eq!(viewer.deliver("Page.frameStartedLoading", &json!({"frameId": format!("sub-{i}")})), None);
+        }
+        assert!(matches!(received.control.try_pop(), Ok(ViewerEvent::Cdp { ref text, frame: None }) if text.contains("http://a.test/login")));
+        assert!(matches!(received.control.try_pop(), Ok(ViewerEvent::Cdp { ref text, frame: None }) if text.contains("http://a.test/dashboard")));
+        assert!(matches!(received.frames.try_recv(), Ok(ViewerEvent::Cdp { frame: Some(9), .. })));
         drop(received);
-        assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 9})), Some(9));
+        assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 10})), Some(10));
         assert_eq!(viewer.deliver("Page.frameNavigated", &json!({})), None);
     }
 
@@ -236,8 +419,7 @@ mod tests {
     async fn relays_allowed_refuses_others_and_closes_with_reason() {
         let (mut client, mut server) = tokio::io::duplex(64 * 1024);
         let (requests, ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded(QUEUE);
-        let viewer = Viewer { id: 1, events };
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "s::a", received, &requests).await });
 
         client.write_all(&client_text(r#"{"id":1,"method":"Runtime.evaluate","params":{}}"#)).await.unwrap();
@@ -266,9 +448,9 @@ mod tests {
     async fn dropped_viewer_reads_as_closed_target() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let (requests, _ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded::<ViewerEvent>(QUEUE);
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "s::a", received, &requests).await });
-        drop(events);
+        drop(viewer);
         assert_eq!(server_text(&mut client).await.1["params"]["reason"], CLOSED);
         assert_eq!(server_text(&mut client).await.0, 8);
         assert!(relay.await.unwrap().is_ok());
@@ -282,7 +464,7 @@ mod tests {
     async fn every_remote_command_crosses_the_pump_and_other_methods_do_not() {
         let (mut client, mut server) = tokio::io::duplex(64 * 1024);
         let (requests, ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded(QUEUE);
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "proof::native", received, &requests).await });
         let allowed = [
             ("Page.enable", json!({})),
@@ -290,6 +472,12 @@ mod tests {
             ("Page.stopScreencast", json!({})),
             ("Page.screencastFrameAck", json!({"sessionId": 1})),
             ("Page.captureScreenshot", json!({"format": "jpeg", "quality": 55})),
+            ("Page.navigate", json!({"url": "http://localhost:3000/convenios"})),
+            ("Page.getFrameTree", json!({})),
+            ("Page.getNavigationHistory", json!({})),
+            ("Page.navigateToHistoryEntry", json!({"entryId": 2})),
+            ("Page.reload", json!({})),
+            ("Page.stopLoading", json!({})),
             ("Input.dispatchMouseEvent", json!({"type": "mousePressed", "x": 400, "y": 300, "button": "left", "clickCount": 1})),
             ("Input.insertText", json!({"text": "ação 🎯"})),
             ("Input.dispatchKeyEvent", json!({"type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8, "modifiers": 0})),
@@ -303,7 +491,14 @@ mod tests {
             reply.send(Ok(json!({"accepted": id}))).unwrap();
             assert_eq!(bounded_text(&mut client).await.1, json!({"id": id, "result": {"accepted": id}}));
         }
-        for method in ["Runtime.evaluate", "Emulation.setDeviceMetricsOverride", "Page.navigate", "Browser.close", "Target.attachToTarget", ""] {
+        for bad_url in ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,hi", "http://user:pass@example.test/", ""] {
+            client.write_all(&client_text(&json!({"id": 98, "method": "Page.navigate", "params": {"url": bad_url}}).to_string())).await.unwrap();
+            let refused = bounded_text(&mut client).await.1;
+            assert_eq!(refused["id"], json!(98));
+            assert_eq!(refused["error"]["code"], json!(-32601));
+            assert!(ui.is_empty());
+        }
+        for method in ["Runtime.evaluate", "Emulation.setDeviceMetricsOverride", "Browser.close", "Target.attachToTarget", ""] {
             client.write_all(&client_text(&json!({"id": 99, "method": method}).to_string())).await.unwrap();
             let refused = bounded_text(&mut client).await.1;
             assert_eq!(refused, json!({"id": 99, "error": {"code": -32601, "message": format!("{method} fora do repasse do app nativo")}}));
@@ -313,11 +508,14 @@ mod tests {
         for (method, params) in [
             ("Page.screencastFrame", chromium["frame"].clone()),
             ("Page.frameNavigated", json!({"frame": {"id": "main", "url": "http://example.test/"}})),
+            ("Page.navigatedWithinDocument", json!({"frameId": "main", "url": "http://example.test/#detalhe"})),
+            ("Page.frameStartedLoading", json!({"frameId": "main"})),
+            ("Page.frameStoppedLoading", json!({"frameId": "main"})),
         ] {
-            assert_eq!(deliver(&events, method, &params), None);
+            assert_eq!(viewer.deliver(method, &params), None);
             assert_eq!(bounded_text(&mut client).await.1, json!({"method": method, "params": params}));
         }
-        drop(events);
+        drop(viewer);
         assert_eq!(bounded_text(&mut client).await.1, json!({"method": "Inspector.detached", "params": {"reason": "target_closed"}}));
         assert_eq!(bounded_text(&mut client).await.0, 8);
         assert!(tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap().is_ok());
@@ -327,7 +525,7 @@ mod tests {
     async fn pending_screenshot_does_not_hold_mouse_unicode_or_key_responses() {
         let (mut client, mut server) = tokio::io::duplex(64 * 1024);
         let (requests, ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded(QUEUE);
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "proof::native", received, &requests).await });
         client.write_all(&client_text(r#"{"id":1,"method":"Page.captureScreenshot"}"#)).await.unwrap();
         let Request::Cdp { reply: screenshot, .. } = tokio::time::timeout(Duration::from_secs(2), ui.recv()).await.unwrap().unwrap()
@@ -346,7 +544,7 @@ mod tests {
         }
         screenshot.send(Ok(json!({"data": "completed-later"}))).unwrap();
         assert_eq!(bounded_text(&mut client).await.1, json!({"id": 1, "result": {"data": "completed-later"}}));
-        drop(events);
+        drop(viewer);
         assert_eq!(bounded_text(&mut client).await.1["params"]["reason"], "target_closed");
         assert_eq!(bounded_text(&mut client).await.0, 8);
         assert!(tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap().is_ok());
@@ -356,7 +554,7 @@ mod tests {
     async fn screenshot_response_waits_twenty_five_seconds_and_drops_the_expired_reply() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let (requests, ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded(QUEUE);
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "proof::native", received, &requests).await });
         let since = tokio::time::Instant::now();
         client.write_all(&client_text(r#"{"id":1,"method":"Page.captureScreenshot"}"#)).await.unwrap();
@@ -366,7 +564,7 @@ mod tests {
         assert!(since.elapsed() >= Duration::from_secs(25));
         assert_eq!(response, json!({"id": 1, "error": {"code": -32000, "message": "o navegador nao respondeu"}}));
         assert!(reply.send(Ok(json!({}))).is_err());
-        drop(events);
+        drop(viewer);
         assert_eq!(bounded_text(&mut client).await.1["params"]["reason"], "target_closed");
         assert_eq!(bounded_text(&mut client).await.0, 8);
         assert!(tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap().is_ok());

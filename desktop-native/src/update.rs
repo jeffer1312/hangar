@@ -814,6 +814,9 @@ impl Updater {
         if self.local.as_ref().map(Api::identity) != local.as_ref().map(Api::identity) {
             (self.known_channel, self.arrived) = (None, ArrivedState::default());
         }
+        if self.active.as_ref().map(Api::identity) != active.as_ref().map(Api::identity) {
+            (self.active_state, self.active_api) = (None, None);
+        }
         self.local = local;
         self.active = active;
         self.resume(cx);
@@ -961,6 +964,8 @@ impl Updater {
     pub fn channel_lines(&self) -> Vec<String> { app_channel(BUILT_CHANNEL, &self.channel()) }
 
     pub fn server_outdated(&self) -> bool { outdated(self.active_api) }
+
+    pub fn active_api(&self) -> Option<u32> { self.active_api }
 
     /// Versão do servidor ativo e a deste app, para a explicação do aviso.
     pub fn outdated_versions(&self) -> (String, String) {

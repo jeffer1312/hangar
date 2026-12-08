@@ -3281,8 +3281,10 @@ snapshot depende de `bwrap` no Linux e não altera serviços ou configuração d
 
 O card de uso da tela inicial (web, app e nativo) lê só `totals`, `by_day`, `by_model`,
 `sem_tarifa`, `applied` e `usd_brl`; o relatório inteiro tinha ~1 MB, quase todo `combos`.
-`GET /api/costs?view=summary` monta só esses seis campos pelas mesmas funções e na mesma ordem
-de soma (`build_summary`; teste compara campo a campo com o inteiro), com chave de cache própria.
+O detalhamento por projeto da Central (nativo, API 39) lê também `by_source`, `by_project` e
+`anterior`, que são pequenos. `GET /api/costs?view=summary` monta só esses nove campos pelas
+mesmas funções e na mesma ordem de soma (`build_summary`; teste compara campo a campo com o
+inteiro), com chave de cache própria.
 Sem o parâmetro, ou com outro valor, sai o relatório inteiro: cliente antigo e servidor antigo
 (Python incluído, que ignora o parâmetro) continuam iguais. A tela de Custos segue pedindo o
 inteiro.

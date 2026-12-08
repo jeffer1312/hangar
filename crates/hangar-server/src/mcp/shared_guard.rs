@@ -1,9 +1,13 @@
-//! Guarda fail-closed de sessão compartilhada para WhatsApp e integrações MCP externas.
-//! Impede que uma sessão visível por convidado, par externo ou membro remoto acesse recursos
+//! Guarda fail-closed de sessão compartilhada para WhatsApp, integrações MCP, webhooks, orgs e frota.
+//! Impede que uma sessão visível por convidado, par externo ou membro remoto compartilhado acesse recursos
 //! exclusivos do dono (ou vaze resultados para o grupo).
+//! Grupos entre máquinas próprias do dono (`peers.json`) passam quando o registro da dona não tem par externo
+//! e cada peer próprio confirma localmente que seus membros no grupo não têm convidado nem par externo.
 
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
@@ -15,6 +19,7 @@ use tower_service::Service;
 use crate::groups::exit::segment;
 use crate::groups::local::is_remote;
 use crate::groups::model::Sidecar;
+use crate::groups::peers::PeerError;
 use crate::login_guests::{gate::session_life, store::Result as GuestResult};
 use crate::routes::AppState;
 use crate::session_open::OpenError;
@@ -22,8 +27,10 @@ use crate::share::pairs::PairStore;
 use crate::share::store::ShareStore;
 
 const ROUTE_BODY_LIMIT: usize = 16 << 20;
+const PEER_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_UNSHARED_CHECK_BATCH: usize = 64;
 
-/// Mensagens de recusa parametrizadas por consumidor (WhatsApp vs Integrações MCP).
+/// Mensagens de recusa parametrizadas por consumidor (WhatsApp, Integrações MCP, Orgs, Webhooks, Frota, Mudança).
 #[derive(Clone, Copy)]
 pub(crate) struct GuardMessages {
     pub shared_refusal: &'static str,
@@ -39,14 +46,14 @@ impl GuardMessages {
 
 pub(super) const WHATSAPP: GuardMessages = GuardMessages {
     shared_refusal: "whatsapp_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
-com login que a vê, par externo, ou membro de outra máquina ou de fora no grupo) e não lê o WhatsApp; use uma sessão só sua",
+com login que a vê, par externo, ou membro remoto compartilhado/externo no grupo) e não lê o WhatsApp; use uma sessão só sua",
     check_failed_prefix: "whatsapp_shared_check_failed",
     check_failed_suffix: "; a sessão não lê o WhatsApp sem saber se é compartilhada",
 };
 
 pub(super) const INTEGRATIONS: GuardMessages = GuardMessages {
     shared_refusal: "integration_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
-com login que a vê, par externo, ou membro de outra máquina ou de fora no grupo) e não acessa integrações externas; use uma sessão só sua",
+com login que a vê, par externo, ou membro remoto compartilhado/externo no grupo) e não acessa integrações externas; use uma sessão só sua",
     check_failed_prefix: "integration_shared_session",
     check_failed_suffix: "; a sessão não acessa integrações externas sem saber se é compartilhada",
 };
@@ -72,10 +79,23 @@ com login que a vê, ou par externo no grupo) e não pede a mudança de máquina
 
 pub(super) const FLEET: GuardMessages = GuardMessages {
     shared_refusal: "fleet_shared_session: esta sessão tem convidado ou par de fora (convite, convidado \
-com login que a vê, par externo, ou membro de outra máquina ou de fora no grupo) e não lê a frota de máquinas do dono; use uma sessão só sua",
+com login que a vê, par externo, ou membro remoto compartilhado/externo no grupo) e não lê a frota de máquinas do dono; use uma sessão só sua",
     check_failed_prefix: "fleet_shared_check_failed",
     check_failed_suffix: "; a sessão não lê a frota de máquinas do dono sem saber se é compartilhada",
 };
+
+/// Resultado da verificação local de compartilhamento respondida a outra máquina própria (`POST /api/groups/{gid}/unshared-check`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum LocalSessionsCheck {
+    /// Nenhum convite, convidado com login nem par externo ativo nos membros pedidos (nem nos pares locais deles).
+    Unshared { remote_members: Vec<String> },
+    /// Ao menos um membro (ou par local dele) tem convite, convidado ou par externo ativo.
+    Shared,
+}
+
+/// Erro de leitura/consistência na verificação local (deve falhar fechado como indisponível).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LocalCheckError(pub(crate) String);
 
 /// A própria sessão e os membros do grupo dela nesta máquina; `srv::nome` é de outra máquina ou de fora.
 pub(super) fn local_members<'a>(me: &'a str, link: Option<&'a Sidecar>) -> Vec<&'a str> {
@@ -89,14 +109,14 @@ pub(super) fn shared_here(store: &ShareStore, pairs: &PairStore, me: &str, link:
     local_members(me, link).iter().any(|m| store.session_has_active(m) || !pairs.by_local(m).is_empty())
 }
 
-/// Membro de outra máquina (do dono ou de fora) no grupo: daqui não se confere o que a outra máquina compartilha.
+/// Membro de outra máquina (do dono ou de fora) no grupo.
+#[allow(dead_code)]
 pub(super) fn has_remote_member(link: Option<&Sidecar>) -> bool {
     link.is_some_and(|l| l.peers.iter().any(|p| is_remote(p)))
 }
 
-/// Se o registro da dona de um grupo entre máquinas tem par de fora ou membro de outra máquina: a dona grava o
-/// registro antes dos sidecars, então ele vale mesmo com o sidecar daqui ainda sem o membro. Sem as duas listas,
-/// não dá para saber.
+/// Se o registro da dona de um grupo entre máquinas tem par de fora ou membro de outra máquina.
+#[allow(dead_code)]
 pub(super) fn record_is_shared(record: &Value, here: &str) -> Option<bool> {
     let outside = record.get("outside")?.as_array()?;
     let members = record.get("members")?.as_array()?;
@@ -105,7 +125,7 @@ pub(super) fn record_is_shared(record: &Value, here: &str) -> Option<bool> {
 }
 
 /// Membro de máquina fora do `peers.json` é de outra pessoa: apelido de par externo nunca repete um id de lá.
-pub(super) fn outside_member(link: Option<&Sidecar>, own: &std::collections::HashSet<String>) -> bool {
+pub(super) fn outside_member(link: Option<&Sidecar>, own: &HashSet<String>) -> bool {
     link.is_some_and(|l| l.peers.iter().filter_map(|p| p.split_once("::")).any(|(server, _)| !own.contains(server)))
 }
 
@@ -115,28 +135,66 @@ pub(super) fn record_has_outside(record: &Value) -> Option<bool> {
     Some(!record.get("outside")?.as_array()?.is_empty())
 }
 
-/// Quem conta como alguém de fora: o membro do grupo que se vê no sidecar e o registro da dona.
-#[derive(Clone, Copy)]
-struct Policy {
-    remote: fn(&AppState, Option<&Sidecar>) -> bool,
-    record: fn(&Value, &str) -> Option<bool>,
+/// Classificação do registro da dona para grupos entre máquinas próprias:
+/// - `Ok(remote_members)`: `outside` vazio e todos os membros remotos pertencem a `own`.
+/// - `Err(RecordError::Shared)`: há `outside` ou membro de servidor desconhecido fora de `own`.
+/// - `Err(RecordError::Malformed)`: registro sem `members`/`outside` válidos.
+#[derive(Debug, PartialEq, Eq)]
+enum RecordError {
+    Shared,
+    Malformed,
 }
 
-/// Leitura e integrações: qualquer outra máquina conta, porque daqui não se confere o que ela compartilha.
-const UNSHARED: Policy = Policy { remote: |_, link| has_remote_member(link), record: record_is_shared };
+fn record_own_peer_members(
+    record: &Value,
+    here: &str,
+    own: &HashSet<String>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, RecordError> {
+    let outside = record.get("outside").and_then(Value::as_array).ok_or(RecordError::Malformed)?;
+    let members = record.get("members").and_then(Value::as_array).ok_or(RecordError::Malformed)?;
+    if !outside.is_empty() {
+        return Err(RecordError::Shared);
+    }
+    let mut remote: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for member in members {
+        let server = member
+            .get("server")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or(RecordError::Malformed)?;
+        let name = member
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .ok_or(RecordError::Malformed)?;
+        if server != here {
+            if !own.contains(server) {
+                return Err(RecordError::Shared);
+            }
+            remote.entry(server.to_owned()).or_default().insert(name.to_owned());
+        }
+    }
+    Ok(remote)
+}
 
-/// A mudança de máquina: só o que outra pessoa alcança. Grupo com outras máquinas do dono passa: ele vai junto com a sessão.
-const MOVABLE: Policy = Policy {
-    remote: |st, link| outside_member(link, &st.peers.ids()),
-    record: |record, _| record_has_outside(record),
-};
+/// Modo de verificação remota:
+/// - `VerifyOwnPeers`: diferencia máquinas próprias (`peers.json`) de pares externos e confirma em cada peer próprio
+///   (e no registro da dona) que não há convidado nem par externo ativo.
+/// - `OutsideOnly`: política do `MACHINE_MOVE` — só bloqueia par de fora no sidecar/registro da dona.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemotePolicy {
+    VerifyOwnPeers,
+    OutsideOnly,
+}
 
 /// A guarda da mudança de máquina pedida por agente (tool `continue_on_machine` e a rota `POST /move` que o
 /// `hangar-send --continuar-em` chama): convite, par de fora aqui ou no registro da dona, convidado com login.
 pub(crate) async fn ensure_movable(st: &Arc<AppState>, me: &str) -> Result<(), OpenError> {
     // ponytail: um roteador só de grupos por chamada, para ler o registro da dona quando ela é esta máquina.
     let api = crate::groups::routes::router().with_state(st.clone());
-    ensure(st, &api, me, MACHINE_MOVE, MOVABLE).await.map_err(move_refusal)
+    ensure(st, Some(&api), me, MACHINE_MOVE, RemotePolicy::OutsideOnly)
+        .await
+        .map_err(move_refusal)
 }
 
 /// O texto da guarda como recusa da rota: compartilhada é 409, não conferida é 503; o código é o mesmo.
@@ -147,11 +205,10 @@ fn move_refusal(text: String) -> OpenError {
     OpenError::new(status, code, msg)
 }
 
-/// Recusa se a sessão tem convite, par externo ou registro de convites ilegível nesta máquina.
-fn share_unshared(
+/// Recusa se alguma das sessões locais tem convite, par externo ou registro de convites ilegível nesta máquina.
+fn share_unshared_list(
     st: &AppState,
-    me: &str,
-    link: Option<&Sidecar>,
+    members: &[String],
     messages: GuardMessages,
 ) -> Result<(), String> {
     match &st.share {
@@ -161,49 +218,84 @@ fn share_unshared(
         None => Ok(()),
         Some(share) if share.store.unreadable() => Err(messages.failed("arquivo de convites ilegível")),
         Some(share) if share.pairs.unreadable() => Err(messages.failed("arquivo de pares externos ilegível")),
-        Some(share) if shared_here(&share.store, &share.pairs, me, link) => Err(messages.shared_refusal.into()),
+        Some(share)
+            if members
+                .iter()
+                .any(|m| share.store.session_has_active(m) || !share.pairs.by_local(m).is_empty()) =>
+        {
+            Err(messages.shared_refusal.into())
+        }
         Some(_) => Ok(()),
     }
 }
 
-/// Falha fechada: grupo (ou o `fed` dele), convites, pares externos, convidados ou registro da dona que não se lê
-/// também recusa. As leituras independentes correm juntas; a recusa segue a ordem das conferências.
+/// Recusa se a sessão tem convite, par externo ou registro de convites ilegível nesta máquina.
+fn share_unshared(
+    st: &AppState,
+    me: &str,
+    link: Option<&Sidecar>,
+    messages: GuardMessages,
+) -> Result<(), String> {
+    let members: Vec<String> = local_members(me, link).into_iter().map(str::to_owned).collect();
+    share_unshared_list(st, &members, messages)
+}
+
+/// Falha fechada: grupo (ou o `fed` dele), convites, pares externos, convidados, registro da dona ou peers próprios
+/// que não se lêem também recusam. Sessões em grupo apenas entre máquinas próprias do dono (`peers.json`) passam
+/// quando a dona não tem `outside` e cada peer próprio confirma ausência de convidado/convite/par externo.
 pub(super) async fn ensure_unshared(
     st: &AppState,
     api: &Router,
     me: &str,
     messages: GuardMessages,
 ) -> Result<(), String> {
-    ensure(st, api, me, messages, UNSHARED).await
+    ensure(st, Some(api), me, messages, RemotePolicy::VerifyOwnPeers).await
 }
 
-async fn ensure(st: &AppState, api: &Router, me: &str, messages: GuardMessages, policy: Policy) -> Result<(), String> {
-    let link = async {
+async fn ensure(
+    st: &AppState,
+    api: Option<&Router>,
+    me: &str,
+    messages: GuardMessages,
+    policy: RemotePolicy,
+) -> Result<(), String> {
+    let link_fut = async {
         match &st.groups {
             Some(groups) => groups.link_strict(me).await.map_err(|_| messages.failed("grupo da sessão ilegível")),
             None => Ok(None),
         }
     };
+    let own_fut = own_peer_ids(st);
     // A vida pela mesma fonte que o porteiro do convidado usa: sessão de outra vida com o mesmo nome não é dele.
-    let (link, life) = tokio::join!(link, session_life(st, me));
+    let (link, life, own_peers) = tokio::join!(link_fut, session_life(st, me), own_fut);
     let link = link?;
-    // Vale com ou sem configuração de convites.
-    if (policy.remote)(st, link.as_ref()) {
+    // Vale com ou sem configuração de convites: par externo fora de `peers.json` recusa imediatamente.
+    if outside_member(link.as_ref(), &own_peers) {
         return Err(messages.shared_refusal.into());
     }
     // Os membros do grupo nesta máquina passam pelas mesmas conferências: o grupo repassa o que a sessão lê.
     let others: Vec<String> = local_members(me, link.as_ref()).into_iter().skip(1).map(str::to_owned).collect();
     let other_lives = futures_util::future::join_all(others.iter().map(|m| session_life(st, m))).await;
-    let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life))
-        .chain(others.into_iter().zip(other_lives))
+    let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life.clone()))
+        .chain(others.iter().cloned().zip(other_lives.iter().cloned()))
         .collect();
+    let local_set: HashSet<String> = std::iter::once(me.to_owned()).chain(others.iter().cloned()).collect();
     share_unshared(st, me, link.as_ref(), messages)?;
-    let (guests, record) = tokio::join!(
-        guest_unseen(st, members, messages),
-        owner_record_unshared(st, api, link.clone(), messages, policy.record),
+    let (guests, remote) = tokio::join!(
+        guest_unseen(st, members.clone(), messages),
+        remote_group_unshared(st, api, link.clone(), &own_peers, &local_set, messages, policy),
     );
-    guests.and(record)?;
+    guests.and(remote)?;
+    // Revalida convidados, vidas, convites e sidecar após as esperas remotas (ex.: `sees_owner` ativado ou sessão recriada em voo).
+    guest_unseen(st, members, messages).await?;
     share_unshared(st, me, link.as_ref(), messages)?;
+    let (current_life, current_other_lives) = tokio::join!(
+        session_life(st, me),
+        futures_util::future::join_all(others.iter().map(|m| session_life(st, m))),
+    );
+    if current_life != life || current_other_lives != other_lives {
+        return Err(messages.failed("vida da sessão alterada durante verificação"));
+    }
     if let Some(groups) = &st.groups {
         let current_link = groups
             .link_strict(me)
@@ -216,27 +308,25 @@ async fn ensure(st: &AppState, api: &Router, me: &str, messages: GuardMessages, 
     Ok(())
 }
 
-/// Variante para rotas HTTP fora do MCP (ex.: `/api/sessions/{name}/org-pair-request` chamada via
-/// `hangar-send`): executa as mesmas checagens fail-closed de grupo, convites 8766, pares externos e
-/// convidados com login, revalidando a vida de `me` e dos membros locais e devolvendo `(vida, membros_locais)`.
+/// Variante para rotas HTTP fora do MCP (ex.: `/api/sessions/{name}/org-pair-request` e webhooks):
+/// executa as mesmas checagens fail-closed de grupo (incluindo verificação nos peers próprios do `peers.json`),
+/// convites 8766, pares externos e convidados com login, revalidando a vida de `me` e dos membros locais e
+/// devolvendo `(vida, membros_locais)`.
 pub(crate) async fn ensure_unshared_http(
     st: &AppState,
     me: &str,
     messages: GuardMessages,
 ) -> Result<(Option<String>, Vec<String>), String> {
-    let link = async {
+    let link_fut = async {
         match &st.groups {
             Some(groups) => groups.link_strict(me).await.map_err(|_| messages.failed("grupo da sessão ilegível")),
             None => Ok(None),
         }
     };
-    let (link, life) = tokio::join!(link, session_life(st, me));
+    let own_fut = own_peer_ids(st);
+    let (link, life, own_peers) = tokio::join!(link_fut, session_life(st, me), own_fut);
     let link = link?;
-    if has_remote_member(link.as_ref()) {
-        return Err(messages.shared_refusal.into());
-    }
-    // Se o sidecar tem federação de outra máquina, fail-closed: não conseguimos ler o registro remoto sem roteador.
-    if link.as_ref().and_then(|l| l.fed.as_ref()).is_some() {
+    if outside_member(link.as_ref(), &own_peers) {
         return Err(messages.shared_refusal.into());
     }
     let others: Vec<String> = local_members(me, link.as_ref()).into_iter().skip(1).map(str::to_owned).collect();
@@ -244,7 +334,14 @@ pub(crate) async fn ensure_unshared_http(
     let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life.clone()))
         .chain(others.iter().cloned().zip(other_lives.iter().cloned()))
         .collect();
+    let local_set: HashSet<String> = std::iter::once(me.to_owned()).chain(others.iter().cloned()).collect();
     share_unshared(st, me, link.as_ref(), messages)?;
+    let (guests, remote) = tokio::join!(
+        guest_unseen(st, members.clone(), messages),
+        remote_group_unshared(st, None, link.clone(), &own_peers, &local_set, messages, RemotePolicy::VerifyOwnPeers),
+    );
+    guests.and(remote)?;
+    // Revalida convidados após as esperas remotas para detectar mudança de `sees_owner` em voo.
     guest_unseen(st, members, messages).await?;
     share_unshared(st, me, link.as_ref(), messages)?;
     let (current_life, current_other_lives) = tokio::join!(
@@ -267,6 +364,143 @@ pub(crate) async fn ensure_unshared_http(
     all_local.push(me.to_owned());
     all_local.extend(others);
     Ok((life, all_local))
+}
+
+/// Verificação exclusivamente local chamada pela rota `POST /api/groups/{gid}/unshared-check` de um peer próprio.
+/// Nunca faz chamadas remotas recursivas (evita ciclos); vincula cada sessão solicitada ao `expected_gid` do grupo
+/// e devolve `remote_members` vistos nos sidecars locais para detectar membros transitivos não verificados.
+pub(crate) async fn verify_local_sessions_unshared(
+    st: &AppState,
+    expected_gid: &str,
+    sessions: &[String],
+) -> Result<LocalSessionsCheck, LocalCheckError> {
+    let own_peers = own_peer_ids(st).await;
+    let mut initial_links: Vec<(String, Option<Sidecar>)> = Vec::with_capacity(sessions.len());
+    let mut all_local: BTreeSet<String> = BTreeSet::new();
+    let mut remote_members: BTreeSet<String> = BTreeSet::new();
+
+    for name in sessions {
+        all_local.insert(name.clone());
+        let link = match &st.groups {
+            Some(groups) => groups
+                .link_strict(name)
+                .await
+                .map_err(|_| LocalCheckError("grupo da sessão ilegível".into()))?,
+            None => return Err(LocalCheckError("serviço de grupos indisponível".into())),
+        };
+        let Some(ref sc) = link else {
+            return Err(LocalCheckError(format!(
+                "sessão '{name}' não tem sidecar do grupo '{expected_gid}'"
+            )));
+        };
+        if sc.gid != expected_gid {
+            return Err(LocalCheckError(format!(
+                "sessão '{name}' pertence a outro grupo nesta máquina"
+            )));
+        }
+        if outside_member(link.as_ref(), &own_peers) {
+            return Ok(LocalSessionsCheck::Shared);
+        }
+        for peer in &sc.peers {
+            if is_remote(peer) {
+                remote_members.insert(peer.clone());
+            } else {
+                all_local.insert(peer.clone());
+            }
+        }
+        initial_links.push((name.clone(), link));
+    }
+
+    let local_list: Vec<String> = all_local.into_iter().collect();
+    let lives = futures_util::future::join_all(local_list.iter().map(|m| session_life(st, m))).await;
+    let members_with_lives: Vec<(String, Option<String>)> =
+        local_list.iter().cloned().zip(lives.iter().cloned()).collect();
+
+    if let Err(err) = check_local_stores(st, &local_list) {
+        return err;
+    }
+    if let Err(err) = check_local_guests(st, members_with_lives).await {
+        return err;
+    }
+    if let Err(err) = check_local_stores(st, &local_list) {
+        return err;
+    }
+    let current_lives = futures_util::future::join_all(local_list.iter().map(|m| session_life(st, m))).await;
+    if current_lives != lives {
+        return Err(LocalCheckError("vida da sessão alterada durante verificação".into()));
+    }
+    if let Some(groups) = &st.groups {
+        for (name, previous) in &initial_links {
+            let current = groups
+                .link_strict(name)
+                .await
+                .map_err(|_| LocalCheckError("grupo da sessão ilegível".into()))?;
+            if current != *previous {
+                return Err(LocalCheckError("estado do grupo alterado durante verificação".into()));
+            }
+        }
+    }
+    Ok(LocalSessionsCheck::Unshared {
+        remote_members: remote_members.into_iter().collect(),
+    })
+}
+
+fn check_local_stores(
+    st: &AppState,
+    members: &[String],
+) -> Result<(), Result<LocalSessionsCheck, LocalCheckError>> {
+    match &st.share {
+        None if st.share_unavailable => Err(Err(LocalCheckError("estado de compartilhamento indisponível".into()))),
+        None => Ok(()),
+        Some(share) if share.store.unreadable() => Err(Err(LocalCheckError("arquivo de convites ilegível".into()))),
+        Some(share) if share.pairs.unreadable() => Err(Err(LocalCheckError("arquivo de pares externos ilegível".into()))),
+        Some(share)
+            if members
+                .iter()
+                .any(|m| share.store.session_has_active(m) || !share.pairs.by_local(m).is_empty()) =>
+        {
+            Err(Ok(LocalSessionsCheck::Shared))
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+async fn check_local_guests(
+    st: &AppState,
+    members: Vec<(String, Option<String>)>,
+) -> Result<(), Result<LocalSessionsCheck, LocalCheckError>> {
+    let guests = st.login_guests.store.clone();
+    let seen = tokio::task::spawn_blocking(move || -> GuestResult<bool> {
+        for (name, life) in &members {
+            if guests.seen_by_any_guest(name, life.as_deref())? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+    .await
+    .map_err(|_| Err(LocalCheckError("leitura dos convidados interrompida".into())))?
+    .map_err(|_| Err(LocalCheckError("arquivo de convidados ilegível".into())))?;
+    if seen {
+        Err(Ok(LocalSessionsCheck::Shared))
+    } else {
+        Ok(())
+    }
+}
+
+async fn own_peer_ids(st: &AppState) -> HashSet<String> {
+    let peers = st.peers.clone();
+    let mut own = tokio::task::spawn_blocking(move || peers.ids()).await.unwrap_or_default();
+    let here = st
+        .groups
+        .as_ref()
+        .map(|g| g.server_id().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| st.current_server_id());
+    if !here.is_empty() {
+        own.insert(here);
+    }
+    own
 }
 
 /// Nenhum convidado com login vê a sessão nem um membro do grupo dela nesta máquina (nome e vida de cada um).
@@ -294,36 +528,210 @@ async fn guest_unseen(
     }
 }
 
-/// Grupo entre máquinas: o par de fora feito noutra máquina só aparece no registro da dona. `shared` julga o registro.
-async fn owner_record_unshared(
+/// Verifica registro da dona e (em `RemotePolicy::VerifyOwnPeers`) confirma em cada peer próprio envolvido no grupo
+/// que não há convite, convidado com login nem par externo ativo lá.
+async fn remote_group_unshared(
     st: &AppState,
-    api: &Router,
+    api: Option<&Router>,
     link: Option<Sidecar>,
+    own_peers: &HashSet<String>,
+    local_members_set: &HashSet<String>,
     messages: GuardMessages,
-    shared: fn(&Value, &str) -> Option<bool>,
+    policy: RemotePolicy,
 ) -> Result<(), String> {
     let (Some(link), Some(groups)) = (link, &st.groups) else {
         return Ok(());
     };
-    let Some(fed) = &link.fed else {
-        return Ok(());
-    };
-    let path = format!("/api/groups/{}", segment(&link.gid));
-    let record = if fed.owner == groups.server_id() {
-        local_group_get(st, api, &path)
-            .await
-            .map_err(|e| messages.failed(&format!("registro do grupo: {e}")))?
-    } else {
-        st.peers
-            .call_group(&fed.owner, reqwest::Method::GET, &path, None)
-            .await
-            .map_err(|e| messages.failed(&e.text(&fed.owner)))?
-    };
-    match shared(&record, &groups.server_id()) {
-        Some(false) => Ok(()),
-        Some(true) => Err(messages.shared_refusal.into()),
-        None => Err(messages.failed(&format!("a dona '{}' não disse quem está no grupo", fed.owner))),
+    let here = groups.server_id();
+    let mut remote_by_server: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for peer in &link.peers {
+        if let Some((server, name)) = peer.split_once("::")
+            && server != here
+        {
+            if !own_peers.contains(server) {
+                return Err(messages.shared_refusal.into());
+            }
+            remote_by_server
+                .entry(server.to_owned())
+                .or_default()
+                .insert(name.to_owned());
+        }
     }
+
+    if let Some(fed) = &link.fed {
+        let record = fetch_owner_record(st, api, &link.gid, &fed.owner, &here, messages).await?;
+        match policy {
+            RemotePolicy::OutsideOnly => match record_has_outside(&record) {
+                Some(false) => {}
+                Some(true) => return Err(messages.shared_refusal.into()),
+                None => {
+                    return Err(messages.failed(&format!(
+                        "a dona '{}' não disse quem está no grupo",
+                        fed.owner
+                    )));
+                }
+            },
+            RemotePolicy::VerifyOwnPeers => match record_own_peer_members(&record, &here, own_peers) {
+                Ok(from_record) => {
+                    for (srv, names) in from_record {
+                        remote_by_server.entry(srv).or_default().extend(names);
+                    }
+                }
+                Err(RecordError::Shared) => return Err(messages.shared_refusal.into()),
+                Err(RecordError::Malformed) => {
+                    return Err(messages.failed(&format!(
+                        "a dona '{}' não disse quem está no grupo",
+                        fed.owner
+                    )));
+                }
+            },
+        }
+    }
+
+    if policy == RemotePolicy::OutsideOnly || remote_by_server.is_empty() {
+        return Ok(());
+    }
+
+    verify_remote_peers_unshared(
+        st,
+        &link.gid,
+        &here,
+        own_peers,
+        local_members_set,
+        &remote_by_server,
+        messages,
+    )
+    .await
+}
+
+async fn fetch_owner_record(
+    st: &AppState,
+    api: Option<&Router>,
+    gid: &str,
+    owner: &str,
+    here: &str,
+    messages: GuardMessages,
+) -> Result<Value, String> {
+    let path = format!("/api/groups/{}", segment(gid));
+    if owner == here {
+        if let Some(router) = api {
+            local_group_get(st, router, &path)
+                .await
+                .map_err(|e| messages.failed(&format!("registro do grupo: {e}")))
+        } else {
+            let Some(groups) = st.groups.clone() else {
+                return Err(messages.failed("serviço de grupos indisponível"));
+            };
+            let gid = gid.to_owned();
+            let here_owned = here.to_owned();
+            tokio::task::spawn_blocking(move || {
+                let dir = groups.dir();
+                match dir.record(&gid) {
+                    Ok(Some(record)) if record.owner == here_owned => {
+                        serde_json::to_value(record).map_err(|e| e.to_string())
+                    }
+                    Ok(_) => Err("grupo inexistente na dona".into()),
+                    Err(e) => Err(e.to_string()),
+                }
+            })
+            .await
+            .map_err(|_| messages.failed("leitura do registro do grupo interrompida"))?
+            .map_err(|e| messages.failed(&format!("registro do grupo: {e}")))
+        }
+    } else {
+        tokio::time::timeout(
+            PEER_CHECK_TIMEOUT,
+            st.peers.call_group(owner, reqwest::Method::GET, &path, None),
+        )
+        .await
+        .map_err(|_| messages.failed(&format!("{owner}: tempo esgotado ao ler o registro do grupo")))?
+        .map_err(|e| messages.failed(&e.text(owner)))
+    }
+}
+
+async fn verify_remote_peers_unshared(
+    st: &AppState,
+    gid: &str,
+    here: &str,
+    own_peers: &HashSet<String>,
+    local_members_set: &HashSet<String>,
+    remote_by_server: &BTreeMap<String, BTreeSet<String>>,
+    messages: GuardMessages,
+) -> Result<(), String> {
+    let path = format!("/api/groups/{}/unshared-check", segment(gid));
+    let mut batches: Vec<(String, Vec<String>)> = Vec::new();
+    for (server, sessions) in remote_by_server {
+        let all: Vec<String> = sessions.iter().cloned().collect();
+        for chunk in all.chunks(MAX_UNSHARED_CHECK_BATCH) {
+            batches.push((server.clone(), chunk.to_vec()));
+        }
+    }
+    let checks = batches.into_iter().map(|(server, chunk)| {
+        let peers = st.peers.clone();
+        let path = path.clone();
+        let body = json!({"sessions": chunk});
+        async move {
+            let res = tokio::time::timeout(
+                PEER_CHECK_TIMEOUT,
+                peers.call_group(&server, reqwest::Method::POST, &path, Some(&body)),
+            )
+            .await;
+            (server, res)
+        }
+    });
+
+    for (server, res) in futures_util::future::join_all(checks).await {
+        let val = match res {
+            Ok(Ok(val)) => val,
+            Ok(Err(PeerError::OldVersion)) => {
+                return Err(messages.failed(&format!(
+                    "{server}: versão do Hangar sem verificação remota de compartilhamento"
+                )));
+            }
+            Ok(Err(e)) => return Err(messages.failed(&e.text(&server))),
+            Err(_) => {
+                return Err(messages.failed(&format!(
+                    "{server}: tempo esgotado ao verificar compartilhamento"
+                )));
+            }
+        };
+        match val.get("unshared").and_then(Value::as_bool) {
+            Some(true) => {
+                if let Some(remotes) = val.get("remote_members").and_then(Value::as_array) {
+                    for entry in remotes {
+                        let Some(addr) = entry.as_str() else {
+                            return Err(messages.failed(&format!(
+                                "{server}: resposta inválida na verificação de compartilhamento"
+                            )));
+                        };
+                        let Some((srv, sess)) = addr.split_once("::") else {
+                            continue;
+                        };
+                        if srv == here {
+                            if !local_members_set.contains(sess) {
+                                return Err(messages.failed(&format!(
+                                    "{server}: membro local '{sess}' do grupo não conferido nesta máquina"
+                                )));
+                            }
+                        } else if !own_peers.contains(srv) {
+                            return Err(messages.shared_refusal.into());
+                        } else if !remote_by_server.get(srv).is_some_and(|set| set.contains(sess)) {
+                            return Err(messages.failed(&format!(
+                                "{server}: membro remoto '{addr}' não conferido neste grupo"
+                            )));
+                        }
+                    }
+                }
+            }
+            Some(false) => return Err(messages.shared_refusal.into()),
+            None => {
+                return Err(messages.failed(&format!(
+                    "{server}: resposta inválida na verificação de compartilhamento"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn local_group_get(st: &AppState, api: &Router, path: &str) -> Result<Value, String> {
@@ -433,8 +841,35 @@ mod tests {
     }
 
     #[test]
+    fn record_own_peer_members_distinguishes_own_peers_from_outside_and_unknown_servers() {
+        let own: HashSet<String> = ["casa".to_owned(), "lab".to_owned()].into();
+        let remote = json!([{"server": "casa", "name": "s0"}, {"server": "lab", "name": "s1"}]);
+        let found = record_own_peer_members(&json!({"members": remote, "outside": []}), "casa", &own).unwrap();
+        assert_eq!(found.get("lab").unwrap(), &BTreeSet::from(["s1".to_owned()]));
+        assert!(!found.contains_key("casa"));
+
+        assert_eq!(
+            record_own_peer_members(
+                &json!({"members": remote, "outside": [{"server": "lab", "address": "ana::dela"}]}),
+                "casa",
+                &own,
+            ),
+            Err(RecordError::Shared),
+        );
+        let unknown = json!([{"server": "casa", "name": "s0"}, {"server": "estranho", "name": "s1"}]);
+        assert_eq!(
+            record_own_peer_members(&json!({"members": unknown, "outside": []}), "casa", &own),
+            Err(RecordError::Shared),
+        );
+        assert_eq!(
+            record_own_peer_members(&json!({"members": remote}), "casa", &own),
+            Err(RecordError::Malformed),
+        );
+    }
+
+    #[test]
     fn only_someone_else_counts_for_the_machine_move() {
-        let own: std::collections::HashSet<String> = ["lab".to_owned()].into();
+        let own: HashSet<String> = ["lab".to_owned()].into();
         assert!(!outside_member(None, &own));
         assert!(!outside_member(Some(&group(&["s1", "lab::s1"])), &own), "outra máquina do dono vai junto");
         assert!(outside_member(Some(&group(&["s1", "ana::dela"])), &own), "par de fora");

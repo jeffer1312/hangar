@@ -56,6 +56,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/sessions/{name}/linked-child-answer", post(linked_child_answer).fallback(pass_any))
         .route("/api/groups/{gid}", get(super::federation::get_record).put(super::federation::put_record))
         .route("/api/groups/{gid}/ops", post(super::federation::ops))
+        .route("/api/groups/{gid}/unshared-check", post(super::federation::unshared_check))
         .route("/api/groups/{gid}/deliver", post(super::fed_notice::deliver))
         .route("/api/groups/{gid}/contract", get(super::fed_notice::owner_contract).put(super::fed_notice::owner_contract))
         .route("/api/groups/{gid}/tag", put(super::tag::owner_put))
