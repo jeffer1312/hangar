@@ -1619,7 +1619,8 @@ mod tests {
         let mut no_cwd = shortcut("  ");
         no_cwd.name = "x".into();
         let mut control = shortcut("/p/app");
-        control.account = Some("/home/u/.claude\n".into());
+        // Nas pontas o caractere de controle sai com o espaço; no meio, recusa.
+        control.account = Some("/home/u/.cl\u{7}aude".into());
         let mut surface = shortcut("/p/app");
         surface.surface = Some("janela".into());
         let mut no_provider = shortcut("/p/app");
