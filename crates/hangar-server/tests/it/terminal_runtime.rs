@@ -2809,3 +2809,51 @@ async fn composer_unreadable_native_bypass_preserves_fifo_on_not_written_and_del
     assert!(f2.io.calls.lock().unwrap().iter().all(|c|c.args[0]!="send-keys"),"não digita às cegas no teclado");
     h2.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn composer_unreadable_plugin_user_delivers_pending_common_rows_as_one_batch() {
+    use std::sync::atomic::Ordering::Release;
+    let f=Fixture::new().await;
+    f.ready.store(false,Release);
+    f.native.store(false,Release);
+    // Sem plugin no primeiro ator: as duas comuns ficam juntas na fila antes de qualquer entrega.
+    let h=f.start();
+    h.queue("append-a".into(),Action::Append {text:"pode continuar".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("a".into())}).await.unwrap();
+    h.queue("append-c".into(),Action::Append {text:"sem alterar arquivos".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("c".into())}).await.unwrap();
+    h.stop().await.unwrap();
+
+    f.fill_plugin.store(true,Release);
+    let h=f.start();
+    let binding=hangar_server::terminal_facts::LocalTerminalFacts::binding(&f.target);
+    f.wait_for("plugin /pull aberto",||f.plugin.waiting(&binding).unwrap_or(false)).await;
+    let _=h.drain().await.unwrap();
+    f.wait_for("lote entregue via PluginMode::User",||f.plugin_requests.lock().unwrap().iter().any(|req|req["modo"]=="user")).await;
+    let first=f.plugin_requests.lock().unwrap().iter().find(|req|req["modo"]=="user").and_then(|req|req["text"].as_str().map(str::to_owned));
+    assert_eq!(first.as_deref(),Some("pode continuar\nsem alterar arquivos"),"as comuns pendentes chegam juntas");
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn composer_unreadable_native_not_written_does_not_hold_eligible_fifo_head() {
+    use std::sync::atomic::Ordering::Release;
+    let f=Fixture::new().await;
+    f.ready.store(false,Release);
+    f.native.store(false,Release);
+    // Sem socket nem plugin no primeiro ator: A e B entram na fila sem entrega.
+    let h=f.start();
+    h.queue("append-a".into(),Action::Append {text:"pode continuar".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("a".into())}).await.unwrap();
+    h.queue("append-b".into(),Action::Append {text:"[de: origem] continua".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("b".into())}).await.unwrap();
+    h.stop().await.unwrap();
+
+    f.native.store(true,Release);
+    f.fill_plugin.store(true,Release);
+    *f.io.socket_outcome.lock().unwrap()=WriteOutcome::NotWritten;
+    let h=f.start();
+    let binding=hangar_server::terminal_facts::LocalTerminalFacts::binding(&f.target);
+    f.wait_for("plugin /pull aberto",||f.plugin.waiting(&binding).unwrap_or(false)).await;
+    let _=h.drain().await.unwrap();
+    f.wait_for("socket tentado para B",||!f.io.socket_calls.lock().unwrap().is_empty()).await;
+    f.wait_for("A entregue via PluginMode::User com B em espera",||f.plugin_requests.lock().unwrap().iter().any(|req|req["modo"]=="user" && req["text"]=="pode continuar")).await;
+    assert!(f.plugin_requests.lock().unwrap().iter().all(|req|req["text"]!="[de: origem] continua"),"B fora da cabeça não sai pelo plugin");
+    h.stop().await.unwrap();
+}

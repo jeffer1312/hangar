@@ -1598,6 +1598,7 @@ impl Executor {
         // e fast-lane `PluginMode::User` com a sessão parada) ainda podem entregar sem tocar no composer.
         let mut composer_bypass=false;
         let mut native_only=false;
+        let mut bypass_row:Option<String>=None;
         if !self.deliverable && facts.binding==self.target.binding && !facts.open_question && facts.screen.as_deref().is_some_and(input::composer_unreadable) {
             let waiting=super::queue::waiting_ids(&state,self.target.created);
             let fifo_head=waiting.first().map(String::as_str);
@@ -1609,25 +1610,36 @@ impl Executor {
                     .filter(|f|f.binding==self.target.binding && input::native_message(f,&text)).map(|_|id),
                 None=>None,
             };
-            let selected=if let Some(id)=native {
-                // Fora da cabeça FIFO: permite apenas o socket nativo; se ele retornar `NotWritten`,
-                // não pode cair em `PluginMode::User` nem teclado passando na frente da fila.
-                native_only=fifo_head.is_some_and(|head|head!=id.as_str());
-                Some(id)
-            } else if self.turn_busy(facts.foreground_idle()) {
-                None
-            } else {
-                // Para `PluginMode::User`, avalia apenas a cabeça FIFO da fila (sem pular mensagens anteriores do usuário).
-                let head=entry.as_deref().or(fifo_head);
-                head.and_then(|head| {
-                    state.rows.iter().filter_map(|r|Some((r["id"].as_str()?,r["text"].as_str()?)))
-                        .find(|(id,_)|*id==head)
-                        .filter(|(_,text)|input::plugin_user_deliverable(&facts,text))
-                        .map(|(id,_)|id.to_owned())
+            // Recado cujo socket recusou e ainda espera a vez não segura a cabeça elegível com a sessão parada.
+            let native_in_backoff=native.as_deref().is_some_and(|id|self.stall.as_ref().is_some_and(|s|s.row==id && tokio::time::Instant::now()<s.next));
+            // `PluginMode::User` só pela cabeça FIFO (sem pular mensagens anteriores do usuário). A fila comum sai
+            // em lote: o texto juntado tem de ser elegível, e o `ClaimBatch` reserva as mesmas linhas.
+            let plugin_head=if (native.is_none() || native_in_backoff) && !self.turn_busy(facts.foreground_idle()) {
+                entry.as_deref().or(fifo_head).and_then(|head| {
+                    let text=state.rows.iter().find(|r|r["id"]==head)?["text"].as_str()?;
+                    if entry.is_some() || input::message_prefix(text).is_some() {
+                        return input::plugin_user_deliverable(&facts,text).then(||(head.to_owned(),true));
+                    }
+                    let batch=state.rows.iter()
+                        .filter(|r|r["id"].as_str().is_some_and(|id|waiting.iter().any(|w|w==id)))
+                        .filter_map(|r|r["text"].as_str())
+                        .filter(|text|input::message_prefix(text).is_none())
+                        .collect::<Vec<_>>().join("\n");
+                    input::plugin_user_deliverable(&facts,&batch).then(||(head.to_owned(),false))
                 })
+            } else {None};
+            let selected=match native {
+                Some(id) if !(native_in_backoff && plugin_head.is_some())=>{
+                    // Fora da cabeça FIFO: permite apenas o socket nativo; se ele retornar `NotWritten`,
+                    // não pode cair em `PluginMode::User` nem teclado passando na frente da fila.
+                    native_only=fifo_head.is_some_and(|head|head!=id.as_str());
+                    Some((id,true))
+                },
+                _=>plugin_head,
             };
-            if let Some(selected)=selected {
-                entry=Some(selected);
+            if let Some((selected,pin))=selected {
+                if pin {entry=Some(selected.clone());}
+                bypass_row=Some(selected);
                 composer_bypass=true;
             } else {
                 if let Some(row)=state.rows.iter().find(|r|r["delivered"]==false).and_then(|r|r["id"].as_str()).map(str::to_owned) {
@@ -1687,7 +1699,7 @@ impl Executor {
         // Quando o bypass escolheu outra linha (ex.: recado nativo fora de banda), o backoff de outra
         // linha travada não a segura; já o backoff da própria linha é respeitado para evitar laço quente.
         let stall_applies = !composer_bypass
-            || self.stall.as_ref().is_some_and(|s| entry.as_deref() == Some(s.row.as_str()));
+            || self.stall.as_ref().is_some_and(|s| bypass_row.as_deref() == Some(s.row.as_str()));
         if stall_applies && self.stall.as_ref().is_some_and(|s|tokio::time::Instant::now()<s.next) {
             if composer_bypass {return Ok(json!({"drained":0,"stalled":true}));}
             let driver=self.driver(services.clone());
