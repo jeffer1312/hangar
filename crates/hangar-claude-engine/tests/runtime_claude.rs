@@ -1620,6 +1620,29 @@ fn effort_uses_apply_flag_settings_live_even_mid_turn_on_modern_cli() {
 }
 
 #[test]
+fn effort_live_drops_inherited_prepared_intent_when_result_arrives_before_control_response() {
+    let mut engine = engine(json!({
+        "name":"session","session_id":"sid","initialized":true,
+        "effort_intent":{"operation_id":"old-eff","value":"low","status":"prepared"}
+    }));
+    line(&mut engine,json!({"type":"system","subtype":"init","session_id":"sid","claude_code_version":"2.1.50"}),10.5);
+    engine.command(command(OperationKind::Input,json!({"text":"trabalhe"})),clock(11.0)).unwrap();
+
+    let sent = engine.command(RuntimeCommand { operation_id:"eff-1".into(),kind:OperationKind::SetEffort,
+        payload:json!({"effort":"high"}) },clock(12.0)).unwrap();
+    let req_id = writes(&sent)[0]["request_id"].clone();
+
+    let end = line(&mut engine,json!({"type":"result","subtype":"success","terminal_reason":"completed"}),12.5);
+    assert!(writes(&end).is_empty(),"o fim do turno não pode despachar o `/effort low` herdado: {:?}",writes(&end));
+    assert!(engine.view()["effort_intent"].is_null());
+
+    let done = line(&mut engine,json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,"response":{}}}),13.0);
+    assert_eq!(engine.view()["effort"],"high");
+    assert!(done.iter().any(|e|matches!(e,Effect::Reply { operation_id,disposition:Disposition::Accepted,payload }
+        if operation_id == "eff-1" && payload["applied"] == true)));
+}
+
+#[test]
 fn effort_falls_back_to_slash_command_when_apply_flag_settings_is_unsupported() {
     let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
     line(&mut engine,json!({"type":"system","subtype":"init","session_id":"sid","claude_code_version":"2.1.50"}),10.5);
@@ -1643,7 +1666,7 @@ fn effort_falls_back_to_slash_command_when_apply_flag_settings_is_unsupported() 
     assert_eq!(fb_frames[0]["type"],"user");
     assert_eq!(fb_frames[0]["message"]["content"][0]["text"],"/effort max");
 
-    // Se o fallback `/effort` não puder ser escrito, o `operation_id` pai também recebe Reply (não trava 40 s).
+    // Se o fallback `/effort` não puder ser escrito, o `operation_id` pai também recebe Reply, sem deixar a espera pendente.
     let ack_fail = engine.apply(EngineInput::WriteAck { operation_id:"eff-1:effort".into(),outcome:WriteOutcome::NotWritten },clock(11.6)).unwrap();
     assert!(ack_fail.iter().any(|e|matches!(e,Effect::Reply { operation_id,disposition:Disposition::Rejected,.. } if operation_id == "eff-1")));
 
@@ -1670,7 +1693,7 @@ fn steer_during_compaction_uses_priority_next_on_cli_2_1_339_without_cutting() {
     assert_eq!(modern.view()["in_progress"],false,"não abriu corte de turno");
     assert!(done.iter().any(|e|matches!(e,Effect::WakeQueue)));
 
-    // Em CLI anterior à 2.1.339, continua usando `now` normalmente.
+    // Com CLI anterior ao suporte a `priority: "next"`, continua usando `now`.
     let mut old = engine(json!({"name":"session","session_id":"sid","initialized":true}));
     line(&mut old,json!({"type":"system","subtype":"init","session_id":"sid","claude_code_version":"2.1.280"}),10.5);
     old.command(command(OperationKind::Input,json!({"text":"trabalhe"})),clock(11.0)).unwrap();
@@ -1710,4 +1733,21 @@ fn session_state_changed_idle_closes_open_turn_without_result_and_respects_pendi
     // Segundo `idle` já parado é no-op (sem duplicar TurnStopped nem WakeQueue).
     let repeat = line(&mut engine,json!({"type":"system","subtype":"session_state_changed","state":"idle"}),14.0);
     assert!(!repeat.iter().any(|e|matches!(e,Effect::WakeQueue | Effect::TurnStopped { .. })));
+}
+
+#[test]
+fn session_state_changed_idle_reports_turn_error_and_does_not_leak_it_into_next_turn() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    engine.command(command(OperationKind::Input,json!({"text":"oi"})),clock(11.0)).unwrap();
+    line(&mut engine,json!({"type":"system","subtype":"session_state_changed","state":"running"}),11.2);
+    line(&mut engine,json!({"type":"assistant","error":"authentication_failed","is_api_error_message":true,
+        "message":{"model":"<synthetic>","content":[{"type":"text","text":"Invalid API key"}]}}),11.5);
+
+    let closed = line(&mut engine,json!({"type":"system","subtype":"session_state_changed","state":"idle"}),12.0);
+    assert_eq!(engine.view()["in_progress"],false);
+    assert!(closed.iter().any(|e|matches!(e,Effect::AuthFailed { code } if code == "authentication_failed")),"{closed:?}");
+
+    engine.command(RuntimeCommand { operation_id:"op-2".into(),kind:OperationKind::Input,payload:json!({"text":"de novo"}) },clock(13.0)).unwrap();
+    let next = line(&mut engine,json!({"type":"result","subtype":"success","terminal_reason":"completed"}),14.0);
+    assert!(!next.iter().any(|e|matches!(e,Effect::AuthFailed { .. })),"o erro do turno anterior não pode voltar: {next:?}");
 }

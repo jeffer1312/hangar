@@ -734,8 +734,8 @@ impl ClaudeEngine {
                 if text.trim_start().starts_with('/') { self.slash_input = Some(text.trim().to_owned()); }
                 self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"input".into(),request_id:None,final_result:false,consumed:false });
                 // Só o Orientar do botão corta o turno, como o ctrl+x ctrl+s; recado com `steer:true` espera a ferramenta acabar.
-                // Durante compactação ativa (CLI >= 2.1.339), `priority: "now"` abortaria e reiniciaria o `/compact`,
-                // então `priority: "next"` encaixa a mensagem logo após o resumo sem cortar a compactação.
+                // Durante compactação ativa, `priority: "now"` abortaria e reiniciaria o `/compact`;
+                // `priority: "next"` encaixa a mensagem logo após o resumo.
                 let next_after_compact = command.kind == OperationKind::Steer
                     && payload["now"] == true
                     && self.in_progress
@@ -888,6 +888,11 @@ impl ClaudeEngine {
             return Ok(());
         }
         if self.supports_apply_flag_settings() {
+            // O `/effort` antigo ainda não enviado sairia no fim do turno e venceria o valor pedido agora.
+            if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") {
+                self.effort_intent = None;
+                self.effort_deadline = None;
+            }
             self.control(operation_id,"apply_flag_settings",json!({"settings":{"effortLevel":effort}}),effects);
             return Ok(());
         }
@@ -1591,10 +1596,19 @@ impl ClaudeEngine {
                         if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
                         effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
                     }
+                    // Sem `result`, o erro e o limite do turno saem aqui; senão o próximo `result` os herdaria.
+                    let turn_error = self.turn_error.take();
+                    if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),
+                        turn_error.as_ref().and_then(|line|line["api_error_status"].as_u64())) {
+                        effects.push(Effect::AuthFailed { code });
+                    }
+                    if let Some(limit) = self.turn_limit.take() { effects.push(Effect::UsageLimit { limit }); }
                     self.clear_streams(effects);
                     self.gentle.clear();
                     if !self.replaying {
-                        effects.push(Effect::TurnStopped { kind:hangar_auto_continue::StopKind::Other,line_id:None,at:self.clock.epoch_s });
+                        let (kind,line_id) = turn_error.as_ref().map_or((hangar_auto_continue::StopKind::Other,None),
+                            |line|(hangar_auto_continue::classify_claude_line(&transcript_shape(line)),line["uuid"].as_str().map(str::to_owned)));
+                        effects.push(Effect::TurnStopped { kind,line_id,at:self.clock.epoch_s });
                     }
                     if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") { self.dispatch_effort(effects); }
                     else { effects.push(Effect::WakeQueue); }
