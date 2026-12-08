@@ -2876,6 +2876,10 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
     assert!(st_sc["git"]["branches"]["local"].as_array().unwrap().iter().any(|b| b == "main"), "{st_sc}");
     let changed_paths: Vec<&str> = st_sc["git"]["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
     assert!(changed_paths.contains(&"src/main.rs") && changed_paths.contains(&"notes.txt"), "{st_sc}");
+    for leaked in [".env", ".env.local", "server.key", "cert.pem", "vault.json"] {
+        assert!(!changed_paths.contains(&leaked), "arquivo sensível não pode aparecer em git.files: {st_sc}");
+    }
+    assert!(st_sc["git"]["sensitive_files_filtered"].as_u64().unwrap_or(0) >= 5, "{st_sc}");
     assert!(st_sc["ports"].is_array(), "{st_sc}");
     #[cfg(any(target_os = "linux", windows))]
     assert!(
@@ -2895,6 +2899,8 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
             .await
             .unwrap();
         assert_eq!(resp.status(), 403, "{path} deve recusar convidado");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["detail"]["code"], "erro_so_dono", "{path}: {body}");
     }
 
     // 8. Sessão compartilhada (convite ativo) é recusada nas três tools MCP.
@@ -3011,6 +3017,21 @@ async fn shared_guard_allows_verified_own_peer_groups_and_blocks_shared_or_unver
     lab_guests.delete("eva").unwrap();
     let wa_back = mcp.call("whatsapp_chats", json!({})).await;
     assert!(failed(&wa_back) && first_text(&wa_back).starts_with("whatsapp_off:"), "revogado convidado no peer, volta a passar: {wa_back}");
+
+    // 2b. Sessão remota em `lab` com `gid` divergente falha fechado (`check_failed_prefix`).
+    write_json(
+        &lab.home.join(".claude/.hangar-pair/s1.json"),
+        json!({"peers": ["casa::s0"], "task": "tarefa", "gid": "g-outro", "harness": {}, "fed": {"owner": "casa", "version": 1, "local": false}}),
+    );
+    let wa_mismatch = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(
+        failed(&wa_mismatch) && first_text(&wa_mismatch).starts_with("whatsapp_shared_check_failed:"),
+        "gid divergente no peer deve falhar fechado: {wa_mismatch}"
+    );
+    write_json(
+        &lab.home.join(".claude/.hangar-pair/s1.json"),
+        json!({"peers": ["casa::s0"], "task": "tarefa", "gid": "g-own", "harness": {}, "fed": {"owner": "casa", "version": 1, "local": false}}),
+    );
 
     // 3. Par externo registrado em `outside` da dona: bloqueia.
     write_json(

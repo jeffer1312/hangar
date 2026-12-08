@@ -28,6 +28,7 @@ use crate::share::store::ShareStore;
 
 const ROUTE_BODY_LIMIT: usize = 16 << 20;
 const PEER_CHECK_TIMEOUT: Duration = Duration::from_secs(4);
+const MAX_UNSHARED_CHECK_BATCH: usize = 64;
 
 /// Mensagens de recusa parametrizadas por consumidor (WhatsApp, Integrações MCP, Orgs, Webhooks, Frota, Mudança).
 #[derive(Clone, Copy)]
@@ -275,17 +276,26 @@ async fn ensure(
     // Os membros do grupo nesta máquina passam pelas mesmas conferências: o grupo repassa o que a sessão lê.
     let others: Vec<String> = local_members(me, link.as_ref()).into_iter().skip(1).map(str::to_owned).collect();
     let other_lives = futures_util::future::join_all(others.iter().map(|m| session_life(st, m))).await;
-    let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life))
-        .chain(others.iter().cloned().zip(other_lives))
+    let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life.clone()))
+        .chain(others.iter().cloned().zip(other_lives.iter().cloned()))
         .collect();
     let local_set: HashSet<String> = std::iter::once(me.to_owned()).chain(others.iter().cloned()).collect();
     share_unshared(st, me, link.as_ref(), messages)?;
     let (guests, remote) = tokio::join!(
-        guest_unseen(st, members, messages),
+        guest_unseen(st, members.clone(), messages),
         remote_group_unshared(st, api, link.clone(), &own_peers, &local_set, messages, policy),
     );
     guests.and(remote)?;
+    // Revalida convidados, vidas, convites e sidecar após as esperas remotas (ex.: `sees_owner` ativado ou sessão recriada em voo).
+    guest_unseen(st, members, messages).await?;
     share_unshared(st, me, link.as_ref(), messages)?;
+    let (current_life, current_other_lives) = tokio::join!(
+        session_life(st, me),
+        futures_util::future::join_all(others.iter().map(|m| session_life(st, m))),
+    );
+    if current_life != life || current_other_lives != other_lives {
+        return Err(messages.failed("vida da sessão alterada durante verificação"));
+    }
     if let Some(groups) = &st.groups {
         let current_link = groups
             .link_strict(me)
@@ -327,10 +337,12 @@ pub(crate) async fn ensure_unshared_http(
     let local_set: HashSet<String> = std::iter::once(me.to_owned()).chain(others.iter().cloned()).collect();
     share_unshared(st, me, link.as_ref(), messages)?;
     let (guests, remote) = tokio::join!(
-        guest_unseen(st, members, messages),
+        guest_unseen(st, members.clone(), messages),
         remote_group_unshared(st, None, link.clone(), &own_peers, &local_set, messages, RemotePolicy::VerifyOwnPeers),
     );
     guests.and(remote)?;
+    // Revalida convidados após as esperas remotas para detectar mudança de `sees_owner` em voo.
+    guest_unseen(st, members, messages).await?;
     share_unshared(st, me, link.as_ref(), messages)?;
     let (current_life, current_other_lives) = tokio::join!(
         session_life(st, me),
@@ -355,10 +367,11 @@ pub(crate) async fn ensure_unshared_http(
 }
 
 /// Verificação exclusivamente local chamada pela rota `POST /api/groups/{gid}/unshared-check` de um peer próprio.
-/// Nunca faz chamadas remotas recursivas (evita ciclos); devolve `remote_members` vistos nos sidecars locais para
-/// que o chamador detecte membros transitivos não verificados.
+/// Nunca faz chamadas remotas recursivas (evita ciclos); vincula cada sessão solicitada ao `expected_gid` do grupo
+/// e devolve `remote_members` vistos nos sidecars locais para detectar membros transitivos não verificados.
 pub(crate) async fn verify_local_sessions_unshared(
     st: &AppState,
+    expected_gid: &str,
     sessions: &[String],
 ) -> Result<LocalSessionsCheck, LocalCheckError> {
     let own_peers = own_peer_ids(st).await;
@@ -373,18 +386,26 @@ pub(crate) async fn verify_local_sessions_unshared(
                 .link_strict(name)
                 .await
                 .map_err(|_| LocalCheckError("grupo da sessão ilegível".into()))?,
-            None => None,
+            None => return Err(LocalCheckError("serviço de grupos indisponível".into())),
         };
+        let Some(ref sc) = link else {
+            return Err(LocalCheckError(format!(
+                "sessão '{name}' não tem sidecar do grupo '{expected_gid}'"
+            )));
+        };
+        if sc.gid != expected_gid {
+            return Err(LocalCheckError(format!(
+                "sessão '{name}' pertence a outro grupo nesta máquina"
+            )));
+        }
         if outside_member(link.as_ref(), &own_peers) {
             return Ok(LocalSessionsCheck::Shared);
         }
-        if let Some(ref sc) = link {
-            for peer in &sc.peers {
-                if is_remote(peer) {
-                    remote_members.insert(peer.clone());
-                } else {
-                    all_local.insert(peer.clone());
-                }
+        for peer in &sc.peers {
+            if is_remote(peer) {
+                remote_members.insert(peer.clone());
+            } else {
+                all_local.insert(peer.clone());
             }
         }
         initial_links.push((name.clone(), link));
@@ -393,7 +414,7 @@ pub(crate) async fn verify_local_sessions_unshared(
     let local_list: Vec<String> = all_local.into_iter().collect();
     let lives = futures_util::future::join_all(local_list.iter().map(|m| session_life(st, m))).await;
     let members_with_lives: Vec<(String, Option<String>)> =
-        local_list.iter().cloned().zip(lives).collect();
+        local_list.iter().cloned().zip(lives.iter().cloned()).collect();
 
     if let Err(err) = check_local_stores(st, &local_list) {
         return err;
@@ -403,6 +424,10 @@ pub(crate) async fn verify_local_sessions_unshared(
     }
     if let Err(err) = check_local_stores(st, &local_list) {
         return err;
+    }
+    let current_lives = futures_util::future::join_all(local_list.iter().map(|m| session_life(st, m))).await;
+    if current_lives != lives {
+        return Err(LocalCheckError("vida da sessão alterada durante verificação".into()));
     }
     if let Some(groups) = &st.groups {
         for (name, previous) in &initial_links {
@@ -634,11 +659,17 @@ async fn verify_remote_peers_unshared(
     messages: GuardMessages,
 ) -> Result<(), String> {
     let path = format!("/api/groups/{}/unshared-check", segment(gid));
-    let checks = remote_by_server.iter().map(|(server, sessions)| {
+    let mut batches: Vec<(String, Vec<String>)> = Vec::new();
+    for (server, sessions) in remote_by_server {
+        let all: Vec<String> = sessions.iter().cloned().collect();
+        for chunk in all.chunks(MAX_UNSHARED_CHECK_BATCH) {
+            batches.push((server.clone(), chunk.to_vec()));
+        }
+    }
+    let checks = batches.into_iter().map(|(server, chunk)| {
         let peers = st.peers.clone();
-        let server = server.clone();
         let path = path.clone();
-        let body = json!({"sessions": sessions.iter().cloned().collect::<Vec<_>>()});
+        let body = json!({"sessions": chunk});
         async move {
             let res = tokio::time::timeout(
                 PEER_CHECK_TIMEOUT,

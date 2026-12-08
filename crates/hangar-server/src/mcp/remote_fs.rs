@@ -258,13 +258,15 @@ async fn fallback_legacy_status(
             "{server_label} está numa versão do Hangar sem `/api/fs/status`; atualize o Hangar lá"
         ));
     };
+    let full_subpath = match (root, path) {
+        (Some(r), Some(sub)) => Some(join_destination_path(r, sub)),
+        _ => None,
+    };
     let query = {
         let mut q = form_urlencoded::Serializer::new(String::new());
         q.append_pair("root", target);
-        if root.is_some()
-            && let Some(sub) = path
-        {
-            q.append_pair("path", sub);
+        if let Some(ref abs_sub) = full_subpath {
+            q.append_pair("path", abs_sub);
         }
         q.finish()
     };
@@ -290,7 +292,7 @@ async fn fallback_legacy_status(
     }
     let mut out = Map::from_iter([
         ("server".into(), json!(server_label)),
-        ("path".into(), json!(path.unwrap_or(target))),
+        ("path".into(), json!(full_subpath.as_deref().unwrap_or(target))),
         ("git".into(), git_body),
     ]);
     if include_ports {
@@ -384,6 +386,35 @@ fn with_server(mut body: Value, server: &str) -> Value {
     body
 }
 
+/// Combina `root` e `sub` no estilo do SO do destino para o endpoint legado `/api/fs/git`,
+/// que resolve `path` diretamente sem concatenar com `root`.
+fn join_destination_path(root: &str, sub: &str) -> String {
+    let trimmed_sub = sub.trim();
+    if trimmed_sub.is_empty() {
+        return root.to_owned();
+    }
+    let sub_bytes = trimmed_sub.as_bytes();
+    let sub_is_abs = trimmed_sub.starts_with('/')
+        || trimmed_sub.starts_with('~')
+        || trimmed_sub.starts_with('\\')
+        || (sub_bytes.len() >= 2 && sub_bytes[0].is_ascii_alphabetic() && sub_bytes[1] == b':');
+    if sub_is_abs {
+        return trimmed_sub.to_owned();
+    }
+    let root_bytes = root.as_bytes();
+    let windows_style = root.contains('\\')
+        || (root_bytes.len() >= 2 && root_bytes[0].is_ascii_alphabetic() && root_bytes[1] == b':');
+    if windows_style {
+        let base = root.trim_end_matches(['\\', '/']);
+        let rel = trimmed_sub.trim_start_matches(['\\', '/']).replace('/', "\\");
+        format!("{base}\\{rel}")
+    } else {
+        let base = root.trim_end_matches('/');
+        let rel = trimmed_sub.trim_start_matches('/').replace('\\', "/");
+        format!("{base}/{rel}")
+    }
+}
+
 async fn fetch_json(tools: &Tools, remote_server: Option<&str>, path: &str) -> Result<FetchResult, String> {
     match remote_server {
         None => {
@@ -404,5 +435,19 @@ async fn fetch_json(tools: &Tools, remote_server: Option<&str>, path: &str) -> R
             Ok(Err(e)) => Err(peer_failed(&e, server)),
             Err(_) => Err(format!("{server}: sem resposta em {} s", REMOTE_FS_TIMEOUT.as_secs())),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::join_destination_path;
+
+    #[test]
+    fn join_destination_path_handles_unix_windows_and_absolute_paths() {
+        assert_eq!(join_destination_path("/srv/repos/app", ""), "/srv/repos/app");
+        assert_eq!(join_destination_path("/srv/repos/app/", "src/main.rs"), "/srv/repos/app/src/main.rs");
+        assert_eq!(join_destination_path("/srv/repos/app", "/etc/other"), "/etc/other");
+        assert_eq!(join_destination_path(r"C:\work\app\", "src/lib.rs"), r"C:\work\app\src\lib.rs");
+        assert_eq!(join_destination_path(r"C:\work\app", r"D:\other"), r"D:\other");
     }
 }

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
@@ -36,6 +36,14 @@ pub(crate) const DEFAULT_MAX_FILES: usize = 200;
 pub(crate) const HARD_MAX_FILES: usize = 500;
 const MAX_BRANCHES_PER_KIND: usize = 100;
 const MAX_PORTS: usize = 200;
+const MAX_SERVICES: usize = 200;
+/// Tetos de bytes serializados em JSON para manter `/api/fs/list` e `/api/fs/status` sempre bem abaixo de 1 MiB.
+const MAX_LIST_JSON_BYTES: usize = 512 * 1024;
+const MAX_STATUS_JSON_BYTES: usize = 512 * 1024;
+const MAX_GIT_FILES_JSON_BYTES: usize = 200 * 1024;
+const MAX_BRANCHES_JSON_BYTES: usize = 64 * 1024;
+const MAX_PORTS_JSON_BYTES: usize = 128 * 1024;
+const MAX_SERVICES_JSON_BYTES: usize = 128 * 1024;
 
 /// Pastas pesadas puladas em buscas recursivas com `glob`, exceto quando citadas no padrão.
 const DEFAULT_SKIP_DIRS: &[&str] = &[
@@ -426,7 +434,7 @@ async fn status_route(
     let session_ports = if include_ports {
         collect_session_ports(st).await
     } else {
-        HashMap::new()
+        Vec::new()
     };
 
     let permit = st
@@ -438,8 +446,10 @@ async fn status_route(
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let mut out = Map::new();
+        let mut used_bytes: usize = 256;
         let sid = st.current_server_id();
         if !sid.is_empty() {
+            used_bytes += sid.len() + 16;
             out.insert("server_id".into(), json!(sid));
         }
         out.insert("os".into(), json!(std::env::consts::OS));
@@ -452,23 +462,47 @@ async fn status_route(
             if !resolved.target.is_dir() {
                 return Err(file_error(400, "erro_arq_nao_e_pasta", "não é uma pasta"));
             }
-            out.insert("path".into(), json!(resolved.target.to_string_lossy()));
-            out.insert("root".into(), json!(resolved.root.to_string_lossy()));
-            let git_info = inspect_git(&resolved.target, max_files)?;
+            let path_val = json!(resolved.target.to_string_lossy());
+            let root_val = json!(resolved.root.to_string_lossy());
+            used_bytes += json_size(&path_val) + json_size(&root_val) + 24;
+            out.insert("path".into(), path_val);
+            out.insert("root".into(), root_val);
+            let git_info = inspect_git(&resolved.target, &resolved.root, &guard, max_files)?;
+            used_bytes += json_size(&git_info) + 16;
             out.insert("git".into(), git_info);
         }
 
         if include_ports {
-            let (ports, ports_truncated, ports_error) = collect_listening_ports(&session_ports);
-            out.insert("ports".into(), json!(ports));
+            let ports_budget = MAX_STATUS_JSON_BYTES
+                .saturating_sub(used_bytes)
+                .min(MAX_PORTS_JSON_BYTES);
+            let (ports, ports_truncated, ports_error) =
+                collect_listening_ports(&session_ports, ports_budget);
+            let ports_val = Value::Array(ports);
+            used_bytes += json_size(&ports_val) + 16;
+            out.insert("ports".into(), ports_val);
             if ports_truncated {
                 out.insert("ports_truncated".into(), json!(true));
             }
             if let Some(err) = ports_error {
+                used_bytes += err.len() + 24;
                 out.insert("ports_error".into(), json!(err));
             }
-            let services = hangar_placement::profile::load_services(&st.accounts.env.home);
-            out.insert("services".into(), json!(services));
+            let services_budget = MAX_STATUS_JSON_BYTES
+                .saturating_sub(used_bytes)
+                .min(MAX_SERVICES_JSON_BYTES);
+            let all_services = hangar_placement::profile::load_services(&st.accounts.env.home);
+            let (services, services_truncated) = cap_json_items(
+                all_services
+                    .into_iter()
+                    .filter_map(|svc| serde_json::to_value(svc).ok()),
+                MAX_SERVICES,
+                services_budget,
+            );
+            out.insert("services".into(), Value::Array(services));
+            if services_truncated {
+                out.insert("services_truncated".into(), json!(true));
+            }
         }
 
         Ok(Value::Object(out))
@@ -477,67 +511,172 @@ async fn status_route(
     .map_err(|_| hangar_workspace::unavailable("pânico na leitura"))?
 }
 
-fn inspect_git(target: &Path, max_files: usize) -> hangar_workspace::Result<Value> {
+fn inspect_git(
+    target: &Path,
+    authorized_root: &Path,
+    guard: &SensitiveGuard,
+    max_files: usize,
+) -> hangar_workspace::Result<Value> {
+    let top_out = git::command(target, &["rev-parse", "--show-toplevel"])?;
+    if top_out.code != 0 {
+        if top_out.stderr.contains("not a git repository") {
+            return Ok(json!({ "repo": false }));
+        }
+        return git::folder_status(target);
+    }
+    let top_raw = PathBuf::from(top_out.stdout.trim());
+    let top_real = real(&top_raw);
+    if !top_real.starts_with(authorized_root) {
+        return Err(file_error(
+            403,
+            "erro_arq_fora_da_raiz",
+            "repositório git fora da raiz autorizada",
+        ));
+    }
+    if guard.is_sensitive(&top_raw) || guard.is_sensitive(&top_real) {
+        return Err(sensitive_error());
+    }
+
     let mut status = git::folder_status(target)?;
     if status["repo"] != true {
         return Ok(status);
     }
     if let Ok(branches) = git::branches(target) {
-        let cap_list = |key: &str| -> Value {
-            let items = branches[key].as_array().cloned().unwrap_or_default();
-            let capped: Vec<Value> = items.into_iter().take(MAX_BRANCHES_PER_KIND).collect();
-            Value::Array(capped)
-        };
-        status["branches"] = json!({
-            "local": cap_list("branches"),
-            "remote": cap_list("remotes"),
-        });
+        let half_budget = MAX_BRANCHES_JSON_BYTES / 2;
+        let (local, local_truncated) = cap_json_items(
+            branches["branches"].as_array().cloned().unwrap_or_default(),
+            MAX_BRANCHES_PER_KIND,
+            half_budget,
+        );
+        let (remote, remote_truncated) = cap_json_items(
+            branches["remotes"].as_array().cloned().unwrap_or_default(),
+            MAX_BRANCHES_PER_KIND,
+            half_budget,
+        );
+        let mut br = Map::from_iter([
+            ("local".into(), Value::Array(local)),
+            ("remote".into(), Value::Array(remote)),
+        ]);
+        if local_truncated || remote_truncated {
+            br.insert("truncated".into(), json!(true));
+        }
+        status["branches"] = Value::Object(br);
     }
     if let Ok(Value::Array(changed)) = git::changed(target) {
-        let truncated = changed.len() > max_files;
-        let files: Vec<Value> = changed.into_iter().take(max_files).collect();
+        let mut sensitive_files_filtered: usize = 0;
+        let mut filtered = Vec::new();
+        for item in changed {
+            let Some(rel_path) = item["path"].as_str() else {
+                continue;
+            };
+            let logical_full = top_real.join(rel_path);
+            let physical_full = real(&logical_full);
+            if has_git_component(&logical_full) || has_git_component(&physical_full) {
+                continue;
+            }
+            if !physical_full.starts_with(&top_real) || !physical_full.starts_with(authorized_root) {
+                continue;
+            }
+            if guard.is_sensitive(&logical_full) || guard.is_sensitive(&physical_full) {
+                sensitive_files_filtered += 1;
+                continue;
+            }
+            filtered.push(item);
+        }
+        let (files, files_truncated) =
+            cap_json_items(filtered, max_files, MAX_GIT_FILES_JSON_BYTES);
         status["files"] = Value::Array(files);
-        status["files_truncated"] = json!(truncated);
+        status["files_truncated"] = json!(files_truncated);
+        if sensitive_files_filtered > 0 {
+            status["sensitive_files_filtered"] = json!(sensitive_files_filtered);
+        }
     }
     Ok(status)
 }
 
-async fn collect_session_ports(st: &Arc<AppState>) -> HashMap<u16, (String, u32, String)> {
+#[derive(Clone)]
+struct SessionPortInfo {
+    port: u16,
+    session: String,
+    pid: u32,
+    process: String,
+}
+
+async fn collect_session_ports(st: &Arc<AppState>) -> Vec<SessionPortInfo> {
     let Ok(rows) = st.list.discover(None).await else {
-        return HashMap::new();
+        return Vec::new();
     };
-    let mut by_port = HashMap::new();
+    let mut out = Vec::new();
     for row in rows.iter() {
         for p in &row.ports {
-            by_port
-                .entry(p.port)
-                .or_insert_with(|| (row.name.clone(), p.pid, p.process.clone()));
+            out.push(SessionPortInfo {
+                port: p.port,
+                session: row.name.clone(),
+                pid: p.pid,
+                process: p.process.clone(),
+            });
         }
     }
-    by_port
+    out
+}
+
+fn format_fallback_ports(
+    session_ports: &[SessionPortInfo],
+    max_ports: usize,
+    max_bytes: usize,
+) -> (Vec<Value>, bool) {
+    let mut sorted = session_ports.to_vec();
+    sorted.sort_by(|a, b| {
+        (a.port, a.pid, a.session.as_str()).cmp(&(b.port, b.pid, b.session.as_str()))
+    });
+    sorted.dedup_by(|a, b| a.port == b.port && a.pid == b.pid && a.session == b.session);
+    cap_json_items(
+        sorted.into_iter().map(|info| {
+            json!({
+                "port": info.port,
+                "pid": info.pid,
+                "process": info.process,
+                "session": info.session,
+            })
+        }),
+        max_ports,
+        max_bytes,
+    )
+}
+
+fn lookup_session_by_port_pid<'a>(
+    by_port_pid: &'a HashMap<(u16, u32), &'a str>,
+    port: u16,
+    live_pid: Option<u32>,
+) -> Option<&'a str> {
+    let pid = live_pid.filter(|&p| p != 0)?;
+    by_port_pid.get(&(port, pid)).copied()
 }
 
 fn collect_listening_ports(
-    session_ports: &HashMap<u16, (String, u32, String)>,
+    session_ports: &[SessionPortInfo],
+    max_bytes: usize,
 ) -> (Vec<Value>, bool, Option<String>) {
     let scan = match hangar_session_ports::scan(&[]) {
         Ok(s) => s,
         Err(e) => {
-            let fallback: Vec<Value> = session_ports
-                .iter()
-                .map(|(port, (session, pid, process))| {
-                    json!({
-                        "port": port,
-                        "pid": pid,
-                        "process": process,
-                        "session": session,
-                    })
-                })
-                .take(MAX_PORTS)
-                .collect();
-            return (fallback, false, Some(format!("varredura de portas indisponível: {}", e.kind())));
+            let (fallback, truncated) = format_fallback_ports(session_ports, MAX_PORTS, max_bytes);
+            return (
+                fallback,
+                truncated,
+                Some(format!("varredura de portas indisponível: {}", e.kind())),
+            );
         }
     };
+
+    let mut by_port_pid: HashMap<(u16, u32), &str> = HashMap::new();
+    for info in session_ports {
+        if info.pid != 0 {
+            by_port_pid
+                .entry((info.port, info.pid))
+                .or_insert(info.session.as_str());
+        }
+    }
 
     let inodes: HashSet<u64> = scan.outside.iter().filter_map(|o| o.inode).collect();
     let holder_pids = if inodes.is_empty() {
@@ -552,7 +691,7 @@ fn collect_listening_ports(
             .or_insert_with(|| hangar_session_ports::process_info(pid).process);
     }
 
-    // Deduplica por (porta, endereço) mantendo processo/pid/sessão quando disponíveis.
+    // Deduplica por (porta, endereço) atribuindo sessão apenas quando o PID vivo coincide.
     let mut dedup: BTreeMap<(u16, String), Value> = BTreeMap::new();
     for listener in &scan.listeners {
         let key = (listener.port, listener.addr.to_string());
@@ -564,7 +703,9 @@ fn collect_listening_ports(
         if !listener.process.is_empty() {
             entry.insert("process".into(), json!(listener.process));
         }
-        if let Some((session, _, _)) = session_ports.get(&listener.port) {
+        if let Some(session) =
+            lookup_session_by_port_pid(&by_port_pid, listener.port, Some(listener.pid))
+        {
             entry.insert("session".into(), json!(session));
         }
         dedup.entry(key).or_insert(Value::Object(entry));
@@ -575,25 +716,23 @@ fn collect_listening_ports(
             ("port".into(), json!(outside.port)),
             ("addr".into(), json!(outside.addr.to_string())),
         ]);
-        if let Some(pid) = outside.inode.and_then(|inode| holder_pids.get(&inode).copied()) {
+        let live_pid = outside
+            .inode
+            .and_then(|inode| holder_pids.get(&inode).copied());
+        if let Some(pid) = live_pid {
             entry.insert("pid".into(), json!(pid));
             if let Some(name) = proc_names.get(&pid).filter(|n| !n.is_empty()) {
                 entry.insert("process".into(), json!(name));
             }
-        }
-        if let Some((session, pid, process)) = session_ports.get(&outside.port) {
-            entry.insert("session".into(), json!(session));
-            entry.entry("pid".to_owned()).or_insert_with(|| json!(pid));
-            if !process.is_empty() {
-                entry.entry("process".to_owned()).or_insert_with(|| json!(process));
+            if let Some(session) = lookup_session_by_port_pid(&by_port_pid, outside.port, Some(pid))
+            {
+                entry.insert("session".into(), json!(session));
             }
         }
         dedup.entry(key).or_insert(Value::Object(entry));
     }
 
-    let total = dedup.len();
-    let truncated = total > MAX_PORTS;
-    let ports: Vec<Value> = dedup.into_values().take(MAX_PORTS).collect();
+    let (ports, truncated) = cap_json_items(dedup.into_values(), MAX_PORTS, max_bytes);
     (ports, truncated, None)
 }
 
@@ -743,57 +882,69 @@ fn resolve_target(
     Ok(ResolvedTarget { root: matched_root, target: real_target, relative })
 }
 
+fn open_regular_nofollow(path: &Path) -> hangar_workspace::Result<(File, std::fs::Metadata)> {
+    #[cfg(windows)]
+    if path.is_dir() {
+        return Err(file_error(400, "erro_arq_e_pasta", "isso é uma pasta"));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(libc::ELOOP) {
+            return file_error(400, "erro_arq_fora_da_raiz", "symlink não permitido na leitura");
+        }
+        io_read_error(e)
+    })?;
+    let meta = file.metadata().map_err(io_read_error)?;
+    if meta.is_dir() {
+        return Err(file_error(400, "erro_arq_e_pasta", "isso é uma pasta"));
+    }
+    if !meta.is_file() {
+        return Err(file_error(400, "erro_arq_nao_e_arquivo", "não é um arquivo comum"));
+    }
+    Ok((file, meta))
+}
+
 fn read_bounded_file(
     resolved: &ResolvedTarget,
     start_line: usize,
     max_lines: usize,
     max_bytes: usize,
 ) -> hangar_workspace::Result<Value> {
-    if resolved.target.is_dir() {
-        return Err(file_error(400, "erro_arq_e_pasta", "isso é uma pasta"));
-    }
-    if !resolved.target.is_file() {
-        return Err(file_error(400, "erro_arq_nao_e_arquivo", "não é um arquivo comum"));
-    }
-    let meta = std::fs::metadata(&resolved.target).map_err(io_read_error)?;
+    let (file, meta) = open_regular_nofollow(&resolved.target)?;
     let size = meta.len();
 
-    // Sonda inicial de binário (até 8 KiB) antes de avançar por linhas.
+    // Um único descritor para sonda inicial de binário (8 KiB) e leitura em fluxo limitado.
+    let mut reader = BufReader::with_capacity(BINARY_PROBE_BYTES, file);
     {
-        let mut probe_file = File::open(&resolved.target).map_err(io_read_error)?;
-        let mut probe = vec![0u8; BINARY_PROBE_BYTES.min(usize::try_from(size).unwrap_or(BINARY_PROBE_BYTES))];
-        let n = probe_file.read(&mut probe).map_err(io_read_error)?;
-        if probe[..n].contains(&0) {
+        let probe = reader.fill_buf().map_err(io_read_error)?;
+        if probe.contains(&0) {
             return Err(file_error(415, "erro_arq_binario", "arquivo binário"));
         }
     }
 
-    let file = File::open(&resolved.target).map_err(io_read_error)?;
-    let mut reader = BufReader::new(file);
-    let mut buf = Vec::new();
-    let mut current_line: usize = 0;
+    // Fase 1: avança até `start_line` sem alocar linhas completas, respeitando `MAX_PRE_SCAN_BYTES`.
+    let mut skipped_lines: usize = 0;
     let mut scanned_before_start: u64 = 0;
-    let mut text = String::new();
-    let mut raw_collected: usize = 0;
-    let mut escaped_collected: usize = 0;
-    let mut lines_collected: usize = 0;
-    let mut end_line: usize = start_line.saturating_sub(1);
-    let mut truncated = false;
     let mut reached_eof = false;
-
-    loop {
-        buf.clear();
-        let read_n = reader.read_until(b'\n', &mut buf).map_err(io_read_error)?;
-        if read_n == 0 {
+    while skipped_lines + 1 < start_line {
+        let chunk = reader.fill_buf().map_err(io_read_error)?;
+        if chunk.is_empty() {
             reached_eof = true;
             break;
         }
-        if buf.contains(&0) {
+        if chunk.contains(&0) {
             return Err(file_error(415, "erro_arq_binario", "arquivo binário"));
         }
-        current_line += 1;
-        if current_line < start_line {
-            scanned_before_start = scanned_before_start.saturating_add(read_n as u64);
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            scanned_before_start = scanned_before_start.saturating_add(take as u64);
             if scanned_before_start > MAX_PRE_SCAN_BYTES {
                 return Err(file_error(
                     413,
@@ -801,18 +952,96 @@ fn read_bounded_file(
                     "start_line está além do limite de varredura do arquivo",
                 ));
             }
-            continue;
+            reader.consume(take);
+            skipped_lines += 1;
+        } else {
+            let take = chunk.len();
+            scanned_before_start = scanned_before_start.saturating_add(take as u64);
+            if scanned_before_start > MAX_PRE_SCAN_BYTES {
+                return Err(file_error(
+                    413,
+                    "erro_arq_grande_demais",
+                    "start_line está além do limite de varredura do arquivo",
+                ));
+            }
+            reader.consume(take);
         }
+    }
 
+    // Fase 2: lê linhas limitando cada acumulação a `max_bytes + 4` para impedir OOM em linhas gigantes.
+    let line_cap = max_bytes
+        .saturating_add(4)
+        .min(HARD_MAX_JSON_TEXT_BYTES.saturating_add(4));
+    let mut line_buf = Vec::new();
+    let mut current_line: usize = skipped_lines;
+    let mut text = String::new();
+    let mut raw_collected: usize = 0;
+    let mut escaped_collected: usize = 0;
+    let mut lines_collected: usize = 0;
+    let mut end_line: usize = start_line.saturating_sub(1);
+    let mut truncated = false;
+
+    while !reached_eof {
         if lines_collected >= max_lines {
-            truncated = true;
+            let more = !reader.fill_buf().map_err(io_read_error)?.is_empty();
+            if more {
+                truncated = true;
+            } else {
+                reached_eof = true;
+            }
             break;
         }
 
-        let line_str = String::from_utf8_lossy(&buf);
+        line_buf.clear();
+        let mut line_overflowed = false;
+        let mut saw_newline = false;
+        loop {
+            let chunk = reader.fill_buf().map_err(io_read_error)?;
+            if chunk.is_empty() {
+                if line_buf.is_empty() {
+                    reached_eof = true;
+                }
+                break;
+            }
+            if chunk.contains(&0) {
+                return Err(file_error(415, "erro_arq_binario", "arquivo binário"));
+            }
+            if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                let take = pos + 1;
+                let room = line_cap.saturating_sub(line_buf.len());
+                if take <= room {
+                    line_buf.extend_from_slice(&chunk[..take]);
+                } else {
+                    line_buf.extend_from_slice(&chunk[..room]);
+                    line_overflowed = true;
+                }
+                reader.consume(take);
+                saw_newline = true;
+                break;
+            } else {
+                let take = chunk.len();
+                let room = line_cap.saturating_sub(line_buf.len());
+                if take <= room {
+                    line_buf.extend_from_slice(chunk);
+                    reader.consume(take);
+                } else {
+                    line_buf.extend_from_slice(&chunk[..room]);
+                    line_overflowed = true;
+                    break;
+                }
+            }
+        }
+
+        if reached_eof {
+            break;
+        }
+
+        current_line += 1;
+        let line_str = String::from_utf8_lossy(&line_buf);
         let line_escaped = json_escaped_len(&line_str);
-        let fits_raw = raw_collected.saturating_add(line_str.len()) <= max_bytes;
-        let fits_escaped = escaped_collected.saturating_add(line_escaped) <= HARD_MAX_JSON_TEXT_BYTES;
+        let fits_raw = !line_overflowed && raw_collected.saturating_add(line_str.len()) <= max_bytes;
+        let fits_escaped = !line_overflowed
+            && escaped_collected.saturating_add(line_escaped) <= HARD_MAX_JSON_TEXT_BYTES;
 
         if fits_raw && fits_escaped {
             text.push_str(&line_str);
@@ -820,9 +1049,20 @@ fn read_bounded_file(
             escaped_collected += line_escaped;
             lines_collected += 1;
             end_line = current_line;
+            if !saw_newline {
+                reached_eof = true;
+                break;
+            }
         } else if lines_collected == 0 {
-            // Primeira linha sozinha excede o teto: recorta em fronteira UTF-8 para não devolver vazio.
+            // Primeira linha sozinha excede o teto: recorta em fronteira UTF-8 ou devolve 422 se não couber nem 1 caractere.
             let clipped = clip_str_by_budget(&line_str, max_bytes, HARD_MAX_JSON_TEXT_BYTES);
+            if clipped.is_empty() {
+                return Err(file_error(
+                    422,
+                    "erro_arq_grande_demais",
+                    "max_bytes pequeno demais para o primeiro caractere da linha",
+                ));
+            }
             text.push_str(clipped);
             lines_collected = 1;
             end_line = current_line;
@@ -855,28 +1095,48 @@ fn read_bounded_file(
 }
 
 fn list_roots_response(roots: &[PathBuf], guard: &SensitiveGuard, max_entries: usize) -> Value {
+    list_roots_response_with_budget(roots, guard, max_entries, MAX_LIST_JSON_BYTES)
+}
+
+fn list_roots_response_with_budget(
+    roots: &[PathBuf],
+    guard: &SensitiveGuard,
+    max_entries: usize,
+    max_json_bytes: usize,
+) -> Value {
+    let mut visible_roots = Vec::new();
     let mut entries = Vec::new();
+    let mut used_bytes: usize = 64;
+    let mut truncated = false;
+
     for root in roots {
         if guard.is_sensitive(root) {
             continue;
         }
+        let root_str = root.to_string_lossy().into_owned();
         let name = root
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| root.to_string_lossy().into_owned());
-        entries.push(json!({
+            .unwrap_or_else(|| root_str.clone());
+        let entry = json!({
             "name": name,
-            "path": root.to_string_lossy(),
+            "path": root_str,
             "relative": "",
             "is_dir": true,
             "is_git": root.join(".git").exists(),
-        }));
+        });
+        let item_bytes = json_size(&entry) + json_size(&json!(&root_str)) + 4;
+        if entries.len() >= max_entries || used_bytes.saturating_add(item_bytes) > max_json_bytes {
+            truncated = true;
+            break;
+        }
+        used_bytes = used_bytes.saturating_add(item_bytes);
+        visible_roots.push(root_str);
+        entries.push(entry);
     }
-    let truncated = entries.len() > max_entries;
-    entries.truncate(max_entries);
     json!({
-        "roots": roots.iter().filter(|r| !guard.is_sensitive(r)).map(|r| r.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+        "roots": visible_roots,
         "entries": entries,
         "truncated": truncated,
     })
@@ -887,6 +1147,16 @@ fn list_dir(
     guard: &SensitiveGuard,
     max_entries: usize,
     include_hidden: bool,
+) -> hangar_workspace::Result<Value> {
+    list_dir_with_budget(resolved, guard, max_entries, include_hidden, MAX_LIST_JSON_BYTES)
+}
+
+fn list_dir_with_budget(
+    resolved: &ResolvedTarget,
+    guard: &SensitiveGuard,
+    max_entries: usize,
+    include_hidden: bool,
+    max_json_bytes: usize,
 ) -> hangar_workspace::Result<Value> {
     let mut raw = std::fs::read_dir(&resolved.target)
         .map_err(io_read_error)?
@@ -902,6 +1172,10 @@ fn list_dir(
     let mut entries = Vec::new();
     let mut truncated = false;
     let mut sensitive_filtered: usize = 0;
+    let mut used_bytes: usize = resolved.target.to_string_lossy().len()
+        + resolved.root.to_string_lossy().len()
+        + resolved.relative.len()
+        + 160;
 
     for entry in raw {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -925,7 +1199,14 @@ fn list_dir(
             truncated = true;
             break;
         }
-        entries.push(format_entry(&entry_path, &resolved.target, &name));
+        let formatted = format_entry(&entry_path, &resolved.target, &name);
+        let item_bytes = json_size(&formatted) + 2;
+        if used_bytes.saturating_add(item_bytes) > max_json_bytes {
+            truncated = true;
+            break;
+        }
+        used_bytes = used_bytes.saturating_add(item_bytes);
+        entries.push(formatted);
     }
 
     let mut out = json!({
@@ -948,6 +1229,29 @@ fn glob_dir(
     max_entries: usize,
     include_hidden: bool,
 ) -> hangar_workspace::Result<Value> {
+    glob_dir_with_limits(
+        resolved,
+        guard,
+        pattern,
+        max_entries,
+        include_hidden,
+        GLOB_MAX_DEPTH,
+        GLOB_MAX_VISITED,
+        MAX_LIST_JSON_BYTES,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn glob_dir_with_limits(
+    resolved: &ResolvedTarget,
+    guard: &SensitiveGuard,
+    pattern: &str,
+    max_entries: usize,
+    include_hidden: bool,
+    max_depth: usize,
+    max_visited: usize,
+    max_json_bytes: usize,
+) -> hangar_workspace::Result<Value> {
     let norm_pattern = pattern.replace('\\', "/");
     let norm_pattern = norm_pattern.trim_start_matches("./");
     let has_slash = norm_pattern.contains('/');
@@ -966,18 +1270,40 @@ fn glob_dir(
     let mut visited: usize = 0;
     let mut truncated = false;
     let mut scan_limited = false;
+    let mut depth_limited = false;
+    let mut read_errors: usize = 0;
     let mut sensitive_filtered: usize = 0;
+    let mut used_bytes: usize = resolved.target.to_string_lossy().len()
+        + resolved.root.to_string_lossy().len()
+        + resolved.relative.len()
+        + pattern.len()
+        + 200;
 
     'walk: while let Some((dir, depth)) = queue.pop_front() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if depth == 0 => return Err(io_read_error(e)),
+            Err(_) => {
+                read_errors += 1;
+                truncated = true;
+                continue;
+            }
         };
-        let mut children: Vec<_> = rd.flatten().collect();
+        let mut children = Vec::new();
+        for item in rd {
+            match item {
+                Ok(entry) => children.push(entry),
+                Err(_) => {
+                    read_errors += 1;
+                    truncated = true;
+                }
+            }
+        }
         children.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
 
         for child in children {
             visited += 1;
-            if visited > GLOB_MAX_VISITED {
+            if visited > max_visited {
                 truncated = true;
                 scan_limited = true;
                 break 'walk;
@@ -987,8 +1313,13 @@ fn glob_dir(
             if has_git_component(&path) {
                 continue;
             }
-            let Ok(sym_meta) = child.file_type() else {
-                continue;
+            let sym_meta = match child.file_type() {
+                Ok(ft) => ft,
+                Err(_) => {
+                    read_errors += 1;
+                    truncated = true;
+                    continue;
+                }
             };
             let is_symlink = sym_meta.is_symlink();
             let physical = real(&path);
@@ -1021,13 +1352,25 @@ fn glob_dir(
                     truncated = true;
                     break 'walk;
                 }
-                entries.push(format_entry(&path, &resolved.target, &name));
+                let formatted = format_entry(&path, &resolved.target, &name);
+                let item_bytes = json_size(&formatted) + 2;
+                if used_bytes.saturating_add(item_bytes) > max_json_bytes {
+                    truncated = true;
+                    break 'walk;
+                }
+                used_bytes = used_bytes.saturating_add(item_bytes);
+                entries.push(formatted);
             }
 
-            if is_dir && !is_symlink && depth < GLOB_MAX_DEPTH {
+            if is_dir && !is_symlink {
                 let lower = name.to_lowercase();
                 if !skip_dirs.iter().any(|s| *s == lower) {
-                    queue.push_back((path, depth + 1));
+                    if depth < max_depth {
+                        queue.push_back((path, depth + 1));
+                    } else {
+                        truncated = true;
+                        depth_limited = true;
+                    }
                 }
             }
         }
@@ -1043,6 +1386,13 @@ fn glob_dir(
     });
     if scan_limited {
         out["scan_limited"] = json!(true);
+    }
+    if depth_limited {
+        out["depth_limited"] = json!(true);
+    }
+    if read_errors > 0 {
+        out["partial"] = json!(true);
+        out["read_errors"] = json!(read_errors);
     }
     if sensitive_filtered > 0 {
         out["sensitive_filtered"] = json!(sensitive_filtered);
@@ -1228,6 +1578,35 @@ fn parse_bool(raw: Option<&String>, default: bool) -> hangar_workspace::Result<b
         Some("0" | "false" | "off" | "no") => Ok(false),
         _ => Err(file_error(422, "erro_arq_caminho_invalido", "parâmetro booleano inválido")),
     }
+}
+
+/// Calcula o tamanho aproximado em bytes de um valor JSON serializado.
+fn json_size(value: &Value) -> usize {
+    serde_json::to_vec(value).map_or(0, |buf| buf.len())
+}
+
+/// Limita uma sequência de itens JSON por contagem (`max_items`) e por orçamento total de bytes serializados.
+fn cap_json_items<I>(items: I, max_items: usize, max_bytes: usize) -> (Vec<Value>, bool)
+where
+    I: IntoIterator<Item = Value>,
+{
+    let mut out = Vec::new();
+    let mut used_bytes: usize = 2; // `[]`
+    let mut truncated = false;
+    for item in items {
+        if out.len() >= max_items {
+            truncated = true;
+            break;
+        }
+        let item_bytes = json_size(&item) + usize::from(!out.is_empty());
+        if used_bytes.saturating_add(item_bytes) > max_bytes {
+            truncated = true;
+            break;
+        }
+        used_bytes = used_bytes.saturating_add(item_bytes);
+        out.push(item);
+    }
+    (out, truncated)
 }
 
 /// Calcula o tamanho aproximado de `s` quando serializado como string JSON (sem aspas externas).
@@ -1613,5 +1992,139 @@ mod tests {
             .filter_map(|e| e["relative"].as_str())
             .collect();
         assert_eq!(rels, vec!["lib.rs", "sub/mod.rs"]);
+    }
+
+    #[test]
+    fn read_bounded_file_rejects_unrepresentable_max_bytes_and_handles_huge_single_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = real(dir.path());
+
+        // 1 byte não comporta o primeiro caractere UTF-8 de 2 bytes (`é`): deve devolver 422.
+        let utf8_path = root.join("utf8.txt");
+        std::fs::write(&utf8_path, "éé\n").unwrap();
+        let utf8_resolved = ResolvedTarget {
+            root: root.clone(),
+            target: utf8_path,
+            relative: "utf8.txt".into(),
+        };
+        let err = read_bounded_file(&utf8_resolved, 1, 10, 1).unwrap_err();
+        assert_eq!((err.status, err.code.as_deref()), (422, Some("erro_arq_grande_demais")));
+
+        // Linha única grande (128 KiB sem `\n`) é recortada em fluxo limitado sem acumular a linha inteira.
+        let huge_path = root.join("huge.txt");
+        std::fs::write(&huge_path, "a".repeat(128 * 1024)).unwrap();
+        let huge_resolved = ResolvedTarget {
+            root: root.clone(),
+            target: huge_path,
+            relative: "huge.txt".into(),
+        };
+        let res = read_bounded_file(&huge_resolved, 1, 10, 32).unwrap();
+        assert_eq!(res["text"].as_str().unwrap().len(), 32);
+        assert_eq!(res["truncated"], true);
+        assert_eq!(res["lines"], 1);
+
+        // Quando `max_lines` bate exatamente no fim do arquivo, `truncated` deve ser `false`.
+        let exact_path = root.join("exact.txt");
+        std::fs::write(&exact_path, "a\nb\n").unwrap();
+        let exact_resolved = ResolvedTarget {
+            root,
+            target: exact_path,
+            relative: "exact.txt".into(),
+        };
+        let exact = read_bounded_file(&exact_resolved, 1, 2, 1024).unwrap();
+        assert_eq!(exact["text"], "a\nb\n");
+        assert_eq!(exact["truncated"], false);
+        assert!(exact["next_line"].is_null());
+    }
+
+    #[test]
+    fn list_and_glob_enforce_json_byte_budget_and_depth_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = real(dir.path());
+        for i in 0..8 {
+            std::fs::write(root.join(format!("item_{i:02}_with_a_longer_name.txt")), "x").unwrap();
+        }
+        std::fs::create_dir_all(root.join("d1/d2/d3")).unwrap();
+        std::fs::write(root.join("d1/d2/d3/deep.txt"), "deep").unwrap();
+
+        let guard = SensitiveGuard::for_test(&root.join(".hangar"));
+        let resolved = ResolvedTarget { root: root.clone(), target: root.clone(), relative: String::new() };
+
+        // Orçamento apertado de bytes força truncamento antes de `max_entries`.
+        let small = list_dir_with_budget(&resolved, &guard, 100, false, 700).unwrap();
+        assert_eq!(small["truncated"], true);
+        assert!(small["entries"].as_array().unwrap().len() < 8);
+
+        // `list_roots_response_with_budget` também trunca quando excede o teto de bytes.
+        let many_roots = vec![root.clone(), root.join("d1"), root.join("d1/d2")];
+        let roots_resp = list_roots_response_with_budget(&many_roots, &guard, 100, 350);
+        assert_eq!(roots_resp["truncated"], true);
+        assert!(roots_resp["entries"].as_array().unwrap().len() < 3);
+
+        // Profundidade limitada marca `truncated: true` e `depth_limited: true`.
+        let shallow = glob_dir_with_limits(&resolved, &guard, "**/*.txt", 100, false, 1, 1000, MAX_LIST_JSON_BYTES).unwrap();
+        assert_eq!(shallow["truncated"], true);
+        assert_eq!(shallow["depth_limited"], true);
+    }
+
+    #[test]
+    fn inspect_git_filters_sensitive_files_and_rejects_repo_outside_root() {
+        let outer = tempfile::tempdir().unwrap();
+        let outer_real = real(outer.path());
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&outer_real)
+            .status()
+            .unwrap();
+        assert!(init.success());
+
+        let sub = outer_real.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(outer_real.join("visible.txt"), "ok\n").unwrap();
+        std::fs::write(outer_real.join(".env"), "SECRET=1\n").unwrap();
+        std::fs::write(outer_real.join("tls.key"), "KEY\n").unwrap();
+        std::fs::write(sub.join("inside.txt"), "ok\n").unwrap();
+
+        let guard = SensitiveGuard::for_test(&outer_real.join(".hangar"));
+
+        // Quando a raiz autorizada é o próprio repo, arquivos sensíveis são filtrados de `files`.
+        let ok = inspect_git(&outer_real, &outer_real, &guard, 100).unwrap();
+        assert_eq!(ok["repo"], true);
+        let paths: Vec<&str> = ok["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["path"].as_str())
+            .collect();
+        assert!(paths.contains(&"visible.txt"), "{ok}");
+        assert!(!paths.contains(&".env") && !paths.contains(&"tls.key"), "{ok}");
+        assert_eq!(ok["sensitive_files_filtered"], 2);
+
+        // Quando a raiz autorizada é `sub` mas o `.git` está em `outer` (ancestral fora da raiz), recusa com 403.
+        let err = inspect_git(&sub, &sub, &guard, 100).unwrap_err();
+        assert_eq!((err.status, err.code.as_deref()), (403, Some("erro_arq_fora_da_raiz")));
+    }
+
+    #[test]
+    fn listening_ports_helpers_sort_truncate_fallback_and_require_matching_pid() {
+        let sessions = vec![
+            SessionPortInfo { port: 8080, session: "b".into(), pid: 200, process: "node".into() },
+            SessionPortInfo { port: 3000, session: "a".into(), pid: 100, process: "vite".into() },
+            SessionPortInfo { port: 9000, session: "c".into(), pid: 300, process: "api".into() },
+        ];
+        let (fallback, truncated) = format_fallback_ports(&sessions, 2, 64 * 1024);
+        assert!(truncated);
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback[0]["port"], 3000);
+        assert_eq!(fallback[1]["port"], 8080);
+
+        let mut map: HashMap<(u16, u32), &str> = HashMap::new();
+        for s in &sessions {
+            map.insert((s.port, s.pid), s.session.as_str());
+        }
+        assert_eq!(lookup_session_by_port_pid(&map, 3000, Some(100)), Some("a"));
+        assert_eq!(lookup_session_by_port_pid(&map, 3000, Some(999)), None);
+        assert_eq!(lookup_session_by_port_pid(&map, 3000, None), None);
+        assert_eq!(lookup_session_by_port_pid(&map, 3000, Some(0)), None);
     }
 }

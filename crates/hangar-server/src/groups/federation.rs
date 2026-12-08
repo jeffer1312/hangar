@@ -420,7 +420,7 @@ pub(super) async fn unshared_check(State(st): State<Arc<AppState>>, ConnectInfo(
     if let Err(refused) = blocking(move || identity_ok(&dir, &me)).await.and_then(|r| r) {
         return m.answer(Err(refused));
     }
-    let result = match crate::mcp::shared_guard::verify_local_sessions_unshared(&m.st, &body.sessions).await {
+    let result = match crate::mcp::shared_guard::verify_local_sessions_unshared(&m.st, &m.gid, &body.sessions).await {
         Ok(crate::mcp::shared_guard::LocalSessionsCheck::Unshared { remote_members }) => {
             Ok(json!({"unshared": true, "remote_members": remote_members}))
         }
