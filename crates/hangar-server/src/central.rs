@@ -1,4 +1,4 @@
-//! Motor sob demanda de widgets da Central (Beta) no servidor Rust (#835, #837, #838, #839):
+//! Motor sob demanda de widgets da Central (Beta) no servidor Rust:
 //! - Cache em memória + disco (`~/.hangar/central-widgets-cache.json`) com TTL por widget;
 //! - Nenhuma consulta em segundo plano quando a Central está fechada;
 //! - Single-flight por chave via canal `watch` com guarda `Drop` (cancel-safe);
@@ -32,6 +32,7 @@ use tokio::sync::watch;
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
+const FAILED_ATTEMPT_COOLDOWN_SECS: i64 = 90;
 const CONFIG_FILE: &str = "central-widgets.json";
 const CACHE_FILE: &str = "central-widgets-cache.json";
 
@@ -43,6 +44,8 @@ struct CentralConfig {
     trending_since: String,
     #[serde(default)]
     widget_order: Vec<String>,
+    #[serde(default)]
+    hidden_widgets: Vec<String>,
 }
 
 fn default_since() -> String {
@@ -82,7 +85,7 @@ impl Drop for InFlightGuard {
             let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
             map.remove(&self.key);
             // Ao sair sem `finish`, `tx` é descartado e os seguidores recebem erro no `watch`
-            // para retomar como novo líder sem travar.
+            // para assumir a próxima tentativa sem travar.
         }
     }
 }
@@ -94,6 +97,9 @@ pub struct CentralWidgetService {
     connectors: Arc<hangar_connectors::Host>,
     config: Mutex<CentralConfig>,
     cache: Arc<Mutex<BTreeMap<String, WidgetSnapshot>>>,
+    last_attempt: Arc<Mutex<HashMap<String, i64>>>,
+    connector_catalogs: Arc<Mutex<HashMap<String, Vec<ConnectorWidgetRef>>>>,
+    catalog_in_flight: Arc<Mutex<HashSet<String>>>,
     save_lock: Arc<Mutex<()>>,
     in_flight: FlightMap,
 }
@@ -109,67 +115,67 @@ impl CentralWidgetService {
             connectors,
             config: Mutex::new(config),
             cache: Arc::new(Mutex::new(disk.entries)),
+            last_attempt: Arc::new(Mutex::new(HashMap::new())),
+            connector_catalogs: Arc::new(Mutex::new(HashMap::new())),
+            catalog_in_flight: Arc::new(Mutex::new(HashSet::new())),
             save_lock: Arc::new(Mutex::new(())),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
-    pub fn config_snapshot(&self) -> (Vec<String>, String, Vec<String>) {
+    pub fn config_snapshot(&self) -> (Vec<String>, String, Vec<String>, Vec<String>) {
         let cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
         (
             cfg.k8s_selected.clone(),
             normalize_since(&cfg.trending_since).to_owned(),
             cfg.widget_order.clone(),
+            cfg.hidden_widgets.clone(),
         )
     }
 
-    pub fn update_config(&self, patch: CentralConfigPatch) -> Result<(Vec<String>, String, Vec<String>), String> {
-        let cloned = {
-            let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(selected) = patch.k8s_selected {
-                let mut clean = Vec::new();
-                for ctx in selected {
-                    let t = ctx.trim().to_owned();
-                    if valid_k8s_context_name(&t) && !clean.contains(&t) {
-                        clean.push(t);
-                    }
-                    if clean.len() >= 4 {
-                        break;
-                    }
+    pub fn update_config(
+        &self,
+        patch: CentralConfigPatch,
+    ) -> Result<(Vec<String>, String, Vec<String>, Vec<String>), String> {
+        // Adquire `save_lock` antes de ler e gravar para manter leitura, patch, disco e publicação
+        // na mesma ordem entre clientes concorrentes, e só publica após a gravação ter sucesso.
+        let _save_guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = self.config.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(selected) = patch.k8s_selected {
+            let mut clean = Vec::new();
+            for ctx in selected {
+                if valid_k8s_context_name(&ctx) && !clean.contains(&ctx) {
+                    clean.push(ctx);
                 }
-                cfg.k8s_selected = clean;
-            }
-            if let Some(since) = patch.trending_since {
-                cfg.trending_since = normalize_since(&since).to_owned();
-            }
-            if let Some(order) = patch.widget_order {
-                let mut clean = Vec::new();
-                for item in order {
-                    let t = item.trim().to_owned();
-                    if !t.is_empty()
-                        && !t.chars().any(char::is_control)
-                        && t.len() <= 128
-                        && !clean.contains(&t)
-                    {
-                        clean.push(t);
-                    }
-                    if clean.len() >= 32 {
-                        break;
-                    }
+                if clean.len() >= 4 {
+                    break;
                 }
-                cfg.widget_order = clean;
             }
-            cfg.clone()
-        };
-        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
-        save_json_atomic(&self.hangar_dir.join(CONFIG_FILE), &cloned)?;
-        Ok((cloned.k8s_selected, cloned.trending_since, cloned.widget_order))
+            next.k8s_selected = clean;
+        }
+        if let Some(since) = patch.trending_since {
+            next.trending_since = normalize_since(&since).to_owned();
+        }
+        if let Some(order) = patch.widget_order {
+            next.widget_order = sanitize_id_list(order, 32);
+        }
+        if let Some(hidden) = patch.hidden_widgets {
+            next.hidden_widgets = sanitize_id_list(hidden, 64);
+        }
+        save_json_atomic(&self.hangar_dir.join(CONFIG_FILE), &next)?;
+        *self.config.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+        Ok((
+            next.k8s_selected,
+            next.trending_since,
+            next.widget_order,
+            next.hidden_widgets,
+        ))
     }
 
     pub async fn update_config_async(
         self: &Arc<Self>,
         patch: CentralConfigPatch,
-    ) -> Result<(Vec<String>, String, Vec<String>), String> {
+    ) -> Result<(Vec<String>, String, Vec<String>, Vec<String>), String> {
         let svc = Arc::clone(self);
         tokio::task::spawn_blocking(move || svc.update_config(patch))
             .await
@@ -183,7 +189,7 @@ impl CentralWidgetService {
         requested_ids: Option<&[String]>,
         allow_stale: bool,
     ) -> CentralWidgetsResponse {
-        let (k8s_selected, trending_since, widget_order) = self.config_snapshot();
+        let (k8s_selected, trending_since, widget_order, hidden_widgets) = self.config_snapshot();
         let home = self.home_dir.clone();
         let k8s_contexts = tokio::task::spawn_blocking(move || kubernetes::discover_contexts(&home))
             .await
@@ -212,8 +218,8 @@ impl CentralWidgetService {
             }
         }
 
-        // Descobre também widgets de conectores externos habilitados (só se o filtro permitir).
-        let connector_widgets = self.discover_connector_widgets(requested_ids).await;
+        // Em modo `allow_stale`, entrega retratos de conectores pelo catálogo local/cache sem travar o GET.
+        let connector_widgets = self.discover_connector_widgets(requested_ids, allow_stale).await;
         for cw in connector_widgets {
             let svc = Arc::clone(self);
             handles.push(tokio::spawn(async move {
@@ -234,12 +240,13 @@ impl CentralWidgetService {
             k8s_selected,
             trending_since,
             widget_order,
+            hidden_widgets,
         }
     }
 
     /// Força atualização imediata de um único widget (botão manual de atualizar).
     pub async fn refresh_one(self: &Arc<Self>, id: &str) -> Result<WidgetSnapshot, String> {
-        let (k8s_selected, trending_since, _) = self.config_snapshot();
+        let (k8s_selected, trending_since, _, _) = self.config_snapshot();
         if is_builtin(id) {
             return self
                 .resolve_widget(id, &k8s_selected, &trending_since, true, false)
@@ -254,7 +261,7 @@ impl CentralWidgetService {
             }
             let wanted = [id.to_owned()];
             let found = self
-                .discover_connector_widgets(Some(&wanted))
+                .discover_connector_widgets(Some(&wanted), false)
                 .await
                 .into_iter()
                 .find(|cw| cw.full_id == id)
@@ -281,7 +288,7 @@ impl CentralWidgetService {
         if !force {
             if let Some(cached) = self.read_cache(&key) {
                 let age = now.saturating_sub(cached.fetched_at.unwrap_or(0)).max(0) as u64;
-                if age < cached.ttl_secs {
+                if age < cached.ttl_secs || self.in_retry_cooldown(&key, now) {
                     return Some(cached);
                 }
                 if allow_stale {
@@ -331,15 +338,49 @@ impl CentralWidgetService {
                     // Líder cancelado antes de concluir: tenta assumir a próxima execução.
                 }
                 Err(guard) => {
-                    let snap = run().await;
-                    if let Some(ref s) = snap {
-                        self.write_cache(key.to_owned(), s.clone());
-                    }
-                    guard.finish(snap.clone());
-                    return snap;
+                    let raw = run().await;
+                    let effective = self.commit_attempt(key, raw);
+                    guard.finish(effective.clone());
+                    return effective;
                 }
             }
         }
+    }
+
+    /// Separa o resultado da tentativa do último snapshot `Ready`: em falha ou indisponibilidade
+    /// transitória, preserva o último `Ready` em memória e disco sem avançar seu `fetched_at`.
+    fn commit_attempt(&self, key: &str, attempt: Option<WidgetSnapshot>) -> Option<WidgetSnapshot> {
+        let snap = attempt?;
+        let now = Utc::now().timestamp();
+        let is_transient_failure = snap.status == WidgetStatus::Error
+            || (snap.status == WidgetStatus::Unavailable && snap.ttl_secs <= 90);
+        if is_transient_failure {
+            self.last_attempt
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.to_owned(), now);
+            if let Some(existing) = self.read_cache(key)
+                && existing.status == WidgetStatus::Ready
+            {
+                return Some(existing);
+            }
+            return Some(snap);
+        }
+
+        self.last_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
+        self.write_cache(key.to_owned(), snap.clone());
+        Some(snap)
+    }
+
+    fn in_retry_cooldown(&self, key: &str, now: i64) -> bool {
+        self.last_attempt
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .is_some_and(|&ts| now.saturating_sub(ts) < FAILED_ATTEMPT_COOLDOWN_SECS)
     }
 
     async fn fetch_and_store(
@@ -361,7 +402,11 @@ impl CentralWidgetService {
         .await
     }
 
-    async fn discover_connector_widgets(&self, requested_ids: Option<&[String]>) -> Vec<ConnectorWidgetRef> {
+    async fn discover_connector_widgets(
+        self: &Arc<Self>,
+        requested_ids: Option<&[String]>,
+        allow_stale: bool,
+    ) -> Vec<ConnectorWidgetRef> {
         let Ok(list) = self.connectors.list() else {
             return Vec::new();
         };
@@ -378,27 +423,98 @@ impl CentralWidgetService {
                 }
             }
             let conn_name = status.entry.manifest.name.clone();
-            let Ok(specs) = self.connectors.list_central_widgets(&conn_id).await else {
-                continue;
+            let specs = if allow_stale {
+                let cached = self.cached_connector_catalog(&conn_id, &conn_name);
+                self.spawn_catalog_refresh(conn_id.clone(), conn_name.clone());
+                cached
+            } else {
+                self.refresh_connector_catalog(&conn_id, &conn_name).await
             };
             for spec in specs {
-                let full_id = format!("connector:{conn_id}:{}", spec.id);
                 if let Some(filter) = requested_ids
-                    && !filter.iter().any(|wanted| wanted == &full_id || wanted == "connectors")
+                    && !filter.iter().any(|wanted| wanted == &spec.full_id || wanted == "connectors")
                 {
                     continue;
                 }
-                out.push(ConnectorWidgetRef {
-                    full_id,
-                    connector_id: conn_id.clone(),
-                    connector_name: conn_name.clone(),
-                    widget_id: spec.id,
-                    title: spec.title,
-                    ttl_secs: spec.ttl_secs,
-                });
+                out.push(spec);
             }
         }
         out
+    }
+
+    fn cached_connector_catalog(&self, conn_id: &str, conn_name: &str) -> Vec<ConnectorWidgetRef> {
+        if let Some(list) = self
+            .connector_catalogs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(conn_id)
+            .cloned()
+        {
+            return list;
+        }
+        // Fallback no arranque frio: reconstrói entradas conhecidas a partir do cache em disco.
+        let prefix = format!("connector:{conn_id}:");
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|snap| snap.plugin && snap.id.starts_with(&prefix))
+            .filter_map(|snap| {
+                let widget_id = snap.id.strip_prefix(&prefix)?;
+                Some(ConnectorWidgetRef {
+                    full_id: snap.id.clone(),
+                    connector_id: conn_id.to_owned(),
+                    connector_name: conn_name.to_owned(),
+                    widget_id: widget_id.to_owned(),
+                    title: snap.title.clone(),
+                    ttl_secs: snap.ttl_secs.clamp(15, 86_400),
+                })
+            })
+            .collect()
+    }
+
+    fn spawn_catalog_refresh(self: &Arc<Self>, conn_id: String, conn_name: String) {
+        {
+            let mut active = self.catalog_in_flight.lock().unwrap_or_else(|e| e.into_inner());
+            if !active.insert(conn_id.clone()) {
+                return;
+            }
+        }
+        let svc = Arc::clone(self);
+        tokio::spawn(async move {
+            let _ = svc.refresh_connector_catalog(&conn_id, &conn_name).await;
+            svc.catalog_in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&conn_id);
+        });
+    }
+
+    async fn refresh_connector_catalog(&self, conn_id: &str, conn_name: &str) -> Vec<ConnectorWidgetRef> {
+        match self.connectors.list_central_widgets(conn_id).await {
+            Ok(specs) => {
+                let list: Vec<ConnectorWidgetRef> = specs
+                    .into_iter()
+                    .map(|spec| ConnectorWidgetRef {
+                        full_id: format!("connector:{conn_id}:{}", spec.id),
+                        connector_id: conn_id.to_owned(),
+                        connector_name: conn_name.to_owned(),
+                        widget_id: spec.id,
+                        title: spec.title,
+                        ttl_secs: spec.ttl_secs,
+                    })
+                    .collect();
+                self.connector_catalogs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(conn_id.to_owned(), list.clone());
+                list
+            }
+            Err(_) => {
+                tracing::debug!(connector = conn_id, "central listagem de catálogo do conector falhou");
+                self.cached_connector_catalog(conn_id, conn_name)
+            }
+        }
     }
 
     async fn resolve_connector_widget(
@@ -412,7 +528,7 @@ impl CentralWidgetService {
         if !force {
             if let Some(cached) = self.read_cache(&key) {
                 let age = now.saturating_sub(cached.fetched_at.unwrap_or(0)).max(0) as u64;
-                if age < cached.ttl_secs {
+                if age < cached.ttl_secs || self.in_retry_cooldown(&key, now) {
                     return Some(cached);
                 }
                 if allow_stale {
@@ -453,18 +569,25 @@ impl CentralWidgetService {
                         stale: false,
                         blocks: reply.blocks,
                     },
-                    Err(err) => WidgetSnapshot {
-                        id: spec.full_id.clone(),
-                        title: spec.title,
-                        source: spec.connector_name,
-                        plugin: true,
-                        status: WidgetStatus::Error,
-                        message: Some(err.to_string()),
-                        fetched_at: Some(now),
-                        ttl_secs: 60,
-                        stale: false,
-                        blocks: Vec::new(),
-                    },
+                    Err(_) => {
+                        tracing::warn!(
+                            connector = spec.connector_id,
+                            widget = spec.widget_id,
+                            "central consulta de widget externo falhou"
+                        );
+                        WidgetSnapshot {
+                            id: spec.full_id.clone(),
+                            title: spec.title,
+                            source: spec.connector_name,
+                            plugin: true,
+                            status: WidgetStatus::Error,
+                            message: Some("Não foi possível consultar o conector externo agora.".to_owned()),
+                            fetched_at: Some(now),
+                            ttl_secs: 60,
+                            stale: false,
+                            blocks: Vec::new(),
+                        }
+                    }
                 };
                 Some(snap)
             }
@@ -507,6 +630,20 @@ impl CentralWidgetService {
     }
 }
 
+fn sanitize_id_list(items: Vec<String>, limit: usize) -> Vec<String> {
+    let mut clean = Vec::new();
+    for item in items {
+        let t = item.trim().to_owned();
+        if !t.is_empty() && !t.chars().any(char::is_control) && t.len() <= 128 && !clean.contains(&t) {
+            clean.push(t);
+        }
+        if clean.len() >= limit {
+            break;
+        }
+    }
+    clean
+}
+
 fn prune_cache(map: &mut BTreeMap<String, WidgetSnapshot>) {
     while map.len() > MAX_CACHE_ENTRIES {
         let oldest = map
@@ -545,7 +682,7 @@ fn parse_connector_widget_id(id: &str) -> Option<(&str, &str)> {
 }
 
 fn valid_k8s_context_name(name: &str) -> bool {
-    !name.is_empty()
+    !name.trim().is_empty()
         && name.len() <= 160
         && !name.starts_with('-')
         && !name.chars().any(char::is_control)
@@ -677,12 +814,13 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
             Err(e) => return detail(StatusCode::BAD_REQUEST, "invalid_body", &format!("JSON inválido: {e}"), json!({})),
         };
         return match state.service.update_config_async(patch).await {
-            Ok((k8s_selected, trending_since, widget_order)) => json_response(
+            Ok((k8s_selected, trending_since, widget_order, hidden_widgets)) => json_response(
                 StatusCode::OK,
                 json!({
                     "k8s_selected": k8s_selected,
                     "trending_since": trending_since,
-                    "widget_order": widget_order
+                    "widget_order": widget_order,
+                    "hidden_widgets": hidden_widgets
                 }),
             ),
             Err(err) => detail(StatusCode::INTERNAL_SERVER_ERROR, "central_config_failed", &err, json!({})),
@@ -695,39 +833,108 @@ async fn reply(state: &Http, peer: Option<SocketAddr>, request: Request) -> Resp
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hangar_api::central::{MeterRow, WidgetBlock, WidgetTone};
     use hangar_connectors::{HostOptions, registry::Registry};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
-    fn config_persists_k8s_selection_and_trending_since() {
+    fn config_persists_exact_k8s_names_and_hidden_widgets() {
         let dir = tempfile::tempdir().unwrap();
         let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
         let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
 
-        let (sel, since, order) = svc
+        let (sel, since, order, hidden) = svc
             .update_config(CentralConfigPatch {
                 k8s_selected: Some(vec![
-                    "dev-cluster".into(),
+                    "dev ".into(),
                     "-invalido".into(),
                     "com\nquebra".into(),
                     "prod-cluster".into(),
-                    "dev-cluster".into(),
+                    "dev ".into(),
                 ]),
                 trending_since: Some("weekly".into()),
                 widget_order: Some(vec!["github-trending".into(), "quotas".into()]),
+                hidden_widgets: Some(vec!["connector:demo:notas".into()]),
             })
             .unwrap();
-        assert_eq!(sel, vec!["dev-cluster", "prod-cluster"]);
+        assert_eq!(sel, vec!["dev ", "prod-cluster"]);
         assert_eq!(since, "weekly");
         assert_eq!(order, vec!["github-trending", "quotas"]);
+        assert_eq!(hidden, vec!["connector:demo:notas"]);
 
         // Recarrega do disco para confirmar persistência.
         let host2 = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
         let svc2 = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host2);
         assert_eq!(
             svc2.config_snapshot(),
-            (vec!["dev-cluster".into(), "prod-cluster".into()], "weekly".into(), vec!["github-trending".into(), "quotas".into()])
+            (
+                vec!["dev ".into(), "prod-cluster".into()],
+                "weekly".into(),
+                vec!["github-trending".into(), "quotas".into()],
+                vec!["connector:demo:notas".into()]
+            )
         );
+    }
+
+    #[test]
+    fn disk_cache_round_trips_decimals_and_preserves_last_ready_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+
+        let ready = WidgetSnapshot {
+            id: "github-activity".into(),
+            title: "GitHub · Atividade".into(),
+            source: "github".into(),
+            plugin: false,
+            status: WidgetStatus::Ready,
+            message: None,
+            fetched_at: Some(1_700_000_000),
+            ttl_secs: 240,
+            stale: false,
+            blocks: vec![
+                WidgetBlock::MetricSpark {
+                    value: "3 commits".into(),
+                    secondary: Some("@dev".into()),
+                    series: vec![1.0, 2.0, 0.0],
+                    footer: vec!["últimos 7 dias".into()],
+                },
+                WidgetBlock::Meters {
+                    items: vec![MeterRow {
+                        label: "CPU".into(),
+                        value: "42%".into(),
+                        pct: Some(42.5),
+                        detail: None,
+                        tone: WidgetTone::Accent,
+                    }],
+                },
+            ],
+        };
+        let committed = svc.commit_attempt("github-activity", Some(ready.clone())).unwrap();
+        assert_eq!(committed.status, WidgetStatus::Ready);
+
+        // Nova tentativa falha não pode apagar o retrato válido nem avançar o fetched_at.
+        let failed = WidgetSnapshot {
+            id: "github-activity".into(),
+            title: "GitHub · Atividade".into(),
+            source: "github".into(),
+            plugin: false,
+            status: WidgetStatus::Error,
+            message: Some("Falha temporária".into()),
+            fetched_at: Some(1_700_000_500),
+            ttl_secs: 90,
+            stale: false,
+            blocks: Vec::new(),
+        };
+        let after_error = svc.commit_attempt("github-activity", Some(failed)).unwrap();
+        assert_eq!(after_error.status, WidgetStatus::Ready);
+        assert_eq!(after_error.fetched_at, Some(1_700_000_000));
+
+        // Recarrega do disco sob arbitrary_precision para garantir que decimais sobrevivem.
+        let host2 = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        let svc2 = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host2);
+        let reloaded = svc2.read_cache("github-activity").expect("cache em disco deve recarregar");
+        assert_eq!(reloaded, ready);
     }
 
     #[test]

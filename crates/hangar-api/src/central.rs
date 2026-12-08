@@ -1,6 +1,24 @@
 //! Contrato declarativo dos widgets externos e sob demanda da Central (Beta),
 //! compartilhado entre o servidor Rust, conectores externos e o cliente desktop nativo.
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Lê decimais via `serde_json::Number` para sobreviver ao buffer de enums etiquetados
+/// quando `serde_json/arbitrary_precision` está habilitado no workspace.
+fn number_to_finite_f64<E: serde::de::Error>(num: serde_json::Number) -> Result<f64, E> {
+    num.as_f64()
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| E::custom("número decimal inválido ou não finito"))
+}
+
+fn deserialize_opt_f64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+    let opt = Option::<serde_json::Number>::deserialize(deserializer)?;
+    opt.map(number_to_finite_f64).transpose()
+}
+
+fn deserialize_f64_vec<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
+    let nums = Vec::<serde_json::Number>::deserialize(deserializer)?;
+    nums.into_iter().map(number_to_finite_f64).collect()
+}
 
 /// Tom semântico mapeado para os tokens do tema ativo no cliente.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,7 +48,7 @@ pub enum WidgetStatus {
 pub struct MeterRow {
     pub label: String,
     pub value: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "deserialize_opt_f64")]
     pub pct: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -73,7 +91,7 @@ pub enum WidgetBlock {
         value: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         secondary: Option<String>,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "deserialize_f64_vec")]
         series: Vec<f64>,
         #[serde(default)]
         footer: Vec<String>,
@@ -140,6 +158,8 @@ pub struct CentralWidgetsResponse {
     pub trending_since: String,
     #[serde(default)]
     pub widget_order: Vec<String>,
+    #[serde(default)]
+    pub hidden_widgets: Vec<String>,
 }
 
 /// Corpo de `PUT /api/central/config`.
@@ -151,8 +171,43 @@ pub struct CentralConfigPatch {
     pub trending_since: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub widget_order: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_widgets: Option<Vec<String>>,
 }
 
 fn default_trending_since() -> String {
     "daily".to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tagged_blocks_deserialize_non_canonical_decimals_from_str_and_value() {
+        let raw = r#"{
+            "id": "w1",
+            "title": "Widget",
+            "source": "test",
+            "status": "ready",
+            "blocks": [
+                { "kind": "metric_spark", "value": "3", "series": [1.0, 2.00, 0, 3.50] },
+                { "kind": "meters", "items": [{ "label": "CPU", "value": "42%", "pct": 42.50 }] }
+            ]
+        }"#;
+
+        let from_str: WidgetSnapshot = serde_json::from_str(raw).unwrap();
+        let val: serde_json::Value = serde_json::from_str(raw).unwrap();
+        let from_val: WidgetSnapshot = serde_json::from_value(val).unwrap();
+        assert_eq!(from_str, from_val);
+
+        match &from_str.blocks[0] {
+            WidgetBlock::MetricSpark { series, .. } => assert_eq!(series, &[1.0, 2.0, 0.0, 3.5]),
+            other => panic!("bloco inesperado: {other:?}"),
+        }
+        match &from_str.blocks[1] {
+            WidgetBlock::Meters { items } => assert_eq!(items[0].pct, Some(42.5)),
+            other => panic!("bloco inesperado: {other:?}"),
+        }
+    }
 }

@@ -204,6 +204,20 @@ mod tests {
         .unwrap();
         assert_eq!(snap.status, WidgetStatus::Ready);
         assert_eq!(snap.blocks.len(), 2);
+
+        // Decimais não canônicos sob serde_json/arbitrary_precision precisam desserializar sem falha.
+        let non_canonical: Value = serde_json::from_str(
+            r#"{
+                "status": "ready",
+                "blocks": [
+                    { "kind": "metric_spark", "value": "5", "series": [1.0, 2.00, 3.50] },
+                    { "kind": "meters", "items": [{ "label": "Disco", "value": "50%", "pct": 50.00 }] }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let snap2 = SnapshotReply::from_connector(non_canonical).unwrap();
+        assert_eq!(snap2.blocks.len(), 2);
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Botões HUD próprios da Central e renderizador declarativo de `WidgetSnapshot` / `WidgetBlock`
-//! (#835, #837, #838, #839), compartilhado por widgets prontos e conectores externos.
+//! Botões HUD da Central e renderizador declarativo de `WidgetSnapshot` / `WidgetBlock`,
+//! compartilhado por widgets prontos e conectores externos.
 use super::sparkline;
 use crate::app::{chrome, theme};
 use crate::i18n::tr;
@@ -65,7 +65,7 @@ pub(super) fn tone_color(tone: WidgetTone) -> Hsla {
     }
 }
 
-/// Formata o carimbo da última atualização do widget ("agora", "há 42s", "há 3m", "há 1h").
+/// Formata o tempo decorrido desde a última leitura do widget.
 pub(super) fn fetched_age_label(fetched_at: Option<i64>) -> Option<String> {
     let ts = fetched_at?;
     let diff = Utc::now().timestamp().saturating_sub(ts);
@@ -80,19 +80,41 @@ pub(super) fn fetched_age_label(fetched_at: Option<i64>) -> Option<String> {
     }
 }
 
+/// Indica se os blocos declarativos trazem conteúdo real para exibir (não vazio).
+pub(super) fn has_visible_content(blocks: &[WidgetBlock]) -> bool {
+    blocks.iter().any(|block| match block {
+        WidgetBlock::MetricSpark { value, series, footer, .. } => {
+            !value.trim().is_empty() || !series.is_empty() || !footer.is_empty()
+        }
+        WidgetBlock::Meters { items } => !items.is_empty(),
+        WidgetBlock::List { items } => !items.is_empty(),
+        WidgetBlock::StatusGrid { items } => !items.is_empty(),
+        WidgetBlock::Notice { text, .. } => !text.trim().is_empty(),
+    })
+}
+
+/// Estado vazio explícito quando um widget pronto retorna sem blocos ou só com coleções vazias.
+pub(super) fn empty_state() -> AnyElement {
+    render_notice(&tr("central_widget_empty"), WidgetTone::Neutral)
+}
+
 /// Renderiza os blocos declarativos de um `WidgetSnapshot`.
 pub(crate) fn render_blocks(snap: &WidgetSnapshot, widget_key: &str) -> Vec<AnyElement> {
+    if snap.status == WidgetStatus::Ready && !has_visible_content(&snap.blocks) {
+        return vec![empty_state()];
+    }
     snap.blocks
         .iter()
         .enumerate()
-        .map(|(idx, block)| match block {
+        .filter_map(|(idx, block)| match block {
             WidgetBlock::MetricSpark { value, secondary, series, footer } => {
-                render_metric_spark(value, secondary.as_deref(), series, footer)
+                Some(render_metric_spark(value, secondary.as_deref(), series, footer))
             }
-            WidgetBlock::Meters { items } => render_meters(items),
-            WidgetBlock::List { items } => render_list(items, widget_key, idx),
-            WidgetBlock::StatusGrid { items } => render_status_grid(items),
-            WidgetBlock::Notice { text, tone } => render_notice(text, *tone),
+            WidgetBlock::Meters { items } if !items.is_empty() => Some(render_meters(items)),
+            WidgetBlock::List { items } if !items.is_empty() => Some(render_list(items, widget_key, idx)),
+            WidgetBlock::StatusGrid { items } if !items.is_empty() => Some(render_status_grid(items)),
+            WidgetBlock::Notice { text, tone } if !text.trim().is_empty() => Some(render_notice(text, *tone)),
+            _ => None,
         })
         .collect()
 }
@@ -331,8 +353,9 @@ fn render_notice(text: &str, tone: WidgetTone) -> AnyElement {
         .into_any_element()
 }
 
-/// Estado resumido para mostrar fora dos blocos quando o widget está carregando, indisponível ou com erro.
-pub(super) fn status_fallback(snap: &WidgetSnapshot) -> Option<AnyElement> {
+/// Estado resumido quando o widget está carregando, indisponível ou com erro.
+/// Erros de consultas automáticas ficam em tom neutro; avisos visuais só aparecem em falha de ação manual.
+pub(super) fn status_fallback(snap: &WidgetSnapshot, manual_error: bool) -> Option<AnyElement> {
     let message = snap
         .message
         .as_deref()
@@ -347,7 +370,7 @@ pub(super) fn status_fallback(snap: &WidgetSnapshot) -> Option<AnyElement> {
         )),
         WidgetStatus::Error => Some(render_notice(
             &message.map_or_else(|| tr("central_widget_error"), str::to_owned),
-            WidgetTone::Warn,
+            if manual_error { WidgetTone::Warn } else { WidgetTone::Neutral },
         )),
     }
 }

@@ -1,4 +1,4 @@
-//! Provedor do widget "GitHub · Meus commits e PRs" (#837): autodetectado via `gh`, sem token manual.
+//! Provedor do widget "GitHub · Atividade": autodetectado via `gh`, sem token manual.
 use chrono::{Duration as ChronoDuration, Utc};
 use hangar_api::central::{ListItem, WidgetBlock, WidgetSnapshot, WidgetStatus, WidgetTone};
 use serde::Deserialize;
@@ -16,11 +16,11 @@ query($from: DateTime!, $to: DateTime!) {
     login
     contributionsCollection(from: $from, to: $to) {
       totalCommitContributions
-      contributionCalendar {
-        weeks {
-          contributionDays {
-            date
-            contributionCount
+      commitContributionsByRepository(maxRepositories: 50) {
+        contributions(first: 100) {
+          nodes {
+            occurredAt
+            commitCount
           }
         }
       }
@@ -70,27 +70,27 @@ struct Viewer {
 struct ContributionsCollection {
     #[serde(rename = "totalCommitContributions", default)]
     total_commits: u64,
-    #[serde(rename = "contributionCalendar")]
-    calendar: ContributionCalendar,
+    #[serde(rename = "commitContributionsByRepository", default)]
+    by_repo: Vec<RepoCommitContributions>,
 }
 
 #[derive(Deserialize)]
-struct ContributionCalendar {
+struct RepoCommitContributions {
+    contributions: CommitConnection,
+}
+
+#[derive(Deserialize)]
+struct CommitConnection {
     #[serde(default)]
-    weeks: Vec<ContributionWeek>,
+    nodes: Vec<Option<CommitNode>>,
 }
 
 #[derive(Deserialize)]
-struct ContributionWeek {
-    #[serde(rename = "contributionDays", default)]
-    days: Vec<ContributionDay>,
-}
-
-#[derive(Deserialize)]
-struct ContributionDay {
-    date: String,
-    #[serde(rename = "contributionCount", default)]
-    count: u64,
+struct CommitNode {
+    #[serde(rename = "occurredAt")]
+    occurred_at: String,
+    #[serde(rename = "commitCount", default)]
+    commit_count: u64,
 }
 
 #[derive(Deserialize)]
@@ -171,54 +171,68 @@ pub async fn fetch() -> WidgetSnapshot {
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {
             return unavailable("CLI `gh` não encontrado nesta máquina.", now_ts);
         }
-        Ok(Err(err)) => return errored(format!("falha ao chamar `gh`: {err}"), now_ts),
-        Err(_) => return errored("tempo esgotado ao consultar GitHub via `gh`.".to_owned(), now_ts),
+        Ok(Err(err)) => {
+            tracing::warn!(kind = ?err.kind(), "central github_activity falhou ao executar gh");
+            return errored("Não foi possível executar o CLI `gh` agora.".to_owned(), now_ts);
+        }
+        Err(_) => {
+            tracing::warn!(timeout_secs = CMD_TIMEOUT.as_secs(), "central github_activity expirou");
+            return errored("Consulta ao GitHub expirou.".to_owned(), now_ts);
+        }
     };
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        let low = stderr.to_lowercase();
-        if low.contains("not logged")
-            || low.contains("gh auth login")
-            || low.contains("authentication")
-            || low.contains("401")
-            || low.contains("no github hosts")
-        {
-            return unavailable("Autentique o CLI `gh` (`gh auth login`) para ver seus commits e PRs.", now_ts);
-        }
-        let msg = if stderr.is_empty() {
-            "não foi possível consultar sua conta do GitHub agora.".to_owned()
-        } else {
-            stderr.lines().next().unwrap_or(&stderr).chars().take(180).collect()
-        };
-        return errored(msg, now_ts);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return classify_gh_failure(&stderr, output.status.code(), now_ts);
     }
 
     match parse_graphql(&output.stdout, now.date_naive(), now_ts) {
         Ok(snap) => snap,
-        Err(err) => errored(err, now_ts),
+        Err(reason) => {
+            tracing::warn!(reason = reason, "central github_activity resposta inválida");
+            errored("Resposta inesperada do GitHub.".to_owned(), now_ts)
+        }
     }
 }
 
-fn parse_graphql(bytes: &[u8], today: chrono::NaiveDate, now_ts: i64) -> Result<WidgetSnapshot, String> {
-    let env: GraphQlEnvelope = serde_json::from_slice(bytes)
-        .map_err(|e| format!("resposta inesperada do GitHub: {e}"))?;
-    let viewer = env
-        .data
-        .and_then(|d| d.viewer)
-        .ok_or_else(|| "não foi possível identificar o usuário autenticado no GitHub.".to_owned())?;
+fn classify_gh_failure(stderr: &str, exit_code: Option<i32>, now_ts: i64) -> WidgetSnapshot {
+    let low = stderr.to_lowercase();
+    if low.contains("not logged")
+        || low.contains("gh auth login")
+        || low.contains("authentication")
+        || low.contains("401")
+        || low.contains("no github hosts")
+    {
+        return unavailable(
+            "Autentique o CLI `gh` (`gh auth login`) para ver seus commits e PRs.",
+            now_ts,
+        );
+    }
+    tracing::warn!(exit_code = ?exit_code, "central github_activity falhou na chamada gh");
+    let msg = match exit_code {
+        Some(code) => format!("Falha ao consultar GitHub via `gh` (código de saída {code})."),
+        None => "Falha ao consultar GitHub via `gh`.".to_owned(),
+    };
+    errored(msg, now_ts)
+}
 
-    let mut by_day: BTreeMap<String, f64> = BTreeMap::new();
-    for week in &viewer.contributions.calendar.weeks {
-        for day in &week.days {
-            by_day.insert(day.date.clone(), day.count as f64);
+fn parse_graphql(bytes: &[u8], today: chrono::NaiveDate, now_ts: i64) -> Result<WidgetSnapshot, &'static str> {
+    let env: GraphQlEnvelope = serde_json::from_slice(bytes).map_err(|_| "json_invalid")?;
+    let viewer = env.data.and_then(|d| d.viewer).ok_or("viewer_missing")?;
+
+    let mut by_day: BTreeMap<String, u64> = BTreeMap::new();
+    for repo in &viewer.contributions.by_repo {
+        for node in repo.contributions.nodes.iter().flatten() {
+            if let Some(day) = node.occurred_at.get(0..10) {
+                *by_day.entry(day.to_owned()).or_default() += node.commit_count;
+            }
         }
     }
     let series: Vec<f64> = (0..7)
         .rev()
         .map(|offset| {
             let key = (today - ChronoDuration::days(offset)).format("%Y-%m-%d").to_string();
-            by_day.get(&key).copied().unwrap_or(0.)
+            by_day.get(&key).copied().unwrap_or(0) as f64
         })
         .collect();
     let commits_val = viewer.contributions.total_commits;
@@ -343,15 +357,24 @@ mod tests {
             "viewer": {
               "login": "octocat",
               "contributionsCollection": {
-                "totalCommitContributions": 14,
-                "contributionCalendar": {
-                  "weeks": [{
-                    "contributionDays": [
-                      {"date": "2026-12-06", "contributionCount": 4},
-                      {"date": "2026-12-07", "contributionCount": 6}
-                    ]
-                  }]
-                }
+                "totalCommitContributions": 10,
+                "commitContributionsByRepository": [
+                  {
+                    "contributions": {
+                      "nodes": [
+                        {"occurredAt": "2026-12-06T12:00:00Z", "commitCount": 4},
+                        {"occurredAt": "2026-12-07T09:00:00Z", "commitCount": 3}
+                      ]
+                    }
+                  },
+                  {
+                    "contributions": {
+                      "nodes": [
+                        {"occurredAt": "2026-12-07T15:00:00Z", "commitCount": 3}
+                      ]
+                    }
+                  }
+                ]
               },
               "pullRequests": {
                 "totalCount": 2,
@@ -385,7 +408,7 @@ mod tests {
         assert_eq!(snap.blocks.len(), 2);
         match &snap.blocks[0] {
             WidgetBlock::MetricSpark { value, secondary, series, .. } => {
-                assert_eq!(value, "14 commits");
+                assert_eq!(value, "10 commits");
                 assert_eq!(secondary.as_deref(), Some("@octocat"));
                 assert_eq!(series.len(), 7);
                 assert_eq!(series[5], 4.0);
@@ -403,5 +426,38 @@ mod tests {
             }
             other => panic!("esperava List, veio {other:?}"),
         }
+    }
+
+    #[test]
+    fn non_commit_activity_keeps_daily_commit_series_at_zero() {
+        let payload = br#"{
+          "data": {
+            "viewer": {
+              "login": "octocat",
+              "contributionsCollection": {
+                "totalCommitContributions": 0,
+                "commitContributionsByRepository": []
+              },
+              "pullRequests": { "totalCount": 0, "nodes": [] }
+            }
+          }
+        }"#;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let snap = parse_graphql(payload, today, 1_700_000_000).unwrap();
+        match &snap.blocks[0] {
+            WidgetBlock::MetricSpark { value, series, .. } => {
+                assert_eq!(value, "0 commits");
+                assert!(series.iter().all(|&v| v == 0.0));
+            }
+            other => panic!("esperava MetricSpark, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn failure_message_never_leaks_raw_stderr() {
+        let snap = classify_gh_failure("detalhe_interno_privado_abc internal error", Some(1), 1_700_000_000);
+        assert_eq!(snap.status, WidgetStatus::Error);
+        let msg = snap.message.unwrap_or_default();
+        assert!(!msg.contains("detalhe_interno_privado_abc"));
     }
 }

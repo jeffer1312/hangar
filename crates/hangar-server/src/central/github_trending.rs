@@ -1,8 +1,7 @@
-//! Provedor do widget "GitHub Trending · Top 5" (#837): dado público, sem autenticação, TTL de 45 min.
-use chrono::{Duration as ChronoDuration, Utc};
+//! Provedor do widget "GitHub Trending · Top 5": dado público, sem autenticação.
+use chrono::Utc;
 use hangar_api::central::{ListItem, WidgetBlock, WidgetSnapshot, WidgetStatus, WidgetTone};
 use regex::Regex;
-use serde::Deserialize;
 use std::sync::LazyLock;
 use std::time::Duration;
 
@@ -16,34 +15,29 @@ struct TrendingRepo {
     description: Option<String>,
     language: Option<String>,
     stars_gained: Option<String>,
-    total_stars: Option<String>,
     url: String,
 }
 
 pub async fn fetch(http: &reqwest::Client, since: &str) -> WidgetSnapshot {
     let since = if since == "weekly" { "weekly" } else { "daily" };
     let now = Utc::now().timestamp();
-    let repos = match fetch_trending_html(http, since).await {
-        Ok(list) if !list.is_empty() => Ok(list),
-        _ => fetch_search_fallback(http, since).await,
-    };
 
-    match repos {
-        Ok(list) if list.is_empty() => WidgetSnapshot {
-            id: ID.to_owned(),
-            title: "GitHub Trending".to_owned(),
-            source: "github".to_owned(),
-            plugin: false,
-            status: WidgetStatus::Ready,
-            message: None,
-            fetched_at: Some(now),
-            ttl_secs: TTL_SECS,
-            stale: false,
-            blocks: vec![WidgetBlock::Notice {
-                text: "Nenhum repositório em alta retornado agora.".to_owned(),
-                tone: WidgetTone::Neutral,
-            }],
-        },
+    match fetch_trending_html(http, since).await {
+        Ok(list) if list.is_empty() => {
+            tracing::warn!(since = since, "central github_trending retornou página sem itens");
+            WidgetSnapshot {
+                id: ID.to_owned(),
+                title: "GitHub Trending".to_owned(),
+                source: "github".to_owned(),
+                plugin: false,
+                status: WidgetStatus::Error,
+                message: Some("GitHub Trending indisponível no momento.".to_owned()),
+                fetched_at: Some(now),
+                ttl_secs: 180,
+                stale: false,
+                blocks: Vec::new(),
+            }
+        }
         Ok(list) => {
             let items = list
                 .into_iter()
@@ -51,7 +45,7 @@ pub async fn fetch(http: &reqwest::Client, since: &str) -> WidgetSnapshot {
                 .map(|r| ListItem {
                     title: r.full_name,
                     subtitle: r.description,
-                    badge: r.stars_gained.or(r.total_stars),
+                    badge: r.stars_gained,
                     meta: r.language,
                     url: Some(r.url),
                     tone: WidgetTone::Accent,
@@ -70,33 +64,36 @@ pub async fn fetch(http: &reqwest::Client, since: &str) -> WidgetSnapshot {
                 blocks: vec![WidgetBlock::List { items }],
             }
         }
-        Err(err) => WidgetSnapshot {
-            id: ID.to_owned(),
-            title: "GitHub Trending".to_owned(),
-            source: "github".to_owned(),
-            plugin: false,
-            status: WidgetStatus::Error,
-            message: Some(err),
-            fetched_at: Some(now),
-            ttl_secs: 180,
-            stale: false,
-            blocks: Vec::new(),
-        },
+        Err(reason) => {
+            tracing::warn!(since = since, reason = reason, "central github_trending falhou");
+            WidgetSnapshot {
+                id: ID.to_owned(),
+                title: "GitHub Trending".to_owned(),
+                source: "github".to_owned(),
+                plugin: false,
+                status: WidgetStatus::Error,
+                message: Some("GitHub Trending indisponível no momento.".to_owned()),
+                fetched_at: Some(now),
+                ttl_secs: 180,
+                stale: false,
+                blocks: Vec::new(),
+            }
+        }
     }
 }
 
-async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+async fn read_bounded_body(mut resp: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, &'static str> {
     let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("falha ao ler resposta: {e}"))? {
+    while let Some(chunk) = resp.chunk().await.map_err(|_| "read_failed")? {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
-            return Err("resposta remota acima do limite esperado".to_owned());
+            return Err("body_too_large");
         }
         buf.extend_from_slice(&chunk);
     }
     Ok(buf)
 }
 
-async fn fetch_trending_html(http: &reqwest::Client, since: &str) -> Result<Vec<TrendingRepo>, String> {
+async fn fetch_trending_html(http: &reqwest::Client, since: &str) -> Result<Vec<TrendingRepo>, &'static str> {
     let url = format!("https://github.com/trending?since={since}");
     let resp = http
         .get(&url)
@@ -105,63 +102,13 @@ async fn fetch_trending_html(http: &reqwest::Client, since: &str) -> Result<Vec<
         .timeout(HTTP_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("falha ao consultar GitHub Trending: {e}"))?;
+        .map_err(|_| "request_failed")?;
     if !resp.status().is_success() {
-        return Err(format!("GitHub Trending respondeu HTTP {}", resp.status().as_u16()));
+        return Err("http_non_success");
     }
     let bytes = read_bounded_body(resp, 2 * 1024 * 1024).await?;
     let html = String::from_utf8_lossy(&bytes);
     Ok(parse_trending_html(&html, since))
-}
-
-#[derive(Deserialize)]
-struct SearchResponse {
-    #[serde(default)]
-    items: Vec<SearchItem>,
-}
-
-#[derive(Deserialize)]
-struct SearchItem {
-    full_name: String,
-    description: Option<String>,
-    language: Option<String>,
-    stargazers_count: u64,
-    html_url: String,
-}
-
-async fn fetch_search_fallback(http: &reqwest::Client, since: &str) -> Result<Vec<TrendingRepo>, String> {
-    let days = if since == "weekly" { 7 } else { 2 };
-    let cutoff = (Utc::now() - ChronoDuration::days(days)).format("%Y-%m-%d");
-    let url = format!(
-        "https://api.github.com/search/repositories?q=created:>{cutoff}&sort=stars&order=desc&per_page=5"
-    );
-    let resp = http
-        .get(&url)
-        .header("User-Agent", "Hangar-Central/1.0")
-        .header("Accept", "application/vnd.github+json")
-        .timeout(HTTP_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| format!("falha ao consultar GitHub: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub respondeu HTTP {}", resp.status().as_u16()));
-    }
-    let bytes = read_bounded_body(resp, 512 * 1024).await?;
-    let parsed: SearchResponse =
-        serde_json::from_slice(&bytes).map_err(|e| format!("resposta inválida do GitHub: {e}"))?;
-    Ok(parsed
-        .items
-        .into_iter()
-        .take(5)
-        .map(|item| TrendingRepo {
-            full_name: item.full_name,
-            description: item.description.map(|s| truncate_chars(&s, 96)),
-            language: item.language,
-            stars_gained: None,
-            total_stars: Some(format!("★ {}", format_stars(item.stargazers_count))),
-            url: item.html_url,
-        })
-        .collect())
 }
 
 fn parse_trending_html(html: &str, since: &str) -> Vec<TrendingRepo> {
@@ -201,7 +148,6 @@ fn parse_trending_html(html: &str, since: &str) -> Vec<TrendingRepo> {
             description,
             language,
             stars_gained,
-            total_stars: None,
             url,
         });
         if out.len() >= 5 {

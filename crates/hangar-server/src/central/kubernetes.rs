@@ -1,5 +1,5 @@
-//! Provedor do widget "Kubernetes · Saúde do cluster" (#839): descobre contextos localmente no kubeconfig
-//! e só consulta os contextos que o usuário escolheu explicitamente, com timeout curto e estado neutro offline.
+//! Provedor do widget "Kubernetes · Saúde do cluster": descobre contextos localmente no kubeconfig
+//! e só consulta os contextos que o usuário escolheu explicitamente, mantendo estado neutro quando inacessível.
 use chrono::Utc;
 use hangar_api::central::{
     K8sContextOption, ListItem, StatusTile, WidgetBlock, WidgetSnapshot, WidgetStatus, WidgetTone,
@@ -62,8 +62,8 @@ fn parse_kubeconfig_yaml(
         *current = cfg.current_context.filter(|c| !c.trim().is_empty());
     }
     for entry in cfg.contexts.unwrap_or_default() {
-        let name = entry.name.trim().to_owned();
-        if !name.is_empty() && seen.insert(name.clone()) {
+        let name = entry.name;
+        if !name.trim().is_empty() && seen.insert(name.clone()) {
             names.push(name);
         }
     }
@@ -119,6 +119,8 @@ struct PodMeta {
 struct PodStatus {
     #[serde(default)]
     phase: String,
+    #[serde(default)]
+    conditions: Vec<NodeCondition>,
     #[serde(rename = "containerStatuses", default)]
     container_statuses: Vec<ContainerStatus>,
     #[serde(rename = "initContainerStatuses", default)]
@@ -193,6 +195,7 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
     }
 
     let targets: Vec<String> = selected.iter().take(MAX_SELECTED).cloned().collect();
+    let total_targets = targets.len();
     let mut join_set = tokio::task::JoinSet::new();
     for (idx, ctx) in targets.into_iter().enumerate() {
         join_set.spawn(async move { (idx, probe_context(&ctx).await) });
@@ -212,7 +215,8 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
     ordered.sort_by_key(|(idx, _)| *idx);
 
     let mut blocks = Vec::new();
-    let mut any_ok = false;
+    let mut ok_count = 0usize;
+    let mut unreachable_count = 0usize;
     for (_, outcome) in ordered {
         match outcome {
             ContextOutcome::MissingCli => {
@@ -220,19 +224,15 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
                 break;
             }
             ContextOutcome::Unreachable(ctx) => {
-                blocks.push(WidgetBlock::Notice {
-                    text: format!("{ctx}: sem acesso ao cluster (fora da VPN ou offline)."),
-                    tone: WidgetTone::Neutral,
-                });
+                tracing::debug!(context = ctx, "central kubernetes contexto inacessível");
+                unreachable_count += 1;
             }
             ContextOutcome::InvalidOutput(ctx) => {
-                blocks.push(WidgetBlock::Notice {
-                    text: format!("{ctx}: resposta inesperada do kubectl ao ler nós/pods."),
-                    tone: WidgetTone::Warn,
-                });
+                tracing::warn!(context = ctx, "central kubernetes resposta inválida do kubectl");
+                unreachable_count += 1;
             }
             ContextOutcome::Ok(report) => {
-                any_ok = true;
+                ok_count += 1;
                 let nodes_tone = if report.nodes_total > 0 && report.nodes_ready == report.nodes_total {
                     WidgetTone::Ok
                 } else {
@@ -313,13 +313,39 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
         };
     }
 
+    if ok_count == 0 {
+        return WidgetSnapshot {
+            id: ID.to_owned(),
+            title: "Kubernetes".to_owned(),
+            source: "k8s".to_owned(),
+            plugin: false,
+            status: WidgetStatus::Unavailable,
+            message: Some(format!("0 de {total_targets} contextos acessíveis.")),
+            fetched_at: Some(now_ts),
+            ttl_secs: TTL_SECS,
+            stale: false,
+            blocks: Vec::new(),
+        };
+    }
+
+    if unreachable_count > 0 {
+        blocks.push(WidgetBlock::StatusGrid {
+            items: vec![StatusTile {
+                label: "contextos".to_owned(),
+                value: format!("{ok_count}/{total_targets}"),
+                detail: Some("acessíveis".to_owned()),
+                tone: WidgetTone::Neutral,
+            }],
+        });
+    }
+
     WidgetSnapshot {
         id: ID.to_owned(),
         title: "Kubernetes".to_owned(),
         source: "k8s".to_owned(),
         plugin: false,
         status: WidgetStatus::Ready,
-        message: (!any_ok).then(|| "Nenhum contexto acessível agora.".to_owned()),
+        message: None,
         fetched_at: Some(now_ts),
         ttl_secs: TTL_SECS,
         stale: false,
@@ -454,9 +480,18 @@ fn pod_alert_reason(status: &PodStatus) -> Option<(String, bool)> {
     match status.phase.as_str() {
         "Succeeded" => None,
         "Running" => {
-            let all_ready = status.container_statuses.is_empty()
+            let ready_condition = status
+                .conditions
+                .iter()
+                .find(|c| c.kind == "Ready")
+                .map(|c| c.status == "True");
+            let containers_ready = status.container_statuses.is_empty()
                 || status.container_statuses.iter().all(|c| c.ready);
-            if all_ready { None } else { Some(("NotReady".to_owned(), false)) }
+            let pod_ready = match ready_condition {
+                Some(cond) => cond && containers_ready,
+                None => containers_ready,
+            };
+            if pod_ready { None } else { Some(("NotReady".to_owned(), false)) }
         }
         "Failed" => Some(("Failed".to_owned(), true)),
         "Pending" => Some(("Pending".to_owned(), false)),
@@ -519,14 +554,26 @@ contexts:
         assert_eq!(parse_nodes(nodes).unwrap(), (1, 2));
 
         let pods = br#"{"items":[
-          {"metadata":{"name":"api-1","namespace":"prod"},"status":{"phase":"Running","containerStatuses":[{"ready":true,"state":{}}]}},
+          {"metadata":{"name":"api-1","namespace":"prod"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}],"containerStatuses":[{"ready":true,"state":{}}]}},
+          {"metadata":{"name":"gated-1","namespace":"prod"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"False"}],"containerStatuses":[{"ready":true,"state":{}}]}},
+          {"metadata":{"name":"job-1","namespace":"prod"},"status":{"phase":"Succeeded"}},
           {"metadata":{"name":"worker-9","namespace":"prod"},"status":{"phase":"Running","containerStatuses":[{"ready":false,"state":{"waiting":{"reason":"CrashLoopBackOff"}}}]}}
         ]}"#;
         let (healthy, total, alerts) = parse_pods(pods).unwrap();
-        assert_eq!((healthy, total), (1, 2));
-        assert_eq!(alerts.len(), 1);
+        assert_eq!((healthy, total), (2, 4));
+        assert_eq!(alerts.len(), 2);
         assert_eq!(alerts[0].reason, "CrashLoopBackOff");
         assert!(alerts[0].severe);
+        assert_eq!(alerts[1].name, "gated-1");
+        assert_eq!(alerts[1].reason, "NotReady");
+        assert!(!alerts[1].severe);
+
+        // Preserva espaços no nome exato do contexto sem colidir com a versão sem espaços.
+        let mut cur = None;
+        let mut seen = BTreeSet::new();
+        let mut names = Vec::new();
+        parse_kubeconfig_yaml("contexts:\n  - name: \"dev \"\n  - name: \"dev\"\n", &mut cur, &mut seen, &mut names);
+        assert_eq!(names, vec!["dev ", "dev"]);
 
         let top = "node-1   450m   22%   4096Mi   48%\nnode-2   900m   44%   6144Mi   62%\n";
         assert_eq!(parse_top_nodes(top), Some((33, 55)));
