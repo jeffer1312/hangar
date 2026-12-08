@@ -1062,20 +1062,23 @@ mod tests {
     }
 
     async fn fake_connect() -> (Arc<FakeConnect>, std::net::SocketAddr) {
-        use axum::Json;
+        use axum::body::Bytes;
         use axum::response::IntoResponse;
         type F = State<Arc<FakeConnect>>;
-        async fn connect_profile_get(State(f): F) -> Json<Value> {
+        // O servidor compila o axum sem o recurso `json`: corpo lido como bytes, resposta pelo `json_response`.
+        fn body_json(bytes: &Bytes) -> Value { serde_json::from_slice(bytes).unwrap_or(Value::Null) }
+        async fn connect_profile_get(State(f): F) -> Response {
             match *f.profile_version.lock().unwrap() {
-                None => Json(json!({"account": "ana", "display_name": "Ana"})),
-                Some(version) => Json(json!({"account": "ana", "display_name": "Ana", "avatar_url": null, "avatar_version": version})),
+                None => json_response(StatusCode::OK, json!({"account": "ana", "display_name": "Ana"})),
+                Some(version) => json_response(StatusCode::OK, json!({"account": "ana", "display_name": "Ana", "avatar_url": null, "avatar_version": version})),
             }
         }
-        async fn connect_profile_put(State(f): F, Json(body): Json<Value>) -> Json<Value> {
-            f.profile_puts.lock().unwrap().push(body);
-            Json(json!({"account": "ana", "display_name": null, "avatar_url": "https://x.test/ana.png", "avatar_version": 3}))
+        async fn connect_profile_put(State(f): F, bytes: Bytes) -> Response {
+            f.profile_puts.lock().unwrap().push(body_json(&bytes));
+            json_response(StatusCode::OK, json!({"account": "ana", "display_name": null, "avatar_url": "https://x.test/ana.png", "avatar_version": 3}))
         }
-        async fn connect_avatar_put(Json(body): Json<Value>) -> Response {
+        async fn connect_avatar_put(bytes: Bytes) -> Response {
+            let body = body_json(&bytes);
             match body["data_base64"].as_str() {
                 Some("grande") => json_response(StatusCode::PAYLOAD_TOO_LARGE, json!({"error": "too large", "reason": "avatar_too_large"})),
                 Some("enorme") => (StatusCode::PAYLOAD_TOO_LARGE, "length limit exceeded").into_response(),
@@ -1090,14 +1093,14 @@ mod tests {
                 _ => json_response(StatusCode::NOT_FOUND, json!({"error": "not found", "reason": null})),
             }
         }
-        async fn connect_members() -> Json<Value> {
-            Json(json!({"org": {"slug": "acme", "name": "Acme", "role": "member"},
+        async fn connect_members() -> Response {
+            json_response(StatusCode::OK, json!({"org": {"slug": "acme", "name": "Acme", "role": "member"},
                 "members": [{"account": "bia", "role": "member", "online": true, "avatar_url": null, "avatar_version": 2}]}))
         }
         let fake = Arc::new(FakeConnect::default());
         let app = Router::new()
             .route("/v1/profile", get(connect_profile_get).put(connect_profile_put))
-            .route("/v1/profile/avatar", put(connect_avatar_put).delete(|| async { Json(json!({"ok": true})) }))
+            .route("/v1/profile/avatar", put(connect_avatar_put).delete(|| async { json_response(StatusCode::OK, json!({"ok": true})) }))
             .route("/v1/orgs/{slug}/members", get(connect_members))
             .route("/v1/orgs/{slug}/members/{account}/avatar", get(connect_member_avatar))
             .with_state(fake.clone());
