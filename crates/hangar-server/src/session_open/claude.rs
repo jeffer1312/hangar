@@ -13,6 +13,9 @@ use super::{Account, SessionSpec};
 
 pub use hangar_terminal_launch::CODE_MODE_ENV;
 
+/// Desliga a tela "This session belongs to another account" do Claude Code com terminal.
+pub const ACCOUNT_DIALOG_ENV: &str = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG";
+
 /// A rota da conta ChatGPT fixa do motor no `hangar-engine` (`cliproxy.engine_env`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EngineRoute { pub account: String, pub credential_id: String, pub home: Option<String>, pub base_url: String, pub prefix: String, pub binding: Option<String> }
@@ -206,6 +209,8 @@ pub fn pane(spec: &SessionSpec, sid: &str, ctx: &ClaudeContext) -> PaneSpec {
     if hooks { env.push(("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS".into(), "1".into())); }
     // Tela cheia sempre: só nela o Claude Code liga o mouse, por onde o app aperta os botões dos mods.
     env.push(("CLAUDE_CODE_NO_FLICKER".into(), "1".into()));
+    // Retomar conversa de outra conta abre a tela "belongs to another account" e trava a troca de conta.
+    env.push((ACCOUNT_DIALOG_ENV.into(), "1".into()));
     if let Some(bridge) = ctx.bridge.filter(|_| hooks && !ctx.plugin_roots.is_empty()) {
         env.push(("HANGAR_PLUGIN_URL".into(), format!("http://127.0.0.1:{}/api/plugin", bridge.port)));
         env.push(("HANGAR_PLUGIN_TOKEN".into(), crate::mods::bridge::mint_keyed(&bridge.secret, &spec.name, ctx.bridge_key)));

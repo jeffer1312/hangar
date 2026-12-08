@@ -1877,6 +1877,26 @@ fn code_mode_reaches_the_claude_pane_only_when_asked() {
     assert_eq!(launch(json!({})), (false, false));
 }
 
+/// Toda abertura do Claude com terminal leva `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, conversa nova e retomada:
+/// sem ela, retomar a conversa de outra conta para na tela "belongs to another account".
+#[test]
+fn the_account_dialog_is_off_in_every_claude_pane() {
+    let runtime = test_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    std::fs::create_dir_all(home.join("work/proj")).unwrap();
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let body = json!({"name": "s1", "cwd": "~/work/proj", "provider": "claude", "headless": false, "permission_mode": "manual"});
+    let request = SessionOpenRequest::parse(body.to_string().as_bytes()).unwrap();
+    let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
+    for resume in [false, true] {
+        let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+            server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume, allow_bypass: false };
+        let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+        assert!(argv.windows(2).any(|w| w == ["-e", "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1"]), "resume={resume}: {argv:?}");
+    }
+}
+
 /// O Code Mode marcado na tela Beta é padrão do servidor: toda abertura do Claude que não diz nada nasce
 /// com ele, venha de onde vier, e só com a conversa nova ligada também. Pedido explícito vence.
 #[test]

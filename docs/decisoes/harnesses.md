@@ -1439,6 +1439,25 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   não viu o despacho procura no arquivo, para trás. Chamada feita dentro do script grava `content`
   vazio: o resultado sai do `toolUseResult`. Os aparelhos não sabem de Code Mode, só chamam o `REPL`
   de "Script". Ver [Code Mode](#code-mode-do-claude-code-script-entrega-e-página-20112026).
+- **Todo Claude com terminal nasce com `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`.** O `claude::pane`
+  (`session_open/claude.rs`) põe a variável no `-e` do pane, e por ele passam a conversa nova, a
+  reabertura, a troca de conta, a restauração pelo spec e o `hangar-server open`. Sem ela, retomar
+  conversa criada noutra conta para na tela "This session belongs to another account" e a troca
+  automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
+  [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
+
+## Tela de outra conta na retomada do Claude (08/12/2026)
+
+Desde o Claude Code 2.1.333, `--resume` de uma conversa criada noutra conta ou organização abre a tela
+"This session belongs to another account" (Exit / Change login / Copy to `<conta>` and continue) e aborta
+o turno. A troca de conta do Hangar (limite de uso, conta de mais folga) retoma justamente assim, e a
+sessão ficava parada nessa tela. O 2.1.339 trouxe `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`
+(anthropics/claude-code#113656).
+
+Medição com o 2.1.339: conversa criada numa conta e retomada no tmux com `CLAUDE_CONFIG_DIR` de outra
+conta, de outra organização. Sem a variável, a tela apareceu. Com ela, não houve tela: a conversa seguiu
+na conta nova e respondeu. Sem terminal (`claude -p --resume`) não houve tela nos dois casos. No 2.1.337
+a tela não se reproduziu. CLI anterior que não conhece a variável a ignora.
 
 ## Conversa levada para outra máquina (06/12/2026)
 
