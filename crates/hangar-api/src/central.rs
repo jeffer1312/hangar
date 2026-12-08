@@ -180,6 +180,38 @@ pub struct CentralProfile {
     /// Densidade desejada de colunas (`0` = automático pela largura; `4`, `6` ou `8` quando couber).
     #[serde(default)]
     pub grid_columns: u8,
+    /// Atalhos fixos da nova conversa neste perfil, na ordem em que foram salvos.
+    #[serde(default)]
+    pub shortcuts: Vec<CentralShortcut>,
+}
+
+/// Teto de atalhos fixos por perfil: o servidor recusa acima dele e o app esconde o "+".
+pub const MAX_SHORTCUTS: usize = 12;
+
+/// Combinação salva da nova conversa: pasta, máquina, agente, conta, modelo, esforço e modo.
+/// Campo ausente fica no padrão da tela ao aplicar.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CentralShortcut {
+    /// Vazio no pedido: o servidor gera.
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub cwd: String,
+    /// Endereço normalizado da máquina, a mesma chave da lista de sessões do app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    pub provider: String,
+    /// Pasta da conta Claude, conta Codex ou conta Google do Antigravity, como a tela de criar manda.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// `terminal` ou `headless`; só para os agentes que têm os dois.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
 }
 
 /// Pedido para renomear um perfil salvo em `PUT /api/central/config`.
@@ -244,6 +276,15 @@ pub struct CentralConfigPatch {
     pub reset_layout: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_visibility_migrated: Option<bool>,
+    /// Atalho a salvar no perfil ativo; combinação igual a um que já existe não duplica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_shortcut: Option<CentralShortcut>,
+    /// Id do atalho a tirar do perfil ativo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_shortcut: Option<String>,
+    /// Perfil em que o atalho entra ou sai; sem ele, o ativo. Outro aparelho pode ter trocado o ativo no meio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut_profile: Option<String>,
 }
 
 fn default_trending_since() -> String {

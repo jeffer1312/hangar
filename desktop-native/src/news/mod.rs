@@ -14,6 +14,7 @@ mod browser_use;
 mod browser_tabs;
 mod central_beta;
 mod central_bento;
+mod central_composer;
 mod central_widgets;
 mod claude_notices;
 mod cliproxy_wizard;
@@ -206,6 +207,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "continuar-em-outra-maquina" => Some(machine_move::render),
         "central-beta" => Some(central_beta::render),
         "central-bento" => Some(central_bento::render),
+        "central-caixa-de-conversa" => Some(central_composer::render),
         "central-widgets" => Some(central_widgets::render),
         _ => None,
     }

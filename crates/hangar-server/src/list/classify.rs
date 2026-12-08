@@ -141,14 +141,15 @@ fn mtime(name: &str, jsonl: Option<&str>) -> Option<f64> {
 
 /// Sem terminal: o runtime vivo responde; parado (fora do retrato ou `alive: false`), vale o marcador
 /// `working`/`idle`. Sem retrato nenhum, também o marcador, com a ausência na linha: sessão parada
-/// calada esconderia que o runtime não foi consultado.
-fn headless_state(row: &mut SessionRow, retrato: Option<&BTreeMap<String, Value>>, marker: Option<&facts_files::Marker>) {
+/// calada esconderia que o runtime não foi consultado. Devolve `true` quando o ator vivo reportou o
+/// campo `problema` (mesmo `null`), tornando o estado do ator autoritativo sobre o sidecar.
+fn headless_state(row: &mut SessionRow, retrato: Option<&BTreeMap<String, Value>>, marker: Option<&facts_files::Marker>) -> bool {
     // Candidata do sidecar: só vira adormecida onde o runtime confirma a sessão parada, abaixo.
     let candidate = std::mem::take(&mut row.asleep);
     let Some(retrato) = retrato else {
         row.problema = Some(RUNTIME_ABSENT.into());
         row.state = marker.map(|m| m.state.as_str()).filter(|s| ["working", "idle"].contains(s)).unwrap_or("idle").into();
-        return;
+        return false;
     };
     let snapshot = retrato.get(&row.name);
     // Ausente ou `alive: false` é a sessão parada; erro ou retrato sem estado é falha do runtime.
@@ -169,14 +170,15 @@ fn headless_state(row: &mut SessionRow, retrato: Option<&BTreeMap<String, Value>
             if row.provider != "codex" {
                 row.state = marker.map(|m| m.state.as_str()).filter(|s| ["working", "idle"].contains(s)).unwrap_or("idle").into();
             }
-            return;
+            return false;
         }
         // Sem ator não há turno: o marcador fica em "working" quando o turno acaba sem o hook final (Esc,
         // limite de uso, queda), e o chat (feed estacionado) já diz parada.
         row.state = "idle".into();
-        (row.label, row.question, row.options, row.interaction_id, row.ask_form) = (None, None, None, None, None);
+        (row.label, row.question, row.options, row.interaction_id, row.ask_form, row.limit_reset) = (None, None, None, None, None, None);
+        row.limited = false;
         row.asleep = candidate;
-        return;
+        return false;
     };
     let text = |k: &str| state[k].as_str().map(str::to_owned);
     row.state = text("state").unwrap_or_default();
@@ -185,10 +187,13 @@ fn headless_state(row: &mut SessionRow, retrato: Option<&BTreeMap<String, Value>
     row.options = state["options"].as_array().map(|o| o.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect());
     row.interaction_id = text("interaction_id");
     row.status_line = text("status_line");
+    row.limit_reset = text("limit_reset");
+    row.limited = state["limited"] == true || row.limit_reset.is_some();
     // O problema da vista (queda do socket, falha do runtime) aparece também na lista.
     if row.problema.is_none() { row.problema = text("problema"); }
     codex_question(row, state["codex_question"].as_object());
     codex_pending(row, Some(retrato));
+    state.as_object().is_some_and(|m| m.contains_key("problema"))
 }
 
 /// Pergunta do Codex na linha: com o turno rodando a assíncrona não troca "trabalhando" por espera
@@ -400,11 +405,16 @@ impl Classifier {
             let marker = facts.hooks.get_state(sid.as_deref(), facts.alive);
             if row.headless {
                 row.last_activity = mtime(&row.name, row.jsonl.as_deref());
-                headless_state(row, facts.headless, marker.as_ref());
-                // O problema registrado pelo adaptador é mais preciso que a falha genérica do retrato; a
-                // ausência do retrato fica, senão a linha passaria por consultada.
-                if let Some(p) = facts.problems.get(&row.name)
-                    && row.problema.as_deref() != Some(RUNTIME_ABSENT) { row.problema = Some(p.clone()); }
+                let live_problem_known = headless_state(row, facts.headless, marker.as_ref());
+                // O problema persistido no sidecar só vale como fallback quando o ator não está vivo ou o
+                // retrato não traz o campo `problema` (senão um sidecar atrasado sobrescreve o estado real
+                // do ator); a ausência do retrato fica, senão a linha passaria por consultada.
+                if !live_problem_known
+                    && row.problema.as_deref() != Some(RUNTIME_ABSENT)
+                    && let Some(p) = facts.problems.get(&row.name)
+                {
+                    row.problema = Some(p.clone());
+                }
                 continue;
             }
             if row.problema.is_none() {
@@ -583,7 +593,8 @@ impl Classifier {
             }
         }
         for row in rows.iter_mut().filter(|r| r.provider == "claude") {
-            row.stalled = row.state == "working" && row.last_activity.is_some_and(|t| wall - t > facts.stall_seconds);
+            row.stalled = row.state == "working" && !(row.headless && row.limited)
+                && row.last_activity.is_some_and(|t| wall - t > facts.stall_seconds);
         }
         self.limit_radar(rows, &scraped, io).await;
         effects
@@ -808,13 +819,13 @@ mod tests {
             let mut c = Classifier::default();
             let io = Fixed { frame: Ok(frame.clone()), wall: 1e9, calls: Mutex::new(0) };
             let n = 200;
-            let t = std::time::Instant::now();
+            let t = process_start().elapsed();
             for _ in 0..n {
                 let mut r = rows.clone();
                 c.classify(&mut r, &facts, &io).await;
             }
             let calls = *io.calls.lock().unwrap() as f64 / n as f64;
-            println!("{label}: {:.0} µs/tique, {calls:.1} capturas/tique", t.elapsed().as_micros() as f64 / n as f64);
+            println!("{label}: {:.0} µs/tique, {calls:.1} capturas/tique", (process_start().elapsed() - t).as_micros() as f64 / n as f64);
         }
     }
 
@@ -1074,6 +1085,76 @@ mod tests {
         Classifier::default().classify(std::slice::from_mut(&mut row), &facts, &io).await;
         assert_eq!(row.problema.as_deref(), Some(RUNTIME_ABSENT));
     }
+
+    #[tokio::test]
+    async fn headless_rate_limit_propagates_and_does_not_trigger_stalled() {
+        let (dir, dirs, mut row) = setup("working", 100.0);
+        row.headless = true;
+        // Transcript com atividade antiga (> stall_seconds = 300 s antes de wall = 1000.0).
+        let jsonl = dir.path().join("abc.jsonl");
+        std::fs::write(&jsonl, "{}\n").unwrap();
+        let old_time = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        std::fs::File::options().write(true).open(&jsonl).unwrap().set_modified(old_time).unwrap();
+        let io = Fixed { frame: Ok(String::new()), wall: 1000.0, calls: Mutex::new(0) };
+        let snap = BTreeMap::from([("s".to_owned(), serde_json::json!({
+            "error": null,
+            "view": {
+                "alive": true,
+                "public_state": {
+                    "state": "working",
+                    "limited": true,
+                    "limit_reset": "10:00pm",
+                    "status_line": "🤖 Opus"
+                }
+            }
+        }))]);
+        run(&mut row, &dirs, &io, Some(&snap)).await;
+        assert!(row.limited, "limited precisa propagar do public_state headless");
+        assert_eq!(row.limit_reset.as_deref(), Some("10:00pm"));
+        assert!(!row.stalled, "sessão headless em rate limit não pode virar alerta stalled");
+    }
+
+    #[tokio::test]
+    async fn headless_stale_sidecar_problem_does_not_overwrite_live_healthy_actor() {
+        let (_d, dirs, mut row) = setup("idle", 990.0);
+        row.headless = true;
+        let io = Fixed { frame: Ok(String::new()), wall: 1000.0, calls: Mutex::new(0) };
+        let hooks = HookStates::load(&dirs);
+        let stale_sidecar = BTreeMap::from([("s".to_owned(), "headless_processo_caiu".to_owned())]);
+        // Ator vivo e saudável (problema: null): o problema antigo do sidecar não pode voltar.
+        let live_healthy = BTreeMap::from([("s".to_owned(), serde_json::json!({
+            "error": null,
+            "view": {"alive": true, "public_state": {"state": "idle", "problema": null}}
+        }))]);
+        let facts = Facts {
+            hooks: &hooks, alive: &|_| false, config_dirs: &dirs, headless: Some(&live_healthy),
+            problems: &stale_sidecar, stall_seconds: 300.0, monitors: &Published::default(),
+        };
+        Classifier::default().classify(std::slice::from_mut(&mut row), &facts, &io).await;
+        assert_eq!(row.problema, None, "sidecar stale não pode sobrescrever ator vivo saudável");
+
+        // Ator vivo com problema próprio: o problema vivo vence o do sidecar.
+        let live_with_problem = BTreeMap::from([("s".to_owned(), serde_json::json!({
+            "error": null,
+            "view": {"alive": true, "public_state": {"state": "idle", "problema": "headless_turno_erro"}}
+        }))]);
+        let mut row_live_err = setup("idle", 990.0).2;
+        row_live_err.headless = true;
+        let facts_err = Facts { headless: Some(&live_with_problem), ..facts };
+        Classifier::default().classify(std::slice::from_mut(&mut row_live_err), &facts_err, &io).await;
+        assert_eq!(row_live_err.problema.as_deref(), Some("headless_turno_erro"));
+
+        // Ator parado (alive: false): fallback do sidecar continua valendo.
+        let stopped = BTreeMap::from([("s".to_owned(), serde_json::json!({
+            "error": null,
+            "view": {"alive": false}
+        }))]);
+        let mut row_stopped = setup("idle", 990.0).2;
+        row_stopped.headless = true;
+        let facts_stopped = Facts { headless: Some(&stopped), ..facts };
+        Classifier::default().classify(std::slice::from_mut(&mut row_stopped), &facts_stopped, &io).await;
+        assert_eq!(row_stopped.problema.as_deref(), Some("headless_processo_caiu"));
+    }
 }
 
 #[cfg(test)]
@@ -1083,7 +1164,7 @@ mod permission_notes {
     /// A lista tenta adotar no máximo a cada 30 s por sessão, e a mesma falha vai ao diário uma vez.
     #[test]
     fn the_list_adopts_with_a_ceiling_and_notes_each_failure_once() {
-        let t0 = std::time::Instant::now();
+        let t0 = process_start();
         assert!(adoption_due("pn-a", t0) && !adoption_due("pn-a", t0 + Duration::from_secs(29)) && adoption_due("pn-a", t0 + ADOPTION_EVERY));
         assert!(adoption_due("pn-b", t0), "por sessão");
         assert!(first_note("pn-a", "runtime_binding") && !first_note("pn-a", "runtime_binding"));
