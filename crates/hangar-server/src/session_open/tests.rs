@@ -1854,27 +1854,44 @@ fn a_tilde_folder_is_absolute_everywhere_in_the_launch() {
     assert_eq!(trusted["projects"][&absolute]["hasTrustDialogAccepted"], true);
 }
 
-/// O Code Mode pedido na abertura chega ao pane do Claude como `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`;
-/// sem o pedido, ou em outro harness, a variável não aparece.
-#[test]
-fn code_mode_reaches_the_claude_pane_only_when_asked() {
+/// O argv do `new-session` de uma abertura Claude com terminal, com os campos extras do pedido.
+fn claude_terminal_argv(extra: Value, resume: bool) -> (SessionSpec, Vec<String>) {
     let runtime = test_runtime();
     let home = tempfile::tempdir().unwrap();
     let home = home.path().canonicalize().unwrap();
     std::fs::create_dir_all(home.join("work/proj")).unwrap();
     std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let mut body = json!({"name": "s1", "cwd": "~/work/proj", "provider": "claude", "headless": false, "permission_mode": "manual"});
+    body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let request = SessionOpenRequest::parse(body.to_string().as_bytes()).unwrap();
+    let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
+    let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+        server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume, allow_bypass: false };
+    let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+    (spec, argv)
+}
+
+/// O Code Mode pedido na abertura chega ao pane do Claude como `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`;
+/// sem o pedido, ou em outro harness, a variável não aparece.
+#[test]
+fn code_mode_reaches_the_claude_pane_only_when_asked() {
     let launch = |extra: Value| {
-        let mut body = json!({"name": "s1", "cwd": "~/work/proj", "provider": "claude", "headless": false, "permission_mode": "manual"});
-        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        let request = SessionOpenRequest::parse(body.to_string().as_bytes()).unwrap();
-        let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
-        let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
-            server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
-        let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+        let (spec, argv) = claude_terminal_argv(extra, false);
         (spec.code_mode, argv.iter().any(|a| *a == format!("{}=1", claude::CODE_MODE_ENV)))
     };
     assert_eq!(launch(json!({"code_mode": true})), (true, true));
     assert_eq!(launch(json!({})), (false, false));
+}
+
+/// Toda abertura do Claude com terminal leva `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, conversa nova e retomada:
+/// sem ela, retomar a conversa de outra conta para na tela "belongs to another account".
+#[test]
+fn the_account_dialog_is_off_in_every_claude_pane() {
+    let expected = format!("{}=1", claude::ACCOUNT_DIALOG_ENV);
+    for resume in [false, true] {
+        let (_, argv) = claude_terminal_argv(json!({}), resume);
+        assert!(argv.windows(2).any(|w| w[0] == "-e" && w[1] == expected), "resume={resume}: {argv:?}");
+    }
 }
 
 /// O Code Mode marcado na tela Beta é padrão do servidor: toda abertura do Claude que não diz nada nasce

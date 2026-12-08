@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::terminal::{PaneSpec, TerminalEnv};
 use super::{Account, SessionSpec};
 
-pub use hangar_terminal_launch::CODE_MODE_ENV;
+pub use hangar_terminal_launch::{ACCOUNT_DIALOG_ENV, CODE_MODE_ENV};
 
 /// A rota da conta ChatGPT fixa do motor no `hangar-engine` (`cliproxy.engine_env`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,6 +206,8 @@ pub fn pane(spec: &SessionSpec, sid: &str, ctx: &ClaudeContext) -> PaneSpec {
     if hooks { env.push(("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS".into(), "1".into())); }
     // Tela cheia sempre: só nela o Claude Code liga o mouse, por onde o app aperta os botões dos mods.
     env.push(("CLAUDE_CODE_NO_FLICKER".into(), "1".into()));
+    // Retomar conversa de outra conta abre a tela "belongs to another account" e trava a troca de conta.
+    env.push((ACCOUNT_DIALOG_ENV.into(), "1".into()));
     if let Some(bridge) = ctx.bridge.filter(|_| hooks && !ctx.plugin_roots.is_empty()) {
         env.push(("HANGAR_PLUGIN_URL".into(), format!("http://127.0.0.1:{}/api/plugin", bridge.port)));
         env.push(("HANGAR_PLUGIN_TOKEN".into(), crate::mods::bridge::mint_keyed(&bridge.secret, &spec.name, ctx.bridge_key)));

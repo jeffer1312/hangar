@@ -258,6 +258,9 @@ impl Recipe {
             argv.push(recipe.executable.as_os_str().to_owned());argv.extend(recipe.argv.into_iter().skip(1));
             recipe.executable=envelope.executable.clone();recipe.argv=argv;
         }
+        // O processo aberto antes da variável também perde a tela de outra conta ao ser relançado.
+        let dialog=format!("{}=",hangar_terminal_launch::ACCOUNT_DIALOG_ENV);
+        if !recipe.environ.iter().any(|entry|entry.as_encoded_bytes().starts_with(dialog.as_bytes())) {recipe.environ.push(format!("{dialog}1").into());}
         Ok(recipe)
     }
 }
@@ -494,7 +497,11 @@ mod tests {
         let recipe=Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap();
         let launch=recipe.launch("sid","bypassPermissions").unwrap();
         assert_eq!(launch.argv,vec!["/bin/claude","--resume","sid","--model","chosen","--permission-mode","bypassPermissions","--allow-dangerously-skip-permissions"].into_iter().map(OsString::from).collect::<Vec<_>>());
-        assert_eq!(launch.environ,source.recipes[&11].environ);
+        let mut expected=source.recipes[&11].environ.clone();expected.push("CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1".into());
+        assert_eq!(launch.environ,expected);
+        let mut source=source;source.recipes.get_mut(&11).unwrap().environ=expected.clone();
+        let again=Recipe::capture(&source,10,11,1000.0,"sid",false).unwrap().launch("sid","bypassPermissions").unwrap();
+        assert_eq!(again.environ,expected,"a variável já presente não se repete");
     }
     #[test]
     fn absent_proof_never_returns_a_launch_recipe() {
