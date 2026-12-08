@@ -25,6 +25,11 @@ pub struct Chat {
     /// Turno visto terminar nesta conversa, já em texto: a linha de trabalhando fica no lugar com ele, como o
     /// "Worked for 16s" do Claude Code, em vez de sair e puxar o chat para baixo.
     pub turn_done: Option<String>,
+    /// Quando o rodapé absorveu o indicador no encerramento do turno, omite "Trabalhou por …" por todo o turno
+    /// (exceto com `turn_note`), sem reinjetar a linha se a faixa de mod sumir depois.
+    pub turn_done_suppressed: bool,
+    /// Fim de turno chegou enquanto `conversation`/`act.subs` ainda aguardam `sync_rows`: adia o latch até lá.
+    pub turn_done_pending_latch: bool,
     // Último registro durável que consolidou um item em voo; barra o quadro atrasado do mesmo item.
     settled_thinking: String,
     settled_tool: Option<(LiveTool, Option<String>)>,
@@ -76,7 +81,7 @@ impl Chat {
         self.reindex();
     }
 
-    /// Eventos do começo intactos desde a chamada anterior; o que vem depois deles pode ter mudado.
+    /// Eventos do começo intactos desde o último `take_unsynced`.
     pub fn peek_unsynced(&self) -> usize { self.unsynced }
 
     /// Eventos do começo intactos desde a chamada anterior; o que vem depois deles pode ter mudado.
@@ -403,6 +408,8 @@ impl Chat {
         self.state.question = None;
         self.command_output.clear();
         self.turn_done = None;
+        self.turn_done_suppressed = false;
+        self.turn_done_pending_latch = false;
         self.queue_server = None;
         // Baixas da vida anterior saem agora; qualquer baixa recebida depois (durante o GET novo) sobrevive ao `replace_history`.
         self.removed.clear();

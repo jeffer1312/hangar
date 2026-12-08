@@ -77,15 +77,27 @@ export const QueuedBubble = memo(function QueuedBubble({ event, working, problem
   const held = holdsQueue(event, problem);
   const conversation = waitsInConversation(event);
   const notes: string[] = [];
+  let warning = false;
   if (!event.queued_consumed) {
     if (failed || event.id.startsWith('held:') || event.hook_error != null) {
       notes.push(event.hook_error ?? m.native_delivery_failed());
+      warning = true;
     }
-    if (failed) notes.push(m.msg_nao_chegou_reenvie());
-    else if (held) notes.push(m.native_delivery_unproved());
-    else if (queued && event.queued_delivered !== true && writeHeld(problem)) notes.push(m.native_queue_held());
-    else if (queued && event.queued_delivered !== true && problem === 'terminal_input_no_safe_delivery') notes.push(m.native_no_safe_delivery());
-    else if (queued && !conversation) notes.push(event.queued_delivered === true ? m.native_delivering() : m.native_queued());
+    if (failed) {
+      notes.push(m.msg_nao_chegou_reenvie());
+      warning = true;
+    } else if (held) {
+      notes.push(m.native_delivery_unproved());
+      warning = true;
+    } else if (queued && event.queued_delivered !== true && writeHeld(problem)) {
+      notes.push(m.native_queue_held());
+      warning = true;
+    } else if (queued && event.queued_delivered !== true && problem === 'terminal_input_no_safe_delivery') {
+      notes.push(m.native_no_safe_delivery());
+      warning = true;
+    } else if (queued && !conversation) {
+      notes.push(event.queued_delivered === true ? m.native_delivering() : m.native_queued());
+    }
   }
   const waiting = conversation && !held && !notes.length;
 
@@ -95,7 +107,7 @@ export const QueuedBubble = memo(function QueuedBubble({ event, working, problem
         <UserBubble text={event.text ?? ''} sessionName={sessionName} serverId={serverId} ts={event.ts}
           eventId={event.id} imageCount={event.image_count ?? 0} onQuoteClick={onQuoteClick} />
       </View>
-      {notes.length ? <Text style={styles.note}>{notes.join(' · ')}</Text> : null}
+      {notes.length ? <Text style={warning ? styles.noteWarning : styles.note}>{notes.join(' · ')}</Text> : null}
       {waiting ? <ConversationWaiting id={event.id.slice('queued-'.length)} text={event.text ?? ''} sessionName={sessionName} serverId={serverId}
         sendNow={provider !== 'codex'} /> : null}
       {queued && !event.queued_consumed && (failed || discardsHeld(event, problem)) && sessionName && serverId
@@ -106,7 +118,8 @@ export const QueuedBubble = memo(function QueuedBubble({ event, working, problem
 
 const styles = StyleSheet.create((theme) => ({
   dim: { opacity: 0.5 },
-  note: { fontSize: theme.base.text.xs, color: theme.tokens.status.warning, textAlign: 'right', marginTop: theme.base.space[1] },
+  note: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted, textAlign: 'right', marginTop: theme.base.space[1] },
+  noteWarning: { fontSize: theme.base.text.xs, color: theme.tokens.status.warning, textAlign: 'right', marginTop: theme.base.space[1] },
   waiting: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', marginTop: theme.base.space[1] },
   muted: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
   sendNowButton: { minHeight: 44, minWidth: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[2] },

@@ -282,3 +282,92 @@ async fn full_access_from_a_pair_does_not_reach_the_global_chat_routes() {
     let (_, invite) = s.share.store.create_redeemed("s3", Some("t:1".into()), Kind::Share).unwrap();
     assert!(guest_allowed(&Method::POST, "/api/tts", &grant(&invite)), "convite de verdade alcança");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_access_ignores_revoked_orphan_and_grants_active_pair() {
+    let s = server().await;
+    let life = s.share.lives.life("s0", true).await.unwrap();
+    // Par órfão: raiz já revogada em shares.json, mas registro ainda preso em external_pairs.json.
+    let (orphan, _) = s.share.store.create_redeemed("s0", Some(life.clone()), Kind::Pair).unwrap();
+    s.share.pairs.add(ExternalPair {
+        share_id: orphan.id.clone(),
+        local_session: "s0".into(),
+        alias: "ana".into(),
+        peer_owner: "ana".into(),
+        peer_session: "OLD".into(),
+        peer_address: s.other_base.clone(),
+        peer_token: "o".repeat(32),
+        created_at: 1.0,
+    }).unwrap();
+    s.share.store.revoke(&orphan.id).unwrap();
+
+    // Par ativo do mesmo alias na mesma sessão, ainda em modo visualização.
+    let (active, token) = s.share.store.create_redeemed("s0", Some(life.clone()), Kind::Pair).unwrap();
+    s.share.pairs.add(ExternalPair {
+        share_id: active.id.clone(),
+        local_session: "s0".into(),
+        alias: "ana".into(),
+        peer_owner: "ana".into(),
+        peer_session: "Y".into(),
+        peer_address: s.other_base.clone(),
+        peer_token: "r".repeat(32),
+        created_at: 2.0,
+    }).unwrap();
+    s.group("s0", &["ana::Y"]);
+
+    let (status, body) = s.owner("POST", "/api/sessions/s0/pair-access", Some(json!({"alias": "ana", "level": "full"}))).await;
+    assert_eq!((status, &body), (200, &json!({"ok": true})), "par órfão revogado não pode derrubar o acesso total com 500");
+    assert_eq!(s.kind(&token, "s0"), Some(Kind::Share), "par ativo deve receber acesso completo");
+
+    let (status, listed) = s.owner("GET", "/api/external-pairs", None).await;
+    assert_eq!(status, 200, "{listed}");
+    let items = listed.as_array().unwrap();
+    assert_eq!(items.len(), 1, "listagem deve ocultar par órfão revogado: {listed}");
+    assert_eq!(items[0]["session"], "Y");
+    assert_eq!(items[0]["level_given"], "full");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_access_returns_404_when_only_revoked_orphan_exists() {
+    let s = server().await;
+    let life = s.share.lives.life("s0", true).await.unwrap();
+    let (orphan, _) = s.share.store.create_redeemed("s0", Some(life), Kind::Pair).unwrap();
+    s.share.pairs.add(ExternalPair {
+        share_id: orphan.id.clone(),
+        local_session: "s0".into(),
+        alias: "ana".into(),
+        peer_owner: "ana".into(),
+        peer_session: "OLD".into(),
+        peer_address: s.other_base.clone(),
+        peer_token: "o".repeat(32),
+        created_at: 1.0,
+    }).unwrap();
+    s.share.store.revoke(&orphan.id).unwrap();
+
+    let (status, body) = s.owner("POST", "/api/sessions/s0/pair-access", Some(json!({"alias": "ana", "level": "full"}))).await;
+    assert_eq!((status, &body["detail"]["code"]), (404, &json!("erro_par_inexistente")), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prune_revoked_pairs_unlinks_group_sidecars_and_notifies_remote() {
+    let s = server().await;
+    let (root, _) = s.full_pair().await;
+    s.join_s1().await;
+    s.share.access_requests.ask(&root, "s1").unwrap();
+    // Simula raiz revogada sem remover de external_pairs.json nem desvincular os sidecars.
+    s.share.store.revoke(&root).unwrap();
+
+    let pruned = pair_routes::prune_revoked_pairs(&s.app, &s.share, Arc::new(Direct)).await.unwrap();
+    assert_eq!(pruned, 1);
+    assert!(s.share.pairs.all().is_empty(), "par órfão deve sair de external_pairs.json");
+    assert_eq!(s.share.access_requests.get(&root, "s1"), None, "pedidos pendentes da raiz podada devem sumir");
+    for name in ["s0", "s1"] {
+        assert!(
+            s.sidecar(name).is_none_or(|v| !v["peers"].as_array().unwrap().contains(&json!("ana::Y"))),
+            "sidecar de {name} não pode manter ana::Y órfão: {:?}",
+            s.sidecar(name)
+        );
+    }
+    let other = s.other.clone();
+    fake::wait_until(move || other.keys() == ["DELETE /api/pair"]).await;
+}

@@ -266,17 +266,24 @@ async fn headless_native_message_without_a_readable_class_goes_through_the_cano(
 }
 
 #[tokio::test]
-async fn headless_input_the_cano_never_confirmed_is_an_error_with_a_code_and_a_diary_line() {
+async fn headless_input_the_cano_never_confirmed_reconciles_as_uncertain_without_steer_queue() {
     let (dir, registry) = (tempfile::tempdir().unwrap(), registry().await);
     open_headless(&registry, dir.path(), "s", "unknown").await;
+    open_headless(&registry, dir.path(), "s2", "unknown").await;
     let (python, server) = serve(registry, Duration::from_secs(5)).await;
     let (status, body) = post(server, "s", "input", r#"{"text":"oi"}"#).await;
-    assert_eq!(status, 400);
-    assert_eq!(body["detail"]["code"], "erro_envio_falhou");
-    assert_eq!(body["detail"]["msg"], "resultado incerto; entrada conservada sem reenvio");
-    let diary = diary_of(&python, "runtime.send_failed").await;
+    assert_eq!((status, body), (200, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
+    let diary = diary_of(&python, "runtime.send_uncertain").await;
     assert_eq!(diary.len(), 1, "{:?}", python.diag());
     assert_eq!(diary[0]["sessao"], "s");
+    assert_eq!(diary[0]["codigo"], "headless_delivery_unknown");
+
+    // Com `steer: true` e escrita incerta numa sessão livre, a resposta também reconcilia em 200 sem disparar SteerQueue nem 400.
+    let (steer_status, steer_body) = post(server, "s2", "input", r#"{"text":"oi-steer","steer":true}"#).await;
+    assert_eq!((steer_status, steer_body), (200, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
+    let diary = crate::fake::wait_diary(python.diary_dir(), |row| row["evento"] == "runtime.send_uncertain" && row["sessao"] == "s2").await;
+    assert!(diary.iter().any(|row| row["sessao"] == "s2" && row["codigo"] == "headless_delivery_unknown"), "{diary:?}");
+    assert!(python.diag().iter().all(|d| d["evento"] != "runtime.send_failed"), "{:?}", python.diag());
 }
 
 #[tokio::test]

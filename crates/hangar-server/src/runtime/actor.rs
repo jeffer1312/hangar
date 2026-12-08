@@ -667,6 +667,7 @@ const PREPARED_INPUT:[&str;3] = ["content","input","prompt"];
 struct Pending {
     from_queue:bool,
     defer_for_batch:bool,
+    native_dispatched:bool,
     command:RuntimeCommand,
     original:Value,
     responses:Vec<Response>,
@@ -682,7 +683,7 @@ struct Pending {
 
 impl Pending {
     fn stored(command:RuntimeCommand,reply:RuntimeReply) -> Self {
-        Self { from_queue:false,defer_for_batch:false,original:serde_json::to_value(&command).unwrap(),command,responses:Vec::new(),result:Some(reply),preparing:false,
+        Self { from_queue:false,defer_for_batch:false,native_dispatched:false,original:serde_json::to_value(&command).unwrap(),command,responses:Vec::new(),result:Some(reply),preparing:false,
             cancelled:false,error:None,deadline:0.0,timed_out:false,ready_to_run:false,arrival:0 }
     }
     /// Desfecho dado a quem espera. O prompt preparado (imagem em base64) só servia para montar a escrita.
@@ -738,7 +739,7 @@ enum Job {
     Root { id:String,result:Result<Option<RuntimeReply>,RuntimeError> },
     Write { wire:String,generation:u64,result:Result<(),RuntimeError> },
     Ack { logical_id:String,outcome:WriteOutcome,guard_error:Option<RuntimeError>,result:Result<(),RuntimeError> },
-    Finished {generation:u64,reply:RuntimeReply,result:Result<(),RuntimeError> },
+    Finished {generation:u64,reply:RuntimeReply,result:Result<(),RuntimeError>,wake_unclaimed:bool },
     Policy { request_id:RequestId,kind:String,phase_id:String,conversation:Option<Value>,result:Result<Value,RuntimeError> },
     PreparedInput { id:String,result:Result<Value,RuntimeError> },
     Saved(Result<(),RuntimeError>),
@@ -754,7 +755,7 @@ enum Job {
     Steered { id:String,result:Result<Vec<String>,RuntimeError> },
     /// Conferência do fim do turno no transcript. `since`: a última saída do cano quando ela começou.
     TurnCheck { since:f64,result:Result<Option<(u64,Option<f64>)>,RuntimeError> },
-    NativeInput { id:String,result:Result<Value,RuntimeError> },
+    NativeInput { id:String,dispatched:bool,result:Result<Value,RuntimeError> },
     /// `persisted`: o que o disco tem depois da gravação (None = nem a leitura respondeu).
     Reserved { operation_id:String,reservation:ReservedAsyncAnswer,result:Result<(),RuntimeError>,persisted:Option<bool> },
 }
@@ -1277,24 +1278,47 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
                     let related:Vec<_> = attempts.values().filter(|attempt|attempt.logical_id == operation_id).cloned().collect();
                     let volatile = !related.is_empty() && related.iter().all(|attempt|attempt.volatile);
+                    let root = roots.get(&operation_id);
+                    let recovered = root.is_none()
+                        .then(|| initial.operations.get(&operation_id).and_then(|op| serde_json::from_value::<RuntimeCommand>(op.payload.clone()).ok()))
+                        .flatten();
+                    let command = root.map(|pending| &pending.command).or(recovered.as_ref());
+                    let from_queue_or_unknown = root.is_none_or(|pending| pending.from_queue);
+                    let had_dispatch = !related.is_empty() || root.is_some_and(|pending| pending.native_dispatched);
+                    let needs_unclaim = should_unclaim_on_defer(&target.provider, disposition, command, from_queue_or_unknown, had_dispatch);
+                    let wake_unclaimed = needs_unclaim && command.is_some_and(|cmd| cmd.kind == OperationKind::DispatchAsyncAnswer);
+                    let unclaim_entry_id = command
+                        .and_then(|cmd| cmd.payload["entry_id"].as_str())
+                        .unwrap_or(&operation_id)
+                        .to_owned();
                     jobs.spawn(async move {
                         let result = async {
-                            if volatile { return Ok(()); }
-                            let reply_json = serde_json::to_value(&reply).unwrap();
-                            let reply_status = status(disposition);
-                            let mut actions = Vec::with_capacity(related.len() + 1);
-                            for attempt in related {
-                                actions.push((format!("finish:{}:{}", attempt.phase_id, unique()), Action::Finish {
-                                    id: attempt.phase_id, status: reply_status, result: reply_json.clone(),
+                            let mut actions = Vec::with_capacity(related.len() + 1 + usize::from(needs_unclaim));
+                            if !volatile {
+                                let reply_json = serde_json::to_value(&reply).unwrap();
+                                let reply_status = status(disposition);
+                                for attempt in related {
+                                    actions.push((format!("finish:{}:{}", attempt.phase_id, unique()), Action::Finish {
+                                        id: attempt.phase_id, status: reply_status, result: reply_json.clone(),
+                                    }));
+                                }
+                                actions.push((format!("finish:{operation_id}:{}", unique()), Action::Finish {
+                                    id: operation_id.clone(), status: reply_status, result: reply_json,
                                 }));
                             }
-                            actions.push((format!("finish:{operation_id}:{}", unique()), Action::Finish {
-                                id: operation_id, status: reply_status, result: reply_json,
-                            }));
-                            queue.exec_batch(generation, sample, actions).await.map_err(io_failure)?;
+                            // O `unclaim` roda no mesmo lote atômico do `Finish`, antes de `Job::Finished` chamar
+                            // `pending.settle(reply)`: evita corrida com `SteerQueue` disparado logo após `Deferred`.
+                            if needs_unclaim {
+                                actions.push((format!("unclaim:{}", unique()), Action::SetDelivered {
+                                    entry_id: unclaim_entry_id, value: false, steered: false,
+                                }));
+                            }
+                            if !actions.is_empty() {
+                                queue.exec_batch(generation, sample, actions).await.map_err(io_failure)?;
+                            }
                             Ok(())
                         }.await;
-                        Job::Finished { generation,reply,result }
+                        Job::Finished { generation,reply,result,wake_unclaimed }
                     });
                 }
                 Effect::Policy { kind,request_id,payload } => {
@@ -1685,7 +1709,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             .and_then(|op|op.result.as_array()).is_some_and(|rows|!rows.is_empty());
                         let waiting=super::queue::waiting_ids(&authoritative,target.created).iter().any(|id|id!=&command.operation_id);
                         let defer_for_batch=(claimed || waiting) && !from_queue && command.kind==OperationKind::Input && !rowless(&target.provider,&command);
-                        roots.insert(id.clone(),Pending { from_queue,defer_for_batch,original:serde_json::to_value(&command).unwrap(),command:command.clone(),responses:vec![response],
+                        roots.insert(id.clone(),Pending { from_queue,defer_for_batch,native_dispatched:false,original:serde_json::to_value(&command).unwrap(),command:command.clone(),responses:vec![response],
                             result:None,preparing:true,cancelled:false,error:None,deadline:clock(start).monotonic_s+30.0,timed_out:false,ready_to_run:false,arrival });
                         let queue = queue.clone(); let target = target.clone(); let sample = clock(start);
                         let preparation = preparation.clone();
@@ -2183,6 +2207,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                     let command = pending.command.clone(); let original = pending.original.clone(); let view = engine.view(); let sample = clock(start);
                                     let lifecycle = engine.lifecycle.clone();
                                     jobs.spawn(async move {
+                                        let mut dispatched = false;
                                         let result = async {
                                             // Uma fase por tentativa: a adiada volta pelo drain e não pode reaproveitar os recibos da anterior.
                                             let phase = format!("{id}:native_message:{}",unique());
@@ -2211,6 +2236,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                             let cursor = capture_cursor(&target,&view).await?;
                                             queue.exec(target.generation,&format!("native-cursor:{phase}"),sample,Action::BindDispatch { id:id.clone(),cursor }).await.map_err(io_failure)?;
                                             queue.exec(target.generation,&format!("native-dispatch:{phase}"),sample,Action::BeginDispatch { id:id.clone(),wire_id:phase.clone(),staged:false }).await.map_err(io_failure)?;
+                                            dispatched = true;
                                             queue.exec(target.generation,&format!("dispatch:{phase}"),sample,Action::BeginDispatch { id:phase.clone(),wire_id:phase.clone(),staged:false }).await.map_err(io_failure)?;
                                             let route = registry.as_ref().map(|registry|registry.native_route(&target.key,&id));
                                             let result = super::native_message::send(&target.metadata,text,class,route,&crate::terminal_input::ProcessIo::default()).await?;
@@ -2225,7 +2251,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                             }
                                             Ok(result)
                                         }.await;
-                                        Job::NativeInput { id,result }
+                                        Job::NativeInput { id,dispatched,result }
                                     });
                                 } else { pending.ready_to_run = true; }
                             }
@@ -2264,7 +2290,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             }
                         }
                     }
-                    Job::Finished { generation,reply,result } => {
+                    Job::Finished { generation,reply,result,wake_unclaimed } => {
                         if generation!=target.generation {continue;}
                         // Mensagem adiada com o socket fora: ficou na fila e antecipa a religação.
                         if cano_lost && reply.disposition == Disposition::Deferred { stall_dirty = true; reconnect.wake(clock(start).monotonic_s); }
@@ -2283,16 +2309,10 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                           }
                           if let Some(pending) = roots.get_mut(&reply.operation_id) {
                             pending.settle(reply.clone());
-                            if reply.disposition == Disposition::Deferred && matches!(pending.command.kind,OperationKind::Input | OperationKind::Steer | OperationKind::DispatchAsyncAnswer)
-                                && !rowless(&target.provider,&pending.command) {
-                                let queue = queue.clone(); let id = reply.operation_id.clone(); let generation = target.generation; let sample = clock(start);
-                                let wake = pending.command.kind == OperationKind::DispatchAsyncAnswer;
-                                jobs.spawn(async move {
-                                    let result = queue.exec(generation,&format!("unclaim:{}",unique()),sample,
-                                        Action::SetDelivered { entry_id:id,value:false,steered:false }).await.map(|_|()).map_err(io_failure);
-                                    // A reserva só pode acordar depois de a entrada voltar à fila no disco.
-                                    if wake { Job::Queued { wake:true,result } } else { Job::Saved(result) }
-                                });
+                            // A reserva só pode acordar depois de a entrada voltar à fila no disco (já gravado no lote de `Effect::Reply`).
+                            if wake_unclaimed {
+                                effects.extend(engine.queue_problem(None));
+                                drain_requested = true;
                             }
                             // Reserva recusada (pergunta encerrada, outra conversa, turno recusado): a entrada não volta a sair.
                             if reply.disposition == Disposition::Rejected && pending.command.kind == OperationKind::DispatchAsyncAnswer {
@@ -2580,11 +2600,12 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             }
                         }
                     }
-                    Job::NativeInput { id,result } => {
+                    Job::NativeInput { id,dispatched,result } => {
                         match result {
                             Ok(result) if result["outcome"] == "not_written" => {
                                 native.remove(&id);
                                 if let Some(root) = roots.get_mut(&id) {
+                                    root.native_dispatched |= dispatched;
                                     if !root.cancelled && !root.timed_out { root.ready_to_run = true; }
                                 }
                             }
@@ -3197,13 +3218,30 @@ fn defer_unwritten(provider:&str,roots:&mut BTreeMap<String,Pending>,attempts:&B
         tracing::warn!(operation=%id,code=%error.code,reason=%error.message,"entrada adiada antes de qualquer escrita");
     }
     pending.preparing = false;
-    // Adiada não é erro: quem espera (API ou drain) vê a entrada de volta na fila, e o drain não põe
-    // a sessão inteira em erro por isso.
+    // Adiada não é erro: `Effect::Reply` grava `Finish` + `unclaim` no disco e `Job::Finished` libera quem espera.
     let payload = json!({"error_code":error.code});
-    let reply = RuntimeReply { operation_id:id.into(),disposition:Disposition::Deferred,payload:payload.clone() };
-    for response in pending.responses.drain(..) { let _ = response.send(Ok(reply.clone())); }
-    pending.result = Some(reply);
     effects.push_back(Effect::Reply { operation_id:id.into(),disposition:Disposition::Deferred,payload });
+}
+
+/// Decide se um `Effect::Reply(Deferred)` precisa devolver a linha da fila para `delivered: false`
+/// no mesmo lote do `Action::Finish` (antes de `Job::Finished` liberar quem espera).
+/// Só desmarca operações que reivindicaram ou despacharam a entrada (`from_queue`, tentativa no fio,
+/// envio nativo ou operação recuperada fora de `roots`), evitando desfazer um `Claim`/`SteerQueue`
+/// concorrente numa entrada que nunca marcou `delivered: true`.
+fn should_unclaim_on_defer(
+    provider: &str,
+    disposition: Disposition,
+    command: Option<&RuntimeCommand>,
+    from_queue_or_unknown: bool,
+    had_dispatch: bool,
+) -> bool {
+    if disposition != Disposition::Deferred || (!from_queue_or_unknown && !had_dispatch) {
+        return false;
+    }
+    command.is_some_and(|cmd| {
+        matches!(cmd.kind, OperationKind::Input | OperationKind::Steer | OperationKind::DispatchAsyncAnswer)
+            && !rowless(provider, cmd)
+    })
 }
 
 fn fail_root(roots:&mut BTreeMap<String,Pending>,id:&str,error:RuntimeError) {
@@ -3819,5 +3857,26 @@ mod tests {
         assert!(captured.message.contains("code=queue_io"), "{}", captured.message);
         assert!(captured.message.contains("cause=io_error"), "{}", captured.message);
         assert!(!captured.message.contains("fulano") && !captured.message.contains("sessao-privada"), "{}", captured.message);
+    }
+
+    #[test]
+    fn should_unclaim_on_defer_only_resets_claimed_or_dispatched_queued_entries() {
+        let input = RuntimeCommand { operation_id: "op-1".into(), kind: OperationKind::Input, payload: json!({"text": "oi"}) };
+        let slash = RuntimeCommand { operation_id: "op-2".into(), kind: OperationKind::Input, payload: json!({"text": "/model opus"}) };
+        let codex_rowless_steer = RuntimeCommand { operation_id: "op-steer".into(), kind: OperationKind::Steer, payload: json!({"text": "vira"}) };
+        let reserved = RuntimeCommand { operation_id: "op-3".into(), kind: OperationKind::DispatchAsyncAnswer, payload: json!({}) };
+
+        // Entrada nova que não reivindicou nem despachou (`delivered` nasceu `false`): não desmarca.
+        assert!(!should_unclaim_on_defer("claude", Disposition::Deferred, Some(&input), false, false));
+        // Entrada reivindicada pelo `drain` (`from_queue: true`) ou já despachada: desmarca antes do `settle`.
+        assert!(should_unclaim_on_defer("claude", Disposition::Deferred, Some(&input), true, false));
+        assert!(should_unclaim_on_defer("claude", Disposition::Deferred, Some(&input), false, true));
+        assert!(should_unclaim_on_defer("claude", Disposition::Deferred, Some(&slash), true, false));
+        assert!(should_unclaim_on_defer("codex", Disposition::Deferred, Some(&reserved), true, false));
+        // `Steer` sem `entry_id` no Codex (`rowless`) e desfechos fora de `Deferred`: nunca desmarca.
+        assert!(!should_unclaim_on_defer("codex", Disposition::Deferred, Some(&codex_rowless_steer), true, true));
+        assert!(!should_unclaim_on_defer("claude", Disposition::Accepted, Some(&input), true, true));
+        assert!(!should_unclaim_on_defer("claude", Disposition::Unknown, Some(&input), true, true));
+        assert!(!should_unclaim_on_defer("claude", Disposition::Deferred, None, true, true));
     }
 }
