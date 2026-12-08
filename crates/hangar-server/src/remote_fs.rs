@@ -55,7 +55,6 @@ const DEFAULT_SKIP_DIRS: &[&str] = &[
     ".venv",
     "venv",
     ".cache",
-    ".cargo",
     ".rustup",
     ".npm",
 ];
@@ -74,7 +73,30 @@ const SENSITIVE_DIRS: &[&str] = &[
     ".pki",
     "keyrings",
     "keychains",
+    ".cliproxyapi",
 ];
+
+/// Prefixos de pastas que só guardam configuração e login (`.hangar-*`, `.aider*`, `.vault*`).
+const SENSITIVE_DIR_PREFIXES: &[&str] = &[".hangar-", ".aider", ".vault"];
+
+/// Pastas de agente: a configuração delas leva chave e o token do dono; só as conversas se leem.
+const AGENT_DIRS: &[&str] = &[
+    ".claude",
+    ".codex",
+    ".antigravity",
+    ".gemini",
+    ".pi",
+    ".omp",
+    ".kimi",
+    ".kimi-code",
+    ".cursor",
+    ".opencode",
+];
+const AGENT_DIR_PREFIXES: &[&str] = &[".claude-", ".codex-", ".antigravity-"];
+const AGENT_CONVERSATION_DIRS: &[&str] = &["projects", "sessions"];
+
+/// O que se lê dentro de `~/.hangar`: o resto guarda chaves (sonho, Connect, Jev, logins).
+const HANGAR_READABLE_DIRS: &[&str] = &["worktrees", "logs", "session-specs"];
 
 /// Subpastas sensíveis dentro de `.config/`.
 const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
@@ -87,6 +109,13 @@ const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
     "bitwarden cli",
     "cliproxy",
     "cliproxyapi",
+    "hangar",
+    "claude",
+    "codex",
+    "antigravity",
+    "kimi",
+    "pi",
+    "omp",
     "sops",
     "age",
 ];
@@ -105,6 +134,7 @@ const SENSITIVE_EXTENSIONS: &[&str] = &[
     "age",
     "sec",
     "env",
+    "p8",
 ];
 
 /// Extensões de dados/config para arquivos chamados `vault.<ext>`.
@@ -165,6 +195,7 @@ const SENSITIVE_FILENAMES: &[&str] = &[
     "external_pairs.json",
     "runtime-config.json",
     "connect-credentials.json",
+    "credentials.toml",
     "sync-vault.json",
     "guest-accounts.json",
     "engines.json",
@@ -182,8 +213,8 @@ const SENSITIVE_FILENAMES: &[&str] = &[
     "id_dsa",
 ];
 
-/// A máquina é do dono e uma sessão aberta lá leria o mesmo: só sai do alcance o que é segredo em si
-/// (cofres de senha e arquivos de credencial), nunca a pasta inteira do Hangar ou de um agente.
+/// A máquina é do dono: a home inteira se lê, menos o que guarda segredo. Do Hangar e dos agentes entram
+/// só diário, fichas de sessão, worktrees e conversas; a configuração deles leva chaves e o token do dono.
 #[derive(Clone, Debug)]
 pub(crate) struct SensitiveGuard {
     protected_dirs: Vec<PathBuf>,
@@ -224,6 +255,18 @@ impl SensitiveGuard {
 
         for (idx, comp) in components.iter().enumerate() {
             if is_git_component(comp) {
+                return true;
+            }
+            if comp == ".hangar" {
+                if components.get(idx + 1).is_some_and(|next| HANGAR_READABLE_DIRS.contains(&next.as_str())) {
+                    continue;
+                }
+                return true;
+            }
+            if is_agent_dir_name(comp) {
+                if components[idx + 1..].iter().any(|c| AGENT_CONVERSATION_DIRS.contains(&c.as_str())) {
+                    continue;
+                }
                 return true;
             }
             if comp == ".config"
@@ -1377,7 +1420,12 @@ fn has_git_component(path: &Path) -> bool {
 }
 
 fn is_sensitive_dir_name(normalized: &str) -> bool {
-    SENSITIVE_DIRS.contains(&normalized) || normalized.starts_with(".vault")
+    SENSITIVE_DIRS.contains(&normalized)
+        || SENSITIVE_DIR_PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
+}
+
+fn is_agent_dir_name(normalized: &str) -> bool {
+    AGENT_DIRS.contains(&normalized) || AGENT_DIR_PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
 }
 
 fn is_sensitive_config_subdir(normalized: &str) -> bool {
@@ -1766,15 +1814,25 @@ mod tests {
             hangar_dir.join("peers.json"),
             hangar_dir.join("vault/items.json"),
             hangar_dir.join("runtime-config.json"),
-            hangar_dir.join("sync-vault.json"),
+            hangar_dir.join("dream/config.json"),
+            hangar_dir.join("connect/connect.json"),
+            hangar_dir.join("auth/openai-codex.json"),
             hangar_dir.join("worktrees/repo/feat/.env"),
             hangar_dir.join("worktrees/repo/feat/tls.pem"),
+            home.join(".claude/settings.json"),
             home.join(".claude-work/.credentials.json"),
             home.join(".claude/engines.json"),
+            home.join(".codex/config.toml"),
             home.join(".codex/auth.json"),
             home.join(".gemini/oauth_creds.json"),
             home.join(".pi/agent/auth.json"),
             home.join(".omp/agent/auth.json"),
+            home.join(".kimi-code/config.toml"),
+            home.join(".cliproxyapi/codex-conta.json"),
+            home.join(".cargo/credentials.toml"),
+            home.join(".config/hangar-native/connection.json"),
+            home.join(".config/hangar/AuthKey_X.p8"),
+            home.join(".config/kimi-key"),
             home.join(".ssh/id_ed25519"),
             home.join(".aws/credentials"),
             home.join(".kube/config"),
@@ -1795,10 +1853,10 @@ mod tests {
             hangar_dir.join("worktrees/repo/feat/src/lib.rs"),
             hangar_dir.join("logs/diario/2026-12-08.jsonl"),
             hangar_dir.join("session-specs/abc.json"),
-            home.join(".claude/settings.json"),
             home.join(".claude-work/projects/-home-dono-proj/0b1c.jsonl"),
             home.join(".codex/sessions/2026/12/08/rollout.jsonl"),
-            home.join(".config/hangar/appearance.json"),
+            home.join(".pi/agent/sessions/abc.jsonl"),
+            home.join("Downloads/notas.txt"),
         ];
         for path in allowed {
             assert!(!guard.is_sensitive(&path), "não deveria bloquear: {}", path.display());

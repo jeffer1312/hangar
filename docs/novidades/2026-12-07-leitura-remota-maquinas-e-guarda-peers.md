@@ -10,5 +10,5 @@ Seus agentes agora leem arquivos, listam pastas ou padrões de arquivos e confer
 ### Como aproveitar
 
 - Peça ao agente para inspecionar arquivos (`remote_read`), listar pastas ou glob (`remote_list`) ou conferir branch, arquivos alterados e portas abertas (`remote_status`) em outro PC da frota usando o nome ou apelido da máquina.
-- A leitura remota alcança a pasta pessoal inteira do PC, inclusive o diário do Hangar e as conversas dos agentes. Só ficam de fora os segredos (`.env*`, chaves `.key`/`.pem`, cofre e arquivos de login), e ela só funciona em sessões privadas do dono.
+- A leitura remota alcança a pasta pessoal inteira do PC, inclusive o diário do Hangar e as conversas dos agentes. Ficam de fora os segredos: a configuração e o login do Hangar e dos agentes, `.env*`, chaves `.key`/`.pem` e cofres. Ela só funciona em sessões privadas do dono.
 - Quando duas ou mais sessões suas trabalham em grupo entre PCs próprios, a proteção verifica a dona e cada PC do grupo para manter WhatsApp, integrações, webhooks e empresa liberados — continuando bloqueados se houver qualquer convidado, par externo ou PC sem confirmação.

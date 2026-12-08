@@ -2860,11 +2860,11 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
     assert!(failed(&hangar_peers), "peers.json não pode vazar: {hangar_peers}");
     let claude_creds = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".claude/.credentials.json").to_string_lossy()})).await;
     assert!(failed(&claude_creds) && first_text(&claude_creds).contains("erro_arq_sensivel"), "login não pode vazar: {claude_creds}");
-    // A máquina é do dono: diário do Hangar e pasta do agente se leem como numa sessão aberta lá.
+    // A máquina é do dono: o diário do Hangar se lê; a configuração do agente, que leva chaves, não.
     let diary = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".hangar/logs/diario/hoje.jsonl").to_string_lossy()})).await;
     assert_eq!(diary["structuredContent"]["text"], "troca de conta\n", "{diary}");
     let claude_cfg = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".claude/settings.json").to_string_lossy()})).await;
-    assert!(!failed(&claude_cfg), "{claude_cfg}");
+    assert!(failed(&claude_cfg) && first_text(&claude_cfg).contains("erro_arq_sensivel"), "settings.json não pode vazar: {claude_cfg}");
     #[cfg(unix)]
     {
         let esc = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/escape.txt"})).await;
