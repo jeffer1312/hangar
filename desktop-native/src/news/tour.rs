@@ -53,7 +53,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     let left = (center - balloon_width / 2.).clamp(0., inner - balloon_width);
     let arrow_x = (center - left - balloon::ARROW_W / 2.).clamp(16., balloon_width - 16. - balloon::ARROW_W);
     let surface = tour::Surface { kind: tour::Kind::Tour, id: "news-tour".into(), anchor: tour::anchors::SESSION_ROW.into(),
-        title: tr("tour_menu_title"), body: tr("tour_menu_body"), progress: Some((2, 9)), celebrating: None };
+        title: tr("tour_menu_title"), body: tr("tour_menu_body"), progress: Some((2, 4)), celebrating: None, fresh: false, can_back: true };
     // O texto continua lá, invisível, na comemoração: o cartão não muda de altura a cada ciclo.
     let waiting = div().flex().flex_col().gap(px(if compact { 6. } else { 10. }))
         .child(div().text_size(px(if compact { 12. } else { 14. })).font_weight(FontWeight::SEMIBOLD).text_color(balloon::text_color())

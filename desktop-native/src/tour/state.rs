@@ -41,7 +41,18 @@ impl Seen {
     }
 
     pub fn tips_off(&self) -> bool { self.tips_switch.as_ref().is_some_and(|s| s.on) }
+
+    /// A versão da visão geral já vista: a maior marca `tour-version:N` em `tips` (que é união e nunca desfaz); visto sem
+    /// marca é a versão 1, de antes das marcas; nunca visto, 0. A marca mora em `tips` para o servidor não mudar.
+    pub fn version(&self) -> u8 {
+        let marked = self.tips.iter().filter_map(|tip| tip.strip_prefix(VERSION_MARK)?.parse().ok()).max();
+        marked.unwrap_or(u8::from(self.tour.is_some()))
+    }
 }
+
+const VERSION_MARK: &str = "tour-version:";
+
+pub fn version_mark(version: u8) -> String { format!("{VERSION_MARK}{version}") }
 
 fn path() -> Option<std::path::PathBuf> { crate::appearance::tour_path() }
 
@@ -113,6 +124,15 @@ mod tests {
         let mut d = seen(Some(Outcome::Skipped));
         d.merge(seen(None));
         assert_eq!(d.tour, Some(Outcome::Skipped));
+    }
+
+    #[test]
+    fn version_is_the_highest_mark_and_one_for_a_tour_seen_before_the_marks() {
+        assert_eq!(Seen::default().version(), 0);
+        assert_eq!(seen(Some(Outcome::Skipped)).version(), 1);
+        let mut a = Seen { tour: Some(Outcome::Done), tips: [version_mark(2)].into(), ..Default::default() };
+        a.merge(Seen { tips: [version_mark(3), "tour-version:x".to_owned()].into(), ..Default::default() });
+        assert_eq!(a.version(), 3, "a junção de dois aparelhos fica com a maior");
     }
 
     #[test]

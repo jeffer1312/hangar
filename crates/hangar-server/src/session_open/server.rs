@@ -154,13 +154,25 @@ impl CachedTerminalEnv {
     }
 }
 
-#[derive(Default)]
 pub struct TerminalEnvCache {
     slot: std::sync::Mutex<Option<CachedTerminalEnv>>,
+    pinned: Option<(AccountEnvironment, TerminalEnv)>,
+    scope_probe: fn() -> Vec<String>,
+}
+
+impl Default for TerminalEnvCache {
+    fn default() -> Self { Self { slot: Default::default(), pinned: None, scope_probe: super::terminal::systemd_scope } }
 }
 
 impl TerminalEnvCache {
+    /// Ambiente fixo, sem ler o do processo nem pôr o pane num escopo do systemd: a abertura fica na
+    /// pasta e no multiplexador dados (as provas não podem abrir sessão na máquina de quem as roda).
+    pub fn pinned(env: AccountEnvironment, terminal: TerminalEnv) -> Self {
+        Self { pinned: Some((env, terminal)), scope_probe: Vec::new, ..Self::default() }
+    }
+
     pub async fn get(&self) -> (AccountEnvironment, TerminalEnv) {
+        if let Some((env, terminal)) = &self.pinned { return (env.clone(), terminal.clone()); }
         {
             let guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cached) = guard.as_ref().filter(|c| c.still_valid(c.at.elapsed())) {
@@ -193,7 +205,7 @@ impl TerminalEnvCache {
 impl ServerHost {
     pub async fn new(st: Arc<AppState>) -> Self {
         let (env, terminal) = st.terminal_env.get().await;
-        let mux = ProcessMux { diary: crate::diag::diary_dir_in(&env), ..ProcessMux::default() };
+        let mux = ProcessMux { diary: crate::diag::diary_dir_in(&env), probe: st.terminal_env.scope_probe, ..ProcessMux::default() };
         Self { st, env, terminal, mux }
     }
 
