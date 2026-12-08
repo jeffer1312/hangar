@@ -1,6 +1,6 @@
-//! Os 9 passos do tour, na ordem, cada um com a condição de que a ação dele possa acontecer agora. Passo sem condição
-//! sai do tour e vira dica, oferecida quando a condição surgir; o primeiro, sem ela, só some.
-use std::collections::BTreeSet;
+//! Os tours: a visão geral, que abre sozinha uma vez (uma parada por área da tela), e os tours por área (Lista de
+//! sessões, Conversa, Atalhos), abertos só pelo menu do botão de tours. Passo cuja condição não vale agora fica fora da
+//! volta; a peça que some no meio dela faz o passo ser pulado (`Tour::stalled`).
 use super::{anchors, Step};
 
 /// O que o app tem agora e decide quais passos cabem.
@@ -18,66 +18,113 @@ pub struct Snapshot {
     pub open: Option<Agent>,
 }
 
-impl Snapshot {
-    /// Contas e transcrição resolvidas, lidas ou com a leitura falhada. Antes disso os passos delas virariam dica para quem
-    /// as tem.
-    pub fn known(&self) -> bool { self.accounts.is_some() && self.transcription.is_some() }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Agent { Claude, Codex, Other }
+pub enum Agent { Claude, Codex, Antigravity, Kimi, Other }
 
 impl Agent {
     pub fn of(provider: &str) -> Self {
-        match provider { "claude" => Agent::Claude, "codex" => Agent::Codex, _ => Agent::Other }
+        match provider {
+            "claude" => Agent::Claude, "codex" => Agent::Codex, "antigravity" => Agent::Antigravity, "kimi" => Agent::Kimi,
+            _ => Agent::Other,
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Need { EmptyList, Sessions(usize), Accounts, Nothing, OpenSession, Transcription, ClaudeOrCodex }
+enum Need { Sessions(usize), Accounts, Nothing, OpenSession, Transcription, ModeKey }
 
 impl Need {
     fn holds(self, s: &Snapshot) -> bool {
         match self {
-            Need::EmptyList => s.sessions == 0,
             Need::Sessions(n) => s.sessions >= n,
             // O anel e o microfone só existem no compositor de uma sessão aberta, não na tela inicial.
             Need::Accounts => s.open.is_some() && (s.accounts.is_some_and(|n| n >= 2) || s.codex),
             Need::Nothing => true,
             Need::OpenSession => s.open.is_some(),
             Need::Transcription => s.open.is_some() && s.transcription == Some(true),
-            Need::ClaudeOrCodex => matches!(s.open, Some(Agent::Claude | Agent::Codex)),
+            // Shift+Tab troca o modo nos quatro agentes que o aceitam (`app.rs`, captura do `OutdentInline`).
+            Need::ModeKey => s.open.is_some_and(|agent| agent != Agent::Other),
         }
     }
 }
 
-/// Id do passo de Shift+Tab: no Claude e no Codex ele troca o modo (`ctl-mode`).
+/// Id do passo de Shift+Tab: troca o modo (`ctl-mode`).
 pub const PERMISSION: &str = "permission";
 
 const fn step(id: &'static str, anchor: &'static str, title_key: &'static str, body_key: &'static str) -> Step {
-    Step { id, anchor, title_key, body_key }
+    Step { id, anchor, title_key, body_key, since: 1 }
 }
 
-/// Os ids são os de `TourEvent::step`. `SESSION_ROW` é a família: a linha certa sai na hora de desenhar.
-const TOUR: [(Step, Need); 9] = [
-    (step("new", anchors::NEW_SESSION, "tour_new_title", "tour_new_body"), Need::EmptyList),
-    (step("menu", anchors::SESSION_ROW, "tour_menu_title", "tour_menu_body"), Need::Sessions(1)),
-    (step("group", anchors::SESSION_ROW, "tour_group_title", "tour_group_body"), Need::Sessions(2)),
-    (step("account", anchors::COMPOSER_ACCOUNT, "tour_account_title", "tour_account_body"), Need::Accounts),
-    (step("search", anchors::TOPBAR_SEARCH, "tour_search_title", "tour_search_body"), Need::Nothing),
-    (step("number", anchors::SESSION_ROW, "tour_number_title", "tour_number_body"), Need::Sessions(2)),
-    (step("attach", anchors::COMPOSER, "tour_attach_title", "tour_attach_body"), Need::OpenSession),
-    (step("dictation", anchors::DICTATION_TOGGLE, "tour_dictation_title", "tour_dictation_body"), Need::Transcription),
-    (step(PERMISSION, anchors::CTL_MODE, "tour_permission_title", "tour_permission_body"), Need::ClaudeOrCodex),
-];
+/// Os tours. Só a visão geral abre sozinha e tem visto; os outros abrem pelo menu e não gravam nada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TourId { Overview, List, Conversation, Shortcuts }
 
-/// Os passos que entram no tour e os que viram dica, na ordem.
-fn split(s: &Snapshot) -> (Vec<Step>, Vec<(Step, Need)>) {
-    let (mut steps, mut tips) = (Vec::new(), Vec::new());
-    for (step, need) in TOUR {
-        if need.holds(s) { steps.push(step); } else if need != Need::EmptyList { tips.push((step, need)); }
+impl TourId {
+    pub const AREAS: [TourId; 3] = [TourId::List, TourId::Conversation, TourId::Shortcuts];
+
+    /// A chave do nome no menu, sem o `native_`.
+    pub fn title_key(self) -> &'static str {
+        match self {
+            TourId::Overview => "tours_overview", TourId::List => "tours_list", TourId::Conversation => "tours_conversation",
+            TourId::Shortcuts => "tours_shortcuts",
+        }
     }
-    (steps, tips)
+}
+
+/// A versão da visão geral: quem viu uma anterior recebe só os passos com `since` maior (`state::Seen::version`).
+pub const OVERVIEW_VERSION: u8 = 2;
+
+/// A visão geral: uma parada por área, sempre em peças que existem com ou sem conversa.
+fn overview(s: &Snapshot) -> Vec<Step> {
+    // Sem nenhuma conversa a lista está vazia: a parada aponta o botão de nova sessão, que sempre existe.
+    let sessions = if s.sessions > 0 { step("sessions", anchors::SESSION_ROW, "tour_sessions_title", "tour_sessions_body") }
+        else { step("sessions", anchors::NEW_SESSION, "tour_sessions_title", "tour_sessions_empty_body") };
+    vec![
+        step("new", anchors::COMPOSER, "tour_start_title", "tour_start_body"),
+        sessions,
+        step("search", anchors::TOPBAR_SEARCH, "tour_search_title", "tour_search_body"),
+        Step { since: 2, ..step("tours", anchors::TOPBAR_TOURS, "tour_tours_title", "tour_tours_body") },
+    ]
+}
+
+/// Os ids são os de `TourEvent::steps`. `SESSION_ROW` é a família: a linha certa sai na hora de desenhar.
+fn area(which: TourId, s: &Snapshot) -> Vec<(Step, Need)> {
+    let account = if s.codex { "tour_account_codex_body" } else { "tour_account_body" };
+    match which {
+        TourId::Overview => Vec::new(),
+        TourId::List => vec![
+            (step("new", anchors::NEW_SESSION, "tour_new_title", "tour_new_body"), Need::Nothing),
+            (step("menu", anchors::SESSION_ROW, "tour_menu_title", "tour_menu_body"), Need::Sessions(1)),
+            (step("group", anchors::SESSION_ROW, "tour_group_title", "tour_group_body"), Need::Sessions(2)),
+            (step("reorder", anchors::SESSION_ROW, "tour_tip_reorder_title", "tour_tip_reorder_body"), Need::Sessions(2)),
+        ],
+        TourId::Conversation => vec![
+            (step("attach", anchors::COMPOSER, "tour_attach_title", "tour_attach_body"), Need::OpenSession),
+            (step("dictation", anchors::DICTATION_TOGGLE, "tour_dictation_title", "tour_dictation_body"), Need::Transcription),
+            (step("model", anchors::CTL_MODEL, "tour_tip_model_title", "tour_tip_model_body"), Need::OpenSession),
+            (step("account", anchors::COMPOSER_ACCOUNT, "tour_account_title", account), Need::Accounts),
+            (step(PERMISSION, anchors::CTL_MODE, "tour_permission_title", "tour_permission_body"), Need::ModeKey),
+        ],
+        TourId::Shortcuts => vec![
+            (step("search", anchors::TOPBAR_SEARCH, "tour_search_title", "tour_search_body"), Need::Nothing),
+            (step("number", anchors::SESSION_ROW, "tour_number_title", "tour_number_body"), Need::Sessions(2)),
+            (step("history", anchors::COMPOSER, "tour_tip_history_title", "tour_tip_history_body"), Need::OpenSession),
+            (step(PERMISSION, anchors::CTL_MODE, "tour_permission_title", "tour_permission_body"), Need::ModeKey),
+            (step("git", anchors::COMPOSER_GIT, "tour_tip_git_title", "tour_tip_git_body"), Need::OpenSession),
+        ],
+    }
+}
+
+/// Os passos do tour que cabem agora, na ordem. A visão geral cabe sempre.
+pub fn plan(which: TourId, s: &Snapshot) -> Vec<Step> {
+    if which == TourId::Overview { return overview(s); }
+    area(which, s).into_iter().filter(|(_, need)| need.holds(s)).map(|(step, _)| step).collect()
+}
+
+/// Por que o tour de área não abre agora (o item do menu fica desabilitado com este texto); `None` = abre.
+pub fn unavailable(which: TourId, s: &Snapshot) -> Option<&'static str> {
+    if !plan(which, s).is_empty() { return None; }
+    Some(if which == TourId::List { "tours_need_session" } else { "tours_need_open" })
 }
 
 /// A dica do celular: aparece com o primeiro celular conectado (`tour::has_phone`).
@@ -149,158 +196,100 @@ pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id =
 /// Id da dica nascida de um passo, para não se confundir com as dicas próprias no visto.
 pub fn tip_id(step: &Step) -> String { format!("tour-{}", step.id) }
 
-/// Planeja o tour com a lista lida e guarda os passos que viraram dica até a condição deles chegar.
+/// Planeja a visão geral quando a primeira lista chega (e de novo no "Ver o tour de novo").
 #[derive(Default)]
-pub struct Planner { list_read: bool, planned: bool, waiting: Vec<(Step, Need)> }
+pub struct Planner { list_read: bool, planned: bool }
 
 impl Planner {
     /// Marca que a primeira lista chegou; devolve `true` apenas na primeira vez.
     pub fn list_read(&mut self) -> bool { !std::mem::replace(&mut self.list_read, true) }
 
-    /// A lista já chegou e o tour ainda não foi planejado.
+    /// A lista já chegou e a visão geral ainda não foi planejada.
     pub fn due(&self) -> bool { self.list_read && !self.planned }
 
-    /// "Ver o tour de novo": planeja outra vez assim que o retrato for conhecido.
+    /// "Ver o tour de novo": planeja outra vez no próximo desenho.
     pub fn replan(&mut self) { self.planned = false; }
 
-    /// Os passos do tour. Os que ficaram de fora esperam como dica, salvo a dica já vista (`tips`): com o tour já visto,
-    /// é ela que sobrevive a reabrir o app.
-    pub fn plan(&mut self, s: &Snapshot, tips: &BTreeSet<String>) -> Vec<Step> {
-        let (steps, mut waiting) = split(s);
-        waiting.retain(|(step, _)| !tips.contains(&tip_id(step)));
+    pub fn plan(&mut self, s: &Snapshot) -> Vec<Step> {
         self.planned = true;
-        self.waiting = waiting;
-        steps
-    }
-
-    pub fn waiting(&self) -> bool { !self.waiting.is_empty() }
-
-    /// Os passos guardados cuja condição chegou; saem da espera.
-    pub fn ready(&mut self, s: &Snapshot) -> Vec<Step> {
-        let (ready, waiting): (Vec<_>, Vec<_>) = self.waiting.drain(..).partition(|(_, need)| need.holds(s));
-        self.waiting = waiting;
-        ready.into_iter().map(|(step, _)| step).collect()
+        plan(TourId::Overview, s)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tour::{state::Seen, Choice, Tour, TourEvent};
+    use crate::tour::TourEvent;
+    use std::collections::BTreeSet;
 
     fn ids(steps: &[Step]) -> Vec<&'static str> { steps.iter().map(|s| s.id).collect() }
 
-    fn tip_ids(s: &Snapshot) -> Vec<&'static str> { split(s).1.iter().map(|(step, _)| step.id).collect() }
-
     const FULL: Snapshot = Snapshot { sessions: 2, accounts: Some(2), codex: false, transcription: Some(true), open: Some(Agent::Claude) };
+    const EMPTY: Snapshot = Snapshot { sessions: 0, accounts: Some(1), codex: false, transcription: Some(false), open: None };
 
-    #[test]
-    fn unknown_accounts_or_transcription_do_not_plan() {
-        assert!(!Snapshot { accounts: None, ..FULL }.known(), "contas ainda não lidas");
-        assert!(!Snapshot { transcription: None, ..FULL }.known(), "ditado ainda não lido");
-        assert!(FULL.known());
+    /// Todos os passos de todos os tours que algum retrato monta.
+    fn every_step() -> Vec<Step> {
+        let codex = Snapshot { codex: true, ..FULL };
+        [FULL, EMPTY, codex].iter().flat_map(|s| [TourId::Overview].into_iter().chain(TourId::AREAS).flat_map(move |which| plan(which, s)))
+            .collect()
     }
 
     #[test]
-    fn resolved_with_two_accounts_keeps_the_ring_in_the_tour() {
-        assert!(ids(&split(&FULL).0).contains(&"account"));
-        assert!(ids(&split(&FULL).0).contains(&"dictation"));
+    fn overview_runs_whole_without_any_conversation() {
+        let empty = plan(TourId::Overview, &EMPTY);
+        assert_eq!(ids(&empty), ["new", "sessions", "search", "tours"], "sem conversa a visão geral não para");
+        assert_eq!(empty[1].anchor, anchors::NEW_SESSION, "a parada das abas aponta o botão de nova sessão");
+        assert_eq!(plan(TourId::Overview, &FULL)[1].anchor, anchors::SESSION_ROW);
     }
 
     #[test]
-    fn failed_read_resolves_and_turns_the_steps_into_tips() {
-        // Leitura que falhou chega como lista vazia e transcrição desligada: resolve, e a condição falsa faz a dica.
-        let failed = Snapshot { accounts: Some(0), codex: false, transcription: Some(false), ..FULL };
-        assert!(failed.known());
-        assert_eq!(tip_ids(&failed), ["account", "dictation"]);
+    fn only_the_tours_button_is_new_in_version_two() {
+        let new: Vec<_> = plan(TourId::Overview, &FULL).into_iter().filter(|s| s.since > 1).map(|s| s.id).collect();
+        assert_eq!(new, ["tours"]);
+        assert!(plan(TourId::Overview, &FULL).iter().all(|s| s.since <= OVERVIEW_VERSION));
     }
 
     #[test]
-    fn ring_and_microphone_wait_for_an_open_session() {
-        // Na tela inicial o compositor não tem anel nem microfone: o balão ficaria esperando uma peça que não existe.
-        let landing = Snapshot { open: None, ..FULL };
-        assert!(tip_ids(&landing).contains(&"account") && tip_ids(&landing).contains(&"dictation"));
+    fn mode_key_holds_on_the_four_agents_that_take_shift_tab() {
+        for (provider, holds) in [("claude", true), ("codex", true), ("antigravity", true), ("kimi", true), ("pi", false)] {
+            let s = Snapshot { open: Some(Agent::of(provider)), ..FULL };
+            assert_eq!(ids(&plan(TourId::Conversation, &s)).contains(&PERMISSION), holds, "{provider}");
+        }
     }
 
     #[test]
-    fn one_session_turns_drag_and_number_into_tips() {
-        let s = Snapshot { sessions: 1, ..FULL };
-        let (steps, _) = split(&s);
-        assert!(!ids(&steps).contains(&"group") && !ids(&steps).contains(&"number"));
-        assert_eq!(tip_ids(&s), ["group", "number"]);
+    fn area_tour_without_its_pieces_says_why_it_is_off() {
+        assert_eq!(unavailable(TourId::Conversation, &EMPTY), Some("tours_need_open"));
+        assert_eq!(unavailable(TourId::Conversation, &FULL), None);
+        assert_eq!(unavailable(TourId::Shortcuts, &EMPTY), None, "a busca existe sem conversa");
+        assert_eq!(ids(&plan(TourId::List, &EMPTY)), ["new"]);
     }
 
     #[test]
-    fn one_account_without_codex_turns_the_ring_into_a_tip() {
-        let s = Snapshot { accounts: Some(1), codex: false, ..FULL };
-        assert_eq!(tip_ids(&s), ["account"]);
-        assert!(!tip_ids(&Snapshot { accounts: Some(1), codex: true, ..FULL }).contains(&"account"), "o Codex basta");
-    }
-
-    #[test]
-    fn empty_list_starts_with_the_first_session_and_a_list_with_sessions_drops_it() {
-        let empty = Snapshot { sessions: 0, open: None, ..FULL };
-        assert_eq!(split(&empty).0.first().map(|s| s.id), Some("new"));
-        let (steps, tips) = split(&FULL);
-        assert_eq!(ids(&steps), ["menu", "group", "account", "search", "number", "attach", "dictation", "permission"]);
-        assert!(tips.is_empty(), "com sessão, o primeiro passo some sem virar dica");
-    }
-
-    #[test]
-    fn tip_waits_for_its_condition() {
-        let mut planner = Planner::default();
-        planner.plan(&Snapshot { sessions: 1, ..FULL }, &BTreeSet::new());
-        assert!(planner.ready(&Snapshot { sessions: 1, ..FULL }).is_empty());
-        assert_eq!(ids(&planner.ready(&FULL)), ["group", "number"]);
-        assert!(!planner.waiting());
-    }
-
-    #[test]
-    fn reopening_keeps_waiting_only_for_missing_and_unseen_tips() {
-        // Tour já visto noutra abertura: "number" já foi vista como dica; "menu" tem a condição e não vira dica.
-        let mut planner = Planner::default();
-        planner.plan(&Snapshot { sessions: 1, ..FULL }, &[tip_id(&TOUR[5].0)].into());
-        assert!(planner.waiting());
-        assert_eq!(ids(&planner.ready(&FULL)), ["group"]);
-        let mut planner = Planner::default();
-        planner.plan(&FULL, &BTreeSet::new());
-        assert!(!planner.waiting());
-    }
-
-    #[test]
-    fn shift_tab_points_at_mode_on_any_agent() {
-        let (step, _) = TOUR.iter().find(|(step, _)| step.id == PERMISSION).unwrap();
-        assert_eq!(step.anchor, anchors::CTL_MODE);
-    }
-
-    #[test]
-    fn search_advances_only_its_own_step() {
-        let mut tour = Tour::with_steps(Seen::default(), split(&FULL).0);
-        let current = |tour: &Tour| tour.steps[tour.current.unwrap()].id;
-        assert!(!tour.tour_event(TourEvent::SearchOpened));
-        assert_eq!(current(&tour), "menu", "outro passo ativo: nada muda");
-        while current(&tour) != "search" { crate::tour::tests::pick(&mut tour, Choice::Skip); }
-        tour.tour_event(TourEvent::SearchOpened);
-        assert_eq!(current(&tour), "number");
+    fn the_ring_mentions_codex_only_with_a_codex_account() {
+        let body = |s: Snapshot| plan(TourId::Conversation, &s).into_iter().find(|step| step.id == "account").map(|step| step.body_key);
+        assert_eq!(body(FULL), Some("tour_account_body"));
+        assert_eq!(body(Snapshot { codex: true, ..FULL }), Some("tour_account_codex_body"));
     }
 
     #[test]
     fn every_event_names_a_step() {
-        let events = [TourEvent::SessionCreated, TourEvent::MenuOpened, TourEvent::GroupClosed, TourEvent::AccountMoved,
-            TourEvent::SearchOpened, TourEvent::NumberedSession, TourEvent::ContextAdded, TourEvent::DictationStarted,
-            TourEvent::PermissionCycled];
-        let named: Vec<_> = events.iter().map(|e| e.step()).collect();
-        assert_eq!(named, TOUR.map(|(step, _)| step.id));
+        let all = every_step();
+        for event in TourEvent::ALL {
+            assert!(event.steps().iter().any(|id| all.iter().any(|step| step.id == *id)), "{event:?} sem passo");
+        }
     }
 
     #[test]
     fn every_step_text_exists_in_both_languages() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../messages");
+        let keys: Vec<&str> = every_step().iter().chain(TIPS.iter().map(|tip| &tip.step)).flat_map(|step| [step.title_key, step.body_key])
+            .chain(TourId::AREAS.iter().chain([&TourId::Overview]).map(|which| which.title_key()))
+            .chain(["tours_need_session", "tours_need_open"]).collect();
         for language in ["pt.json", "en.json"] {
             let text = std::fs::read_to_string(dir.join(language)).unwrap();
             let dict: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).unwrap();
-            let missing: Vec<_> = TOUR.iter().map(|(step, _)| step).chain(TIPS.iter().map(|tip| &tip.step)).flat_map(|step| [step.title_key, step.body_key])
-                .filter(|key| !dict.contains_key(&format!("native_{key}"))).collect();
+            let missing: Vec<_> = keys.iter().filter(|key| !dict.contains_key(&format!("native_{key}"))).collect();
             assert!(missing.is_empty(), "{language} sem native_*: {missing:?}");
         }
     }
@@ -316,7 +305,7 @@ mod tests {
     /// Peça que ganhou âncora (para o "Mostrar no app" de uma novidade) também ganha um passo do tour ou uma dica.
     #[test]
     fn every_anchor_has_a_tour_step_or_a_tip() {
-        let used: BTreeSet<_> = TOUR.iter().map(|(step, _)| step.anchor).chain(TIPS.iter().map(|tip| tip.step.anchor)).collect();
+        let used: std::collections::BTreeSet<_> = every_step().iter().map(|step| step.anchor).chain(TIPS.iter().map(|tip| tip.step.anchor)).collect();
         let missing: Vec<_> = anchors::ALL.iter().filter(|anchor| !used.contains(*anchor)).collect();
         assert!(missing.is_empty(), "âncora sem passo nem dica em tour::steps: {missing:?}");
     }
