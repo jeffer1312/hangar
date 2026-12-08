@@ -1909,7 +1909,7 @@ fn pinned_open(state: &mut AppState) {
     let home = state.origins_home.clone();
     let tmux = home.join("tmux-fake");
     std::fs::create_dir_all(&home).unwrap();
-    crate::write_executable(&tmux, "#!/bin/sh\ncase \"$1\" in has-session|list-panes|list-sessions) exit 1;; esac\nexit 0\n");
+    crate::write_executable(&tmux, "#!/bin/sh\ncase \"$1\" in has-session|list-panes|list-sessions) echo \"no server running on /tmp/fake\" >&2; exit 1;; esac\nexit 0\n");
     let path = std::env::var("PATH").unwrap_or_default();
     let env = AccountEnvironment::from_map([("HOME".into(), home.display().to_string()), ("USERPROFILE".into(), home.display().to_string()), ("PATH".into(), path)].into());
     let terminal = TerminalEnv { windows: false, program: tmux.display().to_string(), display: Vec::new(), server_config_dir: None,
