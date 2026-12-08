@@ -292,15 +292,90 @@ mod guard_tests {
         let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(text.contains("code=frame_limit"),"{text}");
     }
+
+    /// Um surrogate UTF-16 solto na saída da CLI (`\ud83d` cortado) não pode derrubar `result`,
+    /// `control_request` nem eco `user`: o escape solto vira U+FFFD e o frame chega ao motor.
+    #[tokio::test]
+    async fn cano_output_with_lone_surrogate_is_scrubbed_and_delivered() {
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let snapshot = CanoSnapshot { kind: "cano_snapshot".into(), versao: 2, pid: 1, init: None, aberto: true, pendentes: vec![],
+            ultimo_result: None, rate_limit: None, stderr_tail: vec![], saiu: None, inflight: json!({}) };
+        let mut tasks = CanoConnection { snapshot, stream: BufReader::new(Box::new(ours)) }.start(1, 8);
+        let result_raw = r#"{"type":"result","result":"\ud83d \udc00 \ud83d\ude00 \\ud83d"}"#;
+        let control_raw = r#"{"type":"control_request","request_id":"r1","request":{"tool":"Bash","input":"\ud83d"}}"#;
+        let broken_raw = r#"{"type":"result", quebrado"#;
+        let user_raw = r#"{"type":"user","message":{"content":"eco \ud83d"}}"#;
+        for raw in [result_raw, control_raw, broken_raw, user_raw] {
+            let envelope = json!({"type": "cano_output", "frame": raw});
+            theirs.write_all(format!("{envelope}\n").as_bytes()).await.unwrap();
+        }
+        theirs.shutdown().await.unwrap();
+
+        let first = tokio::time::timeout(Duration::from_secs(5), tasks.events.recv()).await.unwrap().unwrap();
+        match first {
+            IoEvent::Line(frame) => {
+                assert_eq!(frame["type"], "result");
+                assert_eq!(frame["result"], "\u{FFFD} \u{FFFD} \u{1F600} \\ud83d");
+            }
+            _ => panic!("esperava IoEvent::Line para result com surrogate solto"),
+        }
+        let second = tokio::time::timeout(Duration::from_secs(5), tasks.events.recv()).await.unwrap().unwrap();
+        match second {
+            IoEvent::Line(frame) => {
+                assert_eq!(frame["type"], "control_request");
+                assert_eq!(frame["request"]["input"], "\u{FFFD}");
+            }
+            _ => panic!("esperava IoEvent::Line para control_request com surrogate solto"),
+        }
+        let third = tokio::time::timeout(Duration::from_secs(5), tasks.events.recv()).await.unwrap().unwrap();
+        match third {
+            IoEvent::Line(frame) => {
+                assert_eq!(frame["type"], "user");
+                assert_eq!(frame["message"]["content"], "eco \u{FFFD}");
+            }
+            _ => panic!("esperava IoEvent::Line para eco user depois de frame quebrado"),
+        }
+        tasks.stop().await;
+    }
+
+    /// Reconexão/reattach ao cano com surrogate UTF-16 solto em `ultimo_result` ou `pendentes`
+    /// limpa o escape antes de `CanoSnapshot::parse` e de `hydrate`, evitando erro `snapshot_line`.
+    #[tokio::test]
+    async fn cano_snapshot_with_lone_surrogate_is_scrubbed_and_parsed() {
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let raw_snapshot = json!({
+            "type": "cano_snapshot",
+            "versao": 2,
+            "pid": 1,
+            "init": r#"{"type":"system","subtype":"init","cwd":"ok \ud83d"}"#,
+            "aberto": true,
+            "pendentes": [r#"{"type":"control_request","request_id":"r1","request":{"input":"\ud83d"}}"#],
+            "ultimo_result": r#"{"type":"result","result":"fim \udc00 \ud83d\ude00"}"#,
+            "rate_limit": r#"{"type":"rate_limit_event","note":"\ud83d"}"#,
+            "stderr_tail": [],
+            "saiu": null,
+            "inflight": {},
+        });
+        theirs.write_all(format!("{raw_snapshot}\n").as_bytes()).await.unwrap();
+        let mut reader = BufReader::new(Box::new(ours) as Socket);
+        let parsed = snapshot(&mut reader).await.expect("snapshot com surrogate solto deve ser aceito");
+        let last: Value = serde_json::from_str(parsed.ultimo_result.as_deref().unwrap()).unwrap();
+        assert_eq!(last["result"], "fim \u{FFFD} \u{1F600}");
+        let pending: Value = serde_json::from_str(&parsed.pendentes[0]).unwrap();
+        assert_eq!(pending["request"]["input"], "\u{FFFD}");
+        let init: Value = serde_json::from_str(parsed.init.as_deref().unwrap()).unwrap();
+        assert_eq!(init["cwd"], "ok \u{FFFD}");
+    }
 }
 
 /// Quanto o `open` espera o cano lançado começar a escutar, como o Python antigo antes de matá-lo.
 const LISTEN_WAIT: Duration = Duration::from_secs(10);
 
 async fn snapshot(reader: &mut BufReader<Socket>) -> Result<CanoSnapshot, RuntimeError> {
-    let value = tokio::time::timeout(Duration::from_secs(10), read_bounded(reader, MAX_FRAME)).await
+    let mut value = tokio::time::timeout(Duration::from_secs(10), read_bounded(reader, MAX_FRAME)).await
         .map_err(|_| RuntimeError::new("cano_timeout", "snapshot não respondeu"))??
         .ok_or_else(|| RuntimeError::new("cano_eof", "cano encerrou antes do snapshot"))?;
+    scrub_snapshot_lines(&mut value);
     CanoSnapshot::parse(value)
 }
 
@@ -383,9 +458,9 @@ impl CanoConnection {
                                         tracing::warn!("cano_output com envelope inválido; leitor encerrado");
                                         let _ = events.send(IoEvent::End { code:None }).await; return;
                                     };
-                                    let frame = match serde_json::from_str::<Value>(raw) {
-                                        Ok(frame) if frame.is_object()=>frame,
-                                        _=>{ tracing::warn!("mensagem da CLI fora do JSON esperado; leitura continua"); continue; },
+                                    let Some(frame) = parse_cli_frame(raw) else {
+                                        tracing::warn!("mensagem da CLI fora do JSON esperado; leitura continua");
+                                        continue;
                                     };
                                     IoEvent::Line(frame)
                                 }
@@ -476,5 +551,44 @@ impl CanoConnection {
             let _ = write.shutdown().await;
         });
         IoTasks { writer, ui_writer, events, stop, reader_task, writer_task }
+    }
+}
+
+/// Decodifica o JSON de uma linha da CLI em `cano_output`, trocando surrogates UTF-16 soltos
+/// por U+FFFD para não descartar `result`, `control_request` nem eco `user`.
+fn parse_cli_frame(raw: &str) -> Option<Value> {
+    let parsed = match serde_json::from_str::<Value>(raw) {
+        Ok(value) => Ok(value),
+        Err(err) => match crate::session_write::input::scrub_lone_surrogates(raw.as_bytes()) {
+            std::borrow::Cow::Owned(scrubbed) => serde_json::from_slice::<Value>(&scrubbed),
+            std::borrow::Cow::Borrowed(_) => Err(err),
+        },
+    };
+    parsed.ok().filter(Value::is_object)
+}
+
+/// O `hangar-cano` guarda as linhas cruas da CLI no snapshot; limpa surrogates UTF-16 soltos
+/// antes de `CanoSnapshot::parse` e `hydrate`/`reattach` para não quebrar a reconexão.
+fn scrub_snapshot_lines(value: &mut Value) {
+    let Some(map) = value.as_object_mut() else { return };
+    for key in ["init", "ultimo_result", "rate_limit"] {
+        if let Some(Value::String(raw)) = map.get_mut(key) {
+            scrub_json_string(raw);
+        }
+    }
+    if let Some(Value::Array(items)) = map.get_mut("pendentes") {
+        for item in items {
+            if let Value::String(raw) = item {
+                scrub_json_string(raw);
+            }
+        }
+    }
+}
+
+fn scrub_json_string(raw: &mut String) {
+    if let std::borrow::Cow::Owned(bytes) = crate::session_write::input::scrub_lone_surrogates(raw.as_bytes())
+        && let Ok(clean) = String::from_utf8(bytes)
+    {
+        *raw = clean;
     }
 }

@@ -67,10 +67,24 @@ pub fn classify(p: &Params, sent: &Result<RuntimeReply, RuntimeError>) -> (Sent,
     let entry = p.steer && queued;
     let unknown = reply.disposition == Disposition::Unknown;
     // Com terminal a entrega incerta é confirmada depois pelo transcript, uma vez, sem reenvio.
+    // Sem terminal, queda do transporte (`transport_lost`) ou escrita incerta (`write_outcome == "unknown"`)
+    // em mensagem já na fila reconciliam pelo transcript sem 400 espúrio e sem orientar de novo pela fila.
     let proved_later = unknown && queued && p.terminal;
-    if unknown && (proved_later || reply.payload["transport_lost"] == true) {
-        let code = payload_code(reply).unwrap_or(if proved_later { "terminal_delivery_unknown" } else { "transport_lost" });
-        return (Sent::Done { delivered: false, native: false, entry }, Some(("runtime.send_uncertain", diary_code(code))));
+    let transport_lost = unknown && queued && reply.payload["transport_lost"] == true;
+    let write_unknown = unknown && queued && reply.payload["write_outcome"] == "unknown";
+    if proved_later || transport_lost || write_unknown {
+        let fallback = if proved_later {
+            "terminal_delivery_unknown"
+        } else if transport_lost {
+            "transport_lost"
+        } else {
+            "headless_delivery_unknown"
+        };
+        let code = payload_code(reply).unwrap_or(fallback);
+        return (
+            Sent::Done { delivered: false, native: false, entry: false },
+            Some(("runtime.send_uncertain", diary_code(code))),
+        );
     }
     match reply.disposition {
         Disposition::Unknown => failed("unknown".into(), MSG_UNKNOWN.into()),
@@ -1573,5 +1587,54 @@ mod broadcast_tests {
         let (second, action) = prepare_inline_delivery(home, "sess-volta", "kimi", key, "Segunda");
         assert_eq!(second, "Segunda", "o dossiê da visita anterior não entra depois do atual");
         assert!(action.is_none());
+    }
+
+    #[test]
+    fn headless_unknown_with_transport_lost_or_write_outcome_reconciles_without_steer_queue() {
+        let params = |text: &'static str, steer: bool| Params {
+            text,
+            steer,
+            terminal: false,
+            codex: false,
+            kimi: false,
+            operation_id: "op-1",
+        };
+        let reply = |payload: Value| Ok(RuntimeReply {
+            operation_id: "op-1".into(),
+            disposition: Disposition::Unknown,
+            payload,
+        });
+
+        // Queda do cano (`transport_lost: true` vindo do `uncertain_wire`): 200 incerto e sem disparar SteerQueue.
+        for steer in [false, true] {
+            let p = params("oi", steer);
+            let (sent, diary) = classify(&p, &reply(json!({"error": "a conexão com o cano caiu", "transport_lost": true})));
+            assert!(!wants_steer_queue(&p, &sent), "resultado incerto não pode disparar SteerQueue (steer={steer})");
+            let (status, body) = input_answer(&sent, false);
+            assert_eq!((status, body), (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
+            assert_eq!(diary, Some(("runtime.send_uncertain", "transport_lost".into())));
+        }
+
+        // `WriteOutcome::Unknown` em mensagem já gravada na fila: reconcilia pelo transcript sem 400 espúrio.
+        for steer in [false, true] {
+            let p = params("oi", steer);
+            let (sent, diary) = classify(&p, &reply(json!({"write_outcome": "unknown"})));
+            assert!(!wants_steer_queue(&p, &sent), "write_outcome=unknown não pode disparar SteerQueue (steer={steer})");
+            let (status, body) = input_answer(&sent, false);
+            assert_eq!((status, body), (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
+            assert_eq!(diary, Some(("runtime.send_uncertain", "headless_delivery_unknown".into())));
+        }
+
+        // Comando de barra (sem linha na fila) com write_outcome=unknown ou transport_lost continua sendo falha 400.
+        for payload in [json!({"write_outcome": "unknown"}), json!({"transport_lost": true})] {
+            let (slash_sent, slash_diary) = classify(&params("/model opus", false), &reply(payload));
+            assert_eq!(input_answer(&slash_sent, false).0, StatusCode::BAD_REQUEST);
+            assert_eq!(slash_diary.as_ref().map(|(event, _)| *event), Some("runtime.send_failed"));
+        }
+
+        // Payload vazio (contrato congelado em input.json) segue 400.
+        let (empty_sent, empty_diary) = classify(&params("oi", false), &reply(json!({})));
+        assert_eq!(input_answer(&empty_sent, false).0, StatusCode::BAD_REQUEST);
+        assert_eq!(empty_diary.as_ref().map(|(event, _)| *event), Some("runtime.send_failed"));
     }
 }
