@@ -893,7 +893,8 @@ impl Hangar {
         let structural = is_structural_profile_patch(&patch);
         // Atalho não se junta a outro pedido: dois acréscimos na fila virariam um só.
         let mergeable = !structural && !is_shortcut_patch(&patch);
-        let expected_profile_id = if is_profile_switch_or_mutation(&patch) {
+        // Atalho com perfil de destino vale mesmo se outro aparelho trocar o ativo no meio: o servidor acha o perfil pelo id.
+        let expected_profile_id = if is_profile_switch_or_mutation(&patch) || patch.shortcut_profile.is_some() {
             None
         } else {
             Some(self.current_active_profile_id())

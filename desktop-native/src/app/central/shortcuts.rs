@@ -46,6 +46,10 @@ fn recent_shortcuts<'a>(
             continue;
         }
         let provider = session.provider.as_str();
+        // Só agentes que o compositor abre: uma execução de orquestração (`orq`) não vira atalho.
+        if !crate::app::create::PROVIDERS.contains(&provider) {
+            continue;
+        }
         // Só a conta do Claude tem a mesma forma na sessão e na tela de criar; nas outras o recente usa a conta padrão.
         let account = (provider == "claude").then(|| session.conta.as_deref().map(str::trim).filter(|c| !c.is_empty())
             .map(|c| c.strip_prefix("claude:").unwrap_or(c).to_owned())).flatten();
@@ -158,6 +162,11 @@ impl Hangar {
     }
 
     fn pin_current_shortcut(&mut self, cx: &mut Context<Self>) {
+        if self.new_chat.as_ref().is_some_and(|view| view.read(cx).choices_settling()) {
+            self.central.profile_action_error = Some(tr("central_shortcut_wait"));
+            cx.notify();
+            return;
+        }
         let current = self.new_chat.as_ref().and_then(|view| view.read(cx).current_shortcut());
         match current {
             Some(shortcut) => self.pin_central_shortcut(shortcut, cx),

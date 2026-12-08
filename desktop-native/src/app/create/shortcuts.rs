@@ -7,6 +7,8 @@ use hangar_api::central::CentralShortcut;
 #[derive(Clone, Debug, Default)]
 pub(super) struct Wish {
     account: Option<String>,
+    /// O atalho não guarda conta: a padrão do agente (Codex, Antigravity), não a que estava escolhida.
+    default_account: bool,
     model: Option<String>,
     effort: Option<String>,
     /// Alguma parte não existe mais aqui: o aviso sai quando o resto assentar.
@@ -16,6 +18,11 @@ pub(super) struct Wish {
 fn filled(value: &str) -> Option<String> { Some(value.trim().to_owned()).filter(|v| !v.is_empty()) }
 
 impl NewSession {
+    /// Ainda chegando a lista de contas, o catálogo ou o resto de um atalho: o retrato da tela não é o final.
+    pub(in crate::app) fn choices_settling(&self) -> bool {
+        self.wish.is_some() || self.models.loading || self.configs.loading || self.codex.loading || self.agy.loading
+    }
+
     /// As escolhas da tela como atalho; sem pasta escolhida não há o que salvar.
     pub(in crate::app) fn current_shortcut(&self) -> Option<CentralShortcut> {
         let cwd = self.picked.clone().filter(|p| p != NO_PROJECT_CWD && !p.trim().is_empty())?;
@@ -72,7 +79,10 @@ impl NewSession {
                     self.build_engine_account_pick(window, cx);
                     self.load_models(window, cx);
                 }
-                if matches!(provider, "claude" | "codex" | "antigravity") { wish.account = shortcut.account.clone(); }
+                if matches!(provider, "claude" | "codex" | "antigravity") {
+                    wish.account = shortcut.account.clone();
+                    wish.default_account = shortcut.account.is_none() && provider != "claude";
+                }
             }
             None => wish.missed = true,
         }
@@ -92,9 +102,10 @@ impl NewSession {
     /// Chamado a cada lista que chega (contas, catálogo): aplica o que já dá e guarda o resto para a próxima.
     pub(super) fn settle_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(mut wish) = self.wish.take() else { return };
-        if let Some(account) = wish.account.clone() {
+        if wish.account.is_some() || wish.default_account {
+            let account = wish.account.clone();
             match self.provider {
-                "claude" => {
+                "claude" => if let Some(account) = account {
                     if self.configs.loading || self.configs.value.is_none() { self.wish = Some(wish); return; }
                     let path = account.strip_prefix("claude:").unwrap_or(&account).to_owned();
                     if self.accounts().any(|c| c.path == path) {
@@ -102,28 +113,30 @@ impl NewSession {
                         (self.model_choice_touched, self.account_touched) = (true, true);
                         if self.config.as_ref() != Some(&path) { self.pick_account(path, window, cx); }
                     } else { wish.missed = true; }
-                }
+                },
+                // Sem conta no atalho, ou com uma que sumiu: a padrão do agente, nunca a que estava escolhida.
                 "codex" => {
                     if self.codex.loading || self.codex.value.is_none() { self.wish = Some(wish); return; }
-                    let found = self.codex.ok().and_then(|list| list.iter()
-                        .find(|a| a.id == account || a.credential_id.as_deref() == Some(account.as_str()))).map(|a| a.id.clone());
-                    match found {
-                        Some(id) => if self.codex_account != id { self.codex_account = id; self.load_models(window, cx); },
-                        None => wish.missed = true,
-                    }
+                    let list = self.codex.ok().cloned().unwrap_or_default();
+                    let found = account.as_deref().and_then(|wanted| list.iter()
+                        .find(|a| a.id == wanted || a.credential_id.as_deref() == Some(wanted))).map(|a| a.id.clone());
+                    if account.is_some() && found.is_none() { wish.missed = true; }
+                    let id = found.or_else(|| choose_codex_account(&list, None).map(|n| list[n].id.clone()));
+                    if let Some(id) = id && self.codex_account != id { self.codex_account = id; self.load_models(window, cx); }
                 }
                 "antigravity" => {
                     if self.agy.loading || self.agy.value.is_none() { self.wish = Some(wish); return; }
-                    let found = self.agy.ok().and_then(|list| list.iter()
-                        .find(|a| a.id == account || a.folder == account || a.credential == account)).map(|a| a.id.clone());
-                    match found {
-                        Some(id) => self.choose_agy_account(id, window, cx),
-                        None => wish.missed = true,
-                    }
+                    let accounts = self.agy.ok().cloned().unwrap_or_default();
+                    let found = account.as_deref().and_then(|wanted| accounts.iter()
+                        .find(|a| a.id == wanted || a.folder == wanted || a.credential == wanted)).map(|a| a.id.clone());
+                    if account.is_some() && found.is_none() { wish.missed = true; }
+                    let id = found.or_else(|| default_agy_account(&accounts).or_else(|| accounts.first()).map(|a| a.id.clone()));
+                    if let Some(id) = id { self.choose_agy_account(id, window, cx); }
                 }
                 _ => {}
             }
             wish.account = None;
+            wish.default_account = false;
         }
         if wish.model.is_some() || wish.effort.is_some() {
             // O catálogo vale só depois de a conta assentar: cada troca de conta relê o dele.

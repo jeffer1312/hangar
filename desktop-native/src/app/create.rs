@@ -60,7 +60,7 @@ impl NewSession {
 }
 
 /// Os providers do web, na ordem dele, e o Antigravity no fim.
-const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "kimi", "omp", "antigravity"];
+pub(in crate::app) const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "kimi", "omp", "antigravity"];
 /// Os modos do `agy` com terminal: o `--mode` dele não abre no que pergunta antes de agir (`manual`).
 pub(super) const AGY_TERMINAL_PERMISSIONS: [&str; 4] = ["acceptEdits", "auto", "plan", "bypassPermissions"];
 /// Sem terminal o `agy` também abre no `manual`.
