@@ -69,7 +69,7 @@ export default function CatalogSettings() {
           return <View key={item.name}>
             <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
               onPress={() => setExpanded(open ? '' : item.name)}><ResourceCatalogRow item={item} expanded={open} /></Pressable>
-            {open && (item.load === null ? <Text selectable style={bodyText}>{details}</Text>
+            {open && (tab === 'tools' ? <Text selectable style={bodyText}>{details}</Text>
               : <EnrichedMarkdownText markdown={details} markdownStyle={markdown} flavor="github" />)}
           </View>;
         })}</View>

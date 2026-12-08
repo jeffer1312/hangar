@@ -36,6 +36,8 @@ pub(crate) fn resource_row(
     let status = inactive_reason.map(|reason| match reason {
         "orchestration_disabled" => tr("catalog_orchestration_disabled"),
         "whatsapp_not_installed" => tr("catalog_whatsapp_not_installed"),
+        "connect_not_linked" => tr("catalog_connect_not_linked"),
+        "no_peers_configured" => tr("catalog_no_peers_configured"),
         _ => tr("catalog_inactive"),
     });
     let color = if status.is_some() { theme::muted() } else { theme::text() };
@@ -138,7 +140,7 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| { this.resource_catalog.expanded = (!expanded).then(|| name.clone()); cx.notify(); })));
             if expanded {
                 let details = item.details.as_deref().unwrap_or(&item.description).to_owned();
-                let details = if item.load.is_some() {
+                let details = if !is_tools {
                     super::settings::markdown_block(format!("catalog-details-{}", item.name), details).into_any_element()
                 } else {
                     div().text_sm().whitespace_normal().child(details).into_any_element()
