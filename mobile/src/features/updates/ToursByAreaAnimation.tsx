@@ -4,7 +4,7 @@ import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { TourBalloon, tourText } from '../tour/TourBalloon';
-import { ToursList, tourEntries } from '../tour/ToursSheet';
+import { ToursList, tourEntries } from '../tour/ToursList';
 import { superficie } from '../../theme/superficie';
 import { useScriptStep } from './scriptStep';
 import * as m from '@hangar/core/src/paraglide/messages';
