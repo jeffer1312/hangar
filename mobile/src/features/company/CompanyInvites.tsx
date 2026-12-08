@@ -309,7 +309,7 @@ export function CompanyInvitesSheet() {
         const name = newName.trim();
         if (!name) throw new Error(m.company_inbox_new_name_placeholder());
         // Worktree nova sem nome de branch: a branch é o nome da sessão, como na criação.
-        const branch = pairBody?.new_branch && !pairBody.branch?.trim() ? { branch: sanitizeSessionName(name) } : {};
+        const branch = pairBody?.new_branch && !pairBody.branch?.trim() ? { branch: sanitizeSessionName(name) || 'sessao' } : {};
         const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, ...branch, name }, level });
         completePending = Boolean(res.complete_pending);
       } else {
