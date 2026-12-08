@@ -133,16 +133,17 @@ function MoreMenu({ onServers }: { onServers: () => void }) {
     if (nativeEvent.event === 'servers') onServers();
     else router.push(`/${nativeEvent.event}` as never);
   };
+  // A mesma peça leva duas âncoras: a dica das linhas e o passo dos tours.
+  const ref = useCallback((view: View | null) => { anchor.ref(view); more.ref(view); }, [anchor.ref, more.ref]);
+  const onLayout = useCallback(() => { anchor.onLayout(); more.onLayout(); }, [anchor.onLayout, more.onLayout]);
   return (
-    <View ref={more.ref} onLayout={more.onLayout} collapsable={false}>
-    <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
+    <View ref={ref} onLayout={onLayout} collapsable={false}>
       <MenuView actions={actions} onPressAction={onPressAction}>
         {/* O Pressable do React Native, sem onPress, como nos outros menus: o leitor de tela abre o menu por ele. */}
         <NativePressable style={styles.icon} accessibilityRole="button" accessibilityLabel={m.mobile_machines_more()}>
           <Icon name="Ellipsis" size={20} color={theme.tokens.text.secondary} />
         </NativePressable>
       </MenuView>
-    </View>
     </View>
   );
 }

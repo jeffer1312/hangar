@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { configureApi, type EventSourceLike } from './apiEnv';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import {
-  MOBILE_OVERVIEW_VERSION, MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED, mergeTourProgress, mobileAreaSteps, mobileTourOutcome, mobileTourVersion,
+  MOBILE_OVERVIEW_VERSION, MOBILE_TIPS, MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED, mergeTourProgress, mobileAreaSteps, mobileTourOutcome, mobileTourVersion,
   mobileTourVersionMark, nextTip, overviewRun, planMobileTour, runAction, runChoice, runDropStep, runStep, sameTourProgress, stepStalled, seenTip, seenTour, startTourRun, tipsSwitch, tourListsReady, tourProgressFor, tourTarget, tourTipsOff,
 } from './tour';
 
@@ -44,7 +44,7 @@ describe('junção do visto', () => {
 });
 
 describe('plano do tour do celular', () => {
-  const TIPS = ['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found'];
+  const TIPS = MOBILE_TIPS.map((t) => t.id);
 
   it('lista vazia: a parada das sessões vira dica', () => {
     const { steps, tips } = planMobileTour(0);

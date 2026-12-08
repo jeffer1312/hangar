@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  errorClass, mergeTourProgress, mobileAreaSteps, overviewRun, planMobileTour, registrarDiag, runAction, runChoice, runDropStep, sameTourProgress, seenTip, seenTour,
+  MOBILE_TIP_GAP_MS, errorClass, mergeTourProgress, mobileAreaSteps, overviewRun, planMobileTour, registrarDiag, runAction, runChoice, runDropStep, sameTourProgress, seenTip, seenTour,
   startTourRun, tipsSwitch, tourProgressFor, type MobileTourArea, type Server, type TourChoice, type TourHomeMode, type TourProgress, type TourRun, type TourStep,
 } from '@hangar/core';
 import { prefs } from '../../stores/prefs';
@@ -33,12 +33,12 @@ interface TourState {
   replay: boolean;
   run: TourRun | null;
   tips: TourStep[];
-  /** O último "Entendi" de dica, em ms: a próxima espera `MOBILE_TIP_GAP_MS`. */
-  tipOkAt: number | null;
+  /** Correndo o intervalo depois de um "Entendi" de dica (`MOBILE_TIP_GAP_MS`): a próxima espera. */
+  tipsHeld: boolean;
 }
 
 export const useTour = create<TourState>(() => ({
-  progress: loadLocal(), synced: false, planned: false, replay: false, run: null, tips: [], tipOkAt: null,
+  progress: loadLocal(), synced: false, planned: false, replay: false, run: null, tips: [], tipsHeld: false,
 }));
 
 const servers = (): Server[] => ownServers(useServers.getState().servers).filter((s) => !s.disabled && s.baseUrl !== DEMO_BASE_URL);
@@ -151,8 +151,12 @@ export function tourChoice(choice: TourChoice) {
   if (run) settle(runChoice(run, choice));
 }
 
+let gapTimer: ReturnType<typeof setTimeout> | null = null;
+
 export function tipSeen(id: string) {
-  useTour.setState({ tipOkAt: Date.now() });
+  if (gapTimer) clearTimeout(gapTimer);
+  gapTimer = setTimeout(() => { gapTimer = null; useTour.setState({ tipsHeld: false }); }, MOBILE_TIP_GAP_MS);
+  useTour.setState({ tipsHeld: true });
   record(seenTip(id));
 }
 

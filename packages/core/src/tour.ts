@@ -84,10 +84,13 @@ export type TourScreen = 'home' | 'chat' | 'settings';
 export interface TourStep { id: string; anchor: string; need: TourNeed; screen: TourScreen; route?: string; since?: number; action?: string }
 
 /** A visão geral, que abre sozinha: uma parada por peça da tela inicial; `anchor` é a peça que o balão aponta. */
+const NEW_STEP: TourStep = { id: 'new', anchor: 'home-new', need: 'none', screen: 'home' };
+const SEARCH_STEP: TourStep = { id: 'search', anchor: 'list-search', need: 'none', screen: 'home' };
+
 export const MOBILE_TOUR: readonly TourStep[] = [
-  { id: 'new', anchor: 'home-new', need: 'none', screen: 'home' },
+  NEW_STEP,
   { id: 'sessions', anchor: 'session-row', need: 'sessions', screen: 'home', action: 'menu' },
-  { id: 'search', anchor: 'list-search', need: 'none', screen: 'home' },
+  SEARCH_STEP,
   { id: 'tours', anchor: 'home-more', need: 'none', screen: 'home', since: 2 },
 ];
 
@@ -97,9 +100,9 @@ export type MobileTourArea = Exclude<MobileTourId, 'overview'>;
 
 const AREA_STEPS: Record<MobileTourArea, readonly TourStep[]> = {
   list: [
-    { id: 'new', anchor: 'home-new', need: 'none', screen: 'home' },
+    NEW_STEP,
     { id: 'menu', anchor: 'session-row', need: 'sessions', screen: 'home' },
-    { id: 'search', anchor: 'list-search', need: 'none', screen: 'home' },
+    SEARCH_STEP,
     { id: 'row-layout', anchor: 'row-layout', need: 'none', screen: 'home' },
   ],
   conversation: [
@@ -171,10 +174,13 @@ const fits = (step: TourStep, sessions: number, home: TourHomeMode) =>
  * cuja peça não existe no modo atual, sai e vira dica, oferecida quando a peça aparecer.
  */
 export function planMobileTour(sessions: number, home: TourHomeMode = 'sessions'): { steps: TourStep[]; tips: TourStep[] } {
-  const steps = MOBILE_TOUR.filter((step) => fits(step, sessions, home));
-  const tips = MOBILE_TOUR.filter((step) => !fits(step, sessions, home)).map((step) => ({ ...step, id: stepTipId(step) }));
+  const steps = mobileOverviewSteps(sessions, home);
+  const tips = MOBILE_TOUR.filter((step) => !steps.includes(step)).map((step) => ({ ...step, id: stepTipId(step) }));
   return { steps, tips: [...tips, ...MOBILE_TIPS] };
 }
+
+export const mobileOverviewSteps = (sessions: number, home: TourHomeMode = 'sessions'): TourStep[] =>
+  MOBILE_TOUR.filter((step) => fits(step, sessions, home));
 
 /** Os passos de um tour de área que cabem agora; o que não cabe só fica de fora. */
 export const mobileAreaSteps = (which: MobileTourArea, sessions: number, home: TourHomeMode = 'sessions'): TourStep[] =>
@@ -240,7 +246,7 @@ export function stepStalled(step: TourStep, onScreen: ReadonlySet<string>): bool
 const screenVisible = (step: TourStep, onScreen: ReadonlySet<string>) =>
   ALL_STEPS.some((other) => other.screen === step.screen && other.anchor !== step.anchor && onScreen.has(other.anchor));
 
-const ALL_STEPS = [...MOBILE_TOUR, ...AREA_STEPS.list, ...AREA_STEPS.conversation, ...MOBILE_TIPS];
+const ALL_STEPS = [...MOBILE_TOUR, ...Object.values(AREA_STEPS).flat(), ...MOBILE_TIPS];
 
 /**
  * Passo travado na própria tela (`stepStalled`): sai da volta e a volta segue no próximo passo. O da visão geral

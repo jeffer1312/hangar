@@ -1,15 +1,15 @@
-import { ScrollView, Switch, Text, View } from 'react-native';
+import { ScrollView, Switch, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet } from 'react-native-unistyles';
-import { mobileAreaSteps, mobileTourOutcome, planMobileTour, tourTipsOff, type AggSession, type MobileTourId, type TourHomeMode } from '@hangar/core';
+import { mobileAreaSteps, mobileOverviewSteps, mobileTourOutcome, tourTipsOff, type MobileTourId, type TourHomeMode } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { PageHeader } from '../config/PageHeader';
 import { SectionCard } from '../config/SectionCard';
 import { SettingsRow } from '../config/SettingsRow';
-import { useSettingsColors } from '../config/colors';
 import { useSessions } from '../../stores/sessions';
-import { useAparencia } from '../../stores/aparencia';
-import { useTabletLandscape } from '../tablet/layout';
+import { recentSessions } from '../sessions/drawerMenu';
+import { useTourScope } from './TourHost';
 import { replayTour, setTipsOff, startAreaTour, useTour } from './store';
 
 export type TourEntry = { id: MobileTourId; title: string; detail: string; reason: string | null };
@@ -36,7 +36,7 @@ export function ToursList({ entries, tipsOn, onOpen, onTips }: {
 /** Os textos das linhas com o que o app tem agora: sem sessão, os tours de área ficam apagados com o motivo. */
 export function tourEntries(sessions: number, home: TourHomeMode, seen: boolean): TourEntry[] {
   const none = sessions === 0 ? m.native_tours_need_session() : null;
-  const overview = stepsText(planMobileTour(sessions, home).steps.length);
+  const overview = stepsText(mobileOverviewSteps(sessions, home).length);
   return [
     { id: 'overview', title: m.native_tours_overview(), detail: seen ? `${overview} · ${m.native_tours_seen()}` : overview, reason: null },
     { id: 'list', title: m.native_tours_list(), detail: stepsText(mobileAreaSteps('list', sessions, home).length), reason: none },
@@ -48,35 +48,27 @@ export function tourEntries(sessions: number, home: TourHomeMode, seen: boolean)
 export function ToursSheet() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const c = useSettingsColors();
-  const sessions = useSessions((s) => s.rows.filter((r) => r.state !== 'dead').length);
-  const tablet = useTabletLandscape();
-  const homeScreen = useAparencia((s) => s.homeScreen);
-  const home: TourHomeMode = tablet ? 'newConversation' : homeScreen;
+  const { count, home } = useTourScope();
   const seen = useTour((s) => mobileTourOutcome(s.progress) !== null);
   const tipsOn = useTour((s) => !tourTipsOff(s.progress));
 
   const open = (id: MobileTourId) => {
     if (id === 'overview') replayTour();
-    else startAreaTour(id, sessions, home);
+    else startAreaTour(id, count, home);
     router.navigate('/' as never);
     if (id !== 'conversation') return;
     // O tour da conversa abre a conversa mais recente: as peças dele moram lá.
-    const latest = useSessions.getState().rows.filter((r) => r.state !== 'dead')
-      .reduce<AggSession | null>((best, r) => (!best || (r.last_activity ?? 0) > (best.last_activity ?? 0) ? r : best), null);
+    const [latest] = recentSessions(useSessions.getState().rows, 1);
     if (latest) router.push(`/s/${encodeURIComponent(latest.serverId)}/${encodeURIComponent(latest.name)}` as never);
   };
 
   return <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 24 }]}>
-    <Text style={[styles.title, { color: c.text }]} accessibilityRole="header">{m.native_tours_menu_title()}</Text>
-    <Text style={[styles.intro, { color: c.muted }]}>{m.mobile_tours_intro()}</Text>
-    <ToursList entries={tourEntries(sessions, home, seen)} tipsOn={tipsOn} onOpen={open} onTips={(on) => setTipsOff(!on)} />
+    <PageHeader title={m.native_tours_menu_title()} subtitle={m.mobile_tours_intro()} />
+    <ToursList entries={tourEntries(count, home, seen)} tipsOn={tipsOn} onOpen={open} onTips={(on) => setTipsOff(!on)} />
   </ScrollView>;
 }
 
 const styles = StyleSheet.create((theme) => ({
   page: { padding: theme.base.space[4], gap: theme.base.space[3] },
-  title: { fontSize: theme.base.text.lg, fontWeight: theme.base.weight.semibold },
-  intro: { fontSize: theme.base.text.sm, lineHeight: 20 },
   off: { opacity: 0.45 },
 }));

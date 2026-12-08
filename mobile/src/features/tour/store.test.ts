@@ -19,7 +19,7 @@ vi.mock('../../net/demo', () => ({ DEMO_BASE_URL: 'http://127.0.0.1:1' }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn() } }));
 vi.mock('@hangar/core', async (original) => ({ ...(await original<typeof import('@hangar/core')>()), tourProgressFor, registrarDiag: vi.fn() }));
 
-import { MOBILE_OVERVIEW_VERSION, MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED, mobileTourVersionMark } from '@hangar/core';
+import { MOBILE_OVERVIEW_VERSION, MOBILE_TIPS, MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED, mobileTourVersionMark } from '@hangar/core';
 import { dropStalledStep, planTour, replayTour, startAreaTour, syncTour, tipSeen, tourAction, tourChoice, useTour } from './store';
 import { useAnchors } from './anchors';
 
@@ -30,7 +30,7 @@ beforeEach(() => {
   tourProgressFor.mockReset();
   servers.list = [casa];
   servers.vaultRead = false;
-  useTour.setState({ progress: {}, synced: false, planned: false, replay: false, run: null, tips: [], tipOkAt: null });
+  useTour.setState({ progress: {}, synced: false, planned: false, replay: false, run: null, tips: [], tipsHeld: false });
   useAnchors.setState({ onScreen: [] });
 });
 
@@ -107,7 +107,7 @@ describe('sincronização do visto', () => {
   });
 });
 
-const TIPS = ['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found'];
+const TIPS = MOBILE_TIPS.map((t) => t.id);
 
 describe('volta do tour', () => {
   beforeEach(() => { useTour.setState({ synced: true }); });
@@ -199,7 +199,7 @@ describe('volta do tour', () => {
   it('o Entendi de uma dica marca a hora para a próxima esperar', () => {
     tourProgressFor.mockResolvedValue({});
     tipSeen('media');
-    expect(useTour.getState().tipOkAt).not.toBeNull();
+    expect(useTour.getState().tipsHeld).toBe(true);
     expect(useTour.getState().progress.tips).toContain('mobile-tip:media');
   });
 });

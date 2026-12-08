@@ -4,7 +4,7 @@ import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanim
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { router } from 'expo-router';
-import { MOBILE_TIP_GAP_MS, runStep, stepStalled, tourListsReady, tourTarget, type TourTarget } from '@hangar/core';
+import { runStep, stepStalled, tourListsReady, tourTarget, type TourHomeMode, type TourTarget } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
@@ -25,27 +25,30 @@ const STALL_MS = 4000;
 // Com o balão aberto a peça é medida de novo neste intervalo: um pai que se move (aviso que some, animação) a leva junto.
 const REMEASURE_MS = 500;
 
+/** Quantas sessões a tela inicial mostra e o modo dela: o que decide os passos que cabem. */
+export function useTourScope(): { count: number; home: TourHomeMode } {
+  const allRows = useSessions((s) => s.rows.filter((r) => r.state !== 'dead').length);
+  const homeRows = useAnchors((s) => s.homeRows);
+  const tablet = useTabletLandscape();
+  const homeScreen = useAparencia((s) => s.homeScreen);
+  const home: TourHomeMode = tablet ? 'newConversation' : homeScreen;
+  // A lista da tela inicial diz quantas linhas desenha; sem ela montada, vale a contagem da lista inteira.
+  return { count: home === 'sessions' && homeRows !== null ? homeRows : allRows, home };
+}
+
 /** Planeja o tour e escolhe o balão da vez; o desenho só monta quando há balão com a peça na tela. */
 export function TourHost({ enabled }: { enabled: boolean }) {
   const serverKey = useServers((s) => `${s.ready && s.vaultReadable}|${s.servers.map((x) => `${x.id}:${x.baseUrl}`).join('|')}`);
   const listsReady = useSessions((s) => tourListsReady(s.byServer));
   const loadedKey = useSessions((s) => s.byServer.filter((b) => b.loaded).map((b) => b.server.id).join('|'));
-  const allRows = useSessions((s) => s.rows.filter((r) => r.state !== 'dead').length);
-  const homeRows = useAnchors((s) => s.homeRows);
-  const tablet = useTabletLandscape();
-  const homeScreen = useAparencia((s) => s.homeScreen);
-  const home = tablet ? 'newConversation' : homeScreen;
-  // A lista da tela inicial diz quantas linhas desenha; sem ela montada, vale a contagem da lista inteira.
-  const count = home === 'sessions' && homeRows !== null ? homeRows : allRows;
+  const { count, home } = useTourScope();
   const synced = useTour((s) => s.synced);
   const planned = useTour((s) => s.planned);
   const run = useTour((s) => s.run);
   const tips = useTour((s) => s.tips);
   const onScreen = useAnchors((s) => s.onScreen);
   const progress = useTour((s) => s.progress);
-  const tipOkAt = useTour((s) => s.tipOkAt);
-  const [, setGapOver] = useState(0);
-  const tipsHeld = tipOkAt !== null && Date.now() - tipOkAt < MOBILE_TIP_GAP_MS;
+  const tipsHeld = useTour((s) => s.tipsHeld);
 
   useEffect(() => { if (enabled) void syncTour(); }, [enabled, serverKey]);
   // Sem resposta ainda: tenta de novo quando uma lista chega ou o app volta à frente.
@@ -73,13 +76,6 @@ export function TourHost({ enabled }: { enabled: boolean }) {
     const timer = setTimeout(dropStalledStep, STALL_MS);
     return () => clearTimeout(timer);
   }, [enabled, waiting, pending?.id]);
-
-  // Fim do intervalo entre dicas: redesenha para a próxima aparecer.
-  useEffect(() => {
-    if (!tipsHeld || tipOkAt === null) return;
-    const timer = setTimeout(() => setGapOver((n) => n + 1), tipOkAt + MOBILE_TIP_GAP_MS - Date.now());
-    return () => clearTimeout(timer);
-  }, [tipsHeld, tipOkAt]);
 
   const target = useMemo(() => tourTarget(run, tips, new Set(onScreen), progress, false, tipsHeld), [run, tips, onScreen, progress, tipsHeld]);
 
