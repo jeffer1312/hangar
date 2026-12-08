@@ -490,7 +490,12 @@ export function CompanyInvitesSheet() {
                   style={[styles.input, { color: theme.tokens.text.primary, borderColor: theme.tokens.border.default }]}
                 />
                 {/* As escolhas da nova sessão, na máquina da caixa: o aceite leva o mesmo pedido da criação. */}
-                {originServer ? <CreateSessionSheet key={responding.id} layout="pair" initial={{ server: originServer.id }} onPairBody={setPairBody} pairName={newName.trim()} /> : null}
+                {/* Com o aceite em voo as escolhas travam: o pedido já saiu com as de antes. */}
+                {originServer ? (
+                  <View pointerEvents={busy ? 'none' : 'auto'} accessibilityState={{ disabled: busy }} style={busy ? styles.locked : undefined}>
+                    <CreateSessionSheet key={responding.id} layout="pair" initial={{ server: originServer.id }} onPairBody={setPairBody} pairName={newName.trim()} />
+                  </View>
+                ) : null}
               </>
             )}
 
@@ -665,6 +670,7 @@ const styles = StyleSheet.create((theme) => ({
   input: { minHeight: 44, borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], fontSize: theme.base.text.sm },
   sentRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[1.5], borderBottomWidth: StyleSheet.hairlineWidth },
   flex1: { flex: 1 },
+  locked: { opacity: 0.6 },
   fromRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   cancelTap: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },

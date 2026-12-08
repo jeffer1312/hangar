@@ -812,7 +812,7 @@ impl NewSession {
         dialog.prewarm.closed = true;
         dialog.picker.update(cx, |picker, _| {
             picker.set_compact(true);
-            (picker.pick_root, picker.computer) = (false, computer);
+            (picker.pick_root, picker.computer, picker.remember_roots) = (false, computer, false);
         });
         dialog
     }
@@ -3194,7 +3194,7 @@ impl NewSession {
         if self.compact {
             let taken: HashSet<String> = self.sessions.ok().into_iter().flatten().map(|s| s.name.clone()).collect();
             unique_name(self.picked.as_deref().map(basename).unwrap_or_default(), &taken)
-        } else { self.name.read(cx).value().trim().to_owned() }
+        } else { branch_from_name(self.name.read(cx).value().trim()) }
     }
 
     /// Aviso de que a worktree escolhida já tem outra sessão trabalhando nela.
@@ -3290,12 +3290,19 @@ impl NewSession {
                 .disabled(self.creating).accessibility_label(tr_shared("company_inbox_new_clear_folder", &[]))
                 .on_click(cx.listener(|this, _, _, cx| this.clear_folder(cx)))));
         let recents = self.picker.update(cx, |picker, cx| picker.render_recents(4, false, None, cx));
+        // Sem raízes o campo fica desligado: o motivo aparece embaixo dele, discreto, porque a pasta é opcional.
+        let roots_reason = {
+            let picker = self.picker.read(cx);
+            picker.roots_failure().map(|e| format!("{} {e}", tr("create_roots_failed")))
+                .or_else(|| picker.roots_empty().then(|| tr("new_chat_no_roots")))
+        };
         let other_menu = open.filter(|m| *m != Menu::Folder).map(|menu| boxed(self.render_menu(menu, room, cx)));
         let folder_menu = folder_open.then(|| boxed(self.render_menu(Menu::Folder, room, cx)));
         div().flex().flex_col().gap(px(8.))
             .child(section(tr_shared("company_inbox_new_folder", &[])))
             .children(recents)
             .child(field)
+            .children(roots_reason.map(|text| div().id("pair-new-roots").role(Role::Status).text_sm().text_color(theme::muted()).whitespace_normal().child(text)))
             .children(folder_menu)
             .child(section(tr_shared("company_inbox_new_how", &[])))
             .child(div().flex().flex_wrap().items_center().gap(px(4.))

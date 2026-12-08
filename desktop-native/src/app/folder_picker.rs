@@ -151,6 +151,8 @@ pub(super) struct FolderPicker {
     pub(super) computer: bool,
     /// No menu compacto da tela sem sessão a raiz aberta já vira a pasta; onde a pasta é opcional, não.
     pub(super) pick_root: bool,
+    /// A raiz escolhida vira a lembrada neste aparelho; no aceite de par não, para não mudar a próxima nova sessão.
+    pub(super) remember_roots: bool,
     /// O Enter atual é repetição de tecla segurada: só a primeira pressão escolhe ou segue.
     pub(super) enter_repeat: bool,
     /// Pastas das sessões da máquina, da mais recente, vindas da lista que a janela já recebe.
@@ -213,7 +215,7 @@ impl FolderPicker {
             Err(error) => (true, Some(format!("{} {error}", tr("create_search_preference_failed")))),
         };
         Self {
-            api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, enter_repeat: false, recent: Vec::new(),
+            api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, remember_roots: true, enter_repeat: false, recent: Vec::new(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
             folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None, roots_failure_logged: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,
@@ -356,7 +358,7 @@ impl FolderPicker {
             (self.picked, self.picked_root) = (Some(path.clone()), Some(path.clone()));
             cx.emit(FolderPickerEvent::RootPicked(path.clone()));
         }
-        if remember {
+        if remember && self.remember_roots {
             let remember = path.clone();
             self.runtime.spawn_blocking(move || crate::appearance::remember_root(&remember));
         }
