@@ -1535,7 +1535,7 @@ impl Hangar {
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
-                        n if n.starts_with("tour") => this.tour_preview(n, cx),
+                        "tour" | "tour-new" => this.tour_preview(&name, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
