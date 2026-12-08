@@ -126,10 +126,13 @@ pub async fn fetch() -> WidgetSnapshot {
             } else {
                 format!("{} · {}", c.image, c.status)
             };
-            let meta = c.host_port.map(|p| format!(":{p}"));
             let url = c
                 .host_port
                 .and_then(|p| url_host(&c.host_bind).map(|host| format!("http://{host}:{p}")));
+            // Sem URL (IPv6 com zona) o endereço segue como texto, para a linha não perder o bind.
+            let meta = c.host_port.map(|p| {
+                if url.is_some() { format!(":{p}") } else { format!("{}:{p}", c.host_bind) }
+            });
             list_items.push(ListItem {
                 title: c.name,
                 subtitle: Some(subtitle),

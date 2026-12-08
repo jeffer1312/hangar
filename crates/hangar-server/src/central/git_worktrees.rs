@@ -80,9 +80,17 @@ fn resolve_main_repos_blocking(candidate_dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 pub async fn fetch(candidate_dirs: Vec<PathBuf>) -> WidgetSnapshot {
     let now_ts = Utc::now().timestamp();
     let deadline = Instant::now() + TOTAL_BUDGET;
-    let repos = tokio::task::spawn_blocking(move || resolve_main_repos_blocking(candidate_dirs))
-        .await
-        .unwrap_or_default();
+    // Pasta em disco que não responde seguraria a resposta: a espera cabe no orçamento, e o vencimento é falha.
+    let Ok(joined) = tokio::time::timeout(
+        deadline.saturating_duration_since(Instant::now()),
+        tokio::task::spawn_blocking(move || resolve_main_repos_blocking(candidate_dirs)),
+    )
+    .await
+    else {
+        tracing::warn!(code = "central_repo_discovery_timeout", "central git_worktrees: leitura dos repositórios expirou");
+        return error_snapshot("Não foi possível ler os repositórios recentes agora.");
+    };
+    let repos = joined.unwrap_or_default();
 
     if repos.is_empty() {
         return build_snapshot(now_ts, 0, Vec::new());

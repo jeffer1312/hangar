@@ -95,7 +95,9 @@ struct GlPipeline {
 pub async fn fetch(candidate_dirs: Vec<PathBuf>) -> WidgetSnapshot {
     let now_ts = Utc::now().timestamp();
     let deadline = Instant::now() + TOTAL_BUDGET;
-    let (gh_repos, gl_repos) = discover_remotes(candidate_dirs, deadline).await;
+    let Some((gh_repos, gl_repos)) = discover_remotes(candidate_dirs, deadline).await else {
+        return error_snapshot("Não foi possível ler os repositórios recentes agora.");
+    };
     let (gh_out, gl_out) = tokio::join!(
         fetch_github_runs(&gh_repos, deadline),
         fetch_gitlab_pipelines(&gl_repos, deadline),
@@ -253,10 +255,18 @@ fn resolve_main_repos_blocking(candidate_dirs: Vec<PathBuf>) -> Vec<PathBuf> {
 async fn discover_remotes(
     candidate_dirs: Vec<PathBuf>,
     deadline: Instant,
-) -> (Vec<String>, Vec<(String, String)>) {
-    let repos = tokio::task::spawn_blocking(move || resolve_main_repos_blocking(candidate_dirs))
-        .await
-        .unwrap_or_default();
+) -> Option<(Vec<String>, Vec<(String, String)>)> {
+    // Pasta em disco que não responde seguraria a resposta: a espera cabe no orçamento, e o vencimento é falha.
+    let Ok(joined) = tokio::time::timeout(
+        deadline.saturating_duration_since(Instant::now()),
+        tokio::task::spawn_blocking(move || resolve_main_repos_blocking(candidate_dirs)),
+    )
+    .await
+    else {
+        tracing::warn!(code = "central_repo_discovery_timeout", "central ci_pipelines: leitura dos repositórios expirou");
+        return None;
+    };
+    let repos = joined.unwrap_or_default();
     let timeout = deadline.saturating_duration_since(Instant::now()).min(GIT_TIMEOUT);
     let urls = join_all(repos.iter().map(|repo| git_origin_url(repo, timeout))).await;
 
@@ -274,7 +284,7 @@ async fn discover_remotes(
             _ => {}
         }
     }
-    (gh_repos, gl_repos)
+    Some((gh_repos, gl_repos))
 }
 
 async fn git_origin_url(repo: &Path, timeout: Duration) -> Option<String> {
