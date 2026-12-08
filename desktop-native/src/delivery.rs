@@ -449,6 +449,15 @@ fn now_secs() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.)
 }
 
+/// O Claude grava o comando com o nome da skill (`/x:iniciar_pm`) mesmo quando a pessoa digitou o apelido (`iniciar-pm`).
+fn slash_command(text: &str) -> Option<String> {
+    let text = text.trim();
+    if !text.starts_with('/') { return None; }
+    let mut words = text.split_whitespace();
+    let name = words.next()?.to_lowercase().replace('_', "-");
+    Some(std::iter::once(name).chain(words.map(str::to_owned)).collect::<Vec<_>>().join(" "))
+}
+
 pub fn matches_real(real: &str, sent: &str) -> bool {
     let real = real.trim();
     let sent = sent.trim();
@@ -460,6 +469,7 @@ pub fn matches_real(real: &str, sent: &str) -> bool {
         || legend != sent && !legend.is_empty() && crate::composer::caption(real) == legend
         // Mensagens que chegam no meio do turno o Claude grava num `user` só, separadas por quebra de linha.
         || format!("\n{real}\n").contains(&format!("\n{sent}\n"))
+        || slash_command(sent).is_some_and(|sent| slash_command(real).as_deref() == Some(sent.as_str()))
 }
 
 #[cfg(test)]
@@ -810,6 +820,14 @@ mod tests {
         tracker.complete(&key("one"), "q", SendOutcome::Queued);
         assert_eq!(tracker.take_unconfirmed(&key("one")), None);
         assert_eq!(tracker.outcome(&key("one")), Some(&SendOutcome::Queued));
+    }
+
+    #[test]
+    fn a_slash_command_typed_by_its_alias_matches_the_name_the_transcript_records() {
+        let typed = "/pmedico:iniciar-pm  https://help.example/pm/PM-1";
+        assert!(matches_real("/pmedico:iniciar_pm https://help.example/pm/PM-1", typed));
+        assert!(!matches_real("/pmedico:iniciar_pm https://help.example/pm/PM-2", typed));
+        assert!(!matches_real("/pmedico:finalizar_pm", "/pmedico:iniciar-pm"));
     }
 
     #[test]

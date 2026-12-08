@@ -59,11 +59,20 @@ function cap(text: string): string {
   return (i >= 0 ? text.slice(0, i) : text).trim();
 }
 
+// O Claude grava o comando com o nome da skill (`/x:iniciar_pm`) mesmo quando a pessoa digitou o apelido (`iniciar-pm`).
+function slashCommand(text: string): string | null {
+  const t = text.trim();
+  if (!t.startsWith('/')) return null;
+  const [name, ...rest] = t.split(/\s+/);
+  return [name.toLowerCase().replace(/_/g, '-'), ...rest].join(' ');
+}
+
 // Confirmação de entrega: a mensagem inteira, nunca uma linha de outra.
 export function sameMessage(sent: string, incoming: string): boolean {
   const s = sent.trim();
   const t = incoming.trim();
-  return s === t || (!!cap(s) && cap(s) === cap(t));
+  const command = slashCommand(s);
+  return s === t || (!!cap(s) && cap(s) === cap(t)) || (command !== null && command === slashCommand(t));
 }
 
 // Remove do pending o que o evento recém-chegado já cobre.
@@ -84,6 +93,8 @@ export function reconcilePending(pending: PendingMsg[], incoming: ChatEvent, ord
   committed.add(t);
   if (c) committed.add(c);
   for (const ln of lines) committed.add(ln);
+  const command = slashCommand(t);
+  if (command) committed.add(command);
   // A bolha de uma entrada que o eco já conhecia é de outra mensagem de mesmo texto: não é ela que o confirma.
   const entry = incoming.id.startsWith('queued-') ? incoming.id.slice('queued-'.length) : null;
 
@@ -93,6 +104,8 @@ export function reconcilePending(pending: PendingMsg[], incoming: ChatEvent, ord
     if (entry && p.known?.includes(entry)) return true;
     const pt = p.text.trim();
     if (committed.has(pt)) return false;
+    const pendingCommand = slashCommand(pt);
+    if (pendingCommand && committed.has(pendingCommand)) return false;
     const pc = cap(pt);
     if (pc && committed.has(pc)) return false;
     // linha do pending que casa com linha do incoming (multilinha fundida pelo Claude: "a\nb")

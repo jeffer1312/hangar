@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import { bindQueued, reconcilePending, settleQueued, type PendingMsg } from './pending';
+import { bindQueued, reconcilePending, sameMessage, settleQueued, type PendingMsg } from './pending';
 import type { ChatEvent } from '@hangar/core';
 
 function p(text: string, id = `pending-${text.slice(0, 5)}`): PendingMsg {
@@ -10,6 +10,14 @@ function incoming(text: string, id = 'a:1'): ChatEvent {
 }
 
 describe('reconcilePending', () => {
+  test('comando digitado pelo apelido sai com o nome que o transcript grava', () => {
+    const typed = '/pmedico:iniciar-pm  https://help.example/pm/PM-1';
+    expect(reconcilePending([p(typed)], incoming('/pmedico:iniciar_pm https://help.example/pm/PM-1'))).toEqual([]);
+    expect(reconcilePending([p(typed)], incoming('/pmedico:iniciar_pm https://help.example/pm/PM-2'))).toHaveLength(1);
+    expect(sameMessage(typed, '/pmedico:iniciar_pm https://help.example/pm/PM-1')).toBe(true);
+    expect(sameMessage('/pmedico:iniciar-pm', '/pmedico:finalizar_pm')).toBe(false);
+  });
+
   test('mesmo texto sai', () => {
     const pending = [p('oi')];
     expect(reconcilePending(pending, incoming('oi'))).toEqual([]);
