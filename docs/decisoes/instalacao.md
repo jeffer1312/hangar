@@ -399,6 +399,12 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   o Python sozinho na porta reprova. Ficam a versão em uso e a anterior; a poda pula pasta com
   processo vivo e apaga por `rename` para `versions/.trash-*`. A verificação automática roda de hora
   em hora, sem `git`.
+- **Reinício do Windows preso depois de o backend subir não desfaz a versão** (`update/restart.rs`).
+  O `windows-tasks.ps1` pode não terminar mesmo com a linha `hangar-tarefa: hangar-backend … porta=sim`
+  (WMI lento no resto do script ou na saída do PowerShell). Estourado o `STEP_TIMEOUT` com essa linha, o
+  reinício conta como feito, o diário ganha `rust.update_restart_stuck` e a prova de vida decide;
+  sem ela, segue falha. O `taskkill /T` do prazo estourado tem 30 s, pelo mesmo WMI. Origem: relatório
+  `hfzeswsq` (08/12/2026), servidor novo de pé por 16 min e desfeito pela volta.
 - **A atualização automática espera a máquina parar** (`update/periodic.rs`, `busy_now`): sessão
   trabalhando, fila com mensagem esperando ou entrega sem prova adiam o tique, que reconfere a cada
   5 min. Depois de 24 h adiada nada mais segura, com aviso no log. A entrega sem prova também solta,

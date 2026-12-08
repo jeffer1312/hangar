@@ -122,12 +122,23 @@ impl SystemRestarter {
     async fn run(&self, command: String) -> Result<(), String> {
         let (runner, home) = (self.runner.clone(), self.home.clone());
         let run = tokio::task::spawn_blocking(move || runner.run(&command, &home)).await.map_err(|e| e.to_string())?;
-        let attempts = task_attempts(&run.output);
+        let mut attempts = task_attempts(&run.output);
+        // Preso depois de o backend subir (o resto do script, o PowerShell saindo): desfazer derrubaria
+        // uma versão de pé. Quem decide é a espera da saúde da versão nova.
+        let stuck_up = run.code.is_none() && attempts.iter().any(|a| a["nivel"] == "ok");
+        if stuck_up {
+            attempts.push(serde_json::json!({
+                "evento": "rust.update_restart_stuck",
+                "nivel": "aviso",
+                "detalhe": "o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide",
+            }));
+        }
         if !attempts.is_empty() {
             let _ = crate::diag::record(self.diary_dir.clone(), attempts, "início da tarefa").await;
         }
         match run.code {
             Some(0) => Ok(()),
+            None if stuck_up => Ok(()),
             code => Err(format!("o reinício saiu com {code:?}: {}", tail(&run.output))),
         }
     }
@@ -287,6 +298,25 @@ mod tests {
         let levels: Vec<String> = lines.lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["nivel"].as_str().unwrap().to_owned()).collect();
         assert_eq!(levels, ["aviso", "ok"], "{lines}");
         assert!(lines.contains("tentativa=2"), "{lines}");
+    }
+
+    /// O script ficou preso depois de o backend subir: o prazo estourado não desfaz a versão nova, a saúde
+    /// dela decide. Sem o backend de pé, o prazo estourado continua falha.
+    #[tokio::test]
+    async fn update_windows_restart_past_the_deadline_with_the_backend_up_leaves_it_to_the_health() {
+        let (dir, _root) = windows_home("0.1.0.11");
+        let diary = dir.path().join("diario");
+        let up = "hangar-tarefa: hangar-backend tentativa=1 porta=sim estado=Running ms=1754\n";
+        let mut stuck = restarter(Topology::Windows, script(move |_| StepRun { code: None, output: up.into() }), dir.path());
+        stuck.diary_dir = Some(diary.clone());
+        stuck.restart(why()).await.unwrap();
+        let lines: String = std::fs::read_dir(&diary).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
+        assert!(lines.contains("rust.update_restart_stuck"), "{lines}");
+
+        let down = "hangar-tarefa: hangar-backend tentativa=3 porta=nao estado=Ready ms=20000\n";
+        let error = restarter(Topology::Windows, script(move |_| StepRun { code: None, output: down.into() }), dir.path())
+            .restart(why()).await.unwrap_err();
+        assert!(error.contains("saiu com None"), "{error}");
     }
 
     #[tokio::test]

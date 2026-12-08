@@ -74,18 +74,7 @@ impl StepRunner for ShellRunner {
                 });
                 buffer
             });
-        let deadline = Instant::now() + self.timeout;
-        let code = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break exit_code(status),
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-                _ => {
-                    kill_tree(&mut child);
-                    let _ = child.wait();
-                    break None;
-                }
-            }
-        };
+        let code = wait_bounded(&mut child, self.timeout, kill_tree).and_then(exit_code);
         // Um neto que herdou o cano (serviço que o passo sobe) o mantém aberto: espera um pouco e segue.
         let grace = Instant::now() + READ_GRACE;
         for _ in 0..buffers.len() {
@@ -110,6 +99,22 @@ fn exit_code(status: std::process::ExitStatus) -> Option<i32> { status.code() }
 /// Quanto se espera o cano fechar depois que o passo saiu.
 const READ_GRACE: Duration = Duration::from_secs(2);
 
+/// A saída do processo até o prazo; passado ele, `kill` o derruba e fica `None`.
+fn wait_bounded(child: &mut std::process::Child, limit: Duration, kill: fn(&mut std::process::Child)) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => {
+                kill(child);
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 /// O passo e tudo o que ele abriu: o grupo de processos próprio no Unix, a árvore no Windows.
 #[cfg(unix)]
 fn kill_tree(child: &mut std::process::Child) {
@@ -122,8 +127,12 @@ fn kill_tree(child: &mut std::process::Child) {
 #[cfg(windows)]
 fn kill_tree(child: &mut std::process::Child) {
     use std::os::windows::process::CommandExt;
-    let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()])
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).status();
+    // O taskkill /T lê a árvore pelo WMI, que trava em máquina lenta: sem prazo, o passo morto esperaria por ele.
+    let taskkill = Command::new("taskkill").args(["/T", "/F", "/PID", &child.id().to_string()])
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(0x0800_0000).spawn();
+    if let Ok(mut taskkill) = taskkill {
+        wait_bounded(&mut taskkill, Duration::from_secs(30), |taskkill| { let _ = taskkill.kill(); });
+    }
     let _ = child.kill();
 }
 
