@@ -53,6 +53,7 @@ import { AutoContinueAnimation } from './AutoContinueAnimation';
 import { ResourceCatalogAnimation } from './resource-catalog-animation';
 import { LinkedChildrenAnimation } from './LinkedChildrenAnimation';
 import { TourAnimation } from './TourAnimation';
+import { ToursByAreaAnimation } from './ToursByAreaAnimation';
 import { RowLayoutAnimation } from './RowLayoutAnimation';
 import { GroupTagsAnimation } from './GroupTagsAnimation';
 import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
@@ -126,6 +127,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'skills-mcp': ResourceCatalogAnimation,
   'filhas-ligadas': LinkedChildrenAnimation,
   'tour-no-celular': TourAnimation,
+  'tours-por-area': ToursByAreaAnimation,
   'linhas-das-sessoes-celular': RowLayoutAnimation,
   'grupos-cores-etiquetas': GroupTagsAnimation,
   'descricao-da-sessao': SessionDescriptionAnimation,

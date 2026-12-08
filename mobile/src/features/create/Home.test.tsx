@@ -60,7 +60,7 @@ vi.mock('./CreateSessionSheet', () => ({
       React.createElement('button', { 'aria-label': 'open-mic', onClick: () => home?.onNewConversation(false) })),
 }));
 vi.mock('@hangar/core/src/paraglide/messages', async (importOriginal) => ({ ...await importOriginal<object>(), native_sessions: () => 'Sessões', maquinas_este_aparelho: () => 'machines', config_modal_titulo: () => 'settings', nav_custos: () => 'costs',
-  native_review_title: () => 'reviews', native_settings_row_layout_open: () => 'row-layout', maquinas_titulo: () => 'servers', mobile_machines_more: () => 'more' }));
+  native_review_title: () => 'reviews', native_settings_row_layout_open: () => 'row-layout', maquinas_titulo: () => 'servers', mobile_machines_more: () => 'more', native_tours_button: () => 'tours' }));
 
 import Index from '../../../app/index';
 import { useAparencia } from '../../stores/aparencia';
@@ -85,7 +85,7 @@ describe('inicial Expo', () => {
     await act(async () => root.render(React.createElement(Index)));
     expect(container.querySelector('[aria-label="more"]')).not.toBeNull();
     expect(container.querySelector('[aria-label="settings"]')).not.toBeNull();
-    expect(menu.last!.actions.map((a) => a.id)).toEqual(['costs', 'reviews', 'servers', 'row-layout']);
+    expect(menu.last!.actions.map((a) => a.id)).toEqual(['costs', 'reviews', 'servers', 'row-layout', 'tours']);
     const pick = (event: string) => act(async () => menu.last!.onPressAction({ nativeEvent: { event } }));
     await pick('costs');
     expect(calls.push).toHaveBeenLastCalledWith('/costs');
@@ -98,6 +98,8 @@ describe('inicial Expo', () => {
     expect(calls.push).toHaveBeenLastCalledWith('/reviews');
     await pick('row-layout');
     expect(calls.push).toHaveBeenLastCalledWith('/row-layout');
+    await pick('tours');
+    expect(calls.push).toHaveBeenLastCalledWith('/tours');
   });
 
   it('retorno explícito do chat abre criação na mesma inicial só ao ganhar foco e consome compose', async () => {

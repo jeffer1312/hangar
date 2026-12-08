@@ -466,6 +466,22 @@ impl Keyboard {
         display_key(source, physical, cx)
     }
 
+    /// O texto do tour com a tecla que vale nesta máquina: `{key_<comando>}` (o comando em snake_case, como no arquivo),
+    /// `{hold}` (o modificador que numera as sessões) e `{secondary}` (Ctrl; Cmd no macOS).
+    pub(super) fn tour_keys(&self, text: &str, cx: &App) -> String {
+        if !text.contains('{') { return text.to_owned(); }
+        let secondary = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+        let mut out = text.replace("{hold}", &modifier_labels(self.config.hold).join("+")).replace("{secondary}", secondary);
+        for command in Command::ALL {
+            let Some(name) = serde_json::to_value(&command).ok().and_then(|name| name.as_str().map(str::to_owned)) else { continue };
+            let mark = format!("{{key_{name}}}");
+            if !out.contains(&mark) { continue; }
+            let source = self.config.overrides.get(&command).map_or(command.default_key(), String::as_str);
+            out = out.replace(&mark, &self.key_label(source, cx));
+        }
+        out
+    }
+
     fn candidate(&self) -> Result<Config, String> {
         let edit = self.edit.as_ref().ok_or_else(|| tr("keyboard_press_keys"))?;
         let mut config = self.config.clone();

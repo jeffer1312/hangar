@@ -121,6 +121,7 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
         let pair = PairDir::new(home.join(".claude/.hangar-pair"), root.join("arquivo"));
         state.groups = Some(Arc::new(GroupService::new(pair, Arc::new(OrqVault::from_state(&state)), if server.is_empty() {"casa"} else {server}.into())));
     }
+    pinned_open(&mut state);
     tune(&mut state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1901,6 +1902,21 @@ fn isolated_accounts(state: &mut AppState) {
     );
 }
 
+/// A abertura de sessão na pasta pessoal da cena e num multiplexador falso, nunca no tmux de quem roda o teste.
+fn pinned_open(state: &mut AppState) {
+    use hangar_server::accounts::environment::AccountEnvironment;
+    use hangar_server::session_open::{server::TerminalEnvCache, terminal::TerminalEnv};
+    let home = state.origins_home.clone();
+    let tmux = home.join("tmux-fake");
+    std::fs::create_dir_all(&home).unwrap();
+    crate::write_executable(&tmux, "#!/bin/sh\ncase \"$1\" in has-session|list-panes|list-sessions) echo \"no server running on /tmp/fake\" >&2; exit 1;; esac\nexit 0\n");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let env = AccountEnvironment::from_map([("HOME".into(), home.display().to_string()), ("USERPROFILE".into(), home.display().to_string()), ("PATH".into(), path)].into());
+    let terminal = TerminalEnv { windows: false, program: tmux.display().to_string(), display: Vec::new(), server_config_dir: None,
+        default_config_dir: home.join(".claude"), birth: Duration::ZERO };
+    state.terminal_env = Arc::new(TerminalEnvCache::pinned(env, terminal));
+}
+
 /// A sugestão da tela escolhe sem abrir: a pasta pessoal fica nesta máquina pela carga, e a pasta sem git, por
 /// existir só aqui, com o motivo em texto.
 #[tokio::test(flavor = "multi_thread")]
@@ -2178,9 +2194,12 @@ async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
     // Sem `placement`, `POST /api/sessions` com `machine: "local"` passa direto pelo `choose_step` -> `Step::Here(None)`
     // e não devolve bloco `placement` (o que ocorreria se tivesse degradado para `"auto"`).
-    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "cwd": s.home.to_string_lossy()})).await;
+    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "provider": "claude", "cwd": s.home.to_string_lossy()})).await;
+    assert!(!failed(&res), "a abertura precisa nascer para a resposta dizer onde: {res}");
     let sc = &res["structuredContent"];
     assert!(sc.get("placement").is_none(), "machine: local nunca deve virar auto: {res}");
+    let specs = std::fs::read_dir(s.home.join(".hangar/session-specs")).expect("o registro da abertura fica na pasta da cena");
+    assert!(specs.flatten().any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("\"local-test\""))), "{res}");
 }
 
 /// `fleet_search` agrega buscas entre máquinas online e frota, `session_read` lê sessões vivas
