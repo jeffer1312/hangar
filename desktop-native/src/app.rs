@@ -792,8 +792,9 @@ impl SystemNotifications {
 }
 
 /// Conferência dos arquivos citados de uma sessão: mensagens já lidas, caminhos já perguntados e os que não abrem.
+/// `scanned` guarda o conteúdo conferido de cada mensagem: a mesma mensagem reescrita no lugar é conferida de novo.
 #[derive(Default)]
-struct CiteCheck { owner: Option<SessionKey>, scanned: HashSet<String>, checked: HashSet<String>, dead: HashSet<String> }
+struct CiteCheck { owner: Option<SessionKey>, scanned: HashMap<String, u64>, checked: HashSet<String>, dead: HashSet<String> }
 
 /// Cartão de um arquivo citado depois de Abrir ou Baixar: preparando a página, baixando (quanto chegou e o tamanho, se
 /// o servidor disse), baixado (onde), vazio, inexistente ou a falha.
@@ -5751,8 +5752,16 @@ impl Hangar {
         let mut fresh = Vec::new();
         let mut revived = false;
         for event in &self.chat.events[stable..] {
-            if !(event.kind == "assistant_msg" || peer_of(event).is_some()) || !self.cites.scanned.insert(event.id.clone()) { continue; }
-            for path in composer::citation_paths(&composer::citation_markdown(&display_body(event))) {
+            if !(event.kind == "assistant_msg" || peer_of(event).is_some()) { continue; }
+            let body = display_body(event);
+            let digest = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                body.hash(&mut h);
+                h.finish()
+            };
+            if self.cites.scanned.insert(event.id.clone(), digest) == Some(digest) { continue; }
+            for path in composer::citation_paths(&composer::citation_markdown(&body)) {
                 // Mensagem nova citando um que não abria ("vou criar x.rs" e depois "criei x.rs"): confere de novo.
                 if self.cites.dead.remove(&path) { revived = true; fresh.push(path); }
                 else if self.cites.checked.insert(path.clone()) { fresh.push(path); }
