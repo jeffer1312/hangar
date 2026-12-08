@@ -44,6 +44,10 @@ pub struct Share {
     /// Nível que o convite de par dará no resgate. No arquivo: reiniciar não pode rebaixá-lo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<Kind>,
+    /// A pessoa da empresa do outro lado, quando o convite ou o par veio do Hangar Connect. Mora no
+    /// registro para sair junto com ele; versão antiga lê o arquivo e ignora o campo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<hangar_api::session::PairPerson>,
 }
 
 impl Share {
@@ -158,5 +162,35 @@ pub struct GuestConn {
 impl Connected<IncomingStream<'_, TcpListener>> for GuestConn {
     fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
         Self { peer: *stream.remote_addr(), local: stream.io().local_addr().ok() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn record(extra: serde_json::Value) -> serde_json::Value {
+        let mut r = json!({"id": "a1", "session": "s0", "life": null, "created_at": 1.0, "code_expires_at": 2.0, "code_hash": "h"});
+        for (k, v) in extra.as_object().unwrap() { r[k] = v.clone(); }
+        r
+    }
+
+    #[test]
+    fn share_without_person_loads_and_is_written_without_the_field() {
+        let share: Share = serde_json::from_value(record(json!({}))).unwrap();
+        assert_eq!(share.person, None);
+        assert!(serde_json::to_value(&share).unwrap().get("person").is_none());
+    }
+
+    #[test]
+    fn share_person_round_trips_and_unknown_fields_still_load() {
+        let person = json!({"account": "ana", "display_name": "Ana", "org_slug": "acme"});
+        let share: Share = serde_json::from_value(record(json!({"person": person}))).unwrap();
+        assert_eq!(share.person.as_ref().map(|p| p.shown_name()), Some("Ana"));
+        assert_eq!(serde_json::to_value(&share).unwrap()["person"], person);
+        // Voltar a versão do Hangar depende disto: o registro nunca recusa campo que não conhece.
+        let later: Share = serde_json::from_value(record(json!({"person": person, "future_field": 1}))).unwrap();
+        assert_eq!(later.person, share.person);
     }
 }

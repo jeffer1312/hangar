@@ -18,6 +18,7 @@ import {
   linkedChildren,
   machineNoticeVisible,
   machinesAllDown,
+  pairShownName,
   renameSession,
   setPairAccess,
   setSessionAutoContinue,
@@ -411,19 +412,22 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     } else if (a.kind === 'accept') {
       setAceite({ server, name: s.name, sessions: useSessions.getState().rows.filter((r) => r.serverId === server.id) });
     } else if (a.kind === 'leave' && s.outside) {
-      const { alias, owner } = s.outside;
+      const { alias } = s.outside;
+      const owner = pairShownName(s.outside);
       Alert.alert(m.pair_leave_outside({ dono: owner }), m.pair_leave_outside_body({ dono: owner }), [
         { text: m.comum_cancelar(), style: 'cancel' },
         { text: m.pair_leave_outside({ dono: owner }), style: 'destructive', onPress: () => sair(alias, s.name) },
       ]);
     } else if (a.kind === 'undo') {
-      const { alias, owner, session } = a.pair;
+      const { alias, session } = a.pair;
+      const owner = pairShownName(a.pair);
       Alert.alert(m.pair_undo_own({ dono: owner }), m.pair_undo_anchor_body({ dono: owner }), [
         { text: m.comum_cancelar(), style: 'cancel' },
         { text: m.pair_undo_own({ dono: owner }), style: 'destructive', onPress: () => sair(alias, session) },
       ]);
     } else if (a.kind === 'release') {
-      const { alias, owner } = a.pair;
+      const { alias } = a.pair;
+      const owner = pairShownName(a.pair);
       Alert.alert(m.pair_release({ dono: owner }), m.pair_full_confirm({ sessao: s.name, dono: owner }), [
         { text: m.comum_cancelar(), style: 'cancel' },
         { text: m.pair_release({ dono: owner }), onPress: () => {

@@ -42,6 +42,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'session-machine-move': return { title: m.machine_move_tip_title(), body: m.machine_move_tip_body() };
     case 'status-machines': return { title: m.mobile_tour_tip_status_machines_title(), body: m.mobile_tour_tip_status_machines_body() };
     case 'integrations-found': return { title: m.mobile_tour_tip_integrations_found_title(), body: m.mobile_tour_tip_integrations_found_body() };
+    case 'company-photo': return { title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }

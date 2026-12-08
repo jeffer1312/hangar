@@ -9,6 +9,7 @@ use std::time::Duration;
 use axum::{Router, extract::{Path, RawQuery, State}, http::StatusCode, response::{IntoResponse, Response}, routing::{delete, get}};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
+use hangar_api::session::PairPerson;
 use serde_json::{Value, json};
 
 use super::store::Kind;
@@ -168,8 +169,9 @@ async fn create(State(st): St, Path(name): Path<String>, RawQuery(query): RawQue
     json_response(StatusCode::OK, json!({"id": s.id, "link": format!("{base}/convite/{code}"), "expires_at": s.code_expires_at}))
 }
 
-/// Convite de compartilhamento forçando a entrada `--guest` do Connect (para a caixa da empresa).
-pub(crate) async fn create_connect_share(st: &OwnerShareState, name: &str, ttl: f64) -> Result<(String, String, f64), Response> {
+/// Convite de compartilhamento forçando a entrada `--guest` do Connect (para a caixa da empresa),
+/// gravado já com a pessoa convidada.
+pub(crate) async fn create_connect_share(st: &OwnerShareState, name: &str, ttl: f64, person: Option<PairPerson>) -> Result<(String, String, f64), Response> {
     let share = &st.share;
     let Some(life) = share.lives.life(name, true).await else {
         return Err(detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({})));
@@ -179,7 +181,7 @@ pub(crate) async fn create_connect_share(st: &OwnerShareState, name: &str, ttl: 
         return Err(detail(StatusCode::CONFLICT, "erro_compartilhar_porta_do_convite", &msg, json!({"port": GUEST_PORT})));
     }
     let base = share.open_connect_guest_url().await.map_err(prereq_error)?;
-    let (s, code) = share.store.create_with_ttl(name, Some(life), Kind::Share, false, ttl).map_err(io_failed)?;
+    let (s, code) = share.store.create_with_ttl(name, Some(life), Kind::Share, false, ttl, person).map_err(io_failed)?;
     if let Some(refusal) = reach_or_revoke(st, &base, format!("/convite/{code}"), &s.id).await {
         return Err(refusal);
     }
@@ -187,10 +189,15 @@ pub(crate) async fn create_connect_share(st: &OwnerShareState, name: &str, ttl: 
 }
 
 async fn list(State(st): St, Path(name): Path<String>) -> Response {
-    let shares: Vec<Value> = st.share.store.list_for(&name).into_iter().map(|s| json!({
-        "id": s.id, "device": s.device, "created_at": s.created_at, "redeemed_at": s.redeemed_at,
-        "expires_at": s.code_expires_at, "pending": s.redeemed_at.is_none(),
-    })).collect();
+    let shares: Vec<Value> = st.share.store.list_for(&name).into_iter().map(|s| {
+        let mut row = json!({
+            "id": s.id, "device": s.device, "created_at": s.created_at, "redeemed_at": s.redeemed_at,
+            "expires_at": s.code_expires_at, "pending": s.redeemed_at.is_none(),
+        });
+        // Só o convite que veio da empresa tem pessoa; sem ela o campo não vai.
+        if let Some(person) = s.person { row["person"] = json!(person); }
+        row
+    }).collect();
     json_response(StatusCode::OK, json!({"shares": shares}))
 }
 

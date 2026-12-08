@@ -146,7 +146,7 @@ pub(super) fn full_grants(group: &SessionInfo, side: &SessionInfo) -> Vec<Grant>
     let mine = side.outside_pairs();
     let names = std::iter::once(side.name.clone()).chain(side.peers().iter().filter(|p| !p.contains("::")).cloned());
     names.flat_map(|session| full.iter().filter(|p| !mine.iter().any(|m| m.alias == p.alias && m.session == p.session))
-        .map(move |p| Grant { session: session.clone(), alias: p.alias.clone(), owner: p.owner.clone() })).collect()
+        .map(move |p| Grant { session: session.clone(), alias: p.alias.clone(), owner: p.shown_name().to_owned() })).collect()
 }
 
 /// Selo do membro de grupo que atravessa máquinas: a chave do ticket da tarefa, senão quantas máquinas. Grupo de uma
@@ -191,7 +191,7 @@ pub(super) fn pair_header_label(label: &str, elsewhere: &[String], pairs: &[Pair
         if !pairs.is_empty() { out.push_str(", "); }
     }
     for (i, p) in pairs.iter().enumerate() {
-        let one = tr_shared("pair_header", &[("local", ""), ("alias", &p.alias), ("sessao", &p.session), ("dono", &p.owner)]);
+        let one = tr_shared("pair_header", &[("local", ""), ("alias", &p.alias), ("sessao", &p.session), ("dono", p.shown_name())]);
         // A frase começa com "{local} ↔ "; o que vem depois da primeira seta entra depois de vírgula.
         out.push_str(if i == 0 && elsewhere.is_empty() { &one } else { one.trim_start_matches(|c: char| c == ' ' || c == '↔') });
         if i + 1 < pairs.len() { out.push_str(", "); }
@@ -1457,7 +1457,7 @@ mod tests {
 
     fn ext(alias: &str, owner: &str, session: &str, level: &str, pending: bool) -> PairExternalEntry {
         PairExternalEntry { alias: alias.into(), owner: owner.into(), session: session.into(), requested: false, address: format!("https://{alias}.ts.net:8443"),
-            level: level.into(), pending }
+            level: level.into(), pending, person: None }
     }
 
     #[test]
@@ -1485,6 +1485,16 @@ mod tests {
             ..s("X", Some("g"), &["ana::Y", "bia::Z"]) };
         assert!(full_grants(&pending, &s("a", None, &[])).is_empty(), "pendente só abre pelo Liberar");
         assert!(full_grants(&s("a", None, &[]), &group).is_empty(), "grupo sem par de fora não pede nada");
+    }
+
+    #[test]
+    fn a_company_pair_is_named_by_the_person_not_the_machine() {
+        let mut ana = ext("ana", "pc-ana", "Y", "full", false);
+        ana.person = Some(crate::api::dto::PairPerson { account: "ana".into(), display_name: "Ana Souza".into(), org_slug: "acme".into() });
+        let group = SessionInfo { pair_externals: Some(vec![ana.clone()]), ..s("X", Some("g"), &["ana::Y"]) };
+        assert_eq!(full_grants(&group, &s("a", None, &[]))[0].owner, "Ana Souza");
+        let label = pair_header_label("t", &[], &[ana]);
+        assert!(label.contains("Ana Souza") && !label.contains("pc-ana"), "{label}");
     }
 
     #[test]

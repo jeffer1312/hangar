@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Extension, Router};
 use futures_util::future::BoxFuture;
+use hangar_api::session::PairPerson;
 use serde_json::{Map, Value, json};
 
 use super::caller::Caller;
@@ -464,7 +465,8 @@ async fn pair_invite(State(st): St, Path(name): Path<String>, bytes: Bytes) -> R
     json_response(StatusCode::OK, json!({"id": s.id, "link": format!("{base}/par/{code}"), "expires_at": s.code_expires_at}))
 }
 
-/// Convite de par forçando a entrada `--guest` do Connect (para a caixa da empresa).
+/// Convite de par forçando a entrada `--guest` do Connect (para a caixa da empresa), gravado já
+/// com a pessoa convidada.
 pub(crate) async fn create_connect_pair_invite(
     st: &PairState,
     name: &str,
@@ -472,6 +474,7 @@ pub(crate) async fn create_connect_pair_invite(
     ttl: f64,
     expected_life: Option<&str>,
     unshared_members: Option<&[String]>,
+    person: Option<PairPerson>,
 ) -> Result<(String, String, f64), Response> {
     let share = &st.owner.share;
     let Some(life) = share.lives.life(name, true).await else {
@@ -504,7 +507,7 @@ pub(crate) async fn create_connect_pair_invite(
         ));
     }
     let (s, code) = if let Some(members) = unshared_members {
-        match share.store.create_pair_invite_if_unshared(name, Some(life), level, ttl, members).map_err(io_failed)? {
+        match share.store.create_pair_invite_if_unshared(name, Some(life), level, ttl, members, person).map_err(io_failed)? {
             Some(created) => created,
             None => {
                 return Err(detail(
@@ -516,7 +519,7 @@ pub(crate) async fn create_connect_pair_invite(
             }
         }
     } else {
-        share.store.create_pair_invite_with_ttl(name, Some(life), level, ttl).map_err(io_failed)?
+        share.store.create_pair_invite_with_ttl(name, Some(life), level, ttl, person).map_err(io_failed)?
     };
     if let Some(refusal) = reach_or_revoke(&st.owner, &base, format!("/par/{code}"), &s.id).await {
         return Err(refusal);
@@ -602,16 +605,19 @@ async fn undo_remote(remote: &dyn Remote, address: &str, token: &str, session: &
 async fn pair_accept(State(st): St, Path(name): Path<String>, bytes: Bytes) -> Response {
     let (vals, body) = match fields(&bytes, &[("link", true, None)], false) { Ok(v) => v, Err(r) => return r };
     let level = match level_in(&body) { Ok(l) => l, Err(r) => return r };
-    execute_pair_accept_with_base(&st, name, &vals[0], level, None, None).await
+    execute_pair_accept_with_base(&st, name, &vals[0], level, None, None, None).await
 }
 
-pub(crate) async fn execute_pair_accept_with_base(
+/// Aceita o par do link. `person` = quem convidou, quando o convite veio da empresa: o registro do
+/// par nasce com ela.
+pub async fn execute_pair_accept_with_base(
     st: &PairState,
     name: String,
     link: &str,
     level: Kind,
     prechecked_base: Option<String>,
     expected_life: Option<&str>,
+    person: Option<PairPerson>,
 ) -> Response {
     let parsed = pairs::parse_pair_link(link)
         .filter(|(_, code)| (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_alphanumeric()));
@@ -638,7 +644,7 @@ pub(crate) async fn execute_pair_accept_with_base(
         return detail(StatusCode::CONFLICT, "erro_sessao_substituida", "a sessão de destino mudou antes do pareamento", json!({}));
     }
     // Vale antes do resgate: recado do outro lado pode chegar antes de este lado terminar.
-    let (mine, my_token) = match share.store.create_redeemed(&name, Some(life.clone()), Kind::Pair) { Ok(v) => v, Err(e) => return io_failed(e) };
+    let (mine, my_token) = match share.store.create_redeemed_with_person(&name, Some(life.clone()), Kind::Pair, person) { Ok(v) => v, Err(e) => return io_failed(e) };
     let ask = json!({"code": code, "session": name, "address": my_base, "token": my_token, "owner": my_owner(app),
         "level": level_name(level)});
     let resp = match remote.call(&address, None, reqwest::Method::POST, "/api/pair/redeem", Some(&ask)).await {

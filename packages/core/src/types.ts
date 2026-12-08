@@ -208,7 +208,10 @@ export interface SessionInfo {
 export type PairLevel = 'full' | 'view';
 // `level`: o que esta sessão dá à de fora; `pending`: o par está em `full` e esta sessão ainda
 // não foi liberada (entrou no grupo por agente); `requested`: a outra pessoa pediu acesso completo.
-export interface PairExternal { alias: string; owner: string; session: string; address: string; level: PairLevel; pending: boolean; requested?: boolean }
+export interface PairExternal { alias: string; owner: string; session: string; address: string; level: PairLevel; pending: boolean; requested?: boolean; person?: PairPerson | null }
+// A pessoa da empresa do outro lado do par ou do convite; `display_name` vazio = só a conta. Ausente = par que não
+// veio da empresa: vale o nome de sempre. A foto sai da lista de membros da empresa.
+export interface PairPerson { account: string; display_name: string; org_slug: string }
 export type LegacyPairExternal = Pick<PairExternal, 'alias' | 'owner' | 'session'> & Partial<PairExternal>;
 
 // Detalhe do plano (GET /api/sessions/{name}/plan, Task 5): granularidade de Task/Step que o
@@ -241,7 +244,7 @@ export interface AggSession extends SessionInfo {
   // do convite (é por ela que a sessão é chamada).
   outside?: OutsideMark;
 }
-export interface OutsideMark { alias: string; owner: string; localServerId: string; localSession: string }
+export interface OutsideMark { alias: string; owner: string; localServerId: string; localSession: string; person?: PairPerson | null }
 
 // Candidato de resume: um transcript <uuid>.jsonl do cwd que a sessão "sem id" poderia retomar.
 export interface ResumeCandidate {

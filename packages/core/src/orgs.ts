@@ -9,6 +9,15 @@ export type OrgPairLevel = 'view' | 'full';
 export interface OrgProfile {
   account: string;
   display_name: string | null;
+  // 0 = sem miniatura; a versão só cresce: é a chave da foto guardada. avatar_version ausente = o
+  // Connect não aceita foto (enviar falharia ou apagaria o nome); para exibir, vale 0.
+  avatar_url?: string | null;
+  avatar_version?: number;
+}
+
+/** O Connect do perfil aceita foto: só então a tela oferece enviar e remover. */
+export function orgPhotoSupported(profile: Pick<OrgProfile, 'avatar_version'>): boolean {
+  return typeof profile.avatar_version === 'number';
 }
 
 export interface OrgSummary {
@@ -30,6 +39,8 @@ export interface OrgMember {
   display_name: string | null;
   role: OrgRole;
   online: boolean;
+  avatar_url?: string | null;
+  avatar_version?: number;
 }
 
 export interface OrgMembersResponse {
@@ -61,6 +72,8 @@ export interface OrgSessionInvite {
   note: string | null;
   created_at: number;
   expires_at: number;
+  from_avatar_url?: string | null;
+  from_avatar_version?: number;
 }
 
 export interface OrgSessionInvitesResponse {
@@ -104,6 +117,198 @@ export function updateOrgProfile(server: Server, displayName: string | null): Pr
     { method: 'PUT', body: JSON.stringify({ display_name: displayName }) },
     WAIT,
   );
+}
+
+export const ORG_AVATAR_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+export type OrgAvatarType = (typeof ORG_AVATAR_TYPES)[number];
+/** Lado da miniatura que o app envia; o Connect guarda até 128 KiB. */
+export const ORG_AVATAR_SIDE = 128;
+export const ORG_AVATAR_MAX_BYTES = 128 * 1024;
+
+export interface OrgAvatar {
+  content_type: string;
+  data_base64: string;
+}
+
+/** Envia a miniatura já reduzida pelo app. 413 = grande demais; 422 = tipo não confere. */
+export function uploadOrgAvatar(
+  server: Server,
+  contentType: OrgAvatarType,
+  dataBase64: string,
+): Promise<{ account: string; avatar_version: number }> {
+  return apiFetchForServer<{ account: string; avatar_version: number }>(
+    server,
+    '/api/orgs/profile/avatar',
+    { method: 'PUT', body: JSON.stringify({ content_type: contentType, data_base64: dataBase64 }) },
+    30_000,
+  );
+}
+
+export function deleteOrgAvatar(server: Server): Promise<{ ok: true }> {
+  return apiFetchForServer<{ ok: true }>(server, '/api/orgs/profile/avatar', { method: 'DELETE' }, WAIT);
+}
+
+/** Miniatura de um membro; 404 = sem miniatura, 403 = fora da empresa. */
+export function getOrgMemberAvatar(server: Server, slug: string, account: string): Promise<OrgAvatar> {
+  return apiFetchForServer<OrgAvatar>(server, `/api/orgs/${enc(slug)}/members/${enc(account)}/avatar`, undefined, WAIT);
+}
+
+export type OrgPhotoSource = { kind: 'thumbnail'; slug: string } | { kind: 'url'; url: string };
+
+/** As fontes da foto na ordem em que valem: a miniatura (versão acima de 0 e uma empresa para a rota), depois o
+ *  endereço https. Vazio = iniciais. A mesma regra do nativo (`photo_sources`). */
+export function orgPhotoSources(
+  slug: string | null | undefined,
+  avatarUrl: string | null | undefined,
+  avatarVersion: number | null | undefined,
+): OrgPhotoSource[] {
+  const out: OrgPhotoSource[] = [];
+  if ((avatarVersion ?? 0) > 0 && slug) out.push({ kind: 'thumbnail', slug });
+  const url = avatarUrl?.trim();
+  // Só https: o endereço vem de terceiro e é pedido sem a credencial do servidor.
+  if (url && /^https:\/\/[^/\s]+/i.test(url)) out.push({ kind: 'url', url });
+  return out;
+}
+
+/** Chave da foto guardada: a conta com a versão da miniatura, qualquer que seja a empresa, ou com o endereço. */
+export function orgPhotoKey(account: string, source: OrgPhotoSource, avatarVersion: number | null | undefined): string {
+  return source.kind === 'thumbnail' ? `${account}\0v${avatarVersion ?? 0}` : `${account}\0u${source.url}`;
+}
+
+/** Data URI da miniatura; null fora de PNG, JPEG e WebP. */
+export function orgAvatarDataUri(avatar: OrgAvatar): string | null {
+  const type = avatar.content_type.toLowerCase();
+  if (!(ORG_AVATAR_TYPES as readonly string[]).includes(type) || !avatar.data_base64) return null;
+  return `data:${type};base64,${avatar.data_base64}`;
+}
+
+// `value` existe para a tela nascer com a foto, sem esperar a promessa.
+interface Thumbnail { promise: Promise<string | null>; value?: string; until: number }
+
+const thumbnails = new Map<string, Thumbnail>();
+// Por servidor: cada um fala com o próprio Connect, onde a mesma conta e versão podem ser outra foto.
+const thumbnailKey = (server: Server, account: string, avatarVersion: number) =>
+  `${server.id}\0${orgPhotoKey(account, { kind: 'thumbnail', slug: '' }, avatarVersion)}`;
+
+/** A miniatura como data URI, buscada uma vez por servidor, conta e versão; null quando não veio (a tela segue para o
+ *  endereço ou as iniciais). A falha é lembrada por `ORG_MEMBERS_RETRY_MS`. */
+export function orgThumbnailUri(
+  server: Server,
+  slug: string,
+  account: string,
+  avatarVersion: number,
+  fetchAvatar: typeof getOrgMemberAvatar = getOrgMemberAvatar,
+  now: () => number = Date.now,
+): Promise<string | null> {
+  const key = thumbnailKey(server, account, avatarVersion);
+  const known = thumbnails.get(key);
+  if (known && now() < known.until) return known.promise;
+  const entry: Thumbnail = { promise: Promise.resolve(null), until: Infinity };
+  entry.promise = fetchAvatar(server, slug, account).then(
+    (avatar) => {
+      const uri = orgAvatarDataUri(avatar);
+      if (uri === null) console.warn('org thumbnail: unsupported content type', avatar.content_type);
+      return uri;
+    },
+    (cause: unknown) => {
+      const { status, code } = (cause ?? {}) as { status?: unknown; code?: unknown };
+      console.warn('org thumbnail: fetch failed', status, code);
+      return null;
+    },
+  ).then((uri) => {
+    if (uri !== null) entry.value = uri;
+    // Sem esperar, cada foto montada refaria o pedido (um 403 que não muda, por exemplo).
+    else if (thumbnails.get(key) === entry) entry.until = now() + ORG_MEMBERS_RETRY_MS;
+    return uri;
+  });
+  thumbnails.set(key, entry);
+  return entry.promise;
+}
+
+/** A miniatura já buscada, sem esperar; null enquanto não chegou. */
+export function orgThumbnailKnown(server: Server, account: string, avatarVersion: number): string | null {
+  return thumbnails.get(thumbnailKey(server, account, avatarVersion))?.value ?? null;
+}
+
+/** Quanto a lista de membros vale: foto trocada por um colega aparece no selo sem abrir a Empresa. */
+export const ORG_MEMBERS_TTL_MS = 5 * 60_000;
+/** Quanto uma busca que falhou (lista de membros ou miniatura) é lembrada: cada cabeçalho ou foto montada não espera
+ *  outro prazo de rede. */
+export const ORG_MEMBERS_RETRY_MS = 60_000;
+
+/** `value` é a última lista lida, mesmo vencida; `until` é quando a busca seguinte vai à rede (Infinity em voo). */
+interface MemberList { promise: Promise<OrgMember[] | null>; value?: OrgMember[]; until: number }
+
+const memberLists = new Map<string, MemberList>();
+const membersKey = (server: Server, slug: string) => `${server.id}\0${slug}`;
+const memberListeners = new Map<string, Set<(members: OrgMember[]) => void>>();
+
+function publishMembers(key: string, members: OrgMember[]): void {
+  for (const listener of memberListeners.get(key) ?? []) listener(members);
+}
+
+/** Avisa cada lista nova de `slug` lida por `server`: a tela já montada (a conversa sob a Empresa no tablet) relê. */
+export function subscribeOrgMembers(server: Server, slug: string, listener: (members: OrgMember[]) => void): () => void {
+  const key = membersKey(server, slug);
+  const set = memberListeners.get(key) ?? new Set();
+  set.add(listener);
+  memberListeners.set(key, set);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0 && memberListeners.get(key) === set) memberListeners.delete(key);
+  };
+}
+
+/** Membros de `slug` lidos por `server`: uma busca por empresa enquanto vale; a falha devolve a última lista lida,
+ *  ou null sem nenhuma (a foto vira iniciais). A tela Empresa renova com `rememberOrgMembers`. */
+export function orgMembersCached(
+  server: Server,
+  slug: string,
+  fetchMembers: typeof listOrgMembers = listOrgMembers,
+  now: () => number = Date.now,
+): Promise<OrgMember[] | null> {
+  const key = membersKey(server, slug);
+  const known = memberLists.get(key);
+  if (known && now() < known.until) return known.promise;
+  const entry: MemberList = { promise: Promise.resolve(null), value: known?.value, until: Infinity };
+  // A lista gravada pela tela Empresa durante a busca vence o resultado dela, também para quem espera esta busca.
+  entry.promise = fetchMembers(server, slug).then(
+    (res) => {
+      const current = memberLists.get(key);
+      if (current !== entry) return current?.value ?? res.members;
+      entry.value = res.members;
+      entry.until = now() + ORG_MEMBERS_TTL_MS;
+      publishMembers(key, res.members);
+      return res.members;
+    },
+    () => {
+      const current = memberLists.get(key);
+      if (current !== entry) return current?.value ?? entry.value ?? null;
+      entry.until = now() + ORG_MEMBERS_RETRY_MS;
+      return entry.value ?? null;
+    },
+  );
+  memberLists.set(key, entry);
+  return entry.promise;
+}
+
+/** A última lista lida, sem esperar, mesmo vencida; null enquanto nenhuma chegou. A atual vem de `orgMembersCached`. */
+export function orgMembersKnown(server: Server, slug: string): OrgMember[] | null {
+  return memberLists.get(membersKey(server, slug))?.value ?? null;
+}
+
+/** Guarda a lista que a tela Empresa acabou de ler: foto nova aparece no cabeçalho sem outra busca. */
+export function rememberOrgMembers(server: Server, slug: string, members: OrgMember[], now: () => number = Date.now): void {
+  const key = membersKey(server, slug);
+  memberLists.set(key, { promise: Promise.resolve(members), value: members, until: now() + ORG_MEMBERS_TTL_MS });
+  publishMembers(key, members);
+}
+
+/** Só para testes: esquece as miniaturas, as listas de membros guardadas e quem as acompanha. */
+export function forgetOrgCaches(): void {
+  thumbnails.clear();
+  memberLists.clear();
+  memberListeners.clear();
 }
 
 export function listOrgs(server: Server): Promise<{ orgs: OrgSummary[] }> {

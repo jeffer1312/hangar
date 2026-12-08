@@ -14,6 +14,8 @@ function inactiveLabel(reason: string) {
   switch (reason) {
     case 'orchestration_disabled': return m.native_catalog_orchestration_disabled();
     case 'whatsapp_not_installed': return m.native_catalog_whatsapp_not_installed();
+    case 'connect_not_linked': return m.native_catalog_connect_not_linked();
+    case 'no_peers_configured': return m.native_catalog_no_peers_configured();
     default: return m.native_catalog_inactive();
   }
 }

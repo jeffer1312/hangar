@@ -96,6 +96,7 @@ mod worktree_settings;
 mod limit_switch;
 mod company;
 mod company_inbox;
+mod org_photo;
 mod webhooks;
 pub(crate) use webhooks::{webhook_bridge_card_view, webhook_inspector_row_view};
 pub(crate) use integrations::{FoundServer, FoundSource, FoundTransport, FoundValue, form_field, format_command_for_input,
@@ -114,6 +115,7 @@ pub(crate) use servers::{ServerEntry, new_id as new_server_id};
 // Partes de vista que a miniatura das novidades (`crate::news`) também desenha.
 pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
+pub(crate) use org_photo::person_photo;
 pub(crate) use costs::week_news;
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
@@ -11238,7 +11240,7 @@ impl Render for Hangar {
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
         let header_description = self.render_header_description(cx);
-        let pair_chips = self.render_pair_access_chips(cx);
+        let pair_chips = self.render_pair_access_chips(window, cx);
         let hide_central_header = self.new_chat_screen()
             && self.reopen.is_none()
             && opening.is_none()

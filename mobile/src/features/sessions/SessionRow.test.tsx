@@ -671,6 +671,26 @@ describe('SessionRow', () => {
     act(() => root.unmount());
   });
 
+  it('par da empresa: marca, menus e Liberar nomeiam a pessoa; sem ela, a máquina', async () => {
+    const person = { account: 'ana', display_name: 'Ana Souza', org_slug: 'acme' };
+    const fora = await render({ ...base, name: 'web', provider: 'claude', guest_kind: 'pair',
+      outside: { alias: 'casa', owner: 'maquina-casa', localServerId: 's1', localSession: 'api', person } }, { onPair: vi.fn() });
+    try {
+      expect(fora.container.textContent).toContain('de Ana Souza');
+      expect(fora.container.querySelector('[data-action="leave"]')?.textContent).toBe('sair Ana Souza');
+      expect(fora.container.querySelector('button[aria-label^="web,"]')?.getAttribute('aria-label')).toContain('de Ana Souza');
+      expect(fora.container.textContent).not.toContain('maquina-casa');
+    } finally { act(() => fora.root.unmount()); }
+    const pair = { alias: 'casa', owner: 'maquina-casa', session: 'web', address: 'https://x.ts.net:8443', level: 'full' as const, pending: true };
+    const own = await render({ ...base, name: 'api', provider: 'claude', pair_externals: [{ ...pair, person }, { ...pair, alias: 'bia', owner: 'maquina-bia', session: 'docs' }] }, { onPair: vi.fn() });
+    try {
+      expect(own.container.querySelector('[data-action="undo:0"]')?.textContent).toBe('desfazer Ana Souza · web');
+      expect(own.container.querySelector('[data-action="undo:1"]')?.textContent).toBe('desfazer maquina-bia · docs');
+      expect(own.container.querySelector('[aria-label="liberar Ana Souza"]')).not.toBeNull();
+      expect(own.container.querySelector('[aria-label="liberar maquina-bia"]')).not.toBeNull();
+    } finally { act(() => own.root.unmount()); }
+  });
+
   it('a revisão do trabalho vira chip que abre a folha; a sessão de fora não mostra', async () => {
     setWorkReviewSummaries('s1', {
       api: { review_id: 'r-7', state: 'waiting', badge: { text: 'mock: 2 para você', tone: 'warning' }, updated_at: 'x' },

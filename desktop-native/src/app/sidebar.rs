@@ -2182,9 +2182,9 @@ fn menu_exit(session: &SessionInfo) -> MenuExit {
 fn undo_items(hangar: &WeakEntity<Hangar>, target: &Target, pairs: &[api::dto::PairExternalEntry]) -> Vec<PopupMenuItem> {
     pairs.iter().map(|p| {
         let (hangar, target, p) = (hangar.clone(), target.clone(), p.clone());
-        let label = tr_shared("pair_undo_own", &[("dono", &p.owner)]);
+        let label = tr_shared("pair_undo_own", &[("dono", p.shown_name())]);
         PopupMenuItem::element(move |_, _| div().text_color(theme::danger()).child(label.clone())).on_click(move |_, window, cx| {
-            let mark = api::dto::OutsideMark { own: target.server.clone(), alias: p.alias.clone(), owner: p.owner.clone() };
+            let mark = api::dto::OutsideMark { own: target.server.clone(), alias: p.alias.clone(), owner: p.shown_name().to_owned() };
             let _ = hangar.update(cx, |this, cx| this.confirm_leave_pair(mark, p.session.clone(), false, window, cx));
         })
     }).collect()
@@ -2194,7 +2194,7 @@ fn undo_items(hangar: &WeakEntity<Hangar>, target: &Target, pairs: &[api::dto::P
 fn release_items(hangar: &WeakEntity<Hangar>, target: &Target, pairs: &[api::dto::PairExternalEntry]) -> Vec<PopupMenuItem> {
     pairs.iter().filter(|p| p.pending).map(|p| {
         let (hangar, target, alias) = (hangar.clone(), target.clone(), p.alias.clone());
-        PopupMenuItem::new(tr_shared("pair_release", &[("dono", &p.owner)]))
+        PopupMenuItem::new(tr_shared("pair_release", &[("dono", p.shown_name())]))
             .on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| this.release_pair(target.clone(), alias.clone(), window, cx)); })
     }).collect()
 }

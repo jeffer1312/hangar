@@ -7,6 +7,7 @@ use super::invite::{device_label, existing_invite_token, own_server_at, parse_in
 use super::share::{level_choice, level_label};
 use super::*;
 use crate::api::PairLevel;
+use super::org_photo::{self, Person};
 use crate::api::orgs::{AcceptPairNewSession, AcceptPairOutcome, OrgInvitesInbox, OrgSessionInvite, org_failure_text};
 
 const POLL_EVERY: Duration = Duration::from_secs(20);
@@ -19,6 +20,27 @@ fn new_invites(seen: Option<&HashSet<String>>, incoming: &[OrgSessionInvite], si
         // Folga para o relógio do Connect e o desta máquina não baterem: um convite que já esperava pode tocar uma vez.
         None => incoming.iter().filter(|i| i.created_at >= since - 120.).cloned().collect(),
     }
+}
+
+/// Quem mandou o convite, para a foto: a miniatura é pedida pela empresa do convite.
+fn sender(invite: &OrgSessionInvite) -> Person<'_> {
+    Person {
+        slug: Some(&invite.org_slug),
+        account: &invite.from_account,
+        name: invite.from_display_name.as_deref(),
+        avatar_url: invite.from_avatar_url.as_deref(),
+        avatar_version: invite.from_avatar_version,
+    }
+}
+
+/// A foto de quem mandou ao lado da linha "de quem, por qual empresa".
+fn from_line(photo: Option<Arc<RenderImage>>, invite: &OrgSessionInvite, text: String) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(org_photo::person_photo(photo, sender(invite).shown_name(), 24.))
+        .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).whitespace_normal().child(text))
 }
 
 fn invite_text(invite: &OrgSessionInvite) -> (String, String) {
@@ -843,18 +865,14 @@ impl Render for CompanyInboxDialog {
                 Vec::new()
             };
             let org_title = invite.org_name.as_deref().unwrap_or(&invite.org_slug);
+            let photo = org_photo::photo(&self.inbox_api, &self.runtime, sender(&invite), cx);
 
             let mut panel = div()
                 .flex()
                 .flex_col()
                 .gap_3()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("company_inbox_accept_title", &[])))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::muted())
-                        .child(tr_shared("company_inbox_from", &[("who", &invite.from_label()), ("org", org_title)])),
-                )
+                .child(from_line(photo, &invite, tr_shared("company_inbox_from", &[("who", &invite.from_label()), ("org", org_title)])))
                 .when_some(invite.note.clone().filter(|n| !n.trim().is_empty()), |el, note| {
                     el.child(div().p_2().rounded_md().bg(theme::inset()).text_xs().whitespace_normal().child(note))
                 })
@@ -985,7 +1003,8 @@ impl Render for CompanyInboxDialog {
         } else if self.incoming.is_empty() {
             root = root.child(div().text_sm().text_color(theme::muted()).child(tr_shared("company_inbox_empty", &[])));
         } else {
-            root = root.children(self.incoming.iter().enumerate().map(|(i, inv)| {
+            let photos: Vec<_> = self.incoming.iter().map(|inv| org_photo::photo(&self.inbox_api, &self.runtime, sender(inv), cx)).collect();
+            root = root.children(self.incoming.iter().zip(photos).enumerate().map(|(i, (inv, photo))| {
                 let is_pair = inv.kind == "pair";
                 let kind_label = tr_shared(if is_pair { "company_inbox_kind_pair" } else { "company_inbox_kind_share" }, &[]);
                 let org_title = inv.org_name.as_deref().unwrap_or(&inv.org_slug);
@@ -1016,12 +1035,7 @@ impl Render for CompanyInboxDialog {
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(kind_label))
                             .when_some(level_badge, |el, lb| el.child(div().text_xs().text_color(theme::muted()).child(lb))),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::muted())
-                            .child(tr_shared("company_inbox_from", &[("who", &inv.from_label()), ("org", org_title)])),
-                    )
+                    .child(from_line(photo, inv, tr_shared("company_inbox_from", &[("who", &inv.from_label()), ("org", org_title)])))
                     .when(!inv.session_name.trim().is_empty(), |el| {
                         el.child(div().font_family(theme::MONO).text_xs().child(inv.session_name.clone()))
                     })
