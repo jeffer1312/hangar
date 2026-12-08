@@ -13,6 +13,7 @@ mod browser_popout;
 mod browser_use;
 mod browser_tabs;
 mod central_beta;
+mod central_widgets;
 mod claude_notices;
 mod cliproxy_wizard;
 mod notice_actions;
@@ -199,6 +200,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "mcps-dos-agentes" => Some(agent_mcps::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
         "central-beta" => Some(central_beta::render),
+        "central-widgets" => Some(central_widgets::render),
         _ => None,
     }
 }

@@ -1,6 +1,7 @@
 //! Tela inicial Central (Beta): layout HUD modular com logo Túnel 3D do Hangar e widgets nativos configuráveis.
 //! Só entra quando ligada em Configurações › Beta (`appearance::get().central_beta`); desligada, a tela inicial
 //! continua sendo a de sempre.
+mod blocks;
 mod clock;
 mod sparkline;
 mod tunnel_logo;
@@ -12,13 +13,18 @@ use super::scheduled::CentralScheduledState;
 use super::status::CentralMachineState;
 use super::*;
 use crate::appearance::CentralWidgets;
+use blocks::hud_button;
 use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use gpui_kit::component::switch::Switch;
-use std::collections::BTreeMap;
+use hangar_api::central::{
+    CentralConfigPatch, CentralWidgetsResponse, K8sContextOption, WidgetSnapshot, WidgetStatus,
+};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use tunnel_logo::{TunnelLogo, TunnelLook};
 
-/// Peças reutilizadas pela animação da novidade (`src/news/central_beta.rs`).
+/// Peças reutilizadas pelas animações de novidade (`src/news/central_*.rs`).
 pub(crate) mod parts {
+    pub(crate) use super::blocks::{hud_button, render_blocks};
     pub(crate) use super::hud_card;
     pub(crate) use super::sparkline::sparkline;
     pub(crate) use super::tunnel_logo::{TunnelLogo, TunnelLook};
@@ -26,6 +32,20 @@ pub(crate) mod parts {
 
 /// Tempo de cache do resumo de 7 dias na Central antes de reler do servidor.
 const USAGE_TTL: Duration = Duration::from_secs(60);
+/// Intervalo mínimo entre revalidações automáticas dos widgets remotos com a Central aberta.
+const REMOTE_MIN_REFRESH: Duration = Duration::from_secs(45);
+
+const DEFAULT_WIDGET_ORDER: [&str; 9] = [
+    "quotas",
+    "machine",
+    "usage",
+    "github-trending",
+    "github-activity",
+    "gitlab-activity",
+    "kubernetes",
+    "fleet",
+    "scheduled",
+];
 
 #[derive(Default)]
 pub(super) struct Central {
@@ -38,6 +58,27 @@ pub(super) struct Central {
     usage_refreshed_at: Option<Instant>,
     accounts_loaded_conn: Option<u64>,
     scheduled_loaded_conn: Option<u64>,
+    remote_widgets: Remote<CentralWidgetsResponse>,
+    remote_last_ok: Option<CentralWidgetsResponse>,
+    remote_manual_error: bool,
+    remote_manual_refresh_failed: HashSet<String>,
+    remote_ids_sig: String,
+    remote_refreshed_at: Option<Instant>,
+    remote_refresh_seq: HashMap<String, u64>,
+    remote_refresh_counter: u64,
+    remote_timer_seq: u64,
+    remote_timer_armed: bool,
+    remote_config_seq: u64,
+    remote_trending_cfg_seq: u64,
+    remote_k8s_cfg_seq: u64,
+    config_put_in_flight: bool,
+    config_reconcile_needed: bool,
+    pending_config_patch: Option<CentralConfigPatch>,
+    pending_config_refreshes: Vec<&'static str>,
+    local_k8s_selected: Option<Vec<String>>,
+    local_trending_since: Option<String>,
+    local_widget_order: Option<Vec<String>>,
+    local_hidden_widgets: Option<Vec<String>>,
 }
 
 struct WeekUsage {
@@ -127,6 +168,27 @@ impl Hangar {
             self.central.usage_report.reset();
             self.central.usage_warming = None;
             self.central.usage_refreshed_at = None;
+            self.central.remote_widgets.reset();
+            self.central.remote_last_ok = None;
+            self.central.remote_manual_error = false;
+            self.central.remote_manual_refresh_failed.clear();
+            self.central.remote_ids_sig.clear();
+            self.central.remote_refreshed_at = None;
+            self.central.remote_refresh_seq.clear();
+            self.central.remote_refresh_counter = self.central.remote_refresh_counter.wrapping_add(1);
+            self.central.remote_timer_seq = self.central.remote_timer_seq.wrapping_add(1);
+            self.central.remote_timer_armed = false;
+            self.central.remote_config_seq = self.central.remote_config_seq.wrapping_add(1);
+            self.central.remote_trending_cfg_seq = self.central.remote_trending_cfg_seq.wrapping_add(1);
+            self.central.remote_k8s_cfg_seq = self.central.remote_k8s_cfg_seq.wrapping_add(1);
+            self.central.config_put_in_flight = false;
+            self.central.config_reconcile_needed = false;
+            self.central.pending_config_patch = None;
+            self.central.pending_config_refreshes.clear();
+            self.central.local_k8s_selected = None;
+            self.central.local_trending_since = None;
+            self.central.local_widget_order = None;
+            self.central.local_hidden_widgets = None;
         }
         let widgets = appearance::get().central_widgets;
         if widgets.usage {
@@ -143,6 +205,21 @@ impl Hangar {
             self.central.scheduled_loaded_conn = Some(self.connection);
             self.scheduled_opened(cx);
         }
+        let wanted_remote = remote_widget_ids(widgets);
+        let sig = wanted_remote.join(",");
+        let remote_stale = self.central.remote_refreshed_at.is_some_and(|at| at.elapsed() >= REMOTE_MIN_REFRESH);
+        if self.api.is_some() && !self.central.remote_widgets.loading {
+            if self.central.remote_last_ok.is_none() && self.central.remote_widgets.value.is_none()
+                || self.central.remote_ids_sig != sig
+                || remote_stale
+            {
+                self.central.remote_ids_sig = sig;
+                self.load_central_remote(wanted_remote, false, false, cx);
+            } else if !self.central.remote_timer_armed && self.central.remote_last_ok.is_some() {
+                // Restabelece o agendamento periódico se ele foi pausado enquanto outra página ocultava a Central.
+                self.schedule_central_remote_refresh(self.connection, REMOTE_MIN_REFRESH, false, cx);
+            }
+        }
         if self.central.quick_input.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("central_quick_placeholder")));
             let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
@@ -152,6 +229,429 @@ impl Hangar {
             });
             self.central.quick_input = Some((input, sub));
         }
+    }
+
+    fn load_central_remote(&mut self, ids: Vec<String>, sync: bool, manual: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let seq = self.central.remote_widgets.start();
+        let start_cfg_seq = self.central.remote_config_seq;
+        let start_trending_seq = self.central.remote_trending_cfg_seq;
+        let start_k8s_seq = self.central.remote_k8s_cfg_seq;
+        let connection = self.connection;
+        let ids_param = ids.join(",");
+        let task = self.runtime.spawn(async move {
+            let mut query: Vec<(&str, &str)> = vec![("ids", ids_param.as_str())];
+            if sync {
+                query.push(("sync", "1"));
+            }
+            api.server_read(&["central", "widgets"], &query, 30).await
+        });
+        cx.spawn(async move |this, cx| {
+            let result = match task.await {
+                Ok(Ok(value)) => serde_json::from_value::<CentralWidgetsResponse>(value)
+                    .map_err(|_| tr("invalid_response")),
+                Ok(Err(error)) => Err(Self::failure(&error)),
+                Err(_) => Err(tr("invalid_response")),
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection || this.central.remote_widgets.seq != seq { return; }
+                this.central.remote_refreshed_at = Some(Instant::now());
+                let merged = result.map(|mut incoming| {
+                    // Preserva mutações locais que aconteceram enquanto o GET estava em voo.
+                    if this.central.remote_config_seq != start_cfg_seq || this.central.config_put_in_flight {
+                        if let Some(sel) = &this.central.local_k8s_selected {
+                            incoming.k8s_selected = sel.clone();
+                        }
+                        if let Some(since) = &this.central.local_trending_since {
+                            incoming.trending_since = since.clone();
+                        }
+                        if let Some(order) = &this.central.local_widget_order {
+                            incoming.widget_order = order.clone();
+                        }
+                        if let Some(hidden) = &this.central.local_hidden_widgets {
+                            incoming.hidden_widgets = hidden.clone();
+                        }
+                    } else {
+                        this.central.local_k8s_selected = None;
+                        this.central.local_trending_since = None;
+                        this.central.local_widget_order = None;
+                        this.central.local_hidden_widgets = None;
+                    }
+                    // Valida geração de configuração por widget e evita regressão por GET atrasado.
+                    let trending_stale_gen = this.central.remote_trending_cfg_seq != start_trending_seq;
+                    let k8s_stale_gen = this.central.remote_k8s_cfg_seq != start_k8s_seq;
+                    if let Some(prev) = &this.central.remote_last_ok {
+                        incoming.widgets.retain_mut(|snap| {
+                            let stale_gen = (snap.id == "github-trending" && trending_stale_gen)
+                                || (snap.id == "kubernetes" && k8s_stale_gen);
+                            if let Some(prev_snap) = prev.widgets.iter().find(|w| w.id == snap.id) {
+                                if stale_gen {
+                                    *snap = prev_snap.clone();
+                                    return true;
+                                }
+                                let prev_ts = prev_snap.fetched_at.unwrap_or(0);
+                                let next_ts = snap.fetched_at.unwrap_or(0);
+                                if prev_ts > next_ts && !prev_snap.stale {
+                                    *snap = prev_snap.clone();
+                                }
+                            } else if stale_gen {
+                                return false;
+                            }
+                            true
+                        });
+                    } else if trending_stale_gen || k8s_stale_gen {
+                        incoming.widgets.retain(|snap| {
+                            !(snap.id == "github-trending" && trending_stale_gen)
+                                && !(snap.id == "kubernetes" && k8s_stale_gen)
+                        });
+                    }
+                    incoming
+                });
+                let (any_stale, min_ttl) = match &merged {
+                    Ok(resp) => {
+                        // Dado novo depois da falha manual: o aviso dela deixa de valer.
+                        if let Some(prev) = &this.central.remote_last_ok {
+                            for w in &resp.widgets {
+                                let newer = prev
+                                    .widgets
+                                    .iter()
+                                    .find(|p| p.id == w.id)
+                                    .is_none_or(|p| w.fetched_at.unwrap_or(0) > p.fetched_at.unwrap_or(0));
+                                if newer && w.status == WidgetStatus::Ready && w.refresh_error.is_none() {
+                                    this.central.remote_manual_refresh_failed.remove(&w.id);
+                                }
+                            }
+                        }
+                        this.central.remote_last_ok = Some(resp.clone());
+                        this.central.remote_manual_error = false;
+                        let stale = resp.widgets.iter().any(|w| w.stale);
+                        let ttl = resp
+                            .widgets
+                            .iter()
+                            .filter(|w| w.ttl_secs > 0)
+                            .map(|w| w.ttl_secs)
+                            .min()
+                            .unwrap_or(180);
+                        (stale, ttl)
+                    }
+                    Err(_) => {
+                        crate::log_line(&format!(
+                            "central: consulta remota de widgets falhou (manual={manual})"
+                        ));
+                        this.central.remote_manual_error = manual;
+                        (false, 180)
+                    }
+                };
+                // Em falha de revalidação automática após leitura válida, mantém o último retrato em cache.
+                if merged.is_err() && !manual && this.central.remote_last_ok.is_some() {
+                    this.central.remote_widgets.loading = false;
+                } else {
+                    this.central.remote_widgets.finish(seq, merged);
+                }
+                // Revalida só enquanto a Central continuar visível (sem polling em segundo plano fora dela).
+                let wait = if any_stale {
+                    Duration::from_secs(3)
+                } else {
+                    Duration::from_secs(min_ttl.max(45))
+                };
+                this.schedule_central_remote_refresh(connection, wait, any_stale, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn schedule_central_remote_refresh(&mut self, connection: u64, wait: Duration, sync: bool, cx: &mut Context<Self>) {
+        self.central.remote_timer_seq = self.central.remote_timer_seq.wrapping_add(1);
+        self.central.remote_timer_armed = true;
+        let timer_seq = self.central.remote_timer_seq;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection || this.central.remote_timer_seq != timer_seq {
+                    return;
+                }
+                this.central.remote_timer_armed = false;
+                let central_visible = this.new_chat_screen()
+                    && this.central_enabled()
+                    && !this.page_open()
+                    && this.reopen.is_none();
+                if central_visible && !this.central.remote_widgets.loading {
+                    let ids = remote_widget_ids(appearance::get().central_widgets);
+                    this.load_central_remote(ids, sync, false, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_central_widget(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        self.central.remote_refresh_counter = self.central.remote_refresh_counter.wrapping_add(1);
+        let seq = self.central.remote_refresh_counter;
+        self.central.remote_refresh_seq.insert(id.clone(), seq);
+        cx.notify();
+        let connection = self.connection;
+        let id_req = id.clone();
+        let task = self.runtime.spawn(async move {
+            api.server_post(&["central", "widgets", &id_req, "refresh"], 30).await
+        });
+        cx.spawn(async move |this, cx| {
+            let reply = match task.await {
+                Ok(Ok(value)) => serde_json::from_value::<WidgetSnapshot>(value).ok(),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection { return; }
+                // Só aplica a resposta se nenhum refresh mais novo do mesmo widget foi disparado.
+                if this.central.remote_refresh_seq.get(&id) != Some(&seq) {
+                    return;
+                }
+                this.central.remote_refresh_seq.remove(&id);
+                if let Some(snap) = reply {
+                    if snap.status == WidgetStatus::Error || snap.refresh_error.is_some() {
+                        this.central.remote_manual_refresh_failed.insert(snap.id.clone());
+                    } else {
+                        this.central.remote_manual_refresh_failed.remove(&snap.id);
+                    }
+                    if let Some(resp) = this.central.remote_last_ok.as_mut() {
+                        if let Some(slot) = resp.widgets.iter_mut().find(|w| w.id == snap.id) {
+                            *slot = snap.clone();
+                        } else {
+                            resp.widgets.push(snap.clone());
+                        }
+                    }
+                    if let Some(Ok(resp)) = this.central.remote_widgets.value.as_mut() {
+                        if let Some(slot) = resp.widgets.iter_mut().find(|w| w.id == snap.id) {
+                            *slot = snap;
+                        } else {
+                            resp.widgets.push(snap);
+                        }
+                    }
+                } else {
+                    // Pedido manual sem resposta legível: o cartão mantém o retrato e diz que a ação falhou.
+                    this.central.remote_manual_refresh_failed.insert(id.clone());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn update_central_config(&mut self, patch: CentralConfigPatch, refresh_id: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.api.is_none() {
+            return;
+        }
+        self.central.remote_config_seq = self.central.remote_config_seq.wrapping_add(1);
+        if patch.trending_since.is_some() {
+            self.central.remote_trending_cfg_seq = self.central.remote_trending_cfg_seq.wrapping_add(1);
+        }
+        if patch.k8s_selected.is_some() {
+            self.central.remote_k8s_cfg_seq = self.central.remote_k8s_cfg_seq.wrapping_add(1);
+        }
+        // Aplica otimisticamente no estado local e em memória para feedback instantâneo.
+        if let Some(sel) = &patch.k8s_selected {
+            self.central.local_k8s_selected = Some(sel.clone());
+        }
+        if let Some(since) = &patch.trending_since {
+            self.central.local_trending_since = Some(since.clone());
+        }
+        if let Some(order) = &patch.widget_order {
+            self.central.local_widget_order = Some(order.clone());
+        }
+        if let Some(hidden) = &patch.hidden_widgets {
+            self.central.local_hidden_widgets = Some(hidden.clone());
+        }
+        for resp in self
+            .central
+            .remote_last_ok
+            .iter_mut()
+            .chain(self.central.remote_widgets.value.as_mut().and_then(|r| r.as_mut().ok()))
+        {
+            if let Some(sel) = &patch.k8s_selected {
+                resp.k8s_selected = sel.clone();
+            }
+            if let Some(since) = &patch.trending_since {
+                resp.trending_since = since.clone();
+            }
+            if let Some(order) = &patch.widget_order {
+                resp.widget_order = order.clone();
+            }
+            if let Some(hidden) = &patch.hidden_widgets {
+                resp.hidden_widgets = hidden.clone();
+            }
+        }
+        cx.notify();
+
+        if self.central.config_put_in_flight {
+            let pending = self.central.pending_config_patch.get_or_insert_with(CentralConfigPatch::default);
+            if patch.k8s_selected.is_some() {
+                pending.k8s_selected = patch.k8s_selected;
+            }
+            if patch.trending_since.is_some() {
+                pending.trending_since = patch.trending_since;
+            }
+            if patch.widget_order.is_some() {
+                pending.widget_order = patch.widget_order;
+            }
+            if patch.hidden_widgets.is_some() {
+                pending.hidden_widgets = patch.hidden_widgets;
+            }
+            if let Some(id) = refresh_id
+                && !self.central.pending_config_refreshes.contains(&id)
+            {
+                self.central.pending_config_refreshes.push(id);
+            }
+            return;
+        }
+
+        let refreshes = refresh_id.into_iter().collect();
+        self.dispatch_central_config_put(patch, refreshes, cx);
+    }
+
+    fn dispatch_central_config_put(
+        &mut self,
+        patch: CentralConfigPatch,
+        refreshes: Vec<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(api) = self.api.clone() else { return };
+        self.central.config_put_in_flight = true;
+        let connection = self.connection;
+        let sent_patch = patch.clone();
+        let body = serde_json::to_value(&patch).ok();
+        let task = self.runtime.spawn(async move {
+            api.server_send(reqwest::Method::PUT, &["central", "config"], body, 15).await
+        });
+        cx.spawn(async move |this, cx| {
+            let ok = matches!(task.await, Ok(Ok(_)));
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection { return; }
+                this.central.config_put_in_flight = false;
+                if !ok {
+                    this.central.config_reconcile_needed = true;
+                }
+                if let Some(next_patch) = this.central.pending_config_patch.take() {
+                    let mut next_refreshes = std::mem::take(&mut this.central.pending_config_refreshes);
+                    if ok {
+                        for id in refreshes {
+                            if !next_refreshes.contains(&id) {
+                                next_refreshes.push(id);
+                            }
+                        }
+                    }
+                    this.dispatch_central_config_put(next_patch, next_refreshes, cx);
+                    return;
+                }
+                if this.central.config_reconcile_needed {
+                    this.central.config_reconcile_needed = false;
+                    // Reconcilia com o servidor preservando apenas campos confirmados pelo último PUT bem-sucedido.
+                    if !ok || sent_patch.k8s_selected.is_none() {
+                        this.central.local_k8s_selected = None;
+                    }
+                    if !ok || sent_patch.trending_since.is_none() {
+                        this.central.local_trending_since = None;
+                    }
+                    if !ok || sent_patch.widget_order.is_none() {
+                        this.central.local_widget_order = None;
+                    }
+                    if !ok || sent_patch.hidden_widgets.is_none() {
+                        this.central.local_hidden_widgets = None;
+                    }
+                    let ids = remote_widget_ids(appearance::get().central_widgets);
+                    this.load_central_remote(ids, false, false, cx);
+                    if ok {
+                        for id in refreshes {
+                            this.refresh_central_widget(id.to_owned(), cx);
+                        }
+                    }
+                } else if ok {
+                    for id in refreshes {
+                        this.refresh_central_widget(id.to_owned(), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn set_central_trending_since(&mut self, since: &'static str, cx: &mut Context<Self>) {
+        self.update_central_config(
+            CentralConfigPatch {
+                trending_since: Some(since.to_owned()),
+                ..Default::default()
+            },
+            Some("github-trending"),
+            cx,
+        );
+    }
+
+    fn toggle_central_k8s_context(&mut self, ctx_name: String, cx: &mut Context<Self>) {
+        let mut selected = self
+            .central
+            .local_k8s_selected
+            .clone()
+            .or_else(|| self.central.remote_last_ok.as_ref().map(|r| r.k8s_selected.clone()))
+            .unwrap_or_default();
+        if let Some(pos) = selected.iter().position(|c| c == &ctx_name) {
+            selected.remove(pos);
+        } else if selected.len() < 4 {
+            selected.push(ctx_name);
+        } else {
+            return;
+        }
+        self.update_central_config(
+            CentralConfigPatch {
+                k8s_selected: Some(selected),
+                ..Default::default()
+            },
+            Some("kubernetes"),
+            cx,
+        );
+    }
+
+    fn current_hidden_widgets(&self) -> Vec<String> {
+        self.central
+            .local_hidden_widgets
+            .clone()
+            .or_else(|| self.central.remote_last_ok.as_ref().map(|r| r.hidden_widgets.clone()))
+            .unwrap_or_default()
+    }
+
+    fn current_widget_order(&self) -> Vec<String> {
+        let mut available: Vec<String> = DEFAULT_WIDGET_ORDER.iter().map(|&s| s.to_owned()).collect();
+        if let Some(resp) = &self.central.remote_last_ok {
+            for snap in resp.widgets.iter().filter(|w| w.plugin) {
+                if !available.contains(&snap.id) {
+                    available.push(snap.id.clone());
+                }
+            }
+        }
+        let saved = self
+            .central
+            .local_widget_order
+            .as_deref()
+            .or_else(|| self.central.remote_last_ok.as_ref().map(|r| r.widget_order.as_slice()))
+            .unwrap_or(&[]);
+        merge_widget_order(saved, &available)
+    }
+
+    fn move_central_widget(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
+        let mut order = self.current_widget_order();
+        let Some(pos) = order.iter().position(|x| x == id) else { return };
+        let next_pos = pos.saturating_add_signed(delta);
+        if next_pos >= order.len() || next_pos == pos {
+            return;
+        }
+        order.swap(pos, next_pos);
+        self.update_central_config(
+            CentralConfigPatch {
+                widget_order: Some(order),
+                ..Default::default()
+            },
+            None,
+            cx,
+        );
     }
 
     fn load_central_usage(&mut self, cx: &mut Context<Self>) {
@@ -238,7 +738,7 @@ impl Hangar {
         }
     }
 
-    fn toggle_central_widget(&mut self, which: &'static str, cx: &mut Context<Self>) {
+    fn toggle_central_widget(&mut self, which: &str, cx: &mut Context<Self>) {
         let mut next = appearance::get();
         match which {
             "quotas" => next.central_widgets.quotas = !next.central_widgets.quotas,
@@ -246,6 +746,27 @@ impl Hangar {
             "usage" => next.central_widgets.usage = !next.central_widgets.usage,
             "fleet" => next.central_widgets.fleet = !next.central_widgets.fleet,
             "scheduled" => next.central_widgets.scheduled = !next.central_widgets.scheduled,
+            "github-trending" => next.central_widgets.github_trending = !next.central_widgets.github_trending,
+            "github-activity" => next.central_widgets.github_activity = !next.central_widgets.github_activity,
+            "gitlab-activity" => next.central_widgets.gitlab_activity = !next.central_widgets.gitlab_activity,
+            "kubernetes" => next.central_widgets.kubernetes = !next.central_widgets.kubernetes,
+            other if other.starts_with("connector:") => {
+                let mut hidden = self.current_hidden_widgets();
+                if let Some(pos) = hidden.iter().position(|h| h == other) {
+                    hidden.remove(pos);
+                } else {
+                    hidden.push(other.to_owned());
+                }
+                self.update_central_config(
+                    CentralConfigPatch {
+                        hidden_widgets: Some(hidden),
+                        ..Default::default()
+                    },
+                    None,
+                    cx,
+                );
+                return;
+            }
             _ => return,
         }
         self.apply_appearance(next, true, cx);
@@ -360,12 +881,84 @@ impl Hangar {
 
         let spark_h = if inner_w >= 1200. { 84. } else { 58. };
 
+        let order = self.current_widget_order();
+        let hidden_widgets = self.current_hidden_widgets();
+        let remote_resp = self.central.remote_last_ok.clone();
+        let remote_loading = self.central.remote_widgets.loading && remote_resp.is_none();
+        let remote_error = if remote_resp.is_some() {
+            None
+        } else {
+            self.central
+                .remote_widgets
+                .value
+                .as_ref()
+                .and_then(|r| r.as_ref().err())
+                .cloned()
+        };
+
         let mut cards: Vec<AnyElement> = Vec::new();
-        if widgets.quotas { cards.push(self.render_central_quotas(cx)); }
-        if widgets.machine { cards.push(self.render_central_machine(cx)); }
-        if widgets.usage { cards.push(self.render_central_usage(spark_h, cx)); }
-        if widgets.fleet { cards.push(self.render_central_fleet(&machines, &live_sessions, cx)); }
-        if widgets.scheduled { cards.push(self.render_central_scheduled(window, cx)); }
+        for id in &order {
+            match id.as_str() {
+                "quotas" if widgets.quotas => cards.push(self.render_central_quotas(cx)),
+                "machine" if widgets.machine => cards.push(self.render_central_machine(cx)),
+                "usage" if widgets.usage => cards.push(self.render_central_usage(spark_h, cx)),
+                "fleet" if widgets.fleet => cards.push(self.render_central_fleet(&machines, &live_sessions, cx)),
+                "scheduled" if widgets.scheduled => cards.push(self.render_central_scheduled(window, cx)),
+                "github-trending" if widgets.github_trending => {
+                    cards.push(self.render_central_remote_card(
+                        "github-trending",
+                        &tr("central_widget_github_trending"),
+                        "github",
+                        remote_resp.as_ref(),
+                        remote_loading,
+                        remote_error.as_deref(),
+                        cx,
+                    ));
+                }
+                "github-activity" if widgets.github_activity => {
+                    cards.push(self.render_central_remote_card(
+                        "github-activity",
+                        &tr("central_widget_github_activity"),
+                        "github",
+                        remote_resp.as_ref(),
+                        remote_loading,
+                        remote_error.as_deref(),
+                        cx,
+                    ));
+                }
+                "gitlab-activity" if widgets.gitlab_activity => {
+                    cards.push(self.render_central_remote_card(
+                        "gitlab-activity",
+                        &tr("central_widget_gitlab_activity"),
+                        "gitlab",
+                        remote_resp.as_ref(),
+                        remote_loading,
+                        remote_error.as_deref(),
+                        cx,
+                    ));
+                }
+                "kubernetes" if widgets.kubernetes => {
+                    cards.push(self.render_central_remote_card(
+                        "kubernetes",
+                        &tr("central_widget_kubernetes"),
+                        "k8s",
+                        remote_resp.as_ref(),
+                        remote_loading,
+                        remote_error.as_deref(),
+                        cx,
+                    ));
+                }
+                plugin_id if plugin_id.starts_with("connector:") => {
+                    if !hidden_widgets.iter().any(|h| h == plugin_id)
+                        && let Some(resp) = &remote_resp
+                        && let Some(snap) = resp.widgets.iter().find(|w| w.plugin && w.id == plugin_id)
+                    {
+                        cards.push(self.render_central_snapshot_card(snap, resp, cx));
+                    }
+                }
+                _ => {}
+            }
+        }
 
         let grid = if cards.is_empty() {
             div()
@@ -488,13 +1081,12 @@ impl Hangar {
                 Input::new(input).appearance(false).small().flex_1().min_w_0()
             }))
             .when(voice_available, |el| {
+                let voice_tip = tr("central_quick_voice");
                 el.child(
-                    Button::new("central-quick-voice")
-                        .ghost()
-                        .xsmall()
-                        .flex_shrink_0()
-                        .icon(IconName::Mic)
-                        .tooltip(tr("central_quick_voice"))
+                    hud_button("central-quick-voice", Some(IconName::Mic), None, voice_live, true)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(voice_tip.clone()).build(window, cx)
+                        })
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_voice_panel(window, cx))),
                 )
             })
@@ -586,30 +1178,32 @@ impl Hangar {
             .items_center()
             .gap(px(6.))
             .child(
-                Button::new("central-toggle-motion")
-                    .outline()
-                    .small()
-                    .flex_shrink_0()
-                    .icon(if motion_paused { IconName::Play } else { IconName::Pause })
-                    .tooltip(pause_label)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut next = appearance::get();
-                        next.central_motion_paused = !next.central_motion_paused;
-                        this.apply_appearance(next, true, cx);
-                    })),
+                hud_button(
+                    "central-toggle-motion",
+                    Some(if motion_paused { IconName::Play } else { IconName::Pause }),
+                    None,
+                    motion_paused,
+                    false,
+                )
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(pause_label.clone()).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut next = appearance::get();
+                    next.central_motion_paused = !next.central_motion_paused;
+                    this.apply_appearance(next, true, cx);
+                })),
             )
             .child(
-                Button::new("central-widgets-toggle")
-                    .outline()
-                    .small()
-                    .flex_shrink_0()
-                    .icon(IconName::LayoutDashboard)
-                    .label(tr("central_widgets_btn"))
-                    .selected(self.central.catalog_open)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.central.catalog_open = !this.central.catalog_open;
-                        cx.notify();
-                    })),
+                hud_button(
+                    "central-widgets-toggle",
+                    Some(IconName::LayoutDashboard),
+                    Some(tr("central_widgets_btn")),
+                    self.central.catalog_open,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.central.catalog_open = !this.central.catalog_open;
+                    cx.notify();
+                })),
             );
 
         let logo = TunnelLogo::new("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
@@ -699,13 +1293,31 @@ impl Hangar {
     }
 
     fn render_central_catalog(&self, widgets: CentralWidgets, cx: &mut Context<Self>) -> AnyElement {
-        let items: [(&'static str, &str, &str, bool); 5] = [
-            ("quotas", "central_widget_quotas", "central_widget_quotas_hint", widgets.quotas),
-            ("machine", "central_widget_machine", "central_widget_machine_hint", widgets.machine),
-            ("usage", "central_widget_usage", "central_widget_usage_hint", widgets.usage),
-            ("fleet", "central_widget_fleet", "central_widget_fleet_hint", widgets.fleet),
-            ("scheduled", "central_widget_scheduled", "central_widget_scheduled_hint", widgets.scheduled),
-        ];
+        let hidden = self.current_hidden_widgets();
+        let plugin_snaps = self.central.remote_last_ok.as_ref().map(|r| r.widgets.as_slice()).unwrap_or(&[]);
+        let meta = |id: &str| -> Option<(String, String, String, bool)> {
+            match id {
+                "quotas" => Some((id.to_owned(), tr("central_widget_quotas"), tr("central_widget_quotas_hint"), widgets.quotas)),
+                "machine" => Some((id.to_owned(), tr("central_widget_machine"), tr("central_widget_machine_hint"), widgets.machine)),
+                "usage" => Some((id.to_owned(), tr("central_widget_usage"), tr("central_widget_usage_hint"), widgets.usage)),
+                "github-trending" => Some((id.to_owned(), tr("central_widget_github_trending"), tr("central_widget_github_trending_hint"), widgets.github_trending)),
+                "github-activity" => Some((id.to_owned(), tr("central_widget_github_activity"), tr("central_widget_github_activity_hint"), widgets.github_activity)),
+                "gitlab-activity" => Some((id.to_owned(), tr("central_widget_gitlab_activity"), tr("central_widget_gitlab_activity_hint"), widgets.gitlab_activity)),
+                "kubernetes" => Some((id.to_owned(), tr("central_widget_kubernetes"), tr("central_widget_kubernetes_hint"), widgets.kubernetes)),
+                "fleet" => Some((id.to_owned(), tr("central_widget_fleet"), tr("central_widget_fleet_hint"), widgets.fleet)),
+                "scheduled" => Some((id.to_owned(), tr("central_widget_scheduled"), tr("central_widget_scheduled_hint"), widgets.scheduled)),
+                plugin_id => plugin_snaps
+                    .iter()
+                    .find(|w| w.plugin && w.id == plugin_id)
+                    .map(|snap| {
+                        let visible = !hidden.iter().any(|h| h == plugin_id);
+                        (snap.id.clone(), snap.title.clone(), snap.source.clone(), visible)
+                    }),
+            }
+        };
+        let order = self.current_widget_order();
+        let items: Vec<_> = order.iter().filter_map(|id| meta(id)).collect();
+        let total = items.len();
         hud_card(None, false)
             .p(px(14.))
             .flex()
@@ -725,10 +1337,7 @@ impl Hangar {
                             .child(div().text_xs().text_color(theme::muted()).child(tr("central_widgets_intro"))),
                     )
                     .child(
-                        Button::new("central-catalog-close")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Close)
+                        hud_button("central-catalog-close", Some(IconName::Close), None, false, true)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.central.catalog_open = false;
                                 cx.notify();
@@ -740,13 +1349,18 @@ impl Hangar {
                     .flex()
                     .flex_wrap()
                     .gap(px(8.))
-                    .children(items.into_iter().map(|(id, title_key, hint_key, checked)| {
+                    .children(items.into_iter().enumerate().map(|(idx, (id, title, hint, checked))| {
+                        let up_tip = tr("central_move_up");
+                        let down_tip = tr("central_move_down");
+                        let id_up = id.clone();
+                        let id_dn = id.clone();
+                        let id_sw = id.clone();
                         div()
                             .flex_1()
-                            .min_w(px(230.))
+                            .min_w(px(260.))
                             .px(px(10.))
                             .py(px(8.))
-                            .rounded_md()
+                            .rounded(px(5.))
                             .bg(theme::inset())
                             .border_1()
                             .border_color(theme::border())
@@ -761,25 +1375,220 @@ impl Hangar {
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.))
-                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(tr(title_key)))
-                                    .child(div().text_size(px(11.)).text_color(theme::muted()).child(tr(hint_key))),
+                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title))
+                                    .child(div().text_size(px(11.)).text_color(theme::muted()).child(hint)),
                             )
                             .child(
-                                Switch::new(SharedString::from(format!("central-w-{id}")))
-                                    .checked(checked)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_central_widget(id, cx))),
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .when(idx > 0, |el| {
+                                        el.child(
+                                            hud_button(SharedString::from(format!("central-up-{id}")), Some(IconName::ChevronUp), None, false, true)
+                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(up_tip.clone()).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, _, cx| this.move_central_widget(&id_up, -1, cx))),
+                                        )
+                                    })
+                                    .when(idx + 1 < total, |el| {
+                                        el.child(
+                                            hud_button(SharedString::from(format!("central-dn-{id}")), Some(IconName::ChevronDown), None, false, true)
+                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(down_tip.clone()).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, _, cx| this.move_central_widget(&id_dn, 1, cx))),
+                                        )
+                                    })
+                                    .child(
+                                        Switch::new(SharedString::from(format!("central-w-{id}")))
+                                            .checked(checked)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_central_widget(&id_sw, cx))),
+                                    ),
                             )
                     })),
             )
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn render_central_remote_card(
+        &self,
+        id: &'static str,
+        fallback_title: &str,
+        fallback_source: &str,
+        resp: Option<&CentralWidgetsResponse>,
+        loading: bool,
+        error: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if let Some(resp) = resp
+            && let Some(snap) = resp.widgets.iter().find(|w| w.id == id)
+        {
+            return self.render_central_snapshot_card(snap, resp, cx);
+        }
+        let header = widget_header(fallback_title.to_owned(), fallback_source.to_owned(), None);
+        let body = if loading {
+            div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element()
+        } else if let Some(err) = error {
+            let msg = if self.central.remote_manual_error {
+                err.to_owned()
+            } else {
+                tr("central_widget_unavailable")
+            };
+            let color = if self.central.remote_manual_error { theme::warning() } else { theme::muted() };
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.))
+                .child(div().text_xs().text_color(color).child(msg))
+                .child(
+                    hud_button(SharedString::from(format!("central-retry-{id}")), Some(IconName::RefreshCw), Some(tr("retry")), false, true)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let ids = remote_widget_ids(appearance::get().central_widgets);
+                            this.load_central_remote(ids, true, true, cx);
+                        })),
+                )
+                .into_any_element()
+        } else if resp.is_some() {
+            div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(8.))
+                .child(div().text_xs().text_color(theme::muted()).child(tr("central_widget_unavailable")))
+                .child(
+                    hud_button(SharedString::from(format!("central-missing-retry-{id}")), Some(IconName::RefreshCw), Some(tr("retry")), false, true)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.refresh_central_widget(id.to_owned(), cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element()
+        };
+        widget_shell(false).child(header).child(body).into_any_element()
+    }
+
+    fn render_central_snapshot_card(
+        &self,
+        snap: &WidgetSnapshot,
+        resp: &CentralWidgetsResponse,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let refreshing = self.central.remote_refresh_seq.contains_key(&snap.id);
+        let age = blocks::fetched_age_label(snap.fetched_at);
+        let refresh_id = snap.id.clone();
+        let refresh_tip = tr("central_refresh_tip");
+
+        let mut controls = div().flex().items_center().gap(px(6.));
+        if snap.id == "github-trending" {
+            let daily = resp.trending_since != "weekly";
+            controls = controls
+                .child(
+                    hud_button("central-trending-daily", None, Some(tr("central_trending_daily")), daily, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_central_trending_since("daily", cx))),
+                )
+                .child(
+                    hud_button("central-trending-weekly", None, Some(tr("central_trending_weekly")), !daily, true)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_central_trending_since("weekly", cx))),
+                );
+        }
+        if let Some(age_text) = age {
+            controls = controls.child(
+                div()
+                    .font_family(theme::MONO)
+                    .text_size(px(9.5))
+                    .text_color(theme::faint())
+                    .whitespace_nowrap()
+                    .child(age_text),
+            );
+        }
+        controls = controls.child(
+            hud_button(
+                SharedString::from(format!("central-refresh-{}", snap.id)),
+                Some(IconName::RefreshCw),
+                None,
+                refreshing,
+                true,
+            )
+            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(refresh_tip.clone()).build(w, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.refresh_central_widget(refresh_id.clone(), cx))),
+        );
+
+        let header = widget_header_tagged(
+            snap.title.clone(),
+            snap.source.clone(),
+            snap.plugin,
+            Some(controls.into_any_element()),
+        );
+
+        let k8s_picker = (snap.id == "kubernetes").then(|| {
+            render_k8s_context_picker(&resp.k8s_contexts, &resp.k8s_selected, cx)
+        });
+
+        let manual_error = self.central.remote_manual_refresh_failed.contains(&snap.id);
+        let body = if let Some(fallback) = blocks::status_fallback(snap, manual_error) {
+            let retry_id = snap.id.clone();
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(fallback)
+                        .when(snap.status == WidgetStatus::Error, |el| {
+                            el.child(
+                                hud_button(
+                                    SharedString::from(format!("central-err-retry-{}", snap.id)),
+                                    Some(IconName::RefreshCw),
+                                    Some(tr("retry")),
+                                    false,
+                                    true,
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| this.refresh_central_widget(retry_id.clone(), cx))),
+                            )
+                        }),
+                )
+                .children(k8s_picker)
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .gap(px(10.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .children(blocks::render_blocks(snap, &snap.id))
+                        .when(manual_error, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::warning())
+                                    .child(tr("central_widget_refresh_failed")),
+                            )
+                        }),
+                )
+                .children(k8s_picker)
+                .into_any_element()
+        };
+
+        widget_shell(snap.plugin).child(header).child(body).into_any_element()
+    }
+
     fn render_central_quotas(&self, cx: &mut Context<Self>) -> AnyElement {
         let header = widget_header(tr("central_widget_quotas"), tr("central_source_native"), Some(
-            Button::new("central-quotas-open")
-                .ghost()
-                .xsmall()
-                .label(tr("central_quotas_manage"))
+            hud_button("central-quotas-open", None, Some(tr("central_quotas_manage")), false, true)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Accounts, window, cx)))
                 .into_any_element(),
         ));
@@ -788,13 +1597,11 @@ impl Hangar {
             CentralQuotasState::Error(err) => div()
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .items_start()
+                .gap(px(8.))
                 .child(div().text_xs().text_color(theme::warning()).child(err))
                 .child(
-                    Button::new("central-quotas-retry")
-                        .ghost()
-                        .xsmall()
-                        .label(tr("retry"))
+                    hud_button("central-quotas-retry", None, Some(tr("retry")), false, true)
                         .on_click(cx.listener(|this, _, _, cx| this.refresh_default_account(cx))),
                 )
                 .into_any_element(),
@@ -843,10 +1650,7 @@ impl Hangar {
 
     fn render_central_machine(&self, cx: &mut Context<Self>) -> AnyElement {
         let header = widget_header(tr("central_widget_machine"), tr("central_source_native"), Some(
-            Button::new("central-machine-open")
-                .ghost()
-                .xsmall()
-                .label(tr("central_machine_open"))
+            hud_button("central-machine-open", None, Some(tr("central_machine_open")), false, true)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Status, window, cx)))
                 .into_any_element(),
         ));
@@ -859,10 +1663,7 @@ impl Hangar {
                 .gap(px(8.))
                 .child(div().text_xs().text_color(theme::warning()).child(err))
                 .child(
-                    Button::new("central-machine-retry")
-                        .ghost()
-                        .xsmall()
-                        .label(tr("retry"))
+                    hud_button("central-machine-retry", None, Some(tr("retry")), false, true)
                         .on_click(cx.listener(|this, _, _, cx| this.status_retry(cx))),
                 )
                 .into_any_element(),
@@ -1071,10 +1872,7 @@ impl Hangar {
 
     fn render_central_usage(&self, spark_h: f32, cx: &mut Context<Self>) -> AnyElement {
         let header = widget_header(tr("central_widget_usage"), tr("central_source_native"), Some(
-            Button::new("central-usage-open")
-                .ghost()
-                .xsmall()
-                .label(tr("central_usage_open"))
+            hud_button("central-usage-open", None, Some(tr("central_usage_open")), false, true)
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_costs(window, cx)))
                 .into_any_element(),
         ));
@@ -1144,13 +1942,11 @@ impl Hangar {
                 Some(Err(err)) => div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.))
+                    .items_start()
+                    .gap(px(8.))
                     .child(div().text_xs().text_color(theme::warning()).child(err.clone()))
                     .child(
-                        Button::new("central-usage-retry")
-                            .ghost()
-                            .xsmall()
-                            .label(tr("retry"))
+                        hud_button("central-usage-retry", None, Some(tr("retry")), false, true)
                             .on_click(cx.listener(|this, _, _, cx| this.load_central_usage(cx))),
                     )
                     .into_any_element(),
@@ -1293,10 +2089,7 @@ impl Hangar {
 
     fn render_central_scheduled(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let header = widget_header(tr("central_widget_scheduled"), tr("central_source_native"), Some(
-            Button::new("central-sched-all")
-                .ghost()
-                .xsmall()
-                .label(tr("central_scheduled_open"))
+            hud_button("central-sched-all", None, Some(tr("central_scheduled_open")), false, true)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Scheduled, window, cx)))
                 .into_any_element(),
         ));
@@ -1312,11 +2105,7 @@ impl Hangar {
                 .gap(px(10.))
                 .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("central_scheduled_empty")))
                 .child(
-                    Button::new("central-sched-add-empty")
-                        .outline()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label(tr("central_scheduled_add"))
+                    hud_button("central-sched-add-empty", Some(IconName::Plus), Some(tr("central_scheduled_add")), false, false)
                         .on_click(cx.listener(|this, _, window, cx| this.open_central_schedule(window, cx))),
                 )
                 .into_any_element(),
@@ -1360,11 +2149,7 @@ impl Hangar {
                         })),
                 )
                 .child(
-                    Button::new("central-sched-add")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Plus)
-                        .label(tr("central_scheduled_add"))
+                    hud_button("central-sched-add", Some(IconName::Plus), Some(tr("central_scheduled_add")), false, true)
                         .on_click(cx.listener(|this, _, window, cx| this.open_central_schedule(window, cx))),
                 )
                 .into_any_element(),
@@ -1445,7 +2230,91 @@ fn hud_tag(label: String, accent: bool) -> Div {
         .child(label)
 }
 
+fn remote_widget_ids(widgets: CentralWidgets) -> Vec<String> {
+    let mut ids = Vec::with_capacity(5);
+    if widgets.github_trending { ids.push("github-trending".to_owned()); }
+    if widgets.github_activity { ids.push("github-activity".to_owned()); }
+    if widgets.gitlab_activity { ids.push("gitlab-activity".to_owned()); }
+    if widgets.kubernetes { ids.push("kubernetes".to_owned()); }
+    ids.push("connectors".to_owned());
+    ids
+}
+
+fn merge_widget_order(saved: &[String], available: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(available.len());
+    for id in saved {
+        if available.contains(id) && !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    for id in available {
+        if !out.contains(id) {
+            out.push(id.clone());
+        }
+    }
+    out
+}
+
+fn render_k8s_context_picker(
+    contexts: &[K8sContextOption],
+    selected: &[String],
+    cx: &mut Context<Hangar>,
+) -> Div {
+    div()
+        .pt(px(8.))
+        .border_t_1()
+        .border_color(theme::border())
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(
+            div()
+                .font_family(theme::MONO)
+                .text_size(px(9.5))
+                .text_color(theme::faint())
+                .child(tr("central_k8s_pick").to_uppercase()),
+        )
+        .map(|el| {
+            // Inclui contextos selecionados anteriormente mesmo se foram removidos do kubeconfig,
+            // permitindo desmarcá-los para liberar a vaga.
+            let mut names: Vec<String> = contexts.iter().map(|c| c.name.clone()).collect();
+            for sel in selected {
+                if !names.contains(sel) {
+                    names.push(sel.clone());
+                }
+            }
+            if names.is_empty() {
+                el.child(div().text_xs().text_color(theme::muted()).child(tr("central_k8s_no_contexts")))
+            } else {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.))
+                        .children(names.into_iter().enumerate().map(|(idx, name)| {
+                            let active = selected.iter().any(|s| s == &name);
+                            let click_name = name.clone();
+                            hud_button(
+                                SharedString::from(format!("central-k8s-ctx-{idx}")),
+                                None,
+                                Some(name),
+                                active,
+                                true,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_central_k8s_context(click_name.clone(), cx);
+                            }))
+                        })),
+                )
+            }
+        })
+}
+
 fn widget_header(title: String, source: String, trailing: Option<AnyElement>) -> Div {
+    widget_header_tagged(title, source, false, trailing)
+}
+
+fn widget_header_tagged(title: String, source: String, accent_tag: bool, trailing: Option<AnyElement>) -> Div {
     div()
         .pb(px(6.))
         .border_b_1()
@@ -1471,7 +2340,7 @@ fn widget_header(title: String, source: String, trailing: Option<AnyElement>) ->
                 .items_center()
                 .gap(px(6.))
                 .children(trailing)
-                .child(hud_tag(source, false)),
+                .child(hud_tag(source, accent_tag)),
         )
 }
 
@@ -1565,7 +2434,7 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::{WeekUsage, balanced_row_sizes};
+    use super::{DEFAULT_WIDGET_ORDER, WeekUsage, balanced_row_sizes, merge_widget_order};
     use serde_json::json;
 
     #[test]
@@ -1580,6 +2449,24 @@ mod tests {
     }
 
     #[test]
+    fn merge_widget_order_preserves_custom_and_external_widgets() {
+        let mut available: Vec<String> = DEFAULT_WIDGET_ORDER.iter().map(|&s| s.to_owned()).collect();
+        available.push("connector:notes:recent".to_owned());
+        let saved = vec![
+            "connector:notes:recent".to_owned(),
+            "kubernetes".to_owned(),
+            "unknown".to_owned(),
+            "quotas".to_owned(),
+            "kubernetes".to_owned(),
+        ];
+        let merged = merge_widget_order(&saved, &available);
+        assert_eq!(merged[0], "connector:notes:recent");
+        assert_eq!(merged[1], "kubernetes");
+        assert_eq!(merged[2], "quotas");
+        assert_eq!(merged.len(), available.len());
+    }
+
+    #[test]
     fn week_usage_rejects_unapplied_period() {
         let payload = json!({
             "applied": { "period": "all" },
@@ -1587,5 +2474,28 @@ mod tests {
             "by_day": []
         });
         assert!(WeekUsage::parse(payload).is_err());
+    }
+
+    #[test]
+    fn empty_ready_snapshot_and_empty_plugin_list_have_no_visible_content() {
+        use hangar_api::central::{WidgetBlock, WidgetTone};
+        assert!(!super::blocks::has_visible_content(&[]));
+        assert!(!super::blocks::has_visible_content(&[
+            WidgetBlock::List { items: Vec::new() },
+            WidgetBlock::Meters { items: Vec::new() },
+            WidgetBlock::StatusGrid { items: Vec::new() },
+        ]));
+        assert!(super::blocks::has_visible_content(&[WidgetBlock::Notice {
+            text: "ok".into(),
+            tone: WidgetTone::Neutral,
+        }]));
+        let spark = |secondary: Option<&str>| WidgetBlock::MetricSpark {
+            value: String::new(),
+            secondary: secondary.map(str::to_owned),
+            series: Vec::new(),
+            footer: Vec::new(),
+        };
+        assert!(super::blocks::has_visible_content(&[spark(Some("Saudável"))]));
+        assert!(!super::blocks::has_visible_content(&[spark(Some("  ")), spark(None)]));
     }
 }

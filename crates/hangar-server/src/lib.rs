@@ -6,6 +6,7 @@ mod projects_routes;
 pub mod accounts;
 pub mod auto_continue;
 mod auxiliary;
+pub mod central;
 pub mod archive_history;
 pub mod archive_list;
 pub mod artifacts;

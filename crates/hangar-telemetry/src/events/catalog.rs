@@ -231,7 +231,8 @@ pub const WARN_CODES: &[&str] = &[
     "baton_history_unavailable", "baton_hook_noise", "baton_pair_unreadable", "baton_rewrite_failed",
     "baton_rewrite_short", "baton_rewrite_unavailable", "baton_section_failed", "baton_write_failed",
     "boot_version_failed", "boot_version_git_failed", "browser_login_lookup_failed", "browser_sidecar_unreadable",
-    "cancelled", "cano_breakaway_refused", "cano_saiu_antes_de_escutar", "citations_needle_pattern_failed",
+    "cancelled", "cano_breakaway_refused", "cano_saiu_antes_de_escutar", "central_k8s_output_unreadable", "central_k8s_unreachable",
+    "citations_needle_pattern_failed",
     "citations_transcript_read_failed", "citations_transcript_unreadable", "claude_commands_cache_invalid",
     "claude_commands_cache_unreadable", "claude_commands_cli_unavailable", "claude_commands_cwd_unavailable",
     "claude_commands_directory_unreadable", "claude_commands_environ_unreadable",
@@ -400,7 +401,7 @@ pub const WARN_CODES: &[&str] = &[
 pub const WARN_MODULES: &[&str] = &[
     "account_catalog", "accounts", "agent_hooks", "agy_live", "antigravity", "api", "archive_history",
     "archive_list", "archive_resume", "artifacts", "auth", "auto_continue", "auxiliary", "boot", "boot_version",
-    "browser_host", "cano", "claude_customizations", "claude_defaults", "claude_engine", "claude_p", "claude_statusline", "cli_probe",
+    "browser_host", "cano", "central", "claude_customizations", "claude_defaults", "claude_engine", "claude_p", "claude_statusline", "cli_probe",
     "cliproxy_config", "cliproxy_setup", "codex", "codex_account_sync", "codex_instructions", "codex_setup",
     "codex_transfer", "codex_tui", "command_capture", "commands", "computer_control", "computer_control_install",
     "computer_control_setup", "config", "config_bundle", "config_sync", "connect", "connect_client", "connectors",

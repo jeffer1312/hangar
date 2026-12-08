@@ -1928,6 +1928,7 @@ dependencies = [
  "chrono",
  "form_urlencoded",
  "futures-util",
+ "hangar-api",
  "hangar-core",
  "hangar-mission",
  "hangar-ticket-actions",

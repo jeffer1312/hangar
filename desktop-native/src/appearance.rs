@@ -237,6 +237,10 @@ pub struct CentralWidgets {
     pub usage: bool,
     pub fleet: bool,
     pub scheduled: bool,
+    pub github_trending: bool,
+    pub github_activity: bool,
+    pub gitlab_activity: bool,
+    pub kubernetes: bool,
 }
 
 const CENTRAL_WIDGETS_DEFAULT: CentralWidgets = CentralWidgets {
@@ -245,6 +249,10 @@ const CENTRAL_WIDGETS_DEFAULT: CentralWidgets = CentralWidgets {
     usage: true,
     fleet: true,
     scheduled: true,
+    github_trending: true,
+    github_activity: true,
+    gitlab_activity: true,
+    kubernetes: true,
 };
 
 impl Default for CentralWidgets {
