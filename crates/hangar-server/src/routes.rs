@@ -536,8 +536,12 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _auto_continue: Vec<crate::AbortOnDrop> = crate::auto_continue::spawn(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
     let _limit_switch = crate::session_write::limit_switch::spawn(state.clone()).map(crate::AbortOnDrop);
     // A varredura só revoga com ausência confirmada (ver `life::sweep`); o túnel religa já.
-    let _share_sweep = state.share.clone().map(|share| crate::AbortOnDrop(tokio::spawn(
-        crate::share::owner_routes::sweep_loop(share, crate::share::owner_routes::SWEEP_EVERY))));
+    let _share_sweep = state.share.clone().map(|share| {
+        let app = state.clone();
+        crate::AbortOnDrop(tokio::spawn(
+            crate::share::owner_routes::sweep_loop(app, share, crate::share::owner_routes::SWEEP_EVERY),
+        ))
+    });
             std::future::pending::<()>().await;
         }
     }));

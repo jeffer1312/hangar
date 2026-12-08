@@ -789,6 +789,26 @@ async fn decline_session_invite(State(st): St, Path(id): Path<String>) -> Respon
     }
 }
 
+/// Quando um convite de par da empresa já havia sido resgatado, desvincula o endereço dos grupos
+/// antes de remover de `external_pairs.json`, avisa o outro lado em segundo plano e sincroniza o
+/// túnel.
+async fn cleanup_revoked_pair(st: &OrgState, pair: &PairState, share_id: &str) {
+    if let Err(error) = crate::share::pair_routes::cleanup_revoked_pair(
+        &st.app,
+        &pair.owner.share,
+        pair.remote.clone(),
+        share_id,
+    ).await {
+        tracing::warn!(
+            code = "external_pair_prune_failed",
+            share_id = %share_id,
+            %error,
+            "empresa: limpeza completa do par externo revogado falhou; próxima varredura tentará de novo"
+        );
+    }
+    crate::share::owner_routes::sync_tunnel(&pair.owner.share).await;
+}
+
 /// Revoga apenas o vínculo local na porta 8766 desta máquina (usado pelo app quando o cancelamento parte de outra máquina).
 async fn revoke_local_session_invite(State(st): St, Path(id): Path<String>) -> Response {
     match st.local_shares.lookup(&id) {
@@ -802,6 +822,7 @@ async fn revoke_local_session_invite(State(st): St, Path(id): Path<String>) -> R
             if let Err(err) = pair.owner.share.store.revoke(&share_id) {
                 return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao revogar convite local: {err}"));
             }
+            cleanup_revoked_pair(&st, pair, &share_id).await;
             if let Err(err) = st.local_shares.mark_revoked(&id) {
                 return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao registrar revogação local: {err}"));
             }
@@ -821,6 +842,7 @@ async fn cancel_session_invite(State(st): St, Path(id): Path<String>) -> Respons
             if let Err(err) = pair.owner.share.store.revoke(&share_id) {
                 return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao revogar convite local: {err}"));
             }
+            cleanup_revoked_pair(&st, pair, &share_id).await;
             if let Err(err) = st.local_shares.mark_revoked(&id) {
                 return detail(StatusCode::INTERNAL_SERVER_ERROR, "erro_org_gravar_compartilhamento", &format!("falha ao registrar revogação local: {err}"));
             }

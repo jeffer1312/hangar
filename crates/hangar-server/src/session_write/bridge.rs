@@ -275,7 +275,19 @@ async fn after_close(st: &Arc<AppState>, name: &str) -> Vec<Value> {
     if let Some(share) = st.share.clone() {
         match share.store.revoke_session(name, None) {
             Ok(0) => {}
-            Ok(_) => crate::share::owner_routes::sync_tunnel(&share).await,
+            Ok(_) => {
+                if let Err(error) = crate::share::pair_routes::prune_revoked_pairs(
+                    st,
+                    &share,
+                    Arc::new(crate::share::pair_routes::Direct),
+                ).await {
+                    tracing::error!(session = %name, code = "share_pairs_cleanup_failed", "pares externos revogados não foram limpos: {error}");
+                    st.diag.report("rust.close_failed", name, "share_pairs_cleanup_failed", "os pares externos revogados da sessão encerrada não foram limpos");
+                    warnings.push(json!({"code": "erro_convite_nao_acompanhou", "params": {"codigo": "share_pairs_cleanup_failed"},
+                        "msg": "o par externo desta sessão não acompanhou a mudança (share_pairs_cleanup_failed)"}));
+                }
+                crate::share::owner_routes::sync_tunnel(&share).await;
+            }
             Err(error) => {
                 tracing::error!(session = %name, code = "share_store_failed", "convites da sessão encerrada não revogados: {error}");
                 st.diag.report("rust.close_failed", name, "share_store_failed", "os convites da sessão encerrada não foram revogados");
@@ -377,7 +389,16 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
         if let Some(groups)=st.groups.clone(){warnings.extend(leave_warnings(&st,&groups,&name,"other_session_closed").await);}
         if runtime.other_cleanup_allowed(&life).await? {crate::groups::link_orphans::closed(&st,&name).await;}
         if runtime.other_cleanup_allowed(&life).await? && let Some(share)=st.share.clone() {
-            match share.store.revoke_session(&name,None) {Ok(0)=>{},Ok(_)=>crate::share::owner_routes::sync_tunnel(&share).await,Err(_)=>warnings.push(json!({"code":"other_share_cleanup_failed"}))}
+            match share.store.revoke_session(&name,None) {
+                Ok(0)=>{},
+                Ok(_)=>{
+                    if crate::share::pair_routes::prune_revoked_pairs(&st,&share,Arc::new(crate::share::pair_routes::Direct)).await.is_err() {
+                        warnings.push(json!({"code":"other_share_pairs_cleanup_failed"}));
+                    }
+                    crate::share::owner_routes::sync_tunnel(&share).await;
+                },
+                Err(_)=>warnings.push(json!({"code":"other_share_cleanup_failed"}))
+            }
         }
         if runtime.other_cleanup_allowed(&life).await? {if crate::loops::store(&st).forget(&name).is_err(){warnings.push(json!({"code":"other_loop_cleanup_failed"}));}}
         if runtime.other_cleanup_allowed(&life).await? {
