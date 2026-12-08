@@ -25,7 +25,7 @@ const ENTRIES: &[HelpEntry] = &[
   - Sem `servidor::nome` nem `machine`, o servidor escolhe a máquina (mesma pasta e trabalho não publicado ficam aqui; regras do dono e carga decidem o resto). `machine` com o id traduz a pasta para o mesmo projeto lá.
   - A resposta devolve `placement` (`server`, `reason`, `text`) e `target`: use `target` (não `nome`) em `send`, `close_session` e `interrupt`. Se vier `placement_ask`, mostre a sugestão ao usuário e chame novamente com a `machine` escolhida.
 - **Herança nesta máquina:**
-  - `model`, `effort` e `permission_mode` omitidos seguem o padrão salvo no servidor; sem padrão salvo, `permission_mode` herda de quem chama (`plan` herda o modo base). Passe `inherit: true` para forçar a herança do modo mesmo com padrão salvo, ou `inherit: false` para não herdar nada.
+  - `model`, `effort` e `permissao` omitidos seguem o padrão salvo no servidor; sem padrão salvo, `permissao` herda de quem chama (`plan` herda o modo base). Passe `inherit: true` para forçar a herança do modo mesmo com padrão salvo, ou `inherit: false` para não herdar nada.
   - `conta` (claude/pi/omp; Claude escolhe a de mais folga por hora até o reset semanal) e `headless` (claude/codex/antigravity) herdam quando omitidos; parâmetro explícito vence (`headless: false` força terminal).
   - **Cota >= 95%:** conta herdada ou passada em `conta`/`codex_account` com >= 95% de uso troca automaticamente para outra com folga, salvo `forcar_conta: true` (que exige `conta`/`codex_account` explícitos). Confira `config_dir` e `account_source` (`inherited`, `explicit` ou `quota`) na resposta. Para preparar conta nova, use `hangar-send --new --conta <nome>`.
 - **Opções específicas:**
@@ -183,7 +183,7 @@ const ENTRIES: &[HelpEntry] = &[
 - **Ações:** `list` (tarefas com `id`, `revision`, hora e fuso do servidor), `create`, `update`, `enable`, `disable`, `delete`, `run` (executa agora; resultado aparece em `last_status`/`last_error` no `list`).
 - **`create`:** `task = {name, prompt, schedule, target?, enabled?}`. Sem `target`, envia para esta sessão. Use `request_id` para evitar duplicação em retentativas.
 - **`schedule`:** `{"kind":"once","at":"<RFC3339 com fuso>"}` | `{"kind":"weekly","time":"HH:MM","weekdays":[0..6]}` (`0` = domingo) | `{"kind":"interval","minutes":N}`.
-- **`target`:** `{"kind":"session","name":"..."}` | `{"kind":"new","launch":{"cwd":"...","provider?":"...","model?":"..."},"worktree":false}`.
+- **`target`:** `{"kind":"session","name":"..."}` | `{"kind":"new","launch":{"cwd":"...","provider":"...","model":"..."},"worktree":false}` (`provider` e `model` são opcionais em `launch`).
 - **Concorrência:** `update` (`id`, `revision` e apenas os campos alterados em `task`), `enable`, `disable` e `delete` exigem `revision` atual; em `scheduled_revision_conflict`, releia com `list`."#,
     },
     HelpEntry {
@@ -224,7 +224,7 @@ pub(crate) fn index() -> String {
 pub(crate) fn lookup(topic: Option<&str>) -> String {
     let raw = topic.map(str::trim).unwrap_or("");
     let needle = raw.to_lowercase();
-    if needle.is_empty() || matches!(needle.as_str(), "list" | "index" | "all") {
+    if needle.is_empty() || matches!(needle.as_str(), "list" | "index" | "all" | "hangar_help") {
         return index();
     }
     if let Some(entry) = ENTRIES.iter().find(|e| {
@@ -274,6 +274,7 @@ mod tests {
         assert!(lookup(Some("tema")).starts_with("# theme"), "consulta 'tema' deve achar theme");
         assert!(lookup(Some("MÁQUINAS")).starts_with("# Frota"), "consulta maiúscula acentuada 'MÁQUINAS' deve achar fleet");
         assert!(lookup(Some("empresa")).starts_with("# Hangar Connect"), "consulta 'empresa' deve achar webhooks/connect");
+        assert_eq!(lookup(Some("hangar_help")), idx, "hangar_help deve devolver o índice");
         assert!(lookup(Some("inexistente_xyz")).contains("não encontrado"));
     }
 }
