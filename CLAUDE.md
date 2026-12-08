@@ -731,7 +731,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   DNS público e a página do Funnel ou do Connect igual à de `127.0.0.1:8766`; não abriu, revoga e responde 409
   `share_reach_failed` com a etapa. Nativo e PWA não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](docs/decisoes/plataforma.md#link-de-convite-só-aparece-conferido-de-fora).
 - **Par externo: o token de entrada é a raiz `Share` de `kind: "pair"`, o de saída mora
-  em `external_pairs.json`; os dois arquivos são só do Rust.** O Python pede por
+  em `external_pairs.json`; os dois arquivos são só do Rust.** A pessoa da empresa mora no registro do
+  convite (`shares.json`, campo `person`) e sai com ele
+  ([contrato](docs/decisoes/plataforma.md#pessoa-da-empresa-no-par-e-no-convite-07122026)). O Python pede por
   `/__hangar_server/share` (fechar, renomear, trocar de modo). Só endereço `https://*.ts.net:8443` ou
   `https://<máquina>--guest.<conta>.hangar.dev.br`, sem porta (`<máquina>.<conta>` é a porta do dono e
   recebe recusa, porque o link de par leva o token desta máquina); quem assina o recado é o token
@@ -892,7 +894,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
 - **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
   mostra só pessoas (`account`, `display_name`, `role`, `online`/`offline`), nunca máquinas nem
-  sessões antes do convite. Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` ficam em
+  sessões antes do convite. A foto vai junto (`avatar_url`/`avatar_version`); a miniatura sai por
+  `GET /api/orgs/{slug}/members/{account}/avatar`, só para quem é da mesma empresa; o perfil só traz
+  `avatar_version` quando o Connect aceita foto, e sem ele os clientes não oferecem enviar. Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` ficam em
   `crates/hangar-server/src/orgs/mod.rs` sob `owner_only` (fora da `8766`); regras puras em
   `crates/hangar-org`. Agentes (`org_members` / `org_pair_request`, `--empresa` / `--pedir-par`)
   são bloqueados em sessão compartilhada (`shared_guard::ORGS`), só podem pedir par em nível `view`

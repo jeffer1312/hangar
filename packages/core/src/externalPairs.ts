@@ -4,7 +4,7 @@ import * as m from './paraglide/messages';
 import { setPairAccess } from './api';
 import type { Server } from './servers';
 import type { ServerBucket } from './sessions';
-import type { AggSession, PairExternal, PairLevel, SessionInfo } from './types';
+import type { AggSession, PairExternal, PairLevel, PairPerson, SessionInfo } from './types';
 
 /** Item de `GET /api/external-pairs`; `level_given` é o que eu dei (ausente em servidor antigo). */
 export interface ExternalPair { local_session: string; alias: string; owner: string; session: string; address: string; token: string; level_given?: PairLevel }
@@ -51,6 +51,35 @@ export function pairExternals(s: PairFields): PairExternal[] {
   if (!o) return [];
   return [{ alias: o.alias, owner: o.owner, session: o.session, address: o.address ?? '',
     level: o.level === 'full' ? 'full' : 'view', pending: o.pending === true }];
+}
+
+/** Nome da pessoa da empresa: o de exibição, senão a conta. */
+export function personName(p: { account: string; display_name?: string | null | undefined }): string {
+  return p.display_name?.trim() || p.account;
+}
+
+/** O nome no selo do par: a pessoa da empresa, senão o de sempre (quem deu a sessão). */
+export function pairShownName(p: PairExternal): string {
+  return p.person ? personName(p.person) : p.owner;
+}
+
+/** Como o cabeçalho mostra os pares: com dois ou mais pares da empresa, um selo só (`people`) com as fotos lado a lado
+ * e a lista inteira ao tocar; os outros seguem um selo por par (`single`). */
+export function pairChipGroups(pairs: readonly PairExternal[]): { people: PairExternal[]; single: PairExternal[] } {
+  const people = pairs.filter((p) => p.person);
+  return people.length >= 2 ? { people, single: pairs.filter((p) => !p.person) } : { people: [], single: [...pairs] };
+}
+
+/** As pessoas distintas (pela conta), na ordem dos pares: uma foto por pessoa no selo. */
+export function distinctPeople(pairs: readonly PairExternal[]): PairPerson[] {
+  const seen = new Set<string>();
+  const out: PairPerson[] = [];
+  for (const p of pairs) {
+    if (!p.person || seen.has(p.person.account)) continue;
+    seen.add(p.person.account);
+    out.push(p.person);
+  }
+  return out;
 }
 
 /** Tira a sessão de fora da entrada de convite e a põe no grupo local, no servidor do grupo.

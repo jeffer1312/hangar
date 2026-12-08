@@ -29,6 +29,7 @@ import { notify } from '../../ui/notify';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { formatMemberLabel, isConnectUnlinkedError, orgErrorText } from './helpers';
 import { CompanyInvitesButton, useCompanyInvites } from './CompanyInvitesBanner';
+import { OrgPhoto } from './OrgPhoto';
 
 export { CompanyInvitesButton, useCompanyInvites };
 
@@ -426,12 +427,7 @@ export function CompanyInvitesSheet() {
 
         {responding ? (
           <>
-            <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>
-              {m.company_inbox_from({
-                who: formatMemberLabel(responding.from_account, responding.from_display_name),
-                org: responding.org_name || responding.org_slug,
-              })}
-            </Text>
+            <InviteFrom invite={responding} server={sourceServer} />
             {responding.note ? <Text style={[styles.body, { color: theme.tokens.text.primary }]}>{responding.note}</Text> : null}
             <View style={styles.rowBtns}>
               <Pressable
@@ -549,12 +545,7 @@ export function CompanyInvitesSheet() {
                     <Text style={[styles.cardTitle, { color: theme.tokens.text.primary }]}>
                       {isPair ? m.company_inbox_kind_pair() : m.company_inbox_kind_share()}
                     </Text>
-                    <Text style={[styles.hint, { color: theme.tokens.text.secondary }]}>
-                      {m.company_inbox_from({
-                        who: formatMemberLabel(inv.from_account, inv.from_display_name),
-                        org: inv.org_name || inv.org_slug,
-                      })}
-                    </Text>
+                    <InviteFrom invite={inv} server={sourceServer} />
                     {inv.session_name ? <Text style={[styles.mono, { color: theme.tokens.text.primary }]}>{inv.session_name}</Text> : null}
                     {inv.note ? <Text style={[styles.body, { color: theme.tokens.text.primary }]}>{inv.note}</Text> : null}
                     <View style={styles.rowBtns}>
@@ -633,6 +624,30 @@ export function CompanyInvitesSheet() {
   );
 }
 
+/** Quem mandou o convite: a foto e "de <pessoa> em <empresa>". */
+function InviteFrom({ invite, server }: { invite: OrgSessionInvite; server: Server | null | undefined }) {
+  const { theme } = useUnistyles();
+  return (
+    <View style={styles.fromRow}>
+      <OrgPhoto
+        server={server}
+        slug={invite.org_slug}
+        account={invite.from_account}
+        displayName={invite.from_display_name}
+        avatarUrl={invite.from_avatar_url}
+        avatarVersion={invite.from_avatar_version}
+        size={28}
+      />
+      <Text style={[styles.hint, styles.flex1, { color: theme.tokens.text.secondary }]}>
+        {m.company_inbox_from({
+          who: formatMemberLabel(invite.from_account, invite.from_display_name),
+          org: invite.org_name || invite.org_slug,
+        })}
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   sheetInner: { padding: theme.base.space[4], gap: theme.base.space[3] },
   sheetTitle: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
@@ -651,6 +666,7 @@ const styles = StyleSheet.create((theme) => ({
   input: { minHeight: 44, borderWidth: 1, borderRadius: theme.base.radius.md, paddingHorizontal: theme.base.space[3], fontSize: theme.base.text.sm },
   sentRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[1.5], borderBottomWidth: StyleSheet.hairlineWidth },
   flex1: { flex: 1 },
+  fromRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   loadingRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   cancelTap: { minHeight: 44, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
 }));

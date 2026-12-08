@@ -20,7 +20,7 @@ export const fromPastedFile = (file: PastedFile): PickedAttachment => {
   return { uri: file.uri, name: file.fileName, mime, kind: mime.startsWith('image/') ? 'image' : 'file', size: file.fileSize };
 };
 
-const isDenied = (e: unknown) => {
+export const isDenied = (e: unknown) => {
   const code = (e as { code?: string } | null)?.code;
   return code === 'ERR_USER_REJECTED_PERMISSIONS' || (e instanceof Error && /permission/i.test(e.message));
 };

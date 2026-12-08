@@ -3,6 +3,7 @@
 use super::*;
 use super::device::Remote;
 use crate::api::{PairLevel, ShareCreated, ShareEntry, ShareFailure, SharePrereqs};
+use super::org_photo::{self, Person};
 use crate::api::orgs::{OrgInviteSent, OrgSummary, org_failure_text};
 
 const WATCH_EVERY: Duration = Duration::from_secs(3);
@@ -362,12 +363,19 @@ impl ShareDialog {
         } else if colleagues.is_empty() {
             box_el = box_el.child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_share_no_colleagues", &[])));
         } else {
-            box_el = box_el.child(div().flex().flex_wrap().gap_1().children(colleagues.into_iter().enumerate().map(|(i, m)| {
+            let photos: Vec<_> = colleagues.iter()
+                .map(|m| org_photo::photo(&self.api, &self.runtime, Person::member(&org.slug, m), cx))
+                .collect();
+            box_el = box_el.child(div().flex().flex_wrap().gap_1().children(colleagues.into_iter().zip(photos).enumerate().map(|(i, (m, photo))| {
                 let account = m.account.clone();
                 let picked = self.org_selected_member.as_deref() == Some(account.as_str());
                 let status = if m.online { "● " } else { "○ " };
+                let text = format!("{status}{}", m.label());
+                // A foto vem antes do nome; o rótulo acessível continua sendo o texto.
                 Button::new(("org-share-member", i)).small().when(picked, |b| b.primary())
-                    .label(format!("{status}{}", m.label())).disabled(self.org_sending)
+                    .accessibility_label(text.clone()).disabled(self.org_sending)
+                    .child(org_photo::person_photo(photo, Person::member(&org.slug, m).shown_name(), 18.))
+                    .child(div().min_w_0().whitespace_nowrap().text_ellipsis().child(text))
                     .on_click(cx.listener(move |d, _, _, cx| { d.org_selected_member = Some(account.clone()); cx.notify(); }))
             })));
             if self.org_tab_pair {

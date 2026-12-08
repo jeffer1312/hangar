@@ -1,6 +1,7 @@
 // Compartilhar sessão: o link do convite, o resgate e a lista de rotas que um servidor de convite
 // atende fora das rotas da sessão. O backend do dono tem a MESMA lista — as duas mudam juntas.
 import * as m from './paraglide/messages';
+import type { PairPerson } from './types';
 
 export interface ShareInfo {
   id: string;
@@ -9,6 +10,8 @@ export interface ShareInfo {
   redeemed_at: number | null;
   expires_at: number;
   pending: boolean;
+  // Quem recebeu o convite pela empresa; ausente = convite por link.
+  person?: PairPerson | null;
 }
 export interface ShareCreated { id: string; link: string; expires_at: number }
 export interface InviteRedeemResult { token: string; session: string; owner: string; address: string }

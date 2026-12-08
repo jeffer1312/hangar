@@ -59,6 +59,27 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   aberta de qualquer máquina própria ou abertura de nova sessão local (`open_local_for_owner` recusa
   `machine` remota ou `"auto"`).
 
+## Pessoa da empresa no par e no convite (07/12/2026)
+
+- **Regra.** A pessoa da empresa (`account`, `display_name`, `org_slug`) é o campo opcional `person` do registro
+  `Share` (`hangar_core::guest`, gravado no `shares.json`), com `skip_serializing_if` como o `level`. Quem
+  convida grava no convite que cria; quem aceita, no registro do par que cria (`create_redeemed_with_person`).
+  Cada um nasce com a pessoa numa gravação só. A lista do dono leva a pessoa em `PairExternal.person`, lida do
+  registro da raiz do par na loja em memória, e o `GET /api/sessions/{name}/share` em `person` de cada convite;
+  sem pessoa, o campo não vai. A foto não entra: o cliente a tira da lista de membros.
+- **Por quê no `Share`.** A pessoa vive e morre com o registro: revogar, desfazer o par, encerrar a sessão e a
+  varredura já cuidam dele, sem segunda loja, poda nem trava entre arquivos. Registro revogado não mostra
+  pessoa (`ShareStore::person`) nem aceita outra (`set_person`).
+- **Volta de versão.** `Share` não tem `deny_unknown_fields`: a versão anterior lê o `shares.json` e ignora
+  `person`. O `external_pairs.json` fica intocado porque `ExternalPair` recusa campo desconhecido, e com a
+  pessoa dentro uma volta de versão deixaria o arquivo ilegível e o dono sem os pares.
+- **Envio.** O convite nasce com a conta e a empresa, nome vazio. A consulta de membros corre junto com a
+  criação (`tokio::join!`) e, quando traz o nome, o `set_person` o grava; consulta que falha deixa só a conta,
+  e o cliente a mostra no lugar do nome. O aceite já sabe o nome (`from_display_name` do convite) e o grava na
+  criação.
+- **Tipo.** `PairPerson` fica no `hangar-api` (crate folha que o nativo usa); o `hangar-core` depende dele para
+  o campo, sem ciclo, porque o `hangar-api` só depende de `serde`.
+
 ## Etiqueta do grupo (30/11/2026)
 
 - **Regra.** A etiqueta do grupo (`GroupTag { label, color }`: texto de até 12 caracteres Unicode, sem controle, e

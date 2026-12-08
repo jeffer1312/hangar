@@ -10,9 +10,13 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use hangar_connect::state::{machine_session, service_client};
-use hangar_connect_client::{AccountSession, Code, ConnectClient, Error as ConnectClientError, NewOrgSessionInvite, ReqwestTransport};
+use hangar_api::session::PairPerson;
+use hangar_connect_client::{
+    AccountSession, Code, ConnectClient, Error as ConnectClientError, NewOrgSessionInvite, OrgMembersResponse, OrgProfilePatch,
+    ReqwestTransport,
+};
 use hangar_org::{
     InviteLevel, ORG_INVITE_TTL_SECS, OrgValidationError, normalize_display_name, normalize_join_code,
     normalize_note, normalize_org_name, normalize_slug, resolve_agent_pair_level,
@@ -32,6 +36,8 @@ use crate::share::pair_routes::{
 use crate::share::store::{Kind, ShareStore};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// O mesmo teto de corpo do Connect para a foto (imagem de 64 KiB em base64 mais o JSON).
+const AVATAR_BODY_MAX: usize = 96 * 1024;
 
 type St = State<Arc<OrgState>>;
 
@@ -79,9 +85,20 @@ pub struct OrgState {
     local_shares: Arc<LocalShareStore>,
 }
 
+/// Campo ausente mantém o valor no Connect; `null` apaga. Os dois chegam distintos: ausente fica `None`
+/// pelo `default`, presente passa por [`crate::tags::present`] e vira `Some`.
 #[derive(Deserialize)]
 struct ProfilePutBody {
-    display_name: Option<String>,
+    #[serde(default, deserialize_with = "crate::tags::present")]
+    display_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::tags::present")]
+    avatar_url: Option<Option<String>>,
+}
+
+#[derive(Deserialize)]
+struct AvatarPutBody {
+    content_type: String,
+    data_base64: String,
 }
 
 #[derive(Deserialize)]
@@ -280,10 +297,12 @@ fn prune_revoked(revoked: &mut BTreeMap<String, u64>, now: u64) {
 pub fn router(state: Arc<OrgState>) -> Router {
     Router::new()
         .route("/api/orgs/profile", get(profile_get).put(profile_put))
+        .route("/api/orgs/profile/avatar", put(avatar_put).delete(avatar_delete))
         .route("/api/orgs", get(list_orgs).post(create_org))
         .route("/api/orgs/join", post(join_org))
         .route("/api/orgs/{slug}/members", get(list_members))
         .route("/api/orgs/{slug}/members/{account}", patch(update_member_role).delete(remove_member))
+        .route("/api/orgs/{slug}/members/{account}/avatar", get(member_avatar))
         .route("/api/orgs/{slug}/join-invites", get(list_join_invites).post(create_join_invite))
         .route("/api/orgs/{slug}/join-invites/{id}", delete(revoke_join_invite))
         .route("/api/sessions/{name}/org-share", post(send_org_share))
@@ -397,10 +416,69 @@ async fn profile_get(State(st): St, headers: HeaderMap) -> Response {
 
 async fn profile_put(State(st): St, bytes: Bytes) -> Response {
     let body: ProfilePutBody = match parse_body(&bytes) { Ok(b) => b, Err(r) => return r };
-    let display_name = match normalize_display_name(body.display_name.as_deref()) { Ok(v) => v, Err(e) => return validation_err(e) };
+    let display_name = match body.display_name {
+        None => None,
+        Some(raw) => match normalize_display_name(raw.as_deref()) { Ok(v) => Some(v), Err(e) => return validation_err(e) },
+    };
+    // A regra do endereço (https, tamanho) é do Connect: aqui só o vazio vira apagar.
+    let avatar_url = body.avatar_url.map(|raw| raw.map(|url| url.trim().to_owned()).filter(|url| !url.is_empty()));
+    let patch = OrgProfilePatch {
+        display_name: display_name.as_ref().map(|name| name.as_deref()),
+        avatar_url: avatar_url.as_ref().map(|url| url.as_deref()),
+    };
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
-    match client.update_profile(&session, display_name.as_deref()).await {
+    match client.update_profile(&session, &patch).await {
         Ok(profile) => json_response(StatusCode::OK, serde_json::to_value(profile).unwrap_or_default()),
+        Err(e) if e.status() == Some(422) => {
+            detail(StatusCode::UNPROCESSABLE_ENTITY, "erro_org_perfil_invalido", "o Connect recusou o nome ou o endereço da foto")
+        }
+        Err(e) => map_connect_err(e),
+    }
+}
+
+async fn avatar_put(State(st): St, body: axum::body::Body) -> Response {
+    let too_large = || detail(StatusCode::PAYLOAD_TOO_LARGE, "erro_org_foto_grande", "a foto passa do tamanho aceito");
+    let bytes = match axum::body::to_bytes(body, AVATAR_BODY_MAX).await {
+        Ok(bytes) => bytes,
+        Err(e) if crate::http_body_limit::is_limit(&e) => return too_large(),
+        Err(_) => return detail(StatusCode::BAD_REQUEST, "erro_corpo_invalido", "corpo inválido"),
+    };
+    let body: AvatarPutBody = match parse_body(&bytes) { Ok(b) => b, Err(r) => return r };
+    let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
+    match client.put_profile_avatar(&session, &body.content_type, &body.data_base64).await {
+        Ok(saved) => json_response(StatusCode::OK, serde_json::to_value(saved).unwrap_or_default()),
+        // 413 do Connect vem com `reason` (imagem) ou sem (corpo, recusado antes do serviço): os dois são grande demais.
+        Err(e) if e.status() == Some(413) => too_large(),
+        Err(e) if e.status() == Some(422) => {
+            detail(StatusCode::UNPROCESSABLE_ENTITY, "erro_org_foto_tipo", "o tipo da imagem não confere com o conteúdo")
+        }
+        Err(e) => map_connect_err(e),
+    }
+}
+
+async fn avatar_delete(State(st): St) -> Response {
+    let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
+    match client.delete_profile_avatar(&session).await {
+        Ok(()) => json_response(StatusCode::OK, json!({"ok": true})),
+        Err(e) => map_connect_err(e),
+    }
+}
+
+async fn member_avatar(State(st): St, headers: HeaderMap, Path((slug, account)): Path<(String, String)>) -> Response {
+    if let Err(r) = guard_caller_session(&st.app, &headers).await { return r; }
+    let slug = match normalize_slug(&slug) { Ok(v) => v, Err(e) => return validation_err(e) };
+    let account = match normalize_slug(&account) { Ok(v) => v, Err(e) => return validation_err(e) };
+    let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
+    match client.get_member_avatar(&session, &slug, &account).await {
+        Ok(avatar) => json_response(StatusCode::OK, serde_json::to_value(avatar).unwrap_or_default()),
+        // Recusa de aparelho também é 403, com código próprio: só a recusa sem motivo é "fora da empresa".
+        Err(e) if e.code() == Code::ConnectRequestFailed && e.status() == Some(403) => {
+            detail(StatusCode::FORBIDDEN, "erro_org_foto_sem_acesso", "só quem é da empresa vê a foto dos colegas")
+        }
+        // 404 sem o corpo do serviço é rota ausente no caminho (Connect antigo), não "sem miniatura".
+        Err(e) if e.status() == Some(404) && e.from_service() => {
+            detail(StatusCode::NOT_FOUND, "erro_org_foto_inexistente", "este colega não tem miniatura")
+        }
         Err(e) => map_connect_err(e),
     }
 }
@@ -520,10 +598,16 @@ async fn send_org_share(State(st): St, Path(session_name): Path<String>, bytes: 
     }
     let (client, session) = match connect_for(&st.app).await { Ok(v) => v, Err(r) => return r };
 
-    let (share_id, link, _) = match create_connect_share(&pair.owner, &session_name, ORG_INVITE_TTL_SECS).await {
+    let invited = invited_person(&org, &to_account);
+    let (created, members) = tokio::join!(
+        create_connect_share(&pair.owner, &session_name, ORG_INVITE_TTL_SECS, Some(invited.clone())),
+        client.list_org_members(&session, &org),
+    );
+    let (share_id, link, _) = match created {
         Ok(v) => v,
         Err(r) => return r,
     };
+    name_invited_person(&pair.owner.share.store, &share_id, invited, members);
     let req = NewOrgSessionInvite {
         to_account: &to_account,
         kind: "share",
@@ -619,19 +703,24 @@ async fn send_org_pair_impl(
     };
 
     let kind_level = match level { InviteLevel::Full => Kind::Share, InviteLevel::View => Kind::Pair };
-    let (share_id, link, _) = match create_connect_pair_invite(
-        pair,
-        &session_name,
-        kind_level,
-        ORG_INVITE_TTL_SECS,
-        expected_life.as_deref(),
-        unshared_members.as_deref(),
-    )
-    .await
-    {
+    let invited = invited_person(&org, &to_account);
+    let (created, members) = tokio::join!(
+        create_connect_pair_invite(
+            pair,
+            &session_name,
+            kind_level,
+            ORG_INVITE_TTL_SECS,
+            expected_life.as_deref(),
+            unshared_members.as_deref(),
+            Some(invited.clone()),
+        ),
+        client.list_org_members(&session, &org),
+    );
+    let (share_id, link, _) = match created {
         Ok(v) => v,
         Err(r) => return r,
     };
+    name_invited_person(&pair.owner.share.store, &share_id, invited, members);
     let req = NewOrgSessionInvite {
         to_account: &to_account,
         kind: "pair",
@@ -748,6 +837,39 @@ async fn cancel_session_invite(State(st): St, Path(id): Path<String>) -> Respons
     json_response(StatusCode::OK, json!({"ok": true, "local_revoked": local_revoked}))
 }
 
+/// O nome do colega na lista de membros; ausente ou sem nome = vazio (o cliente mostra a conta).
+fn member_display_name(members: &OrgMembersResponse, account: &str) -> String {
+    members.members.iter().find(|m| m.account.eq_ignore_ascii_case(account))
+        .and_then(|m| m.display_name.clone()).unwrap_or_default()
+}
+
+/// A pessoa convidada como nasce no convite: conta e empresa, o nome ainda vazio.
+fn invited_person(org: &str, account: &str) -> PairPerson {
+    PairPerson { account: account.to_owned(), display_name: String::new(), org_slug: org.to_owned() }
+}
+
+/// Põe no convite `share_id` o nome do colega, lido da lista de membros pedida junto com a criação.
+/// Consulta que falha ou colega sem nome deixa só a conta, que o cliente mostra no lugar do nome.
+pub fn name_invited_person<E: std::fmt::Display>(
+    store: &ShareStore,
+    share_id: &str,
+    mut person: PairPerson,
+    members: Result<OrgMembersResponse, E>,
+) {
+    let display_name = match members {
+        Ok(members) => member_display_name(&members, &person.account),
+        Err(e) => {
+            tracing::warn!(code = "org_member_name_unavailable", error = %e, "empresa: nome do colega indisponível; convite fica só com a conta");
+            return;
+        }
+    };
+    if display_name.is_empty() { return; }
+    person.display_name = display_name;
+    if let Err(e) = store.set_person(share_id, person) {
+        tracing::warn!(code = "org_pair_person_unsaved", error = &e as &dyn std::error::Error, "empresa: nome do colega não gravado");
+    }
+}
+
 /// Aceita um pedido de par da empresa: valida entrada Connect, destino e disponibilidade do link
 /// **antes** de abrir qualquer nova sessão local (evitando sessões órfãs), e sinaliza explicitamente
 /// quando `complete` no Connect não confirmar.
@@ -815,6 +937,11 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
         }
     };
 
+    let inviter = PairPerson {
+        account: fetched.from_account.clone(),
+        display_name: fetched.from_display_name.clone().unwrap_or_default(),
+        org_slug: fetched.org_slug.clone(),
+    };
     let resp = execute_pair_accept_with_base(
         pair,
         target_session.clone(),
@@ -822,6 +949,7 @@ async fn accept_pair(State(st): St, Path(id): Path<String>, bytes: Bytes) -> Res
         level,
         Some(my_base),
         opened_life.as_deref(),
+        Some(inviter),
     )
     .await;
     let status = resp.status();
@@ -902,9 +1030,8 @@ mod tests {
         assert_eq!(body["detail"]["code"], "erro_org_agente_so_view");
     }
 
-    #[tokio::test]
-    async fn unlinked_machine_returns_connect_not_linked() {
-        let home = tempfile::tempdir().unwrap();
+    /// As rotas da empresa sobre o Connect da pasta `home/connect`: sem arquivo de ligação, a máquina não está ligada.
+    fn org_router(home: &std::path::Path) -> Router {
         let mut app = crate::routes::AppState::new(crate::config::Config {
             listen: "127.0.0.1:0".parse().unwrap(),
             internal_secret: "s".into(),
@@ -912,16 +1039,165 @@ mod tests {
             log_path: None,
             trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
         });
-        let connect_dir = home.path().join("connect");
+        let connect_dir = home.join("connect");
         let devices = Arc::new(crate::connect::devices::Store::new(connect_dir.clone(), None));
-        app.connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(connect_dir, home.path().join("logs"), devices, 0));
-        let router = router(Arc::new(OrgState::new(Arc::new(app), None)));
-        let req = Request::builder().method(Method::GET).uri("/api/orgs").body(Body::empty()).unwrap();
-        let resp = router.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::CONFLICT);
-        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
-        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        app.connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(connect_dir, home.join("logs"), devices, 0));
+        router(Arc::new(OrgState::new(Arc::new(app), None)))
+    }
+
+    #[tokio::test]
+    async fn unlinked_machine_returns_connect_not_linked() {
+        let home = tempfile::tempdir().unwrap();
+        let (status, body) = call(&org_router(home.path()), Method::GET, "/api/orgs", None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(body["detail"]["code"], "connect_not_linked");
+    }
+
+    /// Connect de mentira: grava o corpo de cada `PUT /v1/profile` e responde as rotas da foto pelo contrato.
+    #[derive(Default)]
+    struct FakeConnect {
+        profile_puts: Mutex<Vec<Value>>,
+        /// `None`: o `GET /v1/profile` sai sem os campos da foto, como no Connect antigo.
+        profile_version: Mutex<Option<u64>>,
+    }
+
+    async fn fake_connect() -> (Arc<FakeConnect>, std::net::SocketAddr) {
+        use axum::Json;
+        use axum::response::IntoResponse;
+        type F = State<Arc<FakeConnect>>;
+        async fn connect_profile_get(State(f): F) -> Json<Value> {
+            match *f.profile_version.lock().unwrap() {
+                None => Json(json!({"account": "ana", "display_name": "Ana"})),
+                Some(version) => Json(json!({"account": "ana", "display_name": "Ana", "avatar_url": null, "avatar_version": version})),
+            }
+        }
+        async fn connect_profile_put(State(f): F, Json(body): Json<Value>) -> Json<Value> {
+            f.profile_puts.lock().unwrap().push(body);
+            Json(json!({"account": "ana", "display_name": null, "avatar_url": "https://x.test/ana.png", "avatar_version": 3}))
+        }
+        async fn connect_avatar_put(Json(body): Json<Value>) -> Response {
+            match body["data_base64"].as_str() {
+                Some("grande") => json_response(StatusCode::PAYLOAD_TOO_LARGE, json!({"error": "too large", "reason": "avatar_too_large"})),
+                Some("enorme") => (StatusCode::PAYLOAD_TOO_LARGE, "length limit exceeded").into_response(),
+                Some("tipo") => json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"error": "type mismatch", "reason": null})),
+                _ => json_response(StatusCode::OK, json!({"account": "ana", "avatar_version": 4})),
+            }
+        }
+        async fn connect_member_avatar(Path((_, account)): Path<(String, String)>) -> Response {
+            match account.as_str() {
+                "bia" => json_response(StatusCode::OK, json!({"content_type": "image/png", "data_base64": "iVBORw0KGgo="})),
+                "zed" => json_response(StatusCode::FORBIDDEN, json!({"error": "forbidden", "reason": null})),
+                _ => json_response(StatusCode::NOT_FOUND, json!({"error": "not found", "reason": null})),
+            }
+        }
+        async fn connect_members() -> Json<Value> {
+            Json(json!({"org": {"slug": "acme", "name": "Acme", "role": "member"},
+                "members": [{"account": "bia", "role": "member", "online": true, "avatar_url": null, "avatar_version": 2}]}))
+        }
+        let fake = Arc::new(FakeConnect::default());
+        let app = Router::new()
+            .route("/v1/profile", get(connect_profile_get).put(connect_profile_put))
+            .route("/v1/profile/avatar", put(connect_avatar_put).delete(|| async { Json(json!({"ok": true})) }))
+            .route("/v1/orgs/{slug}/members", get(connect_members))
+            .route("/v1/orgs/{slug}/members/{account}/avatar", get(connect_member_avatar))
+            .with_state(fake.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (fake, addr)
+    }
+
+    /// As rotas da empresa numa máquina ligada ao Connect de mentira em `service`.
+    fn linked_router(home: &std::path::Path, service: std::net::SocketAddr) -> Router {
+        use base64::Engine as _;
+        let linked = hangar_connect::state::Linked {
+            service_url: format!("http://{service}"), account: "ana".into(), machine_id: "pc1".into(),
+            machine_key: "chave-de-maquina-de-teste".into(), host: "pc1.ana.hangar.dev.br".into(),
+            guest_host: "pc1--guest.ana.hangar.dev.br".into(), preview_host: "pc1--preview.ana.hangar.dev.br".into(),
+            hook_host: None, frps_addr: "frps.hangar.dev.br:443".into(), frps_token: "token-do-frps-de-teste".into(),
+            service_public_key: base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
+            guest_published: false, preview_published: false, hook_published: false,
+        };
+        hangar_connect::state::write(&home.join("connect"), &linked).unwrap();
+        org_router(home)
+    }
+
+    async fn call(router: &Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let req = Request::builder().method(method).uri(uri).header("content-type", "application/json")
+            .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))).unwrap();
+        let resp = router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn profile_put_forwards_only_the_fields_present_and_null_erases() {
+        let home = tempfile::tempdir().unwrap();
+        let (fake, service) = fake_connect().await;
+        let router = linked_router(home.path(), service);
+
+        let (status, body) = call(&router, Method::PUT, "/api/orgs/profile", Some(json!({"avatar_url": " https://x.test/ana.png "}))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!((body["avatar_url"].as_str(), body["avatar_version"].as_u64()), (Some("https://x.test/ana.png"), Some(3)));
+        call(&router, Method::PUT, "/api/orgs/profile", Some(json!({"display_name": null}))).await;
+        call(&router, Method::PUT, "/api/orgs/profile", Some(json!({"display_name": "  Ana  ", "avatar_url": ""}))).await;
+
+        let sent = fake.profile_puts.lock().unwrap().clone();
+        assert_eq!(sent[0], json!({"avatar_url": "https://x.test/ana.png"}), "sem display_name: o nome fica como está");
+        assert_eq!(sent[1], json!({"display_name": null}), "null apaga o nome e não mexe na foto");
+        assert_eq!(sent[2], json!({"display_name": "Ana", "avatar_url": null}), "vazio apaga");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn profile_get_answers_avatar_version_only_when_the_connect_does() {
+        let home = tempfile::tempdir().unwrap();
+        let (fake, service) = fake_connect().await;
+        let router = linked_router(home.path(), service);
+        let (status, body) = call(&router, Method::GET, "/api/orgs/profile", None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, json!({"account": "ana", "display_name": "Ana", "avatar_url": null}), "Connect sem foto: sem avatar_version");
+        *fake.profile_version.lock().unwrap() = Some(0);
+        let (_, body) = call(&router, Method::GET, "/api/orgs/profile", None).await;
+        assert_eq!(body, json!({"account": "ana", "display_name": "Ana", "avatar_url": null, "avatar_version": 0}), "0 também vai");
+        let (_, members) = call(&router, Method::GET, "/api/orgs/acme/members", None).await;
+        assert_eq!(members["members"][0]["avatar_version"], 2, "a lista de membros leva os campos da foto: {members}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn avatar_put_maps_the_connect_refusals_to_their_own_codes() {
+        let home = tempfile::tempdir().unwrap();
+        let (_fake, service) = fake_connect().await;
+        let router = linked_router(home.path(), service);
+        let photo = |data: &str| json!({"content_type": "image/png", "data_base64": data});
+
+        let (status, body) = call(&router, Method::PUT, "/api/orgs/profile/avatar", Some(photo("iVBORw0KGgo="))).await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"account": "ana", "avatar_version": 4})));
+        for data in ["grande", "enorme"] {
+            let (status, body) = call(&router, Method::PUT, "/api/orgs/profile/avatar", Some(photo(data))).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{data}: {body}");
+            assert_eq!(body["detail"]["code"], "erro_org_foto_grande", "{data}: 413 com ou sem reason");
+        }
+        let (status, body) = call(&router, Method::PUT, "/api/orgs/profile/avatar", Some(photo("tipo"))).await;
+        assert_eq!((status, body["detail"]["code"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("erro_org_foto_tipo")));
+        let (status, body) = call(&router, Method::PUT, "/api/orgs/profile/avatar", Some(photo("A".repeat(AVATAR_BODY_MAX).as_str()))).await;
+        assert_eq!((status, body["detail"]["code"].as_str()), (StatusCode::PAYLOAD_TOO_LARGE, Some("erro_org_foto_grande")),
+            "corpo acima do teto nem sai daqui");
+        let (status, body) = call(&router, Method::DELETE, "/api/orgs/profile/avatar", None).await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"ok": true})));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn member_avatar_passes_the_thumbnail_and_names_403_and_404() {
+        let home = tempfile::tempdir().unwrap();
+        let (_fake, service) = fake_connect().await;
+        let router = linked_router(home.path(), service);
+        let (status, body) = call(&router, Method::GET, "/api/orgs/acme/members/bia/avatar", None).await;
+        assert_eq!((status, body), (StatusCode::OK, json!({"content_type": "image/png", "data_base64": "iVBORw0KGgo="})));
+        let (status, body) = call(&router, Method::GET, "/api/orgs/acme/members/zed/avatar", None).await;
+        assert_eq!((status, body["detail"]["code"].as_str()), (StatusCode::FORBIDDEN, Some("erro_org_foto_sem_acesso")));
+        let (status, body) = call(&router, Method::GET, "/api/orgs/acme/members/caio/avatar", None).await;
+        assert_eq!((status, body["detail"]["code"].as_str()), (StatusCode::NOT_FOUND, Some("erro_org_foto_inexistente")));
     }
 
     #[tokio::test]

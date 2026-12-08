@@ -12,6 +12,35 @@ pub struct OrgProfile {
     pub account: String,
     #[serde(default)]
     pub display_name: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    /// 0 sem miniatura; só cresce. Ausente = Connect sem foto, e a resposta local também o omite: quem
+    /// lê usa a presença para saber se pode mandar a foto sem apagar o nome.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_version: Option<u64>,
+}
+
+/// Mudança do perfil: campo ausente (`None`) não vai ao Connect e mantém o valor; `Some(None)` vai
+/// como `null` e apaga.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct OrgProfilePatch<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<Option<&'a str>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar_url: Option<Option<&'a str>>,
+}
+
+/// Miniatura guardada no Connect, em base64.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgAvatar {
+    pub content_type: String,
+    pub data_base64: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrgAvatarSaved {
+    pub account: String,
+    pub avatar_version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +66,10 @@ pub struct OrgMember {
     pub display_name: Option<String>,
     pub role: String,
     pub online: bool,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub avatar_version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +110,10 @@ pub struct OrgSessionInvite {
     pub note: Option<String>,
     pub created_at: f64,
     pub expires_at: f64,
+    #[serde(default)]
+    pub from_avatar_url: Option<String>,
+    #[serde(default)]
+    pub from_avatar_version: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -123,10 +160,28 @@ impl<T: Transport> ConnectClient<T> {
         decode(value)
     }
 
-    pub async fn update_profile(&self, session: &AccountSession, display_name: Option<&str>) -> Result<OrgProfile, Error> {
-        let value = self
-            .call(&session.service_url, "/v1/profile", Method::Put, Some(json!({ "display_name": display_name })), auth(session))
-            .await?;
+    pub async fn update_profile(&self, session: &AccountSession, patch: &OrgProfilePatch<'_>) -> Result<OrgProfile, Error> {
+        let body = serde_json::to_value(patch).map_err(|_| fail(Code::ConnectRequestFailed))?;
+        let value = self.call(&session.service_url, "/v1/profile", Method::Put, Some(body), auth(session)).await?;
+        decode(value)
+    }
+
+    /// O Connect confere o tipo pelos bytes (422) e o tamanho (413, com ou sem `reason`).
+    pub async fn put_profile_avatar(&self, session: &AccountSession, content_type: &str, data_base64: &str) -> Result<OrgAvatarSaved, Error> {
+        let body = json!({ "content_type": content_type, "data_base64": data_base64 });
+        let value = self.call(&session.service_url, "/v1/profile/avatar", Method::Put, Some(body), auth(session)).await?;
+        decode(value)
+    }
+
+    pub async fn delete_profile_avatar(&self, session: &AccountSession) -> Result<(), Error> {
+        self.call(&session.service_url, "/v1/profile/avatar", Method::Delete, None, auth(session)).await?;
+        Ok(())
+    }
+
+    /// 403: quem pede não é da empresa; 404: sem miniatura ou alvo fora dela.
+    pub async fn get_member_avatar(&self, session: &AccountSession, slug: &str, account: &str) -> Result<OrgAvatar, Error> {
+        let path = format!("/v1/orgs/{}/members/{}/avatar", segment(slug), segment(account));
+        let value = self.call(&session.service_url, &path, Method::Get, None, auth(session)).await?;
         decode(value)
     }
 
@@ -275,5 +330,77 @@ mod tests {
         let link = client.get_org_session_invite_link(&s, "abc").await.unwrap();
         assert_eq!(link.link, "https://casa--guest.waldir.hangar.dev.br/par/xyz");
         client.complete_org_session_invite(&s, "abc").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn profile_patch_sends_only_the_fields_it_has() {
+        let fake = Fake::new(|req| match route(req).as_str() {
+            "PUT connect.hangar.dev.br/v1/profile" => fake_json(200, json!({"account": "ana", "display_name": null})),
+            other => panic!("unexpected route: {other}"),
+        });
+        let client = ConnectClient::new(fake);
+        let s = session();
+
+        let only_url = OrgProfilePatch { avatar_url: Some(Some("https://x.test/ana.png")), ..Default::default() };
+        let profile = client.update_profile(&s, &only_url).await.unwrap();
+        assert_eq!((profile.avatar_url, profile.avatar_version), (None, None), "Connect antigo sem os campos da foto");
+        client.update_profile(&s, &OrgProfilePatch { display_name: Some(None), ..Default::default() }).await.unwrap();
+        client.update_profile(&s, &OrgProfilePatch::default()).await.unwrap();
+
+        let bodies: Vec<Value> = client.transport.calls().iter().map(body).collect();
+        assert_eq!(bodies[0], json!({"avatar_url": "https://x.test/ana.png"}), "ausente não vai: o Connect manteria só se não viesse");
+        assert_eq!(bodies[1], json!({"display_name": null}), "null apaga");
+        assert_eq!(bodies[2], json!({}));
+    }
+
+    #[tokio::test]
+    async fn avatar_routes_follow_the_service_contract() {
+        let fake = Fake::new(|req| match route(req).as_str() {
+            "PUT connect.hangar.dev.br/v1/profile/avatar" => match body(req)["data_base64"].as_str() {
+                Some("grande") => fake_json(413, json!({"error": "too large", "reason": "avatar_too_large"})),
+                Some("tipo") => fake_json(422, json!({"error": "type mismatch", "reason": null})),
+                _ => {
+                    assert_eq!(body(req)["content_type"], "image/png");
+                    fake_json(200, json!({"account": "ana", "avatar_version": 4}))
+                }
+            },
+            "DELETE connect.hangar.dev.br/v1/profile/avatar" => fake_json(200, json!({"ok": true})),
+            "GET connect.hangar.dev.br/v1/orgs/acme/members/bia/avatar" => {
+                fake_json(200, json!({"content_type": "image/webp", "data_base64": "UklGRg=="}))
+            }
+            "GET connect.hangar.dev.br/v1/orgs/acme/members/zed/avatar" => fake_json(404, json!({"error": "not found", "reason": null})),
+            other => panic!("unexpected route: {other}"),
+        });
+        let client = ConnectClient::new(fake);
+        let s = session();
+
+        let saved = client.put_profile_avatar(&s, "image/png", "iVBORw0KGgo=").await.unwrap();
+        assert_eq!(saved, OrgAvatarSaved { account: "ana".into(), avatar_version: 4 });
+        assert_eq!(client.put_profile_avatar(&s, "image/png", "grande").await.unwrap_err().status(), Some(413));
+        assert_eq!(client.put_profile_avatar(&s, "image/png", "tipo").await.unwrap_err().status(), Some(422));
+        client.delete_profile_avatar(&s).await.unwrap();
+        let avatar = client.get_member_avatar(&s, "acme", "bia").await.unwrap();
+        assert_eq!(avatar, OrgAvatar { content_type: "image/webp".into(), data_base64: "UklGRg==".into() });
+        let missing = client.get_member_avatar(&s, "acme", "zed").await.unwrap_err();
+        assert_eq!((missing.status(), missing.from_service()), (Some(404), true));
+    }
+
+    #[test]
+    fn photo_fields_of_members_and_invites_default_to_none_and_zero() {
+        let member: OrgMember = serde_json::from_value(json!({"account": "bia", "role": "member", "online": true})).unwrap();
+        assert_eq!((member.avatar_url, member.avatar_version), (None, 0));
+        let invite: OrgSessionInvite = serde_json::from_value(json!({
+            "id": "i", "org_slug": "acme", "org_name": "Acme", "from_account": "bia", "to_account": "ana",
+            "kind": "share", "session_name": "api", "created_at": 1.0, "expires_at": 2.0,
+            "from_avatar_url": "https://x.test/bia.png", "from_avatar_version": 2,
+        })).unwrap();
+        assert_eq!((invite.from_avatar_url.as_deref(), invite.from_avatar_version), (Some("https://x.test/bia.png"), 2));
+        let read: OrgProfile = serde_json::from_value(json!({"account": "ana", "avatar_url": null, "avatar_version": 0})).unwrap();
+        assert_eq!((read.avatar_url, read.avatar_version), (None, Some(0)), "Connect com foto e sem miniatura");
+        let old = OrgProfile { account: "ana".into(), display_name: None, avatar_url: None, avatar_version: None };
+        assert_eq!(serde_json::to_value(&old).unwrap(), json!({"account": "ana", "display_name": null, "avatar_url": null}),
+            "Connect sem foto: avatar_version não sai");
+        let new = OrgProfile { avatar_version: Some(0), ..old };
+        assert_eq!(serde_json::to_value(new).unwrap(), json!({"account": "ana", "display_name": null, "avatar_url": null, "avatar_version": 0}));
     }
 }

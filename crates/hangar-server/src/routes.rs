@@ -1056,7 +1056,7 @@ fn masked_route(path: &str) -> String {
             for i in start + 2..parts.len() { named[i] |= SESSION_IDS.contains(&parts[i - 1]); }
         }
         if **family == ["api", "orgs"] {
-            if matches!(parts.as_slice(), ["api", "orgs", "profile" | "join" | "invites"]) {
+            if matches!(parts.as_slice(), ["api", "orgs", "profile" | "join" | "invites"] | ["api", "orgs", "profile", "avatar"]) {
                 named[2] = false;
             } else if parts.len() >= 4 && parts[2] == "invites" && !matches!(parts[3], "members" | "join-invites") {
                 named[2] = false;
@@ -2417,6 +2417,8 @@ mod tests {
             ("/api/connect/devices/celular/approve", "/api/connect/devices/*/approve"),
             ("/api/scheduled-tasks/backup/run", "/api/scheduled-tasks/*/run"),
             ("/api/orgs/profile", "/api/orgs/profile"),
+            ("/api/orgs/profile/avatar", "/api/orgs/profile/avatar"),
+            ("/api/orgs/acme/members/ana/avatar", "/api/orgs/*/members/*/avatar"),
             ("/api/orgs/join", "/api/orgs/join"),
             ("/api/orgs/invites", "/api/orgs/invites"),
             ("/api/orgs/invites/convite-abc/link", "/api/orgs/invites/*/link"),
@@ -2429,6 +2431,35 @@ mod tests {
             ("/api/nada/12345/xyz", "/api/nada/*/xyz"),
         ] {
             assert_eq!(masked_route(path), expected, "{path}");
+        }
+    }
+
+    /// A foto da empresa é rota do dono: quem não é recebe a recusa antes do handler; o dono chega a ele
+    /// (409 da máquina sem Connect, numa pasta temporária, nunca a ligação real).
+    #[tokio::test]
+    async fn org_photo_routes_are_owner_only() {
+        use tower::ServiceExt;
+        let home = tempfile::tempdir().unwrap();
+        let mut app = AppState::new(Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: auth::TrustedHosts::parse("127.0.0.1") });
+        let connect_dir = home.path().join("connect");
+        let devices = Arc::new(crate::connect::devices::Store::new(connect_dir.clone(), None));
+        app.connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(connect_dir, home.path().join("logs"), devices, 0));
+        let state = Arc::new(app);
+        let router = owner_share_router(&state, None);
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let routes = [(Method::PUT, "/api/orgs/profile/avatar"), (Method::DELETE, "/api/orgs/profile/avatar"),
+            (Method::GET, "/api/orgs/acme/members/ana/avatar")];
+        for (method, path) in routes {
+            for (token, expected) in [("errado", StatusCode::UNAUTHORIZED), ("dono", StatusCode::CONFLICT)] {
+                let mut req = request(path, "198.51.100.77", false, token);
+                *req.method_mut() = method.clone();
+                req.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+                *req.body_mut() = axum::body::Body::from(r#"{"content_type":"image/png","data_base64":"iVBORw0KGgo="}"#);
+                req.extensions_mut().insert(ConnectInfo(peer));
+                let response = router.clone().oneshot(req).await.unwrap();
+                assert_eq!(response.status(), expected, "{method} {path} com {token}");
+            }
         }
     }
 

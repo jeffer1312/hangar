@@ -1,4 +1,6 @@
+import { ORG_AVATAR_MAX_BYTES, type OrgAvatarType, type OrgJoinInvite } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { fromBase64 } from '../../ui/base64';
 
 function errorCode(error: unknown): string | undefined {
   if (typeof error === 'object' && error !== null && 'code' in error) {
@@ -28,9 +30,51 @@ export function orgErrorText(error: unknown): string {
   }
 }
 
+export const JOIN_INVITE_DEFAULT = { max_uses: 20, ttl_days: 7 } as const;
+// O Connect antigo recusa os dois em 0 (422); o erro aparece, sem virar um convite comum.
+export const JOIN_INVITE_PERMANENT = { max_uses: 0, ttl_days: 0 } as const;
+
+// max_uses 0 é o código permanente; o expires_at dele (ano 9999) não é mostrado.
+export function joinInviteUsageText(inv: Pick<OrgJoinInvite, 'uses' | 'max_uses'>): string {
+  return inv.max_uses > 0
+    ? m.company_invite_uses({ used: String(inv.uses), max: String(inv.max_uses) })
+    : m.company_invite_permanent({ used: String(inv.uses) });
+}
+
 export function formatMemberLabel(account: string, displayName: string | null | undefined): string {
   const clean = displayName?.trim();
   return clean ? `${clean} (@${account})` : `@${account}`;
+}
+
+/** Recusa do envio da foto: 413 e 422 têm frase própria, mesmo sem código no corpo (o mesmo do nativo). */
+export function orgAvatarErrorText(error: unknown): string {
+  const status = typeof error === 'object' && error !== null ? (error as { status?: unknown }).status : undefined;
+  if (status === 413) return m.company_photo_too_big();
+  if (status === 422) return m.company_photo_bad_type();
+  return orgErrorText(error);
+}
+
+export type OrgAvatarPayload = { contentType: OrgAvatarType; dataBase64: string };
+
+/** O tipo pelos primeiros bytes, só entre os três que o Connect guarda (a regra do nativo, `raster_type`). */
+export function orgAvatarTypeFromBytes(head: readonly number[]): OrgAvatarType | null {
+  const at = (i: number, ...bytes: number[]) => bytes.every((b, k) => head[i + k] === b);
+  if (at(0, 0x89, 0x50, 0x4e, 0x47)) return 'image/png';
+  if (at(0, 0xff, 0xd8, 0xff)) return 'image/jpeg';
+  if (at(0, 0x52, 0x49, 0x46, 0x46) && at(8, 0x57, 0x45, 0x42, 0x50)) return 'image/webp';
+  return null;
+}
+
+/** A miniatura lida do disco pronta para `uploadOrgAvatar`: base64 sem `data:`, tipo pelos bytes (o cache do
+ *  expo-image escolhe o formato) e recusa acima de 64 KiB antes de mandar. */
+export function orgAvatarPayload(base64: string): OrgAvatarPayload | 'too_big' | 'unreadable' {
+  const data = base64.replace(/^data:[^,]*,/, '').replace(/\s+/g, '');
+  // Os 16 primeiros caracteres (12 bytes) bastam para reconhecer o tipo.
+  const contentType = orgAvatarTypeFromBytes(Array.from(fromBase64(data.slice(0, 16))));
+  if (!contentType) return 'unreadable';
+  const padding = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+  if (Math.floor((data.length * 3) / 4) - padding > ORG_AVATAR_MAX_BYTES) return 'too_big';
+  return { contentType, dataBase64: data };
 }
 
 export function suggestSlugFromName(name: string): string {

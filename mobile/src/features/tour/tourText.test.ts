@@ -76,6 +76,11 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a da foto aponta o botão Enviar foto da Empresa e fala de quem vê a foto', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'company-photo', anchor: 'settings-company-photo', need: 'none', screen: 'settings' });
+    expect(tourText('company-photo')).toEqual({ title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

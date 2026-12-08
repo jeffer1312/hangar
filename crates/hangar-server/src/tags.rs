@@ -40,7 +40,7 @@ struct Doc {
 }
 
 /// Chave presente com `null` é diferente de chave ausente: a primeira apaga, a segunda não toca.
-fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+pub(crate) fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
     Option::<T>::deserialize(d).map(Some)
 }
 

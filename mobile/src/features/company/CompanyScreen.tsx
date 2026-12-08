@@ -6,15 +6,19 @@ import * as Clipboard from 'expo-clipboard';
 import {
   createOrg,
   createOrgJoinInvite,
+  deleteOrgAvatar,
   getOrgProfile,
   joinOrg,
   listOrgJoinInvites,
   listOrgMembers,
   listOrgs,
+  orgPhotoSupported,
+  rememberOrgMembers,
   removeOrgMember,
   revokeOrgJoinInvite,
   updateOrgMemberRole,
   updateOrgProfile,
+  uploadOrgAvatar,
   type OrgJoinInvite,
   type OrgMember,
   type OrgProfile,
@@ -27,7 +31,18 @@ import { useServers } from '../../stores/servers';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { formatMemberLabel, isConnectUnlinkedError, orgErrorText, suggestSlugFromName } from './helpers';
+import {
+  formatMemberLabel,
+  isConnectUnlinkedError,
+  JOIN_INVITE_DEFAULT,
+  JOIN_INVITE_PERMANENT,
+  joinInviteUsageText,
+  orgAvatarErrorText,
+  orgErrorText,
+  suggestSlugFromName,
+} from './helpers';
+import { OrgPhoto } from './OrgPhoto';
+import { useTourAnchor } from '../tour/TourAnchor';
 
 type LoadState =
   | { kind: 'loading' }
@@ -51,6 +66,9 @@ export default function CompanyScreen() {
   const serverKey = server ? `${server.id}@${server.baseUrl}:${server.token}` : '';
 
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
+  // Lido depois de um await: o valor do render em que a ação começou pode estar velho.
+  const stateRef = useRef(state);
+  stateRef.current = state;
   const [selectedSlug, setSelectedSlug] = useState<string | null>(null);
   const [joinInvitesState, setJoinInvitesState] = useState<{
     serverKey: string;
@@ -64,6 +82,8 @@ export default function CompanyScreen() {
   const [newSlug, setNewSlug] = useState('');
   const [joinCode, setJoinCode] = useState('');
   const [busy, setBusy] = useState(false);
+  const [photoUploading, setPhotoUploading] = useState(false);
+  const photoAnchor = useTourAnchor(state.kind === 'ready' && orgPhotoSupported(state.profile) ? 'settings-company-photo' : null);
   const seq = useRef(0);
   const invitesSeq = useRef(0);
   const selectedSlugRef = useRef<string | null>(null);
@@ -104,6 +124,8 @@ export default function CompanyScreen() {
         orgs.map(async (org) => {
           try {
             const res = await listOrgMembers(server, org.slug);
+            // O cabeçalho da sessão compartilhada lê a mesma lista para a foto.
+            rememberOrgMembers(server, org.slug, res.members);
             return [org.slug, res.members] as const;
           } catch (err) {
             memberErrors[org.slug] = orgErrorText(err);
@@ -172,6 +194,58 @@ export default function CompanyScreen() {
     });
   };
 
+  // A foto própria muda só a versão: o perfil e a própria linha em cada empresa, sem reler tudo. O cabeçalho da
+  // sessão compartilhada lê as mesmas listas guardadas.
+  const setOwnPhotoVersion = (version: number) => {
+    const prev = stateRef.current;
+    if (!server || prev.kind !== 'ready') return;
+    const own = prev.profile.account;
+    const members: Record<string, OrgMember[]> = Object.create(null);
+    for (const [slug, list] of Object.entries(prev.members)) {
+      members[slug] = list.map((x) => (x.account === own ? { ...x, avatar_version: version } : x));
+    }
+    const next = { ...prev, profile: { ...prev.profile, avatar_version: version }, members };
+    stateRef.current = next;
+    setState(next);
+    for (const [slug, list] of Object.entries(members)) {
+      if (!Object.hasOwn(prev.memberErrors, slug)) rememberOrgMembers(server, slug, list);
+    }
+  };
+
+  const handleUploadPhoto = () => {
+    if (!server) return;
+    void runAction(async (isCurrent) => {
+      setPhotoUploading(true);
+      try {
+        // Carregado só no toque: a tela não arrasta o seletor e o cache de imagem junto.
+        const { pickOrgAvatar } = await import('./orgAvatarUpload');
+        const photo = await pickOrgAvatar();
+        if (!photo || !isCurrent()) return;
+        const saved = await uploadOrgAvatar(server, photo.contentType, photo.dataBase64);
+        if (!isCurrent()) return;
+        haptic.success();
+        toast.ok(m.company_photo_saved());
+        setOwnPhotoVersion(saved.avatar_version);
+      } catch (err) {
+        if (isCurrent()) haptic.error();
+        throw new Error(orgAvatarErrorText(err));
+      } finally {
+        setPhotoUploading(false);
+      }
+    });
+  };
+
+  const handleRemovePhoto = () => {
+    if (!server) return;
+    void runAction(async (isCurrent) => {
+      await deleteOrgAvatar(server);
+      if (!isCurrent()) return;
+      haptic.success();
+      toast.ok(m.company_photo_removed());
+      setOwnPhotoVersion(0);
+    });
+  };
+
   const handleCreate = () => {
     if (!server) return;
     const name = newName.trim();
@@ -208,6 +282,18 @@ export default function CompanyScreen() {
   const currentOrg = state.kind === 'ready'
     ? (state.orgs.find((o) => o.slug === selectedSlug) ?? state.orgs[0] ?? null)
     : null;
+  const generateJoinInvite = (limits: { max_uses: number; ttl_days: number }) => {
+    if (!server || !currentOrg) return;
+    const slug = currentOrg.slug;
+    const key = serverKey;
+    void runAction(async (isCurrent) => {
+      await createOrgJoinInvite(server, slug, limits);
+      if (!isCurrent()) return;
+      if (selectedSlugRef.current === slug) await loadJoinInvites(slug, key);
+      haptic.success();
+    });
+  };
+
   const currentMembers = state.kind === 'ready' && currentOrg && Object.hasOwn(state.members, currentOrg.slug)
     ? state.members[currentOrg.slug]
     : [];
@@ -271,6 +357,48 @@ export default function CompanyScreen() {
         <>
           <SectionCard icon="User" title={m.company_profile_title()}>
             <View style={styles.pad}>
+              <View style={styles.photoRow}>
+                <OrgPhoto
+                  server={server}
+                  slug={currentOrg?.slug}
+                  account={state.profile.account}
+                  displayName={state.profile.display_name}
+                  avatarUrl={state.profile.avatar_url}
+                  avatarVersion={state.profile.avatar_version}
+                  size={48}
+                />
+                {/* Sem avatar_version o Connect não aceita foto: enviar falharia ou apagaria o nome. */}
+                {orgPhotoSupported(state.profile) ? (
+                  <View ref={photoAnchor.ref} onLayout={photoAnchor.onLayout} collapsable={false} style={styles.flexBtn}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ busy: photoUploading, disabled: busy }}
+                      disabled={busy}
+                      onPress={handleUploadPhoto}
+                      style={[styles.outlineBtn, { borderColor: c.border, opacity: busy ? 0.5 : 1 }]}
+                    >
+                      {photoUploading ? (
+                        <ActivityIndicator color={theme.tokens.accent.base} accessibilityLabel={m.company_photo_upload()} />
+                      ) : (
+                        <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.company_photo_upload()}</Text>
+                      )}
+                    </Pressable>
+                  </View>
+                ) : null}
+                {(state.profile.avatar_version ?? 0) > 0 ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={busy}
+                    onPress={handleRemovePhoto}
+                    style={[styles.outlineBtn, styles.flexBtn, { borderColor: c.border, opacity: busy ? 0.5 : 1 }]}
+                  >
+                    <Text style={[styles.outlineBtnText, { color: theme.tokens.status.error }]}>{m.company_photo_remove()}</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              {orgPhotoSupported(state.profile) ? (
+                <Text style={[styles.hint, { color: c.muted }]}>{m.company_photo_hint()}</Text>
+              ) : null}
               <Text style={[styles.hint, { color: c.muted }]}>
                 {m.company_profile_hint({ account: state.profile.account })}
               </Text>
@@ -362,6 +490,15 @@ export default function CompanyScreen() {
                               { backgroundColor: member.online ? theme.tokens.status.success : c.faint },
                             ]}
                           />
+                          <OrgPhoto
+                            server={server}
+                            slug={currentOrg.slug}
+                            account={member.account}
+                            displayName={member.display_name}
+                            avatarUrl={member.avatar_url}
+                            avatarVersion={member.avatar_version}
+                            size={28}
+                          />
                           <View style={styles.memberInfo}>
                             <Text style={[styles.memberName, { color: c.text }]} numberOfLines={1}>{label}</Text>
                             <Text style={[styles.hint, { color: c.muted }]}>{`${roleText} · ${statusText}`}</Text>
@@ -423,17 +560,18 @@ export default function CompanyScreen() {
                     <Pressable
                       accessibilityRole="button"
                       disabled={busy}
-                      onPress={() => void runAction(async (isCurrent) => {
-                        const slug = currentOrg.slug;
-                        const key = serverKey;
-                        await createOrgJoinInvite(server, slug, { max_uses: 20, ttl_days: 7 });
-                        if (!isCurrent()) return;
-                        if (selectedSlugRef.current === slug) await loadJoinInvites(slug, key);
-                        haptic.success();
-                      })}
+                      onPress={() => generateJoinInvite(JOIN_INVITE_DEFAULT)}
                       style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy ? 0.5 : 1 }]}
                     >
                       <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>{m.company_invite_generate()}</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => generateJoinInvite(JOIN_INVITE_PERMANENT)}
+                      style={[styles.outlineBtn, { borderColor: c.border, opacity: busy ? 0.5 : 1 }]}
+                    >
+                      <Text style={[styles.outlineBtnText, { color: c.text }]}>{m.company_invite_generate_permanent()}</Text>
                     </Pressable>
                     {!activeJoinInvites || activeJoinInvites.status === 'loading' ? (
                       <View style={styles.center}>
@@ -458,11 +596,7 @@ export default function CompanyScreen() {
                       activeJoinInvites.items.map((inv) => (
                         <View key={inv.id} style={[styles.inviteRow, { borderColor: c.border }]}>
                           <Text style={[styles.mono, { color: c.text }]} numberOfLines={1}>{inv.url || inv.code}</Text>
-                          <Text style={[styles.hint, { color: c.muted }]}>
-                            {inv.max_uses > 0
-                              ? m.company_invite_uses({ used: String(inv.uses), max: String(inv.max_uses) })
-                              : m.company_invite_uses_unlimited({ used: String(inv.uses) })}
-                          </Text>
+                          <Text style={[styles.hint, { color: c.muted }]}>{joinInviteUsageText(inv)}</Text>
                           <View style={styles.rowBtns}>
                             <Pressable
                               accessibilityRole="button"
@@ -600,6 +734,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
   },
   chipText: { fontSize: theme.base.text.xs, fontWeight: theme.base.weight.medium },
+  photoRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
   memberRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingVertical: theme.base.space[2], borderBottomWidth: StyleSheet.hairlineWidth },
   dot: { width: 8, height: 8, borderRadius: theme.base.radius.full },
   memberInfo: { flex: 1, minWidth: 0 },

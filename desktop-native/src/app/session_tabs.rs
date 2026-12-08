@@ -270,7 +270,7 @@ impl Hangar {
     fn outside_members(&self, entries: &[(Target, &SessionInfo)]) -> HashMap<Target, Vec<(Target, String)>> {
         entries.iter().filter_map(|(t, s)| {
             let outside: Vec<(Target, String)> = s.outside_pairs().iter().filter(|p| !p.address.is_empty())
-                .map(|p| (Target::new(&servers::norm(&p.address), &p.session), tr_shared("pair_tab_with", &[("dono", &p.owner)])))
+                .map(|p| (Target::new(&servers::norm(&p.address), &p.session), tr_shared("pair_tab_with", &[("dono", p.shown_name())])))
                 .filter(|(target, _)| self.target_session(target).is_some()).collect();
             (!outside.is_empty()).then(|| (t.clone(), outside))
         }).collect()

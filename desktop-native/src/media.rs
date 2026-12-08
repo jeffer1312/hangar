@@ -48,7 +48,7 @@ pub fn trace(what: std::fmt::Arguments) {
 fn ms(since: std::time::Instant) -> f64 { since.elapsed().as_secs_f64() * 1000. }
 
 /// Formato só pelo conteúdo real: nome que diz png com bytes de outra coisa não vira imagem.
-fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn sniff(bytes: &[u8]) -> Option<ImageFormat> {
     Some(match bytes {
         [0x89, b'P', b'N', b'G', ..] => ImageFormat::Png,
         [0xFF, 0xD8, 0xFF, ..] => ImageFormat::Jpeg,

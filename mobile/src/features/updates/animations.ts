@@ -5,6 +5,7 @@ import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
+import { CompanyPhotosAnimation } from './CompanyPhotosAnimation';
 import { ClaudeNoticesAnimation } from './ClaudeNoticesAnimation';
 import { ClaudeProvidersAnimation } from './ClaudeProvidersAnimation';
 import { CliproxyWizardAnimation } from './CliproxyWizardAnimation';
@@ -136,6 +137,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'antes-e-depois-da-tela': VisualScreensAnimation,
   'dispensar-cartao-visual': VisualCardDismissAnimation,
   'company-invites-bar': CompanyInvitesBarAnimation,
+  'fotos-da-empresa': CompanyPhotosAnimation,
   'pair-access-level': PairAccessLevelAnimation,
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,

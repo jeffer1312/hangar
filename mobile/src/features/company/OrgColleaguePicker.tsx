@@ -18,6 +18,7 @@ import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { formatMemberLabel, isConnectUnlinkedError, orgErrorText } from './helpers';
+import { OrgPhoto } from './OrgPhoto';
 
 interface Props {
   server: Server;
@@ -243,6 +244,15 @@ export function OrgColleaguePicker({ server, sessionName, kind, level = 'view', 
                   ]}
                 >
                   <View style={[styles.dot, { backgroundColor: member.online ? theme.tokens.status.success : theme.tokens.text.muted }]} />
+                  <OrgPhoto
+                    server={server}
+                    slug={activeOrg.slug}
+                    account={member.account}
+                    displayName={member.display_name}
+                    avatarUrl={member.avatar_url}
+                    avatarVersion={member.avatar_version}
+                    size={24}
+                  />
                   <Text style={[styles.chipText, { color: on ? theme.tokens.accent.base : theme.tokens.text.primary }]}>
                     {formatMemberLabel(member.account, member.display_name)}
                   </Text>
