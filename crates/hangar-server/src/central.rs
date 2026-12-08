@@ -450,9 +450,9 @@ impl CentralWidgetService {
         let Ok(list) = self.connectors.list() else {
             return Vec::new();
         };
-        let mut out = Vec::new();
-        // Um prazo só para todos os conectores frios: a espera não soma por conector.
-        let cold_deadline = tokio::time::Instant::now() + COLD_CATALOG_WAIT;
+        let mut found = Vec::new();
+        // Descobertas frias disparadas juntas e esperadas sob um prazo só: nenhuma fica sem tempo por causa de outra.
+        let mut cold = Vec::new();
         for status in list {
             if !status.entry.enabled || !status.entry.manifest.capabilities.contains_key(WIDGETS_CAP) {
                 continue;
@@ -471,40 +471,42 @@ impl CentralWidgetService {
                 cached
             } else if allow_stale {
                 // Sem catálogo conhecido o widget só apareceria na próxima rodada do cliente: espera a
-                // descoberta por um prazo curto, e ela segue em segundo plano se passar dele.
-                match self.spawn_catalog_refresh(conn_id.clone(), conn_name.clone()) {
-                    Some(task) => match tokio::time::timeout_at(cold_deadline, task).await {
-                        Ok(Ok(list)) => list,
-                        Ok(Err(_)) => {
-                            tracing::debug!(connector = %conn_id, "central descoberta de catálogo do conector caiu");
-                            Vec::new()
-                        }
-                        Err(_) => {
-                            // A descoberta segue sozinha; marcado como conhecido, a próxima leitura não espera de novo.
-                            self.connector_catalogs
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .entry(conn_id.clone())
-                                .or_default();
-                            Vec::new()
-                        }
-                    },
-                    // Outra leitura já espera esta descoberta.
-                    None => Vec::new(),
+                // descoberta por um prazo curto, e ela segue em segundo plano se passar dele. Outra
+                // leitura já esperando a mesma descoberta (`None`) recebe a lista sem ele.
+                if let Some(task) = self.spawn_catalog_refresh(conn_id.clone(), conn_name.clone()) {
+                    cold.push((conn_id, task));
                 }
+                continue;
             } else {
                 self.refresh_connector_catalog(&conn_id, &conn_name).await
             };
-            for spec in specs {
-                if let Some(filter) = requested_ids
-                    && !filter.iter().any(|wanted| wanted == &spec.full_id || wanted == "connectors")
-                {
-                    continue;
+            found.extend(specs);
+        }
+        let cold_deadline = tokio::time::Instant::now() + COLD_CATALOG_WAIT;
+        for (conn_id, task) in cold {
+            match tokio::time::timeout_at(cold_deadline, task).await {
+                Ok(Ok(list)) => found.extend(list),
+                Ok(Err(_)) => {
+                    tracing::debug!(connector = %conn_id, "central descoberta de catálogo do conector caiu");
                 }
-                out.push(spec);
+                Err(_) => {
+                    // A descoberta segue sozinha; marcado como conhecido, a próxima leitura não espera de novo.
+                    self.connector_catalogs
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry(conn_id)
+                        .or_default();
+                }
             }
         }
-        out
+        found
+            .into_iter()
+            .filter(|spec| {
+                requested_ids.is_none_or(|filter| {
+                    filter.iter().any(|wanted| wanted == &spec.full_id || wanted == "connectors")
+                })
+            })
+            .collect()
     }
 
     /// Catálogo já lido nesta vida do servidor ou com retratos no cache em disco.
