@@ -80,7 +80,7 @@ const DEFAULT_SETTLE_MS: u32 = 8_000;
 const WAIT_FOR_SETTLE_MS: u32 = 10_000;
 const QUIET_WINDOW_MS: u32 = 500;
 
-/// Monta o script de estabilização: espera `document.readyState === 'complete'`, fontes carregadas (limitadas pelo
+/// Monta o script de estabilização: exige `document.readyState === 'complete'`, fontes carregadas (limitadas pelo
 /// teto global `max_ms`), desaparecimento de skeletons/indicadores de carregamento na viewport, eventual `wait_for`
 /// (texto ou `css=seletor`, sem exigir interseção com a viewport em `y=0`), conteúdo mínimo compatível com o `before`
 /// quando `wait_for` não foi informado, e uma janela quieta sem mutações de DOM nem novos recursos de rede.
@@ -93,26 +93,26 @@ ignoreLoading={ignore_loading},waitFor={wait_json};\
 {LOADING_DETECT_JS};\
 const matchesWait=()=>{{if(!waitFor)return true;if(waitFor.startsWith('css=')){{try{{return Array.from(document.querySelectorAll(waitFor.slice(4))).some(isRendered)}}catch{{return false}}}}\
 return (document.body&&document.body.innerText||'').includes(waitFor)}};\
+const docReady=()=>document.readyState==='complete';\
 let lastChange=Date.now(),resCount=(performance&&performance.getEntriesByType)?performance.getEntriesByType('resource').length:0,obs=null,done=false,hardTimer=null;\
-const finish=(ready,loading,waitMatched)=>{{if(done)return;done=true;if(hardTimer)clearTimeout(hardTimer);if(obs)try{{obs.disconnect()}}catch{{}}\
-resolve(JSON.stringify({{ready,loading,wait_matched:waitMatched,text_len:textLen(),waited_ms:Date.now()-start}}))}};\
-hardTimer=setTimeout(()=>{{const loading=ignoreLoading?false:hasLoading(),waitOk=matchesWait(),textOk=Boolean(waitFor)||minText===0||textLen()>=minText;\
-finish(!loading&&waitOk&&textOk,loading,waitOk)}},maxMs);\
+const finish=(ready,loading,waitMatched,complete)=>{{if(done)return;done=true;if(hardTimer)clearTimeout(hardTimer);if(obs)try{{obs.disconnect()}}catch{{}}\
+resolve(JSON.stringify({{ready,loading,wait_matched:waitMatched,doc_ready:complete,text_len:textLen(),waited_ms:Date.now()-start}}))}};\
+hardTimer=setTimeout(()=>{{const complete=docReady(),loading=ignoreLoading?false:hasLoading(),waitOk=matchesWait(),textOk=Boolean(waitFor)||minText===0||textLen()>=minText;\
+finish(complete&&!loading&&waitOk&&textOk,loading,waitOk,complete)}},maxMs);\
 const startPoll=()=>{{if(done)return;if(document.body&&typeof MutationObserver!=='undefined'){{obs=new MutationObserver(muts=>{{for(const m of muts){{if(!inDev(m.target)){{lastChange=Date.now();break}}}}}});\
 obs.observe(document.body,{{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class','aria-busy','data-loading','data-state','style']}})}};\
 const tick=()=>{{if(done)return;const now=Date.now();\
 if(performance&&performance.getEntriesByType){{const n=performance.getEntriesByType('resource').length;if(n!==resCount){{resCount=n;lastChange=now}}}}\
-const loading=ignoreLoading?false:hasLoading();\
+const complete=docReady(),loading=ignoreLoading?false:hasLoading();\
 const waitOk=matchesWait();\
 const textOk=Boolean(waitFor)||minText===0||textLen()>=minText;\
 const quiet=(now-lastChange)>=quietMs;\
-if(!loading&&waitOk&&textOk&&quiet)return finish(true,false,true);\
-if(now-start>=maxMs)return finish(!loading&&waitOk&&textOk,loading,waitOk);\
+if(complete&&!loading&&waitOk&&textOk&&quiet)return finish(true,false,true,true);\
+if(now-start>=maxMs)return finish(complete&&!loading&&waitOk&&textOk,loading,waitOk,complete);\
 setTimeout(tick,120)}};setTimeout(tick,120)}};\
 const afterLoad=()=>{{if(done)return;const fonts=document.fonts?document.fonts.ready.catch(()=>{{}}):Promise.resolve();\
 Promise.race([fonts,new Promise(r=>setTimeout(r,Math.min(2000,maxMs)))]).then(()=>{{lastChange=Date.now();startPoll()}})}};\
-if(document.readyState==='complete')afterLoad();else{{let fired=false;const go=()=>{{if(fired)return;fired=true;afterLoad()}};\
-window.addEventListener('load',go,{{once:true}});setTimeout(go,Math.min(3000,maxMs))}}}})"
+if(docReady())afterLoad();else{{window.addEventListener('load',afterLoad,{{once:true}})}}}})"
     )
 }
 
@@ -121,13 +121,15 @@ struct SettleOutcome {
     ready: bool,
     loading: bool,
     wait_matched: bool,
+    doc_ready: bool,
+    network_busy: bool,
     text_len: usize,
     waited_ms: u64,
 }
 
 impl Default for SettleOutcome {
     fn default() -> Self {
-        Self { ready: true, loading: false, wait_matched: true, text_len: 0, waited_ms: 0 }
+        Self { ready: true, loading: false, wait_matched: true, doc_ready: true, network_busy: false, text_len: 0, waited_ms: 0 }
     }
 }
 
@@ -137,7 +139,7 @@ fn parse_settle(answer: &str) -> SettleOutcome {
     // Quando um redirect/navegação SPA acontece durante o `eval`, `control.rs` anexa `" — a página foi para ..."` ou
     // devolve `undefined`: tratar `undefined` como não pronto (fail-closed) e extrair o literal JSON antes do sufixo.
     if rest.starts_with("undefined") {
-        return SettleOutcome { ready: false, loading: false, wait_matched: false, text_len: 0, waited_ms: 0 };
+        return SettleOutcome { ready: false, loading: false, wait_matched: false, doc_ready: false, network_busy: false, text_len: 0, waited_ms: 0 };
     }
     let decoded = serde_json::Deserializer::from_str(rest)
         .into_iter::<String>()
@@ -150,6 +152,8 @@ fn parse_settle(answer: &str) -> SettleOutcome {
         ready: v["ready"].as_bool().unwrap_or(true),
         loading: v["loading"].as_bool().unwrap_or(false),
         wait_matched: v["wait_matched"].as_bool().unwrap_or(true),
+        doc_ready: v["doc_ready"].as_bool().unwrap_or(true),
+        network_busy: false,
         text_len: v["text_len"].as_u64().unwrap_or(0) as usize,
         waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
     }
@@ -165,6 +169,10 @@ fn not_ready_message(stage: &str, settled: SettleOutcome, wait_for: Option<&str>
     let waited = (settled.waited_ms as f64 / 1000.0).max(0.1);
     let reason = if settled.loading {
         "a página ainda exibia indicador de carregamento/skeleton"
+    } else if !settled.doc_ready {
+        "o documento ainda não concluiu o carregamento"
+    } else if settled.network_busy {
+        "ainda havia requisições de rede pendentes"
     } else if wait_for.is_some() && !settled.wait_matched {
         "o elemento/texto esperado por wait_for não apareceu"
     } else {
@@ -360,9 +368,26 @@ impl Visual {
 
     async fn settle(&self, b: &dyn Browser, name: &str, wait_for: Option<&str>, min_text_len: usize, ignore_loading: bool) -> Result<SettleOutcome, String> {
         let max_ms = if wait_for.is_some() { WAIT_FOR_SETTLE_MS } else { DEFAULT_SETTLE_MS };
-        let js = build_settle_js(wait_for, min_text_len, ignore_loading, max_ms);
+        let idle_budget = max_ms.saturating_sub(2_000).max(3_000);
+        // Espera requisições HTTP/XHR ainda em voo via CDP `Network` (`control.rs::wait --idle`), pois
+        // `performance.getEntriesByType('resource')` só enxerga respostas já concluídas.
+        let idle_started = std::time::Instant::now();
+        let network_busy = match b.verb(name, "wait", &["--idle".into(), "--timeout".into(), idle_budget.to_string()]).await {
+            Ok(ans) => ans.trim_start().starts_with("erro:"),
+            Err(err) if err.contains("wait --idle") => true,
+            Err(err) => return Err(err),
+        };
+        let idle_elapsed = idle_started.elapsed().as_millis().min(idle_budget as u128) as u32;
+        let remaining_ms = max_ms.saturating_sub(idle_elapsed).max(1_500);
+        let js = build_settle_js(wait_for, min_text_len, ignore_loading, remaining_ms);
         let answer = b.verb(name, "eval", &[js]).await?;
-        Ok(parse_settle(&answer))
+        let mut outcome = parse_settle(&answer);
+        if network_busy && wait_for.is_none() {
+            outcome.ready = false;
+            outcome.network_busy = true;
+            outcome.waited_ms = outcome.waited_ms.saturating_add(idle_elapsed.max(idle_budget) as u64);
+        }
+        Ok(outcome)
     }
 
     async fn shot(&self, b: &dyn Browser, name: &str, path: &std::path::Path) -> Result<(), String> {
@@ -399,20 +424,22 @@ impl Visual {
             };
             if !local { return Ok(None) }
         }
-        let stale_auto = {
+        let stale_pending = {
             let mut turns = self.turns();
             if let Some(list) = turns.pending.get_mut(name)
                 && let Some(pos) = list.iter().position(|p| p.url == current)
             {
                 let p = &mut list[pos];
-                // Se a tool chamou `before` sobre um automático que foi tirado em skeleton (ou a tool exigiu `wait_for`),
-                // descarta o automático e recaptura já estabilizado.
-                if origin == Origin::Tool && p.source == "auto" && (p.before_loading || wait_for.is_some()) {
+                // Se a tool chamou `before` sobre um automático em skeleton ou mudou o `wait_for` (inclusive sobre um
+                // `before` explícito anterior), descarta o pendente e recaptura já validando o novo critério.
+                let must_recapture = origin == Origin::Tool
+                    && ((p.source == "auto" && (p.before_loading || wait_for.is_some()))
+                        || (wait_for.is_some() && p.wait_for != wait_for));
+                if must_recapture {
                     Some(list.remove(pos))
                 } else {
                     if origin == Origin::Tool {
                         p.source = "tool";
-                        if wait_for.is_some() { p.wait_for = wait_for; }
                     }
                     return Ok(Some(current))
                 }
@@ -420,8 +447,8 @@ impl Visual {
                 None
             }
         };
-        if let Some(old_auto) = stale_auto {
-            let _ = self.store.discard(name, &old_auto.id);
+        if let Some(old_pending) = stale_pending {
+            let _ = self.store.discard(name, &old_pending.id);
         }
         // Quando a tool acabou de navegar ou pediu `wait_for` (ou sempre na chamada explícita), espera a página
         // assentar e os skeletons desaparecerem antes de capturar o `before`.
@@ -434,6 +461,11 @@ impl Visual {
         let id = format!("{}-{}", now_ms(), self.seq.fetch_add(1, Ordering::Relaxed));
         let path = self.store.file(name, &id, "before").map_err(|e| e.to_string())?;
         let (x, y, masks, before_text_len, before_loading) = self.frozen(b, name).await?;
+        if origin == Origin::Auto && before_loading {
+            let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
+            self.store.drop_empty(name);
+            return Ok(None);
+        }
         let shot = self.shot(b, name, &path).await;
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
@@ -521,7 +553,9 @@ impl Visual {
         // foi informado, exige pelo menos um terço do texto visível no `after` para evitar comparar tela pronta contra
         // tela ainda vazia/carregando.
         let min_text_len = if effective_wait.is_none() && p.before_text_len >= 200 { p.before_text_len / 3 } else { 0 };
-        let settled = self.settle(b, name, effective_wait, min_text_len, p.before_loading).await?;
+        // Em captura automática (`!keep_unchanged`), nunca ignorar skeletons para evitar publicar falso positivo de carregamento.
+        let ignore_loading = keep_unchanged && p.before_loading;
+        let settled = self.settle(b, name, effective_wait, min_text_len, ignore_loading).await?;
         if !settled.ready {
             return Ok(FinishOutcome::NotReady(settled, effective_wait.map(str::to_owned)));
         }
@@ -601,6 +635,8 @@ mod tests {
         fail_scroll: bool,
         change_after: bool,
         badge_only: bool,
+        before_loading: bool,
+        wait_idle_timeout: bool,
         settle_reply: Option<String>,
         before_text_len: usize,
         hook: Mutex<Option<(&'static str, Hook)>>,
@@ -613,6 +649,9 @@ mod tests {
                 self.calls.lock().unwrap().push(if verb == "eval" { arg.clone() } else { verb.to_owned() });
                 let answer = match verb {
                     "url" => Ok(format!("ok: {}", serde_json::to_string(PAGE).unwrap())),
+                    "wait" if self.wait_idle_timeout && arg == "--idle" => {
+                        Err("erro: wait --idle --timeout 6000 nao aconteceu em 6000ms".into())
+                    }
                     "shot" => {
                         let mut img = image::RgbaImage::from_pixel(100, 50, image::Rgba([1, 2, 3, 255]));
                         if self.change_after && arg.ends_with("after.png") {
@@ -626,11 +665,11 @@ mod tests {
                         Ok("ok".into())
                     }
                     "eval" if self.badge_only && arg == FREEZE => {
-                        let payload = serde_json::json!({"x": 0, "y": 0, "vw": 100, "vh": 50, "masks": [[0, 34, 44, 16]], "text_len": self.before_text_len, "loading": false});
+                        let payload = serde_json::json!({"x": 0, "y": 0, "vw": 100, "vh": 50, "masks": [[0, 34, 44, 16]], "text_len": self.before_text_len, "loading": self.before_loading});
                         Ok(format!("ok: {}", serde_json::to_string(&payload.to_string()).unwrap()))
                     }
-                    "eval" if arg == FREEZE && self.before_text_len > 0 => {
-                        let payload = serde_json::json!({"x": 0, "y": 0, "vw": 100, "vh": 50, "masks": [], "text_len": self.before_text_len, "loading": false});
+                    "eval" if arg == FREEZE && (self.before_text_len > 0 || self.before_loading) => {
+                        let payload = serde_json::json!({"x": 0, "y": 0, "vw": 100, "vh": 50, "masks": [], "text_len": self.before_text_len, "loading": self.before_loading});
                         Ok(format!("ok: {}", serde_json::to_string(&payload.to_string()).unwrap()))
                     }
                     "eval" if arg.starts_with("new Promise(resolve=>") => {
@@ -826,5 +865,29 @@ mod tests {
 
         let redirected = "ok: undefined — a página foi para http://localhost:3000/login";
         assert!(!parse_settle(redirected).ready, "contexto destruído por redirect não pode dar fail-open");
+    }
+
+    #[tokio::test]
+    async fn auto_skeleton_before_is_skipped_and_inflight_network_or_wait_for_change_are_enforced() {
+        let (_dir, visual, mut b) = setup();
+        // Captura automática em skeleton não grava `before` pendente nem publica falso positivo.
+        b.before_loading = true;
+        assert_eq!(visual.before(&b, "auto-skel", Origin::Auto, None, None).await, Ok(None));
+        assert!(!visual.has_pending("auto-skel"));
+        b.before_loading = false;
+
+        // `before` explícito anterior com outro `wait_for` é validado e recapturado ao trocar `wait_for`.
+        assert_eq!(visual.before_with_wait(&b, "tool-w", Origin::Tool, None, None, None).await, Ok(Some(PAGE.to_owned())));
+        b.settle_reply = Some(r#"{"ready":false,"loading":false,"wait_matched":false,"doc_ready":true,"text_len":200,"waited_ms":10000}"#.into());
+        let err = visual.before_with_wait(&b, "tool-w", Origin::Tool, None, Some("css=#loaded"), None).await.unwrap_err();
+        assert!(err.contains("wait_for"), "{err}");
+
+        // Requisição pendente no `wait --idle` sem `wait_for` retorna `NotReady` e preserva o `before`.
+        b.settle_reply = None;
+        assert_eq!(visual.before_with_wait(&b, "tool-net", Origin::Tool, None, None, None).await, Ok(Some(PAGE.to_owned())));
+        b.wait_idle_timeout = true;
+        let pairs = visual.after(&b, "tool-net", Origin::Tool, None).await;
+        assert!(matches!(pairs.as_slice(), [Err(msg)] if msg.contains("requisições de rede pendentes") && msg.contains("preservado")), "{pairs:?}");
+        assert!(visual.has_pending("tool-net"));
     }
 }

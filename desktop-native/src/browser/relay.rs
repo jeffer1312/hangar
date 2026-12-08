@@ -37,6 +37,9 @@ pub const WATCHED: [&str; 5] = [
 ];
 /// Quadros esperando a escrita no socket; o mais velho sai quando chega um novo.
 const QUEUE: usize = 4;
+/// Fila dedicada a eventos de controle/navegação (`Page.frameNavigated`, `Detached`, etc.), separada dos quadros para
+/// que rajadas de screencast nunca descartem troca de URL ou fechamento.
+const CONTROL_QUEUE: usize = 64;
 /// O `Page.captureScreenshot` do `navsock` espera 20 s; a resposta daqui não pode desistir antes dele.
 const REPLY_SECS: u64 = 25;
 /// `reason` do `Inspector.detached` quando outro aparelho assume; o `navsock` o traduz para a tela.
@@ -55,16 +58,58 @@ pub enum ViewerEvent {
 /// Quem está olhando a tela remota de um navegador. Só um por vez: o WebView2 tem uma sessão CDP só.
 pub struct Viewer {
     pub id: u64,
-    pub events: async_channel::Sender<ViewerEvent>,
+    /// Fila curta dos quadros de screencast (`force_send` descarta o mais velho e devolve o `sessionId` para ack).
+    pub frames: async_channel::Sender<ViewerEvent>,
+    /// Fila separada para eventos de navegação e controle (`Page.frameNavigated`, `Detached`, etc.).
+    pub control: async_channel::Sender<ViewerEvent>,
+}
+
+/// Lado leitor das duas filas de um `Viewer` (controle com prioridade sobre quadros).
+pub struct ViewerStream {
+    pub frames: async_channel::Receiver<ViewerEvent>,
+    pub control: async_channel::Receiver<ViewerEvent>,
+}
+
+impl ViewerStream {
+    #[cfg(test)]
+    pub fn try_recv(&self) -> Result<ViewerEvent, async_channel::TryRecvError> {
+        match self.control.try_recv() {
+            Ok(ev) => Ok(ev),
+            Err(async_channel::TryRecvError::Empty) => self.frames.try_recv(),
+            Err(async_channel::TryRecvError::Closed) => self.frames.try_recv(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_closed(&self) -> bool { self.control.is_closed() && self.frames.is_closed() }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool { self.control.is_empty() && self.frames.is_empty() }
 }
 
 impl Viewer {
-    /// Entrega um evento. Devolve o `sessionId` do quadro que ficou sem entrega (o descartado, ou o próprio sem
-    /// ninguém para ler): ele precisa de ack aqui, senão o Chromium para de mandar quadros esperando.
-    pub fn deliver(&self, method: &str, params: &Value) -> Option<i64> { deliver(&self.events, method, params) }
+    pub fn pair(id: u64) -> (Self, ViewerStream) { Self::pair_with_cap(id, QUEUE) }
+
+    pub fn pair_with_cap(id: u64, frame_cap: usize) -> (Self, ViewerStream) {
+        let (frames, frames_rx) = async_channel::bounded(frame_cap);
+        let (control, control_rx) = async_channel::bounded(CONTROL_QUEUE);
+        (Self { id, frames, control }, ViewerStream { frames: frames_rx, control: control_rx })
+    }
+
+    /// Entrega um evento. Quadros vão para `frames` (devolvendo o `sessionId` descartado para ack); eventos de
+    /// navegação e controle vão para `control` sem competir com quadros.
+    pub fn deliver(&self, method: &str, params: &Value) -> Option<i64> {
+        if method == "Page.screencastFrame" {
+            deliver(&self.frames, method, params)
+        } else {
+            let text = json!({"method": method, "params": params}).to_string();
+            let _ = self.control.force_send(ViewerEvent::Cdp { text, frame: None });
+            None
+        }
+    }
 
     /// Avisa o motivo e solta o canal; a tarefa do socket fecha depois de escrever o aviso.
-    pub fn detach(self, reason: &'static str) { let _ = self.events.force_send(ViewerEvent::Detached(reason)); }
+    pub fn detach(self, reason: &'static str) { let _ = self.control.force_send(ViewerEvent::Detached(reason)); }
 }
 
 /// `Viewer::deliver` para quem só tem o canal (a thread do pipe no Linux).
@@ -101,9 +146,9 @@ pub fn navigated(url: &str) -> Value { json!({"frame": {"id": "hangar-tab", "url
 /// `GET /cdp` com token já conferido: registra o espectador, completa o upgrade e repassa até alguém fechar.
 pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: async_channel::Sender<Request>) {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let (events, received) = async_channel::bounded(QUEUE);
+    let (viewer, received) = Viewer::pair(id);
     let (tx, rx) = oneshot::channel();
-    if requests.send(Request::Watch { key: key.clone(), viewer: Viewer { id, events }, reply: tx }).await.is_err() {
+    if requests.send(Request::Watch { key: key.clone(), viewer, reply: tx }).await.is_err() {
         return respond(&mut stream, 500, "erro: o app nativo esta fechando").await;
     }
     match tokio::time::timeout(Duration::from_secs(10), rx).await {
@@ -121,7 +166,7 @@ pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: a
 }
 
 /// Laço do socket: comandos do backend para a interface, respostas e eventos de volta.
-async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, events: async_channel::Receiver<ViewerEvent>,
+async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, events: ViewerStream,
     requests: &async_channel::Sender<Request>) -> Result<(), Error> {
     let (mut reader, mut writer) = tokio::io::split(stream);
     let (answer, answers) = async_channel::unbounded::<String>();
@@ -133,8 +178,9 @@ async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, eve
             tokio::pin!(next);
             loop {
                 tokio::select! {
+                    biased;
                     frame = &mut next => break frame?,
-                    event = events.recv() => {
+                    event = events.control.recv() => {
                         let reason = match event {
                             Ok(ViewerEvent::Cdp { text, .. }) => { ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?; continue; }
                             Ok(ViewerEvent::Detached(reason)) => reason,
@@ -143,6 +189,9 @@ async fn pump(stream: &mut (impl AsyncRead + AsyncWrite + Unpin), key: &str, eve
                         };
                         ws::write_server_frame(&mut writer, 1, detached(reason).as_bytes()).await?;
                         return ws::write_server_frame(&mut writer, 8, &1000u16.to_be_bytes()).await;
+                    }
+                    Ok(ViewerEvent::Cdp { text, .. }) = events.frames.recv() => {
+                        ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?;
                     }
                     Ok(text) = answers.recv() => ws::write_server_frame(&mut writer, 1, text.as_bytes()).await?,
                 }
@@ -247,14 +296,17 @@ mod tests {
 
     #[test]
     fn displaced_frame_is_handed_back_for_ack() {
-        let (events, received) = async_channel::bounded(1);
-        let viewer = Viewer { id: 1, events };
+        let (viewer, received) = Viewer::pair_with_cap(1, 1);
         assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 7})), None);
-        // Fila cheia: o quadro 7 sai, e quem chamou confirma o 7.
+        // Fila de quadros cheia: o quadro 7 sai, e quem chamou confirma o 7.
         assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 8})), Some(7));
-        assert_eq!(viewer.deliver("Page.frameNavigated", &json!({"frame": {}})), Some(8));
+        // Evento de navegação usa fila própria: não desloca o quadro 8 nem é deslocado por novos quadros.
+        assert_eq!(viewer.deliver("Page.frameNavigated", &json!({"frame": {"url": "http://a.test/"}})), None);
+        assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 9})), Some(8));
+        assert!(matches!(received.control.try_recv(), Ok(ViewerEvent::Cdp { ref text, frame: None }) if text.contains("http://a.test/")));
+        assert!(matches!(received.frames.try_recv(), Ok(ViewerEvent::Cdp { frame: Some(9), .. })));
         drop(received);
-        assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 9})), Some(9));
+        assert_eq!(viewer.deliver("Page.screencastFrame", &json!({"sessionId": 10})), Some(10));
         assert_eq!(viewer.deliver("Page.frameNavigated", &json!({})), None);
     }
 
@@ -262,8 +314,7 @@ mod tests {
     async fn relays_allowed_refuses_others_and_closes_with_reason() {
         let (mut client, mut server) = tokio::io::duplex(64 * 1024);
         let (requests, ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded(QUEUE);
-        let viewer = Viewer { id: 1, events };
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "s::a", received, &requests).await });
 
         client.write_all(&client_text(r#"{"id":1,"method":"Runtime.evaluate","params":{}}"#)).await.unwrap();
@@ -292,9 +343,9 @@ mod tests {
     async fn dropped_viewer_reads_as_closed_target() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let (requests, _ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded::<ViewerEvent>(QUEUE);
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "s::a", received, &requests).await });
-        drop(events);
+        drop(viewer);
         assert_eq!(server_text(&mut client).await.1["params"]["reason"], CLOSED);
         assert_eq!(server_text(&mut client).await.0, 8);
         assert!(relay.await.unwrap().is_ok());
@@ -308,7 +359,7 @@ mod tests {
     async fn every_remote_command_crosses_the_pump_and_other_methods_do_not() {
         let (mut client, mut server) = tokio::io::duplex(64 * 1024);
         let (requests, ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded(QUEUE);
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "proof::native", received, &requests).await });
         let allowed = [
             ("Page.enable", json!({})),
@@ -356,10 +407,10 @@ mod tests {
             ("Page.frameStartedLoading", json!({"frameId": "main"})),
             ("Page.frameStoppedLoading", json!({"frameId": "main"})),
         ] {
-            assert_eq!(deliver(&events, method, &params), None);
+            assert_eq!(viewer.deliver(method, &params), None);
             assert_eq!(bounded_text(&mut client).await.1, json!({"method": method, "params": params}));
         }
-        drop(events);
+        drop(viewer);
         assert_eq!(bounded_text(&mut client).await.1, json!({"method": "Inspector.detached", "params": {"reason": "target_closed"}}));
         assert_eq!(bounded_text(&mut client).await.0, 8);
         assert!(tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap().is_ok());
@@ -369,7 +420,7 @@ mod tests {
     async fn pending_screenshot_does_not_hold_mouse_unicode_or_key_responses() {
         let (mut client, mut server) = tokio::io::duplex(64 * 1024);
         let (requests, ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded(QUEUE);
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "proof::native", received, &requests).await });
         client.write_all(&client_text(r#"{"id":1,"method":"Page.captureScreenshot"}"#)).await.unwrap();
         let Request::Cdp { reply: screenshot, .. } = tokio::time::timeout(Duration::from_secs(2), ui.recv()).await.unwrap().unwrap()
@@ -388,7 +439,7 @@ mod tests {
         }
         screenshot.send(Ok(json!({"data": "completed-later"}))).unwrap();
         assert_eq!(bounded_text(&mut client).await.1, json!({"id": 1, "result": {"data": "completed-later"}}));
-        drop(events);
+        drop(viewer);
         assert_eq!(bounded_text(&mut client).await.1["params"]["reason"], "target_closed");
         assert_eq!(bounded_text(&mut client).await.0, 8);
         assert!(tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap().is_ok());
@@ -398,7 +449,7 @@ mod tests {
     async fn screenshot_response_waits_twenty_five_seconds_and_drops_the_expired_reply() {
         let (mut client, mut server) = tokio::io::duplex(1024);
         let (requests, ui) = async_channel::unbounded();
-        let (events, received) = async_channel::bounded(QUEUE);
+        let (viewer, received) = Viewer::pair(1);
         let relay = tokio::spawn(async move { pump(&mut server, "proof::native", received, &requests).await });
         let since = tokio::time::Instant::now();
         client.write_all(&client_text(r#"{"id":1,"method":"Page.captureScreenshot"}"#)).await.unwrap();
@@ -408,7 +459,7 @@ mod tests {
         assert!(since.elapsed() >= Duration::from_secs(25));
         assert_eq!(response, json!({"id": 1, "error": {"code": -32000, "message": "o navegador nao respondeu"}}));
         assert!(reply.send(Ok(json!({}))).is_err());
-        drop(events);
+        drop(viewer);
         assert_eq!(bounded_text(&mut client).await.1["params"]["reason"], "target_closed");
         assert_eq!(bounded_text(&mut client).await.0, 8);
         assert!(tokio::time::timeout(Duration::from_secs(2), relay).await.unwrap().unwrap().is_ok());

@@ -180,9 +180,9 @@ mod remote_viewer_tests {
         cx.update(gpui_kit::init);
         cx.skip_drawing();
         let (panel, cx) = cx.add_window_view(|window, cx| BrowserPanel::new("proof::native".into(), window, cx));
-        let (events, received) = async_channel::bounded(4);
+        let (viewer, received) = relay::Viewer::pair(1);
         let (reply, mut response) = futures::channel::oneshot::channel();
-        panel.update(cx, |panel, cx| panel.watch(relay::Viewer { id: 1, events }, reply, cx));
+        panel.update(cx, |panel, cx| panel.watch(viewer, reply, cx));
         assert_eq!(response.try_recv().unwrap(), Some(Err("erro: o navegador da sessao proof::native ainda esta iniciando, tente de novo em instantes".into())));
         assert!(received.is_closed());
         assert!(panel.read_with(cx, |panel, _| panel.viewer.borrow().is_none()));
@@ -275,9 +275,9 @@ mod remote_viewer_tests {
             *panel.relay.borrow_mut() = Some(session.clone());
             panel.listen_relay(&session, 1);
         });
-        let (events, frames) = async_channel::bounded(4);
+        let (viewer, frames) = relay::Viewer::pair(701);
         let (reply, mut response) = futures::channel::oneshot::channel();
-        panel.update(cx, |panel, cx| panel.watch(relay::Viewer { id: 701, events }, reply, cx));
+        panel.update(cx, |panel, cx| panel.watch(viewer, reply, cx));
         assert_eq!(response.try_recv().unwrap(), Some(Ok(())));
         let chromium: serde_json::Value = serde_json::from_str(include_str!("../../../backend/tests/fixtures/contract/remote-browser/chromium.json")).unwrap();
         for id in [41, 42, 43, 44, 45] {
@@ -327,13 +327,13 @@ mod remote_viewer_tests {
             *panel.relay.borrow_mut() = Some(session.clone());
             panel.listen_relay(&session, 1);
         });
-        let (old_events, old_frames) = async_channel::bounded(4);
+        let (old_viewer, old_frames) = relay::Viewer::pair(801);
         let (reply, mut response) = futures::channel::oneshot::channel();
-        panel.update(cx, |panel, cx| panel.watch(relay::Viewer { id: 801, events: old_events }, reply, cx));
+        panel.update(cx, |panel, cx| panel.watch(old_viewer, reply, cx));
         assert_eq!(response.try_recv().unwrap(), Some(Ok(())));
-        let (new_events, new_frames) = async_channel::bounded(4);
+        let (new_viewer, new_frames) = relay::Viewer::pair(802);
         let (reply, mut response) = futures::channel::oneshot::channel();
-        panel.update(cx, |panel, cx| panel.watch(relay::Viewer { id: 802, events: new_events }, reply, cx));
+        panel.update(cx, |panel, cx| panel.watch(new_viewer, reply, cx));
         assert_eq!(response.try_recv().unwrap(), Some(Ok(())));
         assert!(matches!(old_frames.try_recv(), Ok(relay::ViewerEvent::Detached("replaced_by_another_viewer"))));
         assert!(old_frames.is_closed());
@@ -2007,7 +2007,7 @@ impl BrowserPanel {
 
     #[cfg(not(target_os = "macos"))]
     fn take_viewer(&self, viewer: crate::browser::relay::Viewer) {
-        self.set_frames(Some(viewer.events.clone()));
+        self.set_frames(Some(viewer.frames.clone()));
         if let Some(old) = self.viewer.borrow_mut().replace(viewer) { old.detach(crate::browser::relay::REPLACED); }
     }
 
@@ -4301,12 +4301,12 @@ mod tab_tests {
         cx.update(gpui_kit::init);
         cx.skip_drawing();
         let (panel, cx) = cx.add_window_view(|window, cx| BrowserPanel::new("proof::native".into(), window, cx));
-        let (events, frames) = async_channel::bounded(4);
+        let (viewer, frames) = relay::Viewer::pair(9);
         panel.update(cx, |panel, _| {
             panel.page.url = Some("https://one.test/".into());
-            panel.take_viewer(relay::Viewer { id: 9, events });
+            panel.take_viewer(viewer);
         });
-        let navigated = |frames: &async_channel::Receiver<relay::ViewerEvent>| match frames.try_recv() {
+        let navigated = |frames: &relay::ViewerStream| match frames.try_recv() {
             Ok(relay::ViewerEvent::Cdp { text, frame: None }) => serde_json::from_str::<serde_json::Value>(&text).unwrap(),
             _ => panic!("esperava o endereço da aba que entrou"),
         };

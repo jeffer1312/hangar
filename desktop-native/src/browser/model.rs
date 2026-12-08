@@ -90,12 +90,12 @@ pub fn normalize_address(input: &str) -> Result<String, &'static str> {
     if text.chars().any(|c| c.is_control()) {
         return Err("browser_address_invalid_chars");
     }
-    // `host:porta` parece esquema para o parser de URL; só aceita a ambiguidade com porta numérica.
+    // `host:porta` parece esquema para o parser de URL; identifica esquema explícito somente antes de `/`, `?` ou `#`.
     let authority = text.split(['/', '?', '#']).next().unwrap_or(text);
     let host_port = authority
         .rsplit_once(':')
         .is_some_and(|(_, port)| !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()));
-    let explicit = text.contains("://") || (text.contains(':') && !host_port && !text.starts_with('['));
+    let explicit = !authority.starts_with('[') && authority.contains(':') && !host_port;
     let mut parsed = url::Url::parse(&if explicit { text.to_owned() } else { format!("https://{text}") })
         .map_err(|_| "browser_address_invalid")?;
     if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
@@ -134,6 +134,7 @@ mod tests {
             ("[::1]", "http://[::1]/"),
             (" app.localhost:3000 ", "http://app.localhost:3000/"),
             ("example.com/path", "https://example.com/path"),
+            ("example.com/login?next=https://app.com", "https://example.com/login?next=https://app.com"),
             ("https://localhost:3000", "https://localhost:3000/"),
             ("http://example.com", "http://example.com/"),
         ] {
