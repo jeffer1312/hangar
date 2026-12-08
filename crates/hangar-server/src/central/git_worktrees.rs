@@ -126,12 +126,22 @@ pub async fn fetch(candidate_dirs: Vec<PathBuf>) -> WidgetSnapshot {
             if wt.bare || entries.len() >= MAX_WORKTREES || Instant::now() >= deadline {
                 continue;
             }
-            let canon = tokio::fs::canonicalize(&wt.path)
-                .await
-                .unwrap_or_else(|_| wt.path.clone());
-            let is_dir = tokio::fs::metadata(&canon)
-                .await
-                .is_ok_and(|m| m.is_dir());
+            // Worktree em disco que não responde: a espera também cabe no orçamento, e o vencimento é falha.
+            let probe = async {
+                let canon = tokio::fs::canonicalize(&wt.path)
+                    .await
+                    .unwrap_or_else(|_| wt.path.clone());
+                let is_dir = tokio::fs::metadata(&canon)
+                    .await
+                    .is_ok_and(|m| m.is_dir());
+                (canon, is_dir)
+            };
+            let Ok((canon, is_dir)) =
+                tokio::time::timeout(deadline.saturating_duration_since(Instant::now()), probe).await
+            else {
+                tracing::warn!(code = "central_repo_discovery_timeout", "central git_worktrees: leitura da worktree expirou");
+                return error_snapshot("Não foi possível ler as worktrees agora.");
+            };
             if !is_dir || !seen_paths.insert(canon.clone()) {
                 continue;
             }
