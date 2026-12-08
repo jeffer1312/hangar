@@ -363,21 +363,21 @@ impl ShareDialog {
         } else if colleagues.is_empty() {
             box_el = box_el.child(div().text_xs().text_color(theme::muted()).child(tr_shared("company_share_no_colleagues", &[])));
         } else {
-            let photos: Vec<_> = colleagues.iter()
-                .map(|m| org_photo::photo(&self.api, &self.runtime, Person::member(&org.slug, m), cx))
-                .collect();
-            box_el = box_el.child(div().flex().flex_wrap().gap_1().children(colleagues.into_iter().zip(photos).enumerate().map(|(i, (m, photo))| {
+            let mut buttons = Vec::new();
+            for (i, m) in colleagues.into_iter().enumerate() {
+                let photo = org_photo::photo(&self.api, &self.runtime, Person::member(&org.slug, m), cx);
                 let account = m.account.clone();
                 let picked = self.org_selected_member.as_deref() == Some(account.as_str());
                 let status = if m.online { "● " } else { "○ " };
                 let text = format!("{status}{}", m.label());
                 // A foto vem antes do nome; o rótulo acessível continua sendo o texto.
-                Button::new(("org-share-member", i)).small().when(picked, |b| b.primary())
+                buttons.push(Button::new(("org-share-member", i)).small().when(picked, |b| b.primary())
                     .accessibility_label(text.clone()).disabled(self.org_sending)
                     .child(org_photo::person_photo(photo, Person::member(&org.slug, m).shown_name(), 18.))
                     .child(div().min_w_0().whitespace_nowrap().text_ellipsis().child(text))
-                    .on_click(cx.listener(move |d, _, _, cx| { d.org_selected_member = Some(account.clone()); cx.notify(); }))
-            })));
+                    .on_click(cx.listener(move |d, _, _, cx| { d.org_selected_member = Some(account.clone()); cx.notify(); })));
+            }
+            box_el = box_el.child(div().flex().flex_wrap().gap_1().children(buttons));
             if self.org_tab_pair {
                 box_el = box_el.child(level_choice("org-share-pair-level", tr_shared("pair_level_title", &[]), &self.group,
                     Some(self.org_pair_level), self.org_sending, |d: &mut ShareDialog, lv, cx| { d.org_pair_level = lv; cx.notify(); }, cx));

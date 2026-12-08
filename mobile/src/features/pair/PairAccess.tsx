@@ -59,7 +59,7 @@ export function PairAccessChips({ serverId, name }: { serverId: string; name: st
   const { theme } = useUnistyles();
   const row = useRow(serverId, name);
   const pairs = useOwnPairs(row);
-  const owner = row?.outside?.owner ?? null;
+  const owner = row?.outside ? pairShownName(row.outside) : null;
   const [selected, setSelected] = useState<string | null>(null);
   // Várias pessoas da empresa: a mesma folha abre primeiro na lista delas.
   const [listing, setListing] = useState(false);
@@ -151,7 +151,7 @@ function PairAccessSheet({ open, serverId, name, pair: livePair, people: livePeo
 
   if (!pair && people) {
     return (
-      <Sheet open={open} onDismiss={onClose}>
+      <Sheet open={open} sizes={['auto', 'large']} onDismiss={onClose} scrollable>
         <View style={styles.sheet}>
           <Text style={[styles.title, { color: theme.tokens.text.primary }]} accessibilityRole="header">{m.pair_people_title()}</Text>
           {people.map((p) => (
@@ -213,7 +213,7 @@ export function PairGuestCard({ serverId, name, fallback }: { serverId: string; 
   const { theme } = useUnistyles();
   const row = useRow(serverId, name);
   const { busy: running, run } = usePairAction<true>();
-  const owner = row?.outside?.owner ?? null;
+  const owner = row?.outside ? pairShownName(row.outside) : null;
   if (!owner) return <>{fallback}</>;
   const pending = row?.access_request === 'pending';
   // Recusado há pouco: o servidor segura um pedido novo por alguns minutos, então o cartão não oferece o botão.

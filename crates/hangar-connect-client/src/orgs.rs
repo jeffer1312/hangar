@@ -14,8 +14,7 @@ pub struct OrgProfile {
     pub display_name: Option<String>,
     #[serde(default)]
     pub avatar_url: Option<String>,
-    /// 0 sem miniatura; só cresce. Ausente = Connect sem foto, e a resposta local também o omite: quem
-    /// lê usa a presença para saber se pode mandar a foto sem apagar o nome.
+    /// 0 sem miniatura; ausente = Connect sem foto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_version: Option<u64>,
 }

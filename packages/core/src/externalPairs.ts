@@ -59,7 +59,7 @@ export function personName(p: { account: string; display_name?: string | null | 
 }
 
 /** O nome no selo do par: a pessoa da empresa, senão o de sempre (quem deu a sessão). */
-export function pairShownName(p: PairExternal): string {
+export function pairShownName(p: Pick<PairExternal, 'owner' | 'person'>): string {
   return p.person ? personName(p.person) : p.owner;
 }
 
@@ -104,7 +104,8 @@ export function placeExternalRows(agg: { rows: AggSession[]; byServer: ServerBuc
       const hit = where.get(`${norm(b.server.baseUrl)}\n${row.name}`);
       if (!hit) { kept.push(row); continue; }
       extra[hit.bucket].push({ ...row, pair_gid: hit.local.pair_gid ?? null,
-        outside: { alias: hit.pair.alias, owner: hit.pair.owner, localServerId: hit.local.serverId, localSession: hit.local.name } });
+        outside: { alias: hit.pair.alias, owner: hit.pair.owner, localServerId: hit.local.serverId, localSession: hit.local.name,
+          ...(hit.pair.person ? { person: hit.pair.person } : {}) } });
     }
     if (!b.server.ephemeral) byServer.push(kept.length === b.sessions.length ? b : { ...b, sessions: kept });
   });

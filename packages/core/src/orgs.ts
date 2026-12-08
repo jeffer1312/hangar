@@ -182,15 +182,16 @@ export function orgAvatarDataUri(avatar: OrgAvatar): string | null {
   return `data:${type};base64,${avatar.data_base64}`;
 }
 
-/** Miniatura guardada por chave; `value` é a foto já lida, sem esperar (a tela nasce com ela); `until` é quando a
- *  busca seguinte vai à rede (Infinity em voo ou com a foto). */
+// `value` existe para a tela nascer com a foto, sem esperar a promessa.
 interface Thumbnail { promise: Promise<string | null>; value?: string; until: number }
 
 const thumbnails = new Map<string, Thumbnail>();
-const thumbnailKey = (account: string, avatarVersion: number) => orgPhotoKey(account, { kind: 'thumbnail', slug: '' }, avatarVersion);
+// Por servidor: cada um fala com o próprio Connect, onde a mesma conta e versão podem ser outra foto.
+const thumbnailKey = (server: Server, account: string, avatarVersion: number) =>
+  `${server.id}\0${orgPhotoKey(account, { kind: 'thumbnail', slug: '' }, avatarVersion)}`;
 
-/** A miniatura como data URI, buscada uma vez por conta e versão; null quando não veio (a tela segue para o endereço
- *  ou as iniciais). A falha é lembrada por `ORG_MEMBERS_RETRY_MS`. */
+/** A miniatura como data URI, buscada uma vez por servidor, conta e versão; null quando não veio (a tela segue para o
+ *  endereço ou as iniciais). A falha é lembrada por `ORG_MEMBERS_RETRY_MS`. */
 export function orgThumbnailUri(
   server: Server,
   slug: string,
@@ -199,7 +200,7 @@ export function orgThumbnailUri(
   fetchAvatar: typeof getOrgMemberAvatar = getOrgMemberAvatar,
   now: () => number = Date.now,
 ): Promise<string | null> {
-  const key = thumbnailKey(account, avatarVersion);
+  const key = thumbnailKey(server, account, avatarVersion);
   const known = thumbnails.get(key);
   if (known && now() < known.until) return known.promise;
   const entry: Thumbnail = { promise: Promise.resolve(null), until: Infinity };
@@ -225,8 +226,8 @@ export function orgThumbnailUri(
 }
 
 /** A miniatura já buscada, sem esperar; null enquanto não chegou. */
-export function orgThumbnailKnown(account: string, avatarVersion: number): string | null {
-  return thumbnails.get(thumbnailKey(account, avatarVersion))?.value ?? null;
+export function orgThumbnailKnown(server: Server, account: string, avatarVersion: number): string | null {
+  return thumbnails.get(thumbnailKey(server, account, avatarVersion))?.value ?? null;
 }
 
 /** Quanto a lista de membros vale: foto trocada por um colega aparece no selo sem abrir a Empresa. */
@@ -240,6 +241,23 @@ interface MemberList { promise: Promise<OrgMember[] | null>; value?: OrgMember[]
 
 const memberLists = new Map<string, MemberList>();
 const membersKey = (server: Server, slug: string) => `${server.id}\0${slug}`;
+const memberListeners = new Map<string, Set<(members: OrgMember[]) => void>>();
+
+function publishMembers(key: string, members: OrgMember[]): void {
+  for (const listener of memberListeners.get(key) ?? []) listener(members);
+}
+
+/** Avisa cada lista nova de `slug` lida por `server`: a tela já montada (a conversa sob a Empresa no tablet) relê. */
+export function subscribeOrgMembers(server: Server, slug: string, listener: (members: OrgMember[]) => void): () => void {
+  const key = membersKey(server, slug);
+  const set = memberListeners.get(key) ?? new Set();
+  set.add(listener);
+  memberListeners.set(key, set);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0 && memberListeners.get(key) === set) memberListeners.delete(key);
+  };
+}
 
 /** Membros de `slug` lidos por `server`: uma busca por empresa enquanto vale; a falha devolve a última lista lida,
  *  ou null sem nenhuma (a foto vira iniciais). A tela Empresa renova com `rememberOrgMembers`. */
@@ -253,17 +271,20 @@ export function orgMembersCached(
   const known = memberLists.get(key);
   if (known && now() < known.until) return known.promise;
   const entry: MemberList = { promise: Promise.resolve(null), value: known?.value, until: Infinity };
-  // A lista gravada pela tela Empresa durante a busca vence o resultado dela.
+  // A lista gravada pela tela Empresa durante a busca vence o resultado dela, também para quem espera esta busca.
   entry.promise = fetchMembers(server, slug).then(
     (res) => {
-      if (memberLists.get(key) === entry) {
-        entry.value = res.members;
-        entry.until = now() + ORG_MEMBERS_TTL_MS;
-      }
+      const current = memberLists.get(key);
+      if (current !== entry) return current?.value ?? res.members;
+      entry.value = res.members;
+      entry.until = now() + ORG_MEMBERS_TTL_MS;
+      publishMembers(key, res.members);
       return res.members;
     },
     () => {
-      if (memberLists.get(key) === entry) entry.until = now() + ORG_MEMBERS_RETRY_MS;
+      const current = memberLists.get(key);
+      if (current !== entry) return current?.value ?? entry.value ?? null;
+      entry.until = now() + ORG_MEMBERS_RETRY_MS;
       return entry.value ?? null;
     },
   );
@@ -278,13 +299,16 @@ export function orgMembersKnown(server: Server, slug: string): OrgMember[] | nul
 
 /** Guarda a lista que a tela Empresa acabou de ler: foto nova aparece no cabeçalho sem outra busca. */
 export function rememberOrgMembers(server: Server, slug: string, members: OrgMember[], now: () => number = Date.now): void {
-  memberLists.set(membersKey(server, slug), { promise: Promise.resolve(members), value: members, until: now() + ORG_MEMBERS_TTL_MS });
+  const key = membersKey(server, slug);
+  memberLists.set(key, { promise: Promise.resolve(members), value: members, until: now() + ORG_MEMBERS_TTL_MS });
+  publishMembers(key, members);
 }
 
-/** Só para testes: esquece as miniaturas e as listas de membros guardadas. */
+/** Só para testes: esquece as miniaturas, as listas de membros guardadas e quem as acompanha. */
 export function forgetOrgCaches(): void {
   thumbnails.clear();
   memberLists.clear();
+  memberListeners.clear();
 }
 
 export function listOrgs(server: Server): Promise<{ orgs: OrgSummary[] }> {

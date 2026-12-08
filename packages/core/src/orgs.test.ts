@@ -8,6 +8,7 @@ import {
   orgMembersCached,
   orgMembersKnown,
   rememberOrgMembers,
+  subscribeOrgMembers,
   normalizeOrgJoinCode,
   orgAvatarDataUri,
   orgPhotoKey,
@@ -83,13 +84,26 @@ describe('foto da empresa', () => {
 
   it('miniatura buscada uma vez por conta e versão', async () => {
     const fetchAvatar = vi.fn().mockResolvedValue({ content_type: 'image/png', data_base64: 'QUJD' });
-    expect(orgThumbnailKnown('ana', 1)).toBeNull();
+    expect(orgThumbnailKnown(server, 'ana', 1)).toBeNull();
     await expect(orgThumbnailUri(server, 'acme', 'ana', 1, fetchAvatar)).resolves.toBe('data:image/png;base64,QUJD');
-    expect(orgThumbnailKnown('ana', 1)).toBe('data:image/png;base64,QUJD');
+    expect(orgThumbnailKnown(server, 'ana', 1)).toBe('data:image/png;base64,QUJD');
     await orgThumbnailUri(server, 'outra', 'ana', 1, fetchAvatar);
     expect(fetchAvatar).toHaveBeenCalledTimes(1);
     await orgThumbnailUri(server, 'acme', 'ana', 2, fetchAvatar);
     expect(fetchAvatar).toHaveBeenCalledTimes(2);
+  });
+
+  it('a miniatura é guardada por servidor: a mesma conta e versão noutro Connect é outra foto', async () => {
+    const other: Server = { ...server, id: 'outro', baseUrl: 'http://outro:8765' };
+    const fetchAvatar = vi.fn()
+      .mockResolvedValueOnce({ content_type: 'image/png', data_base64: 'QUJD' })
+      .mockResolvedValueOnce({ content_type: 'image/png', data_base64: 'WFla' });
+    await orgThumbnailUri(server, 'acme', 'ana', 1, fetchAvatar);
+    expect(orgThumbnailKnown(other, 'ana', 1)).toBeNull();
+    await expect(orgThumbnailUri(other, 'acme', 'ana', 1, fetchAvatar)).resolves.toBe('data:image/png;base64,WFla');
+    expect(fetchAvatar).toHaveBeenCalledTimes(2);
+    expect(orgThumbnailKnown(server, 'ana', 1)).toBe('data:image/png;base64,QUJD');
+    expect(orgThumbnailKnown(other, 'ana', 1)).toBe('data:image/png;base64,WFla');
   });
 
   it('miniatura que falha é registrada e lembrada por 60 s: a foto montada de novo não volta à rede', async () => {
@@ -101,14 +115,14 @@ describe('foto da empresa', () => {
       .mockResolvedValue({ content_type: 'image/png', data_base64: 'QUJD' });
     await expect(orgThumbnailUri(server, 'acme', 'bia', 1, fetchAvatar, now)).resolves.toBeNull();
     expect(warn).toHaveBeenCalledWith('org thumbnail: fetch failed', 403, 'org_forbidden');
-    expect(orgThumbnailKnown('bia', 1)).toBeNull();
+    expect(orgThumbnailKnown(server, 'bia', 1)).toBeNull();
     t = ORG_MEMBERS_RETRY_MS - 1;
     await expect(orgThumbnailUri(server, 'acme', 'bia', 1, fetchAvatar, now)).resolves.toBeNull();
     expect(fetchAvatar).toHaveBeenCalledTimes(1);
     t = ORG_MEMBERS_RETRY_MS;
     await expect(orgThumbnailUri(server, 'acme', 'bia', 1, fetchAvatar, now)).resolves.toBe('data:image/png;base64,QUJD');
     expect(fetchAvatar).toHaveBeenCalledTimes(2);
-    expect(orgThumbnailKnown('bia', 1)).toBe('data:image/png;base64,QUJD');
+    expect(orgThumbnailKnown(server, 'bia', 1)).toBe('data:image/png;base64,QUJD');
     warn.mockRestore();
   });
 
@@ -203,13 +217,38 @@ describe('orgMembersCached', () => {
     expect(fetchMembers).toHaveBeenCalledTimes(1);
   });
 
-  it('busca que falha depois da lista guardada não a apaga', async () => {
+  it('busca que falha depois da lista guardada não a apaga e entrega a guardada a quem esperava', async () => {
     let fail: (e: Error) => void = () => {};
     const fetchMembers = vi.fn().mockReturnValue(new Promise((_, reject) => { fail = reject; }));
     const pending = orgMembersCached(server, 'acme', fetchMembers);
     rememberOrgMembers(server, 'acme', [member('ana', 2)]);
     fail(new Error('rede'));
-    expect(await pending).toBeNull();
+    expect((await pending)?.[0].avatar_version).toBe(2);
     expect(orgMembersKnown(server, 'acme')?.[0].avatar_version).toBe(2);
+  });
+
+  it('busca antiga que conclui depois da lista guardada entrega a guardada, não a dela', async () => {
+    let answer: (r: ReturnType<typeof reply>) => void = () => {};
+    const fetchMembers = vi.fn().mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    const pending = orgMembersCached(server, 'acme', fetchMembers);
+    rememberOrgMembers(server, 'acme', [member('ana', 2)]);
+    answer(reply([member('ana', 1)]));
+    expect((await pending)?.[0].avatar_version).toBe(2);
+    expect(orgMembersKnown(server, 'acme')?.[0].avatar_version).toBe(2);
+  });
+
+  it('quem acompanha a empresa recebe a lista nova da tela Empresa e a da busca, só do seu servidor e empresa', async () => {
+    const seen: number[] = [];
+    const stop = subscribeOrgMembers(server, 'acme', (list) => seen.push(list[0].avatar_version));
+    rememberOrgMembers(server, 'acme', [member('ana', 2)]);
+    rememberOrgMembers({ ...server, id: 'outro' }, 'acme', [member('ana', 7)]);
+    rememberOrgMembers(server, 'outra', [member('ana', 8)]);
+    forgetOrgCaches();
+    const again = subscribeOrgMembers(server, 'acme', (list) => seen.push(list[0].avatar_version));
+    await orgMembersCached(server, 'acme', vi.fn().mockResolvedValue(reply([member('ana', 3)])));
+    again();
+    rememberOrgMembers(server, 'acme', [member('ana', 4)]);
+    stop();
+    expect(seen).toEqual([2, 3]);
   });
 });

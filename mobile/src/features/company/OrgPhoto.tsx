@@ -29,11 +29,11 @@ export const OrgPhoto = memo(function OrgPhoto({ server, slug, account, displayN
   const [at, setAt] = useState({ sources, step: 0 });
   const step = at.sources === sources ? at.step : 0;
   const next = () => setAt((prev) => ({ sources, step: (prev.sources === sources ? prev.step : 0) + 1 }));
-  const [uri, setUri] = useState(() => knownUri(sources[0], account, avatarVersion));
+  const [uri, setUri] = useState(() => knownUri(sources[0], server, account, avatarVersion));
 
   useEffect(() => {
     const source = sources[step];
-    const known = knownUri(source, account, avatarVersion);
+    const known = knownUri(source, server, account, avatarVersion);
     setUri(known);
     if (known || source?.kind !== 'thumbnail' || !server) return;
     let alive = true;
@@ -51,9 +51,15 @@ export const OrgPhoto = memo(function OrgPhoto({ server, slug, account, displayN
 });
 
 /** O endereço da fonte sem esperar: o https direto ou a miniatura já buscada; null = iniciais por enquanto. */
-function knownUri(source: OrgPhotoSource | undefined, account: string, avatarVersion: number | null | undefined): string | null {
+function knownUri(
+  source: OrgPhotoSource | undefined,
+  server: Server | null | undefined,
+  account: string,
+  avatarVersion: number | null | undefined,
+): string | null {
   if (!source) return null;
-  return source.kind === 'url' ? source.url : orgThumbnailKnown(account, avatarVersion ?? 0);
+  if (source.kind === 'url') return source.url;
+  return server ? orgThumbnailKnown(server, account, avatarVersion ?? 0) : null;
 }
 
 // Abaixo disto duas letras não cabem no círculo e cresceriam com a fonte do sistema: fica só a cor.

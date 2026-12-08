@@ -109,9 +109,12 @@ fn keyed_sources(slug: Option<&str>, account: &str, avatar_url: Option<&str>, av
         .collect()
 }
 
-/// Lista de membros guardada por máquina e empresa: de onde sai a foto de quem está no par. Guarda só as fontes de
-/// cada conta, calculadas quando a lista chega, e não a cada desenho do cabeçalho.
+/// Guarda só as fontes de cada conta, para o desenho do cabeçalho não recalculá-las.
 enum Members { Loading, Ready(HashMap<String, KeyedSources>, Instant), Failed(Instant) }
+
+impl Members {
+    fn ready(list: HashMap<String, KeyedSources>) -> Self { Self::Ready(list, Instant::now()) }
+}
 
 fn member_sources(slug: &str, list: &[OrgMember]) -> HashMap<String, KeyedSources> {
     let mut out = HashMap::default();
@@ -134,7 +137,51 @@ static PHOTO_FETCHES: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new
 pub(super) struct OrgPhotos {
     slots: HashMap<String, media::MediaState>,
     failed_at: HashMap<String, Instant>,
-    members: HashMap<String, HashMap<String, Members>>,
+    /// Por máquina e empresa, com a geração da busca que ainda vale: lista mais nova descarta a busca anterior.
+    members: HashMap<String, HashMap<String, (u64, Members)>>,
+    members_generation: u64,
+}
+
+impl OrgPhotos {
+    /// Resultado de uma busca de foto; a falha não apaga a imagem que já está na chave (a miniatura recém-enviada).
+    fn settle_photo(&mut self, key: String, result: Result<Arc<RenderImage>, String>) {
+        match result {
+            Ok(image) => { self.failed_at.remove(&key); self.slots.insert(key, media::MediaState::Image(image)); }
+            Err(_) if matches!(self.slots.get(&key), Some(media::MediaState::Image(_))) => {}
+            Err(reason) => { self.failed_at.insert(key.clone(), Instant::now()); self.slots.insert(key, media::MediaState::Failed(reason)); }
+        }
+    }
+
+    /// Grava `members` para (`server`, `slug`) numa geração nova e a devolve.
+    fn set_members(&mut self, server: &str, slug: &str, members: Members) -> u64 {
+        self.members_generation += 1;
+        let generation = self.members_generation;
+        self.members.entry(server.to_owned()).or_default().insert(slug.to_owned(), (generation, members));
+        generation
+    }
+
+    /// Lista velha segue valendo durante a busca, com hora nova para o desenho não disparar outra.
+    fn start_members(&mut self, server: &str, slug: &str) -> u64 {
+        let Some((generation, Members::Ready(_, at))) = self.members.get_mut(server).and_then(|orgs| orgs.get_mut(slug)) else {
+            return self.set_members(server, slug, Members::Loading);
+        };
+        self.members_generation += 1;
+        *generation = self.members_generation;
+        *at = Instant::now();
+        *generation
+    }
+
+    /// Fim da busca de `generation`; ignorada se a lista foi trocada depois dela.
+    fn finish_members(&mut self, server: &str, slug: &str, generation: u64, list: Option<HashMap<String, KeyedSources>>) {
+        let Some((current, members)) = self.members.get_mut(server).and_then(|orgs| orgs.get_mut(slug)) else { return };
+        if *current != generation { return }
+        match list {
+            Some(list) => *members = Members::ready(list),
+            // Falha na renovação mantém a lista que já havia.
+            None if matches!(members, Members::Ready(..)) => {}
+            None => *members = Members::Failed(Instant::now()),
+        }
+    }
 }
 
 /// Ler a entidade durante o desenho inscreve a janela nela (o GPUI anota as entidades lidas): o `notify` de quando a
@@ -162,8 +209,7 @@ pub(super) fn photo(api: &Api, runtime: &tokio::runtime::Handle, person: Person<
     load(api, runtime, person.account, &sources, cx)
 }
 
-/// Como cada fonte entra no desenho. Fonte que falhou e está sendo pedida de novo não segura as seguintes: a foto que já
-/// apareceu por elas continua na tela durante a nova tentativa.
+/// Nova tentativa de fonte que falhou não segura as seguintes, para a foto já mostrada por elas não sumir.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SlotStep { Ready, Wait, Fetch { first: bool }, Skip }
 
@@ -250,13 +296,7 @@ fn fetch_slot(api: &Api, runtime: &tokio::runtime::Handle, account: &str, source
             eprintln!("org photo {account}: fetch task failed: {error}");
             Err("fetch task failed".to_owned())
         });
-        let _ = weak.update(cx, |p, cx| {
-            match image {
-                Ok(image) => { p.failed_at.remove(&key); p.slots.insert(key, media::MediaState::Image(image)); }
-                Err(reason) => { p.failed_at.insert(key.clone(), Instant::now()); p.slots.insert(key, media::MediaState::Failed(reason)); }
-            }
-            cx.notify();
-        });
+        let _ = weak.update(cx, |p, cx| { p.settle_photo(key, image); cx.notify(); });
     }).detach();
 }
 
@@ -264,9 +304,8 @@ fn fetch_slot(api: &Api, runtime: &tokio::runtime::Handle, account: &str, source
 pub(super) fn seed_members(server: &str, orgs: &[OrgSummary], cx: &mut App) {
     let photos = photos(cx);
     photos.update(cx, |p, cx| {
-        let known = p.members.entry(server.to_owned()).or_default();
         for org in orgs.iter().filter(|o| o.members_error.is_none()) {
-            known.insert(org.slug.clone(), Members::Ready(member_sources(&org.slug, &org.members), Instant::now()));
+            p.set_members(server, &org.slug, Members::ready(member_sources(&org.slug, &org.members)));
         }
         cx.notify();
     });
@@ -283,20 +322,15 @@ pub(super) fn member_photo(api: &Api, runtime: &tokio::runtime::Handle, server: 
 fn member(api: &Api, runtime: &tokio::runtime::Handle, server: &str, slug: &str, account: &str, cx: &mut App) -> Option<KeyedSources> {
     let photos = photos(cx);
     let now = Instant::now();
-    let (known, stale) = match photos.read(cx).members.get(server).and_then(|orgs| orgs.get(slug)) {
-        Some(Members::Ready(list, at)) if now.duration_since(*at) < MEMBERS_REFRESH => return list.get(account).cloned(),
-        Some(Members::Ready(list, _)) => (list.get(account).cloned(), true),
-        Some(Members::Loading) => return None,
-        Some(Members::Failed(at)) if now.duration_since(*at) < MEMBERS_RETRY => return None,
-        _ => (None, false),
+    let known = match photos.read(cx).members.get(server).and_then(|orgs| orgs.get(slug)) {
+        Some((_, Members::Ready(list, at))) if now.duration_since(*at) < MEMBERS_REFRESH => return list.get(account).cloned(),
+        Some((_, Members::Ready(list, _))) => list.get(account).cloned(),
+        Some((_, Members::Loading)) => return None,
+        Some((_, Members::Failed(at))) if now.duration_since(*at) < MEMBERS_RETRY => return None,
+        _ => None,
     };
     let (server, slug) = (server.to_owned(), slug.to_owned());
-    photos.update(cx, |p, _| {
-        let orgs = p.members.entry(server.clone()).or_default();
-        // Lista velha continua valendo durante a nova busca; a hora nova impede outra busca a cada desenho.
-        if !stale { orgs.insert(slug.clone(), Members::Loading); }
-        else if let Some(Members::Ready(_, at)) = orgs.get_mut(&slug) { *at = now; }
-    });
+    let generation = photos.update(cx, |p, _| p.start_members(&server, &slug));
     let (api, wanted) = (api.clone(), slug.clone());
     let job = runtime.spawn(async move { api.org_members(&wanted).await.map(|list| member_sources(&wanted, &list)) });
     let weak = photos.downgrade();
@@ -313,16 +347,7 @@ fn member(api: &Api, runtime: &tokio::runtime::Handle, server: &str, slug: &str,
                 None
             }
         };
-        let _ = weak.update(cx, |p, cx| {
-            let orgs = p.members.entry(server).or_default();
-            match list {
-                Some(list) => { orgs.insert(slug, Members::Ready(list, Instant::now())); }
-                // Falha na renovação mantém a lista que já havia.
-                None if stale => {}
-                None => { orgs.insert(slug, Members::Failed(Instant::now())); }
-            }
-            cx.notify();
-        });
+        let _ = weak.update(cx, |p, cx| { p.finish_members(&server, &slug, generation, list); cx.notify(); });
     }).detach();
     known
 }
@@ -374,6 +399,48 @@ mod tests {
         assert_eq!(slot_step(Some(&failed), Some(Duration::from_secs(10))), SlotStep::Skip);
         assert_eq!(slot_step(Some(&failed), Some(MEMBERS_RETRY)), SlotStep::Fetch { first: false });
         assert_eq!(slot_step(Some(&media::MediaState::Loading), Some(Duration::ZERO)), SlotStep::Skip, "nova tentativa não esconde a foto seguinte");
+    }
+
+    #[test]
+    fn a_failed_download_keeps_the_photo_already_in_the_slot() {
+        let mut photos = OrgPhotos::default();
+        let image = decode_photo(&png(4, 4, 255)).unwrap();
+        photos.slots.insert("k".into(), media::MediaState::Image(image));
+        photos.settle_photo("k".into(), Err("download failed".into()));
+        assert!(matches!(photos.slots.get("k"), Some(media::MediaState::Image(_))), "a miniatura recém-enviada fica");
+        assert!(!photos.failed_at.contains_key("k"));
+        photos.settle_photo("j".into(), Err("download failed".into()));
+        assert!(matches!(photos.slots.get("j"), Some(media::MediaState::Failed(_))));
+    }
+
+    fn ready_accounts(photos: &OrgPhotos) -> Option<Vec<String>> {
+        match photos.members.get("server-a").and_then(|orgs| orgs.get("acme")) {
+            Some((_, Members::Ready(list, _))) => Some(list.keys().cloned().collect()),
+            _ => None,
+        }
+    }
+
+    fn one_member(account: &str) -> HashMap<String, KeyedSources> {
+        let mut list = HashMap::default();
+        list.insert(account.to_owned(), keyed_sources(Some("acme"), account, None, 1));
+        list
+    }
+
+    #[test]
+    fn an_older_members_fetch_does_not_overwrite_the_list_seeded_after_it() {
+        let mut photos = OrgPhotos::default();
+        let old = photos.start_members("server-a", "acme");
+        photos.set_members("server-a", "acme", Members::ready(one_member("ana")));
+        photos.finish_members("server-a", "acme", old, Some(one_member("bia")));
+        assert_eq!(ready_accounts(&photos), Some(vec!["ana".to_owned()]), "sucesso antigo descartado");
+        photos.finish_members("server-a", "acme", old, None);
+        assert_eq!(ready_accounts(&photos), Some(vec!["ana".to_owned()]), "falha antiga descartada");
+
+        let current = photos.start_members("server-a", "acme");
+        photos.finish_members("server-a", "acme", current, None);
+        assert_eq!(ready_accounts(&photos), Some(vec!["ana".to_owned()]), "falha na renovação mantém a lista");
+        photos.finish_members("server-a", "acme", current, Some(one_member("bia")));
+        assert_eq!(ready_accounts(&photos), Some(vec!["bia".to_owned()]));
     }
 
     #[test]

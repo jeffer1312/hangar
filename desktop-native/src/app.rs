@@ -11240,7 +11240,7 @@ impl Render for Hangar {
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
         let header_description = self.render_header_description(cx);
-        let pair_chips = self.render_pair_access_chips(cx);
+        let pair_chips = self.render_pair_access_chips(window, cx);
         let hide_central_header = self.new_chat_screen()
             && self.reopen.is_none()
             && opening.is_none()

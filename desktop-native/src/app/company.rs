@@ -459,6 +459,11 @@ impl Hangar {
     /// A foto própria passou a `version` (0 = removida): o perfil e a própria linha de cada empresa mudam aqui, e o
     /// cabeçalho recebe as listas novas, sem reler a página.
     fn company_photo_changed(&mut self, version: u64, cx: &mut Context<Self>) {
+        // Leitura em voo pode ter saído antes da foto nova: refeita, a resposta antiga cai pela geração.
+        if self.company.refreshing {
+            let keep_snapshot = matches!(self.company.read, CompanyRead::Ready(_));
+            self.load_company_inner(keep_snapshot, cx);
+        }
         let server = self.active_key();
         let CompanyRead::Ready(overview) = &mut self.company.read else { return };
         overview.avatar_version = Some(version);

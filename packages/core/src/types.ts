@@ -244,7 +244,7 @@ export interface AggSession extends SessionInfo {
   // do convite (é por ela que a sessão é chamada).
   outside?: OutsideMark;
 }
-export interface OutsideMark { alias: string; owner: string; localServerId: string; localSession: string }
+export interface OutsideMark { alias: string; owner: string; localServerId: string; localSession: string; person?: PairPerson | null }
 
 // Candidato de resume: um transcript <uuid>.jsonl do cwd que a sessão "sem id" poderia retomar.
 export interface ResumeCandidate {

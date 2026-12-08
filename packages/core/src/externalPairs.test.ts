@@ -62,6 +62,14 @@ describe('placeExternalRows', () => {
     expect(placed).toMatchObject({ name: 'h', serverId: 'e', pair_gid: 'g1', outside: { alias: 'casa', owner: 'Ana', localServerId: 'o', localSession: 's' } });
     expect(r.rows.map((x) => x.name)).toEqual(['s', 'h']);
   });
+  it('a pessoa da empresa do par vai junto na marca da linha de fora, para o nome mostrado', () => {
+    const person = { account: 'ana', display_name: 'Ana Souza', org_slug: 'acme' };
+    const local = row(PROPRIO, { name: 's', pair_gid: 'g1', pair_externals: [ext({ person })] });
+    const fora = row(ENTRADA, { name: 'h' });
+    const placed = placeExternalRows({ rows: [], byServer: [bucket(PROPRIO, [local]), bucket(ENTRADA, [fora])] }).byServer[0].sessions[1];
+    expect(placed.outside).toEqual({ alias: 'casa', owner: 'Ana', localServerId: 'o', localSession: 's', person });
+    expect(pairShownName(placed.outside!)).toBe('Ana Souza');
+  });
   it('convite de verdade continua como seção; só a sessão do par sai dele', () => {
     const convite: Server = { ...ENTRADA, ephemeral: undefined, label: 'Convite · Ana' };
     const local = row(PROPRIO, { name: 's', pair_gid: 'g1', pair_externals: [ext()] });

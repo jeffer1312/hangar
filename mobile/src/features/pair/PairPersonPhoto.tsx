@@ -1,9 +1,12 @@
 import { useEffect, useState } from 'react';
-import { orgMembersCached, orgMembersKnown, type OrgMember, type PairPerson, type Server } from '@hangar/core';
+import {
+  ORG_MEMBERS_RETRY_MS, orgMembersCached, orgMembersKnown, subscribeOrgMembers, type OrgMember, type PairPerson, type Server,
+} from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { OrgPhoto } from '../company/OrgPhoto';
 
-/** O membro da empresa da pessoa: a última lista lida na hora, trocada pela atual quando a guardada venceu; null sem lista. */
+/** O membro da empresa da pessoa: a última lista lida na hora, trocada pela atual quando a guardada venceu e pela que
+ *  a tela Empresa ler depois; null sem lista. */
 function useOrgMember(server: Server | null, slug: string, account: string): OrgMember | null {
   const find = (list: OrgMember[] | null) => list?.find((x) => x.account === account) ?? null;
   const [member, setMember] = useState(() => (server ? find(orgMembersKnown(server, slug)) : null));
@@ -12,10 +15,27 @@ function useOrgMember(server: Server | null, slug: string, account: string): Org
     setMember(find(server ? orgMembersKnown(server, slug) : null));
     if (!server) return;
     let alive = true;
-    void orgMembersCached(server, slug).then((list) => {
-      if (alive) setMember(find(list));
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const read = () => {
+      retry = undefined;
+      void orgMembersCached(server, slug).then((list) => {
+        if (!alive) return;
+        setMember(find(list));
+        // Sem lista a busca falhou; antes do prazo da falha guardada a nova leitura nem iria à rede.
+        if (list === null) retry = setTimeout(read, ORG_MEMBERS_RETRY_MS);
+      });
+    };
+    read();
+    const stop = subscribeOrgMembers(server, slug, (list) => {
+      clearTimeout(retry);
+      retry = undefined;
+      setMember(find(list));
     });
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      clearTimeout(retry);
+      stop();
+    };
     // A lista é guardada pelo id do servidor: o objeto novo do mesmo servidor não busca de novo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [serverId, slug, account]);
