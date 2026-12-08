@@ -2744,7 +2744,7 @@ async fn remote_child_status_child_answer_and_responder_validate_link_on_destina
 }
 
 /// `remote_read`, `remote_list` e `remote_status` leem arquivos, listam pastas/glob e inspecionam
-/// `git status`/branch/portas em outro PC próprio sem abrir sessão lá, bloqueando arquivos sensíveis,
+/// `git status`/branch/portas em outro PC próprio sem abrir sessão lá, bloqueando arquivos de segredo,
 /// escapes de raiz, binários, convidados e sessões compartilhadas.
 #[tokio::test(flavor = "multi_thread")]
 async fn remote_read_list_and_status_work_across_machines_and_enforce_security_guards() {
@@ -2817,6 +2817,9 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
         std::fs::create_dir_all(&claude_dir).unwrap();
         write_json(&claude_dir.join("runtime-config.json"), json!({"scan_roots": remote_root_str}));
         write_json(&claude_dir.join("settings.json"), json!({"private": true}));
+        write_json(&claude_dir.join(".credentials.json"), json!({"token": "tok"}));
+        std::fs::create_dir_all(hangar_dir.join("logs/diario")).unwrap();
+        std::fs::write(hangar_dir.join("logs/diario/hoje.jsonl"), "troca de conta\n").unwrap();
         let _ = home;
     })
     .await;
@@ -2930,8 +2933,13 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
     assert!(failed(&git_cfg) && first_text(&git_cfg).contains("erro_arq_area_do_git"), "{git_cfg}");
     let hangar_peers = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".hangar/peers.json").to_string_lossy()})).await;
     assert!(failed(&hangar_peers), "peers.json não pode vazar: {hangar_peers}");
+    let claude_creds = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".claude/.credentials.json").to_string_lossy()})).await;
+    assert!(failed(&claude_creds) && first_text(&claude_creds).contains("erro_arq_sensivel"), "login não pode vazar: {claude_creds}");
+    // A máquina é do dono: o diário do Hangar se lê; a configuração do agente, que leva chaves, não.
+    let diary = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".hangar/logs/diario/hoje.jsonl").to_string_lossy()})).await;
+    assert_eq!(diary["structuredContent"]["text"], "troca de conta\n", "{diary}");
     let claude_cfg = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".claude/settings.json").to_string_lossy()})).await;
-    assert!(failed(&claude_cfg), "settings.json não pode vazar: {claude_cfg}");
+    assert!(failed(&claude_cfg) && first_text(&claude_cfg).contains("erro_arq_sensivel"), "settings.json não pode vazar: {claude_cfg}");
     #[cfg(unix)]
     {
         let esc = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/escape.txt"})).await;

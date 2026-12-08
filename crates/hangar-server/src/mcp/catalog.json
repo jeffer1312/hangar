@@ -2329,7 +2329,7 @@
  },
  {
   "name": "remote_read",
-  "description": "Lê arquivo de texto paginado em modo somente-leitura noutra máquina online sem abrir sessão (`machine`, `path` ou `<repo>/<arquivo>`, `start_line`, `max_lines` 400/2000). Arquivos sensíveis e binários são bloqueados.",
+  "description": "Lê arquivo de texto paginado em modo somente-leitura noutra máquina online sem abrir sessão (`machine`, `path` ou `<repo>/<arquivo>`, `start_line`, `max_lines` 400/2000). Alcança a home inteira: diário do Hangar (`~/.hangar/logs/diario/`), fichas de sessão e conversas dos agentes (`projects/`, `sessions/`). Bloqueia binários e segredos (resto de `~/.hangar`, configuração e login dos agentes, `.env*`, chaves, `.ssh`).",
   "inputSchema": {
    "properties": {
     "machine": {
@@ -2404,7 +2404,7 @@
  },
  {
   "name": "remote_list",
-  "description": "Lista diretório ou busca por `glob` em modo somente-leitura noutra máquina online sem abrir sessão (`machine`, `path`/`root` opcionais, `limit` 200/500). Arquivos sensíveis são sempre bloqueados.",
+  "description": "Lista diretório ou busca por `glob` em modo somente-leitura noutra máquina online sem abrir sessão (`machine`, `path`/`root` opcionais, `limit` 200/500). Alcança a home inteira, inclusive `~/.hangar/logs`, `session-specs` e as conversas dos agentes; segredos ficam sempre de fora.",
   "inputSchema": {
    "properties": {
     "machine": {

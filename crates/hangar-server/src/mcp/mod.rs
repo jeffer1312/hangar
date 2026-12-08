@@ -38,7 +38,7 @@ Sessões e filhas: `sessions`, `send`, `group` (unidirecional), `pair`/`unpair`,
 Segredos fora do chat: `request_secret` e `vault_*`. Tickets: `mission`. Agenda: `scheduled_tasks`. Temas desktop: `theme` (`action=schema`). \
 Frota local/online: `machines` (consulte antes de perguntar em qual PC algo está), `fleet_search`, `session_read`. ";
 
-const INSTRUCTIONS_PEERS: &str = "Outras máquinas (`peers.json`): `continue_on_machine` move esta sessão; para só ler arquivos, pastas ou git de outra máquina (fora de sessão compartilhada), use `remote_read`, `remote_list` e `remote_status`, sem abrir sessão. ";
+const INSTRUCTIONS_PEERS: &str = "Outras máquinas (`peers.json`): `continue_on_machine` move esta sessão; para só ler arquivos, pastas ou git de outra máquina (fora de sessão compartilhada), use `remote_read`, `remote_list` e `remote_status`, sem abrir sessão; eles alcançam a home inteira, inclusive o diário do Hangar (`~/.hangar/logs/diario`) e as conversas dos agentes. ";
 
 const INSTRUCTIONS_CONNECT: &str = "Hangar Connect: colegas da empresa em `org_members`/`org_pair_request` (somente-leitura); pontes HTTP locais em `webhooks`. ";
 
