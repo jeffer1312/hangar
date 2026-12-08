@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regras do CLAUDE.md que se conferem pelo diff e pelos Cargo.toml, sem compilar.
+"""Regras do AGENTS.md e de docs/decisoes/ que se conferem pelo diff e pelos Cargo.toml, sem compilar.
 
 Uso: check-rules.py <base> <head>      (compara head com o ancestral comum)
 Saída 0 = ok; 1 = regra descumprida; 2 = intervalo ilegível.
@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 SERVER = "hangar-server"
+# O Antigravity ignora o que passa disso em cada arquivo de regras.
+AGENTS_MD_LIMIT = 24_000
 TESTS = re.compile(r"\.test\.|(^|/)tests?/|/__mocks__/|(^|/)fixtures?(/|\.)|(^|[/_])tests?\.rs$|/cases\.rs$|\.nativeSetup\.|vitest\.config\.|(^|/)tests?[_-]")
 COMMENT = re.compile(r"\s*(//|/\*|\*(\s|/|$)|<!--)")
 HASH_COMMENT = re.compile(r"\s*#(?!\[)")
@@ -892,6 +894,14 @@ def server_dependents(head: str) -> list[str]:
     return found
 
 
+def agents_md_over(head: str) -> list[str]:
+    """Lê a ponta, não a árvore."""
+    if not git("ls-tree", "--name-only", head, "--", "AGENTS.md").strip():
+        return []
+    size = int(git("cat-file", "-s", f"{head}:AGENTS.md"))
+    return [f"AGENTS.md: {size} bytes"] if size > AGENTS_MD_LIMIT else []
+
+
 def with_mark(mark: str) -> str:
     return f" Com autorização do dono, ponha 'HANGAR_{mark}_AUTORIZADO: <motivo>' na mensagem de um commit."
 
@@ -906,6 +916,9 @@ def main() -> int:
          "Nada nasce no Python: o lugar é o crates/." + with_mark("PYTHON"), new_python(base, head)),
         ("Crate dependendo do hangar-server",
          "O que o módulo precisa desce para o hangar-core, ou vira trait que o servidor implementa.", server_dependents(head)),
+        ("AGENTS.md grande demais",
+         f"Acima de {AGENTS_MD_LIMIT} bytes o Antigravity não lê o resto: a regra de uma área vai para "
+         '"Regras vigentes" de docs/decisoes/<área>.md.', agents_md_over(head)),
         ("Tela nova na web",
          "A web (frontend/) fica com o que já tem; recurso novo vai para desktop-native/ e mobile/." + with_mark("WEB"), new_web_screens(base, head)),
         ("KeyboardAvoidingView do react-native",

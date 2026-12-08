@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Roda os testes que travam uma regra do CLAUDE.md, por área, e confere que cada um rodou de fato.
+"""Roda os testes que travam uma regra do AGENTS.md ou de docs/decisoes/, por área, e confere que cada um rodou de fato.
 
 O filtro do cargo e o do vitest passam verdes com zero testes: um teste renomeado tiraria a trava do
 portão (gate.yml) sem ninguém ver. Por isso a lista é por nome, e nome que não rodou é falha.

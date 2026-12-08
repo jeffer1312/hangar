@@ -3,7 +3,7 @@ reviews:
   profile: chill
   auto_review:
     auto_pause_after_reviewed_commits: 0
-  # Regras do CLAUDE.md que pedem julgamento: só avisam. As que a máquina confere estão em scripts/check-rules.py.
+  # Regras do AGENTS.md e de docs/decisoes/ que pedem julgamento: só avisam. As que a máquina confere estão em scripts/check-rules.py.
   # Aqui e não em .coderabbit/pre-merge-checks/: de lá sai um check do GitHub, e o inconclusivo segura o merge.
   pre_merge_checks:
     custom_checks:

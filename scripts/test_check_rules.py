@@ -57,6 +57,16 @@ class CheckRules(unittest.TestCase):
         self.put("crates/hangar-core/Cargo.toml", '[dependencies]\nhangar-server = { path = "../hangar-server" }\n')
         self.assertEqual(self.check()[0], 0)
 
+    def test_an_agents_md_over_the_antigravity_limit_is_refused(self):
+        self.put("AGENTS.md", "a" * 24_000)
+        self.commit("at the limit")
+        self.assertEqual(self.check()[0], 0)
+        self.put("AGENTS.md", "a" * 24_001)
+        self.commit("over")
+        code, output = self.check()
+        self.assertEqual(code, 1, output)
+        self.assertIn("AGENTS.md: 24001 bytes", output)
+
     def test_a_new_python_line_in_the_backend_is_refused(self):
         self.put("backend/app/x.py", "a = 1\nb = 2\nc = 3\n")
         self.commit("add")

@@ -97,7 +97,7 @@ fn resolve(runtime: &Value, settings_env: &Value, lookup: impl Fn(&str) -> Optio
     Config { key, url, model }
 }
 
-/// Regra do destino do Jev; muda junto com as outras cópias (lista no CLAUDE.md, "Uma configuração
+/// Regra do destino do Jev; muda junto com as outras cópias (lista em docs/decisoes/plataforma.md, "Uma configuração
 /// do Jev…"). OpenRouter quando o endereço é dele ou, sem endereço, quando a chave é `sk-or-`; lá o
 /// apelido `typesafe/…-latest` precisa do `~`.
 fn destination(key: &str, endpoint: Option<&str>, model: Option<&str>) -> (String, String) {

@@ -257,7 +257,7 @@ scripts/podar-target crates/target desktop-native/target
 ```
 
 Contributor notes, architecture rules and the decisions behind them are in
-[`CLAUDE.md`](CLAUDE.md) and [`docs/decisoes/`](docs/decisoes/).
+[`AGENTS.md`](AGENTS.md) and [`docs/decisoes/`](docs/decisoes/).
 
 ## Sponsor
 

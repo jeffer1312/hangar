@@ -8,16 +8,16 @@ Este repo é de **contexto único**, mas o arquivo de domínio **não** é o `CO
 skills — ele não existe aqui e não deve ser criado. O vocabulário, as decisões de desenho e as
 armadilhas medidas vivem em:
 
-- **`CLAUDE.md`** na raiz — 52 KB, é a bíblia do repo. A seção
-  "Conventions & gotchas" carrega as decisões já tomadas, quase sempre com a medição que as
-  justificou e a data.
+- **`AGENTS.md`** na raiz — arquitetura, comandos e as regras que todo trabalho precisa. As regras
+  de cada área ficam na seção "Regras vigentes" de `docs/decisoes/<área>.md`, e a medição que as
+  justificou, com a data, na entrada de mesmo título.
 - **`README.md`** — arquitetura e tabela de rotas da API.
 - **`docs/USAGE.md`** — o produto do ponto de vista de quem usa.
 - **`docs/polish-backlog.md`** — dívida conhecida e o motivo de ela ainda não ter sido paga.
 - **`docs/superpowers/specs/`** — research por assunto, com `arquivo:linha`.
 
-Não há `docs/adr/`. Uma decisão nova de arquitetura entra como parágrafo em `CLAUDE.md`, no mesmo
-formato das que já estão lá: o que foi decidido, o que foi **medido**, e a data. Criar um segundo
+Não há `docs/adr/`. Uma decisão nova de arquitetura entra como regra em "Regras vigentes" da área (no
+`AGENTS.md` só quando todo trabalho precisa dela), no mesmo formato das que já estão lá: o que foi decidido, o que foi **medido**, e a data. Criar um segundo
 lugar de verdade é exatamente o defeito que este repo está tentando consertar.
 
 ## Use o vocabulário que já existe
@@ -39,12 +39,12 @@ Sessão, pane e transcript também têm sentido fixo: **sessão** é a linha na 
 
 ## Sinalize conflito com o que já está escrito
 
-Se a sua proposta contradiz um parágrafo de `CLAUDE.md`, diga isso na cara em vez de sobrescrever
+Se a sua proposta contradiz uma regra do `AGENTS.md` ou de `docs/decisoes/`, diga isso na cara em vez de sobrescrever
 calado:
 
-> _Contradiz o parágrafo "Config e opção moram em MODAL" do `CLAUDE.md` — mas vale reabrir porque…_
+> _Contradiz a regra "Config e opção moram em MODAL" de `docs/decisoes/frontend.md` — mas vale reabrir porque…_
 
-E o contrário também vale: **`CLAUDE.md` envelhece**. Verificado em 16/08/2026, a seção que diz que
+E o contrário também vale: **as regras envelhecem**. Verificado em 16/08/2026, a seção que diz que
 a tela agregadora de Configurações "ainda não foi implementada" está errada — ela existe
 (`settings/SettingsModal.svelte`), e três arquivos citados lá não existem mais. Achado negativo lido
-no `CLAUDE.md` ("não existe", "ainda não") precisa ser conferido no código antes de virar plano.
+numa regra ("não existe", "ainda não") precisa ser conferido no código antes de virar plano.
