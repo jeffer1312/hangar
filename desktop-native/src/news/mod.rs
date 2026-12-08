@@ -12,6 +12,7 @@ mod browser_downloads;
 mod browser_popout;
 mod browser_use;
 mod browser_tabs;
+mod central_beta;
 mod claude_notices;
 mod cliproxy_wizard;
 mod notice_actions;
@@ -197,6 +198,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "webhooks-connect" => Some(webhooks_connect::render),
         "mcps-dos-agentes" => Some(agent_mcps::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
+        "central-beta" => Some(central_beta::render),
         _ => None,
     }
 }

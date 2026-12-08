@@ -1154,7 +1154,7 @@ impl Hangar {
         cx.notify();
     }
 
-    fn toggle_voice_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_voice_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = !self.voice.open;
         self.close_popups();
         self.voice.open = open;

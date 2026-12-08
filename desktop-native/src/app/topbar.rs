@@ -167,6 +167,22 @@ impl Hangar {
                 .accessibility_label(tip.clone()).tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Servers, window, cx)))
         });
+        let central_on = self.central_enabled();
+        let central_active = central_on && self.new_chat_screen() && self.reopen.is_none() && !self.page_open();
+        let central_btn = central_on.then(|| {
+            Button::new("topbar-central")
+                .custom(ButtonCustomVariant::new(cx)
+                    .color(if central_active { theme::accent_dim() } else { transparent_black() })
+                    .foreground(if central_active { theme::accent_text() } else { theme::muted() })
+                    .hover(theme::hover()).active(theme::hover()))
+                .h(px(26.)).px(px(8.)).rounded(px(6.)).disabled(!online)
+                .when(central_active, |el| el.bg(theme::accent_dim()).border_1().border_color(theme::accent().opacity(0.35)))
+                .accessibility_label(tr("central_open_tip")).tooltip(tr("central_open_tip"))
+                .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
+                    .child(svg().path(crate::HANGAR_MARK).size(px(13.)).text_color(if central_active { theme::accent_text() } else { theme::muted() }))
+                    .child(tr("central_title")))
+                .on_click(cx.listener(|this, _, window, cx| this.open_central(window, cx)))
+        });
         // Colada, a barra continua a lateral que está embaixo dela: a de conversas tem superfície própria.
         let page_open = self.page_open();
         let wall = if !page_open && appearance::get().navigation == appearance::Navigation::Conversations { theme::conversation_sidebar().0 }
@@ -200,6 +216,7 @@ impl Hangar {
             .when(appearance::get().navigation.tabs(), |el| el.child(div().flex_shrink_0().pl(px(4.)).flex().items_center().gap_2()
                 .child(control(self.render_health_icon(30., true, cx)))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("brand")))))
+            .children(central_btn.map(|btn| popup::anchor(control(btn), crate::tour::anchors::TOPBAR_CENTRAL)))
             .map(|el| {
                 let controls = div().flex().justify_end().gap(px(6.))
                     .children(cleanup.map(control))

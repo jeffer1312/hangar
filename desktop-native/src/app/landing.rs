@@ -97,6 +97,9 @@ impl Hangar {
     pub(super) fn fail_opening(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(opening) = self.opening.take() else { return };
         self.landing = None;
+        if self.central_enabled() {
+            self.restore_central_quick(&opening.text, window, cx);
+        }
         if self.composer.read(cx).value().is_empty() { self.composer.update(cx, |input, cx| input.set_value(opening.text, window, cx)); }
         self.composer.update(cx, |input, cx| input.focus(window, cx));
     }

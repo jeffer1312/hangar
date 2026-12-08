@@ -844,7 +844,95 @@ fn next_sort(current: Option<&(String, i8)>, key: &str) -> Option<(String, i8)> 
 /// Cor da barra pelo quanto já foi usado.
 fn level(pct: f64) -> Hsla { if pct > 90. { theme::danger() } else if pct > 80. { theme::warning() } else { theme::accent() } }
 
+/// Retrato enxuto de uma conta para o widget de Cotas multi-conta da Central.
+#[derive(Clone, Debug)]
+pub(super) struct CentralAccountQuota {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub active: bool,
+    pub window_label: String,
+    pub pct_7d: Option<f64>,
+    pub reset_days: Option<String>,
+    pub note: Option<String>,
+}
+
+impl CentralAccountQuota {
+    /// Uso semanal conhecido da conta (usado para destacar quem tem mais folga).
+    pub fn week_pct(&self) -> Option<f64> {
+        self.pct_7d
+    }
+}
+
+/// Estado lido das contas para a Central.
+pub(super) enum CentralQuotasState {
+    Loading,
+    Error(String),
+    Ready(Vec<CentralAccountQuota>),
+}
+
 impl Hangar {
+    /// Lê as contas Claude e Codex com janela semanal (7d) e dias até o reset para o widget da Central.
+    pub(super) fn central_account_quotas(&self) -> CentralQuotasState {
+        let remote = self.session_accounts();
+        if remote.loading && remote.value.is_none() {
+            return CentralQuotasState::Loading;
+        }
+        match &remote.value {
+            Some(Ok(list)) => {
+                let engines = HashMap::new();
+                let current_ts = now();
+                let active_tags = self.tags.get(&self.active_key());
+                let mut rows: Vec<CentralAccountQuota> = list
+                    .iter()
+                    .filter(|c| matches!(c.kind.as_str(), "claude" | "codex"))
+                    .map(|c| {
+                        let built = build_row(c, &engines, false, current_ts);
+                        let tag = active_tags.and_then(|t| t.accounts.get(&c.id)).map(|b| b.name.clone());
+                        let name = tag
+                            .or_else(|| c.alias.clone().filter(|a| !a.is_empty()))
+                            .or_else(|| c.login.as_ref().and_then(|l| l.email.clone()).filter(|e| !e.is_empty()))
+                            .unwrap_or_else(|| c.name.clone());
+                        let (mut window_label, mut pct_7d, mut reset_days, mut note) = ("7d".to_owned(), None, None, None);
+                        match built.quota {
+                            QuotaView::Bars { bars, .. } => {
+                                let main_bars: Vec<Bar> = bars.into_iter().filter(|b| !b.per_model).collect();
+                                let picked = main_bars
+                                    .iter()
+                                    .find(|b| {
+                                        let t = b.label.trim().to_lowercase();
+                                        t.contains("7d") || t.contains("semana") || t.contains("week")
+                                    })
+                                    .or_else(|| main_bars.last());
+                                if let Some(bar) = picked {
+                                    if !bar.label.trim().is_empty() {
+                                        window_label = bar.label.trim().to_owned();
+                                    }
+                                    pct_7d = Some(bar.pct);
+                                    if !bar.reset_days.is_empty() && bar.reset_days != "—" {
+                                        reset_days = Some(bar.reset_days.clone());
+                                    }
+                                }
+                            }
+                            QuotaView::Note(text) => { note = Some(text); }
+                            QuotaView::Nothing => {}
+                        }
+                        CentralAccountQuota { id: c.id.clone(), kind: c.kind.clone(), name, active: c.active, window_label, pct_7d, reset_days, note }
+                    })
+                    .collect();
+                // Conta ativa primeiro, depois as com mais folga na semana no topo.
+                rows.sort_by(|a, b| {
+                    b.active.cmp(&a.active)
+                        .then_with(|| a.week_pct().unwrap_or(101.).total_cmp(&b.week_pct().unwrap_or(101.)))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+                CentralQuotasState::Ready(rows)
+            }
+            Some(Err(error)) => CentralQuotasState::Error(error.clone()),
+            None => CentralQuotasState::Loading,
+        }
+    }
+
     /// Página aberta: lê do servidor (a lista anterior fica na tela enquanto chega) e liga o relógio do "há X".
     pub(super) fn accounts_opened(&mut self, cx: &mut Context<Self>) {
         self.accounts.outcome = None;
