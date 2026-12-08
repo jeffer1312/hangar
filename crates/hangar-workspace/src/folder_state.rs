@@ -64,15 +64,65 @@ pub fn read(root: &Path) -> Result<GitFolder> {
     Ok(GitFolder { root: root.to_path_buf(), origin, branch: parsed.branch, pending })
 }
 
+/// Limite de pastas não rastreadas expandidas via `ls-files`; acima disso cai no `-uall`.
+const UNTRACKED_DIR_EXPAND_LIMIT: usize = 64;
+
 /// O `git status` de `root`, uma raiz de [`git_root`]. Falha do git é erro, nunca "limpo". `each_untracked` conta cada
-/// arquivo de uma pasta nova, não a pasta.
+/// arquivo de uma pasta nova, não a pasta, preservando o `untracked cache` do Git sempre que possível.
 pub(crate) fn status(root: &Path, each_untracked: bool) -> Result<Status> {
-    let untracked = if each_untracked { "--untracked-files=all" } else { "--untracked-files=normal" };
-    let out = run(root, &["status", "--porcelain=v2", "--branch", untracked], TIMEOUT)?;
+    let out = run(
+        root,
+        &["-c", "core.quotePath=false", "status", "--porcelain=v2", "--branch", "--untracked-files=normal"],
+        TIMEOUT,
+    )?;
     if out.code != 0 {
         return Err(unavailable(out.reason("git status falhou")));
     }
-    Ok(Status::parse(&out.stdout))
+    let mut parsed = Status::parse(&out.stdout);
+    if each_untracked && !parsed.untracked_dirs.is_empty() {
+        if let Some(expanded) = expand_untracked_dirs(root, &parsed.untracked_dirs)? {
+            parsed.untracked = parsed.untracked - parsed.untracked_dirs.len() as u64 + expanded;
+            parsed.untracked_dirs.clear();
+        } else {
+            let fallback = run(root, &["status", "--porcelain=v2", "--branch", "--untracked-files=all"], TIMEOUT)?;
+            if fallback.code != 0 {
+                return Err(unavailable(fallback.reason("git status falhou")));
+            }
+            return Ok(Status::parse(&fallback.stdout));
+        }
+    }
+    Ok(parsed)
+}
+
+/// Expande pastas novas colapsadas com um único `ls-files --others --exclude-standard -z`,
+/// respeitando `.gitignore` sem desligar o untracked cache do `git status`.
+fn expand_untracked_dirs(root: &Path, dirs: &[String]) -> Result<Option<u64>> {
+    if dirs.len() > UNTRACKED_DIR_EXPAND_LIMIT
+        || dirs.iter().any(|d| d.starts_with('"') || d.starts_with('-'))
+    {
+        return Ok(None);
+    }
+    let mut args = vec![
+        "-c",
+        "core.quotePath=false",
+        "--literal-pathspecs",
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+    ];
+    args.extend(dirs.iter().map(String::as_str));
+    let out = run(root, &args, TIMEOUT)?;
+    if out.code != 0 {
+        return Ok(None);
+    }
+    let count = out.stdout.split('\0').filter(|p| !p.is_empty()).count() as u64;
+    // Se alguma pasta desapareceu ou esvaziou entre o `status` e o `ls-files`, cai no fallback exato.
+    if count < dirs.len() as u64 {
+        return Ok(None);
+    }
+    Ok(Some(count))
 }
 
 /// `core.autocrlf` no Windows marca arquivo como mudado só pelo `\r`; isso não é trabalho a perder.
@@ -106,6 +156,8 @@ pub(crate) struct Status {
     changed: u64,
     /// Arquivos novos ou em conflito.
     pub(crate) untracked: u64,
+    /// Pastas inteiramente novas colapsadas pelo `--untracked-files=normal` (`? dir/`).
+    untracked_dirs: Vec<String>,
 }
 
 impl Status {
@@ -129,7 +181,12 @@ impl Status {
             } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
                 s.tracked = true;
                 s.ahead = ab.split_whitespace().next().and_then(|a| a.strip_prefix('+')).and_then(|a| a.parse().ok()).unwrap_or(0);
-            } else if line.starts_with("? ") || line.starts_with("u ") {
+            } else if let Some(path) = line.strip_prefix("? ") {
+                s.untracked += 1;
+                if path.ends_with('/') {
+                    s.untracked_dirs.push(path.to_owned());
+                }
+            } else if line.starts_with("u ") {
                 s.untracked += 1;
             } else if line.starts_with("1 ") || line.starts_with("2 ") {
                 s.changed += 1;
@@ -271,5 +328,28 @@ mod placement_tests {
         assert_eq!(normalize("/home/Jeff/hangar/", false), "/home/Jeff/hangar");
         assert_ne!(normalize("/home/Jeff/hangar", false), normalize("/home/jeff/hangar", false));
         assert_eq!(normalize("/", false), "/");
+    }
+
+    #[test]
+    fn each_untracked_expands_new_directories_respecting_gitignore() {
+        let (_base, repo) = published();
+        std::fs::write(repo.join(".gitignore"), "*.log\n").unwrap();
+        git(&repo, &["add", ".gitignore"]);
+        git(&repo, &["commit", "-q", "-m", "ignore"]);
+        let nested = repo.join("nova_pasta").join("sub");
+        let bracket = repo.join("src").join("routes").join("[id]");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&bracket).unwrap();
+        std::fs::write(repo.join("solto.txt"), "1").unwrap();
+        std::fs::write(repo.join("nova_pasta").join("a.txt"), "2").unwrap();
+        std::fs::write(nested.join("b.txt"), "3").unwrap();
+        std::fs::write(nested.join("ignorado.log"), "4").unwrap();
+        std::fs::write(bracket.join("page.tsx"), "5").unwrap();
+
+        let collapsed = status(&repo, false).unwrap();
+        assert_eq!(collapsed.untracked, 3, "normal colapsa nova_pasta/ e src/ em uma entrada cada + solto.txt");
+
+        let expanded = status(&repo, true).unwrap();
+        assert_eq!(expanded.untracked, 4, "expansão conta a.txt, b.txt, page.tsx em [id] e solto.txt, ignorando *.log");
     }
 }
