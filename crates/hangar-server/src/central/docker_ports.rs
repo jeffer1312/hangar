@@ -23,6 +23,7 @@ struct ContainerItem {
     state: String,
     status: String,
     host_port: Option<u16>,
+    host_bind: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,7 +127,7 @@ pub async fn fetch() -> WidgetSnapshot {
                 format!("{} · {}", c.image, c.status)
             };
             let meta = c.host_port.map(|p| format!(":{p}"));
-            let url = c.host_port.map(|p| format!("http://localhost:{p}"));
+            let url = c.host_port.map(|p| format!("http://{}:{p}", url_host(&c.host_bind)));
             list_items.push(ListItem {
                 title: c.name,
                 subtitle: Some(subtitle),
@@ -143,12 +144,13 @@ pub async fn fetch() -> WidgetSnapshot {
             } else {
                 format!("{} · {}", p.process, p.bind)
             };
+            let host = url_host(&p.bind);
             list_items.push(ListItem {
                 title: format!(":{}", p.port),
                 subtitle: Some(subtitle),
                 badge: Some("porta".to_owned()),
-                meta: Some(format!("localhost:{}", p.port)),
-                url: Some(format!("http://localhost:{}", p.port)),
+                meta: Some(format!("{host}:{}", p.port)),
+                url: Some(format!("http://{host}:{}", p.port)),
                 tone: WidgetTone::Accent,
             });
         }
@@ -266,12 +268,14 @@ fn parse_docker_ps_lines(raw: &str) -> Vec<ContainerItem> {
         if name.is_empty() {
             continue;
         }
+        let host = extract_first_host_port(&row.ports);
         items.push(ContainerItem {
             name,
             image: row.image.trim().to_owned(),
             state: row.state.trim().to_owned(),
             status: row.status.trim().to_owned(),
-            host_port: extract_first_host_port(&row.ports),
+            host_port: host.as_ref().map(|(_, port)| *port),
+            host_bind: host.map(|(bind, _)| bind).unwrap_or_default(),
         });
     }
     items.sort_by(|a, b| {
@@ -282,18 +286,18 @@ fn parse_docker_ps_lines(raw: &str) -> Vec<ContainerItem> {
     items
 }
 
-fn extract_first_host_port(ports: &str) -> Option<u16> {
+fn extract_first_host_port(ports: &str) -> Option<(String, u16)> {
     for part in ports.split(',') {
         let Some((left, _)) = part.split_once("->") else {
             continue;
         };
         let host_side = left.trim();
-        let port_str = host_side.rsplit(':').next()?;
+        let (host, port_str) = host_side.rsplit_once(':').unwrap_or(("", host_side));
         let first = port_str.split('-').next().unwrap_or(port_str);
         if let Ok(port) = first.parse::<u16>()
             && port > 0
         {
-            return Some(port);
+            return Some((normalize_bind(host), port));
         }
     }
     None
@@ -386,14 +390,25 @@ fn parse_windows_netstat(raw: &str) -> Vec<PortItem> {
 fn split_host_port(addr: &str) -> Option<(String, u16)> {
     let (host, port_raw) = addr.rsplit_once(':')?;
     let port: u16 = port_raw.parse().ok()?;
+    Some((normalize_bind(host), port))
+}
+
+fn normalize_bind(host: &str) -> String {
     let without_scope = host.split('%').next().unwrap_or(host);
-    let clean_host = without_scope.trim_matches(['[', ']']);
-    let bind = match clean_host {
-        "*" | "0.0.0.0" | "::" => "0.0.0.0".to_owned(),
+    match without_scope.trim_matches(['[', ']']) {
+        "" | "*" | "0.0.0.0" | "::" => "0.0.0.0".to_owned(),
         "::1" | "127.0.0.1" => "127.0.0.1".to_owned(),
         other => other.to_owned(),
-    };
-    Some((bind, port))
+    }
+}
+
+/// Host da URL: o próprio IP quando o serviço escuta só nele; `localhost` quando escuta em todos ou no loopback.
+fn url_host(bind: &str) -> String {
+    match bind {
+        "" | "0.0.0.0" | "127.0.0.1" => "localhost".to_owned(),
+        ip if ip.contains(':') => format!("[{ip}]"),
+        ip => ip.to_owned(),
+    }
 }
 
 fn extract_ss_process(tail: &str) -> String {
@@ -405,8 +420,8 @@ fn extract_ss_process(tail: &str) -> String {
 }
 
 fn is_interesting_port(port: u16) -> bool {
-    // Portas privilegiadas comuns (HTTP/HTTPS) ou portas de serviços/dev abaixo da faixa efêmera.
-    matches!(port, 80 | 443) || (1024..49152).contains(&port)
+    // Abaixo de 1024 só HTTP/HTTPS: o resto são serviços do sistema. Porta alta em escuta é serviço, não conexão efêmera.
+    matches!(port, 80 | 443) || port >= 1024
 }
 
 #[cfg(test)]
@@ -424,8 +439,10 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].name, "redis-dev");
         assert_eq!(items[0].host_port, Some(6379));
+        assert_eq!(items[0].host_bind, "0.0.0.0");
         assert_eq!(items[1].name, "web-app");
         assert_eq!(items[1].host_port, Some(3000));
+        assert_eq!(items[1].host_bind, "127.0.0.1");
         assert_eq!(items[2].name, "pg-old");
         assert_eq!(items[2].host_port, None);
     }
@@ -440,10 +457,21 @@ LISTEN 0 128 127.0.0.1:54321 0.0.0.0:* users:((\"ephemeral\",pid=9,fd=5))
 LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:((\"sshd\",pid=1,fd=3))
 ";
         let ports = parse_ss_tlnp(sample);
-        assert_eq!(ports.len(), 3);
+        assert_eq!(ports.len(), 4);
         assert_eq!(ports[0], PortItem { port: 3000, bind: "0.0.0.0".into(), process: "node".into() });
         assert_eq!(ports[1], PortItem { port: 5173, bind: "127.0.0.1".into(), process: "vite".into() });
         assert_eq!(ports[2], PortItem { port: 8080, bind: "fe80::1".into(), process: "caddy".into() });
+        assert_eq!(ports[3], PortItem { port: 54321, bind: "127.0.0.1".into(), process: "ephemeral".into() });
+    }
+
+    #[test]
+    fn url_uses_the_listening_address_when_it_is_not_every_interface() {
+        assert_eq!(url_host("0.0.0.0"), "localhost");
+        assert_eq!(url_host("127.0.0.1"), "localhost");
+        assert_eq!(url_host("192.168.1.10"), "192.168.1.10");
+        assert_eq!(url_host("fe80::1"), "[fe80::1]");
+        assert_eq!(extract_first_host_port(":::6379->6379/tcp"), Some(("0.0.0.0".into(), 6379)));
+        assert_eq!(extract_first_host_port("192.168.1.20:8080->80/tcp"), Some(("192.168.1.20".into(), 8080)));
     }
 
     #[test]

@@ -2628,7 +2628,12 @@ impl Hangar {
                 self.receive_mentions(seq, result, cx);
             }
             Payload::Sessions(Ok(sessions)) => {
-                notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
+                // A Central (Beta) desenha a caixa de atenção na área de baixo com esta mesma lista.
+                notify_areas = Some(if self.new_chat_screen() && self.central_enabled() {
+                    panes::AreaSet::NAV | panes::AreaSet::TOP | panes::AreaSet::BOTTOM
+                } else {
+                    panes::AreaSet::NAV | panes::AreaSet::TOP
+                });
                 let selected_before = self.selected.clone();
                 self.list_error = None;
                 self.list_down_since = None;

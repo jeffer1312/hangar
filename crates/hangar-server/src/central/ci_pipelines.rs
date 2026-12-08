@@ -131,23 +131,28 @@ pub async fn fetch(candidate_dirs: Vec<PathBuf>) -> WidgetSnapshot {
     }
 
     if !any_ok {
-        return WidgetSnapshot {
-            id: ID.to_owned(),
-            title: "Pipelines & CI".to_owned(),
-            source: "ci".to_owned(),
-            plugin: false,
-            status: WidgetStatus::Error,
-            message: Some("Não foi possível consultar pipelines no GitHub nem no GitLab agora.".to_owned()),
-            fetched_at: Some(now_ts),
-            ttl_secs: TTL_SECS,
-            stale: false,
-            refresh_error: None,
-            blocks: Vec::new(),
-        };
+        return error_snapshot("Não foi possível consultar pipelines no GitHub nem no GitLab agora.");
     }
 
     entries.sort_by(|a, b| b.updated_ts.cmp(&a.updated_ts).then_with(|| a.repo.cmp(&b.repo)));
     build_snapshot(now_ts, entries)
+}
+
+/// Falha da coleta: o serviço guarda o último retrato bom e só marca a tentativa.
+pub fn error_snapshot(message: &str) -> WidgetSnapshot {
+    WidgetSnapshot {
+        id: ID.to_owned(),
+        title: "Pipelines & CI".to_owned(),
+        source: "ci".to_owned(),
+        plugin: false,
+        status: WidgetStatus::Error,
+        message: Some(message.to_owned()),
+        fetched_at: Some(Utc::now().timestamp()),
+        ttl_secs: TTL_SECS,
+        stale: false,
+        refresh_error: None,
+        blocks: Vec::new(),
+    }
 }
 
 fn build_snapshot(now_ts: i64, entries: Vec<PipelineEntry>) -> WidgetSnapshot {

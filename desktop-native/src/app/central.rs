@@ -249,7 +249,7 @@ pub(super) struct Central {
     worktrees_filter: WorktreesFilter,
     docker_ports_tab: DockerPortsTab,
     ci_filter: CiFilter,
-    copied_port_url: Option<(u64, String)>,
+    copied_port_row: Option<(u64, String)>,
     copied_port_seq: u64,
 }
 
@@ -271,6 +271,8 @@ struct WeekUsage {
     by_source: Vec<BreakdownRow>,
     prev_tokens: Option<f64>,
     prev_cost: Option<f64>,
+    /// Servidor anterior à API 39 manda o resumo sem `by_project`: o detalhamento não tem dado, não está vazio.
+    breakdown: bool,
 }
 
 impl WeekUsage {
@@ -278,6 +280,7 @@ impl WeekUsage {
         if !value.get("totals").is_some_and(Value::is_object) {
             return Err(tr("invalid_response"));
         }
+        let breakdown = value.get("by_project").is_some();
         if value.pointer("/applied/period").and_then(Value::as_str) != Some("7d") {
             return Err(web("home_usage_period_unsupported"));
         }
@@ -351,6 +354,7 @@ impl WeekUsage {
             by_source,
             prev_tokens,
             prev_cost,
+            breakdown,
         })
     }
 }
@@ -813,6 +817,14 @@ impl Hangar {
                 .is_some_and(|r| !r.profiles.is_empty())
     }
 
+    /// Só a API confirmada abaixo de 39 dispensa pedir os três coletores: com a versão desconhecida eles vão no
+    /// pedido (servidor antigo ignora id que não conhece) e aparecem quando a resposta os traz.
+    fn central_pack_unsupported(&self, cx: &App) -> bool {
+        cx.try_global::<crate::update::Handle>()
+            .and_then(|h| h.0.read(cx).active_api())
+            .is_some_and(|api| api < CENTRAL_PACK_MIN_API)
+    }
+
     fn central_v39_supported(&self, cx: &App) -> bool {
         if let Some(api) = cx
             .try_global::<crate::update::Handle>()
@@ -1128,7 +1140,7 @@ impl Hangar {
                 ids.push(id.to_owned());
             }
         }
-        if self.central_v39_supported(cx) {
+        if !self.central_pack_unsupported(cx) {
             for id in ["git-worktrees", "docker-ports", "ci-pipelines"] {
                 if self.widget_visible(id, fallback) {
                     ids.push(id.to_owned());
@@ -1899,7 +1911,7 @@ impl Hangar {
                     "quotas" => self.render_central_quotas(cx),
                     "machine" => self.render_central_machine(cx),
                     "attention-inbox" => {
-                        self.render_central_attention_inbox(&live_sessions, card.row_span, cx)
+                        self.render_central_attention_inbox(&live_sessions, cx)
                     }
                     "usage" => self.render_central_usage(spark_h, cx),
                     "usage-breakdown" => self.render_central_usage_breakdown(card.row_span, cx),
@@ -3123,28 +3135,29 @@ impl Hangar {
                 blocks::render_blocks_filtered(
                     snap,
                     &snap.id,
-                    |item| item.badge.as_deref() != Some("limpa"),
+                    |item| item.badge.as_deref() == Some("pendente"),
                     Some(tr("central_worktrees_none_pending")),
                     None,
                 )
             } else if snap.id == "docker-ports" {
                 let show_containers = self.central.docker_ports_tab == DockerPortsTab::Containers;
+                let docker_down = blocks::docker_unavailable(snap);
                 let copied_now = self
                     .central
-                    .copied_port_url
+                    .copied_port_row
                     .as_ref()
-                    .map(|(_, url)| url.clone());
+                    .map(|(_, row)| row.clone());
                 let entity = cx.entity().downgrade();
-                let on_copy: std::sync::Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync> =
-                    std::sync::Arc::new(move |url, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                let on_copy: std::sync::Arc<dyn Fn(String, String, &mut Window, &mut App) + Send + Sync> =
+                    std::sync::Arc::new(move |row, url, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url));
                         let ent = entity.clone();
                         let seq = entity
                             .update(cx, |this, cx| {
                                 this.central.copied_port_seq =
                                     this.central.copied_port_seq.wrapping_add(1);
                                 let seq = this.central.copied_port_seq;
-                                this.central.copied_port_url = Some((seq, url));
+                                this.central.copied_port_row = Some((seq, row));
                                 cx.notify();
                                 seq
                             })
@@ -3155,11 +3168,11 @@ impl Hangar {
                                 let _ = ent.update(cx, |this, cx| {
                                     if this
                                         .central
-                                        .copied_port_url
+                                        .copied_port_row
                                         .as_ref()
                                         .is_some_and(|(cur, _)| *cur == seq)
                                     {
-                                        this.central.copied_port_url = None;
+                                        this.central.copied_port_row = None;
                                         cx.notify();
                                     }
                                 });
@@ -3167,17 +3180,22 @@ impl Hangar {
                             .detach();
                         }
                     });
+                // Servidor de outra máquina: `localhost` lá não é este computador, a linha fica só com o endereço.
+                let remote_view = (!self.api.as_ref().is_some_and(|api| api.is_loopback()))
+                    .then(|| blocks::without_loopback_urls(snap));
                 blocks::render_blocks_filtered(
-                    snap,
+                    remote_view.as_ref().unwrap_or(snap),
                     &snap.id,
                     move |item| {
                         let is_port = item.badge.as_deref() == Some("porta");
                         if show_containers { !is_port } else { is_port }
                     },
-                    Some(tr(if show_containers {
-                        "central_docker_empty_containers"
-                    } else {
+                    Some(tr(if !show_containers {
                         "central_docker_empty_ports"
+                    } else if docker_down {
+                        "central_docker_unavailable"
+                    } else {
+                        "central_docker_empty_containers"
                     })),
                     Some((copied_now, on_copy)),
                 )
@@ -3623,7 +3641,6 @@ impl Hangar {
     fn render_central_attention_inbox(
         &self,
         live_sessions: &[(String, SessionInfo)],
-        row_span: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         struct AttentionItem {
@@ -3760,17 +3777,13 @@ impl Hangar {
                 })),
             );
 
-        let max_items = match row_span {
-            1 => 3,
-            2 => 6,
-            3 => 10,
-            _ => 14,
-        };
+        // A altura do cartão limita a área visível; o resto se alcança pela rolagem, nunca some da lista.
         let shown: Vec<AttentionItem> = match filter {
-            AttentionFilter::All => questions.into_iter().chain(reviews).take(max_items).collect(),
-            AttentionFilter::Questions => questions.into_iter().take(max_items).collect(),
-            AttentionFilter::Reviews => reviews.into_iter().take(max_items).collect(),
+            AttentionFilter::All => questions.into_iter().chain(reviews).collect(),
+            AttentionFilter::Questions => questions,
+            AttentionFilter::Reviews => reviews,
         };
+        let empty_text = tr(if total_count == 0 { "central_attention_empty" } else { "central_attention_empty_filter" });
 
         let list_area = if shown.is_empty() {
             div()
@@ -3784,8 +3797,8 @@ impl Hangar {
                 .bg(theme::inset())
                 .border_1()
                 .border_color(theme::border())
-                .child(div().size(px(8.)).rounded_full().bg(theme::success()))
-                .child(div().text_xs().text_color(theme::muted()).child(tr("central_attention_empty")))
+                .when(total_count == 0, |el| el.child(div().size(px(8.)).rounded_full().bg(theme::success())))
+                .child(div().text_xs().text_color(theme::muted()).child(empty_text))
                 .into_any_element()
         } else {
             div()
@@ -3934,6 +3947,11 @@ impl Hangar {
             div().text_xs().text_color(theme::muted()).child(text).into_any_element()
         } else {
             match &self.central.usage_report.value {
+                Some(Ok(summary)) if !summary.breakdown => div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(tr("central_breakdown_needs_update"))
+                    .into_any_element(),
                 Some(Ok(summary)) => {
                     let rows = if projects_tab { &summary.by_project } else { &summary.by_source };
                     let displayed: Vec<&BreakdownRow> = rows.iter().take(max_rows).collect();

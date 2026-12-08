@@ -1275,12 +1275,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
                     let repo_paths: crate::central::RepoPathsFn = Arc::new(move || {
                         let weak = weak.clone();
                         Box::pin(async move {
-                            let Some(st) = weak.upgrade() else {
-                                return Vec::new();
-                            };
-                            let Ok(ctx) = crate::worktree_context::load(st).await else {
-                                return Vec::new();
-                            };
+                            let st = weak.upgrade()?;
+                            let ctx = crate::worktree_context::load(st).await.ok()?;
                             let mut dirs: Vec<std::path::PathBuf> = Vec::new();
                             let mut push = |raw: &str| {
                                 if !raw.is_empty() {
@@ -1295,7 +1291,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
                             for cwd in &ctx.cwds {
                                 push(cwd);
                             }
-                            dirs
+                            Some(dirs)
                         })
                     });
                     crate::central::CentralWidgetService::new_with_repo_paths(

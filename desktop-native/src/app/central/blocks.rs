@@ -106,13 +106,51 @@ pub(crate) fn render_blocks(snap: &WidgetSnapshot, widget_key: &str) -> Vec<AnyE
     render_blocks_filtered(snap, widget_key, |_| true, None, None)
 }
 
+/// Cópia de endereço: recebe a identidade da linha clicada e a URL que vai para a área de transferência.
+pub(super) type CopyCallback = std::sync::Arc<dyn Fn(String, String, &mut Window, &mut App) + Send + Sync>;
+
+/// A coleta do Docker falhou (o servidor põe `—` no contador): lista sem container não quer dizer que não há nenhum.
+pub(super) fn docker_unavailable(snap: &WidgetSnapshot) -> bool {
+    snap.blocks.iter().any(|block| {
+        matches!(block, WidgetBlock::StatusGrid { items }
+            if items.iter().any(|tile| tile.label == "Containers" && tile.value == "—"))
+    })
+}
+
+/// O retrato sem as URLs de loopback, que no servidor de outra máquina apontariam para este computador.
+pub(super) fn without_loopback_urls(snap: &WidgetSnapshot) -> WidgetSnapshot {
+    let mut out = snap.clone();
+    for block in &mut out.blocks {
+        if let WidgetBlock::List { items } = block {
+            for item in items.iter_mut() {
+                if item.url.as_deref().is_some_and(is_loopback_url) {
+                    item.url = None;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_loopback_url(raw: &str) -> bool {
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
+
 /// Renderiza os blocos declarativos com filtro opcional sobre itens de lista e modo de cópia de URL.
 pub(super) fn render_blocks_filtered<F>(
     snap: &WidgetSnapshot,
     widget_key: &str,
     mut keep_item: F,
     empty_list_notice: Option<String>,
-    copy_mode: Option<(Option<String>, std::sync::Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>)>,
+    copy_mode: Option<(Option<String>, CopyCallback)>,
 ) -> Vec<AnyElement>
 where
     F: FnMut(&ListItem) -> bool,
@@ -255,7 +293,7 @@ fn render_list_refs(
     items: &[&ListItem],
     widget_key: &str,
     block_idx: usize,
-    copy_mode: Option<&(Option<String>, std::sync::Arc<dyn Fn(String, &mut Window, &mut App) + Send + Sync>)>,
+    copy_mode: Option<&(Option<String>, CopyCallback)>,
 ) -> AnyElement {
     div()
         .w_full()
@@ -266,9 +304,10 @@ fn render_list_refs(
             let badge_color = tone_color(item.tone);
             let safe_url = item.url.as_deref().and_then(safe_external_url);
             let clickable = safe_url.is_some();
-            let copied_here = safe_url.as_deref().is_some_and(|u| {
-                copy_mode.and_then(|(copied, _)| copied.as_deref()) == Some(u)
-            });
+            // A mesma URL pode estar num container e na porta dele: a confirmação segue a linha, não o endereço.
+            let row_id = safe_url.as_deref().map(|u| format!("{}\u{1f}{u}", item.title));
+            let copied_here = row_id.is_some()
+                && copy_mode.and_then(|(copied, _)| copied.as_deref()) == row_id.as_deref();
             let copy_cb = copy_mode.map(|(_, cb)| cb.clone());
             div()
                 .id(SharedString::from(format!("central-list-{widget_key}-{block_idx}-{row_idx}")))
@@ -280,9 +319,10 @@ fn render_list_refs(
                 .border_color(if copied_here { theme::success().opacity(0.6) } else { theme::border() })
                 .when(clickable, |el| el.cursor_pointer().hover(|s| s.border_color(theme::border_strong())))
                 .when_some(safe_url, |el, url| {
+                    let row = row_id.clone().unwrap_or_default();
                     el.on_click(move |_, window, cx| {
                         if let Some(cb) = &copy_cb {
-                            cb(url.clone(), window, cx);
+                            cb(row.clone(), url.clone(), window, cx);
                         } else {
                             cx.open_url(&url);
                         }

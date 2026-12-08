@@ -91,6 +91,8 @@ pub async fn fetch(candidate_dirs: Vec<PathBuf>) -> WidgetSnapshot {
     let mut entries: Vec<WorktreeEntry> = Vec::new();
     let mut seen_paths: HashSet<PathBuf> = HashSet::new();
     let mut git_missing = false;
+    let mut listed_any = false;
+    let mut status_failures = 0usize;
 
     for repo_root in &repos {
         if entries.len() >= MAX_WORKTREES || Instant::now() >= deadline {
@@ -103,8 +105,12 @@ pub async fn fetch(candidate_dirs: Vec<PathBuf>) -> WidgetSnapshot {
                 git_missing = true;
                 break;
             }
-            Err(GitErr::Other) => continue,
+            Err(GitErr::Other) => {
+                tracing::warn!(code = "central_git_worktree_list_failed", "central git_worktrees: git worktree list falhou ou expirou");
+                continue;
+            }
         };
+        listed_any = true;
 
         let repo_name = folder_name(repo_root);
         let parsed = parse_worktree_list_porcelain(&out);
@@ -130,7 +136,10 @@ pub async fn fetch(candidate_dirs: Vec<PathBuf>) -> WidgetSnapshot {
             .await
             {
                 Ok(text) => (parse_git_status_porcelain(&text), false),
-                Err(_) => (ParsedStatus::default(), true),
+                Err(_) => {
+                    status_failures += 1;
+                    (ParsedStatus::default(), true)
+                }
             };
 
             let branch = status
@@ -166,16 +175,45 @@ pub async fn fetch(candidate_dirs: Vec<PathBuf>) -> WidgetSnapshot {
         };
     }
 
+    if !listed_any {
+        // Nenhuma listagem terminou: `Error` preserva o último retrato bom em vez de gravar uma lista vazia.
+        return error_snapshot("Não foi possível listar as worktrees agora.");
+    }
+    if status_failures > 0 {
+        tracing::warn!(
+            code = "central_git_status_failed",
+            count = status_failures,
+            "central git_worktrees: git status falhou ou expirou"
+        );
+    }
+
     entries.sort_by(|a, b| {
         b.pending()
             .cmp(&a.pending())
-            .then_with(|| b.status_failed.cmp(&a.status_failed))
+            .then_with(|| a.status_failed.cmp(&b.status_failed))
             .then_with(|| b.dirty_count.cmp(&a.dirty_count))
             .then_with(|| a.repo_name.cmp(&b.repo_name))
             .then_with(|| a.wt_name.cmp(&b.wt_name))
     });
 
     build_snapshot(now_ts, repos.len(), entries)
+}
+
+/// Falha da coleta: o serviço guarda o último retrato bom e só marca a tentativa.
+pub fn error_snapshot(message: &str) -> WidgetSnapshot {
+    WidgetSnapshot {
+        id: ID.to_owned(),
+        title: "Worktrees & Branches".to_owned(),
+        source: "git".to_owned(),
+        plugin: false,
+        status: WidgetStatus::Error,
+        message: Some(message.to_owned()),
+        fetched_at: Some(Utc::now().timestamp()),
+        ttl_secs: TTL_SECS,
+        stale: false,
+        refresh_error: None,
+        blocks: Vec::new(),
+    }
 }
 
 fn build_snapshot(now_ts: i64, repo_count: usize, entries: Vec<WorktreeEntry>) -> WidgetSnapshot {
@@ -236,8 +274,9 @@ fn entry_to_list_item(e: WorktreeEntry) -> ListItem {
     } else {
         format!("{} / {}", e.repo_name, e.wt_name)
     };
+    // Sem leitura do `git status` a linha mostra só a branch: falha de acompanhamento vai ao log, não à tela.
     let (badge, tone, meta) = if e.status_failed {
-        ("indisponível".to_owned(), WidgetTone::Neutral, Some("sem leitura".to_owned()))
+        (None, WidgetTone::Neutral, None)
     } else {
         let mut parts: Vec<String> = Vec::new();
         if e.dirty_count > 0 {
@@ -250,17 +289,17 @@ fn entry_to_list_item(e: WorktreeEntry) -> ListItem {
             parts.push(format!("↓{}", e.behind));
         }
         if e.dirty_count > 0 {
-            ("pendente".to_owned(), WidgetTone::Warn, Some(parts.join(" · ")))
+            (Some("pendente".to_owned()), WidgetTone::Warn, Some(parts.join(" · ")))
         } else if e.ahead > 0 || e.behind > 0 {
-            ("pendente".to_owned(), WidgetTone::Accent, Some(parts.join(" · ")))
+            (Some("pendente".to_owned()), WidgetTone::Accent, Some(parts.join(" · ")))
         } else {
-            ("limpa".to_owned(), WidgetTone::Ok, Some("sincronizada".to_owned()))
+            (Some("limpa".to_owned()), WidgetTone::Ok, Some("sincronizada".to_owned()))
         }
     };
     ListItem {
         title,
         subtitle: Some(e.branch),
-        badge: Some(badge),
+        badge,
         meta,
         url: None,
         tone,
@@ -451,7 +490,9 @@ A  src/new.rs
             dirty_count: 0,
             status_failed: true,
         });
-        assert_eq!(item.badge.as_deref(), Some("indisponível"));
+        assert_eq!(item.badge, None);
+        assert_eq!(item.meta, None);
+        assert_eq!(item.subtitle.as_deref(), Some("main"));
         assert_eq!(item.tone, WidgetTone::Neutral);
     }
 }

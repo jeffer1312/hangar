@@ -236,7 +236,7 @@ fn summary_is_the_same_fields_of_the_full_report() {
     for period in ["all", "7d", "30d"] {
         let full = serde_json::to_value(build(rows.clone(), period, now, &p, &|_| None)).unwrap();
         let summary = serde_json::to_value(report_costs::build_summary(rows.clone(), period, now, &p)).unwrap();
-        let keys = ["totals", "by_day", "by_model", "sem_tarifa", "applied", "usd_brl"];
+        let keys = ["totals", "by_day", "by_source", "by_project", "by_model", "sem_tarifa", "anterior", "applied", "usd_brl"];
         assert_eq!(summary.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), keys);
         for key in keys { assert_eq!(summary[key], full[key], "{period} {key}"); }
         assert_eq!(summary["sem_tarifa"], json!(["sem-preco"]), "{period}");
