@@ -2194,7 +2194,7 @@ async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
     // Sem `placement`, `POST /api/sessions` com `machine: "local"` passa direto pelo `choose_step` -> `Step::Here(None)`
     // e não devolve bloco `placement` (o que ocorreria se tivesse degradado para `"auto"`).
-    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "cwd": s.home.to_string_lossy()})).await;
+    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "provider": "claude", "cwd": s.home.to_string_lossy()})).await;
     assert!(!failed(&res), "a abertura precisa nascer para a resposta dizer onde: {res}");
     let sc = &res["structuredContent"];
     assert!(sc.get("placement").is_none(), "machine: local nunca deve virar auto: {res}");
