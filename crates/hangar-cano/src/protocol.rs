@@ -363,13 +363,30 @@ fn str_field<'a>(ev: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
 }
 
 /// Apenas deltas parciais e batimentos podem ser descartados sob pressão de fila; controle,
-/// ciclo de vida, `result`, eco `user` e `system/init` nunca são descartados.
+/// ciclo de vida, `result`, `message_start`/`message_delta`, eco `user` e `system/init` nunca são descartados.
 fn is_droppable_child_frame(ev: &Map<String, Value>) -> bool {
     match str_field(ev, "type") {
-        Some("stream_event" | "tool_progress" | "keep_alive") => true,
+        Some("stream_event") => ev.get("event")
+            .and_then(Value::as_object)
+            .and_then(|inner| str_field(inner, "type"))
+            == Some("content_block_delta"),
+        Some("tool_progress" | "keep_alive") => true,
         Some(_) => false,
-        None => !ev.contains_key("id")
-            && str_field(ev, "method").is_some_and(|m| m.ends_with("/delta") || m.ends_with("Delta")),
+        None => {
+            if ev.contains_key("id") {
+                return false;
+            }
+            let Some(method) = str_field(ev, "method") else { return false };
+            if method.ends_with("/delta") || method.ends_with("Delta") {
+                return true;
+            }
+            method == "session/update"
+                && params(ev)
+                    .and_then(|p| p.get("update"))
+                    .and_then(Value::as_object)
+                    .and_then(|u| str_field(u, "sessionUpdate"))
+                    .is_some_and(|kind| matches!(kind, "agent_message_chunk" | "agent_thought_chunk"))
+        }
     }
 }
 
@@ -676,5 +693,21 @@ mod tests {
         let tail = VecDeque::from(["tchau".to_owned()]);
         let e: Value = serde_json::from_str(&exit_line(Some(3), &tail)).unwrap();
         assert_eq!(e, serde_json::json!({"type": "cano_saiu", "rc": 3, "stderr_tail": ["tchau"]}));
+    }
+
+    #[test]
+    fn droppable_classification_protects_lifecycle_and_drops_chunks() {
+        let mut t = Tracker::default();
+        assert!(t.observe_child(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a"}}}"#));
+        assert!(!t.observe_child(r#"{"type":"stream_event","event":{"type":"message_start"}}"#));
+        assert!(!t.observe_child(r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":1}}}"#));
+        assert!(!t.observe_child(r#"{"type":"stream_event","event":{"type":"content_block_stop"}}"#));
+        assert!(t.observe_child(r#"{"type":"tool_progress"}"#));
+        assert!(t.observe_child(r#"{"type":"keep_alive"}"#));
+        assert!(t.observe_child(r#"{"jsonrpc":"2.0","method":"item/agentMessage/delta","params":{}}"#));
+        assert!(t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk"}}}"#));
+        assert!(t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk"}}}"#));
+        assert!(!t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call"}}}"#));
+        assert!(!t.observe_child(r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}}"#));
     }
 }

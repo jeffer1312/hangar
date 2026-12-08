@@ -1054,7 +1054,13 @@ impl ClaudeEngine {
                 }
                 match event["state"].as_str() {
                     Some("queued") => {
-                        if let Some(op) = matched_op { self.mark_input_consumed(&op, effects); }
+                        // Só o turno ativo (`active_input`) marca consumido em `queued`: mensagens enviadas no meio
+                        // de um turno (`self.gentle` / `steer_now`) ainda esperam na fila interna da CLI até `started`.
+                        if let Some(op) = matched_op
+                            && self.active_input.as_deref() == Some(op.as_str())
+                        {
+                            self.mark_input_consumed(&op, effects);
+                        }
                     }
                     Some("started") => {
                         if let Some(op) = matched_op { self.mark_input_consumed(&op, effects); }
@@ -2154,6 +2160,18 @@ mod tests {
         let hook_again = line(&mut engine2, json!({"type":"system","subtype":"hook_started","hook_id":"h2","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.2);
         assert!(!hook_again.iter().any(|e| matches!(e, Effect::InputConsumed { .. })),
             "segundo UserPromptSubmit não deve duplicar InputConsumed: {hook_again:?}");
+
+        // Mensagem "Na conversa" durante turno em curso (self.gentle): `queued` NÃO pode marcar
+        // consumida (senão some "Em espera · Enviar agora"); só `started` emite InputConsumed.
+        let mut engine3 = turn();
+        let gentle_sent = engine3.command(RuntimeCommand { operation_id:"op-gentle".into(), kind:OperationKind::Steer, payload:json!({"text":"depois","entry_id":"e-1"}) }, clock(12.0)).unwrap();
+        let gentle_uuid = gentle_sent.iter().find_map(|e| match e { Effect::Write { frame, .. } => frame["uuid"].as_str().map(str::to_owned), _ => None }).unwrap();
+        let gentle_queued = line(&mut engine3, json!({"type":"command_lifecycle","command_uuid":gentle_uuid,"state":"queued"}), 12.1);
+        assert!(!gentle_queued.iter().any(|e| matches!(e, Effect::InputConsumed { .. })),
+            "queued de mensagem Na conversa não pode emitir InputConsumed: {gentle_queued:?}");
+        let gentle_started = line(&mut engine3, json!({"type":"command_lifecycle","command_uuid":gentle_uuid,"state":"started"}), 12.5);
+        assert!(gentle_started.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-gentle")),
+            "started de mensagem Na conversa deve emitir InputConsumed: {gentle_started:?}");
     }
 
     #[test]
