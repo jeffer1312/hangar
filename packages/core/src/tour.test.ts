@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { configureApi, type EventSourceLike } from './apiEnv';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
 import {
-  MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED, mergeTourProgress, mobileTourOutcome, nextTip, planMobileTour, runAction,
-  runChoice, runDropStep, runStep, sameTourProgress, stepStalled, seenTip, seenTour, startTourRun, tipsSwitch, tourListsReady, tourProgressFor, tourTarget, tourTipsOff,
+  MOBILE_OVERVIEW_VERSION, MOBILE_TIPS, MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED, mergeTourProgress, mobileAreaSteps, mobileTourOutcome, mobileTourVersion,
+  mobileTourVersionMark, nextTip, overviewRun, planMobileTour, runAction, runChoice, runDropStep, runStep, sameTourProgress, stepStalled, seenTip, seenTour, startTourRun, tipsSwitch, tourListsReady, tourProgressFor, tourTarget, tourTipsOff,
 } from './tour';
 
 describe('junção do visto', () => {
@@ -27,8 +27,8 @@ describe('junção do visto', () => {
     expect(mobileTourOutcome({ tour: 'done', tips: [] })).toBeNull();
     expect(mobileTourOutcome(seenTour('skipped'))).toBe('skipped');
     expect(mobileTourOutcome(mergeTourProgress(seenTour('skipped'), seenTour('done')))).toBe('done');
-    expect(seenTour('done')).toEqual({ tips: [MOBILE_TOUR_DONE] });
-    expect(seenTour('skipped')).toEqual({ tips: [MOBILE_TOUR_SKIPPED] });
+    expect(seenTour('done')).toEqual({ tips: [MOBILE_TOUR_DONE, mobileTourVersionMark(MOBILE_OVERVIEW_VERSION)] });
+    expect(seenTour('skipped')).toEqual({ tips: [MOBILE_TOUR_SKIPPED, mobileTourVersionMark(MOBILE_OVERVIEW_VERSION)] });
   });
 
   it('igualdade ignora a ordem das dicas', () => {
@@ -44,23 +44,57 @@ describe('junção do visto', () => {
 });
 
 describe('plano do tour do celular', () => {
-  it('lista vazia começa pela nova conversa e guarda o menu da sessão como dica', () => {
+  const TIPS = MOBILE_TIPS.map((t) => t.id);
+
+  it('lista vazia: a parada das sessões vira dica', () => {
     const { steps, tips } = planMobileTour(0);
-    expect(steps.map((s) => s.id)).toEqual(['new', 'search', 'attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found', 'company-photo']);
+    expect(steps.map((s) => s.id)).toEqual(['new', 'search', 'tours']);
+    expect(tips.map((t) => t.id)).toEqual(['tour-sessions', ...TIPS]);
   });
 
-  it('no modo nova conversa as peças da lista viram dica e o tour segue pelas da conversa', () => {
+  it('no modo nova conversa as peças da lista viram dica', () => {
     const { steps, tips } = planMobileTour(3, 'newConversation');
-    expect(steps.map((s) => s.id)).toEqual(['attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'tour-search', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found', 'company-photo']);
-    expect(planMobileTour(0, 'newConversation').steps.map((s) => s.id)).toEqual(['attach', 'dictation', 'model']);
+    expect(steps.map((s) => s.id)).toEqual(['tours']);
+    expect(tips.map((t) => t.id)).toEqual(['tour-new', 'tour-sessions', 'tour-search', ...TIPS]);
   });
 
-  it('com sessões o primeiro passo some sem virar dica', () => {
+  it('com sessões a visão geral tem uma parada por peça da tela inicial', () => {
     const { steps, tips } = planMobileTour(3);
-    expect(steps.map((s) => s.id)).toEqual(['menu', 'search', 'attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found', 'company-photo']);
+    expect(steps.map((s) => s.id)).toEqual(['new', 'sessions', 'search', 'tours']);
+    expect(tips.map((t) => t.id)).toEqual(TIPS);
+  });
+
+  it('os tours de área levam só os passos que cabem, sem virar dica', () => {
+    expect(mobileAreaSteps('list', 3).map((s) => s.id)).toEqual(['new', 'menu', 'search', 'row-layout']);
+    expect(mobileAreaSteps('list', 0).map((s) => s.id)).toEqual(['new', 'search', 'row-layout']);
+    expect(mobileAreaSteps('conversation', 3).map((s) => s.id)).toEqual(['attach', 'dictation', 'model', 'media', 'session-description']);
+  });
+
+  it('no tablet não há o ⋯ da barra do celular: a visão geral fica sem paradas', () => {
+    expect(planMobileTour(3, 'tablet').steps).toEqual([]);
+    expect(mobileAreaSteps('list', 3, 'tablet').map((s) => s.id)).toEqual(['row-layout']);
+  });
+});
+
+describe('versão da visão geral', () => {
+  const steps = planMobileTour(2).steps;
+
+  it('nunca vista, ou pedida de novo, mostra tudo', () => {
+    expect(overviewRun(steps, {}, false)?.steps).toEqual(steps);
+    expect(overviewRun(steps, seenTour('done'), true)?.fresh).toBe(false);
+  });
+
+  it('vista antes das versões recebe só o passo novo, marcado como novo', () => {
+    const run = overviewRun(steps, { tips: [MOBILE_TOUR_DONE] }, false);
+    expect(run?.steps.map((s) => s.id)).toEqual(['tours']);
+    expect(run?.fresh).toBe(true);
+    expect(mobileTourVersion({ tips: [MOBILE_TOUR_SKIPPED] })).toBe(1);
+  });
+
+  it('vista na versão atual não abre', () => {
+    expect(overviewRun(steps, seenTour('skipped'), false)).toBeNull();
+    expect(mobileTourVersion(seenTour('skipped'))).toBe(MOBILE_OVERVIEW_VERSION);
+    expect(mobileTourVersion({ tips: [mobileTourVersionMark(1), mobileTourVersionMark(3), 'mobile-tour-version:x'] })).toBe(3);
   });
 });
 
@@ -69,12 +103,13 @@ describe('volta do tour', () => {
 
   it('só a ação do passo na tela anda, e o fim com ação grava done', () => {
     let run = startTourRun(steps.slice(0, 2));
-    expect(runAction(run, 'search').run.index).toBe(0);
-    let step = runAction(run, 'menu');
+    expect(runAction(run, 'menu').run.index).toBe(0);
+    let step = runAction(run, 'new');
     expect(step.outcome).toBeNull();
     run = step.run;
-    expect(runStep(run)?.id).toBe('search');
-    step = runAction(run, 'search');
+    expect(runStep(run)?.id).toBe('sessions');
+    // A parada das sessões anda com o menu da sessão aberto.
+    step = runAction(run, 'menu');
     expect(step.outcome).toBe('done');
     expect(runStep(step.run)).toBeNull();
   });
@@ -86,13 +121,18 @@ describe('volta do tour', () => {
     expect(step.outcome).toBe('skipped');
   });
 
-  it('pular o tour depois de uma ação feita grava done; ver depois não grava nada', () => {
-    const afterAction = runAction(startTourRun(steps), 'menu').run;
+  it('voltar recua um passo e não passa do primeiro', () => {
+    const second = runChoice(startTourRun(steps), 'next').run;
+    const back = runChoice(second, 'back');
+    expect(runStep(back.run)?.id).toBe('new');
+    expect(back.outcome).toBeNull();
+    expect(runChoice(back.run, 'back').run).toBe(back.run);
+  });
+
+  it('pular o tour depois de uma ação feita grava done', () => {
+    const afterAction = runAction(startTourRun(steps), 'new').run;
     expect(runChoice(afterAction, 'skipTour').outcome).toBe('done');
     expect(runChoice(startTourRun(steps), 'skipTour').outcome).toBe('skipped');
-    const later = runChoice(startTourRun(steps), 'later');
-    expect(later.outcome).toBeNull();
-    expect(runStep(later.run)).toBeNull();
   });
 });
 
@@ -101,7 +141,7 @@ describe('dicas', () => {
 
   it('oferece a primeira dica com a peça na tela e ainda não vista', () => {
     expect(nextTip(tips, new Set(['chat-more']), {})?.id).toBe('media');
-    expect(nextTip(tips, new Set(['session-row', 'chat-more']), {})?.id).toBe('tour-menu');
+    expect(nextTip(tips, new Set(['session-row', 'chat-more']), {})?.id).toBe('tour-sessions');
     expect(nextTip(tips, new Set(['chat-more']), seenTip('media'))).toBeNull();
     expect(nextTip(tips, new Set(), {})).toBeNull();
   });
@@ -119,35 +159,36 @@ describe('passo sem peça', () => {
   it('na tela dele, com outra peça à vista e a dele não, sai da volta, vira dica e a volta segue', () => {
     expect(stepStalled(steps[0], home)).toBe(true);
     const dropped = runDropStep(startTourRun(steps), home);
-    expect(dropped.tip).toEqual({ ...steps[0], id: 'tour-menu' });
+    expect(dropped.tip).toEqual({ ...steps[0], id: 'tour-new' });
     expect(dropped.outcome).toBeNull();
-    expect(runStep(dropped.run)?.id).toBe('search');
+    expect(runStep(dropped.run)?.id).toBe('sessions');
     expect(dropped.run.steps).toHaveLength(steps.length - 1);
   });
 
-  it('passo da conversa com a pessoa na lista espera, sem virar dica', () => {
-    const atAttach = startTourRun(steps.slice(2));
-    expect(runStep(atAttach)?.id).toBe('attach');
+  it('passo da conversa com a pessoa na lista espera; na conversa, o de área sai sem virar dica', () => {
+    const atAttach = startTourRun(mobileAreaSteps('conversation', 2), 'conversation');
     expect(stepStalled(runStep(atAttach)!, new Set(['list-search', 'session-row']))).toBe(false);
     expect(runDropStep(atAttach, new Set(['list-search', 'session-row']))).toEqual({ run: atAttach, outcome: null, tip: null });
     expect(runDropStep(atAttach, new Set())).toEqual({ run: atAttach, outcome: null, tip: null });
-    expect(runDropStep(atAttach, new Set(['composer-mic'])).tip?.id).toBe('tour-attach');
+    const dropped = runDropStep(atAttach, new Set(['composer-mic']));
+    expect(dropped.tip).toBeNull();
+    expect(runStep(dropped.run)?.id).toBe('dictation');
   });
 
   it('peça à vista nunca trava', () => {
-    expect(stepStalled(steps[0], new Set(['session-row', 'list-search']))).toBe(false);
+    expect(stepStalled(steps[0], new Set(['home-new', 'list-search']))).toBe(false);
   });
 
   it('o último passo que sai encerra a volta; com ação feita antes ela conta como feita', () => {
-    const last = runAction(startTourRun(steps.slice(0, 2)), 'menu').run;
-    const dropped = runDropStep(last, new Set(['session-row']));
+    const last = runAction(startTourRun(steps.slice(0, 2)), 'new').run;
+    const dropped = runDropStep(last, new Set(['home-new']));
     expect(dropped.run.index).toBeNull();
     expect(dropped.outcome).toBe('done');
     expect(runDropStep(startTourRun(steps.slice(0, 1)), home).outcome).toBe('skipped');
   });
 
   it('sem volta em curso não faz nada', () => {
-    const ended = runChoice(startTourRun(steps), 'later').run;
+    const ended = runChoice(startTourRun(steps), 'skipTour').run;
     expect(runDropStep(ended, home)).toEqual({ run: ended, outcome: null, tip: null });
   });
 });
@@ -157,7 +198,7 @@ describe('balão da vez', () => {
   const run = startTourRun(steps);
 
   it('passo com a peça na tela vence a dica', () => {
-    expect(tourTarget(run, tips, new Set(['session-row', 'chat-more']), {}, false)).toEqual({ kind: 'step', step: steps[0], n: 1, total: 5 });
+    expect(tourTarget(run, tips, new Set(['home-new', 'chat-more']), {}, false)).toEqual({ kind: 'step', step: steps[0], n: 1, total: 4, fresh: false });
   });
 
   it('na tela do passo sem a peça dele, ele segura as dicas até travar', () => {
@@ -169,9 +210,15 @@ describe('balão da vez', () => {
     expect(tourTarget(run, tips, new Set(['chat-more']), {}, false)).toEqual({ kind: 'tip', step: tips.find(t => t.id === 'media') });
   });
 
-  it('sem volta em curso, a dica da peça na tela', () => {
+  it('sem volta em curso, a dica da peça na tela; no intervalo depois de um Entendi, nenhuma', () => {
     expect(tourTarget(null, tips, new Set(['chat-more']), {}, false)?.step.id).toBe('media');
-    expect(tourTarget(runChoice(run, 'later').run, tips, new Set(['chat-more']), {}, false)?.step.id).toBe('media');
+    expect(tourTarget(runChoice(run, 'skipTour').run, tips, new Set(['chat-more']), {}, false)?.step.id).toBe('media');
+    expect(tourTarget(null, tips, new Set(['chat-more']), {}, false, true)).toBeNull();
+  });
+
+  it('o passo novo de quem já viu sai marcado', () => {
+    const fresh = overviewRun(steps, { tips: [MOBILE_TOUR_DONE] }, false)!;
+    expect(tourTarget(fresh, tips, new Set(['home-more']), {}, false)).toMatchObject({ kind: 'step', n: 1, total: 1, fresh: true });
   });
 });
 

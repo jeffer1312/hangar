@@ -19,8 +19,8 @@ vi.mock('../../net/demo', () => ({ DEMO_BASE_URL: 'http://127.0.0.1:1' }));
 vi.mock('../../ui/haptics', () => ({ haptic: { selection: vi.fn(), success: vi.fn() } }));
 vi.mock('@hangar/core', async (original) => ({ ...(await original<typeof import('@hangar/core')>()), tourProgressFor, registrarDiag: vi.fn() }));
 
-import { MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED } from '@hangar/core';
-import { dropStalledStep, planTour, replayTour, syncTour, tourAction, tourChoice, useTour } from './store';
+import { MOBILE_OVERVIEW_VERSION, MOBILE_TIPS, MOBILE_TOUR_DONE, MOBILE_TOUR_SKIPPED, mobileTourVersionMark } from '@hangar/core';
+import { dropStalledStep, planTour, replayTour, startAreaTour, syncTour, tipSeen, tourAction, tourChoice, useTour } from './store';
 import { useAnchors } from './anchors';
 
 const casa = { id: 'casa', label: 'Casa', baseUrl: 'https://casa.test', token: 't' };
@@ -30,7 +30,7 @@ beforeEach(() => {
   tourProgressFor.mockReset();
   servers.list = [casa];
   servers.vaultRead = false;
-  useTour.setState({ progress: {}, synced: false, planned: false, replay: false, run: null, tips: [] });
+  useTour.setState({ progress: {}, synced: false, planned: false, replay: false, run: null, tips: [], tipsHeld: false });
   useAnchors.setState({ onScreen: [] });
 });
 
@@ -107,8 +107,11 @@ describe('sincronização do visto', () => {
   });
 });
 
+const TIPS = MOBILE_TIPS.map((t) => t.id);
+
 describe('volta do tour', () => {
   beforeEach(() => { useTour.setState({ synced: true }); });
+  const step = () => { const run = useTour.getState().run!; return run.index === null ? null : run.steps[run.index].id; };
 
   it('sem o visto dos servidores nem tour nem dica, e os dois são planejados quando ele chega', () => {
     useTour.setState({ synced: false });
@@ -118,68 +121,97 @@ describe('volta do tour', () => {
     expect(useTour.getState().tips).toEqual([]);
     useTour.setState({ synced: true });
     planTour(2);
-    expect(useTour.getState().run?.steps[0].id).toBe('menu');
-    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found', 'company-photo']);
+    expect(useTour.getState().run?.steps.map((s) => s.id)).toEqual(['new', 'sessions', 'search', 'tours']);
+    expect(useTour.getState().tips.map((t) => t.id)).toEqual(TIPS);
   });
 
-  it('no modo nova conversa o tour começa pelas peças da conversa', () => {
+  it('no modo nova conversa as peças da lista viram dica', () => {
     planTour(2, 'newConversation');
-    expect(useTour.getState().run?.steps.map((s) => s.id)).toEqual(['attach', 'dictation', 'model']);
-    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['tour-menu', 'tour-search', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found', 'company-photo']);
+    expect(useTour.getState().run?.steps.map((s) => s.id)).toEqual(['tours']);
+    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['tour-new', 'tour-sessions', 'tour-search', ...TIPS]);
   });
 
-  it('passo sem peça na tela dele vira dica e o tour segue; fora da tela ele espera', () => {
+  it('passo sem peça na tela dele vira dica e o tour segue; o último que sai encerra com skipped', () => {
     tourProgressFor.mockResolvedValue({});
     planTour(2);
-    const step = () => { const run = useTour.getState().run!; return run.index === null ? null : run.steps[run.index].id; };
     useAnchors.setState({ onScreen: ['list-search'] });
     dropStalledStep();
-    expect(step()).toBe('search');
-    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['tour-menu', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found', 'company-photo']);
-    useTour.setState({ run: { ...useTour.getState().run!, index: 1 } });
-    expect(step()).toBe('attach');
-    useAnchors.setState({ onScreen: ['list-search', 'session-row'] });
-    dropStalledStep();
-    expect(step()).toBe('attach');
-    for (const others of [['composer-mic'], ['composer-model'], ['composer-attach']]) { useAnchors.setState({ onScreen: others }); dropStalledStep(); }
+    expect(step()).toBe('sessions');
+    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['tour-new', ...TIPS]);
+    for (const others of [['list-search'], ['home-more'], ['list-search']]) { useAnchors.setState({ onScreen: others }); dropStalledStep(); }
     expect(useTour.getState().run?.index).toBeNull();
     expect(useTour.getState().progress.tips).toContain(MOBILE_TOUR_SKIPPED);
-    expect(useTour.getState().tips.filter((t) => t.id === 'tour-menu')).toHaveLength(1);
+    expect(useTour.getState().tips.filter((t) => t.id === 'tour-new')).toHaveLength(1);
   });
 
-  it('tour já visto no celular deixa só as dicas', () => {
+  it('tour visto antes das versões mostra só o passo novo; visto na versão atual, nada', () => {
     useTour.setState({ progress: { tips: [MOBILE_TOUR_DONE] } });
     planTour(2);
+    expect(useTour.getState().run?.steps.map((s) => s.id)).toEqual(['tours']);
+    expect(useTour.getState().run?.fresh).toBe(true);
+    useTour.setState({ planned: false, progress: { tips: [MOBILE_TOUR_DONE, mobileTourVersionMark(MOBILE_OVERVIEW_VERSION)] } });
+    planTour(2);
     expect(useTour.getState().run).toBeNull();
-    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips', 'session-description', 'codex-hooks', 'week-limit', 'limit_switch', 'lettered-answers', 'agy-account', 'health-icon', 'company', 'visual-card', 'company-invites', 'pair-access', 'webhooks', 'scheduled-badge', 'scheduled-machines', 'session-machine-move', 'status-machines', 'integrations-found', 'company-photo']);
+    expect(useTour.getState().tips.map((t) => t.id)).toEqual(TIPS);
   });
 
   it('tour visto só no PC não esconde o do celular', () => {
     useTour.setState({ progress: { tour: 'done' } });
     planTour(2);
-    expect(useTour.getState().run?.steps[0].id).toBe('menu');
+    expect(step()).toBe('new');
   });
 
-  it('a última ação grava done no aparelho e manda só isso aos servidores', () => {
+  it('a última ação grava done e a versão no aparelho e manda só isso aos servidores', () => {
     tourProgressFor.mockResolvedValue({});
     planTour(2);
-    for (const id of ['menu', 'search', 'attach', 'dictation']) tourAction(id);
+    for (const id of ['new', 'menu', 'search']) tourAction(id);
     expect(useTour.getState().progress.tips ?? []).not.toContain(MOBILE_TOUR_DONE);
-    tourAction('model');
+    tourAction('tours');
     expect(useTour.getState().progress.tips).toContain(MOBILE_TOUR_DONE);
-    expect(tourProgressFor).toHaveBeenCalledWith(casa, { tips: [MOBILE_TOUR_DONE] });
+    expect(tourProgressFor).toHaveBeenCalledWith(casa, { tips: [MOBILE_TOUR_DONE, mobileTourVersionMark(MOBILE_OVERVIEW_VERSION)] });
   });
 
-  it('ver depois não grava; ver o tour de novo planeja outra volta mesmo já visto', () => {
+  it('voltar recua um passo; ver o tour de novo planeja outra volta mesmo já visto', () => {
+    tourProgressFor.mockResolvedValue({});
     planTour(2);
-    tourChoice('later');
-    expect(useTour.getState().run?.index).toBeNull();
-    expect(useTour.getState().progress.tips ?? []).toEqual([]);
-    useTour.setState({ progress: { tips: [MOBILE_TOUR_SKIPPED] } });
+    tourChoice('next');
+    tourChoice('back');
+    expect(step()).toBe('new');
+    tourChoice('skipTour');
+    expect(useTour.getState().progress.tips).toContain(MOBILE_TOUR_SKIPPED);
     replayTour();
     expect(useTour.getState().planned).toBe(false);
     planTour(2);
     expect(useTour.getState().run?.index).toBe(0);
     expect(useTour.getState().replay).toBe(false);
+  });
+
+  it('o tour de área não grava nada e o plano da visão geral não o tira da tela', () => {
+    tourProgressFor.mockResolvedValue({});
+    startAreaTour('conversation', 2, 'sessions');
+    planTour(2);
+    expect(useTour.getState().run?.which).toBe('conversation');
+    for (let i = 0; i < 5; i++) tourChoice('next');
+    expect(useTour.getState().run?.index).toBeNull();
+    // Só o visto das dicas que o tour mostrou; o tour de área em si não grava nada.
+    expect(useTour.getState().progress.tips).toEqual(['mobile-tip:media', 'mobile-tip:session-description']);
+    expect(useTour.getState().progress.tips?.some((t) => t.startsWith('mobile-tour'))).toBe(false);
+  });
+
+  it('passo de área que também é dica conta como visto ao passar', () => {
+    tourProgressFor.mockResolvedValue({});
+    planTour(2);
+    startAreaTour('conversation', 2, 'sessions');
+    for (let i = 0; i < 4; i++) tourChoice('next');
+    expect(useTour.getState().progress.tips).toEqual(['mobile-tip:media']);
+    tourChoice('next');
+    expect(useTour.getState().progress.tips).toEqual(['mobile-tip:media', 'mobile-tip:session-description']);
+  });
+
+  it('o Entendi de uma dica marca a hora para a próxima esperar', () => {
+    tourProgressFor.mockResolvedValue({});
+    tipSeen('media');
+    expect(useTour.getState().tipsHeld).toBe(true);
+    expect(useTour.getState().progress.tips).toContain('mobile-tip:media');
   });
 });

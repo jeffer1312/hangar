@@ -4,6 +4,8 @@
 /// Os dois botões de nova sessão (lista e barra de abas): só um aparece por vez.
 pub const NEW_SESSION: &str = "new-session";
 pub const TOPBAR_SEARCH: &str = "topbar-search";
+/// O botão "?" da barra do topo, que abre o menu de tours.
+pub const TOPBAR_TOURS: &str = "topbar-tours";
 pub const TOPBAR_PRESENCE: &str = "topbar-presence";
 pub const COMPOSER: &str = "composer";
 pub const COMPOSER_ACCOUNT: &str = "composer-account";
@@ -102,7 +104,7 @@ pub const THEMES_GALLERY: &str = "settings-themes";
 pub const INTEGRATIONS_FOUND: &str = "settings-integrations-found";
 /// O botão "Central" na barra do topo; só aparece com a tela inicial Central (Beta) ligada.
 pub const TOPBAR_CENTRAL: &str = "topbar-central";
-pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
+pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, THEMES_GALLERY,

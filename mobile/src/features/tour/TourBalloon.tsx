@@ -13,6 +13,8 @@ export function tourText(id: string): { title: string; body: string } {
   switch (id.replace(/^tour-/, '')) {
     case 'resource-catalog': return { title: m.native_tour_tip_catalog_title(), body: m.native_tour_tip_catalog_body() };
     case 'new': return { title: m.native_tour_new_title(), body: m.mobile_tour_new_body() };
+    case 'sessions': return { title: m.mobile_tour_sessions_title(), body: m.mobile_tour_sessions_body() };
+    case 'tours': return { title: m.native_tour_tours_title(), body: m.mobile_tour_tours_body() };
     case 'menu': return { title: m.mobile_tour_menu_title(), body: m.mobile_tour_menu_body() };
     case 'search': return { title: m.native_tour_search_title(), body: m.mobile_tour_search_body() };
     case 'attach': return { title: m.native_tour_attach_title(), body: m.mobile_tour_attach_body() };
@@ -62,8 +64,8 @@ function WaitingDot() {
 }
 
 /** O balão do tour e das dicas: o mesmo na tela real e na animação da novidade. */
-export function TourBalloon({ tag, tip, title, body, waiting, actions, arrow, arrowX, style }: {
-  tag: string; tip?: boolean; title: string; body: string; waiting?: boolean; actions: BalloonAction[];
+export function TourBalloon({ tag, tip, fresh, title, body, waiting, actions, arrow, arrowX, style }: {
+  tag: string; tip?: boolean; fresh?: boolean; title: string; body: string; waiting?: boolean; actions: BalloonAction[];
   arrow?: 'up' | 'down' | null; arrowX?: number; style?: StyleProp<ViewStyle>;
 }) {
   const { theme } = useUnistyles();
@@ -72,8 +74,8 @@ export function TourBalloon({ tag, tip, title, body, waiting, actions, arrow, ar
   return <View style={[styles.balloon, { backgroundColor: theme.tokens.bg.elevated, borderColor: theme.tokens.border.default }, style]}
     accessibilityRole="alert" accessibilityLabel={`${title}. ${body}`}>
     {arrowStyle ? <View style={arrowStyle} /> : null}
-    <View style={[styles.tag, { backgroundColor: tip ? theme.tokens.accent.dim : theme.tokens.fillSubtle }]}>
-      <Text style={[styles.tagText, { color: tip ? theme.tokens.accent.base : theme.tokens.text.secondary }]}>{tag}</Text>
+    <View style={[styles.tag, { backgroundColor: fresh ? theme.tokens.accent.base : tip ? theme.tokens.accent.dim : theme.tokens.fillSubtle }]}>
+      <Text style={[styles.tagText, { color: fresh ? theme.tokens.text.inverse : tip ? theme.tokens.accent.base : theme.tokens.text.secondary }]}>{tag}</Text>
     </View>
     <Text style={[styles.title, { color: theme.tokens.text.primary }]}>{title}</Text>
     <Text style={[styles.body, { color: theme.tokens.text.secondary }]}>{body}</Text>

@@ -331,17 +331,22 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   real no ponto do código onde ela acontece, nunca por polling. O que foi visto fica em `tour.json`
   e em `/api/tour-progress` de cada servidor (junção que nunca desfaz). O primeiro acesso de um
   celular chega pelo parâmetro `device` da lista ao vivo do dono, lido só no ramo do dono; o aparelho
-  que entra pelo Connect com credencial própria também é registrado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026).
+  que entra pelo Connect com credencial própria também é registrado. Só a visão geral abre sozinha e grava o visto, com
+  a versão dela em `tips` (`tour-version:N`): quem já viu recebe só os passos com `since` maior. Os tours por área
+  abrem pelo "?" da barra e não gravam nada; passo sem peça por 4 s é pulado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026)
+  e [tour por área](docs/decisoes/frontend.md#tour-por-área-com-visão-geral-versionada-08122026).
 - **Mudança visível ou commit `feat` sem novidade barra o portão, e peça nova do nativo ganha dica.**
   `scripts/check-novidade.sh` falha sem arquivo novo em `docs/novidades/` (escape:
   `HANGAR_SEM_NOVIDADE` no próprio commit, só para o que a pessoa não percebe); toda âncora de `tour/anchors.rs` tem passo
   ou dica em `tour/steps.rs` (`every_anchor_has_a_tour_step_or_a_tip`). Quem escreve é a skill
   `hangar-novidade`. [Motivo](docs/decisoes/frontend.md#novidade-barra-o-portão-e-peça-nova-ganha-dica-28112026).
-- **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Passos e dicas em
-  `MOBILE_TOUR`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra com `useTourAnchor`
-  e o balão é o `TourHost` (`mobile/src/features/tour/`). O visto do celular entra na lista `tips`
-  (`mobile-tour:done|skipped`, `mobile-tip:<id>`), sem campo novo no servidor; `tips_off` vale para
-  PC e celular. Recurso novo com peça própria no Expo também ganha dica.
+- **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
+  dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
+  com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
+  do ⋯ da lista. O visto do celular entra na lista `tips` (`mobile-tour:done|skipped`,
+  `mobile-tour-version:N`, `mobile-tip:<id>`), sem campo novo no servidor; passo novo na visão geral sobe
+  `MOBILE_OVERVIEW_VERSION` e leva `since`. `tips_off` vale para PC e celular. Recurso novo com peça própria
+  no Expo também ganha dica.
 - **Mensagem esperando na fila do Hangar aparece no painel "Na fila", não como bolha.** A lista e a
   ordem vêm do evento `queue`; o modelo é `packages/core/src/queuePanel.ts` (o nativo repete em
   `desktop-native/src/queue_panel.rs`). Exceção: linha mandada "Na conversa" (`queued_conversation`)

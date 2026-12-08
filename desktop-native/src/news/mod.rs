@@ -78,6 +78,7 @@ mod speed_choice;
 mod session_vault;
 mod telemetry_consent;
 mod tour;
+mod tours_by_area;
 mod updates_manual;
 mod visual_card_dismiss;
 mod visual_screens;
@@ -125,6 +126,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "etiquetas-maquina-conta" => Some(account_tags::render),
         "sugestao-de-nome" => Some(rename_suggestion::render),
         "tour-nativo" => Some(tour::render),
+        "tours-por-area" => Some(tours_by_area::render),
         "cofre-de-senhas" => Some(password_vault::render),
         "relatorio-automatico" => Some(auto_report::render),
         "pedido-na-sessao" => Some(session_vault::render),

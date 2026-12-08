@@ -1537,6 +1537,7 @@ impl Hangar {
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
+                        "tour" | "tour-new" => this.tour_preview(&name, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
@@ -10939,9 +10940,7 @@ impl Hangar {
 
     /// "Ver o tour de novo": zera só o tour, as dicas ficam. Os passos saem da tela de agora.
     pub(super) fn restart_tour(&mut self, cx: &mut Context<Self>) {
-        if self.tour.restart() { self.save_tour(); }
-        // Quem planeja é o `plan_tour`: com contas ou ditado ainda em leitura ele espera, senão os passos deles virariam
-        // dica para quem os tem.
+        self.tour.restart();
         self.tour_planner.replan();
         self.tour_dirty = true;
         self.plan_tour(cx);
@@ -10962,24 +10961,34 @@ impl Hangar {
     /// Sessões na lista, de todas as máquinas.
     fn session_count(&self) -> usize { self.sessions.len() + self.remote.values().map(|list| list.sessions.len()).sum::<usize>() }
 
-    /// Com a primeira lista lida, só então se sabe se o tour começa pela primeira sessão; e passo que virou dica entra na
-    /// fila quando a condição dele chega. Só quando algo do retrato mudou (`tour_dirty`): a sessão de antes reabre
-    /// (`pending_open`) num desenho seguinte e marca de novo, para os passos da sessão aberta entrarem.
-    fn plan_tour(&mut self, cx: &App) {
-        if !std::mem::take(&mut self.tour_dirty) || !(self.tour_planner.due() || self.tour_planner.waiting()) { return; }
-        let snapshot = self.tour_snapshot(cx);
-        if self.tour_planner.due() {
-            // Contas e ditado ainda em leitura: planejar já faria dos passos deles dica para quem os tem.
-            if !snapshot.known() { return; }
-            let steps = self.tour_planner.plan(&snapshot, &self.tour.seen.tips);
-            self.tour.set_steps(steps);
-        }
-        for step in self.tour_planner.ready(&snapshot) {
-            self.tour.offer_tip(crate::tour::Note { id: crate::tour::steps::tip_id(&step), anchor: step.anchor.to_owned(),
-                title: tr(step.title_key), body: tr(step.body_key) });
-        }
+    /// `HANGAR_NATIVE_PREVIEW=tour` (build de debug): a visão geral desde o começo, sem servidor e sem gravar nada;
+    /// `=tour-new`, a de quem já viu a versão anterior (só o passo novo).
+    #[cfg(debug_assertions)]
+    fn tour_preview(&mut self, name: &str, cx: &mut Context<Self>) {
+        use crate::tour::{state::{Outcome, Seen}, steps};
+        let seen = if name == "tour-new" { Seen { tour: Some(Outcome::Skipped), ..Default::default() } } else { Seen::default() };
+        self.tour = crate::tour::Tour::new(seen);
+        // Como a leitura falha do `tour.json`: nada é gravado, nem no arquivo nem no servidor.
+        (self.tour.server_read, self.tour.read_failed) = (true, true);
+        self.tour.set_steps(steps::plan(steps::TourId::Overview, &self.tour_snapshot(cx)));
+        cx.notify();
     }
 
+    /// A visão geral entra quando a primeira lista é lida (o passo das abas depende de haver sessão), e de novo no "Ver o
+    /// tour de novo". Só quando algo do retrato mudou (`tour_dirty`).
+    fn plan_tour(&mut self, cx: &App) {
+        if !std::mem::take(&mut self.tour_dirty) || !self.tour_planner.due() { return; }
+        let steps = self.tour_planner.plan(&self.tour_snapshot(cx));
+        self.tour.set_steps(steps);
+    }
+
+    /// Um tour do menu de tours. A visão geral é o "Ver o tour de novo"; os de área mostram o que cabe na tela de agora.
+    pub(super) fn start_tour(&mut self, which: crate::tour::steps::TourId, cx: &mut Context<Self>) {
+        if which == crate::tour::steps::TourId::Overview { self.restart_tour(cx); return; }
+        let steps = crate::tour::steps::plan(which, &self.tour_snapshot(cx));
+        self.tour.start(which, steps);
+        cx.notify();
+    }
     /// Dica própria (`steps::TIPS`) na fila, chamada de onde a condição dela passa a valer. Diz se entrou.
     pub(super) fn offer_tip(&mut self, id: &str) -> bool {
         crate::tour::steps::tip(id).is_some_and(|tip| self.offer_step_tip(tip))
@@ -11049,7 +11058,10 @@ impl Hangar {
     fn tour_choice(&mut self, id: &str, choice: crate::tour::Choice, window: &mut Window, cx: &mut Context<Self>) {
         // O botão não toma o foco; sem foco nenhum, o atalho do próximo passo (Ctrl+K) não chegaria.
         if window.focused(cx).is_none() { self.root_focus.focus(window, cx); }
-        if self.tour.choose(id, choice) { self.save_tour(); }
+        if self.tour.choose(id, choice) {
+            if choice == crate::tour::Choice::TipOk { self.tour.rest_tips(tour_clock()); }
+            self.save_tour();
+        }
         cx.notify();
     }
 
@@ -11064,12 +11076,13 @@ impl Hangar {
             popup: self.popup_tip_anchors(),
             window_visible: !self.window_tray.hidden,
             server_read: self.tour.server_read && self.api.is_some(),
+            now: tour_clock(),
         };
         self.plan_tour(cx);
         self.offer_root_tips();
         // Dica cuja peça não está na tela vai para o fim da fila: uma volta por quadro, no máximo.
         let mut tries = self.tour.queued_tips();
-        let (surface, target) = loop {
+        let (mut surface, target) = loop {
             let mut surface = self.tour.next_surface(&gate)?;
             let celebrating = surface.celebrating.is_some();
             let placed = self.tour_anchor(&surface.anchor, celebrating).and_then(|anchor| {
@@ -11078,7 +11091,24 @@ impl Hangar {
                 Some((anchor, bounds))
             });
             match placed {
-                Some((anchor, bounds)) => { surface.anchor = anchor; break (surface, bounds); }
+                Some((anchor, bounds)) => {
+                    if surface.kind == crate::tour::Kind::Tour { self.tour.stalled(None, gate.now); }
+                    surface.anchor = anchor;
+                    break (surface, bounds);
+                }
+                // A peça do passo sumiu (outra sessão aberta, linha rolada para fora): depois de `STALL` o passo é pulado.
+                None if surface.kind == crate::tour::Kind::Tour && !celebrating => {
+                    let fresh = !self.tour.is_missing(&surface.id);
+                    if !self.tour.stalled(Some(&surface.id), gate.now) {
+                        // Ninguém redesenha a janela parada: um quadro no fim da espera confere de novo.
+                        if fresh { cx.spawn(async |this, cx| {
+                            cx.background_executor().timer(crate::tour::STALL).await;
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        }).detach(); }
+                        return None;
+                    }
+                    if self.tour.choose(&surface.id, crate::tour::Choice::Skip) { self.save_tour(); }
+                }
                 // Com o painel aberto só a dica de dentro dele concorre: adiar não traria outra.
                 None if surface.kind == crate::tour::Kind::Tip && tries > 1 && gate.popup.is_none() => {
                     self.tour.defer_tip(&surface.id);
@@ -11087,6 +11117,8 @@ impl Hangar {
                 None => return None,
             }
         };
+        let keys = |text: &str| self.keyboard.tour_keys(text, cx);
+        (surface.title, surface.body) = (keys(&surface.title), keys(&surface.body));
         self.tour.last_target = Some((surface.anchor.clone(), target));
         self.tour.showing(&surface, tour_clock());
         self.tour.shown = surface.celebrating.is_none().then(|| (surface.id.clone(), surface.kind));
@@ -11497,6 +11529,18 @@ impl Render for Hangar {
             }))
             .on_action(cx.listener(|this, _: &CyclePermission, window, cx| {
                 if !this.connection_dialog && !window.has_active_dialog(cx) { this.cycle_permission(cx); }
+            }))
+            // ← e → passam os passos do tour só com o foco fora de campo de texto: no campo elas movem o cursor.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let choice = match event.keystroke.key.as_str() {
+                    "right" => crate::tour::Choice::Skip,
+                    "left" => crate::tour::Choice::Back,
+                    _ => return,
+                };
+                if event.keystroke.modifiers.modified() || window.focused(cx).is_some_and(|focus| focus != this.root_focus) { return; }
+                let Some((id, crate::tour::Kind::Tour)) = this.tour.shown.clone() else { return };
+                this.tour_choice(&id, choice, window, cx);
+                cx.stop_propagation();
             }))
             // Esc fora do campo fecha o painel aberto sobre o compositor (o clique no botão tira o foco do campo).
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

@@ -447,7 +447,7 @@ pub fn render_context_summary(snap: &FleetSnapshot) -> Option<String> {
             lines.push(format_peer_line(m));
         }
         lines.push(
-            "Antes de perguntar em qual PC um projeto, serviço ou conversa está — ou dizer que algo não existe aqui — consulte as tools MCP `machines` (projetos, pastas, SO e notas de cada PC) e `sessions` (sessões vivas em todos os PCs).".into(),
+            "Antes de perguntar em qual PC um projeto, serviço ou conversa está — ou dizer que algo não existe aqui — consulte as tools MCP `machines` (projetos, pastas, SO e notas de cada PC) e `sessions` (sessões vivas em todos os PCs). Arquivo e pasta de outro PC se leem com `remote_read` e `remote_list`, status e branch do git dele com `remote_status`, e a conversa de outra sessão com `session_read`, sem abrir sessão lá.".into(),
         );
     }
     Some(lines.join("\n"))
