@@ -75,7 +75,7 @@ const SESSION_TOOLS: [&str; 10] = ["send", "new_session", "close_session", "inte
     "group", "pair", "unpair"];
 
 /// O que a sessão de convidado com login usa; o resto do catálogo é só do dono.
-fn guest_tool(name: &str) -> bool { SESSION_TOOLS.contains(&name) || matches!(name, "who_am_i" | "sessions" | "html_render") }
+fn guest_tool(name: &str) -> bool { SESSION_TOOLS.contains(&name) || matches!(name, "who_am_i" | "sessions" | "html_render" | "hangar_help") }
 
 /// Destino resolvido para um prefixo `servidor::sessao` (pode ser apelido desta própria máquina ou um peer).
 pub(super) enum PeerTarget {
@@ -295,6 +295,13 @@ struct OrgPairRequestArgs {
     org: Option<String>,
     #[serde(default)]
     note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HelpArgs {
+    #[serde(default)]
+    topic: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -832,7 +839,7 @@ impl Tools {
             Ok(guest) => guest,
             Err(Unknown::Caller(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
             // Sessão identificada sem saber de quem é: corromper o arquivo não a leva ao que é do dono.
-            Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "html_render") => None,
+            Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "html_render" | "hangar_help") => None,
             Err(Unknown::Guests(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         if guest.is_some() && !guest_tool(name) {
@@ -919,6 +926,10 @@ impl Tools {
                 Ok(a) => self.webhooks(headers, a).await,
                 Err(e) => Err(e),
             },
+            "hangar_help" => match args::<HelpArgs>(name, raw) {
+                Ok(a) => Ok(text(super::help::lookup(a.topic.as_deref()))),
+                Err(e) => Err(e),
+            },
             other if other.starts_with("int__") => {
                 mcp_integrations::call_pinned_tool(
                     &self.st,
@@ -950,8 +961,15 @@ impl Tools {
 
     pub(super) fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { self.st.counting() }
 
-    pub(super) fn whatsapp_enabled(&self) -> bool {
-        super::whatsapp_enabled(&self.st)
+    pub(super) fn feature_flags(&self) -> super::FeatureFlags {
+        super::feature_flags(&self.st)
+    }
+
+    pub(super) async fn feature_flags_async(&self) -> super::FeatureFlags {
+        let st = Arc::clone(&self.st);
+        tokio::task::spawn_blocking(move || super::feature_flags(&st))
+            .await
+            .unwrap_or_else(|_| super::feature_flags(&self.st))
     }
 
     /// O bearer também serve a agentes de convidados; só a chave da vida, a propriedade e o

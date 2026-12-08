@@ -16,6 +16,7 @@ pub mod fs;
 #[allow(unsafe_code)]
 pub mod fs_replace;
 pub mod guest;
+pub mod handoff;
 pub mod http;
 pub mod http_body_input;
 pub mod http_body_limit;

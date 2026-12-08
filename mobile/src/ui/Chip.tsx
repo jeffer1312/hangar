@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from './Icon';
@@ -5,7 +6,8 @@ import { superficie } from '../theme/superficie';
 
 export type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'error';
 
-export function Chip({ children, tone = 'neutral', icon, mono }: { children?: string; tone?: Tone; icon?: IconName; mono?: boolean }) {
+/** `leading` (uma foto, por exemplo) toma o lugar do ícone. */
+export function Chip({ children, tone = 'neutral', icon, mono, leading }: { children?: string; tone?: Tone; icon?: IconName; mono?: boolean; leading?: ReactNode }) {
   const { theme } = useUnistyles();
   const cor = {
     neutral: theme.tokens.text.secondary,
@@ -16,7 +18,7 @@ export function Chip({ children, tone = 'neutral', icon, mono }: { children?: st
   }[tone];
   return (
     <View style={[styles.chip, { borderColor: cor + '55' }]}>
-      {icon ? <Icon name={icon} size={11} color={cor} /> : null}
+      {leading ?? (icon ? <Icon name={icon} size={11} color={cor} /> : null)}
       {children ? <Text style={[styles.txt, { color: cor }, mono && styles.mono]} numberOfLines={1}>{children}</Text> : null}
     </View>
   );

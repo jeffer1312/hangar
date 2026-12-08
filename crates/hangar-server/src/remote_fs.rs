@@ -1,6 +1,6 @@
 //! Leitura remota somente-leitura para peers do dono (`/api/fs/read`, `/api/fs/list`, `/api/fs/status`).
 //! Aplica limites de tamanho no destino (respeitando o teto de 1 MiB do `PeerClient`) e bloqueio estrito
-//! de arquivos e pastas sensíveis (`.env*`, `*.key`, `*.pem`, `vault`, credenciais/config privada do Hangar e agentes).
+//! só do que é segredo em si (`.env*`, `*.key`, `*.pem`, cofres, arquivos de credencial do Hangar e dos agentes).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::OsStr;
@@ -54,11 +54,13 @@ const DEFAULT_SKIP_DIRS: &[&str] = &[
     "__pycache__",
     ".venv",
     "venv",
+    ".cache",
+    ".rustup",
+    ".npm",
 ];
 
-/// Diretórios privados de agentes/sistema/nuvem que nunca podem ser lidos nem varridos remotamente.
+/// Cofres de credencial do sistema e da nuvem que nunca podem ser lidos nem varridos remotamente.
 const SENSITIVE_DIRS: &[&str] = &[
-    ".hangar-pair",
     ".ssh",
     ".gnupg",
     ".gpg",
@@ -69,9 +71,18 @@ const SENSITIVE_DIRS: &[&str] = &[
     ".docker",
     ".password-store",
     ".pki",
-    ".vault",
     "keyrings",
     "keychains",
+    ".cliproxyapi",
+    ".mozilla",
+    ".thunderbird",
+];
+
+/// Prefixos de pastas que só guardam configuração e login (`.hangar-*`, `.aider*`, `.vault*`).
+const SENSITIVE_DIR_PREFIXES: &[&str] = &[".hangar-", ".aider", ".vault"];
+
+/// Pastas de agente: a configuração delas leva chave e o token do dono; só as conversas se leem.
+const AGENT_DIRS: &[&str] = &[
     ".claude",
     ".codex",
     ".antigravity",
@@ -83,16 +94,11 @@ const SENSITIVE_DIRS: &[&str] = &[
     ".cursor",
     ".opencode",
 ];
+const AGENT_DIR_PREFIXES: &[&str] = &[".claude-", ".codex-", ".antigravity-"];
+const AGENT_CONVERSATION_DIRS: &[&str] = &["projects", "sessions"];
 
-/// Prefixos de diretórios privados com múltiplas contas (ex.: `.claude-work`, `.codex-alt`, `.antigravity-2`, `.aider*`).
-const SENSITIVE_DIR_PREFIXES: &[&str] = &[
-    ".claude-",
-    ".codex-",
-    ".antigravity-",
-    ".hangar-",
-    ".aider",
-    ".vault",
-];
+/// O que se lê dentro de `~/.hangar`: o resto guarda chaves (sonho, Connect, Jev, logins).
+const HANGAR_READABLE_DIRS: &[&str] = &["worktrees", "logs", "session-specs"];
 
 /// Subpastas sensíveis dentro de `.config/`.
 const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
@@ -114,6 +120,12 @@ const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
     "omp",
     "sops",
     "age",
+    "google-chrome",
+    "chromium",
+    "bravesoftware",
+    "microsoft-edge",
+    "slack",
+    "discord",
 ];
 
 /// Extensões de chave privada / keystore / segredos.
@@ -130,6 +142,7 @@ const SENSITIVE_EXTENSIONS: &[&str] = &[
     "age",
     "sec",
     "env",
+    "p8",
 ];
 
 /// Extensões de dados/config para arquivos chamados `vault.<ext>`.
@@ -159,7 +172,7 @@ const VAULT_DATA_EXTENSIONS: &[&str] = &[
     "store",
 ];
 
-/// Nomes exatos de arquivos sensíveis (credenciais, Hangar, agentes, chaves).
+/// Nomes exatos de arquivos que guardam senha, token ou chave (do Hangar, dos agentes e de terceiros).
 const SENSITIVE_FILENAMES: &[&str] = &[
     ".env",
     ".envrc",
@@ -190,6 +203,11 @@ const SENSITIVE_FILENAMES: &[&str] = &[
     "external_pairs.json",
     "runtime-config.json",
     "connect-credentials.json",
+    "credentials.toml",
+    "sync-vault.json",
+    "guest-accounts.json",
+    "engines.json",
+    "oauth_creds.json",
     "whatsapp.db",
     "integrations.json",
     "webhooks.json",
@@ -203,58 +221,32 @@ const SENSITIVE_FILENAMES: &[&str] = &[
     "id_dsa",
 ];
 
-/// Contexto de diretórios privados conhecidos em tempo de execução nesta máquina.
+/// A máquina é do dono: a home inteira se lê, menos o que guarda segredo. Do Hangar e dos agentes entram
+/// só diário, fichas de sessão, worktrees e conversas; a configuração deles leva chaves e o token do dono.
 #[derive(Clone, Debug)]
 pub(crate) struct SensitiveGuard {
     protected_dirs: Vec<PathBuf>,
-    worktrees_dir: Option<PathBuf>,
 }
 
 impl SensitiveGuard {
     pub(crate) fn from_state(st: &AppState) -> Self {
-        let mut protected = Vec::new();
-        let mut push_dir = |path: &Path| {
-            let resolved = real(path);
-            if !protected.contains(&resolved) {
-                protected.push(resolved);
-            }
-        };
-        push_dir(&st.hangar_dir);
-        push_dir(&st.accounts.env.home.join("vault"));
-        push_dir(&st.accounts.env.claude_base);
-        if let Some(dirs) = &st.list.env().dirs {
-            push_dir(&dirs.claude);
-            push_dir(&dirs.codex_home);
-            push_dir(&dirs.pi_sessions);
-            push_dir(&dirs.omp_config);
-            push_dir(&dirs.omp_agent);
-            push_dir(&dirs.kimi_home);
+        Self {
+            protected_dirs: vec![
+                real(&st.hangar_dir.join("vault")),
+                real(&st.accounts.env.home.join("vault")),
+            ],
         }
-        let worktrees_dir = Some(real(&st.hangar_dir.join("worktrees")));
-        Self { protected_dirs: protected, worktrees_dir }
     }
 
     #[cfg(test)]
     fn for_test(hangar_dir: &Path) -> Self {
-        Self {
-            protected_dirs: vec![real(hangar_dir)],
-            worktrees_dir: Some(real(&hangar_dir.join("worktrees"))),
-        }
+        Self { protected_dirs: vec![real(&hangar_dir.join("vault"))] }
     }
 
     /// Retorna `true` se o caminho (ou qualquer componente dele) é sensível e nunca deve ser exposto.
     pub(crate) fn is_sensitive(&self, path: &Path) -> bool {
-        let in_worktrees = self
-            .worktrees_dir
-            .as_ref()
-            .is_some_and(|wt| path.starts_with(wt));
-
-        if !in_worktrees {
-            for protected in &self.protected_dirs {
-                if path.starts_with(protected) {
-                    return true;
-                }
-            }
+        if self.protected_dirs.iter().any(|protected| path.starts_with(protected)) {
+            return true;
         }
 
         let components: Vec<String> = path
@@ -265,7 +257,7 @@ impl SensitiveGuard {
             })
             .collect();
 
-        let Some((last, parents)) = components.split_last() else {
+        let Some(last) = components.last() else {
             return false;
         };
 
@@ -273,13 +265,22 @@ impl SensitiveGuard {
             if is_git_component(comp) {
                 return true;
             }
-            // `.hangar` é sempre privado, exceto `~/.hangar/worktrees/...` (worktrees Git do próprio app).
             if comp == ".hangar" {
-                let is_worktree_child = components.get(idx + 1).is_some_and(|next| next == "worktrees");
-                if !is_worktree_child {
-                    return true;
+                if components.get(idx + 1).is_some_and(|next| HANGAR_READABLE_DIRS.contains(&next.as_str())) {
+                    continue;
                 }
-                continue;
+                return true;
+            }
+            if is_agent_dir_name(comp) {
+                // Conversas ficam logo abaixo da pasta (`.claude/projects`) ou de `agent/` (`.pi/agent/sessions`).
+                let below = match components.get(idx + 1).map(String::as_str) {
+                    Some("agent") => components.get(idx + 2),
+                    _ => components.get(idx + 1),
+                };
+                if below.is_some_and(|c| AGENT_CONVERSATION_DIRS.contains(&c.as_str())) {
+                    continue;
+                }
+                return true;
             }
             if comp == ".config"
                 && components
@@ -293,14 +294,7 @@ impl SensitiveGuard {
             }
         }
 
-        // Qualquer pasta pai chamada `.vault` já foi pega acima; aqui conferimos o nome final do item.
-        if is_sensitive_filename(last) {
-            return true;
-        }
-        // Pasta `vault` direta sob `.config` ou com nome `.vault*` já foi bloqueada; se qualquer pasta pai
-        // tem nome exato `.vault` ou arquivo tem nome `vault` já retornou true acima.
-        let _ = parents;
-        false
+        is_sensitive_filename(last)
     }
 }
 
@@ -767,29 +761,9 @@ fn allowed_roots(st: &AppState) -> hangar_workspace::Result<Vec<PathBuf>> {
         push_if_dir(&mut roots, worktrees);
     }
 
-    // Se nenhuma raiz foi explicitamente configurada e os padrões não existem (ex.: servidor Linux novo),
-    // cai na home do dono (com `SensitiveGuard` bloqueando `.hangar`, `.ssh`, `.claude`, `.codex`, etc.).
-    if roots.is_empty() && !has_explicit_scan_roots(st) {
-        push_if_dir(&mut roots, st.accounts.env.home.clone());
-    }
+    // Por último: as raízes de projeto, mais específicas, continuam valendo como raiz do caminho.
+    push_if_dir(&mut roots, st.accounts.env.home.clone());
     Ok(roots)
-}
-
-fn has_explicit_scan_roots(st: &AppState) -> bool {
-    let Ok(config) = crate::config_sync::runtime::RuntimeConfig::from_state(st) else {
-        return false;
-    };
-    let in_runtime = config
-        .get("scan_roots")
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty());
-    let in_settings = config
-        .settings
-        .value("CP_SCAN_ROOTS")
-        .ok()
-        .flatten()
-        .is_some_and(|s| !s.trim().is_empty());
-    in_runtime || in_settings
 }
 
 fn resolve_target(
@@ -1460,9 +1434,11 @@ fn has_git_component(path: &Path) -> bool {
 
 fn is_sensitive_dir_name(normalized: &str) -> bool {
     SENSITIVE_DIRS.contains(&normalized)
-        || SENSITIVE_DIR_PREFIXES
-            .iter()
-            .any(|prefix| normalized.starts_with(prefix))
+        || SENSITIVE_DIR_PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
+}
+
+fn is_agent_dir_name(normalized: &str) -> bool {
+    AGENT_DIRS.contains(&normalized) || AGENT_DIR_PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
 }
 
 fn is_sensitive_config_subdir(normalized: &str) -> bool {
@@ -1473,6 +1449,10 @@ fn is_sensitive_config_subdir(normalized: &str) -> bool {
 
 fn is_sensitive_filename(normalized: &str) -> bool {
     if SENSITIVE_FILENAMES.contains(&normalized) {
+        return true;
+    }
+    // Login e MCPs do Claude, inclusive as cópias de segurança (`.claude.json.backup`).
+    if normalized.starts_with(".claude.json") {
         return true;
     }
     // `.env` e qualquer `.env.*` / `.env-*` / `.env_*`.
@@ -1818,7 +1798,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sensitive_guard_blocks_env_keys_vault_hangar_and_agent_configs() {
+    fn sensitive_guard_blocks_secrets_but_not_hangar_or_agent_folders() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         let hangar_dir = home.join(".hangar");
@@ -1851,17 +1831,31 @@ mod tests {
             hangar_dir.join("peers.json"),
             hangar_dir.join("vault/items.json"),
             hangar_dir.join("runtime-config.json"),
+            hangar_dir.join("dream/config.json"),
+            hangar_dir.join("connect/connect.json"),
+            hangar_dir.join("auth/openai-codex.json"),
             hangar_dir.join("worktrees/repo/feat/.env"),
             hangar_dir.join("worktrees/repo/feat/tls.pem"),
             home.join(".claude/settings.json"),
             home.join(".claude-work/.credentials.json"),
+            home.join(".claude/engines.json"),
+            home.join(".codex/config.toml"),
             home.join(".codex/auth.json"),
-            home.join(".antigravity/config.json"),
             home.join(".gemini/oauth_creds.json"),
             home.join(".pi/agent/auth.json"),
             home.join(".omp/agent/auth.json"),
             home.join(".kimi-code/config.toml"),
+            home.join(".cliproxyapi/codex-conta.json"),
+            home.join(".cargo/credentials.toml"),
+            home.join(".config/hangar-native/connection.json"),
+            home.join(".config/hangar/AuthKey_X.p8"),
+            home.join(".config/kimi-key"),
             home.join(".ssh/id_ed25519"),
+            home.join(".claude.json"),
+            home.join(".claude.json.backup"),
+            home.join(".claude/plugins/cache/x/sessions/state.json"),
+            home.join(".mozilla/firefox/x.default/logins.json"),
+            home.join(".config/google-chrome/Default/Preferences"),
             home.join(".aws/credentials"),
             home.join(".kube/config"),
             home.join(".config/gh/hosts.yml"),
@@ -1879,6 +1873,12 @@ mod tests {
             home.join("proj/docs/env-guide.md"),
             home.join("proj/id_ed25519.pub"),
             hangar_dir.join("worktrees/repo/feat/src/lib.rs"),
+            hangar_dir.join("logs/diario/2026-12-08.jsonl"),
+            hangar_dir.join("session-specs/abc.json"),
+            home.join(".claude-work/projects/-home-dono-proj/0b1c.jsonl"),
+            home.join(".codex/sessions/2026/12/08/rollout.jsonl"),
+            home.join(".pi/agent/sessions/abc.jsonl"),
+            home.join("Downloads/notas.txt"),
         ];
         for path in allowed {
             assert!(!guard.is_sensitive(&path), "não deveria bloquear: {}", path.display());

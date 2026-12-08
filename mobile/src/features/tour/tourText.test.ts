@@ -5,6 +5,13 @@ vi.mock('react-native-reanimated', async (original) => ({ ...await original<obje
 import { tourText } from './TourBalloon';
 import * as m from '@hangar/core/src/paraglide/messages';
 
+describe('texto da visão geral do celular', () => {
+  it('as sessões e os tours têm texto próprio', () => {
+    expect(tourText('sessions')).toEqual({ title: m.mobile_tour_sessions_title(), body: m.mobile_tour_sessions_body() });
+    expect(tourText('tour-tours')).toEqual({ title: m.native_tour_tours_title(), body: m.mobile_tour_tours_body() });
+  });
+});
+
 describe('texto das dicas do celular', () => {
   it('a do toque longo no cabeçalho do grupo aponta o cabeçalho e fala da etiqueta', () => {
     expect(MOBILE_TIPS).toContainEqual({ id: 'group-tag', anchor: 'group-header', need: 'none', screen: 'home' });
@@ -74,6 +81,11 @@ describe('texto das dicas do celular', () => {
     expect(tourText('integrations-found')).toEqual({
       title: m.mobile_tour_tip_integrations_found_title(), body: m.mobile_tour_tip_integrations_found_body(),
     });
+  });
+
+  it('a da foto aponta o botão Enviar foto da Empresa e fala de quem vê a foto', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'company-photo', anchor: 'settings-company-photo', need: 'none', screen: 'settings' });
+    expect(tourText('company-photo')).toEqual({ title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() });
   });
 
   it('nenhuma dica cai no texto de outra', () => {

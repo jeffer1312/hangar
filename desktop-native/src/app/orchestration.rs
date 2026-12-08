@@ -71,7 +71,7 @@ pub(super) fn provider_name(provider: &str) -> &'static str {
     match provider { "codex" => "Codex", "pi" => "Pi", "kimi" => "Kimi", "omp" => "OMP", "antigravity" => "Antigravity", _ => "Claude" }
 }
 
-fn initials(name: &str) -> String {
+pub(super) fn initials(name: &str) -> String {
     let text: String = name.split(|ch: char| ch.is_whitespace() || matches!(ch, '_' | '-' | ':' | '/'))
         .filter(|part| !part.is_empty() && !["e", "and", "de", "da", "do", "&"].iter()
             .any(|word| part.eq_ignore_ascii_case(word)))

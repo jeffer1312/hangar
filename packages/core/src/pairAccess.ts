@@ -1,6 +1,6 @@
 // Avisos do nível de acesso do par e dos convites da empresa. Só a troca entre duas leituras avisa:
 // linha ou servidor que aparece pela primeira vez (início do app, troca de servidor) nunca avisa.
-import { pairExternals } from './externalPairs';
+import { pairExternals, pairShownName } from './externalPairs';
 import type { AggSession } from './types';
 
 /** Convites recebidos que não estavam na leitura anterior; sem leitura anterior (`null`), nenhum. */
@@ -34,7 +34,7 @@ export function pairAccessNotices(prev: PairAccessSnapshot | null, rows: readonl
       snapshot.guest.set(key, now);
       const before = prev?.guest.get(key);
       if (!before) continue;
-      const base = { serverId: row.serverId, name: row.name, owner: row.outside.owner };
+      const base = { serverId: row.serverId, name: row.name, owner: pairShownName(row.outside) };
       if (before.kind === 'pair' && now.kind === 'share') notices.push({ kind: 'granted', ...base });
       else if (before.kind === 'share' && now.kind === 'pair') notices.push({ kind: 'lowered', ...base });
       else if (now.kind === 'pair' && before.request === 'pending' && now.request === 'declined') notices.push({ kind: 'declined', ...base });
@@ -45,7 +45,7 @@ export function pairAccessNotices(prev: PairAccessSnapshot | null, rows: readonl
       const requested = pair.requested === true;
       snapshot.requested.set(key, requested);
       if (requested && prev?.requested.get(key) === false) {
-        notices.push({ kind: 'requested', serverId: row.serverId, name: row.name, owner: pair.owner, alias: pair.alias });
+        notices.push({ kind: 'requested', serverId: row.serverId, name: row.name, owner: pairShownName(pair), alias: pair.alias });
       }
     }
   }

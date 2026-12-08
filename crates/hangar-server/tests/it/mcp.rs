@@ -15,7 +15,6 @@ use hangar_server::routes::{AppState, router};
 use serde_json::{Value, json};
 
 const PYTHON_CATALOG: &str = include_str!("fixtures/mcp_catalog_python.json");
-const PYTHON_INSTRUCTIONS: &str = "Hangar: sessões vizinhas e o navegador embutido desta sessão. Mostrar algo que você montou ao usuário (desenho, mock de tela, comparação, gráfico, tabela, diagrama): html_render, sem esperar pedido; imagem por caminho só para print real de tela. Ver ou testar uma página: browser_open e depois browser (um verbo) ou browser_batch (vários já conhecidos); tela desconhecida com várias ações: browser_goal, quando a sessão tem o Jev. Falar com outra sessão: sessions, send, group, pair; abrir ou fechar: new_session, close_session.";
 
 struct Scene { addr: SocketAddr, home: PathBuf, sink: crate::sink::Sink, state: Arc<AppState>, _dir: tempfile::TempDir }
 
@@ -121,6 +120,7 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
         let pair = PairDir::new(home.join(".claude/.hangar-pair"), root.join("arquivo"));
         state.groups = Some(Arc::new(GroupService::new(pair, Arc::new(OrqVault::from_state(&state)), if server.is_empty() {"casa"} else {server}.into())));
     }
+    pinned_open(&mut state);
     tune(&mut state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -151,9 +151,9 @@ impl Mcp {
         };
         let init = mcp.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "teste", "version": "0"}})).await;
-        // Tools que nasceram depois do Python entram no fim do texto dele.
         let instructions = init["result"]["instructions"].as_str().unwrap_or_default().to_owned();
-        assert!(instructions.starts_with(PYTHON_INSTRUCTIONS.trim_end_matches('.')), "{init}");
+        assert!(instructions.starts_with("Hangar:"), "{init}");
+        assert!(instructions.contains("hangar_help"), "{init}");
         mcp.instructions = instructions;
         let accepted = mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
         assert_eq!(accepted.status(), 202);
@@ -247,32 +247,33 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
     let names = |tools: &[Value]| tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let known = names(&python);
     let all = names(listed.as_array().unwrap());
-    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "machines"] {
+    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "machines", "hangar_help"] {
         assert!(all.iter().any(|n| n == tool), "falta {tool} no catálogo");
     }
-    for tool in ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
-        assert!(!all.iter().any(|n| n == tool), "{tool} não deveria aparecer sem WhatsApp instalado");
+    for tool in [
+        "whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft",
+        "org_members", "org_pair_request", "webhooks",
+        "continue_on_machine", "remote_read", "remote_list", "remote_status",
+    ] {
+        assert!(!all.iter().any(|n| n == tool), "{tool} não deveria aparecer sem recurso habilitado");
     }
     let listed: Vec<Value> = listed.as_array().unwrap().iter()
         .filter(|t| t["name"].as_str().is_some_and(|n| known.iter().any(|k| k == n))).cloned().collect();
     assert_eq!(names(&listed), names(&python), "as 14 tools do Python, na mesma ordem");
     for (rust, python) in listed.iter().zip(&python) {
-        // O texto destas mudou depois do Python (identidade da máquina; grupo entre máquinas; alvos e esperas do navegador; filhas que
-        // ficam ao fechar o pai; pergunta sobre a página em outra chamada); os parâmetros continuam os do Python.
-        if matches!(python["name"].as_str(), Some("who_am_i" | "group" | "pair" | "close_session" | "browser" | "browser_open" | "html_render")) {
-            assert_eq!((&rust["inputSchema"], &rust["outputSchema"]), (&python["inputSchema"], &python["outputSchema"]), "{}", python["name"]);
-            continue;
-        }
+        let name = python["name"].as_str().unwrap();
+        let desc = rust["description"].as_str().unwrap_or_default();
+        assert!(!desc.is_empty() && desc.chars().count() <= 500, "{name}: descrição enxuta esperada, mas tem {} chars", desc.chars().count());
         // `sessions` ganhou filtros opcionais `all_machines` e `machine` para listar a frota do dono.
-        if python["name"] == "sessions" {
+        if name == "sessions" {
             assert_eq!(rust["outputSchema"], python["outputSchema"]);
             assert_eq!(rust["inputSchema"]["required"], python["inputSchema"]["required"]);
             assert!(rust["inputSchema"]["properties"]["all_machines"].is_object(), "falta all_machines em sessions");
             assert!(rust["inputSchema"]["properties"]["machine"].is_object(), "falta machine em sessions");
             continue;
         }
-        // `permitir_risco` e a frase da trava de risco vieram depois do Python; os outros parâmetros são os dele.
-        if python["name"] == "browser_goal" {
+        // `permitir_risco` veio depois do Python; os outros parâmetros seguem o contrato original.
+        if name == "browser_goal" {
             assert_eq!(rust["outputSchema"], python["outputSchema"]);
             assert_eq!(rust["inputSchema"]["required"], python["inputSchema"]["required"]);
             for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
@@ -281,15 +282,10 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             assert!(rust["inputSchema"]["properties"]["permitir_risco"].is_object(), "falta permitir_risco no browser_goal");
             continue;
         }
-        if python["name"] != "new_session" {
-            assert_eq!(rust, python, "{} igual ao Python", python["name"]);
+        if name != "new_session" {
+            assert_eq!((&rust["inputSchema"], &rust["outputSchema"]), (&python["inputSchema"], &python["outputSchema"]), "{name} mantém schema do Python");
             continue;
         }
-        // A herança do modo mudou depois do Python (o padrão salvo vem antes): só a abertura do texto segue igual.
-        let (rust_text, python_text) = (rust["description"].as_str().unwrap(), python["description"].as_str().unwrap());
-        // "nesta máquina" saiu com o `servidor::nome`.
-        assert!(rust_text.starts_with(python_text.replacen(" nesta máquina", "", 1).split(" O que for omitido").next().unwrap()), "{rust_text}");
-        assert!(rust_text.contains("padrão salvo no servidor"), "{rust_text}");
         assert_eq!(rust["outputSchema"], python["outputSchema"]);
         assert_eq!(rust["inputSchema"]["required"], python["inputSchema"]["required"]);
         for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
@@ -299,6 +295,67 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             assert!(rust["inputSchema"]["properties"][key].is_object(), "o pedido de abertura inteiro: falta {key}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hangar_help_and_connect_and_peers_filters_work_end_to_end() {
+    let s = scene_tuned(false, None, false, "esta", Share::Absent, isolated_accounts).await;
+    std::fs::create_dir_all(s.home.join(".hangar/current/skills")).unwrap();
+    let mut off = Mcp::open(s.addr, &[]).await;
+    // Sem Connect nem peers: instruções e tools/list omitem os grupos inativos.
+    assert!(!off.instructions.contains("org_members") && !off.instructions.contains("webhooks"));
+    assert!(!off.instructions.contains("continue_on_machine") && !off.instructions.contains("remote_read"));
+
+    // `hangar_help` lista tópicos sem argumento e devolve o guia completo sob demanda (por tópico ou nome de tool).
+    let idx = first_text(&off.call("hangar_help", json!({})).await);
+    assert!(idx.contains("new_session") && idx.contains("html_render") && idx.contains("browser"), "{idx}");
+    let doc_new = first_text(&off.call("hangar_help", json!({"topic": "new_session"})).await);
+    assert!(doc_new.contains("95%") && doc_new.contains("placement_ask"), "{doc_new}");
+    let doc_html = first_text(&off.call("hangar_help", json!({"topic": "html_render"})).await);
+    assert!(doc_html.contains("--foreground") && doc_html.contains("own_theme"), "{doc_html}");
+    let doc_by_tool = first_text(&off.call("hangar_help", json!({"topic": "vault_file"})).await);
+    assert!(doc_by_tool.contains("0600"), "{doc_by_tool}");
+
+    let fetch_catalog = || async {
+        let resp = client().get(format!("http://{}/api/resource-catalog", s.addr))
+            .bearer_auth(OWNER).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        resp.json::<Value>().await.unwrap()
+    };
+    let cat_off = fetch_catalog().await;
+    let find_tool = |cat: &Value, name: &str| {
+        cat["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).cloned().unwrap()
+    };
+    assert_eq!(find_tool(&cat_off, "org_members")["inactive_reason"], "connect_not_linked");
+    assert_eq!(find_tool(&cat_off, "continue_on_machine")["inactive_reason"], "no_peers_configured");
+    assert!(find_tool(&cat_off, "new_session")["load"].as_u64().is_some_and(|n| n > 0));
+    assert!(find_tool(&cat_off, "hangar_help")["load"].is_null());
+
+    // `peers.json` contendo apenas o próprio `server_id` ("esta") continua sem peers remotos ativos.
+    let peers_path = s._dir.path().join("peers.json");
+    write_json(&peers_path, json!({"esta": {"base_url": "http://127.0.0.1:9998", "token": "tok"}}));
+    let cat_self_only = fetch_catalog().await;
+    assert_eq!(find_tool(&cat_self_only, "continue_on_machine")["inactive_reason"], "no_peers_configured");
+
+    // Ativando Connect (`connect.json`) e um peer remoto em `peers.json`, os respectivos grupos aparecem no `tools/list` e nas instruções.
+    write_json(&s.home.join(".hangar/connect/connect.json"), json!({"host": "teste.hangar.dev.br"}));
+    write_json(&peers_path, json!({
+        "esta": {"base_url": "http://127.0.0.1:9998", "token": "tok"},
+        "ws2": {"base_url": "http://127.0.0.1:9999", "token": "tok"}
+    }));
+
+    let mut on = Mcp::open(s.addr, &[]).await;
+    assert!(on.instructions.contains("org_members") && on.instructions.contains("webhooks"), "{}", on.instructions);
+    assert!(on.instructions.contains("continue_on_machine") && on.instructions.contains("remote_read"), "{}", on.instructions);
+    let listed_on = on.request("tools/list", json!({})).await["result"]["tools"].clone();
+    let names_on: Vec<&str> = listed_on.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in ["org_members", "org_pair_request", "webhooks", "continue_on_machine", "remote_read", "remote_list", "remote_status"] {
+        assert!(names_on.contains(&tool), "falta {tool} com Connect e peers ativos");
+    }
+
+    let cat_on = fetch_catalog().await;
+    assert!(find_tool(&cat_on, "org_members")["inactive_reason"].is_null());
+    assert!(find_tool(&cat_on, "continue_on_machine")["inactive_reason"].is_null());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1901,6 +1958,21 @@ fn isolated_accounts(state: &mut AppState) {
     );
 }
 
+/// A abertura de sessão na pasta pessoal da cena e num multiplexador falso, nunca no tmux de quem roda o teste.
+fn pinned_open(state: &mut AppState) {
+    use hangar_server::accounts::environment::AccountEnvironment;
+    use hangar_server::session_open::{server::TerminalEnvCache, terminal::TerminalEnv};
+    let home = state.origins_home.clone();
+    let tmux = home.join("tmux-fake");
+    std::fs::create_dir_all(&home).unwrap();
+    crate::write_executable(&tmux, "#!/bin/sh\ncase \"$1\" in has-session|list-panes|list-sessions) echo \"no server running on /tmp/fake\" >&2; exit 1;; esac\nexit 0\n");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let env = AccountEnvironment::from_map([("HOME".into(), home.display().to_string()), ("USERPROFILE".into(), home.display().to_string()), ("PATH".into(), path)].into());
+    let terminal = TerminalEnv { windows: false, program: tmux.display().to_string(), display: Vec::new(), server_config_dir: None,
+        default_config_dir: home.join(".claude"), birth: Duration::ZERO };
+    state.terminal_env = Arc::new(TerminalEnvCache::pinned(env, terminal));
+}
+
 /// A sugestão da tela escolhe sem abrir: a pasta pessoal fica nesta máquina pela carga, e a pasta sem git, por
 /// existir só aqui, com o motivo em texto.
 #[tokio::test(flavor = "multi_thread")]
@@ -2178,9 +2250,12 @@ async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
     // Sem `placement`, `POST /api/sessions` com `machine: "local"` passa direto pelo `choose_step` -> `Step::Here(None)`
     // e não devolve bloco `placement` (o que ocorreria se tivesse degradado para `"auto"`).
-    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "cwd": s.home.to_string_lossy()})).await;
+    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "provider": "claude", "cwd": s.home.to_string_lossy()})).await;
+    assert!(!failed(&res), "a abertura precisa nascer para a resposta dizer onde: {res}");
     let sc = &res["structuredContent"];
     assert!(sc.get("placement").is_none(), "machine: local nunca deve virar auto: {res}");
+    let specs = std::fs::read_dir(s.home.join(".hangar/session-specs")).expect("o registro da abertura fica na pasta da cena");
+    assert!(specs.flatten().any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("\"local-test\""))), "{res}");
 }
 
 /// `fleet_search` agrega buscas entre máquinas online e frota, `session_read` lê sessões vivas
@@ -2669,7 +2744,7 @@ async fn remote_child_status_child_answer_and_responder_validate_link_on_destina
 }
 
 /// `remote_read`, `remote_list` e `remote_status` leem arquivos, listam pastas/glob e inspecionam
-/// `git status`/branch/portas em outro PC próprio sem abrir sessão lá, bloqueando arquivos sensíveis,
+/// `git status`/branch/portas em outro PC próprio sem abrir sessão lá, bloqueando arquivos de segredo,
 /// escapes de raiz, binários, convidados e sessões compartilhadas.
 #[tokio::test(flavor = "multi_thread")]
 async fn remote_read_list_and_status_work_across_machines_and_enforce_security_guards() {
@@ -2742,6 +2817,9 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
         std::fs::create_dir_all(&claude_dir).unwrap();
         write_json(&claude_dir.join("runtime-config.json"), json!({"scan_roots": remote_root_str}));
         write_json(&claude_dir.join("settings.json"), json!({"private": true}));
+        write_json(&claude_dir.join(".credentials.json"), json!({"token": "tok"}));
+        std::fs::create_dir_all(hangar_dir.join("logs/diario")).unwrap();
+        std::fs::write(hangar_dir.join("logs/diario/hoje.jsonl"), "troca de conta\n").unwrap();
         let _ = home;
     })
     .await;
@@ -2855,8 +2933,13 @@ async fn remote_read_list_and_status_work_across_machines_and_enforce_security_g
     assert!(failed(&git_cfg) && first_text(&git_cfg).contains("erro_arq_area_do_git"), "{git_cfg}");
     let hangar_peers = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".hangar/peers.json").to_string_lossy()})).await;
     assert!(failed(&hangar_peers), "peers.json não pode vazar: {hangar_peers}");
+    let claude_creds = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".claude/.credentials.json").to_string_lossy()})).await;
+    assert!(failed(&claude_creds) && first_text(&claude_creds).contains("erro_arq_sensivel"), "login não pode vazar: {claude_creds}");
+    // A máquina é do dono: o diário do Hangar se lê; a configuração do agente, que leva chaves, não.
+    let diary = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".hangar/logs/diario/hoje.jsonl").to_string_lossy()})).await;
+    assert_eq!(diary["structuredContent"]["text"], "troca de conta\n", "{diary}");
     let claude_cfg = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".claude/settings.json").to_string_lossy()})).await;
-    assert!(failed(&claude_cfg), "settings.json não pode vazar: {claude_cfg}");
+    assert!(failed(&claude_cfg) && first_text(&claude_cfg).contains("erro_arq_sensivel"), "settings.json não pode vazar: {claude_cfg}");
     #[cfg(unix)]
     {
         let esc = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/escape.txt"})).await;

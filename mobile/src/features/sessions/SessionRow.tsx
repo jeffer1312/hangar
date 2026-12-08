@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, machineMoveLine, pairExternals, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, visibleLines, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, visibleLines, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
@@ -122,6 +122,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // O orquestrador não se renomeia nem se fecha: o backend recusa, então a linha nem oferece.
   const orq = isOrq(s);
   const fora = s.outside ?? null;
+  const foraNome = fora ? pairShownName(fora) : '';
   const pares = useMemo(() => (fora ? [] : pairExternals(s)), [s, fora]);
   const reviewSummary = useWorkReviewSummary(s.serverId, s.name);
   const reviewBadge = fora ? null : reviewSummary?.badge ?? null;
@@ -137,7 +138,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Abrir a worktree mora no toque longo; convidado não tem (o backend recusa).
   const wtAcao = onWorktree && !fora && !s.worktree_gone && wtNome && wtPath ? wtPath : null;
   // Vários pares: o dono sozinho não diz qual desfazer.
-  const donoDo = (p: PairExternal) => (pares.length > 1 ? `${p.owner} · ${p.session}` : p.owner);
+  const donoDo = (p: PairExternal) => (pares.length > 1 ? `${pairShownName(p)} · ${p.session}` : pairShownName(p));
   // Esperando você, a oculta voltaria na rodada seguinte da lista: ocultar fica desabilitado, com o motivo no título.
   const waiting = s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0;
   const fallen = isFallenSession(s);
@@ -157,7 +158,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Sem o arrasto, o menu é o único caminho visível pro Git: o orquestrador fica só com ele.
   // A sessão de fora é de outra pessoa: nem renomear, nem fechar, só sair do par.
   const acoesMenu = useMemo(
-    () => fora ? (onPair ? [{ id: 'leave', title: m.pair_leave_outside({ dono: fora.owner }), attributes: { destructive: true } }] : []) : [
+    () => fora ? (onPair ? [{ id: 'leave', title: m.pair_leave_outside({ dono: foraNome }), attributes: { destructive: true } }] : []) : [
       ...(orq || !onRenomear ? [] : [{ id: 'rename', title: m.sessao_renomear(), image: Platform.select({ ios: 'pencil', android: 'ic_menu_edit' }) }]),
       ...(onMove ? [
         { id: 'move-up', title: m.mobile_session_move_up(), image: Platform.select({ ios: 'arrow.up' }), ...(canMoveUp ? {} : { attributes: { disabled: true } }) },
@@ -300,7 +301,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     s.asleep ? <Chip key="asleep" icon="Moon">{m.session_asleep_badge()}</Chip> : null,
     scheduled ? <TourAnchor key="scheduled" id={scheduledAnchor ? 'scheduled-badge' : null}><Chip icon="Clock">{scheduledTime ?? undefined}</Chip></TourAnchor> : null,
     untracked ? <Chip key="untracked" tone="warning">{m.sessao_sem_id()}</Chip> : null,
-    fora ? <Chip key="fora" tone="accent" icon={s.guest_kind === 'share' ? 'Link' : 'Eye'}>{m.pair_from_owner({ dono: fora.owner })}</Chip> : null,
+    fora ? <Chip key="fora" tone="accent" icon={s.guest_kind === 'share' ? 'Link' : 'Eye'}>{m.pair_from_owner({ dono: foraNome })}</Chip> : null,
     fora ? <Chip key="level" icon={s.guest_kind === 'share' ? 'Pencil' : 'Eye'}>{s.guest_kind === 'share' ? m.pair_level_full_short() : m.pair_level_view_short()}</Chip> : null,
   ].filter(Boolean);
   if (badgeChips.length) parts.badges = { node: <View style={styles.badges}>{badgeChips}</View>, join: 'gap', chip: true };
@@ -420,8 +421,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         <Chip tone="warning">{m.pair_full_pending()}</Chip>
         {onPair ? pendentes.map((p) => (
           <Pressable key={`${p.alias}::${p.session}`} onPress={() => onPair(s, { kind: 'release', pair: p })} hitSlop={8}
-            accessibilityRole="button" accessibilityLabel={m.pair_release({ dono: p.owner })} style={styles.release}>
-            <Text style={[styles.metaTxt, { color: theme.tokens.accent.base, fontWeight: theme.base.weight.semibold }]}>{m.pair_release({ dono: p.owner })}</Text>
+            accessibilityRole="button" accessibilityLabel={m.pair_release({ dono: pairShownName(p) })} style={styles.release}>
+            <Text style={[styles.metaTxt, { color: theme.tokens.accent.base, fontWeight: theme.base.weight.semibold }]}>{m.pair_release({ dono: pairShownName(p) })}</Text>
           </Pressable>
         )) : null}
       </View>
@@ -483,7 +484,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // estado e a pergunta sumiriam do leitor de tela.
       // Máquina e projeto entram mesmo quando a tela os esconde (lista agrupada, pasta = nome):
       // é o que distingue duas conversas de mesmo nome no leitor de tela.
-      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: fora.owner })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(s.state)}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
+      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(s.state)}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
       accessibilityActions={acoesA11y}
       onAccessibilityAction={({ nativeEvent }) => {
         acao(nativeEvent.actionName);

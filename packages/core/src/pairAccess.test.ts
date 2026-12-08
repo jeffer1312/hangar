@@ -64,6 +64,13 @@ describe('pairAccessNotices', () => {
     const a = pairAccessNotices(null, [outside('pair', 'pending')]);
     expect(pairAccessNotices(a.snapshot, [outside('pair', null)]).notices).toEqual([]);
   });
+  it('par da empresa: o aviso nomeia a pessoa, não a máquina', () => {
+    const person = { account: 'bia', display_name: 'Bia Lima', org_slug: 'acme' };
+    const mine = (requested: boolean): PairAccessRow => ({ ...own(requested), pair_externals: own(requested).pair_externals!.map((p) => ({ ...p, person })) });
+    expect(pairAccessNotices(pairAccessNotices(null, [mine(false)]).snapshot, [mine(true)]).notices[0]).toMatchObject({ kind: 'requested', owner: 'Bia Lima' });
+    const theirs = (kind: 'pair' | 'share'): PairAccessRow => ({ ...outside(kind), outside: { ...outside(kind).outside!, person } });
+    expect(pairAccessNotices(pairAccessNotices(null, [theirs('pair')]).snapshot, [theirs('share')]).notices[0]).toMatchObject({ kind: 'granted', owner: 'Bia Lima' });
+  });
   it('linha de fora nova não avisa', () => {
     const a = pairAccessNotices(null, []);
     expect(pairAccessNotices(a.snapshot, [outside('share')]).notices).toEqual([]);

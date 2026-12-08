@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
-import { decryptJson, deriveKeys, fromBase64, toBase64 } from './syncCrypto';
+import { fromBase64, toBase64 } from '../../ui/base64';
+import { decryptJson, deriveKeys } from './syncCrypto';
 
 const encoder = new TextEncoder();
 const empty = new Uint8Array(0);

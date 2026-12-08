@@ -104,9 +104,10 @@ pub fn mermaid_failure(status: u16, message: String) -> MermaidReply {
     }
 }
 
-// `plain` busca mídia de terceiros: nunca leva o token do servidor.
+// `plain` busca mídia de terceiros: nunca leva o token do servidor. `photo` é o da foto de perfil de colega
+// (`orgs::photo_client`).
 #[derive(Clone)]
-pub struct Api { client: Authed, plain: Client, base: Url, token: String }
+pub struct Api { client: Authed, plain: Client, photo: Client, base: Url, token: String }
 
 /// Cliente com a senha do dono. Pedido à origem do Connect sai com a credencial de aparelho: lá a senha é recusada.
 #[derive(Clone)]
@@ -479,7 +480,7 @@ impl Api {
         let client = Authed { owner: bearer_client(token)?, identity: base.as_str().to_owned() };
         let plain = Client::builder().connect_timeout(Duration::from_secs(10)).redirect(reqwest::redirect::Policy::limited(3))
             .build().map_err(|_| Failure::local("network_error"))?;
-        Ok(Self { client, plain, base, token: token.trim().to_owned() })
+        Ok(Self { client, plain, photo: orgs::photo_client()?, base, token: token.trim().to_owned() })
     }
 
     /// O endereço salvo, mesmo quando os pedidos vão pela rede local (`route`).

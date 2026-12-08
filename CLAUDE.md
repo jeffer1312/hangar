@@ -331,17 +331,22 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   real no ponto do código onde ela acontece, nunca por polling. O que foi visto fica em `tour.json`
   e em `/api/tour-progress` de cada servidor (junção que nunca desfaz). O primeiro acesso de um
   celular chega pelo parâmetro `device` da lista ao vivo do dono, lido só no ramo do dono; o aparelho
-  que entra pelo Connect com credencial própria também é registrado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026).
+  que entra pelo Connect com credencial própria também é registrado. Só a visão geral abre sozinha e grava o visto, com
+  a versão dela em `tips` (`tour-version:N`): quem já viu recebe só os passos com `since` maior. Os tours por área
+  abrem pelo "?" da barra e não gravam nada; passo sem peça por 4 s é pulado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026)
+  e [tour por área](docs/decisoes/frontend.md#tour-por-área-com-visão-geral-versionada-08122026).
 - **Mudança visível ou commit `feat` sem novidade barra o portão, e peça nova do nativo ganha dica.**
   `scripts/check-novidade.sh` falha sem arquivo novo em `docs/novidades/` (escape:
   `HANGAR_SEM_NOVIDADE` no próprio commit, só para o que a pessoa não percebe); toda âncora de `tour/anchors.rs` tem passo
   ou dica em `tour/steps.rs` (`every_anchor_has_a_tour_step_or_a_tip`). Quem escreve é a skill
   `hangar-novidade`. [Motivo](docs/decisoes/frontend.md#novidade-barra-o-portão-e-peça-nova-ganha-dica-28112026).
-- **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Passos e dicas em
-  `MOBILE_TOUR`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra com `useTourAnchor`
-  e o balão é o `TourHost` (`mobile/src/features/tour/`). O visto do celular entra na lista `tips`
-  (`mobile-tour:done|skipped`, `mobile-tip:<id>`), sem campo novo no servidor; `tips_off` vale para
-  PC e celular. Recurso novo com peça própria no Expo também ganha dica.
+- **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
+  dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
+  com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
+  do ⋯ da lista. O visto do celular entra na lista `tips` (`mobile-tour:done|skipped`,
+  `mobile-tour-version:N`, `mobile-tip:<id>`), sem campo novo no servidor; passo novo na visão geral sobe
+  `MOBILE_OVERVIEW_VERSION` e leva `since`. `tips_off` vale para PC e celular. Recurso novo com peça própria
+  no Expo também ganha dica.
 - **Mensagem esperando na fila do Hangar aparece no painel "Na fila", não como bolha.** A lista e a
   ordem vêm do evento `queue`; o modelo é `packages/core/src/queuePanel.ts` (o nativo repete em
   `desktop-native/src/queue_panel.rs`). Exceção: linha mandada "Na conversa" (`queued_conversation`)
@@ -731,7 +736,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   DNS público e a página do Funnel ou do Connect igual à de `127.0.0.1:8766`; não abriu, revoga e responde 409
   `share_reach_failed` com a etapa. Nativo e PWA não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](docs/decisoes/plataforma.md#link-de-convite-só-aparece-conferido-de-fora).
 - **Par externo: o token de entrada é a raiz `Share` de `kind: "pair"`, o de saída mora
-  em `external_pairs.json`; os dois arquivos são só do Rust.** O Python pede por
+  em `external_pairs.json`; os dois arquivos são só do Rust.** A pessoa da empresa mora no registro do
+  convite (`shares.json`, campo `person`) e sai com ele
+  ([contrato](docs/decisoes/plataforma.md#pessoa-da-empresa-no-par-e-no-convite-07122026)). O Python pede por
   `/__hangar_server/share` (fechar, renomear, trocar de modo). Só endereço `https://*.ts.net:8443` ou
   `https://<máquina>--guest.<conta>.hangar.dev.br`, sem porta (`<máquina>.<conta>` é a porta do dono e
   recebe recusa, porque o link de par leva o token desta máquina); quem assina o recado é o token
@@ -892,7 +899,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
 - **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
   mostra só pessoas (`account`, `display_name`, `role`, `online`/`offline`), nunca máquinas nem
-  sessões antes do convite. Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` ficam em
+  sessões antes do convite. A foto vai junto (`avatar_url`/`avatar_version`); a miniatura sai por
+  `GET /api/orgs/{slug}/members/{account}/avatar`, só para quem é da mesma empresa; o perfil só traz
+  `avatar_version` quando o Connect aceita foto, e sem ele os clientes não oferecem enviar. Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` ficam em
   `crates/hangar-server/src/orgs/mod.rs` sob `owner_only` (fora da `8766`); regras puras em
   `crates/hangar-org`. Agentes (`org_members` / `org_pair_request`, `--empresa` / `--pedir-par`)
   são bloqueados em sessão compartilhada (`shared_guard::ORGS`), só podem pedir par em nível `view`

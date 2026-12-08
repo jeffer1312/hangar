@@ -7,6 +7,7 @@ import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { PairLevelChip, PairRequestCard } from '../pair/PairCards';
+import { PersonCircle } from '../company/OrgPhoto';
 import { useScriptStep } from './scriptStep';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -77,7 +78,7 @@ export function PairAccessLevelAnimation({ width }: { width: number }) {
       <View style={[styles.header, { borderColor: theme.tokens.border.subtle }]}>
         <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>{session}</Text>
         <Animated.View key={level} entering={enter} style={styles.chipRow}>
-          <PairLevelChip owner={owner} level={level} />
+          <PairLevelChip owner={owner} level={level} photo={<PersonCircle uri={null} name={owner} size={14} />} />
         </Animated.View>
       </View>
 

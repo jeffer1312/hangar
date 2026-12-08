@@ -5,6 +5,7 @@ import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
+import { CompanyPhotosAnimation } from './CompanyPhotosAnimation';
 import { ClaudeNoticesAnimation } from './ClaudeNoticesAnimation';
 import { ClaudeProvidersAnimation } from './ClaudeProvidersAnimation';
 import { CliproxyWizardAnimation } from './CliproxyWizardAnimation';
@@ -53,6 +54,7 @@ import { AutoContinueAnimation } from './AutoContinueAnimation';
 import { ResourceCatalogAnimation } from './resource-catalog-animation';
 import { LinkedChildrenAnimation } from './LinkedChildrenAnimation';
 import { TourAnimation } from './TourAnimation';
+import { ToursByAreaAnimation } from './ToursByAreaAnimation';
 import { RowLayoutAnimation } from './RowLayoutAnimation';
 import { GroupTagsAnimation } from './GroupTagsAnimation';
 import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
@@ -126,6 +128,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'skills-mcp': ResourceCatalogAnimation,
   'filhas-ligadas': LinkedChildrenAnimation,
   'tour-no-celular': TourAnimation,
+  'tours-por-area': ToursByAreaAnimation,
   'linhas-das-sessoes-celular': RowLayoutAnimation,
   'grupos-cores-etiquetas': GroupTagsAnimation,
   'descricao-da-sessao': SessionDescriptionAnimation,
@@ -136,6 +139,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'antes-e-depois-da-tela': VisualScreensAnimation,
   'dispensar-cartao-visual': VisualCardDismissAnimation,
   'company-invites-bar': CompanyInvitesBarAnimation,
+  'fotos-da-empresa': CompanyPhotosAnimation,
   'pair-access-level': PairAccessLevelAnimation,
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,

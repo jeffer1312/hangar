@@ -275,6 +275,7 @@ export default function Layout() {
           <Stack.Screen name="update-confirm" options={sheetOptions} />
           <Stack.Screen name="whats-new" options={sheetOptions} />
           <Stack.Screen name="row-layout" options={sheetOptions} />
+          <Stack.Screen name="tours" options={sheetOptions} />
         </Stack>
         </ThemeProvider>
         </TabletShell>

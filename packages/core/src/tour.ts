@@ -55,24 +55,64 @@ export const tourTipSeen = (p: TourProgress, id: string) => (p.tips ?? []).inclu
 
 /** O que acrescentar ao visto: o PUT manda só isto, e o servidor junta. */
 export const seenTip = (id: string): TourProgress => ({ tips: [mobileTipKey(id)] });
-export const seenTour = (outcome: TourOutcome): TourProgress => ({ tips: [outcome === 'done' ? MOBILE_TOUR_DONE : MOBILE_TOUR_SKIPPED] });
+export const seenTour = (outcome: TourOutcome): TourProgress =>
+  ({ tips: [outcome === 'done' ? MOBILE_TOUR_DONE : MOBILE_TOUR_SKIPPED, mobileTourVersionMark(MOBILE_OVERVIEW_VERSION)] });
 export const tipsSwitch = (on: boolean, now: Date = new Date()): TourProgress => ({ tips_off: { on, at: now.toISOString() } });
 
-export type TourNeed = 'emptyList' | 'sessions' | 'none';
+/** A versão da visão geral: quem viu uma anterior recebe só os passos com `since` maior. */
+export const MOBILE_OVERVIEW_VERSION = 2;
+const VERSION_PREFIX = 'mobile-tour-version:';
+export const mobileTourVersionMark = (version: number) => VERSION_PREFIX + version;
+
+/** A maior versão da visão geral já vista; o tour visto antes das versões conta como a primeira. */
+export function mobileTourVersion(p: TourProgress): number {
+  const marks = (p.tips ?? []).filter((t) => t.startsWith(VERSION_PREFIX)).map((t) => Number(t.slice(VERSION_PREFIX.length))).filter(Number.isInteger);
+  if (marks.length) return Math.max(...marks);
+  return mobileTourOutcome(p) === null ? 0 : 1;
+}
+
+/** Depois de um "Entendi", a próxima dica espera este tempo: várias seguidas viravam uma fila de balões. */
+export const MOBILE_TIP_GAP_MS = 120_000;
+
+export type TourNeed = 'sessions' | 'none';
 /** A tela onde a peça mora: a inicial (lista) ou a conversa. */
 export type TourScreen = 'home' | 'chat' | 'settings';
-/** `route`: a dica oferece abrir a tela da peça, além de dispensar. */
-export interface TourStep { id: string; anchor: string; need: TourNeed; screen: TourScreen; route?: string }
+/**
+ * `route`: a dica oferece abrir a tela da peça, além de dispensar. `since`: a versão da visão geral em que o passo
+ * entrou (sem ele, a primeira). `action`: a ação que faz o passo andar, quando não é a de mesmo id.
+ */
+export interface TourStep { id: string; anchor: string; need: TourNeed; screen: TourScreen; route?: string; since?: number; action?: string }
 
-/** Os passos do tour do celular, na ordem; `anchor` é a peça que o balão aponta. */
+/** A visão geral, que abre sozinha: uma parada por peça da tela inicial; `anchor` é a peça que o balão aponta. */
+const NEW_STEP: TourStep = { id: 'new', anchor: 'home-new', need: 'none', screen: 'home' };
+const SEARCH_STEP: TourStep = { id: 'search', anchor: 'list-search', need: 'none', screen: 'home' };
+
 export const MOBILE_TOUR: readonly TourStep[] = [
-  { id: 'new', anchor: 'home-new', need: 'emptyList', screen: 'home' },
-  { id: 'menu', anchor: 'session-row', need: 'sessions', screen: 'home' },
-  { id: 'search', anchor: 'list-search', need: 'none', screen: 'home' },
-  { id: 'attach', anchor: 'composer-attach', need: 'none', screen: 'chat' },
-  { id: 'dictation', anchor: 'composer-mic', need: 'none', screen: 'chat' },
-  { id: 'model', anchor: 'composer-model', need: 'none', screen: 'chat' },
+  NEW_STEP,
+  { id: 'sessions', anchor: 'session-row', need: 'sessions', screen: 'home', action: 'menu' },
+  SEARCH_STEP,
+  { id: 'tours', anchor: 'home-more', need: 'none', screen: 'home', since: 2 },
 ];
+
+/** Os tours. Só a visão geral abre sozinha e grava o visto; os de área abrem pela folha Tours e não gravam nada. */
+export type MobileTourId = 'overview' | 'list' | 'conversation';
+export type MobileTourArea = Exclude<MobileTourId, 'overview'>;
+
+const AREA_STEPS: Record<MobileTourArea, readonly TourStep[]> = {
+  list: [
+    NEW_STEP,
+    { id: 'menu', anchor: 'session-row', need: 'sessions', screen: 'home' },
+    SEARCH_STEP,
+    { id: 'row-layout', anchor: 'row-layout', need: 'none', screen: 'home' },
+  ],
+  conversation: [
+    { id: 'attach', anchor: 'composer-attach', need: 'none', screen: 'chat' },
+    { id: 'dictation', anchor: 'composer-mic', need: 'none', screen: 'chat' },
+    { id: 'model', anchor: 'composer-model', need: 'none', screen: 'chat' },
+    { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
+    { id: 'session-description', anchor: 'session-description', need: 'none', screen: 'chat' },
+  ],
+};
 
 /** Dicas próprias, fora do tour: cada uma aparece uma vez, quando a peça dela surge na tela. */
 export const MOBILE_TIPS: readonly TourStep[] = [
@@ -117,6 +157,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'status-machines', anchor: 'status-machines', need: 'none', screen: 'settings' },
   // Os MCPs que os agentes já usam ficam numa seção que ninguém procura dentro de Integrações.
   { id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' },
+  // O botão da foto mora dentro da Empresa: quem já tem a empresa não volta à dica dela.
+  { id: 'company-photo', anchor: 'settings-company-photo', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */
@@ -124,31 +166,52 @@ export const stepTipId = (step: TourStep) => `tour-${step.id}`;
 
 /** Peças que só existem na tela inicial em modo lista: no modo nova conversa (e no tablet) elas não aparecem. */
 const LIST_ANCHORS = new Set(['home-new', 'session-row', 'list-search']);
-export type TourHomeMode = 'sessions' | 'newConversation';
+/** `tablet`: a tela inicial do tablet, sem a lista e sem a barra de cima do celular (o ⋯). */
+export type TourHomeMode = 'sessions' | 'newConversation' | 'tablet';
+const PHONE_BAR_ANCHORS = new Set(['home-more']);
+
+const fits = (step: TourStep, sessions: number, home: TourHomeMode) =>
+  (home === 'sessions' || !LIST_ANCHORS.has(step.anchor)) && (home !== 'tablet' || !PHONE_BAR_ANCHORS.has(step.anchor))
+  && (step.need !== 'sessions' || sessions > 0);
 
 /**
- * Planeja o tour com o número de sessões lido e o modo da tela inicial. Passo sem a condição, ou
- * cuja peça não existe no modo atual, sai e vira dica, oferecida quando a peça aparecer; o
- * primeiro (lista vazia) sem ela só some.
+ * Planeja a visão geral com o número de sessões lido e o modo da tela inicial. Passo sem a condição, ou
+ * cuja peça não existe no modo atual, sai e vira dica, oferecida quando a peça aparecer.
  */
 export function planMobileTour(sessions: number, home: TourHomeMode = 'sessions'): { steps: TourStep[]; tips: TourStep[] } {
-  const steps: TourStep[] = [];
-  const tips: TourStep[] = [];
-  for (const step of MOBILE_TOUR) {
-    const shown = home === 'sessions' || !LIST_ANCHORS.has(step.anchor);
-    const holds = shown && (step.need === 'emptyList' ? sessions === 0 : step.need === 'sessions' ? sessions > 0 : true);
-    if (holds) steps.push(step);
-    else if (step.need !== 'emptyList') tips.push({ ...step, id: stepTipId(step) });
-  }
+  const steps = mobileOverviewSteps(sessions, home);
+  const tips = MOBILE_TOUR.filter((step) => !steps.includes(step)).map((step) => ({ ...step, id: stepTipId(step) }));
   return { steps, tips: [...tips, ...MOBILE_TIPS] };
 }
 
-/** Uma volta do tour: o passo na tela e se algum foi feito pela ação (o fim grava `done`) ou só pulado. */
-export interface TourRun { steps: TourStep[]; index: number | null; doneAny: boolean }
+export const mobileOverviewSteps = (sessions: number, home: TourHomeMode = 'sessions'): TourStep[] =>
+  MOBILE_TOUR.filter((step) => fits(step, sessions, home));
 
-export type TourChoice = 'next' | 'skipTour' | 'later';
+/** Os passos de um tour de área que cabem agora; o que não cabe só fica de fora. */
+export const mobileAreaSteps = (which: MobileTourArea, sessions: number, home: TourHomeMode = 'sessions'): TourStep[] =>
+  AREA_STEPS[which].filter((step) => fits(step, sessions, home));
 
-export const startTourRun = (steps: TourStep[]): TourRun => ({ steps, index: steps.length ? 0 : null, doneAny: false });
+/**
+ * Uma volta do tour: o passo na tela e se algum foi feito pela ação (o fim grava `done`) ou só pulado.
+ * `fresh`: a visão geral de quem já a viu, só com os passos novos.
+ */
+export interface TourRun { which: MobileTourId; fresh: boolean; steps: TourStep[]; index: number | null; doneAny: boolean }
+
+export type TourChoice = 'next' | 'back' | 'skipTour';
+
+export const startTourRun = (steps: TourStep[], which: MobileTourId = 'overview', fresh = false): TourRun =>
+  ({ which, fresh, steps, index: steps.length ? 0 : null, doneAny: false });
+
+/**
+ * A volta da visão geral: nunca vista (ou "Ver o tour de novo") mostra tudo; vista numa versão anterior, só os
+ * passos que entraram depois dela; vista na versão atual, nenhuma.
+ */
+export function overviewRun(steps: TourStep[], progress: TourProgress, replay: boolean): TourRun | null {
+  if (replay || mobileTourOutcome(progress) === null) return startTourRun(steps);
+  const version = mobileTourVersion(progress);
+  const fresh = steps.filter((step) => (step.since ?? 1) > version);
+  return fresh.length ? startTourRun(fresh, 'overview', true) : null;
+}
 
 /** Fim da volta: `outcome` é o que gravar; `null` = ainda andando ou adiado. */
 export interface RunStep { run: TourRun; outcome: TourOutcome | null }
@@ -161,15 +224,16 @@ function advance(run: TourRun, doneAny: boolean): RunStep {
 
 /** A pessoa fez a ação do passo: só o passo na tela anda. */
 export function runAction(run: TourRun, stepId: string): RunStep {
-  if (run.index === null || run.steps[run.index]?.id !== stepId) return { run, outcome: null };
+  const step = run.index === null ? null : run.steps[run.index];
+  if (!step || (step.action ?? step.id) !== stepId) return { run, outcome: null };
   return advance(run, true);
 }
 
 export function runChoice(run: TourRun, choice: TourChoice): RunStep {
   if (run.index === null) return { run, outcome: null };
   if (choice === 'next') return advance(run, run.doneAny);
-  if (choice === 'skipTour') return { run: { ...run, index: null }, outcome: run.doneAny ? 'done' : 'skipped' };
-  return { run: { ...run, index: null }, outcome: null };
+  if (choice === 'back') return { run: run.index > 0 ? { ...run, index: run.index - 1 } : run, outcome: null };
+  return { run: { ...run, index: null }, outcome: run.doneAny ? 'done' : 'skipped' };
 }
 
 export const runStep = (run: TourRun): TourStep | null => (run.index === null ? null : run.steps[run.index] ?? null);
@@ -185,11 +249,13 @@ export function stepStalled(step: TourStep, onScreen: ReadonlySet<string>): bool
 
 /** Alguma outra peça da tela do passo está à vista: a pessoa está na tela dele. */
 const screenVisible = (step: TourStep, onScreen: ReadonlySet<string>) =>
-  [...MOBILE_TOUR, ...MOBILE_TIPS].some((other) => other.screen === step.screen && other.anchor !== step.anchor && onScreen.has(other.anchor));
+  ALL_STEPS.some((other) => other.screen === step.screen && other.anchor !== step.anchor && onScreen.has(other.anchor));
+
+const ALL_STEPS = [...MOBILE_TOUR, ...Object.values(AREA_STEPS).flat(), ...MOBILE_TIPS];
 
 /**
- * Passo travado na própria tela (`stepStalled`): sai da volta e vira dica que espera a peça; a volta
- * segue no próximo passo. Fora da tela dele nada muda: o passo da conversa espera a conversa abrir.
+ * Passo travado na própria tela (`stepStalled`): sai da volta e a volta segue no próximo passo. O da visão geral
+ * vira dica que espera a peça; o de área só sai. Fora da tela dele nada muda: o passo da conversa espera a conversa abrir.
  */
 export function runDropStep(run: TourRun, onScreen: ReadonlySet<string>): RunStep & { tip: TourStep | null } {
   const step = runStep(run);
@@ -197,7 +263,7 @@ export function runDropStep(run: TourRun, onScreen: ReadonlySet<string>): RunSte
   const steps = run.steps.filter((_, i) => i !== run.index);
   const index = run.index < steps.length ? run.index : null;
   const outcome: TourOutcome | null = index === null ? (run.doneAny ? 'done' : 'skipped') : null;
-  return { run: { steps, index, doneAny: run.doneAny }, outcome, tip: { ...step, id: stepTipId(step) } };
+  return { run: { ...run, steps, index }, outcome, tip: run.which === 'overview' ? { ...step, id: stepTipId(step) } : null };
 }
 
 /** A dica a oferecer agora: a primeira cuja peça está na tela e que ainda não foi vista. */
@@ -207,19 +273,21 @@ export function nextTip(tips: readonly TourStep[], onScreen: ReadonlySet<string>
 }
 
 /** O que o balão mostra agora. */
-export type TourTarget = { kind: 'step'; step: TourStep; n: number; total: number } | { kind: 'tip'; step: TourStep };
+export type TourTarget = { kind: 'step'; step: TourStep; n: number; total: number; fresh: boolean } | { kind: 'tip'; step: TourStep };
 
 /**
  * Passo pendente com a peça na tela vence; fora da tela ele espera, e as dicas também, até
- * `stalled` (a peça sumiu por tempo demais): aí as dicas voltam a aparecer enquanto ele espera.
+ * `stalled` (a peça sumiu por tempo demais): aí as dicas voltam a aparecer enquanto ele espera. `tipsHeld`: o
+ * intervalo depois do último "Entendi" (`MOBILE_TIP_GAP_MS`) ainda corre.
  */
-export function tourTarget(run: TourRun | null, tips: readonly TourStep[], onScreen: ReadonlySet<string>, progress: TourProgress, stalled: boolean): TourTarget | null {
+export function tourTarget(run: TourRun | null, tips: readonly TourStep[], onScreen: ReadonlySet<string>, progress: TourProgress, stalled: boolean, tipsHeld = false): TourTarget | null {
   const step = run ? runStep(run) : null;
   if (step && run?.index != null) {
-    if (onScreen.has(step.anchor)) return { kind: 'step', step, n: run.index + 1, total: run.steps.length };
+    if (onScreen.has(step.anchor)) return { kind: 'step', step, n: run.index + 1, total: run.steps.length, fresh: run.fresh };
     // Na tela do passo ele segura as dicas até virar dica; noutra tela, as dicas dela aparecem enquanto ele espera.
     if (!stalled && screenVisible(step, onScreen)) return null;
   }
+  if (tipsHeld) return null;
   const tip = nextTip(tips, onScreen, progress);
   return tip ? { kind: 'tip', step: tip } : null;
 }
