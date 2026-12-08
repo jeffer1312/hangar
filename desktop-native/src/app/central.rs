@@ -817,6 +817,11 @@ impl Hangar {
                 .is_some_and(|r| !r.profiles.is_empty())
     }
 
+    /// Quantos ids da ordem o servidor guarda: a partir da API 39 são 64, antes eram 32.
+    fn central_order_limit(&self, cx: &App) -> usize {
+        if self.central_pack_unsupported(cx) { 32 } else { 64 }
+    }
+
     /// Só a API confirmada abaixo de 39 dispensa pedir os três coletores: com a versão desconhecida eles vão no
     /// pedido (servidor antigo ignora id que não conhece) e aparecem quando a resposta os traz.
     fn central_pack_unsupported(&self, cx: &App) -> bool {
@@ -1425,7 +1430,8 @@ impl Hangar {
             grid_cols,
             dragged_id,
             target_id,
-        ) {
+        ) && order_change_fits(&order, &next_order, self.central_order_limit(cx))
+        {
             self.update_central_config(
                 CentralConfigPatch {
                     widget_order: Some(next_order),
@@ -1537,6 +1543,9 @@ impl Hangar {
         let mut candidate = pos as isize + step;
         while candidate >= 0 && (candidate as usize) < order.len() {
             if visible_in_catalog(&order[candidate as usize]) {
+                if pos.max(candidate as usize) >= self.central_order_limit(cx) {
+                    return;
+                }
                 order.swap(pos, candidate as usize);
                 self.update_central_config(
                     CentralConfigPatch {
@@ -4506,6 +4515,14 @@ fn hud_tag(label: String, accent: bool) -> Div {
         .child(label)
 }
 
+/// A mudança cabe no que o servidor guarda: a última posição alterada fica abaixo do limite da ordem.
+fn order_change_fits(before: &[String], after: &[String], limit: usize) -> bool {
+    (0..before.len().max(after.len()))
+        .rev()
+        .find(|&i| before.get(i) != after.get(i))
+        .is_none_or(|last| last < limit)
+}
+
 fn merge_widget_order(saved: &[String], available: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(available.len());
     for id in saved {
@@ -4811,6 +4828,15 @@ mod tests {
         );
         assert_eq!(a.grid_columns, Some(6));
         assert_eq!(a.widget_spans, Some(spans));
+    }
+
+    #[test]
+    fn order_change_beyond_the_saved_limit_is_refused() {
+        let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let before = ids(&["a", "b", "c", "d"]);
+        assert!(order_change_fits(&before, &ids(&["b", "a", "c", "d"]), 3));
+        assert!(!order_change_fits(&before, &ids(&["a", "b", "d", "c"]), 3));
+        assert!(order_change_fits(&before, &before, 3));
     }
 
     #[test]
