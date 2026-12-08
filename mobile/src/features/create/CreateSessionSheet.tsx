@@ -713,21 +713,27 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // A lista de máquinas muda de identidade a cada leitura: dependência dela refaria a varredura do seletor de pasta.
   const machinesRef = useRef(machines);
   machinesRef.current = machines;
-  const handlePick = useCallback(async (p: string, root?: string) => {
+  // O que vale para a pasta anterior sai: resposta atrasada dela não volta (`pickGeneration`).
+  const resetPick = useCallback(() => {
     const generation = ++pickGeneration.current;
-    setPicked(p);
     setWorktree(null);
     basePicked.current = null;
     setBranchTaken(false);
     setError('');
     setProjectWarning('');
+    setHasSameFolder(false);
+    setRuleOffer(null);
+    setRuleTaken(false);
+    return generation;
+  }, []);
+
+  const handlePick = useCallback(async (p: string, root?: string) => {
+    const generation = resetPick();
+    setPicked(p);
     if (root) {
       try { rememberProject(active.id, { root, cwd: p }); }
       catch { setProjectWarning(m.criar_projeto_salvar_erro()); }
     }
-    setHasSameFolder(false);
-    setRuleOffer(null);
-    setRuleTaken(false);
     // No aceite de par a máquina é a da caixa: a regra de projeto não oferece outra.
     if (p !== NO_PROJECT_CWD && layout !== 'pair' && isOwnMachine(active)) {
       placementRuleOfferFor(active, placementMachines(machinesRef.current), p).then((offer) => {
@@ -737,6 +743,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
         if (offer?.mark && !machinePicked.current) setRuleTaken(true);
       }, (cause: unknown) => console.warn('new_chat_project_rule_unread', cause));
     }
+    // O aviso de pasta com sessão não aparece no aceite de par: a lista não é lida.
+    if (layout === 'pair') return;
     try {
       const sessions = await fetchSessionsForServer(active);
       if (!mounted.current || generation !== pickGeneration.current) return;
@@ -745,20 +753,15 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       if (!mounted.current || generation !== pickGeneration.current) return;
       setError(cause instanceof Error ? cause.message : m.criar_sessao_erro());
     }
-  }, [active, machinePicked, layout]);
+  }, [active, machinePicked, layout, resetPick]);
   // Escolha da pessoa, não a pasta que o seletor marca sozinho ao abrir: a sugestão de máquina que chega depois não a tira.
   const pickByHand = useCallback((p: string, root?: string) => { onTouched(); return handlePick(p, root); }, [handlePick, onTouched]);
   // Sem pasta, o aceite de par abre a sessão onde o servidor decidir; a resposta da pasta anterior não volta.
   const clearPick = useCallback(() => {
-    pickGeneration.current++;
+    resetPick();
     setPicked(null);
-    setWorktree(null);
-    basePicked.current = null;
-    setHasSameFolder(false);
     setFolderOpen(false);
-    setError('');
-    setProjectWarning('');
-  }, []);
+  }, [resetPick]);
 
   // O formulário abre na última pasta usada nesta máquina, como a conversa nova. Uma vez por montagem:
   // o objeto do servidor muda de identidade (rede local, token) e não pode desfazer a escolha da pessoa.
@@ -823,10 +826,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const body = picked && choicesReady ? { ...opening, cwd: picked, ...(name.trim() ? { name: name.trim() } : {}), ...(worktree ?? {}) } : null;
   // O aceite de par pede o mesmo corpo, com a pasta opcional; o nome é do campo do aceite.
   const pairBody: PairOpenBody | null = layout === 'pair' && choicesReady ? { ...opening, ...(picked && picked !== NO_PROJECT_CWD ? { cwd: picked } : {}), ...(worktree ?? {}) } : null;
+  // O corpo é objeto novo a cada desenho: o pai só ouve quando o conteúdo muda.
   const pairKey = pairBody ? JSON.stringify(pairBody) : '';
   const pairListener = useRef(onPairBody);
   pairListener.current = onPairBody;
-  useEffect(() => { if (layout === 'pair') pairListener.current?.(pairKey ? JSON.parse(pairKey) as PairOpenBody : null); }, [layout, pairKey]);
+  const pairLatest = useRef(pairBody);
+  pairLatest.current = pairBody;
+  useEffect(() => { if (layout === 'pair') pairListener.current?.(pairLatest.current); }, [layout, pairKey]);
 
   // Reserva pré-aquecida enquanto a tela está aberta, na frente e compondo; o form remonta por
   // máquina, então desmontar também cobre a troca de servidor.

@@ -619,10 +619,14 @@ impl CompanyInboxDialog {
         cx.defer_in(window, move |this, window, cx| {
             if this.responding.as_ref().is_none_or(|r| r.new_session.is_some()) { return; }
             let Ok(view) = this.hangar.update(cx, |h, cx| h.pair_new_session(api, window, cx)) else { return };
-            let observed = cx.observe(&view, |_, _, cx| cx.notify());
-            if let Some(r) = this.responding.as_mut() { r.new_session = Some((view, observed)); }
-            cx.notify();
+            this.attach_new_session(view, cx);
         });
+    }
+
+    fn attach_new_session(&mut self, view: Entity<NewSession>, cx: &mut Context<Self>) {
+        let observed = cx.observe(&view, |_, _, cx| cx.notify());
+        if let Some(r) = self.responding.as_mut() { r.new_session = Some((view, observed)); }
+        cx.notify();
     }
 
     fn set_new_session_busy(&self, busy: bool, cx: &mut Context<Self>) {
@@ -678,7 +682,7 @@ impl CompanyInboxDialog {
                     return;
                 }
                 let Some((view, _)) = state.new_session.as_ref() else { return };
-                if !view.read(cx).pair_ready(cx) { return; }
+                if !view.read(cx).can_create(cx) { return; }
                 Plan::ActiveNew(view.read(cx).pair_body(&name, cx))
             }
         };
@@ -1005,7 +1009,7 @@ impl Render for CompanyInboxDialog {
                                 .primary()
                                 .small()
                                 .label(tr_shared(if self.busy { "company_inbox_working" } else { "company_inbox_confirm_pair" }, &[]))
-                                .disabled(self.busy || (mode == PairMode::NewSession && !new_session.as_ref().is_some_and(|view| view.read(cx).pair_ready(cx))))
+                                .disabled(self.busy || (mode == PairMode::NewSession && !new_session.as_ref().is_some_and(|view| view.read(cx).can_create(cx))))
                                 .on_click(cx.listener(|d, _, window, cx| d.confirm_respond_pair(window, cx))),
                         ),
                 );
@@ -1301,8 +1305,8 @@ impl Hangar {
             // A leitura real da caixa não substitui a amostra.
             (d.reload_seq, d.loading, d.incoming) = (d.reload_seq + 1, false, vec![sample.clone()]);
             d.start_respond_pair(sample, window, cx);
-            let observed = cx.observe(&view, |_, _, cx| cx.notify());
-            if let Some(r) = d.responding.as_mut() { (r.mode, r.new_session) = (PairMode::NewSession, Some((view.clone(), observed))); }
+            if let Some(r) = d.responding.as_mut() { r.mode = PairMode::NewSession; }
+            d.attach_new_session(view.clone(), cx);
             if let Some(menu) = menu {
                 // As listas da máquina chegam antes de o menu ser desenhado.
                 cx.spawn(async move |_, cx| {

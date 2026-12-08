@@ -1956,7 +1956,7 @@ impl Hangar {
     /// A lista do servidor voltou: o que foi lido uma vez só e falhou na queda (atalhos, nova conversa) é lido de novo.
     fn server_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.active_invite() && self.side.shortcuts_failed() { self.load_notification_preferences(); }
-        for view in [self.new_chat.clone(), self.new_session.clone()].into_iter().flatten() {
+        for view in self.new_session_views() {
             view.update(cx, |view, cx| view.server_back(window, cx));
         }
         // A atualização automática reinicia o servidor sem passar pelo app: a versão relida abre "O que chegou".

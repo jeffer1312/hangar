@@ -235,6 +235,9 @@ export function CompanyInvitesSheet() {
       ? [pickedRow.name, ...(pickedRow.pair_peers ?? []).filter((p) => !p.includes('::'))]
       : [];
 
+  // Sessão nova só sai com as escolhas lidas da máquina da caixa.
+  const confirmDisabled = busy || (mode === 'new' && !pairBody);
+
   const retryComplete = async (id: string) => {
     if (!originServer || busy) return;
     setBusy(true);
@@ -498,8 +501,8 @@ export function CompanyInvitesSheet() {
               <Pressable accessibilityRole="button" disabled={busy} onPress={() => setResponding(null)} style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}>
                 <Text style={[styles.modeBtnText, { color: theme.tokens.text.primary }]}>{m.comum_voltar()}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" disabled={busy || (mode === 'new' && !pairBody)} accessibilityState={{ disabled: busy || (mode === 'new' && !pairBody), busy }}
-                onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy || (mode === 'new' && !pairBody) ? 0.5 : 1 }]}>
+              <Pressable accessibilityRole="button" disabled={confirmDisabled} accessibilityState={{ disabled: confirmDisabled, busy }}
+                onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: confirmDisabled ? 0.5 : 1 }]}>
                 <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
                   {busy ? m.company_inbox_working() : m.company_inbox_confirm_pair()}
                 </Text>

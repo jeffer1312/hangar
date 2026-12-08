@@ -187,7 +187,7 @@ pub(super) struct FolderPicker {
 impl EventEmitter<FolderPickerEvent> for FolderPicker {}
 
 impl FolderPicker {
-    pub(super) fn new(api: Api, runtime: Arc<Runtime>, send: PickerSend, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(api: Api, runtime: Arc<Runtime>, send: PickerSend, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_search")));
         let manual = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_path_placeholder")));
         let subscriptions = vec![
@@ -207,7 +207,7 @@ impl FolderPicker {
             Err(error) => (true, Some(format!("{} {error}", tr("create_search_preference_failed")))),
         };
         Self {
-            api, runtime, send, compact, locked: false, submit_on_enter: !compact, computer: true, pick_root: true, enter_repeat: false, recent: Vec::new(),
+            api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, enter_repeat: false, recent: Vec::new(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
             folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,

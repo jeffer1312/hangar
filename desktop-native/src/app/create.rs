@@ -703,7 +703,7 @@ impl NewSession {
                 });
             })
         };
-        let picker = cx.new(|cx| FolderPicker::new(link.api.clone(), link.runtime.clone(), send, false, window, cx));
+        let picker = cx.new(|cx| FolderPicker::new(link.api.clone(), link.runtime.clone(), send, window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&picker, window, |this: &mut Self, _, event: &FolderPickerEvent, window, cx| this.folder_event(event, window, cx)),
             cx.observe(&picker, |_, _, cx| cx.notify()),
@@ -1461,7 +1461,7 @@ impl NewSession {
     }
 
     fn ready_except_agy(&self, cx: &App) -> bool {
-        !self.is_transfer() && self.defaults_ready && !self.default_saving && !self.customizations.is_open() && !self.creating && !self.headless_saving && !self.jev.loading && self.picked.is_some() && !self.sessions.loading && (self.scheduled || self.compact || !self.name.read(cx).value().trim().is_empty())
+        !self.is_transfer() && self.defaults_ready && !self.default_saving && !self.customizations.is_open() && !self.creating && !self.headless_saving && !self.jev.loading && (self.pair || self.picked.is_some()) && !self.sessions.loading && (self.scheduled || self.compact || !self.name.read(cx).value().trim().is_empty())
             && self.provider_ready() == Some(true) && self.codex_ready() && self.engine_ready() && !(self.provider == "codex" && self.context_busy)
             && !self.checkout.loading && (self.scheduled || !self.typed_branch_taken(cx))
             && (!self.compact || ((self.provider != "claude" || (!self.configs.loading && self.configs.ok().is_some_and(|list| !list.is_empty())))
@@ -1560,9 +1560,7 @@ impl NewSession {
             });
             return;
         }
-        let Some(cwd) = self.picked.clone() else { return };
-        // Worktree que já existe: a sessão nasce dentro dela, sem pedir worktree nova.
-        let cwd = self.existing.clone().filter(|_| !self.new_branch).unwrap_or(cwd);
+        let Some(cwd) = self.picked.clone().map(|picked| self.session_cwd(picked)) else { return };
         let mut name = if self.compact { basename(&cwd).to_owned() } else { self.name.read(cx).value().trim().to_owned() };
         // Oferta aceita (regra ou carga): o servidor desta tela traduz a pasta e encaminha; a sessão é de lá.
         let there = match self.taken_offer().map(|offer| (offer.server.clone(), offer.key.clone())) {
@@ -1583,9 +1581,8 @@ impl NewSession {
         let named = reserve.as_ref().filter(|_| self.compact || name == self.suggested_name).map(|(_, reserved)| reserved.clone());
         if let Some(reserved) = &named { name = reserved.clone(); }
         let provider = self.provider;
-        let typed = self.new_branch_name.read(cx).value().trim().to_string();
-        let typed_empty = typed.is_empty();
-        let wanted = if self.new_branch { if typed.is_empty() { name.clone() } else { typed } } else { self.branch.clone() };
+        let typed_empty = self.new_branch_name.read(cx).value().trim().is_empty();
+        let wanted = self.requested_branch(&name, cx);
         let mut requested_branch = (!wanted.is_empty()).then(|| wanted.clone());
         // Sem nome digitado, a branch é o nome final da sessão, que só sai do `unique_name` abaixo.
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
@@ -3208,25 +3205,19 @@ impl NewSession {
 }
 
 impl NewSession {
-    /// Pronta para o aceite de par: as listas da máquina chegaram e nada está sendo gravado. A pasta é opcional.
-    pub(in crate::app) fn pair_ready(&self, cx: &App) -> bool {
-        self.defaults_ready && !self.default_saving && !self.headless_saving && !self.jev.loading && !self.creating
-            && self.provider_ready() == Some(true) && self.codex_ready() && self.engine_ready() && self.agy_ready()
-            && !(self.provider == "codex" && self.context_busy) && !self.checkout.loading && !self.typed_branch_taken(cx)
-            && (self.provider != "claude" || (!self.configs.loading && self.configs.ok().is_some_and(|list| !list.is_empty())))
-            && !self.models.loading && self.models.ok().is_some()
+    /// Worktree que já existe: a sessão nasce dentro dela, sem pedir worktree nova.
+    fn session_cwd(&self, picked: String) -> String { self.existing.clone().filter(|_| !self.new_branch).unwrap_or(picked) }
+
+    /// A branch que a abertura pede: na worktree nova, o nome digitado ou o da sessão; senão, a escolhida.
+    fn requested_branch(&self, name: &str, cx: &App) -> String {
+        let typed = self.new_branch_name.read(cx).value().trim().to_owned();
+        if !self.new_branch { self.branch.clone() } else if typed.is_empty() { name.to_owned() } else { typed }
     }
 
     /// O pedido de abertura que vai no `new_session` do aceite: o mesmo da nova conversa, sem `cwd` quando não há pasta.
     pub(in crate::app) fn pair_body(&self, name: &str, cx: &App) -> Value {
-        let picked = self.picked.clone().filter(|p| p != NO_PROJECT_CWD);
-        let cwd = picked.map(|cwd| self.existing.clone().filter(|_| !self.new_branch).unwrap_or(cwd));
-        let typed = self.new_branch_name.read(cx).value().trim().to_owned();
-        let wanted = match &cwd {
-            None => String::new(),
-            Some(_) if self.new_branch => if typed.is_empty() { name.to_owned() } else { typed },
-            Some(_) => self.branch.clone(),
-        };
+        let cwd = self.picked.clone().filter(|p| p != NO_PROJECT_CWD).map(|picked| self.session_cwd(picked));
+        let wanted = if cwd.is_some() { self.requested_branch(name, cx) } else { String::new() };
         let mut body = self.open_body(name, cwd.as_deref().unwrap_or_default(), &wanted, cx);
         if cwd.is_none() && let Some(obj) = body.as_object_mut() { obj.remove("cwd"); }
         body
@@ -3337,8 +3328,7 @@ impl Hangar {
     }
 
     fn open_launch_picker(&mut self, api: Api, previous: Option<Value>, tickets: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-            servers: Vec::new(), servers_rev: self.servers_rev };
+        let link = self.new_session_link(api, Vec::new());
         let dialog = cx.new(|cx| {
             let mut view = NewSession::new(link, None, window, cx);
             view.scheduled = true;
@@ -3390,8 +3380,7 @@ impl Hangar {
             return;
         };
         self.focus_origin(&target, window, cx);
-        let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-            servers: Vec::new(), servers_rev: self.servers_rev };
+        let link = self.new_session_link(api, Vec::new());
         let dialog = cx.new(|cx| NewSession::for_transfer(link, target.clone(), source_life, source_jsonl, account, window, cx));
         self.new_session = Some(dialog.clone());
         let weak = cx.entity().downgrade();
@@ -3557,13 +3546,7 @@ impl Hangar {
         let hint = gpui_kit::component::kbd::Kbd::global_binding_for_action(&super::NewChatNoProject, window)
             .map(|key| key.appearance(false).into_any_element());
         let tags = &self.tags;
-        // As recentes saem da lista que a janela já recebe da máquina da tela, sem leitura própria.
-        let machine = super::servers::norm(&view.read(cx).link.api.identity());
-        let sessions = if machine == self.active_key() { Some(self.sessions.as_slice()) }
-            else { self.remote.get(&machine).map(|list| list.sessions.as_slice()) };
-        // Convidado não vê as pastas de quem o convidou, como no celular.
-        let guest = self.server_entry(&machine).is_some_and(|s| s.invite);
-        let recent = sessions.filter(|_| !guest).map(recents::recent_cwds).unwrap_or_default();
+        let recent = self.machine_recents(&super::servers::norm(&view.read(cx).link.api.identity()));
         // O compositor e as pílulas têm a vez: as recentes entram só se o conteúdo sem elas, somado à linha delas, cabe na
         // área. A conta parte do conteúdo sem a linha, que não muda com a decisão: ela não fica indo e voltando.
         let room = view.read(cx).room.clone();
@@ -3620,8 +3603,7 @@ impl Hangar {
     /// mesma, pelas contas e cotas que ela já lê.
     pub(super) fn ensure_new_chat(&mut self, api: Api, window: &mut Window, cx: &mut Context<Self>) -> Entity<NewSession> {
         if self.new_chat.as_ref().is_none_or(|view| { let link = &view.read(cx).link; link.connection != self.connection || link.servers_rev != self.servers_rev }) {
-            let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-                servers: self.server_choices(), servers_rev: self.servers_rev };
+            let link = self.new_session_link(api, self.server_choices());
             self.new_chat_folders.set(None);
             let host = cx.entity().downgrade();
             self.new_chat = Some(cx.new(|cx| {
@@ -3641,15 +3623,30 @@ impl Hangar {
         self.new_chat.clone().unwrap()
     }
 
+    fn new_session_link(&self, api: Api, servers: Vec<ServerChoice>) -> Link {
+        Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection, servers, servers_rev: self.servers_rev }
+    }
+
+    /// As pastas recentes da máquina, da lista que a janela já recebe, sem leitura própria. Convidado não vê as pastas de quem
+    /// o convidou, como no celular.
+    fn machine_recents(&self, machine: &str) -> Vec<recents::RecentCwd> {
+        if self.server_entry(machine).is_some_and(|s| s.invite) { return Vec::new(); }
+        let sessions = if machine == self.active_key() { Some(self.sessions.as_slice()) }
+            else { self.remote.get(machine).map(|list| list.sessions.as_slice()) };
+        sessions.map(recents::recent_cwds).unwrap_or_default()
+    }
+
+    /// As telas de nova sessão vivas: a sem sessão, o diálogo e a do aceite de par. As respostas das leituras voltam a elas.
+    pub(super) fn new_session_views(&self) -> Vec<Entity<NewSession>> {
+        let pair = self.pair_new_chat.as_ref().and_then(WeakEntity::upgrade);
+        [self.new_chat.clone(), self.new_session.clone(), pair].into_iter().flatten().collect()
+    }
+
     /// As escolhas da sessão nova que o aceite de par abre na máquina `api`, com as recentes e as etiquetas dela.
     pub(super) fn pair_new_session(&mut self, api: Api, window: &mut Window, cx: &mut Context<Self>) -> Entity<NewSession> {
-        let machine = super::servers::norm(&api.identity());
-        let sessions = if machine == self.active_key() { Some(self.sessions.as_slice()) }
-            else { self.remote.get(&machine).map(|list| list.sessions.as_slice()) };
-        let recent = sessions.map(recents::recent_cwds).unwrap_or_default();
+        let recent = self.machine_recents(&super::servers::norm(&api.identity()));
         let tags = self.tags.clone();
-        let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-            servers: self.server_choices(), servers_rev: self.servers_rev };
+        let link = self.new_session_link(api, self.server_choices());
         let view = cx.new(|cx| {
             let mut view = NewSession::for_pair_accept(link, window, cx);
             view.tags = tags;
@@ -3683,8 +3680,7 @@ impl Hangar {
             if let Some(baton) = &baton { window.push_notification(Notification::error(self.machine_error(&baton.server)), cx); }
             return;
         };
-        let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-            servers: self.server_choices(), servers_rev: self.servers_rev };
+        let link = self.new_session_link(api, self.server_choices());
         let dialog = cx.new(|cx| NewSession::new(link, baton, window, cx));
         let picker = dialog.read(cx).picker.clone();
         let host = cx.entity().downgrade();
@@ -3714,15 +3710,13 @@ impl Hangar {
     /// criação que leu "sem login" relê a conta.
     /// `after_login`: relê mesmo com uma leitura em voo, que pode ter saído antes do login.
     pub(super) fn recheck_new_chat_agy(&mut self, after_login: bool, cx: &mut Context<Self>) {
-        let pair = self.pair_new_chat.as_ref().and_then(WeakEntity::upgrade);
-        for view in [self.new_chat.clone(), self.new_session.clone(), pair].into_iter().flatten() {
+        for view in self.new_session_views() {
             view.update(cx, |view, cx| { if after_login { view.reload_agy_after_login(cx); } else { view.recheck_agy(cx); } });
         }
     }
 
     pub(super) fn receive_create(&mut self, dialog: EntityId, reply: CreateReply, window: &mut Window, cx: &mut Context<Self>) {
-        let pair = self.pair_new_chat.as_ref().and_then(WeakEntity::upgrade);
-        let Some(entity) = self.new_session.iter().chain(self.new_chat.iter()).chain(pair.iter()).find(|d| d.entity_id() == dialog).cloned() else { return };
+        let Some(entity) = self.new_session_views().into_iter().find(|d| d.entity_id() == dialog) else { return };
         let compact = entity.read(cx).compact;
         let first = match &reply {
             CreateReply::CreatedWithInput(_, selection, text, message, result, _) => Some((*selection, text.clone(), message.clone(), result.clone())),
