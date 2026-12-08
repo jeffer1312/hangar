@@ -3910,10 +3910,18 @@ impl Hangar {
                 self.chat.update_state(state);
                 if let Some(text) = finished_text {
                     self.chat.turn_done = Some(text);
-                    self.chat.turn_done_suppressed = self.footer_bar_shown();
+                    let events_pending = self.chat.peek_unsynced() < self.chat.events.len()
+                        || self.chat.events.len() != self.conversation.cursor();
+                    if native_changed || pages_turned || stalled_changed || events_pending {
+                        self.chat.turn_done_pending_latch = true;
+                    } else {
+                        self.chat.turn_done_suppressed = self.footer_bar_shown();
+                        self.chat.turn_done_pending_latch = false;
+                    }
                 } else if self.chat.state.state == "working" {
                     self.chat.turn_done = None;
                     self.chat.turn_done_suppressed = false;
+                    self.chat.turn_done_pending_latch = false;
                 }
                 if pages_turned && !native_changed && !stalled_changed { self.sync_rows(cx); self.redraw(panes::Area::Conversation, cx); }
                 if native_changed { self.sync_codex_subagents(cx); self.sync_rows(cx); }
@@ -5410,6 +5418,10 @@ impl Hangar {
         } else if had_activity != self.has_activity() {
             self.redraw(panes::Area::Side, cx);
         }
+        if self.chat.turn_done_pending_latch {
+            self.chat.turn_done_suppressed = self.footer_bar_shown();
+            self.chat.turn_done_pending_latch = false;
+        }
         self.orq_days = if self.selected.as_ref().is_some_and(SessionInfo::orq) { orq_timeline::day_starts(self.chat.events.iter().filter(|event| event.orq.is_some())) } else { HashSet::new() };
         api::open_trace(|| format!("sync_rows built {} items, {} rows unchanged", self.conversation.items.len(), delta.from));
         self.sync_row_ids(Some(delta), cx);
@@ -6021,7 +6033,8 @@ impl Hangar {
         let has_turn_note = self.chat.state.turn_note.as_deref().is_some_and(|n| !n.is_empty());
         (self.chat.state.state == "working" && !self.working_in_footer_bar())
             || self.sending_shown()
-            || (self.chat.turn_done.is_some() && (!self.chat.turn_done_suppressed || has_turn_note))
+            || (self.chat.turn_done.is_some()
+                && (!(self.chat.turn_done_suppressed || self.chat.turn_done_pending_latch) || has_turn_note))
     }
 
     /// Envio pendente, ou entregue há pouco e ainda sem o turno: sem esta ponte a linha sairia e voltaria no meio.

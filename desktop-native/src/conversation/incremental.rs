@@ -64,6 +64,8 @@ impl Incremental {
         }
     }
 
+    pub fn cursor(&self) -> usize { self.cursor }
+
     pub fn update(&mut self, events: &[ChatEvent], stable: usize, view: View) -> Delta {
         let previous_len = self.items.len();
         let full = self.view != Some(view) || stable < self.cursor || events.len() < self.cursor;
