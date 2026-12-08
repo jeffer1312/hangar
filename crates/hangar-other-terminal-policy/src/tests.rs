@@ -1,6 +1,65 @@
 use hangar_transcript::Provider;
 
-use crate::{CapturedPane, Composer, agy_draft, compact, composer, screen};
+use crate::{CapturedPane, Composer, ComposerSnapshot, agy_draft, compact, composer, screen};
+
+/// Painel de agentes do Claude Code com paginação (`↓ 2 more` / `↑ 2 more`) não pode esconder o composer.
+#[test]
+fn claude_agent_panel_with_more_overflow_lines_keeps_composer_readable() {
+    let screen_with_down_more = "\
+───────────────────────────────────────────────────────────────── Prompt from the pmedico plugin ─
+❯ 
+──────────────────────────────────────────────────────────────────────────────────────────────────
+  /projetos/app | [PM-1*] | Opus 5.5 | 247k/1000k | 7d:78%
+  ⏵⏵ bypass permissions on · 10 background tasks · esc to interrupt · ↓ to manage
+
+  ● main
+  ◯ general-purpose  Consultando git diff dos módulos           1h 4m 55s · ↓ 265.6k tokens
+  ◯ general-purpose  Verificando progresso do lote              1h 4m 55s · ↓ 184.9k tokens
+  ◯ general-purpose  Consultando progresso do lote              1h 4m 55s · ↓ 177.0k tokens
+  ◯ general-purpose  Consultando progresso do lote              1h 4m 55s · ↓ 362.6k tokens
+  ◯ general-purpose  Consultando status do lote                 1h 4m 55s · ↓ 176.2k tokens
+  ↓ 2 more
+";
+    let parsed = ComposerSnapshot::parse(screen_with_down_more)
+        .expect("composer deve ser lido mesmo com '↓ 2 more' abaixo do painel de agentes");
+    assert!(parsed.is_empty());
+
+    let scrolled_panel = "\
+──────────────────────────────────────────────────────────────────
+❯ meu rascunho
+──────────────────────────────────────────────────────────────────
+  statusline
+  bypass permissions on
+
+  ↑ 2 more
+  ◯ general-purpose  Lote 4
+  ◯ general-purpose  Lote 5
+  ◯ general-purpose  Lote 6
+  ◯ general-purpose  Lote 7
+  ◯ general-purpose  Lote 8
+  ↓ 1 more
+";
+    let parsed_scrolled = ComposerSnapshot::parse(scrolled_panel)
+        .expect("composer deve ser lido mesmo com 'main' rolado para cima em '↑ 2 more'");
+    assert_eq!(parsed_scrolled.content, "meu rascunho");
+
+    // Guarda: opções `◯` de um diálogo comum (sem `main` nem `↑/↓ N more`) não são cortadas como painel de agentes.
+    let dialog_like = "\
+──────────────────────────────────────────────────────────────────
+❯ antigo
+──────────────────────────────────────────────────────────────────
+  linha 1
+  linha 2
+  linha 3
+  linha 4
+  linha 5
+  ◯ opção A
+  ◯ opção B
+  ◯ opção C
+  ◯ opção D
+";
+    assert!(ComposerSnapshot::parse(dialog_like).is_none());
+}
 
 /// A tarefa em segundo plano (`1 task(s)`) aparece entre linhas abaixo da caixa: lida como rascunho, a fila parava.
 #[test]

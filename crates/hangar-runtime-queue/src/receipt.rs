@@ -113,6 +113,40 @@ impl ReceiptIndex {
         }
     }
 
+    /// Há alguma mensagem de usuário posterior ao cursor de disparo (ou posterior a `after_ts`)
+    /// já gravada no transcript desta conversa?
+    pub fn has_user_after(&self, path: &Path, cursor: Option<&DispatchCursor>, after_ts: Option<f64>) -> bool {
+        let anchor_ok = cursor.and_then(|cur| {
+            if cur.conversation != self.conversation {
+                return Some(false);
+            }
+            if cur.file_identity.is_some() {
+                return Some(
+                    self.cursor_anchor(path, cur)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|observed| observed == cur.anchor),
+                );
+            }
+            None
+        });
+        if anchor_ok == Some(false) {
+            return false;
+        }
+        self.occurrences.iter().any(|occ| {
+            if occ.identity_unprovable || occ.conversation != self.conversation {
+                return false;
+            }
+            if let Some(cur) = cursor
+                && cur.conversation == self.conversation
+                && (cur.file_identity.is_some() || cur.absent_since.is_some())
+            {
+                return cursor_accepts(cur, occ) && occ.offset >= cur.offset;
+            }
+            after_ts.is_some_and(|ts| occ.timestamp.is_some_and(|occ_ts| occ_ts > ts + 1.0))
+        })
+    }
+
     pub fn matching_text(&self, row: &Value, text: &str) -> Option<String> {
         if let Some(state) = &self.other_rows {
             return other_matching_text(row, text, &state.rows);

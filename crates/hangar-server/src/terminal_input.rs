@@ -327,7 +327,7 @@ pub(crate) fn literal_pieces(text: &str, windows: bool, whole: bool) -> (Vec<Str
     if !windows {
         return (vec![text.strip_suffix(';').map_or_else(|| text.to_string(), |s| format!("{s}\\;"))], false);
     }
-    let placeholder = text.starts_with('-');
+    let placeholder = text.starts_with('-') || text.starts_with('?');
     let chars: Vec<char> = if placeholder { format!("x{text}") } else { text.into() }.chars().collect();
     let piece = if whole { chars.len() } else { 512 };
     let (mut pieces, mut start) = (Vec::new(), 0);
@@ -1222,33 +1222,35 @@ impl TerminalDriver {
             }
             allow_native = false;
         }
-        for _ in 0..self.limits.ready_attempts.max(1) {
+        // Fast-lane `PluginMode::User`: entrega direto pelo hook do plugin sem capturar nem guardar o composer
+        // (funciona mesmo quando o desenho da caixa do composer não é reconhecido, desde que não haja pergunta/overlay).
+        for attempt in 0..=self.limits.ready_attempts.max(1) {
+            if attempt > 0 {
+                self.settle().await;
+                facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
+            }
             if facts.open_question { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open")); }
+            if allow_plugin && plugin_user_deliverable(&facts, text) {
+                match self.publish_user(text, id).await {
+                    PluginUserOutcome::Accepted(result) => return NoKeysOutcome::Done(result),
+                    PluginUserOutcome::Fallback => {
+                        allow_plugin = false;
+                        if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }
+                        // O publish pode ter esperado o rearm ou a recusa do plugin: reconfere antes de tocar no composer.
+                        facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
+                        if facts.open_question || !facts.ready {
+                            return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "input_unavailable"));
+                        }
+                        break;
+                    }
+                    PluginUserOutcome::Stop(result) => return NoKeysOutcome::Done(result),
+                }
+            }
             if facts.ready { break; }
-            self.settle().await;
-            facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
         }
         if facts.open_question { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open")); }
         if !facts.ready { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "not_ready")); }
-        let mut idle = facts.idle;
-        // Fast-lane `PluginMode::User`: entrega direto pelo hook do plugin sem capturar nem guardar o composer.
-        // O rascunho que a pessoa está digitando no terminal fica lá, intocado, sem Ctrl+S nem `composer_busy`.
-        if allow_plugin && facts.plugin_live && !text.trim_start().starts_with('/') && user_mode(&facts, text, false) {
-            match self.publish_user(text, id).await {
-                PluginUserOutcome::Accepted(result) => return NoKeysOutcome::Done(result),
-                PluginUserOutcome::Fallback => {
-                    allow_plugin = false;
-                    if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }
-                    // O publish pode ter esperado o rearm ou a recusa do plugin: reconfere antes de tocar no composer.
-                    facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
-                    if facts.open_question || !facts.ready {
-                        return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "input_unavailable"));
-                    }
-                    idle = facts.idle;
-                }
-                PluginUserOutcome::Stop(result) => return NoKeysOutcome::Done(result),
-            }
-        }
+        let idle = facts.idle;
         if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }
         // Os fatos acabaram de ser conferidos, e toda escrita adiante confere de novo antes: essa conferência
         // fecha a leitura do composer, e uma troca de vida no meio não chega a escrever.
@@ -1291,7 +1293,7 @@ impl TerminalDriver {
             Ok(f) => f,
             Err(e) => return PluginUserOutcome::Stop(Self::failed(e, DeliveryStage::Identity)),
         };
-        if fresh.open_question || !fresh.ready || !fresh.plugin_live || !user_mode(&fresh, text, false) {
+        if fresh.open_question || !ready_for_plugin_user(&fresh) || !fresh.plugin_live || !user_mode(&fresh, text, false) {
             return PluginUserOutcome::Fallback;
         }
         let idle = fresh.idle;
@@ -1369,8 +1371,8 @@ impl TerminalDriver {
                 }
             }
         }
-        // `?` sozinho, digitado com o campo vazio, abre a ajuda de atalhos do Claude e não vira texto; colado, entra.
-        let pasted = text.contains('\n') || text == "?";
+        // `?` inicial com o campo vazio abre a ajuda de atalhos do Claude e não vira texto; colado, entra.
+        let pasted = text.contains('\n') || text.starts_with('?');
         // Várias linhas só pelo clipboard: digitadas, o Claude perde linhas. Uma linha com
         // contrabarra vai direto ao servidor quando ele está conferido, sem abrir o PowerShell.
         let direct = self.binding.windows && text.contains('\\') && self.direct_ready();
@@ -1403,7 +1405,10 @@ impl TerminalDriver {
     pub async fn text(&self, text: &str) -> DeliveryResult {
         if !valid_text(text) { return DeliveryResult::new(Disposition::Rejected, DeliveryStage::Validate, "invalid_text"); }
         let _serial = self.serial.lock().await;
-        let result = if text.contains('\n') && !self.binding.windows { self.paste(text, "interactive").await } else { self.literal(text).await };
+        // `?` inicial com o campo vazio abre a ajuda de atalhos nas TUIs (agy/Claude); colado, entra como texto
+        // (no Windows sem bracketed paste, `literal_pieces` protege com prefixo `x` + Home + Delete).
+        let pasted = text.contains('\n') || text.starts_with('?');
+        let result = if pasted && !self.binding.windows { self.paste(text, "interactive").await } else { self.literal(text).await };
         match result { Ok(()) => DeliveryResult::new(Disposition::Accepted, DeliveryStage::Control, "text_written"), Err(e) => Self::failed(e, DeliveryStage::Control) }
     }
     pub async fn interrupt(&self, clear: bool) -> DeliveryResult {
@@ -1856,6 +1861,11 @@ enum PluginUserOutcome {
     Stop(DeliveryResult),
 }
 
+/// O plugin em modo `User` não lê nem toca no composer: basta não haver menu/overlay nem pergunta aberta.
+fn ready_for_plugin_user(facts: &InputFacts) -> bool {
+    facts.ready || facts.screen.as_deref().is_some_and(composer_unreadable)
+}
+
 /// O plugin entrega sem tecla nenhuma (`PluginMode::User`): sessão parada, sem rascunho já guardado pelo
 /// `stash_draft`, sem `@` nem `!`. No fast-lane de `prompt_with_facts`, ele roda antes mesmo de ler o
 /// composer, deixando o texto digitado no terminal intacto.
@@ -1869,6 +1879,15 @@ pub fn presses_keys(facts: &InputFacts, text: &str) -> bool {
     if native_message(facts, text) { return false; }
     let slash = text.trim_start().starts_with('/');
     !(facts.plugin_live && !slash && user_mode(facts, text, false))
+}
+
+/// A mensagem pode sair pelo plugin em modo `User` sem tocar no teclado ou composer.
+pub fn plugin_user_deliverable(facts: &InputFacts, text: &str) -> bool {
+    !facts.open_question
+        && ready_for_plugin_user(facts)
+        && facts.plugin_live
+        && !text.trim_start().starts_with('/')
+        && user_mode(facts, text, false)
 }
 
 pub(crate) use hangar_core::queue_row::message_prefix;
@@ -2184,5 +2203,99 @@ mod psmux_direct_only_tests {
         assert!(!io.writes_direct("missing-test-mux", "nunca-conferida"));
         // Sem caminho direto, nada roda: o CLI ausente daria spawn_failed.
         assert!(io.command_direct(request).await.unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod question_mark_and_plugin_user_tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    struct RecordingIo(Mutex<Vec<CommandRequest>>);
+    impl TerminalIo for RecordingIo {
+        fn command<'a>(&'a self, request: CommandRequest) -> IoFuture<'a, CommandOutput> {
+            let is_display = request.args.first().map(String::as_str) == Some("display-message");
+            self.0.lock().unwrap().push(request);
+            let stdout = if is_display { b"ag\t%1\t1\n".to_vec() } else { Vec::new() };
+            Box::pin(async move { Ok(CommandOutput { success: true, stdout }) })
+        }
+        fn socket<'a>(&'a self, _: &'a NativeMessage, _: Vec<u8>) -> IoFuture<'a, WriteOutcome> {
+            Box::pin(async { Ok(WriteOutcome::NotWritten) })
+        }
+    }
+
+    struct StubServices;
+    impl TerminalServices for StubServices {
+        fn facts<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts> {
+            Box::pin(async { Err(ServiceError("unused")) })
+        }
+        fn publish<'a>(&'a self, _: &'a TerminalBinding, _: PluginRequest) -> ServiceFuture<'a, PluginReply> {
+            Box::pin(async { Err(ServiceError("unused")) })
+        }
+        fn permission_guard<'a>(&'a self, _: &'a TerminalBinding) -> ServiceFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn binding() -> TerminalBinding {
+        TerminalBinding {
+            name: "ag".into(),
+            pane: "%1".into(),
+            conversation: "c1".into(),
+            generation: 1,
+            created: 1,
+            mux_argv: vec!["tmux".into()],
+            windows: false,
+            clipboard_lock_path: Some(PathBuf::from("/tmp/unused.lock")),
+        }
+    }
+
+    #[tokio::test]
+    async fn text_uses_bracketed_paste_for_leading_question_mark() {
+        let io = Arc::new(RecordingIo(Mutex::new(Vec::new())));
+        let driver = TerminalDriver::new(binding(), Arc::new(StubServices), io.clone(), InputLimits::default()).controls();
+
+        for sample in ["?", "? por que"] {
+            io.0.lock().unwrap().clear();
+            let r = driver.text(sample).await;
+            assert_eq!(r.disposition, Disposition::Accepted, "sample={sample}: {r:?}");
+            let calls = io.0.lock().unwrap();
+            assert!(calls.iter().any(|c| c.args.iter().any(|a| a == "load-buffer") && c.stdin == sample.as_bytes()), "esperava load-buffer com {sample:?}: {calls:?}");
+            assert!(calls.iter().any(|c| c.args.iter().any(|a| a == "paste-buffer") && c.args.iter().any(|a| a == "-p")), "esperava paste-buffer -p: {calls:?}");
+            assert!(!calls.iter().any(|c| c.args.iter().any(|a| a == "send-keys")), "{sample:?} não pode ir por send-keys literal: {calls:?}");
+        }
+
+        // No Windows, `literal_pieces` protege `?` inicial com prefixo `x` (removido por Home + Delete).
+        assert_eq!(literal_pieces("?", true, true), (vec!["x?".into()], true));
+
+        io.0.lock().unwrap().clear();
+        let r2 = driver.text("oi").await;
+        assert_eq!(r2.disposition, Disposition::Accepted);
+        let calls = io.0.lock().unwrap();
+        assert!(calls.iter().any(|c| c.args.iter().any(|a| a == "send-keys") && c.args.iter().any(|a| a == "oi")), "{calls:?}");
+    }
+
+    #[test]
+    fn plugin_user_allows_composer_unreadable_without_overlay_or_question() {
+        let base = InputFacts {
+            binding: binding(),
+            ready: false,
+            idle: true,
+            open_question: false,
+            plugin_live: true,
+            plugin_user: true,
+            clipboard_available: false,
+            native: None,
+            screen: Some("tela sem réguas do composer\n".into()),
+        };
+        assert!(plugin_user_deliverable(&base, "continua"));
+        assert!(!plugin_user_deliverable(&base, "/compact"));
+        assert!(!plugin_user_deliverable(&base, "!ls"));
+        assert!(!plugin_user_deliverable(&InputFacts { open_question: true, ..base.clone() }, "continua"));
+        assert!(!plugin_user_deliverable(&InputFacts { idle: false, ..base.clone() }, "continua"));
+        assert!(!plugin_user_deliverable(&InputFacts {
+            screen: Some("  ❯ 1. Sim\n    2. Não\n  Enter to select · Esc to cancel\n".into()),
+            ..base
+        }, "continua"));
     }
 }

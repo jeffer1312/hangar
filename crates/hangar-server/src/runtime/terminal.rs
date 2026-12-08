@@ -1282,7 +1282,7 @@ impl Executor {
         }
         let mut result=if !current {reply(id,Disposition::Deferred,json!({"code":"terminal_facts","cleanup":"not_needed"}))}
             else if held {reply(id,Disposition::Deferred,json!({"code":"terminal_turn_hold","queued":true,"cleanup":"not_needed"}))}
-            else if prompt && !slash && !ok.is_some_and(|f|f.ready && !f.open_question || f.native.is_some()) {reply(id,Disposition::Deferred,json!({"queued":true,"cleanup":"not_needed"}))}
+            else if prompt && !slash && !ok.is_some_and(|f|f.ready && !f.open_question || f.native.is_some() || input::plugin_user_deliverable(f,text)) {reply(id,Disposition::Deferred,json!({"queued":true,"cleanup":"not_needed"}))}
             else {
                 let mut dispatch_actions = Vec::with_capacity(2);
                 let bound = match row_id.is_some() {
@@ -1587,18 +1587,43 @@ impl Executor {
         };
         // O composer legível e sem pergunta é o que libera a escrita; o turno é conferido logo abaixo.
         self.deliverable=facts.binding==self.target.binding && facts.ready && !facts.open_question;
-        // Composer que não se lê (o desenho mudou): não digita às cegas, mas a série de espera aparece na vista.
-        if !self.deliverable && facts.binding==self.target.binding && facts.screen.as_deref().is_some_and(input::composer_unreadable) {
-            if let Some(row)=state.rows.iter().find(|r|r["delivered"]==false).and_then(|r|r["id"].as_str()).map(str::to_owned) {
-                let surfaced=|stall:&Option<Stall>|stall.as_ref().is_some_and(|s|s.surfaced);
-                let before=surfaced(&self.stall);
-                self.track_stall(&row,&reply("drain",Disposition::Deferred,json!({"code":"composer_unreadable","stage":"ready"})));
-                if !before && surfaced(&self.stall) {self.publish().await?;}
+        // Composer que não se lê (o desenho mudou): não digita às cegas, mas canais sem tecla (socket nativo
+        // e fast-lane `PluginMode::User` com a sessão parada) ainda podem entregar sem tocar no composer.
+        let mut composer_bypass=false;
+        if !self.deliverable && facts.binding==self.target.binding && !facts.open_question && facts.screen.as_deref().is_some_and(input::composer_unreadable) {
+            let waiting=super::queue::waiting_ids(&state,self.target.created);
+            let native_candidate=state.rows.iter().filter_map(|r|Some((r["id"].as_str()?,r["text"].as_str()?)))
+                .find(|(id,text)|waiting.iter().any(|w|w==id) && entry.as_deref().is_none_or(|e|e==*id) && input::message_prefix(text).is_some())
+                .map(|(id,text)|(id.to_owned(),text.to_owned()));
+            let native=match native_candidate {
+                Some((id,text))=>self.services(&id,&id,&text).facts(&self.target.binding).await.ok()
+                    .filter(|f|f.binding==self.target.binding && input::native_message(f,&text)).map(|_|id),
+                None=>None,
+            };
+            let selected=native.or_else(|| {
+                if self.turn_busy(facts.foreground_idle()) { return None; }
+                // Para `PluginMode::User`, avalia apenas a cabeça FIFO da fila (sem pular mensagens anteriores do usuário).
+                let head=entry.as_deref().or_else(||waiting.first().map(String::as_str))?;
+                state.rows.iter().filter_map(|r|Some((r["id"].as_str()?,r["text"].as_str()?)))
+                    .find(|(id,_)|*id==head)
+                    .filter(|(_,text)|input::plugin_user_deliverable(&facts,text))
+                    .map(|(id,_)|id.to_owned())
+            });
+            if let Some(selected)=selected {
+                entry=Some(selected);
+                composer_bypass=true;
+            } else {
+                if let Some(row)=state.rows.iter().find(|r|r["delivered"]==false).and_then(|r|r["id"].as_str()).map(str::to_owned) {
+                    let surfaced=|stall:&Option<Stall>|stall.as_ref().is_some_and(|s|s.surfaced);
+                    let before=surfaced(&self.stall);
+                    self.track_stall(&row,&reply("drain",Disposition::Deferred,json!({"code":"composer_unreadable","stage":"ready"})));
+                    if !before && surfaced(&self.stall) {self.publish().await?;}
+                }
+                self.drain_poll_at=None;
+                return Ok(json!({"drained":0}));
             }
-            self.drain_poll_at=None;
-            return Ok(json!({"drained":0}));
         }
-        if !self.deliverable || facts.binding!=self.target.binding {
+        if (!self.deliverable && !composer_bypass) || facts.binding!=self.target.binding {
             // Caixa ilegível ou com pergunta é espera normal: o motivo antigo sai da tela.
             if self.stall.take().is_some_and(|s|s.surfaced) {self.publish().await?;}
             return Ok(json!({"drained":0}));
@@ -1606,7 +1631,7 @@ impl Executor {
         // A fila comum espera o turno e sai em lote. O "Orientar" (`steer`) passa por cima, o recado com socket
         // nativo também, porque esse canal o Claude Code atende no meio do turno, e a marcada "Na conversa", que o
         // Claude Code guarda e lê na pausa seguinte (a mais antiga delas primeiro).
-        if !steer && self.turn_busy(facts.foreground_idle()) {
+        if !composer_bypass && !steer && self.turn_busy(facts.foreground_idle()) {
             let waiting=super::queue::waiting_ids(&state,self.target.created);
             let marked=waiting.iter().find(|id|entry.as_deref().is_none_or(|e|e==id.as_str())
                 && state.rows.iter().any(|r|r["id"]==id.as_str() && r["conversation"]==true)).cloned();
@@ -1642,7 +1667,7 @@ impl Executor {
         }
         // A espera crescente só segura a escrita: os fatos (e o `deliverable`) seguem frescos, e o
         // composer que esvaziou (o dono enviou o rascunho) libera a tentativa na hora.
-        if self.stall.as_ref().is_some_and(|s|tokio::time::Instant::now()<s.next) {
+        if !composer_bypass && self.stall.as_ref().is_some_and(|s|tokio::time::Instant::now()<s.next) {
             let driver=self.driver(services.clone());
             if !driver.composer_free().await {return Ok(json!({"drained":0,"stalled":true}));}
             if let Some(stall)=self.stall.as_mut() {stall.wait=Duration::ZERO;}
