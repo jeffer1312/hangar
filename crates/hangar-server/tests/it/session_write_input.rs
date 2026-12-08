@@ -154,11 +154,11 @@ pub(crate) async fn open_sick_terminal(registry: &RuntimeRegistry, dir: &Path, n
     registry.open_terminal(TerminalTarget { key: format!("k-{name}"), generation: 1, name: name.into(), binding,
         lease_path: dir.join(format!("{name}.lease")), state_path, projection_dir, transcript, created: 0.0, plugin_key: None,
         metadata: hangar_server::terminal_facts::TerminalMetadata { config_dir:dir.into(),agent_pid:std::process::id(),agent_birth:hangar_server::terminal_facts::agent_birth(std::process::id()).unwrap(),legacy_import_after:None,fingerprint:"fixture".into(),origin:"uds:fixture".into() } }).await.unwrap();
-    for _ in 0..250 {
-        if !registry.writable(name).await.unwrap().healthy { return; }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("a entrada de terminal não ficou doente");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while registry.writable(name).await.unwrap().healthy {
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("a entrada de terminal não ficou doente");
 }
 
 async fn serve(registry: Arc<RuntimeRegistry>, wait: Duration) -> (Arc<Fake>, std::net::SocketAddr) {
@@ -239,16 +239,20 @@ async fn headless_native_message_goes_to_the_claude_socket_without_python() {
     stream.write_all(format!("{receipt}\n").as_bytes()).await.unwrap();
     stream.shutdown().await.unwrap();
     let state = dir.path().join("s.queue-state.json");
-    for _ in 0..250 {
-        let loaded = hangar_server::runtime::queue::load_state(&state).ok().flatten();
-        if loaded.as_ref().is_some_and(|state| state.operations.values()
-            .any(|op| op.status == hangar_server::runtime::queue::Status::Rejected && op.result["payload"]["native_status"] == "refused")) { return; }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    let settled = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let loaded = hangar_server::runtime::queue::load_state(&state).ok().flatten();
+            if loaded.as_ref().is_some_and(|state| state.operations.values()
+                .any(|op| op.status == hangar_server::runtime::queue::Status::Rejected && op.result["payload"]["native_status"] == "refused")) { return; }
+            tokio::task::yield_now().await;
+        }
+    }).await;
+    if settled.is_err() {
+        let last = hangar_server::runtime::queue::load_state(&state).ok().flatten()
+            .map(|s| serde_json::to_string(&s).unwrap_or_default())
+            .unwrap_or_default();
+        panic!("o recibo de recusa não encerrou a operação do recado: {last}");
     }
-    let last = hangar_server::runtime::queue::load_state(&state).ok().flatten()
-        .map(|s| serde_json::to_string(&s).unwrap_or_default())
-        .unwrap_or_default();
-    panic!("o recibo de recusa não encerrou a operação do recado: {last}");
 }
 
 /// A classe do recado não se lê (sem memória de modo): nada foi escrito no socket, então o recado sai pelo cano
@@ -454,4 +458,293 @@ fn codex_compact_is_a_control_of_the_engine() {
     // `/compact` do Codex é controle do motor (argumento é recusado com 400); texto nunca vira turno.
     assert!(is_codex_compact("codex", "/compact") && is_codex_compact("codex", "  /compact agora"));
     assert!(!is_codex_compact("claude", "/compact") && !is_codex_compact("codex", "oi /compact"));
+}
+
+/// Cano Claude falso com controle de `outcome` por mensagem, captura de frames `user`/`control_request`
+/// e canal para injetar eventos (como `result` ou `control_request` de permissão).
+async fn controllable_claude_cano(
+    outcomes: Arc<std::sync::Mutex<std::collections::VecDeque<&'static str>>>,
+) -> (
+    String,
+    Arc<std::sync::Mutex<Vec<Value>>>,
+    tokio::sync::mpsc::UnboundedSender<Value>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let frames = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let captured = frames.clone();
+    let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    tokio::spawn(async move {
+        let Ok((stream, _)) = listener.accept().await else { return };
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut header = String::new();
+        if reader.read_line(&mut header).await.is_err() || header != "secret-test\n" { return; }
+        let snapshot = json!({"type":"cano_snapshot","versao":2,"pid":42,"init":null,"aberto":false,
+            "pendentes":[],"ultimo_result":null,"rate_limit":null,"stderr_tail":[],"saiu":null,"inflight":{}});
+        write.write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
+        loop {
+            let mut raw = String::new();
+            tokio::select! {
+                n = reader.read_line(&mut raw) => {
+                    if n.unwrap_or(0) == 0 { return; }
+                    let envelope: Value = serde_json::from_str(&raw).unwrap();
+                    let frame: Value = serde_json::from_str(envelope["frame"].as_str().unwrap()).unwrap();
+                    let outcome = outcomes.lock().unwrap().pop_front().unwrap_or("written");
+                    captured.lock().unwrap().push(frame);
+                    let ack = json!({"type":"cano_input_ack","operation_id":envelope["operation_id"],"outcome":outcome});
+                    if write.write_all(format!("{ack}\n").as_bytes()).await.is_err() { return; }
+                }
+                Some(extra) = push_rx.recv() => {
+                    let out = json!({"type":"cano_output","frame":extra.to_string()});
+                    if write.write_all(format!("{out}\n").as_bytes()).await.is_err() { return; }
+                }
+            }
+        }
+    });
+    (format!("tcp:{address}"), frames, push_tx)
+}
+
+fn sqlite_revision(dir: &Path) -> u64 {
+    let conn = rusqlite::Connection::open_with_flags(
+        dir.join("queue.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    ).unwrap();
+    conn.query_row("SELECT COALESCE(MAX(revision), 0) FROM queue_sessions", [], |row| row.get::<_, i64>(0))
+        .unwrap() as u64
+}
+
+/// Mede commits SQLite e ações da fila no caminho `"delivery":"conversation"` e `steer:true`
+/// durante turno ativo, garantindo ordem, entrega única, `SteerWritten` e redução de commits.
+#[tokio::test]
+async fn conversation_and_steer_during_turn_preserve_order_and_cut_sqlite_commits() {
+    use std::collections::VecDeque;
+
+    let dir = tempfile::tempdir().unwrap();
+    let registry = registry().await;
+    let outcomes = Arc::new(std::sync::Mutex::new(VecDeque::new()));
+    let (escuta, frames, push_tx) = controllable_claude_cano(outcomes).await;
+    let state_path = dir.path().join("s.queue-state.json");
+    registry.open(RuntimeTarget {
+        key: "k-s".into(), generation: 1, name: "s".into(), provider: "claude".into(),
+        metadata: json!({"name": "s", "headless": true, "session_id": "sid-1", "initialized": true}),
+        binding: CanoBinding { pid: 42, escuta, token: "secret-test".into(), versao: 2 },
+        lease_path: dir.path().join("s.lock"),
+        state_path: state_path.clone(),
+        projection_dir: dir.path().join("s-projection"),
+        transcript: dir.path().join("s.jsonl"),
+        created: 0.0,
+    }).await.unwrap();
+    let (_, server) = serve(registry.clone(), Duration::from_secs(5)).await;
+
+    // Abre o turno 1 (fica aberto até enviarmos `result`).
+    let (st1, b1) = post(server, "s", "input", r#"{"text":"turno-1"}"#).await;
+    assert_eq!((st1, b1["delivered"].as_bool()), (200, Some(true)));
+
+    let rev_before = sqlite_revision(dir.path());
+    let seq_before = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap().next_seq;
+
+    let mut expected_texts = Vec::new();
+    for i in 0..5 {
+        let text = format!("conversa-{i}");
+        let body = json!({"text": text, "delivery": "conversation"}).to_string();
+        let (status, reply) = post(server, "s", "input", &body).await;
+        assert_eq!(
+            (status, &reply),
+            (200, &json!({"ok": true, "delivered": true, "steered": true, "native": false, "conversation": true})),
+            "conversa-{i}: {reply}"
+        );
+        expected_texts.push(text);
+    }
+    for i in 0..5 {
+        let text = format!("steer-{i}");
+        let body = json!({"text": text, "steer": true}).to_string();
+        let (status, reply) = post(server, "s", "input", &body).await;
+        assert_eq!(
+            (status, &reply),
+            (200, &json!({"ok": true, "delivered": true, "steered": true, "native": false})),
+            "steer-{i}: {reply}"
+        );
+        expected_texts.push(text);
+    }
+
+    let rev_after = sqlite_revision(dir.path());
+    let state_after = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap();
+    let commits_total = rev_after - rev_before;
+    let seq_delta = state_after.next_seq - seq_before;
+    eprintln!(
+        "[bench:2A] 10 msgs (5 conversation + 5 steer): commits_sqlite={commits_total} ({:.1}/msg), next_seq_delta={seq_delta} ({:.1}/msg)",
+        commits_total as f64 / 10.0,
+        seq_delta as f64 / 10.0
+    );
+
+    // Ordem exata e entrega única no cano (sem `priority: "now"`).
+    let user_frames: Vec<Value> = frames.lock().unwrap().iter().filter(|f| f["type"] == "user").cloned().collect();
+    let sent_texts: Vec<String> = user_frames.iter().skip(1)
+        .map(|f| f["message"]["content"][0]["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(sent_texts, expected_texts, "ordem ou contagem de envios ao cano divergiu");
+    assert!(user_frames.iter().skip(1).all(|f| f.get("priority").is_none()), "conversation/steer não pode cortar com priority=now");
+
+    // Todas marcadas na fila como `delivered: true, steered: true` (e `conversation: true` nas de conversa).
+    for i in 0..5 {
+        let text = format!("conversa-{i}");
+        let row = state_after.rows.iter().find(|r| r["text"] == text).unwrap();
+        assert_eq!((row["delivered"].clone(), row["steered"].clone(), row["conversation"].clone()), (json!(true), json!(true), json!(true)), "{row}");
+    }
+    for i in 0..5 {
+        let text = format!("steer-{i}");
+        let row = state_after.rows.iter().find(|r| r["text"] == text).unwrap();
+        assert_eq!((row["delivered"].clone(), row["steered"].clone()), (json!(true), json!(true)), "{row}");
+    }
+
+    // "Enviar agora" (`SteerWritten`) na primeira mensagem `"Na conversa"` precisa encontrar `self.gentle` no motor!
+    let first_conv_id = state_after.rows.iter().find(|r| r["text"] == "conversa-0").unwrap()["id"].as_str().unwrap().to_owned();
+    let (sw_status, sw_body) = post(server, "s", &format!("queue/{first_conv_id}/steer"), "{}").await;
+    assert_eq!((sw_status, sw_body["ok"].as_bool(), sw_body["steered"].as_bool()), (200, Some(true), Some(true)), "SteerWritten falhou: {sw_body}");
+    assert!(
+        frames.lock().unwrap().iter().any(|f| f["type"] == "control_request" && f["request"]["subtype"] == "interrupt"),
+        "SteerWritten deve enviar control_request interrupt sem reescrever o texto"
+    );
+
+    // Encerra o turno cortado pelo `SteerWritten` (`result` do corte + `command_lifecycle: cancelled`)
+    // e garante que o drain não reenvia nada.
+    let first_conv_uuid = user_frames[1]["uuid"].as_str().unwrap().to_owned();
+    push_tx.send(json!({"type": "result", "subtype": "success", "is_error": false})).unwrap();
+    push_tx.send(json!({"type": "command_lifecycle", "command_uuid": first_conv_uuid, "state": "cancelled"})).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshots = registry.snapshots().await.unwrap();
+            if snapshots.iter().any(|s| s.key == "k-s" && s.data["view"]["public_state"]["state"] == "idle") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    let total_user_frames = frames.lock().unwrap().iter().filter(|f| f["type"] == "user").count();
+    assert_eq!(total_user_frames, 11, "1 turno + 10 steers, nenhuma duplicação");
+
+    // Cada mensagem no caminho enxuto deve consumir no máximo 4 commits SQLite (antes eram ~11).
+    assert!(
+        commits_total <= 45,
+        "caminho enxuto deve reduzir drasticamente commits SQLite (<= 45 para 10 msgs; obtido {commits_total})"
+    );
+}
+
+/// Se o cano recusar (`not_written`) uma mensagem `"Na conversa"` durante turno aberto, ela volta
+/// atomicamente para `delivered: false` (sem 400 espúrio) e sai pelo `drain` quando o turno termina.
+#[tokio::test]
+async fn conversation_not_written_during_turn_unclaims_atomically_and_drains_after_turn() {
+    use std::collections::VecDeque;
+
+    let dir = tempfile::tempdir().unwrap();
+    let registry = registry().await;
+    // 1º envio ("turno-1") = written; 2º envio ("na-conversa" no turno) = not_written; 3º (drain) = written.
+    let outcomes = Arc::new(std::sync::Mutex::new(VecDeque::from(["written", "not_written", "written"])));
+    let (escuta, frames, push_tx) = controllable_claude_cano(outcomes).await;
+    let state_path = dir.path().join("s.queue-state.json");
+    registry.open(RuntimeTarget {
+        key: "k-s".into(), generation: 1, name: "s".into(), provider: "claude".into(),
+        metadata: json!({"name": "s", "headless": true, "session_id": "sid-1", "initialized": true}),
+        binding: CanoBinding { pid: 42, escuta, token: "secret-test".into(), versao: 2 },
+        lease_path: dir.path().join("s.lock"),
+        state_path: state_path.clone(),
+        projection_dir: dir.path().join("s-projection"),
+        transcript: dir.path().join("s.jsonl"),
+        created: 0.0,
+    }).await.unwrap();
+    let (_, server) = serve(registry.clone(), Duration::from_secs(5)).await;
+
+    assert_eq!(post(server, "s", "input", r#"{"text":"turno-1"}"#).await.1["delivered"], true);
+
+    let (status, body) = post(server, "s", "input", r#"{"text":"na-conversa","delivery":"conversation"}"#).await;
+    assert_eq!(
+        (status, &body),
+        (200, &json!({"ok": true, "delivered": false, "steered": false, "native": false, "conversation": true})),
+        "not_written no steer inline deve devolver 200 na fila: {body}"
+    );
+
+    let state = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap();
+    let row = state.rows.iter().find(|r| r["text"] == "na-conversa").unwrap();
+    assert_eq!(row["delivered"], false, "unclaim atômico precisa devolver delivered=false: {row}");
+    assert!(row.get("steered").is_none_or(|v| *v != true), "não pode ficar marcada como steered: {row}");
+
+    // Encerra o turno 1: o drain entrega `"na-conversa"` uma única vez e escreve no cano.
+    push_tx.send(json!({"type": "result", "subtype": "success", "is_error": false})).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let state = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap();
+            let delivered = state.rows.iter().any(|r| r["text"] == "na-conversa" && r["delivered"] == true);
+            let sent_count = frames.lock().unwrap().iter()
+                .filter(|f| f["type"] == "user" && f["message"]["content"][0]["text"] == "na-conversa")
+                .count();
+            if delivered && sent_count == 2 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("drain deve entregar a mensagem devolvida à fila ao fim do turno");
+
+    let sent_count = frames.lock().unwrap().iter()
+        .filter(|f| f["type"] == "user" && f["message"]["content"][0]["text"] == "na-conversa")
+        .count();
+    assert_eq!(sent_count, 2, "1 tentativa not_written + 1 entrega real pelo drain");
+}
+
+/// Com permissão/pergunta aberta no Claude, `"delivery": "conversation"` fica na fila (`delivered: false`)
+/// já na primeira resposta do ator, sem disparar um segundo round-trip `SteerQueue`.
+#[tokio::test]
+async fn conversation_with_open_permission_stays_queued_without_second_roundtrip() {
+    use std::collections::VecDeque;
+
+    let dir = tempfile::tempdir().unwrap();
+    let registry = registry().await;
+    let outcomes = Arc::new(std::sync::Mutex::new(VecDeque::from(["written"])));
+    let (escuta, frames, push_tx) = controllable_claude_cano(outcomes).await;
+    let state_path = dir.path().join("s.queue-state.json");
+    registry.open(RuntimeTarget {
+        key: "k-s".into(), generation: 1, name: "s".into(), provider: "claude".into(),
+        metadata: json!({"name": "s", "headless": true, "session_id": "sid-1", "initialized": true}),
+        binding: CanoBinding { pid: 42, escuta, token: "secret-test".into(), versao: 2 },
+        lease_path: dir.path().join("s.lock"),
+        state_path: state_path.clone(),
+        projection_dir: dir.path().join("s-projection"),
+        transcript: dir.path().join("s.jsonl"),
+        created: 0.0,
+    }).await.unwrap();
+    let (_, server) = serve(registry.clone(), Duration::from_secs(5)).await;
+
+    assert_eq!(post(server, "s", "input", r#"{"text":"turno-1"}"#).await.1["delivered"], true);
+    push_tx.send(json!({
+        "type": "control_request",
+        "request_id": "perm-1",
+        "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}
+    })).unwrap();
+    let handle = registry.handle("k-s", 1).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if !handle.view().await.unwrap()["pending"].as_array().is_none_or(Vec::is_empty) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("permissão deve ficar aberta na vista");
+
+    let rev_before = sqlite_revision(dir.path());
+    let (status, body) = post(server, "s", "input", r#"{"text":"espera-perm","delivery":"conversation"}"#).await;
+    let rev_after = sqlite_revision(dir.path());
+    assert_eq!(
+        (status, &body),
+        (200, &json!({"ok": true, "delivered": false, "steered": false, "native": false, "conversation": true})),
+        "com permissão aberta, deve ficar na fila sem orientar: {body}"
+    );
+    assert!(
+        rev_after - rev_before <= 2,
+        "sem 2º round-trip SteerQueue deve usar <= 2 commits SQLite (usou {})",
+        rev_after - rev_before
+    );
+    assert!(
+        !frames.lock().unwrap().iter().any(|f| f["message"]["content"][0]["text"] == "espera-perm"),
+        "não pode escrever no cano enquanto há permissão aberta"
+    );
 }

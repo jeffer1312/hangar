@@ -3609,3 +3609,167 @@ async fn deferred_input_never_unclaims_entry_already_steered_by_steer_queue() {
     drop(push_tx);
     server.await.unwrap();
 }
+
+/// Sob rajada contínua de deltas de streaming (< 50 ms entre eventos), o `CONFIRM_POLL` não pode
+/// sofrer starvation e precisa confirmar a entrada pelo transcript enquanto o stream ainda corre.
+#[tokio::test(start_paused = true)]
+async fn confirm_poll_does_not_starve_under_fast_streaming_burst() {
+    use std::io::Write;
+    use std::time::Duration;
+
+    let (handle, _events, push_tx, _seen, server, dir) = spawn_claude_steer_fixture().await;
+    let transcript = dir.path().join("chat.jsonl");
+
+    let sent = handle.command(RuntimeCommand {
+        operation_id: "fast-stream-in".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text": "mensagem durante streaming"}),
+    }).await.unwrap();
+    assert_eq!(sent.disposition, Disposition::Accepted);
+
+    // Escreve o eco no transcript (sem enviar `isReplay` pelo cano): só o `CONFIRM_POLL` confirma.
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "user", "uuid": "u-stream-1", "sessionId": "sid-1", "message": {"role": "user", "content": "mensagem durante streaming"}})
+        ).unwrap();
+    }
+
+    // Simula rajada contínua de `stream_event` a cada 10 ms (< CONFIRM_POLL = 50 ms) por 300 ms virtuais.
+    // Se `CONFIRM_POLL` recriar `sleep(50 ms)` a cada volta do `select!`, ele nunca vence durante a rajada.
+    let mut confirmed_at_step = None;
+    for step in 1..=30 {
+        let delta = json!({
+            "type": "stream_event",
+            "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "x"}}
+        });
+        push_tx.send(delta).unwrap();
+        // Entrega o evento ao ator e avança 10 ms no relógio virtual (sempre < 50 ms).
+        for _ in 0..8 { tokio::task::yield_now().await; }
+        tokio::time::advance(Duration::from_millis(10)).await;
+        for _ in 0..8 { tokio::task::yield_now().await; }
+
+        let state = queue_state(dir.path());
+        if state.rows.iter().any(|r| r["id"] == "fast-stream-in" && r["confirmed"] == true) {
+            confirmed_at_step = Some(step);
+            break;
+        }
+    }
+
+    handle.stop().await.unwrap();
+    drop(push_tx);
+    server.await.unwrap();
+
+    let step = confirmed_at_step.expect(
+        "CONFIRM_POLL sofreu starvation sob rajada contínua de eventos a cada 10 ms (300 ms virtuais sem confirmar)"
+    );
+    eprintln!("[bench:2A] confirm_poll sob rajada contínua (10 ms/evento): confirmou no passo {step} (~{} ms virtuais)", step * 10);
+}
+
+/// Assim que todas as entradas despachadas confirmam (pelo eco `isReplay` da CLI), o `CONFIRM_POLL`
+/// de 50 ms precisa desligar imediatamente, sem ficar rodando 600 ticks por 30 s.
+#[tokio::test(start_paused = true)]
+async fn confirm_poll_disarms_immediately_once_all_dispatched_entries_confirm() {
+    use std::io::Write;
+    use std::time::Duration;
+
+    let (handle, _events, push_tx, seen, server, dir) = spawn_claude_steer_fixture().await;
+    let transcript = dir.path().join("chat.jsonl");
+
+    let sent = handle.command(RuntimeCommand {
+        operation_id: "echo-in".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text": "confirmada pelo eco"}),
+    }).await.unwrap();
+    assert_eq!(sent.disposition, Disposition::Accepted);
+
+    // Captura o `uuid` enviado no frame `user` e devolve o eco `isReplay: true` pela CLI.
+    let frame: Value = serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    let uuid = frame["uuid"].as_str().unwrap().to_owned();
+    push_tx.send(json!({
+        "type": "user",
+        "uuid": uuid,
+        "isReplay": true,
+        "session_id": "sid-1",
+        "message": {"role": "user", "content": [{"type": "text", "text": "confirmada pelo eco"}]}
+    })).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let state = queue_state(dir.path());
+            if state.rows.iter().any(|r| r["id"] == "echo-in" && r["confirmed"] == true) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    }).await.expect("eco isReplay deve confirmar a entrada");
+    // Dá margem para o ator processar o retorno do job que confirmou o eco.
+    for _ in 0..16 { tokio::task::yield_now().await; }
+
+    // Insere uma entrada entregue + operação despachada com cursor + eco no transcript sem mandar
+    // `Message::Command` (não rearma `confirm_until`). Se `confirm_until` ainda estivesse armado
+    // pelos 30 s, avançar o relógio virtual dispara o poll de 50 ms e confirma `probe-row`.
+    let cursor = hangar_server::runtime::receipt::ReceiptIndex::new("claude", "sid-1")
+        .capture(&transcript)
+        .unwrap();
+    handle.queue(
+        "append-probe".into(),
+        Action::Append {
+            text: "sonda-pos-confirmacao".into(),
+            delivered: true,
+            ts: None,
+            pre_transcript: false,
+            entry_id: Some("probe-row".into()),
+        },
+    ).await.unwrap();
+    handle.queue(
+        "prepare-probe".into(),
+        Action::Prepare {
+            id: "probe-row".into(),
+            entry_id: Some("probe-row".into()),
+            payload: json!({"kind": "input"}),
+        },
+    ).await.unwrap();
+    handle.queue(
+        "cursor-probe".into(),
+        Action::BindDispatch {
+            id: "probe-row".into(),
+            cursor: serde_json::to_value(cursor).unwrap(),
+        },
+    ).await.unwrap();
+    {
+        let mut file = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({"type": "user", "uuid": "u-probe", "sessionId": "sid-1", "message": {"role": "user", "content": "sonda-pos-confirmacao"}})
+        ).unwrap();
+    }
+
+    // Avança o relógio virtual em ciclos de 60 ms (> CONFIRM_POLL = 50 ms) e sincroniza pela fila
+    // (garantindo que qualquer `confirm_inputs` disparado em `spawn_blocking` chegue ao `QueueActor`).
+    for i in 0..5 {
+        tokio::time::advance(Duration::from_millis(60)).await;
+        for _ in 0..8 { tokio::task::yield_now().await; }
+        let _ = handle.queue(format!("sync-{i}"), Action::Load).await.unwrap();
+    }
+    let state_after_wait = queue_state(dir.path());
+    let probe_confirmed_by_poll = state_after_wait
+        .rows
+        .iter()
+        .any(|r| r["id"] == "probe-row" && r["confirmed"] == true);
+    assert!(
+        !probe_confirmed_by_poll,
+        "CONFIRM_POLL continuou ativo após todas as entradas confirmarem (confirmou sonda sem rearmar)"
+    );
+
+    // Confirmação explícita (ou idle) ainda precisa conseguir confirmar a sonda normalmente.
+    let manual = handle.confirm().await.unwrap();
+    assert_eq!(manual["confirmed"], 1, "confirm explícito deve confirmar a sonda: {manual}");
+
+    handle.stop().await.unwrap();
+    drop(push_tx);
+    server.await.unwrap();
+}

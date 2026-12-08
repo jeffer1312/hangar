@@ -556,14 +556,24 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
     let mut payload = json!({"text": effective_text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
-    let sent = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
-    let delivery_uncertain = unproven(&sent);
-    let unreached = never_reached(&sent);
+    // Claude/Codex sem terminal e Codex com terminal: leva a intenção de orientação suave no próprio
+    // `Input` para o ator orientar direto durante turno aberto sem o ciclo `Deferred -> SteerQueue -> Steer`.
+    let inline_steer = steer && (queued(text) || params.codex)
+        && matches!(target.handle, crate::runtime::gateway::EntryHandle::Headless(_) | crate::runtime::gateway::EntryHandle::CodexTerminal { .. });
+    if inline_steer {
+        payload["steer"] = json!(true);
+        if let Some(expected) = &expected_turn { payload["expected_turn"] = expected.clone(); }
+    }
+    let sent_raw = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
+    let delivery_uncertain = unproven(&sent_raw);
+    let unreached = never_reached(&sent_raw);
     let uncertain = include_uncertain && delivery_uncertain;
-    let (sent, diary) = classify(&params, &sent);
+    let inline_steered = sent_raw.as_ref().is_ok_and(|reply| reply.disposition == Disposition::Accepted && reply.payload["steered"] == true);
+    let inline_steer_attempted = sent_raw.as_ref().is_ok_and(|reply| reply.disposition == Disposition::Deferred && reply.payload["steer_attempted"] == true);
+    let (sent, diary) = classify(&params, &sent_raw);
     report(st, name, diary);
-    let (mut steered, mut unconfirmed) = (false, false);
-    if wants_steer_queue(&params, &sent) {
+    let (mut steered, mut unconfirmed) = (inline_steered, false);
+    if !inline_steered && !inline_steer_attempted && wants_steer_queue(&params, &sent) {
         let mut payload = json!({"entry_id": operation_id});
         if let Some(expected) = expected_turn { payload["expected_turn"] = expected; }
         if let crate::runtime::gateway::EntryHandle::Terminal { handle, .. } = &target.handle {
