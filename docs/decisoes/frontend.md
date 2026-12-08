@@ -1499,7 +1499,7 @@ com os círculos virados elipses.
 ## Tour de primeiro uso do nativo (30/10/2026)
 
 O app nativo mostra os recursos escondidos (arrastar sessão para agrupar, botão direito, Ctrl+K,
-mover a conversa de conta) com balões presos às peças reais da tela. O tour tem 9 passos, abre
+mover a conversa de conta) com balões presos às peças reais da tela. O tour tinha 9 passos (desde 08/12/2026 é por área, na entrada abaixo), abre
 na primeira conexão (e uma vez para quem já usava) e cada passo avança quando a pessoa faz a ação.
 O que não cabe no tour vira dica, que aparece uma vez quando a pessoa chega na peça. As novidades
 com `ancora:` ganham "Mostrar no app", com o mesmo balão. Decidido com o usuário sobre um mock
@@ -1536,6 +1536,37 @@ novidades.
   no retrato, mas o app do celular ganha id novo a cada instalação (o armazenamento seguro do
   Android some ao desinstalar): só num dia, cinco reinstalações de teste trouxeram a dica de volta
   cinco vezes ao desktop de quem já a tinha visto.
+
+## Tour por área com visão geral versionada (08/12/2026)
+
+O tour de 9 passos misturava áreas da tela, e sem nenhuma sessão mostrava só 2 passos: os outros 7
+viravam dicas e saíam em fila (3 a 5 balões seguidos) quando a primeira sessão abria. Passo cuja peça
+sumia (tour montado com sessão Claude e a pessoa abria uma Pi) travava o tour calado e prendia as
+dicas atrás dele. Quem já tinha visto nunca recebia passo novo, os atalhos estavam fixos no texto
+(Ctrl+K, Ctrl+Espaço, Alt+↑, F2) apesar do teclado configurável, e quatro textos não batiam com o app
+(botão direito "avisar quando terminar", arrastar sem confirmação, anel citando o Codex sem conta Codex,
+Shift+Tab só no Claude e no Codex). Decidido com o dono sobre um mock em cima do print real.
+
+- **Visão geral de 4 paradas, uma por área, e três tours por área no "?" da barra de cima.** Só a
+  visão geral abre sozinha e grava o visto; Lista de sessões, Conversa e Atalhos abrem pelo menu,
+  não gravam nada e mostram só os passos cuja condição vale na tela de agora. Tour que não cabe fica
+  desabilitado no menu com o motivo ("Abra uma conversa para ver este tour").
+- **Sem nenhuma conversa a visão geral não para.** A parada das abas aponta o botão de nova sessão,
+  que sempre existe; a espera pela conversa fica no tour "Conversa".
+- **Versão em `tips`, sem mudar o servidor.** A visão geral tem `OVERVIEW_VERSION` e cada passo um
+  `since`; o fim grava `tour-version:N` na lista de dicas vistas (união que nunca desfaz). Visto sem
+  marca é a versão 1. Quem viu uma versão anterior recebe só os passos com `since` maior, com a
+  etiqueta "Novo no tour". Reescrever texto não sobe a versão.
+- **Passo cuja peça some por 4 s é pulado** (`tour::STALL`, o mesmo prazo do Expo), com um quadro
+  marcado para o fim da espera, porque a janela parada não redesenha.
+- **Dicas com 2 min entre uma e outra** (`TIP_GAP`) depois de um "Entendi".
+- **Voltar no balão e ← → só com o foco fora de campo de texto** (no campo elas movem o cursor); o
+  balão passou de 320 para 340 px para caber Pular o tour, Ver depois, Voltar e Próximo. O botão
+  principal usa a cor "sobre o destaque" do tema: branco sumia no destaque lavanda.
+- **Atalho do texto sai do teclado configurado**: `{key_<comando>}`, `{hold}` e `{secondary}` nas
+  mensagens, preenchidos por `Keyboard::tour_keys` na hora de desenhar.
+- Pendente: o Expo ainda tem o tour antigo de 6 passos; levar visão geral, Voltar e menu ao celular
+  pede um mock sobre o print do celular.
 
 ## Mudança numa lista de sessões vale para todas (31/10/2026)
 

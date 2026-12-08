@@ -331,7 +331,10 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   real no ponto do código onde ela acontece, nunca por polling. O que foi visto fica em `tour.json`
   e em `/api/tour-progress` de cada servidor (junção que nunca desfaz). O primeiro acesso de um
   celular chega pelo parâmetro `device` da lista ao vivo do dono, lido só no ramo do dono; o aparelho
-  que entra pelo Connect com credencial própria também é registrado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026).
+  que entra pelo Connect com credencial própria também é registrado. Só a visão geral abre sozinha e grava o visto, com
+  a versão dela em `tips` (`tour-version:N`): quem já viu recebe só os passos com `since` maior. Os tours por área
+  abrem pelo "?" da barra e não gravam nada; passo sem peça por 4 s é pulado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026)
+  e [tour por área](docs/decisoes/frontend.md#tour-por-área-com-visão-geral-versionada-08122026).
 - **Mudança visível ou commit `feat` sem novidade barra o portão, e peça nova do nativo ganha dica.**
   `scripts/check-novidade.sh` falha sem arquivo novo em `docs/novidades/` (escape:
   `HANGAR_SEM_NOVIDADE` no próprio commit, só para o que a pessoa não percebe); toda âncora de `tour/anchors.rs` tem passo
