@@ -121,7 +121,10 @@ impl Service {
                     // Preso depois de o backend subir: desfazer derrubaria uma versão de pé; a resposta
                     // do servidor, conferida em seguida, decide.
                     Err(crate::update::process::ProcessError::Timeout { stdout }) if crate::update::restart::backend_started(&stdout) => {
-                        tracing::warn!(linhas = stdout.lines().count(), "o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide");
+                        const WHY: &str = "o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide";
+                        tracing::warn!(linhas = stdout.lines().count(), "{WHY}");
+                        self.diary(serde_json::json!({"evento": "rust.update_restart_stuck", "nivel": "aviso",
+                            "detalhe": format!("{WHY} ({} linhas de saída)", stdout.lines().count())}), "reinício preso");
                         return Ok(());
                     }
                     Err(error) => return Err(error.to_string()),
@@ -351,9 +354,12 @@ impl Service {
         }
     }
     fn native_diagnostic(&self,event:serde_json::Value) {
+        self.diary(event,"atualização do app nativo");
+    }
+    fn diary(&self,event:serde_json::Value,label:&'static str) {
         let mut environment=crate::accounts::environment::AccountEnvironment::from_map(self.environment.clone());
         environment.home=self.home.clone();
-        crate::diag::record_blocking(crate::diag::diary_dir_in(&environment).as_deref(),&[event],"atualização do app nativo");
+        crate::diag::record_blocking(crate::diag::diary_dir_in(&environment).as_deref(),&[event],label);
     }
 }
 

@@ -389,9 +389,14 @@ mod stop_intent_tests {
             std::fs::write(&source, format!("#!/bin/sh\necho '{line}'\nexec {} 30\n", sleep.trim())).unwrap();
             assert!(std::process::Command::new("install").arg("-m").arg("755").arg(&source).arg(bin.join("powershell")).status().unwrap().success());
             let environment = [("PATH".to_owned(), bin.display().to_string()), ("HOME".to_owned(), home.display().to_string())].into();
-            let service = Service::new(home, root, dir.path().join("claude"), environment);
+            let service = Service::new(home.clone(), root, dir.path().join("claude"), environment);
             let restarted = service.restart_service("windows", 8123, RestartIntent::new(ExitKind::Update, "checkout"));
             assert_eq!(restarted.is_ok(), up, "{line}: {restarted:?}");
+            let mut account = crate::accounts::environment::AccountEnvironment::from_map(service.environment.clone());
+            account.home = home;
+            let diary: String = crate::diag::diary_dir_in(&account).and_then(|dir| std::fs::read_dir(dir).ok())
+                .map(|files| files.flatten().filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect()).unwrap_or_default();
+            assert_eq!(diary.contains("rust.update_restart_stuck"), up, "{line}: {diary}");
         }
     }
 
