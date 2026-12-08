@@ -2,6 +2,7 @@
 //! variáveis numa grade adaptativa, permitindo misturar cartões altos (2–4 linhas) com cartões
 //! compactos empilhados ao lado e adaptando automaticamente os spans conforme a largura da janela.
 use hangar_api::central::WidgetSpan;
+use std::collections::BTreeMap;
 
 pub(super) const ROW_HEIGHT: f32 = 166.;
 pub(super) const GRID_GAP: f32 = 12.;
@@ -165,6 +166,83 @@ pub(super) fn reorder_widget(order: &[String], dragged_id: &str, target_id: &str
     Some(next)
 }
 
+/// Reordena `dragged_id` em direção a `target_id` garantindo que o empacotamento Bento 2D
+/// realmente mude as células visíveis. Preserva a reordenação simples para cartões do mesmo
+/// tamanho e retorna `None` se nenhuma inserção alterar a grade.
+pub(super) fn reorder_widget_in_bento(
+    order: &[String],
+    spans: &BTreeMap<String, WidgetSpan>,
+    visible_ids: &[String],
+    cols: usize,
+    dragged_id: &str,
+    target_id: &str,
+) -> Option<Vec<String>> {
+    let base = reorder_widget(order, dragged_id, target_id)?;
+    let pack_cells = |ord: &[String]| -> Vec<(String, usize, usize)> {
+        let items: Vec<(String, WidgetSpan)> = ord
+            .iter()
+            .filter(|id| visible_ids.iter().any(|v| v == *id))
+            .map(|id| {
+                let span = spans.get(id).copied().unwrap_or_else(|| default_span(id));
+                (id.clone(), span)
+            })
+            .collect();
+        let mut cells: Vec<(String, usize, usize)> = pack_bento(&items, cols, 1200., ROW_HEIGHT, GRID_GAP)
+            .placed
+            .into_iter()
+            .map(|c| (c.id, c.row, c.col))
+            .collect();
+        cells.sort_by(|a, b| a.0.cmp(&b.0));
+        cells
+    };
+
+    let before = pack_cells(order);
+    let after_base = pack_cells(&base);
+    if after_base != before {
+        return Some(base);
+    }
+
+    // Quando spans mistos fazem o first-fit manter as mesmas células após `reorder_widget`
+    // (ex.: A=3x1, B=2x1, C=1x1 soltando C sobre B), testa inserções alternativas por proximidade
+    // até a célula alvo e escolhe a primeira que move efetivamente os cartões na grade.
+    let target_cell = before
+        .iter()
+        .find(|(id, _, _)| id == target_id)
+        .map(|(_, r, c)| (*r as isize, *c as isize));
+    let from = order.iter().position(|x| x == dragged_id)?;
+    let to = order.iter().position(|x| x == target_id)?;
+
+    let mut best: Option<(isize, usize, Vec<String>)> = None;
+    for insert_at in 0..order.len() {
+        if insert_at == from || insert_at == to {
+            continue;
+        }
+        let mut cand = order.to_vec();
+        let item = cand.remove(from);
+        cand.insert(insert_at, item);
+        let cells = pack_cells(&cand);
+        if cells == before {
+            continue;
+        }
+        let dist = target_cell
+            .and_then(|(tr, tc)| {
+                cells
+                    .iter()
+                    .find(|(id, _, _)| id == dragged_id)
+                    .map(|(_, r, c)| (*r as isize - tr).abs() + (*c as isize - tc).abs())
+            })
+            .unwrap_or(0);
+        let idx_dist = insert_at.abs_diff(to);
+        if best
+            .as_ref()
+            .is_none_or(|(bd, bi, _)| (dist, idx_dist) < (*bd, *bi))
+        {
+            best = Some((dist, idx_dist, cand));
+        }
+    }
+    best.map(|(_, _, ord)| ord)
+}
+
 /// Calcula o novo `WidgetSpan` durante o arraste da alça de redimensionamento com snap na grade.
 pub(super) fn resize_delta_to_span(
     start: WidgetSpan,
@@ -234,6 +312,20 @@ mod tests {
             vec!["b", "c", "a", "d"]
         );
         assert!(reorder_widget(&order, "b", "b").is_none());
+    }
+
+    #[test]
+    fn reorder_widget_in_bento_changes_visible_cells_for_mixed_spans() {
+        let order: Vec<String> = ["a", "b", "c"].into_iter().map(str::to_owned).collect();
+        let mut spans = BTreeMap::new();
+        spans.insert("a".into(), WidgetSpan::new(3, 1));
+        spans.insert("b".into(), WidgetSpan::new(2, 1));
+        spans.insert("c".into(), WidgetSpan::new(1, 1));
+
+        // Em 4 colunas, [a, b, c] e [a, c, b] empacotam nas mesmas células (a=(0,0), c=(0,3), b=(1,0)).
+        let next = reorder_widget_in_bento(&order, &spans, &order, 4, "c", "b").unwrap();
+        assert_ne!(next, vec!["a", "c", "b"]);
+        assert_eq!(next, vec!["c", "a", "b"]);
     }
 
     #[test]

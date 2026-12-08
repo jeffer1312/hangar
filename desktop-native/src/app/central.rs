@@ -85,16 +85,27 @@ impl Render for CentralCardDragGhost {
     }
 }
 
+/// Versão mínima da API do servidor que suporta grade Bento 2D e perfis salvos.
+const CENTRAL_BENTO_MIN_API: u32 = 38;
+
 #[derive(Clone, Debug)]
 struct CentralResizeDrag {
     id: String,
     origin_x: f32,
     origin_y: f32,
+    saved_cols: u8,
     start_span: WidgetSpan,
     preview_span: WidgetSpan,
     col_pitch: f32,
     row_pitch: f32,
     max_cols: usize,
+}
+
+#[derive(Clone, Debug)]
+struct QueuedConfigPut {
+    expected_profile_id: Option<String>,
+    patch: CentralConfigPatch,
+    refreshes: Vec<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,6 +167,7 @@ pub(super) struct Central {
     remote_last_ok: Option<CentralWidgetsResponse>,
     confirmed_config: Option<CentralConfigReply>,
     snapshot_cfg_gen: HashMap<String, u64>,
+    snapshot_filter_key: HashMap<String, String>,
     remote_manual_error: bool,
     remote_manual_refresh_failed: HashSet<String>,
     remote_ids_sig: String,
@@ -170,7 +182,7 @@ pub(super) struct Central {
     config_put_in_flight: bool,
     config_reconcile_needed: bool,
     pending_profile_reload: bool,
-    pending_config_queue: VecDeque<(CentralConfigPatch, Vec<&'static str>)>,
+    pending_config_queue: VecDeque<QueuedConfigPut>,
     local_k8s_selected: Option<Vec<String>>,
     local_trending_since: Option<String>,
     local_widget_order: Option<Vec<String>>,
@@ -277,6 +289,7 @@ impl Hangar {
             self.central.remote_last_ok = None;
             self.central.confirmed_config = None;
             self.central.snapshot_cfg_gen.clear();
+            self.central.snapshot_filter_key.clear();
             self.central.remote_manual_error = false;
             self.central.remote_manual_refresh_failed.clear();
             self.central.remote_ids_sig.clear();
@@ -373,6 +386,17 @@ impl Hangar {
                 this.central.remote_refreshed_at = Some(Instant::now());
                 let mut sync_hidden_after_get: Option<Vec<String>> = None;
                 let merged = result.map(|mut incoming| {
+                    // Captura os filtros efetivamente usados pelo servidor nesta resposta antes de
+                    // reaplicar eventuais edições locais mais novas.
+                    let server_trending = incoming.trending_since.clone();
+                    let server_k8s = serde_json::to_string(&incoming.k8s_selected).unwrap_or_default();
+                    let filter_key_for = |id: &str| -> String {
+                        match id {
+                            "github-trending" => server_trending.clone(),
+                            "kubernetes" => server_k8s.clone(),
+                            _ => String::new(),
+                        }
+                    };
                     // Preserva configuração mais nova se algum PUT iniciou ou concluiu enquanto este GET estava em voo.
                     let cfg_changed_during_get =
                         this.central.remote_config_seq != start_cfg_seq || this.central.config_put_in_flight;
@@ -408,10 +432,11 @@ impl Hangar {
                             sync_hidden_after_get = Some(incoming.hidden_widgets.clone());
                         }
                     }
-                    // Valida geração de configuração por widget e evita regressão por GET atrasado.
+                    // Valida geração de configuração e filtro por widget, evitando regressão por GET atrasado
+                    // sem descartar dados válidos quando o filtro mudou (inclusive por outro cliente).
                     let trending_stale_gen = this.central.remote_trending_cfg_seq != start_trending_seq;
                     let k8s_stale_gen = this.central.remote_k8s_cfg_seq != start_k8s_seq;
-                    let mut accepted_gens: Vec<(String, u64)> = Vec::new();
+                    let mut accepted_meta: Vec<(String, u64, String)> = Vec::new();
                     if let Some(prev) = &this.central.remote_last_ok {
                         incoming.widgets.retain_mut(|snap| {
                             let (stale_gen, widget_gen) = match snap.id.as_str() {
@@ -419,22 +444,28 @@ impl Hangar {
                                 "kubernetes" => (k8s_stale_gen, start_k8s_seq),
                                 _ => (false, 0),
                             };
+                            let widget_filter = filter_key_for(&snap.id);
                             if let Some(prev_snap) = prev.widgets.iter().find(|w| w.id == snap.id) {
                                 if stale_gen {
                                     *snap = prev_snap.clone();
                                     return true;
                                 }
                                 let same_gen = this.central.snapshot_cfg_gen.get(&snap.id).copied() == Some(widget_gen);
+                                let same_filter = this
+                                    .central
+                                    .snapshot_filter_key
+                                    .get(&snap.id)
+                                    .is_some_and(|k| k == &widget_filter);
                                 let prev_ts = prev_snap.fetched_at.unwrap_or(0);
                                 let next_ts = snap.fetched_at.unwrap_or(0);
-                                if same_gen && prev_ts > next_ts && !prev_snap.stale {
+                                if same_gen && same_filter && prev_ts > next_ts && !prev_snap.stale {
                                     *snap = prev_snap.clone();
                                     return true;
                                 }
                             } else if stale_gen {
                                 return false;
                             }
-                            accepted_gens.push((snap.id.clone(), widget_gen));
+                            accepted_meta.push((snap.id.clone(), widget_gen, widget_filter));
                             true
                         });
                     } else if trending_stale_gen || k8s_stale_gen {
@@ -447,7 +478,7 @@ impl Hangar {
                                     "kubernetes" => start_k8s_seq,
                                     _ => 0,
                                 };
-                                accepted_gens.push((snap.id.clone(), widget_gen));
+                                accepted_meta.push((snap.id.clone(), widget_gen, filter_key_for(&snap.id)));
                             }
                             keep
                         });
@@ -458,11 +489,12 @@ impl Hangar {
                                 "kubernetes" => start_k8s_seq,
                                 _ => 0,
                             };
-                            accepted_gens.push((snap.id.clone(), widget_gen));
+                            accepted_meta.push((snap.id.clone(), widget_gen, filter_key_for(&snap.id)));
                         }
                     }
-                    for (id, cfg_gen) in accepted_gens {
-                        this.central.snapshot_cfg_gen.insert(id, cfg_gen);
+                    for (id, cfg_gen, filter_key) in accepted_meta {
+                        this.central.snapshot_cfg_gen.insert(id.clone(), cfg_gen);
+                        this.central.snapshot_filter_key.insert(id, filter_key);
                     }
                     incoming
                 });
@@ -538,7 +570,7 @@ impl Hangar {
                     && this.central_enabled()
                     && !this.page_open()
                     && this.reopen.is_none();
-                if central_visible && !this.central.remote_widgets.loading {
+                if central_visible && !this.central.remote_widgets.loading && !this.central.config_put_in_flight {
                     let ids = this.current_remote_widget_ids(appearance::get().central_widgets);
                     this.load_central_remote(ids, sync, false, cx);
                 }
@@ -571,6 +603,18 @@ impl Hangar {
                 }
                 this.central.remote_refresh_seq.remove(&id);
                 if let Some(snap) = reply {
+                    let filter_key = match snap.id.as_str() {
+                        "github-trending" => this.current_trending_since(),
+                        "kubernetes" => serde_json::to_string(&this.current_k8s_selected()).unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    let widget_gen = match snap.id.as_str() {
+                        "github-trending" => this.central.remote_trending_cfg_seq,
+                        "kubernetes" => this.central.remote_k8s_cfg_seq,
+                        _ => 0,
+                    };
+                    this.central.snapshot_cfg_gen.insert(snap.id.clone(), widget_gen);
+                    this.central.snapshot_filter_key.insert(snap.id.clone(), filter_key);
                     if snap.status == WidgetStatus::Error || snap.refresh_error.is_some() {
                         this.central.remote_manual_refresh_failed.insert(snap.id.clone());
                     } else {
@@ -625,6 +669,24 @@ impl Hangar {
         }
     }
 
+    fn central_bento_supported(&self, cx: &App) -> bool {
+        if let Some(api) = cx
+            .try_global::<crate::update::Handle>()
+            .and_then(|h| h.0.read(cx).active_api())
+        {
+            return api >= CENTRAL_BENTO_MIN_API;
+        }
+        self.central
+            .confirmed_config
+            .as_ref()
+            .is_some_and(|c| !c.profiles.is_empty())
+            || self
+                .central
+                .remote_last_ok
+                .as_ref()
+                .is_some_and(|r| !r.profiles.is_empty())
+    }
+
     fn record_confirmed_config(&mut self, reply: &CentralConfigReply) -> (bool, bool, bool) {
         let prev = self.central.confirmed_config.as_ref();
         let trending_changed = prev.is_some_and(|p| p.trending_since != reply.trending_since);
@@ -637,7 +699,12 @@ impl Hangar {
         if k8s_changed {
             self.central.remote_k8s_cfg_seq = self.central.remote_k8s_cfg_seq.wrapping_add(1);
         }
+        if profile_changed {
+            self.central.remote_refresh_seq.clear();
+        }
 
+        // Avança `remote_config_seq` na confirmação para invalidar qualquer GET iniciado durante o PUT.
+        self.central.remote_config_seq = self.central.remote_config_seq.wrapping_add(1);
         self.central.confirmed_config = Some(reply.clone());
         for resp in self
             .central
@@ -654,6 +721,12 @@ impl Hangar {
         if self.api.is_none() {
             return;
         }
+        let structural = is_structural_profile_patch(&patch);
+        let expected_profile_id = if structural {
+            None
+        } else {
+            Some(self.current_active_profile_id())
+        };
         self.central.profile_action_error = None;
         self.central.remote_config_seq = self.central.remote_config_seq.wrapping_add(1);
         if patch.trending_since.is_some() {
@@ -706,41 +779,53 @@ impl Hangar {
         }
         cx.notify();
 
+        let item = QueuedConfigPut {
+            expected_profile_id,
+            patch,
+            refreshes: refresh_id.into_iter().collect(),
+        };
         if self.central.config_put_in_flight {
-            let structural = is_structural_profile_patch(&patch);
             if !structural
-                && let Some((last_patch, last_refreshes)) = self.central.pending_config_queue.back_mut()
-                && !is_structural_profile_patch(last_patch)
+                && let Some(last) = self.central.pending_config_queue.back_mut()
+                && !is_structural_profile_patch(&last.patch)
+                && last.expected_profile_id == item.expected_profile_id
             {
-                merge_field_patch(last_patch, patch);
-                if let Some(id) = refresh_id
-                    && !last_refreshes.contains(&id)
-                {
-                    last_refreshes.push(id);
+                merge_field_patch(&mut last.patch, item.patch);
+                for id in item.refreshes {
+                    if !last.refreshes.contains(&id) {
+                        last.refreshes.push(id);
+                    }
                 }
             } else {
-                self.central
-                    .pending_config_queue
-                    .push_back((patch, refresh_id.into_iter().collect()));
+                self.central.pending_config_queue.push_back(item);
             }
             return;
         }
 
-        let refreshes = refresh_id.into_iter().collect();
-        self.dispatch_central_config_put(patch, refreshes, cx);
+        self.dispatch_central_config_put(item, cx);
     }
 
-    fn dispatch_central_config_put(
-        &mut self,
-        patch: CentralConfigPatch,
-        refreshes: Vec<&'static str>,
-        cx: &mut Context<Self>,
-    ) {
+    fn dispatch_central_config_put(&mut self, queued: QueuedConfigPut, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
+        // Garante que uma edição de campo vinculada a um perfil nunca grave em outro perfil ativo.
+        if let Some(expected) = &queued.expected_profile_id
+            && let Some(confirmed) = &self.central.confirmed_config
+            && !confirmed.active_profile_id.is_empty()
+            && confirmed.active_profile_id != *expected
+        {
+            self.central.pending_config_queue.clear();
+            self.clear_central_local_overrides();
+            let ids = self.current_remote_widget_ids(appearance::get().central_widgets);
+            self.central.remote_ids_sig = ids.join(",");
+            self.load_central_remote(ids, false, false, cx);
+            cx.notify();
+            return;
+        }
         self.central.config_put_in_flight = true;
         let connection = self.connection;
-        let was_structural = is_structural_profile_patch(&patch);
-        let body = serde_json::to_value(&patch).ok();
+        let was_structural = is_structural_profile_patch(&queued.patch);
+        let refreshes = queued.refreshes;
+        let body = serde_json::to_value(&queued.patch).ok();
         let task = self.runtime.spawn(async move {
             api.server_send(reqwest::Method::PUT, &["central", "config"], body, 15).await
         });
@@ -770,20 +855,24 @@ impl Hangar {
                     }
                     Err(err) => {
                         this.central.config_reconcile_needed = true;
+                        // Toda escrita em `/api/central/config` vem de ação explícita da pessoa.
+                        this.central.profile_action_error = Some(err);
                         if was_structural {
-                            this.central.profile_action_error = Some(err);
+                            // Se a troca/criação/exclusão de perfil falhou, descarta edições dependentes
+                            // para nunca gravar ajustes do perfil alvo no perfil anterior.
+                            this.central.pending_config_queue.clear();
                         }
                     }
                 }
-                if let Some((next_patch, mut next_refreshes)) = this.central.pending_config_queue.pop_front() {
+                if let Some(mut next_item) = this.central.pending_config_queue.pop_front() {
                     if ok {
                         for id in refreshes {
-                            if !next_refreshes.contains(&id) {
-                                next_refreshes.push(id);
+                            if !next_item.refreshes.contains(&id) {
+                                next_item.refreshes.push(id);
                             }
                         }
                     }
-                    this.dispatch_central_config_put(next_patch, next_refreshes, cx);
+                    this.dispatch_central_config_put(next_item, cx);
                     return;
                 }
                 this.clear_central_local_overrides();
@@ -954,6 +1043,9 @@ impl Hangar {
     }
 
     fn set_central_widget_span(&mut self, id: &str, span: WidgetSpan, cx: &mut Context<Self>) {
+        if !self.central_bento_supported(cx) {
+            return;
+        }
         let mut spans = self.current_widget_spans();
         spans.insert(id.to_owned(), span);
         self.update_central_config(
@@ -971,17 +1063,14 @@ impl Hangar {
         id: &str,
         d_cols: i8,
         d_rows: i8,
-        max_cols: usize,
         cx: &mut Context<Self>,
     ) {
+        if !self.central_bento_supported(cx) {
+            return;
+        }
         let cur = self.span_for_widget(id);
-        let max_c = (max_cols.clamp(1, 8)) as i16;
-        // Quando só a altura muda, preserva a largura salva mesmo em janela estreita.
-        let next_cols = if d_cols == 0 {
-            cur.cols.clamp(1, 8)
-        } else {
-            (cur.cols as i16 + d_cols as i16).clamp(1, max_c) as u8
-        };
+        // Edita o span salvo em `1..=8 × 1..=4` e deixa a grade Bento limitar apenas a exibição na janela atual.
+        let next_cols = (cur.cols as i16 + d_cols as i16).clamp(1, 8) as u8;
         let next_rows = (cur.rows as i16 + d_rows as i16).clamp(1, bento::MAX_ROWS as i16) as u8;
         let next = WidgetSpan::new(next_cols, next_rows);
         if next != cur {
@@ -990,7 +1079,7 @@ impl Hangar {
     }
 
     fn set_central_grid_columns(&mut self, cols: u8, cx: &mut Context<Self>) {
-        if self.current_grid_columns() == cols {
+        if !self.central_bento_supported(cx) || self.current_grid_columns() == cols {
             return;
         }
         self.update_central_config(
@@ -1004,6 +1093,9 @@ impl Hangar {
     }
 
     fn reset_central_layout(&mut self, cx: &mut Context<Self>) {
+        if !self.central_bento_supported(cx) {
+            return;
+        }
         self.update_central_config(
             CentralConfigPatch {
                 reset_layout: Some(true),
@@ -1015,13 +1107,14 @@ impl Hangar {
     }
 
     fn switch_central_profile(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.current_active_profile_id() == id {
+        if !self.central_bento_supported(cx) || self.current_active_profile_id() == id {
             return;
         }
         self.central.profile_form_mode = None;
         self.central.resize_drag = None;
         self.central.dragged_id = None;
         self.central.drag_over_id = None;
+        self.central.remote_refresh_seq.clear();
         self.update_central_config(
             CentralConfigPatch {
                 active_profile_id: Some(id),
@@ -1073,6 +1166,10 @@ impl Hangar {
     }
 
     fn submit_profile_form(&mut self, cx: &mut Context<Self>) {
+        if !self.central_bento_supported(cx) {
+            self.central.profile_form_mode = None;
+            return;
+        }
         let Some(mode) = self.central.profile_form_mode.clone() else { return };
         let Some((input, _)) = &self.central.profile_input else { return };
         let name = input.read(cx).value().trim().to_owned();
@@ -1110,6 +1207,9 @@ impl Hangar {
     }
 
     fn delete_active_profile(&mut self, cx: &mut Context<Self>) {
+        if !self.central_bento_supported(cx) {
+            return;
+        }
         let profiles = self.current_profiles();
         if profiles.len() <= 1 {
             return;
@@ -1138,11 +1238,26 @@ impl Hangar {
         hidden
     }
 
-    fn drop_central_widget(&mut self, dragged_id: &str, target_id: &str, cx: &mut Context<Self>) {
+    fn drop_central_widget(
+        &mut self,
+        dragged_id: &str,
+        target_id: &str,
+        visible_ids: &[String],
+        grid_cols: usize,
+        cx: &mut Context<Self>,
+    ) {
         self.central.dragged_id = None;
         self.central.drag_over_id = None;
         let order = self.current_widget_order();
-        if let Some(next_order) = bento::reorder_widget(&order, dragged_id, target_id) {
+        let spans = self.current_widget_spans();
+        if let Some(next_order) = bento::reorder_widget_in_bento(
+            &order,
+            &spans,
+            visible_ids,
+            grid_cols,
+            dragged_id,
+            target_id,
+        ) {
             self.update_central_config(
                 CentralConfigPatch {
                     widget_order: Some(next_order),
@@ -1167,10 +1282,15 @@ impl Hangar {
         max_cols: usize,
         cx: &mut Context<Self>,
     ) {
+        if !self.central_bento_supported(cx) {
+            return;
+        }
+        let saved_cols = self.span_for_widget(&id).cols.clamp(1, 8);
         self.central.resize_drag = Some(CentralResizeDrag {
             id,
             origin_x: f32::from(origin.x),
             origin_y: f32::from(origin.y),
+            saved_cols,
             start_span,
             preview_span: start_span,
             col_pitch,
@@ -1201,7 +1321,13 @@ impl Hangar {
     fn commit_central_resize(&mut self, cx: &mut Context<Self>) {
         let Some(drag) = self.central.resize_drag.take() else { return };
         if drag.preview_span != drag.start_span {
-            self.set_central_widget_span(&drag.id, drag.preview_span, cx);
+            // Se apenas a altura mudou numa janela estreita, preserva a largura salva no perfil.
+            let final_cols = if drag.preview_span.cols == drag.start_span.cols {
+                drag.saved_cols
+            } else {
+                drag.preview_span.cols
+            };
+            self.set_central_widget_span(&drag.id, WidgetSpan::new(final_cols, drag.preview_span.rows), cx);
         } else {
             cx.notify();
         }
@@ -1333,6 +1459,24 @@ impl Hangar {
         if !is_known {
             return;
         }
+        let bento_ok = self.central_bento_supported(cx);
+        if !bento_ok && !which.starts_with("connector:") {
+            let mut next = appearance::get();
+            match which {
+                "quotas" => next.central_widgets.quotas = !next.central_widgets.quotas,
+                "machine" => next.central_widgets.machine = !next.central_widgets.machine,
+                "usage" => next.central_widgets.usage = !next.central_widgets.usage,
+                "fleet" => next.central_widgets.fleet = !next.central_widgets.fleet,
+                "scheduled" => next.central_widgets.scheduled = !next.central_widgets.scheduled,
+                "github-trending" => next.central_widgets.github_trending = !next.central_widgets.github_trending,
+                "github-activity" => next.central_widgets.github_activity = !next.central_widgets.github_activity,
+                "gitlab-activity" => next.central_widgets.gitlab_activity = !next.central_widgets.gitlab_activity,
+                "kubernetes" => next.central_widgets.kubernetes = !next.central_widgets.kubernetes,
+                _ => return,
+            }
+            self.apply_appearance(next, true, cx);
+            return;
+        }
         let fallback = appearance::get().central_widgets;
         let mut hidden = self.effective_hidden_widgets(fallback);
         if let Some(pos) = hidden.iter().position(|h| h == which) {
@@ -1340,11 +1484,13 @@ impl Hangar {
         } else {
             hidden.push(which.to_owned());
         }
-        self.sync_appearance_widgets_from_hidden(&hidden, cx);
+        if bento_ok {
+            self.sync_appearance_widgets_from_hidden(&hidden, cx);
+        }
         self.update_central_config(
             CentralConfigPatch {
                 hidden_widgets: Some(hidden),
-                native_visibility_migrated: Some(true),
+                native_visibility_migrated: bento_ok.then_some(true),
                 ..Default::default()
             },
             None,
@@ -1465,10 +1611,15 @@ impl Hangar {
             paused: app_look.central_motion_paused,
         };
 
+        let bento_supported = self.central_bento_supported(cx);
         let quick_error = view.read(cx).error.clone();
         let hero = self.render_central_hero(avail_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, quick_error, cx);
-        let profile_bar = self.render_central_profile_bar(grid_cols, cx);
-        let catalog = self.central.catalog_open.then(|| self.render_central_catalog(widgets, grid_cols, cx));
+        let profile_bar = bento_supported.then(|| self.render_central_profile_bar(grid_cols, cx));
+        let legacy_error = (!bento_supported)
+            .then(|| self.central.profile_action_error.clone())
+            .flatten()
+            .map(|msg| div().text_xs().text_color(theme::warning()).child(msg));
+        let catalog = self.central.catalog_open.then(|| self.render_central_catalog(widgets, bento_supported, cx));
 
         let order = self.current_widget_order();
         let remote_resp = self.central.remote_last_ok.clone();
@@ -1503,6 +1654,7 @@ impl Hangar {
                 visible_items.push((id.clone(), self.span_for_widget(id)));
             }
         }
+        let visible_ids: Vec<String> = visible_items.iter().map(|(id, _)| id.clone()).collect();
 
         let grid = if visible_items.is_empty() {
             div()
@@ -1524,10 +1676,37 @@ impl Hangar {
                 bento::ROW_HEIGHT,
                 bento::GRID_GAP,
             );
+            // Prévia visual da célula resultante durante o arraste de um cartão sobre outro.
+            let drop_preview_card = if cx.has_active_drag()
+                && let (Some(dragged), Some(target)) =
+                    (self.central.dragged_id.as_deref(), self.central.drag_over_id.as_deref())
+            {
+                let spans = self.current_widget_spans();
+                bento::reorder_widget_in_bento(&order, &spans, &visible_ids, grid_cols, dragged, target)
+                    .and_then(|next_order| {
+                        let preview_items: Vec<(String, WidgetSpan)> = next_order
+                            .iter()
+                            .filter(|id| visible_ids.iter().any(|v| v == *id))
+                            .map(|id| (id.clone(), self.span_for_widget(id)))
+                            .collect();
+                        let preview_layout = bento::pack_bento(
+                            &preview_items,
+                            grid_cols,
+                            inner_w,
+                            bento::ROW_HEIGHT,
+                            bento::GRID_GAP,
+                        );
+                        preview_layout.placed.into_iter().find(|c| c.id == dragged)
+                    })
+            } else {
+                None
+            };
             let col_pitch = layout.col_pitch;
             let row_pitch = layout.row_pitch;
             let max_cols = layout.cols;
-            let stage_h = layout.stage_height;
+            let stage_h = drop_preview_card
+                .as_ref()
+                .map_or(layout.stage_height, |c| layout.stage_height.max(c.y + c.height));
             let mut slots: Vec<AnyElement> = Vec::with_capacity(layout.placed.len());
             for card in layout.placed {
                 let spark_h = match card.row_span {
@@ -1591,6 +1770,8 @@ impl Hangar {
                     col_pitch,
                     row_pitch,
                     max_cols,
+                    bento_supported,
+                    visible_ids.clone(),
                     cx,
                 ));
             }
@@ -1599,6 +1780,20 @@ impl Hangar {
                 .w_full()
                 .h(px(stage_h))
                 .children(slots)
+                .when_some(drop_preview_card, |el, preview| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(preview.x))
+                            .top(px(preview.y))
+                            .w(px(preview.width))
+                            .h(px(preview.height))
+                            .rounded(px(6.))
+                            .bg(theme::accent().opacity(0.10))
+                            .border_2()
+                            .border_color(theme::accent().opacity(0.75)),
+                    )
+                })
                 .into_any_element()
         };
 
@@ -1645,7 +1840,8 @@ impl Hangar {
                             .flex_col()
                             .gap(px(12.))
                             .child(hero)
-                            .child(profile_bar)
+                            .children(profile_bar)
+                            .children(legacy_error)
                             .children(catalog)
                             .child(grid),
                     ),
@@ -1653,6 +1849,7 @@ impl Hangar {
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_central_bento_slot(
         &self,
         card: bento::PlacedCard,
@@ -1660,6 +1857,8 @@ impl Hangar {
         col_pitch: f32,
         row_pitch: f32,
         max_cols: usize,
+        bento_supported: bool,
+        visible_ids: Vec<String>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = card.id;
@@ -1678,70 +1877,72 @@ impl Hangar {
         let start_span = WidgetSpan::new(card.col_span as u8, card.row_span as u8);
         let resize_tip = tr("central_resize_tip");
 
-        let resize_handle = div()
-            .id(SharedString::from(format!("central-resize-{id}")))
-            .absolute()
-            .bottom(px(3.))
-            .right(px(3.))
-            .size(px(18.))
-            .rounded(px(4.))
-            .cursor_nwse_resize()
-            .hover(|s| s.bg(theme::accent().opacity(0.18)))
-            .flex()
-            .items_end()
-            .justify_end()
-            .p(px(3.))
-            .tooltip(move |w, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(resize_tip.clone()).build(w, cx)
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.start_central_resize(
-                        resize_id.clone(),
-                        event.position,
-                        start_span,
-                        col_pitch,
-                        row_pitch,
-                        max_cols,
-                        cx,
-                    );
-                }),
-            )
-            .child(
-                // Dois marcadores discretos em degrau para sinalizar a alça de redimensionamento do canto.
-                div()
-                    .relative()
-                    .size(px(9.))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.))
-                            .right(px(0.))
-                            .w(px(7.))
-                            .h(px(1.5))
-                            .bg(if is_resizing { theme::accent() } else { theme::faint() }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(0.))
-                            .right(px(0.))
-                            .w(px(1.5))
-                            .h(px(7.))
-                            .bg(if is_resizing { theme::accent() } else { theme::faint() }),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(3.5))
-                            .right(px(3.5))
-                            .size(px(2.))
-                            .rounded_full()
-                            .bg(if is_resizing { theme::accent() } else { theme::faint() }),
-                    ),
-            );
+        let resize_handle = bento_supported.then(|| {
+            div()
+                .id(SharedString::from(format!("central-resize-{id}")))
+                .absolute()
+                .bottom(px(3.))
+                .right(px(3.))
+                .size(px(18.))
+                .rounded(px(4.))
+                .cursor_nwse_resize()
+                .hover(|s| s.bg(theme::accent().opacity(0.18)))
+                .flex()
+                .items_end()
+                .justify_end()
+                .p(px(3.))
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(resize_tip.clone()).build(w, cx)
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.start_central_resize(
+                            resize_id.clone(),
+                            event.position,
+                            start_span,
+                            col_pitch,
+                            row_pitch,
+                            max_cols,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    // Dois marcadores discretos em degrau para sinalizar a alça de redimensionamento do canto.
+                    div()
+                        .relative()
+                        .size(px(9.))
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(0.))
+                                .right(px(0.))
+                                .w(px(7.))
+                                .h(px(1.5))
+                                .bg(if is_resizing { theme::accent() } else { theme::faint() }),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(0.))
+                                .right(px(0.))
+                                .w(px(1.5))
+                                .h(px(7.))
+                                .bg(if is_resizing { theme::accent() } else { theme::faint() }),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom(px(3.5))
+                                .right(px(3.5))
+                                .size(px(2.))
+                                .rounded_full()
+                                .bg(if is_resizing { theme::accent() } else { theme::faint() }),
+                        ),
+                )
+        });
 
         div()
             .id(SharedString::from(format!("central-slot-{id}")))
@@ -1774,7 +1975,7 @@ impl Hangar {
             }))
             .on_drop(cx.listener(move |this, drag: &CentralCardDrag, _, cx| {
                 cx.stop_propagation();
-                this.drop_central_widget(&drag.id, &drop_id, cx);
+                this.drop_central_widget(&drag.id, &drop_id, &visible_ids, max_cols, cx);
             }))
             .child(content)
             .when(is_resizing, |el| {
@@ -1794,7 +1995,7 @@ impl Hangar {
                         .child(format!("{}×{}", card.col_span, card.row_span)),
                 )
             })
-            .child(resize_handle)
+            .children(resize_handle)
             .into_any_element()
     }
 
@@ -2243,7 +2444,7 @@ impl Hangar {
     fn render_central_catalog(
         &self,
         widgets: CentralWidgets,
-        max_cols: usize,
+        bento_supported: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let plugin_snaps = self.central.remote_last_ok.as_ref().map(|r| r.widgets.as_slice()).unwrap_or(&[]);
@@ -2343,34 +2544,36 @@ impl Hangar {
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
-                                    .child(
-                                        hud_button(SharedString::from(format!("central-w-dec-{id}")), Some(IconName::Minus), None, false, true)
-                                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(w_tip.clone()).build(w, cx))
-                                            .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_w_dec, -1, 0, max_cols, cx))),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(theme::MONO)
-                                            .text_size(px(10.))
-                                            .text_color(theme::muted())
-                                            .px(px(3.))
-                                            .child(format!("{}×{}", span.cols, span.rows)),
-                                    )
-                                    .child(
-                                        hud_button(SharedString::from(format!("central-w-inc-{id}")), Some(IconName::Plus), None, false, true)
-                                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(w_tip2.clone()).build(w, cx))
-                                            .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_w_inc, 1, 0, max_cols, cx))),
-                                    )
-                                    .child(
-                                        hud_button(SharedString::from(format!("central-h-dec-{id}")), None, Some("−H".into()), false, true)
-                                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(h_tip.clone()).build(w, cx))
-                                            .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_h_dec, 0, -1, max_cols, cx))),
-                                    )
-                                    .child(
-                                        hud_button(SharedString::from(format!("central-h-inc-{id}")), None, Some("+H".into()), false, true)
-                                            .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(h_tip2.clone()).build(w, cx))
-                                            .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_h_inc, 0, 1, max_cols, cx))),
-                                    )
+                                    .when(bento_supported, |el| {
+                                        el.child(
+                                            hud_button(SharedString::from(format!("central-w-dec-{id}")), Some(IconName::Minus), None, false, true)
+                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(w_tip.clone()).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_w_dec, -1, 0, cx))),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(theme::MONO)
+                                                .text_size(px(10.))
+                                                .text_color(theme::muted())
+                                                .px(px(3.))
+                                                .child(format!("{}×{}", span.cols, span.rows)),
+                                        )
+                                        .child(
+                                            hud_button(SharedString::from(format!("central-w-inc-{id}")), Some(IconName::Plus), None, false, true)
+                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(w_tip2.clone()).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_w_inc, 1, 0, cx))),
+                                        )
+                                        .child(
+                                            hud_button(SharedString::from(format!("central-h-dec-{id}")), None, Some("−H".into()), false, true)
+                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(h_tip.clone()).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_h_dec, 0, -1, cx))),
+                                        )
+                                        .child(
+                                            hud_button(SharedString::from(format!("central-h-inc-{id}")), None, Some("+H".into()), false, true)
+                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(h_tip2.clone()).build(w, cx))
+                                                .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_h_inc, 0, 1, cx))),
+                                        )
+                                    })
                                     .when(idx > 0, |el| {
                                         el.child(
                                             hud_button(SharedString::from(format!("central-up-{id}")), Some(IconName::ChevronUp), None, false, true)

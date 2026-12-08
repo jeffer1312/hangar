@@ -962,6 +962,8 @@ impl Updater {
 
     pub fn server_outdated(&self) -> bool { outdated(self.active_api) }
 
+    pub fn active_api(&self) -> Option<u32> { self.active_api }
+
     /// Versão do servidor ativo e a deste app, para a explicação do aviso.
     pub fn outdated_versions(&self) -> (String, String) {
         let running = self.active_state.as_ref().and_then(|s| s["versao_legivel"]["backend"].as_str()).unwrap_or("?").to_owned();

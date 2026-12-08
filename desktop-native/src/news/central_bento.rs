@@ -7,12 +7,105 @@ use gpui_kit::*;
 use std::time::Instant;
 
 const CYCLE: f32 = 5.4;
+const COMPACT_BELOW: f32 = 260.;
 
 pub fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
-    let t = started.elapsed().as_secs_f32() % CYCLE;
-    let step = if t < 1.8 { 0usize } else if t < 3.6 { 1 } else { 2 };
-    let next = match step { 0 => 1.8 - t, 1 => 3.6 - t, _ => CYCLE - t };
-    super::repaint_in(next.max(0.05), window, cx);
+    let reduced = cx.reduce_motion();
+    let step = if reduced {
+        1
+    } else {
+        let t = started.elapsed().as_secs_f32() % CYCLE;
+        let step = if t < 1.8 { 0usize } else if t < 3.6 { 1 } else { 2 };
+        let next = match step { 0 => 1.8 - t, 1 => 3.6 - t, _ => CYCLE - t };
+        super::repaint_in(next.max(0.05), window, cx);
+        step
+    };
+
+    if width < px(COMPACT_BELOW) {
+        let pill = |accent: bool, h: f32| {
+            div()
+                .w_full()
+                .h(px(h))
+                .rounded(px(4.))
+                .bg(theme::boxed())
+                .border_1()
+                .border_color(if accent { theme::accent().opacity(0.6) } else { theme::border() })
+                .p(px(4.))
+                .child(
+                    div()
+                        .h(px(3.))
+                        .w(relative(0.55))
+                        .rounded_full()
+                        .bg(if accent { theme::accent() } else { theme::border_strong() }),
+                )
+        };
+        let mini_stage = match step {
+            0 => div()
+                .flex_1()
+                .flex()
+                .gap(px(4.))
+                .child(div().flex_1().child(pill(true, 44.)))
+                .child(div().flex_1().child(pill(false, 44.)))
+                .child(div().flex_1().child(pill(false, 44.)))
+                .into_any_element(),
+            1 => div()
+                .flex_1()
+                .flex()
+                .gap(px(4.))
+                .child(div().flex_1().child(pill(true, 44.)))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(pill(false, 20.))
+                        .child(pill(false, 20.)),
+                )
+                .into_any_element(),
+            _ => div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(pill(true, 18.))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .child(div().flex_1().child(pill(false, 22.)))
+                        .child(div().flex_1().child(pill(false, 22.))),
+                )
+                .into_any_element(),
+        };
+        return div()
+            .id("news-central-bento")
+            .w(width)
+            .h(px(74.))
+            .p(px(8.))
+            .rounded(px(8.))
+            .bg(theme::inset())
+            .border_1()
+            .border_color(theme::border())
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .children([0usize, 1, 2].into_iter().map(|i| {
+                        div()
+                            .h(px(4.))
+                            .w(px(if i == step { 18. } else { 10. }))
+                            .rounded_full()
+                            .bg(if i == step { theme::accent() } else { theme::border_strong() })
+                    })),
+            )
+            .child(mini_stage)
+            .into_any_element();
+    }
 
     let profile_bar = div()
         .flex()
