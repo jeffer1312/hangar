@@ -10,7 +10,7 @@ PairSheet (conversa do par + contrato compartilhado `grupo-<gid>.md` + split vie
 contrato fica na máquina dona; de outra máquina, `hangar-send --contrato` ou a tool MCP `contract`.
 
 **Par noutro modelo:** `--engine <motor>` faz a sessão nova nascer num motor de
-`~/.claude/engines.json` (ver "Model engines" nas convenções). Vale pra parear uma sessão Claude com
+`~/.claude/engines.json` (ver ["Model engines"](decisoes/harnesses.md#model-engines)). Vale pra parear uma sessão Claude com
 uma Kimi/GPT no mesmo trabalho: o par continua no MESMO `~/.claude` — skills, hooks, contrato
 compartilhado, PairSheet, tudo igual —, só o motor difere, e o consumo vai pra conta do provedor.
 O flag só repassa `engine` pro `POST /api/sessions`, então motor inexistente volta `400 motor

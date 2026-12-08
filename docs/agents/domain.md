@@ -16,8 +16,9 @@ armadilhas medidas vivem em:
 - **`docs/polish-backlog.md`** — dívida conhecida e o motivo de ela ainda não ter sido paga.
 - **`docs/superpowers/specs/`** — research por assunto, com `arquivo:linha`.
 
-Não há `docs/adr/`. Uma decisão nova de arquitetura entra como regra em "Regras vigentes" da área (no
-`AGENTS.md` só quando todo trabalho precisa dela), no mesmo formato das que já estão lá: o que foi decidido, o que foi **medido**, e a data. Criar um segundo
+Não há `docs/adr/`. Uma decisão nova de arquitetura entra em duas partes: o que foi decidido, como regra em "Regras
+vigentes" da área (no `AGENTS.md` só quando todo trabalho precisa dela), e o que foi **medido**, com a
+data, na entrada de mesmo título do `docs/decisoes/`. Criar um segundo
 lugar de verdade é exatamente o defeito que este repo está tentando consertar.
 
 ## Use o vocabulário que já existe
