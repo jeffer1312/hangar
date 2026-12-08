@@ -228,17 +228,53 @@ pub struct DirectoryState {
     in_repo: bool,
 }
 
+fn has_git_discovery_env() -> bool {
+    crate::repo_layout::DISCOVERY_VARS
+        .iter()
+        .any(|k| std::env::var_os(k).is_some())
+}
+
+fn repo_prefix(cwd: &Path) -> Result<(bool, String)> {
+    if !has_git_discovery_env() {
+        match crate::repo_layout::layout(cwd) {
+            crate::repo_layout::Layout::NotRepo => return Ok((false, String::new())),
+            crate::repo_layout::Layout::Repo { toplevel, .. } => {
+                if let Ok(rel) = real(cwd).strip_prefix(&toplevel) {
+                    if rel.components().any(|c| c.as_os_str() == ".git") {
+                        return Ok((false, String::new()));
+                    }
+                    let mut prefix = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    return Ok((true, prefix));
+                }
+            }
+            crate::repo_layout::Layout::Unknown => {}
+        }
+    }
+    let in_repo = repository(cwd)?;
+    if !in_repo {
+        return Ok((false, String::new()));
+    }
+    let prefix = git::command(cwd, &["rev-parse", "--show-prefix"])
+        .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?
+        .stdout
+        .trim()
+        .to_owned();
+    Ok((true, prefix))
+}
+
 pub fn directory_state(cwd: &Path) -> Result<DirectoryState> {
     let mut marks = serde_json::Map::new();
     let mut nums = HashMap::new();
-    let in_repo = repository(cwd)?;
+    let (in_repo, prefix) = repo_prefix(cwd)?;
     if in_repo {
-        let prefix = git::command(cwd, &["rev-parse", "--show-prefix"])
-            .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?
-            .stdout
-            .trim()
-            .to_owned();
-        for item in git::changed(cwd)
+        for item in git::changed_strict(cwd)
             .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?
             .as_array()
             .unwrap()
@@ -258,27 +294,8 @@ pub fn directory_state(cwd: &Path) -> Result<DirectoryState> {
                             .to_string()
                     ),
                 );
-            }
-        }
-        let head = git::command(cwd, &["rev-parse", "--verify", "-q", "HEAD"])
-            .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?;
-        if head.code != 1 || !head.stderr.trim().is_empty() {
-            if head.code != 0 {
-                return Err(file_error(
-                    500,
-                    "erro_arq_lista_falhou",
-                    "não deu para consultar HEAD",
-                ));
-            }
-            let out = git::checked(
-                cwd,
-                &["-c", "core.quotePath=false", "diff", "--numstat", "HEAD"],
-                500,
-            )
-            .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?;
-            for (p, n) in git::numstat(&out.stdout) {
-                if let Some(p) = p.strip_prefix(&prefix) {
-                    nums.insert(p.to_owned(), n);
+                if let (Some(a), Some(r)) = (item["added"].as_u64(), item["removed"].as_u64()) {
+                    nums.insert(p.to_owned(), (a, r));
                 }
             }
         }

@@ -8,8 +8,11 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant, SystemTime},
 };
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(test)]
@@ -150,9 +153,35 @@ struct Cache {
 type CacheSlot = Arc<Mutex<Option<Cache>>>;
 static CACHE: LazyLock<Mutex<HashMap<(PathBuf, bool), CacheSlot>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Versão de HEAD, índice e refs da branch (local e remotas), por mtime: muda com commit, push,
-/// fetch e `git add`, não com edição de arquivo. `cwd` já resolvido (`real`).
-pub fn fingerprint(cwd: &Path) -> Option<Vec<u128>> {
+/// Geração monotônica incrementada em `invalidate()`: impede que uma leitura que estava em voo
+/// grave resultado anterior depois de uma mutação/invalidação.
+static CACHE_GEN: AtomicU64 = AtomicU64::new(0);
+
+type BaseResult = (Option<String>, Option<&'static str>);
+static BASE_CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, Vec<u128>, u64, BaseResult)>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static COMMIT_FILES_CACHE: LazyLock<Mutex<HashMap<(PathBuf, String), Value>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const ANTI_RACY_MARGIN: Duration = Duration::from_secs(2);
+const BASE_CACHE_TTL: Duration = Duration::from_secs(30);
+
+fn has_git_discovery_env() -> bool {
+    crate::repo_layout::DISCOVERY_VARS
+        .iter()
+        .any(|k| std::env::var_os(k).is_some())
+}
+
+fn fnv1a_bytes(bytes: &[u8]) -> u128 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    u128::from(hash)
+}
+
+fn resolve_gitdirs(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let mut dot = cwd.join(".git");
     if dot.is_file() {
         dot = cwd.join(
@@ -162,15 +191,56 @@ pub fn fingerprint(cwd: &Path) -> Option<Vec<u128>> {
                 .strip_prefix("gitdir: ")?,
         );
     }
+    if !dot.is_dir() {
+        return None;
+    }
     let common = std::fs::read_to_string(dot.join("commondir"))
         .map(|s| dot.join(s.trim()))
         .unwrap_or_else(|_| dot.clone());
+    Some((dot, common))
+}
+
+fn stamp_paths(paths: &[PathBuf], head_hash: u128, require_settled: bool) -> Option<Vec<u128>> {
+    let now = require_settled.then(SystemTime::now);
+    let mut out = Vec::with_capacity(paths.len() * 2 + 1);
+    out.push(head_hash);
+    for p in paths {
+        match std::fs::metadata(p) {
+            Ok(m) => {
+                let modified = m.modified().ok()?;
+                if let Some(now) = now {
+                    // Margem anti-racy-git: arquivo tocado recentemente demais não entra em cache longo.
+                    let age = now.duration_since(modified).ok()?;
+                    if age < ANTI_RACY_MARGIN {
+                        return None;
+                    }
+                }
+                let nanos = modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+                out.push(nanos);
+                out.push(u128::from(m.len()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                out.push(0);
+                out.push(0);
+            }
+            Err(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// Versão de HEAD, índice e refs da branch (local e remotas), por mtime e tamanho: muda com commit,
+/// push, fetch e `git add`, não com edição de arquivo. `cwd` já resolvido (`real`).
+pub fn fingerprint(cwd: &Path) -> Option<Vec<u128>> {
+    let (dot, common) = resolve_gitdirs(cwd)?;
     let head = std::fs::read_to_string(dot.join("HEAD")).ok()?;
     let mut paths = vec![
         dot.join("index"),
         dot.join("HEAD"),
+        dot.join("FETCH_HEAD"),
         common.join("packed-refs"),
         common.join("FETCH_HEAD"),
+        common.join("reftable").join("tables.list"),
     ];
     if let Some(target) = head.trim().strip_prefix("ref: ") {
         paths.push(common.join(target));
@@ -184,20 +254,49 @@ pub fn fingerprint(cwd: &Path) -> Option<Vec<u128>> {
             paths.extend(found);
         }
     }
-    paths
-        .iter()
-        .map(|p| match std::fs::metadata(p) {
-            Ok(m) => Some(
-                m.modified()
-                    .ok()?
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_nanos(),
-            ),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
-            Err(_) => None,
-        })
-        .collect()
+    stamp_paths(&paths, fnv1a_bytes(head.as_bytes()), false)
+}
+
+/// Carimbo das refs e da configuração de upstream (sem working tree nem índice), com margem anti-racy,
+/// usado para cachear `base(cwd)`.
+fn base_stamp(cwd: &Path) -> Option<Vec<u128>> {
+    let (dot, common) = resolve_gitdirs(cwd)?;
+    let head = std::fs::read_to_string(dot.join("HEAD")).ok()?;
+    let mut paths = vec![
+        dot.join("HEAD"),
+        dot.join("FETCH_HEAD"),
+        common.join("config"),
+        common.join("packed-refs"),
+        common.join("FETCH_HEAD"),
+        common.join("reftable").join("tables.list"),
+    ];
+    let branch = head.trim().strip_prefix("ref: ").and_then(|target| {
+        paths.push(common.join(target));
+        target.strip_prefix("refs/heads/")
+    });
+    for mainline in MAINLINES {
+        if let Some(rest) = mainline.strip_prefix("origin/") {
+            let path = common.join("refs").join("remotes").join("origin").join(rest);
+            if rest == "HEAD"
+                && let Ok(sym) = std::fs::read_to_string(&path)
+                && let Some(target) = sym.trim().strip_prefix("ref: ")
+            {
+                paths.push(common.join(target));
+            }
+            paths.push(path);
+        }
+    }
+    if let Ok(remotes) = std::fs::read_dir(common.join("refs").join("remotes")) {
+        let mut dirs: Vec<PathBuf> = remotes.flatten().map(|r| r.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        if let Some(branch) = branch {
+            for dir in &dirs {
+                paths.push(dir.join(branch));
+            }
+        }
+        paths.extend(dirs);
+    }
+    stamp_paths(&paths, fnv1a_bytes(head.as_bytes()), true)
 }
 pub fn summary(cwd: Option<&str>, diff: bool) -> Value {
     let Some(cwd) = cwd.filter(|c| Path::new(c).join(".git").exists()) else {
@@ -232,10 +331,11 @@ pub fn summary(cwd: Option<&str>, diff: bool) -> Value {
     {
         return c.value.clone();
     }
+    let generation = CACHE_GEN.load(Ordering::Acquire);
     let result = run(
         &cwd,
         if diff {
-            &["diff", "--numstat", "HEAD"]
+            &["-c", "diff.autoRefreshIndex=false", "diff", "--numstat", "HEAD"]
         } else {
             &["status", "--porcelain=v1", "--branch"]
         },
@@ -263,19 +363,27 @@ pub fn summary(cwd: Option<&str>, diff: bool) -> Value {
             cache.as_ref().map_or(Value::Null, |c| c.value.clone())
         }
     };
-    *cache = Some(Cache {
-        at: Instant::now(),
-        value: value.clone(),
-        ttl,
-        fingerprint: fingerprint(&cwd),
-    });
+    if CACHE_GEN.load(Ordering::Acquire) == generation {
+        *cache = Some(Cache {
+            at: Instant::now(),
+            value: value.clone(),
+            ttl,
+            fingerprint: fingerprint(&cwd),
+        });
+    }
     value
 }
 pub fn invalidate(cwd: &Path) {
+    let resolved = real(cwd);
+    CACHE_GEN.fetch_add(1, Ordering::AcqRel);
     CACHE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .retain(|(p, _), _| p != &real(cwd));
+        .retain(|(p, _), _| p != &resolved);
+    BASE_CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&resolved);
 }
 
 pub fn branches(cwd: &Path) -> Result<Value> {
@@ -926,7 +1034,7 @@ pub fn numstat(text: &str) -> HashMap<String, (u64, u64)> {
         })
         .collect()
 }
-pub fn changed(cwd: &Path) -> Result<Value> {
+fn status_porcelain(cwd: &Path) -> Result<Vec<(String, String, Option<String>)>> {
     let out = checked(
         cwd,
         &[
@@ -938,45 +1046,129 @@ pub fn changed(cwd: &Path) -> Result<Value> {
         ],
         409,
     )?;
-    let nums = command(
-        cwd,
-        &[
-            "-c",
-            "core.quotePath=false",
-            "diff",
-            "--numstat",
-            "--no-renames",
-            "HEAD",
-        ],
-    )
-    .ok()
-    .filter(|o| o.code == 0)
-    .map(|o| numstat(&o.stdout))
-    .unwrap_or_default();
     let mut fields = out.stdout.split('\0');
-    let mut list = Vec::new();
+    let mut entries = Vec::new();
     while let Some(field) = fields.next() {
         if field.len() < 4 {
             continue;
         }
         let code = &field[..2];
         let path = &field[3..];
-        if code.contains(['R', 'C']) {
-            fields.next();
+        let old = if code.contains(['R', 'C']) {
+            fields.next().map(str::to_owned)
+        } else {
+            None
+        };
+        entries.push((code.to_owned(), path.to_owned(), old));
+    }
+    Ok(entries)
+}
+
+pub fn changed(cwd: &Path) -> Result<Value> {
+    changed_with(cwd, false)
+}
+
+/// Como `changed`, mas a falha do `diff --numstat` vira erro em vez de lista sem contagem; repositório
+/// ainda sem commit não tem HEAD para comparar e segue sem contagem.
+pub fn changed_strict(cwd: &Path) -> Result<Value> {
+    changed_with(cwd, true)
+}
+
+fn changed_with(cwd: &Path, strict: bool) -> Result<Value> {
+    let entries = status_porcelain(cwd)?;
+    let has_tracked = entries.iter().any(|(code, _, _)| code != "??");
+    let nums = if has_tracked {
+        let out = command(
+            cwd,
+            &[
+                "-c",
+                "core.quotePath=false",
+                "-c",
+                "diff.autoRefreshIndex=false",
+                "diff",
+                "--numstat",
+                "--no-renames",
+                "HEAD",
+            ],
+        );
+        match out {
+            Ok(o) if o.code == 0 => numstat(&o.stdout),
+            _ if !strict => HashMap::new(),
+            Err(e) => return Err(e),
+            Ok(o) => {
+                let head = command(cwd, &["rev-parse", "--verify", "-q", "HEAD"])?;
+                if head.code != 1 || !head.stderr.trim().is_empty() {
+                    return Err(error(500, scrub(&o.reason("git diff falhou"))));
+                }
+                HashMap::new()
+            }
         }
-        let n = nums.get(path);
-        list.push(json!({"path":path,"code":code,"staged":!matches!(code.as_bytes()[0],b' '|b'?'),"added":n.map(|v|v.0),"removed":n.map(|v|v.1)}));
+    } else {
+        HashMap::new()
+    };
+    let mut list = Vec::with_capacity(entries.len());
+    for (code, path, _) in entries {
+        let n = nums.get(&path);
+        let staged = !matches!(code.as_bytes()[0], b' ' | b'?');
+        list.push(json!({"path":path,"code":code,"staged":staged,"added":n.map(|v|v.0),"removed":n.map(|v|v.1)}));
     }
     Ok(json!(list))
 }
+
 fn changed_item(cwd: &Path, path: &str) -> Result<Value> {
-    changed(cwd)?
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["path"] == path)
-        .cloned()
-        .ok_or_else(|| error(400, "arquivo não está na lista de alterados"))
+    let invalid_path = path.is_empty()
+        || path.contains('\0')
+        || path.ends_with('/')
+        || Path::new(path).components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        });
+    if invalid_path {
+        return Err(error(400, "arquivo não está na lista de alterados"));
+    }
+    // `status` retorna caminhos relativos ao toplevel; consultar no toplevel evita varrer o repo
+    // inteiro e garante casamento exato do pathspec mesmo quando `cwd` é subpasta.
+    let status_root = if !has_git_discovery_env()
+        && let crate::repo_layout::Layout::Repo { toplevel, .. } = crate::repo_layout::layout(cwd)
+    {
+        toplevel
+    } else {
+        cwd.to_path_buf()
+    };
+    let out = checked(
+        &status_root,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--",
+            path,
+        ],
+        409,
+    )?;
+    let mut fields = out.stdout.split('\0');
+    while let Some(field) = fields.next() {
+        if field.len() < 4 {
+            continue;
+        }
+        let code = &field[..2];
+        let entry_path = &field[3..];
+        if code.contains(['R', 'C']) {
+            fields.next();
+        }
+        if entry_path == path {
+            return Ok(json!({"path": path, "code": code}));
+        }
+    }
+    Err(error(400, "arquivo não está na lista de alterados"))
 }
 pub fn file_diff(cwd: &Path, path: &str) -> Result<Value> {
     let item = changed_item(cwd, path)?;
@@ -1019,6 +1211,21 @@ pub fn discard(cwd: &Path, path: &str) -> Result<Value> {
 }
 pub fn commit_files(cwd: &Path, revision: &str) -> Result<Value> {
     sha(revision)?;
+    let cache_key = if revision.len() == 40
+        && !has_git_discovery_env()
+        && let crate::repo_layout::Layout::Repo { common, .. } = crate::repo_layout::layout(cwd)
+        && !common.join("refs").join("replace").exists()
+        && !common.join("shallow").exists()
+    {
+        Some((common, revision.to_ascii_lowercase()))
+    } else {
+        None
+    };
+    if let Some(key) = cache_key.as_ref()
+        && let Some(hit) = COMMIT_FILES_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(key).cloned()
+    {
+        return Ok(hit);
+    }
     let out = checked(
         cwd,
         &[
@@ -1041,7 +1248,15 @@ pub fn commit_files(cwd: &Path, revision: &str) -> Result<Value> {
         }
         list.push(json!({"path":path,"code":code.chars().next().map(|c|c.to_string()).unwrap_or_default()}));
     }
-    Ok(json!(list))
+    let value = json!(list);
+    if let Some(key) = cache_key {
+        let mut cache = COMMIT_FILES_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(key, value.clone());
+    }
+    Ok(value)
 }
 pub fn commit_file_diff(cwd: &Path, revision: &str, path: &str) -> Result<Value> {
     if !commit_files(cwd, revision)?
@@ -1083,6 +1298,34 @@ pub fn commit_diff(cwd: &Path, revision: &str) -> Result<Value> {
     Ok(json!({"sha":revision,"diff":diff,"truncated":truncated}))
 }
 fn base(cwd: &Path) -> Result<(Option<String>, Option<&'static str>)> {
+    let resolved = real(cwd);
+    let generation = CACHE_GEN.load(Ordering::Acquire);
+    let stamp = (!has_git_discovery_env())
+        .then(|| base_stamp(&resolved))
+        .flatten();
+    if let Some(stamp) = stamp.as_ref()
+        && let Some((at, cached_stamp, cached_gen, result)) =
+            BASE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).get(&resolved).cloned()
+        && at.elapsed() < BASE_CACHE_TTL
+        && cached_gen == generation
+        && cached_stamp == *stamp
+    {
+        return Ok(result);
+    }
+    let result = compute_base(cwd)?;
+    if let Some(stamp) = stamp
+        && CACHE_GEN.load(Ordering::Acquire) == generation
+    {
+        let mut cache = BASE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 128 {
+            cache.clear();
+        }
+        cache.insert(resolved, (Instant::now(), stamp, generation, result.clone()));
+    }
+    Ok(result)
+}
+
+fn compute_base(cwd: &Path) -> Result<(Option<String>, Option<&'static str>)> {
     let head = command(cwd, &["rev-parse", "--verify", "-q", "HEAD"])?;
     if head.code != 0 {
         return Ok((None, Some("arq_motivo_sem_commit")));
@@ -1374,54 +1617,64 @@ pub fn containing(cwd: &Path, revision: &str) -> Result<Value> {
     Ok(json!({"local":local,"remote":remote}))
 }
 pub fn folder_status(cwd: &Path) -> Result<Value> {
-    let out = command(cwd, &["status", "--porcelain=v1", "--branch"])?;
+    let out = command(cwd, &["status", "--porcelain=v2", "--branch"])?;
     if out.code != 0 {
         if out.stderr.contains("not a git repository") {
             return Ok(json!({"repo":false}));
         }
         return Err(error(409, scrub(&out.reason("git status falhou"))));
     }
-    let mut v = parse_summary(&out.stdout);
-    if v.is_null() {
-        v = json!({"dirty":0,"ahead":null,"behind":null});
+    let mut current: Option<String> = None;
+    let mut upstream_name: Option<String> = None;
+    let mut ahead: Option<u64> = None;
+    let mut behind: Option<u64> = None;
+    let mut dirty: usize = 0;
+    for line in out.stdout.lines() {
+        if let Some(head) = line.strip_prefix("# branch.head ") {
+            current = (head != "(detached)").then(|| head.to_owned());
+        } else if let Some(up) = line.strip_prefix("# branch.upstream ") {
+            if !up.is_empty() {
+                upstream_name = Some(up.to_owned());
+            }
+        } else if let Some(ab) = line.strip_prefix("# branch.ab ") {
+            let mut parts = ab.split_whitespace();
+            ahead = parts.next().and_then(|s| s.strip_prefix('+')).and_then(|s| s.parse().ok());
+            behind = parts.next().and_then(|s| s.strip_prefix('-')).and_then(|s| s.parse().ok());
+        } else if !line.starts_with('#') && !line.is_empty() {
+            dirty += 1;
+        }
     }
-    let head = command(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])?;
-    let up = command(
-        cwd,
-        &[
-            "rev-parse",
-            "--abbrev-ref",
-            "--symbolic-full-name",
-            "@{upstream}",
-        ],
-    )?;
-    let top = command(cwd, &["rev-parse", "--show-toplevel"])?;
-    let fetch = command(cwd, &["rev-parse", "--git-path", "FETCH_HEAD"])?;
-    let last = cwd
-        .join(fetch.stdout.trim())
-        .metadata()
-        .ok()
+    // Só expõe `upstream` quando a ref remota existe de fato (`# branch.ab` presente),
+    // igual ao `git rev-parse --abbrev-ref @{upstream}` anterior.
+    let upstream = ahead.is_some().then_some(upstream_name).flatten();
+    let (toplevel, fetch_path) = if !has_git_discovery_env()
+        && let crate::repo_layout::Layout::Repo { toplevel, .. } = crate::repo_layout::layout(cwd)
+    {
+        let fetch = resolve_gitdirs(&toplevel).map(|(dot, _)| dot.join("FETCH_HEAD"));
+        (Some(toplevel), fetch)
+    } else {
+        let top = command(cwd, &["rev-parse", "--show-toplevel"])?;
+        let fetch = command(cwd, &["rev-parse", "--git-path", "FETCH_HEAD"])?;
+        (
+            (top.code == 0).then(|| real(Path::new(top.stdout.trim()))),
+            (fetch.code == 0).then(|| cwd.join(fetch.stdout.trim())),
+        )
+    };
+    let last = fetch_path
+        .and_then(|p| p.metadata().ok())
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|t| t.as_secs_f64());
-    v["repo"] = json!(true);
-    v["current"] = if head.code == 0 {
-        json!(head.stdout.trim())
-    } else {
-        Value::Null
-    };
-    v["upstream"] = if up.code == 0 {
-        json!(up.stdout.trim())
-    } else {
-        Value::Null
-    };
-    v["toplevel"] = if top.code == 0 {
-        json!(real(Path::new(top.stdout.trim())).to_string_lossy())
-    } else {
-        Value::Null
-    };
-    v["last_fetch"] = json!(last);
-    Ok(v)
+    Ok(json!({
+        "repo": true,
+        "dirty": dirty,
+        "ahead": ahead,
+        "behind": behind,
+        "current": current,
+        "upstream": upstream,
+        "toplevel": toplevel.map(|p| p.to_string_lossy().into_owned()),
+        "last_fetch": last,
+    }))
 }
 fn envelope(code: &str, msg: String, params: Value) -> crate::WorkspaceError {
     crate::WorkspaceError {
@@ -1558,12 +1811,10 @@ pub fn commit(
     if paths.is_empty() && !amend {
         return Err(error(400, "nenhum arquivo selecionado"));
     }
-    let snapshot = changed(cwd)?;
-    let valid = snapshot
-        .as_array()
-        .unwrap()
+    let entries = status_porcelain(cwd)?;
+    let valid = entries
         .iter()
-        .filter_map(|f| f["path"].as_str())
+        .map(|(_, p, _)| p.as_str())
         .collect::<HashSet<_>>();
     for path in paths {
         if !valid.contains(path.as_str()) {
@@ -1580,19 +1831,14 @@ pub fn commit(
         validate_ref(cwd, "heads", name)?;
         checked(cwd, &["switch", "-c", name], 409)?;
     }
-    let out = command(cwd, &["status", "--porcelain=v1", "-z"])?;
-    let mut fields = out.stdout.split('\0');
+    // Cópia e renomeação trazem a origem no campo seguinte; só a renomeação entra no commit.
     let mut extra = Vec::new();
-    while let Some(f) = fields.next() {
-        let (Some(code), Some(path)) = (f.get(..2), f.get(3..)) else {
-            continue;
-        };
-        // Cópia e renomeação trazem a origem no campo seguinte; só a renomeação entra no commit.
-        if code.contains(['R', 'C']) {
-            let old = fields.next().unwrap_or("");
-            if code.starts_with('R') && paths.iter().any(|p| p == path) {
-                extra.push(old.to_owned());
-            }
+    for (code, path, old) in &entries {
+        if code.starts_with('R')
+            && paths.iter().any(|p| p == path)
+            && let Some(old) = old
+        {
+            extra.push(old.clone());
         }
     }
     let mut args = vec!["--literal-pathspecs", "commit"];

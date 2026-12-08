@@ -1413,7 +1413,7 @@ async fn task3_f01_git_failures_keep_status_and_hide_stderr() {
     for args in [&["init","-q","-b","main"][..],&["config","user.name","Teste"],&["config","user.email","teste@example.invalid"],&["config","commit.gpgSign","false"]] {git(&root,args);}
     std::fs::write(root.join("tracked.txt"),"one\n").unwrap(); git(&root,&["add","tracked.txt"]); git(&root,&["commit","-qm","initial"]); std::fs::write(root.join("tracked.txt"),"changed\n").unwrap();
     let shim=bin.join("git");
-    std::fs::write(&shim,"#!/bin/sh\ncase \"$HANGAR_TASK3_FAIL_KIND:$*\" in\nnumstat:*--numstat*|head:*--verify*|search:*grep*|diff:*' diff '*) printf '/private/fixture: synthetic-secret\\n' >&2; exit 128;;\nhead-timeout:*--verify*) sleep 60; exit 128;;\nesac\nexec /usr/bin/git \"$@\"\n").unwrap();
+    std::fs::write(&shim,"#!/bin/sh\ncase \"$HANGAR_TASK3_FAIL_KIND:$*\" in\nnumstat:*--numstat*|head:*--numstat*|head:*--verify*|search:*grep*|diff:*' diff '*) printf '/private/fixture: synthetic-secret\\n' >&2; exit 128;;\nhead-timeout:*--numstat*) sleep 60; exit 128;;\nesac\nexec /usr/bin/git \"$@\"\n").unwrap();
     std::fs::set_permissions(&shim,std::fs::Permissions::from_mode(0o755)).unwrap();
     let path=std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
     for kind in ["numstat","head","search","diff","head-timeout"] {

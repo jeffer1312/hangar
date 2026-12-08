@@ -960,7 +960,12 @@ impl ListBridge {
                     // A pasta só chega aqui com refs/índice mudados ou pelo teto: o resumo guardado por 3 s é o de antes.
                     hangar_workspace::git::invalidate(Path::new(&dir));
                     let summary = hangar_workspace::git::summary(Some(&dir), false);
-                    let diff = hangar_workspace::git::summary(Some(&dir), true);
+                    // Repositório limpo dispensa o `git diff --numstat HEAD` extra a cada rodada.
+                    let diff = if summary.is_object() && summary["dirty"].as_u64() == Some(0) {
+                        serde_json::json!({"added": 0, "removed": 0})
+                    } else {
+                        hangar_workspace::git::summary(Some(&dir), true)
+                    };
                     // Sem `.git` o nulo é "não é repositório"; com ele, a consulta falhou.
                     let failed = (summary.is_null() || diff.is_null()) && Path::new(&dir).join(".git").exists();
                     let mut git = lock(&caches.git);
