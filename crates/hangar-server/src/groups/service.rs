@@ -140,7 +140,7 @@ impl GroupService {
     }
 
     /// O `PairDir` deste serviço, para quem grava sob o `locked` dele (grupo entre máquinas).
-    pub(super) fn dir(&self) -> Arc<PairDir> { self.dir.clone() }
+    pub(crate) fn dir(&self) -> Arc<PairDir> { self.dir.clone() }
 
     /// A pasta `.hangar-pair`, onde o Python também guarda `external_pairs.json`.
     pub fn pair_root(&self) -> &std::path::Path { self.dir.root() }

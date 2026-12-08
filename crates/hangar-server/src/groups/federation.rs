@@ -403,6 +403,39 @@ pub(super) async fn get_record(State(st): State<Arc<AppState>>, ConnectInfo(peer
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct UnsharedCheckBody {
+    sessions: Vec<String>,
+}
+
+/// `POST /api/groups/{gid}/unshared-check`: outra máquina do dono pergunta se as sessões locais do grupo
+/// estão livres de convite, convidado com login e par externo (nunca faz chamadas remotas recursivas).
+pub(super) async fn unshared_check(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let m = match Machine::take(st, peer, req).await { Ok(m) => m, Err(r) => return r };
+    let body = match m.body::<UnsharedCheckBody>() {
+        Ok(b) if !b.sessions.is_empty() && b.sessions.len() <= 64 && b.sessions.iter().all(|s| !s.trim().is_empty()) => b,
+        Ok(_) => return m.invalid(),
+        Err(r) => return r,
+    };
+    let (dir, me) = (m.groups.dir(), m.me());
+    if let Err(refused) = blocking(move || identity_ok(&dir, &me)).await.and_then(|r| r) {
+        return m.answer(Err(refused));
+    }
+    let result = match crate::mcp::shared_guard::verify_local_sessions_unshared(&m.st, &m.gid, &body.sessions).await {
+        Ok(crate::mcp::shared_guard::LocalSessionsCheck::Unshared { remote_members }) => {
+            Ok(json!({"unshared": true, "remote_members": remote_members}))
+        }
+        Ok(crate::mcp::shared_guard::LocalSessionsCheck::Shared) => {
+            Ok(json!({"unshared": false}))
+        }
+        Err(crate::mcp::shared_guard::LocalCheckError(why)) => {
+            Err(no(StatusCode::SERVICE_UNAVAILABLE, "erro_grupo_indisponivel", &why, json!({})))
+        }
+    };
+    m.answer(result)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PushBody {
     pub protocol: u32,
     pub owner: String,
@@ -1498,7 +1531,7 @@ pub fn spawn(st: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
 pub fn forwarded_route(method: &axum::http::Method, path: &str) -> bool {
     let groups = path.strip_prefix("/api/groups/").is_some_and(|rest| match rest.split_once('/') {
         None => !rest.is_empty(),
-        Some((gid, tail)) => !gid.is_empty() && (tail == "ops" || super::fed_notice::owns_tail(tail)),
+        Some((gid, tail)) => !gid.is_empty() && (tail == "ops" || tail == "unshared-check" || super::fed_notice::owns_tail(tail)),
     });
     let session = *method == axum::http::Method::GET && path.strip_prefix("/api/sessions/").and_then(|r| r.strip_suffix("/group")).is_some_and(|n| !n.is_empty() && !n.contains('/'));
     groups || session
@@ -1517,10 +1550,11 @@ pub async fn serve_forwarded(st: Arc<AppState>, peer: SocketAddr, mut req: Reque
         if path.rsplit_once('/').is_some_and(|(_, tail)| super::fed_notice::owns_tail(tail)) {
             return super::fed_notice::serve_forwarded(state.0, peer, req).await;
         }
-        match (method, path.ends_with("/ops")) {
-            (axum::http::Method::POST, true) => ops(state, info, req).await,
-            (axum::http::Method::GET, false) => get_record(state, info, req).await,
-            (axum::http::Method::PUT, false) => put_record(state, info, req).await,
+        match (method, path.ends_with("/ops"), path.ends_with("/unshared-check")) {
+            (axum::http::Method::POST, true, false) => ops(state, info, req).await,
+            (axum::http::Method::POST, false, true) => unshared_check(state, info, req).await,
+            (axum::http::Method::GET, false, false) => get_record(state, info, req).await,
+            (axum::http::Method::PUT, false, false) => put_record(state, info, req).await,
             _ => reply(no(StatusCode::METHOD_NOT_ALLOWED, "erro_metodo_nao_permitido", "método não aceito nesta rota", json!({}))),
         }
     }).await

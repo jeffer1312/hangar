@@ -456,6 +456,23 @@ pub async fn guard(
 pub(crate) async fn admit(st: &Arc<AppState>, guest: Guest, token: String, mut request: Request) -> Result<Request, Response> {
     let path = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8_lossy().into_owned();
     let method = request.method().to_string();
+    if matches!(path.as_str(), "/api/fs/read" | "/api/fs/list" | "/api/fs/status") {
+        let mut response = (
+            StatusCode::FORBIDDEN,
+            [(header::CONTENT_TYPE, "application/json")],
+            serde_json::json!({
+                "detail": {
+                    "code": "erro_so_dono",
+                    "params": {},
+                    "msg": "só o dono pode usar a leitura remota"
+                }
+            })
+            .to_string(),
+        )
+            .into_response();
+        crate::routes::cors(request.headers(), response.headers_mut());
+        return Err(response);
+    }
     if !check(st, &guest, &method, &path).await {
         return Err(deny(request.headers()));
     }

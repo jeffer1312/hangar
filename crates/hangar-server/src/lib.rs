@@ -12,6 +12,7 @@ pub mod archive_list;
 pub mod artifacts;
 pub use hangar_core::auth;
 pub mod remote_browser;
+pub(crate) mod remote_fs;
 mod browser_host;
 pub mod config;
 pub mod config_sync;
