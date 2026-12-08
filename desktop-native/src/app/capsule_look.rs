@@ -573,7 +573,10 @@ impl Hangar {
             .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
 
-        let headline = capsule_headline(&summary, live);
+        let live_spinner_label = (live && is_last_group && !absorbed_live)
+            .then(|| super::live_activity_label(self.chat.state.label.as_deref()))
+            .flatten();
+        let headline = live_spinner_label.unwrap_or_else(|| capsule_headline(&summary, live));
         let meta_items = capsule_meta_items(&summary);
         let skip_first_meta = !live && summary.thoughts == 0 && !meta_items.is_empty();
         let shown_meta: Vec<String> = meta_items.into_iter().skip(usize::from(skip_first_meta)).collect();
@@ -583,6 +586,20 @@ impl Hangar {
             .then(|| self.brain_pulse_slot(panes::Area::Conversation, format!("capsule-brain-{row}"), 15.));
         let toggle_key = row.to_owned();
         let a11y_label = if shown_meta.is_empty() { headline.clone() } else { format!("{headline} · {}", shown_meta.join(" · ")) };
+        // Mostra o status vivo (ex.: `Newspapering…` ou `Pensando…`) no próprio cabeçalho, com a mesma altura de
+        // linha do título concluído: nunca adiciona nem remove passo sintético no pé da lista ao virar `idle`.
+        let headline_el: AnyElement = if live && !self.in_tab_preview {
+            self.accent_shimmer_slot(
+                panes::Area::Conversation,
+                format!("capsule-head-{row}"),
+                headline,
+                13.,
+                FontWeight::MEDIUM,
+            )
+        } else {
+            div().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text())
+                .child(headline).into_any_element()
+        };
 
         let clock_el: Option<AnyElement> = if live && !self.in_tab_preview {
             summary.first_ts.and_then(|start| {
@@ -607,16 +624,16 @@ impl Hangar {
             .w_full().h_auto().px(px(4.)).py(px(5.)).rounded(px(8.)).toggled(open)
             .accessibility_label(a11y_label)
             .child(div().w_full().flex().items_center().justify_between().gap(px(10.))
-                .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).flex_wrap()
+                .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).overflow_hidden()
                     .child(chrome::brain_badge(24., 15., pulse_slot))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(headline))
+                    .child(headline_el)
                     .children(shown_meta.into_iter().map(|item| {
-                        div().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(theme::muted())
+                        div().flex_shrink_0().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(theme::muted())
                             .child(div().opacity(0.45).child("·"))
                             .child(item)
                     }))
                     .when(summary.failed > 0 && !live, |el| {
-                        el.child(div().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
+                        el.child(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
                             .text_size(px(11.5)).text_color(theme::danger()).child(rows::failed_count(summary.failed)))
                     }))
                 .child(div().flex_none().flex().items_center().gap(px(8.))
@@ -727,15 +744,6 @@ impl Hangar {
             }
 
             let show_live_step = absorbed_live && matches!(filter, CapsuleFilter::All | CapsuleFilter::Thoughts);
-            // Quando o agente trabalha ao vivo sem stream de `live_thinking` (ex.: Antigravity CLI no terminal, que só
-            // grava o pensamento ao concluir), mostra no pé da lista o status atual com brilho passando.
-            let live_activity: Option<String> = (live && is_last_group && !show_live_step).then(|| {
-                let spinner = super::live_activity_label(self.chat.state.label.as_deref());
-                match filter {
-                    CapsuleFilter::All | CapsuleFilter::Thoughts => spinner.or_else(|| Some(tr("capsule_thinking_live"))),
-                    CapsuleFilter::Actions => spinner,
-                }
-            }).flatten();
             // Ações seguidas do mesmo tipo numa linha só: a que chega depois só muda a contagem e o alvo da linha.
             // Sem caixa com barra de rolagem na lista: exibe os passos mais recentes e expande/recolhe todos no clique.
             let kinds: Vec<Option<ActionKind>> = visible.iter().map(|t| action_kind(&self.chat.events[t.call])).collect();
@@ -745,7 +753,7 @@ impl Hangar {
             let show_all = self.expanded.contains(&expand_all_key);
             let shown_runs = if hidden > 0 && !show_all { &runs[hidden..] } else { &runs[..] };
             let shown_len = shown_runs.len();
-            let has_tail_live = show_live_step || live_activity.is_some();
+            let has_tail_live = show_live_step;
 
             let mut steps = div().id(SharedString::from(format!("capsule-list-{row}-{filter:?}")))
                 .pl(px(5.)).pr(px(4.)).pt(px(2.)).pb(px(4.))
@@ -824,20 +832,6 @@ impl Hangar {
                         ))
                         .child(div().absolute().inset_0().child(Scrollbar::vertical(&live_handle)
                             .id(SharedString::from(format!("capsule-live-step-sb-{row}"))).mode(ScrollbarMode::Scrolling))));
-                steps = steps.child(timeline_step(true, thought_node(), content));
-            } else if let Some(label) = live_activity {
-                let label_el = if self.in_tab_preview {
-                    div().min_w_0().truncate().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(label).into_any_element()
-                } else {
-                    self.accent_shimmer_slot(
-                        panes::Area::Conversation,
-                        format!("capsule-live-act-{row}"),
-                        label,
-                        12.8,
-                        FontWeight::MEDIUM,
-                    )
-                };
-                let content = div().flex_1().min_w_0().pt(px(2.)).child(label_el);
                 steps = steps.child(timeline_step(true, thought_node(), content));
             }
 

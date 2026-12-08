@@ -53,11 +53,15 @@ pub struct ReducerMemory {
     /// Última divergência (plugin, pane) já registrada: uma linha por divergência, não por rodada.
     #[serde(skip)]
     pub divergence: Option<(String, String)>,
+    /// Spinner `…` observado avançando neste turno: evita que um quadro repetido por aliasing do poll
+    /// (~200 ms) deixe um marcador/plugin `idle` antigo derrubar o estado por uma rodada.
+    #[serde(skip)]
+    pub animated: bool,
 }
 
 impl Default for ReducerMemory {
     fn default() -> Self {
-        Self { prev_spinner: None, frozen: 0, no_spinner: 0, held_state: "idle".into(), held_label: None, divergence: None }
+        Self { prev_spinner: None, frozen: 0, no_spinner: 0, held_state: "idle".into(), held_label: None, divergence: None, animated: false }
     }
 }
 
@@ -351,9 +355,21 @@ fn unnumbered_menu(lines: &[&str]) -> Option<TerminalQuestion> {
 }
 
 /// A caixa de mensagem logo abaixo: a régua e, em seguida, a linha do `❯` (ou do `!` no modo de comando).
-/// Régua solta numa resposta não conta. A faixa dos mods, quando começa por um título de painel, fica entre as duas.
+/// Régua solta numa resposta não conta. Entre o spinner e a régua podem aparecer a dica (`⎿ Tip: …`,
+/// inclusive quebrada em continuações recuadas) e a faixa dos mods.
 fn composer_below(lines: &[&str]) -> bool {
     let mut rest = lines.iter().filter(|l| !trim(l).is_empty()).peekable();
+    while rest.peek().is_some_and(|l| left(l).starts_with('⎿')) {
+        rest.next();
+        while rest.peek().is_some_and(|l| {
+            l.starts_with([' ', '\t'])
+                && !P.rule.is_match(l)
+                && !mods_band_title(l)
+                && !trim(l).starts_with(['●', '❯', '!', '▸', '▾', '⎿'])
+        }) {
+            rest.next();
+        }
+    }
     if rest.peek().is_some_and(|l| mods_band_title(l)) {
         while rest.peek().is_some_and(|l| !P.rule.is_match(l)) { rest.next(); }
     }
@@ -1452,17 +1468,24 @@ pub fn reduce_analysis(mut analysis: PaneAnalysis, mut memory: ReducerMemory, fa
     }
     let mut animating = false;
     if analysis.state == "awaiting_input" {
-        memory.prev_spinner = None; memory.frozen = 0; memory.no_spinner = 0;
+        memory.prev_spinner = None; memory.frozen = 0; memory.no_spinner = 0; memory.animated = false;
     } else if let Some(spinner) = &analysis.spinner {
         memory.no_spinner = 0;
-        animating = memory.prev_spinner.as_ref().is_some_and(|s| s != spinner) && spinner.contains('…');
+        let has_ellipsis = spinner.contains('…');
+        let changed = memory.prev_spinner.as_ref().is_some_and(|s| s != spinner) && has_ellipsis;
         memory.frozen = if memory.prev_spinner.as_ref() == Some(spinner) { memory.frozen.saturating_add(1) } else { 0 };
         memory.prev_spinner = Some(spinner.clone());
+        if changed {
+            memory.animated = true;
+        } else if !has_ellipsis || memory.frozen >= STALE_LIMIT {
+            memory.animated = false;
+        }
+        animating = memory.animated;
         if memory.frozen >= STALE_LIMIT { analysis.state = "idle".into(); analysis.label = None; }
         else { analysis.state = "working".into(); }
     } else {
         memory.no_spinner = memory.no_spinner.saturating_add(1);
-        memory.prev_spinner = None; memory.frozen = 0;
+        memory.prev_spinner = None; memory.frozen = 0; memory.animated = false;
         if memory.held_state == "working" && memory.no_spinner < IDLE_DEBOUNCE {
             analysis.state = "working".into(); analysis.label = memory.held_label.clone();
         }
@@ -1483,7 +1506,7 @@ pub fn reduce_analysis(mut analysis: PaneAnalysis, mut memory: ReducerMemory, fa
                 memory.divergence = seen;
                 analysis.state = plugin;
                 if analysis.state == "idle" { analysis.label = None; }
-                memory.prev_spinner = None; memory.frozen = 0; memory.no_spinner = 0;
+                memory.prev_spinner = None; memory.frozen = 0; memory.no_spinner = 0; memory.animated = false;
             }
         }
     }
@@ -1752,6 +1775,63 @@ mod tests {
   ↓ 1 more
 ";
         assert!(super::background_agents_listed(scrolled), "painel rolado com ↑/↓ N more continua indicando agentes de fundo");
+    }
+
+    #[test]
+    fn ascii_spinner_above_tip_and_mods_band_stays_working() {
+        let pane = concat!(
+            "● Resposta anterior.\n\n",
+            "* Newspapering… (2h 36m 11s · ↓ 15.2k tokens)\n",
+            "  ⎿  Tip: Use /feedback to report a bug or share an idea\n",
+            "     continuação recuada da dica\n",
+            "● ▾ Terminar PM-20682 (Peças comuns no kit)   5/18 passos [-]\n",
+            "  ━━━━━━ 28%\n",
+            "▸ PM-20682 · Pipeline node 3/3\n\n",
+            "──────────────────────────────\n",
+            "❯ \n",
+            "──────────────────────────────\n",
+        );
+        let analysis = super::analyze(pane);
+        assert_eq!(analysis.state, "working");
+        assert_eq!(analysis.spinner.as_deref(), Some("* Newspapering… (2h 36m 11s · ↓ 15.2k tokens)"));
+
+        // Lista Markdown comum com `*` acima do composer não pode virar spinner.
+        let bullet = "● Lista:\n* item comum\n  ⎿  detalhe\n──────────────────────────────\n❯ \n──────────────────────────────\n";
+        let bullet_analysis = super::analyze(bullet);
+        assert_eq!(bullet_analysis.state, "idle");
+        assert!(bullet_analysis.spinner.is_none());
+    }
+
+    #[test]
+    fn animating_spinner_survives_single_repeated_frame_against_stale_idle_marker() {
+        let frame = |spinner: &str| format!(
+            "● Resposta anterior.\n\n{spinner}\n  ⎿  Tip: Use /feedback\n● ▾ Painel [-]\n──────────────────────────────\n❯ \n──────────────────────────────\n"
+        );
+        let stale_hook = || super::ReducerFacts { hook_state: Some("idle".into()), ..Default::default() };
+        let stale_plugin = || super::ReducerFacts { plugin_state: Some("idle".into()), ..Default::default() };
+
+        let mut mem = super::ReducerMemory::default();
+        // Ciclo real com glifo ASCII `*` e uma repetição de `·` por aliasing de 200 ms.
+        let frames = [
+            "✢ Newspapering… (2h 36m 11s · ↓ 15.2k tokens)",
+            "* Newspapering… (2h 36m 11s · ↓ 15.2k tokens)",
+            "✻ Newspapering… (2h 36m 11s · ↓ 15.2k tokens)",
+            "· Newspapering… (2h 36m 13s · ↓ 15.3k tokens)",
+            "· Newspapering… (2h 36m 13s · ↓ 15.3k tokens)",
+            "✢ Newspapering… (2h 36m 13s · ↓ 15.3k tokens)",
+        ];
+        for (i, sp) in frames.iter().enumerate() {
+            let facts = if i == 0 { Default::default() } else if i % 2 == 0 { stale_plugin() } else { stale_hook() };
+            let r = super::reduce(&frame(sp), mem, facts);
+            assert_eq!(r.analysis.state, "working", "quadro {i} ({sp}) não pode piscar para idle");
+            mem = r.memory;
+        }
+        // Quando congela por `STALE_LIMIT` rodadas iguais, cede para `idle`.
+        for _ in 0..super::STALE_LIMIT {
+            let r = super::reduce(&frame("✢ Newspapering… (2h 36m 13s · ↓ 15.3k tokens)"), mem, stale_hook());
+            mem = r.memory;
+        }
+        assert_eq!(mem.held_state, "idle");
     }
 
 }

@@ -3887,9 +3887,18 @@ impl Hangar {
                 let finished = self.chat.state.state == "working" && state.state != "working";
                 let resumed = self.chat.state.state == "awaiting_input" && state.state == "working";
                 let turned = (self.chat.state.state == "working") != (state.state == "working");
-                // A duração sai do começo antes de ele ser zerado: é ela que a linha final mostra.
-                if finished { self.chat.turn_done = Some(turn_done_text(self.turn_start(), received_at)); }
-                else if state.state == "working" { self.chat.turn_done = None; }
+                // A duração sai do começo antes de ele ser zerado: é ela que a linha final mostra quando a linha
+                // de trabalhando estava na conversa (ou quando há `turn_note` excepcional, como hook que parou o turno);
+                // quando estava absorvida pela barra única do rodapé, omiti-la evita injetar 38 px ao fim do turno.
+                let has_turn_note = state.turn_note.as_deref().is_some_and(|n| !n.is_empty());
+                if finished {
+                    self.chat.turn_done = (!self.working_in_footer_bar() || has_turn_note)
+                        .then(|| turn_done_text(self.turn_start(), received_at));
+                } else if state.state == "working" {
+                    self.chat.turn_done = None;
+                }
+                let live_label_changed = live_activity_label(self.chat.state.label.as_deref())
+                    != live_activity_label(state.label.as_deref());
                 // Estado vazio é a conversa recém-aberta: o turno já corria, e quem conta é o último envio.
                 if turned { self.turn_seen = (state.state == "working" && !self.chat.state.state.is_empty()).then_some(received_at); }
                 if state.state == "working" { self.sent_until = None; }
@@ -3920,6 +3929,9 @@ impl Hangar {
                     self.restart_subagent_count(cx);
                 } else {
                     self.sync_working_row(cx);
+                    if live_label_changed && self.chat.state.state == "working" {
+                        self.redraw(panes::Area::Conversation, cx);
+                    }
                 }
                 self.sync_activity(cx);
                 if finished { self.discover_plan(); }
@@ -6003,11 +6015,13 @@ impl Hangar {
     }
 
     /// A linha de trabalhando fica sob a última linha quando não absorvida pela barra única do rodapé,
-    /// e também durante o envio e no resumo de turno encerrado.
+    /// durante o envio e no resumo de turno encerrado (omitido quando a barra do rodapé está em cena,
+    /// salvo se houver aviso excepcional em `turn_note`).
     fn working_row_shown(&self) -> bool {
+        let has_turn_note = self.chat.state.turn_note.as_deref().is_some_and(|n| !n.is_empty());
         (self.chat.state.state == "working" && !self.working_in_footer_bar())
             || self.sending_shown()
-            || self.chat.turn_done.is_some()
+            || (self.chat.turn_done.is_some() && (!self.footer_bar_shown() || has_turn_note))
     }
 
     /// Envio pendente, ou entregue há pouco e ainda sem o turno: sem esta ponte a linha sairia e voltaria no meio.
