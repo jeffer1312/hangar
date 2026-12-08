@@ -785,17 +785,6 @@ pub fn tab_scroll_target(seen: Option<&str>, ids: &[String], active: Option<&str
     }
 }
 
-fn frame() -> Div {
-    div().px(px(12.)).py(px(8.)).rounded(px(12.)).border_1().border_color(theme::border()).bg(theme::boxed())
-        .font_family(theme::ui_font()).text_size(px(12.5)).line_height(px(18.)).text_color(theme::text())
-}
-
-pub fn band(tree: &Value, view: &View, max_height: f32, promote_tasks: bool) -> Option<AnyElement> {
-    let inner = band_content(tree, view, promote_tasks)?;
-    Some(frame().id("plg-band").w_full().mb(px(4.)).min_h_0().flex_shrink(1.).max_h(px(max_height)).overflow_x_hidden().overflow_y_scroll()
-        .child(inner).into_any_element())
-}
-
 /// Conteúdo interno da faixa `above-prompt` sem a moldura externa, para embutir na barra única do rodapé.
 pub fn band_content(tree: &Value, view: &View, promote_tasks: bool) -> Option<AnyElement> {
     let cleaned = shown_band(tree, promote_tasks, &view.replaced_strips)?;

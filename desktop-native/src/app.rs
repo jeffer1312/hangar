@@ -3887,9 +3887,11 @@ impl Hangar {
                 let finished = self.chat.state.state == "working" && state.state != "working";
                 let resumed = self.chat.state.state == "awaiting_input" && state.state == "working";
                 let turned = (self.chat.state.state == "working") != (state.state == "working");
-                // A duração sai do começo antes de ele ser zerado: é ela que a linha final mostra.
-                if finished { self.chat.turn_done = Some(turn_done_text(self.turn_start(), received_at)); }
-                else if state.state == "working" { self.chat.turn_done = None; }
+                // A duração sai do começo antes de ele ser zerado; a decisão de exibir ou omitir o resumo é fixada
+                // logo após `update_state`, já com a visibilidade real da barra de rodapé no estado encerrado.
+                let finished_text = finished.then(|| turn_done_text(self.turn_start(), received_at));
+                let live_label_changed = live_activity_label(self.chat.state.label.as_deref())
+                    != live_activity_label(state.label.as_deref());
                 // Estado vazio é a conversa recém-aberta: o turno já corria, e quem conta é o último envio.
                 if turned { self.turn_seen = (state.state == "working" && !self.chat.state.state.is_empty()).then_some(received_at); }
                 if state.state == "working" { self.sent_until = None; }
@@ -3906,6 +3908,21 @@ impl Hangar {
                 // Página pendente só aparece num turno: entrar ou sair dele refaz as linhas.
                 let pages_turned = !self.chat.pending_pages.is_empty() && self.chat.in_turn() != matches!(state.state.as_str(), "working" | "awaiting_input");
                 self.chat.update_state(state);
+                if let Some(text) = finished_text {
+                    self.chat.turn_done = Some(text);
+                    let events_pending = self.chat.peek_unsynced() < self.chat.events.len()
+                        || self.chat.events.len() != self.conversation.cursor();
+                    if native_changed || pages_turned || stalled_changed || events_pending {
+                        self.chat.turn_done_pending_latch = true;
+                    } else {
+                        self.chat.turn_done_suppressed = self.footer_bar_shown();
+                        self.chat.turn_done_pending_latch = false;
+                    }
+                } else if self.chat.state.state == "working" {
+                    self.chat.turn_done = None;
+                    self.chat.turn_done_suppressed = false;
+                    self.chat.turn_done_pending_latch = false;
+                }
                 if pages_turned && !native_changed && !stalled_changed { self.sync_rows(cx); self.redraw(panes::Area::Conversation, cx); }
                 if native_changed { self.sync_codex_subagents(cx); self.sync_rows(cx); }
                 if stalled_changed {
@@ -3920,6 +3937,9 @@ impl Hangar {
                     self.restart_subagent_count(cx);
                 } else {
                     self.sync_working_row(cx);
+                    if live_label_changed && self.chat.state.state == "working" {
+                        self.redraw(panes::Area::Conversation, cx);
+                    }
                 }
                 self.sync_activity(cx);
                 if finished { self.discover_plan(); }
@@ -5398,6 +5418,10 @@ impl Hangar {
         } else if had_activity != self.has_activity() {
             self.redraw(panes::Area::Side, cx);
         }
+        if self.chat.turn_done_pending_latch {
+            self.chat.turn_done_suppressed = self.footer_bar_shown();
+            self.chat.turn_done_pending_latch = false;
+        }
         self.orq_days = if self.selected.as_ref().is_some_and(SessionInfo::orq) { orq_timeline::day_starts(self.chat.events.iter().filter(|event| event.orq.is_some())) } else { HashSet::new() };
         api::open_trace(|| format!("sync_rows built {} items, {} rows unchanged", self.conversation.items.len(), delta.from));
         self.sync_row_ids(Some(delta), cx);
@@ -6003,11 +6027,14 @@ impl Hangar {
     }
 
     /// A linha de trabalhando fica sob a última linha quando não absorvida pela barra única do rodapé,
-    /// e também durante o envio e no resumo de turno encerrado.
+    /// durante o envio e no resumo de turno encerrado (omitido quando o rodapé já absorveu o fim daquele turno,
+    /// salvo se houver aviso excepcional em `turn_note`).
     fn working_row_shown(&self) -> bool {
+        let has_turn_note = self.chat.state.turn_note.as_deref().is_some_and(|n| !n.is_empty());
         (self.chat.state.state == "working" && !self.working_in_footer_bar())
             || self.sending_shown()
-            || self.chat.turn_done.is_some()
+            || (self.chat.turn_done.is_some()
+                && (!(self.chat.turn_done_suppressed || self.chat.turn_done_pending_latch) || has_turn_note))
     }
 
     /// Envio pendente, ou entregue há pouco e ainda sem o turno: sem esta ponte a linha sairia e voltaria no meio.
