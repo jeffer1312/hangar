@@ -1441,7 +1441,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de "Script". Ver [Code Mode](#code-mode-do-claude-code-script-entrega-e-página-20112026).
 - **Todo Claude com terminal nasce com `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`.** O `claude::pane`
   (`session_open/claude.rs`) põe a variável no `-e` do pane, e por ele passam a conversa nova, a
-  reabertura, a troca de conta, a restauração pelo spec e o `hangar-server open`. Sem ela, retomar
+  reabertura, a troca de conta, a restauração pelo spec e o `hangar-server open`; o relançamento por
+  receita (`claude_relaunch::Recipe::launch`) a acrescenta ao ambiente copiado do processo de antes. Ela
+  está em `NOT_INHERITED`: pane de outro agente não a herda do servidor tmux. Sem ela, retomar
   conversa criada noutra conta para na tela "This session belongs to another account" e a troca
   automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
   [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).

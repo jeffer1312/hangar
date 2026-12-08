@@ -11,10 +11,7 @@ use serde_json::{Map, Value, json};
 use super::terminal::{PaneSpec, TerminalEnv};
 use super::{Account, SessionSpec};
 
-pub use hangar_terminal_launch::CODE_MODE_ENV;
-
-/// Desliga a tela "This session belongs to another account" do Claude Code com terminal.
-pub const ACCOUNT_DIALOG_ENV: &str = "CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG";
+pub use hangar_terminal_launch::{ACCOUNT_DIALOG_ENV, CODE_MODE_ENV};
 
 /// A rota da conta ChatGPT fixa do motor no `hangar-engine` (`cliproxy.engine_env`).
 #[derive(Clone, Debug, PartialEq, Eq)]
