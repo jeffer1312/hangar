@@ -797,7 +797,7 @@ impl NewSession {
         self.model_pick = Some(picker(models, at, true, |this, id, window, cx| {
             this.scheduled_touch(&["model", "effort", "service_tier"]);
             this.model_choice_touched = true;
-            this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
+            this.wish = None; this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
             if !this.fast_available() { this.service_tier = None; }
             // Trocar de modelo pode tirar o nível escolhido da lista (só o Codex tem níveis por modelo).
             if !this.levels().contains(&this.effort) { this.effort.clear(); }
@@ -815,7 +815,7 @@ impl NewSession {
         let choices: Vec<ModelChoice> = std::iter::once(String::new()).chain(self.levels())
             .map(|n| ModelChoice { label: if n.is_empty() { tr("create_default") } else { n.clone() }, id: n, hint: String::new() }).collect();
         let at = Self::pick_at(&choices, &self.effort);
-        self.effort_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["effort"]); this.model_choice_touched = true; this.effort = id; }, window, cx));
+        self.effort_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["effort"]); this.model_choice_touched = true; this.wish = None; this.effort = id; }, window, cx));
     }
 
     /// O nome do modo no seletor. O "padrão" do Antigravity diz o modo que o servidor vai usar, quando é um modo dele.
@@ -939,7 +939,7 @@ impl NewSession {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 // O menu fica aberto: o raciocínio, ao lado, costuma ser a escolha seguinte.
                                 this.model_choice_touched = true;
-                                this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
+                                this.wish = None; this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
                                 if !this.fast_available() { this.service_tier = None; }
                                 if !this.levels().contains(&this.effort) { this.effort.clear(); }
                                 this.build_effort_pick(window, cx);
@@ -957,7 +957,7 @@ impl NewSession {
             std::iter::once(String::new()).chain(levels).map(|level| {
                 let label = if level.is_empty() { tr("create_default") } else { level.clone() };
                 picker::effort_row(&label, self.effort == level).disabled(self.creating)
-                    .on_click(cx.listener(move |this, _, window, cx| { this.model_choice_touched = true; this.effort = level.clone(); this.build_effort_pick(window, cx); cx.notify(); }))
+                    .on_click(cx.listener(move |this, _, window, cx| { this.model_choice_touched = true; this.wish = None; this.effort = level.clone(); this.build_effort_pick(window, cx); cx.notify(); }))
                     .into_any_element()
             }).collect()
         };
@@ -1011,6 +1011,8 @@ impl NewSession {
     /// Escolha à mão no menu. A conta a 95% ou mais cede a vez à de mais folga, como no servidor; a linha abaixo das
     /// pílulas deixa abrir nela mesmo assim.
     pub(super) fn pick_account(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Escolha à mão vence o atalho que ainda esperava a lista; vindo do atalho, ele já saiu da fila.
+        self.wish = None;
         self.scheduled_touch(&["config_dir", "model", "effort", "service_tier", "subagent_model", "permission_mode"]);
         let target = if self.quota_rule_applies() { self.quota_target(Some(&path)) } else { None };
         self.force_account = false;

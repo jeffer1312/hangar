@@ -140,7 +140,8 @@ impl Hangar {
             return;
         }
         let pinned = self.current_shortcuts();
-        let refusal = if pinned.iter().any(|s| same_choice(s, &shortcut)) {
+        // Fixar compara a conta exata: o recente sem conta casa com qualquer uma só para se esconder.
+        let refusal = if pinned.iter().any(|s| same_choice(s, &shortcut) && account_key(s) == account_key(&shortcut)) {
             Some("central_shortcut_exists")
         } else if pinned.len() >= MAX_SHORTCUTS {
             Some("central_shortcut_limit")
