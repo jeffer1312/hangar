@@ -73,13 +73,15 @@ pub struct Tracker {
 }
 
 impl Tracker {
-    /// Linha que o filho escreveu (`cano.py:103`).
-    pub fn observe_child(&mut self, line: &str) {
-        let Some(ev) = parse_object(line) else { return };
+    /// Linha que o filho escreveu (`cano.py:103`). Devolve `true` se o frame é um delta/batimento
+    /// descartável quando a fila de saída enche (frames críticos nunca são descartados).
+    pub fn observe_child(&mut self, line: &str) -> bool {
+        let Some(ev) = parse_object(line) else { return false };
+        let droppable = is_droppable_child_frame(&ev);
         self.child_revision += 1;
         let control = str_field(&ev, "type").is_some_and(|t| t.starts_with("control_") || t == "sdk_control_request");
         if ev.get("parent_tool_use_id").is_some_and(|v| !v.is_null()) && !control {
-            return;
+            return droppable;
         }
         self.observe_prefix(&ev);
         match ev.get("type").and_then(Value::as_str) {
@@ -105,6 +107,7 @@ impl Tracker {
             None if ev.contains_key("id") => self.observe_acp_response(&ev, line),
             _ => {}
         }
+        droppable
     }
 
     /// Resposta do `agy acp` a um pedido do cliente: a do `session/new`/`resume` é o `init` (a conversa
@@ -357,6 +360,17 @@ fn to_json<T: Serialize>(v: &T) -> String {
 
 fn str_field<'a>(ev: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     ev.get(key).and_then(Value::as_str)
+}
+
+/// Apenas deltas parciais e batimentos podem ser descartados sob pressão de fila; controle,
+/// ciclo de vida, `result`, eco `user` e `system/init` nunca são descartados.
+fn is_droppable_child_frame(ev: &Map<String, Value>) -> bool {
+    match str_field(ev, "type") {
+        Some("stream_event" | "tool_progress" | "keep_alive") => true,
+        Some(_) => false,
+        None => !ev.contains_key("id")
+            && str_field(ev, "method").is_some_and(|m| m.ends_with("/delta") || m.ends_with("Delta")),
+    }
 }
 
 /// `ev.get("params") or {}`: o que não é objeto conta como vazio.
