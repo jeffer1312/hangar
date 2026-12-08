@@ -327,7 +327,7 @@ pub(crate) fn literal_pieces(text: &str, windows: bool, whole: bool) -> (Vec<Str
     if !windows {
         return (vec![text.strip_suffix(';').map_or_else(|| text.to_string(), |s| format!("{s}\\;"))], false);
     }
-    let placeholder = text.starts_with('-') || text.starts_with('?');
+    let placeholder = text.starts_with('-');
     let chars: Vec<char> = if placeholder { format!("x{text}") } else { text.into() }.chars().collect();
     let piece = if whole { chars.len() } else { 512 };
     let (mut pieces, mut start) = (Vec::new(), 0);
@@ -1224,6 +1224,9 @@ impl TerminalDriver {
         }
         // Fast-lane `PluginMode::User`: entrega direto pelo hook do plugin sem capturar nem guardar o composer
         // (funciona mesmo quando o desenho da caixa do composer não é reconhecido, desde que não haja pergunta/overlay).
+        let unreadable_code = |f: &InputFacts| {
+            if f.screen.as_deref().is_some_and(composer_unreadable) { "composer_unreadable" } else { "not_ready" }
+        };
         for attempt in 0..=self.limits.ready_attempts.max(1) {
             if attempt > 0 {
                 self.settle().await;
@@ -1235,21 +1238,30 @@ impl TerminalDriver {
                     PluginUserOutcome::Accepted(result) => return NoKeysOutcome::Done(result),
                     PluginUserOutcome::Fallback => {
                         allow_plugin = false;
-                        if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }
                         // O publish pode ter esperado o rearm ou a recusa do plugin: reconfere antes de tocar no composer.
                         facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
-                        if facts.open_question || !facts.ready {
-                            return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "input_unavailable"));
+                        if facts.open_question {
+                            return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open"));
                         }
+                        if !facts.ready {
+                            let code = if facts.screen.as_deref().is_some_and(composer_unreadable) { "composer_unreadable" } else { "input_unavailable" };
+                            return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, code));
+                        }
+                        if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }
                         break;
                     }
                     PluginUserOutcome::Stop(result) => return NoKeysOutcome::Done(result),
                 }
             }
             if facts.ready { break; }
+            // Sem permissão de teclado (`prompt_without_keys`) e sem canal sem tecla elegível: devolve logo
+            // em vez de prender o ator por `ready_attempts` (12 s) esperando o composer ficar legível.
+            if !allow_keys {
+                return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, unreadable_code(&facts)));
+            }
         }
         if facts.open_question { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open")); }
-        if !facts.ready { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "not_ready")); }
+        if !facts.ready { return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, unreadable_code(&facts))); }
         let idle = facts.idle;
         if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }
         // Os fatos acabaram de ser conferidos, e toda escrita adiante confere de novo antes: essa conferência
@@ -1405,8 +1417,7 @@ impl TerminalDriver {
     pub async fn text(&self, text: &str) -> DeliveryResult {
         if !valid_text(text) { return DeliveryResult::new(Disposition::Rejected, DeliveryStage::Validate, "invalid_text"); }
         let _serial = self.serial.lock().await;
-        // `?` inicial com o campo vazio abre a ajuda de atalhos nas TUIs (agy/Claude); colado, entra como texto
-        // (no Windows sem bracketed paste, `literal_pieces` protege com prefixo `x` + Home + Delete).
+        // `?` inicial com o campo vazio abre a ajuda de atalhos nas TUIs (agy/Claude); colado via bracketed paste, entra como texto.
         let pasted = text.contains('\n') || text.starts_with('?');
         let result = if pasted && !self.binding.windows { self.paste(text, "interactive").await } else { self.literal(text).await };
         match result { Ok(()) => DeliveryResult::new(Disposition::Accepted, DeliveryStage::Control, "text_written"), Err(e) => Self::failed(e, DeliveryStage::Control) }
@@ -2264,9 +2275,6 @@ mod question_mark_and_plugin_user_tests {
             assert!(calls.iter().any(|c| c.args.iter().any(|a| a == "paste-buffer") && c.args.iter().any(|a| a == "-p")), "esperava paste-buffer -p: {calls:?}");
             assert!(!calls.iter().any(|c| c.args.iter().any(|a| a == "send-keys")), "{sample:?} não pode ir por send-keys literal: {calls:?}");
         }
-
-        // No Windows, `literal_pieces` protege `?` inicial com prefixo `x` (removido por Home + Delete).
-        assert_eq!(literal_pieces("?", true, true), (vec!["x?".into()], true));
 
         io.0.lock().unwrap().clear();
         let r2 = driver.text("oi").await;

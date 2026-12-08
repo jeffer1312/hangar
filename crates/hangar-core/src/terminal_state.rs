@@ -296,9 +296,14 @@ pub fn footer_focus(pane: &str) -> bool {
 fn is_agent_more(row: &str) -> bool {
     let trimmed = trim(row);
     let Some(rest) = trimmed.strip_prefix('↓').or_else(|| trimmed.strip_prefix('↑')) else { return false };
-    let rest = rest.trim_start();
-    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
-    digits > 0 && rest[digits..].trim_start().starts_with("more")
+    let rest_after_arrow = rest.trim_start();
+    if rest_after_arrow.len() == rest.len() { return false; }
+    let digits = rest_after_arrow.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 { return false; }
+    let after_digits = &rest_after_arrow[digits..];
+    let after_space = after_digits.trim_start();
+    if after_space.len() == after_digits.len() { return false; }
+    after_space.strip_prefix("more").is_some_and(|tail| tail.chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_'))
 }
 
 /// Painel de agentes do Claude Code abaixo da caixa (a linha `main` e uma por subagente vivo, marcadas com `●` ou

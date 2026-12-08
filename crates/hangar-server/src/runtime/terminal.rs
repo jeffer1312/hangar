@@ -1667,7 +1667,12 @@ impl Executor {
         }
         // A espera crescente só segura a escrita: os fatos (e o `deliverable`) seguem frescos, e o
         // composer que esvaziou (o dono enviou o rascunho) libera a tentativa na hora.
-        if !composer_bypass && self.stall.as_ref().is_some_and(|s|tokio::time::Instant::now()<s.next) {
+        // Quando o bypass escolheu outra linha (ex.: recado nativo fora de banda), o backoff de outra
+        // linha travada não a segura; já o backoff da própria linha é respeitado para evitar laço quente.
+        let stall_applies = !composer_bypass
+            || self.stall.as_ref().is_some_and(|s| entry.as_deref() == Some(s.row.as_str()));
+        if stall_applies && self.stall.as_ref().is_some_and(|s|tokio::time::Instant::now()<s.next) {
+            if composer_bypass {return Ok(json!({"drained":0,"stalled":true}));}
             let driver=self.driver(services.clone());
             if !driver.composer_free().await {return Ok(json!({"drained":0,"stalled":true}));}
             if let Some(stall)=self.stall.as_mut() {stall.wait=Duration::ZERO;}

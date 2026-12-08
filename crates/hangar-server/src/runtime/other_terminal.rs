@@ -1851,39 +1851,41 @@ async fn confirm(
             let dispatched = state.rows.iter()
                 .find(|row| row["id"].as_str() == Some(entry_id.as_str()))
                 .and_then(|row| ["attempt_ts", "dispatched_ts", "claimed_ts", "ts"].iter().find_map(|key| row[*key].as_f64()));
-            let cursor = serde_json::from_value::<super::receipt::DispatchCursor>(op.dispatch_cursor.clone()).ok();
-            let advanced = if public_state.as_deref() == Some("idle") {
-                true
-            } else {
-                let receipt = Arc::clone(receipt);
-                let transcript = target.transcript.clone();
-                let cursor_for_scan = cursor.clone();
-                tokio::task::spawn_blocking(move || {
-                    let mut guard = receipt.lock().map_err(|_| failed("receipt_panic"))?;
-                    // `prove_inputs` sai cedo sem ler o transcript quando não há cursor válido; garante leitura aqui.
-                    if guard.scan(&transcript).is_err() {
-                        return Ok(false);
+            if dispatched.is_some_and(|ts| sample.epoch_s - ts >= UNPROVED_GIVE_UP_AFTER) {
+                let cursor = serde_json::from_value::<super::receipt::DispatchCursor>(op.dispatch_cursor.clone()).ok();
+                let advanced = if public_state.as_deref() == Some("idle") {
+                    true
+                } else {
+                    let receipt = Arc::clone(receipt);
+                    let transcript = target.transcript.clone();
+                    let cursor_for_scan = cursor.clone();
+                    tokio::task::spawn_blocking(move || {
+                        let mut guard = receipt.lock().map_err(|_| failed("receipt_panic"))?;
+                        // `prove_inputs` sai cedo sem ler o transcript quando não há cursor válido; garante leitura aqui.
+                        if guard.scan(&transcript).is_err() {
+                            return Ok(false);
+                        }
+                        Ok(guard.has_user_after(&transcript, cursor_for_scan.as_ref(), dispatched))
+                    })
+                    .await
+                    .map_err(|_| failed("receipt_worker"))??
+                };
+                if advanced {
+                    let given = queue.exec(
+                        target.generation,
+                        &format!("other-give-up:{entry_id}:{}", state.next_seq),
+                        sample,
+                        Action::GiveUp { entry_id: entry_id.clone() },
+                    ).await.map_err(|_| failed("queue_io"))?;
+                    if given == json!(true) {
+                        tracing::warn!(
+                            key = %target.key,
+                            session = %target.name,
+                            code = "delivery_given_up",
+                            entry = %entry_id,
+                            "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
+                        );
                     }
-                    Ok(guard.has_user_after(&transcript, cursor_for_scan.as_ref(), dispatched))
-                })
-                .await
-                .map_err(|_| failed("receipt_worker"))??
-            };
-            if advanced && dispatched.is_some_and(|ts| sample.epoch_s - ts >= UNPROVED_GIVE_UP_AFTER) {
-                let given = queue.exec(
-                    target.generation,
-                    &format!("other-give-up:{entry_id}:{}", state.next_seq),
-                    sample,
-                    Action::GiveUp { entry_id: entry_id.clone() },
-                ).await.map_err(|_| failed("queue_io"))?;
-                if given == json!(true) {
-                    tracing::warn!(
-                        key = %target.key,
-                        session = %target.name,
-                        code = "delivery_given_up",
-                        entry = %entry_id,
-                        "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
-                    );
                 }
             }
         }
