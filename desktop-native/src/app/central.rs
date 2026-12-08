@@ -210,8 +210,6 @@ pub(super) struct Central {
     composer_focused: bool,
     /// O estado do túnel que o logo do campo de conversa repete.
     composer_look: Option<TunnelLook>,
-    /// A faixa de escolhas da nova conversa, guardada para o compositor desenhar dentro da caixa neste quadro.
-    composer_choices: Option<AnyElement>,
     usage_connection: Option<u64>,
     usage_report: Remote<WeekUsage>,
     usage_warming: Option<(u64, u64)>,
@@ -400,14 +398,6 @@ impl Hangar {
         self.go_home(window, cx);
     }
 
-    pub(super) fn set_central_choices(&mut self, choices: AnyElement) {
-        self.central.composer_choices = Some(choices);
-    }
-
-    pub(super) fn take_central_choices(&mut self) -> Option<AnyElement> {
-        self.central.composer_choices.take()
-    }
-
     /// Fora da Central: a próxima visita volta com o foco no campo de conversa.
     pub(super) fn central_left(&mut self) {
         self.central.composer_focused = false;
@@ -495,7 +485,8 @@ impl Hangar {
                 // Restabelece o agendamento periódico se ele foi pausado enquanto outra página ocultava a Central.
                 self.schedule_central_remote_refresh(self.connection, REMOTE_MIN_REFRESH, false, cx);
             }
-        }    }
+        }
+    }
 
     fn load_central_remote(&mut self, ids: Vec<String>, sync: bool, manual: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
@@ -940,7 +931,7 @@ impl Hangar {
         if let Some(cols) = patch.grid_columns {
             self.central.local_grid_columns = Some(cols);
         }
-        if patch.add_shortcut.is_some() || patch.remove_shortcut.is_some() {
+        if is_shortcut_patch(&patch) {
             let mut list = self.current_shortcuts();
             if let Some(id) = &patch.remove_shortcut {
                 list.retain(|s| &s.id != id);

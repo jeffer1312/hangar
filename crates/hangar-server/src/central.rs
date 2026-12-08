@@ -18,7 +18,7 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use chrono::Utc;
 use hangar_api::central::{
-    CentralConfigPatch, CentralProfile, CentralShortcut, CentralWidgetsResponse, WidgetSnapshot,
+    CentralConfigPatch, CentralProfile, CentralShortcut, CentralWidgetsResponse, MAX_SHORTCUTS, WidgetSnapshot,
     WidgetSpan, WidgetStatus,
 };
 use hangar_connectors::central_widgets::CAPABILITY as WIDGETS_CAP;
@@ -43,7 +43,6 @@ pub type RepoPathsFn =
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
 const MAX_PROFILES: usize = 12;
-const MAX_SHORTCUTS: usize = 12;
 const FAILED_ATTEMPT_COOLDOWN_SECS: i64 = 90;
 const COLD_CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 /// A descoberta fica fora do orçamento dos coletores Git e CI: sem prazo próprio, ela seguraria a resposta.
@@ -401,23 +400,29 @@ impl CentralWidgetService {
         if let Some(cols) = patch.grid_columns {
             active.grid_columns = normalize_grid_columns(cols);
         }
+        let target = match patch.shortcut_profile.as_deref() {
+            Some(id) => next
+                .profiles
+                .iter_mut()
+                .find(|p| p.id == id)
+                .ok_or_else(|| ConfigUpdateError::Validation("perfil não encontrado".to_owned()))?,
+            None => active,
+        };
         // Tirar um atalho que já não existe é o estado pedido: dois cliques ou outro aparelho não viram erro.
         if let Some(remove_id) = patch.remove_shortcut {
-            active.shortcuts.retain(|s| s.id != remove_id);
+            target.shortcuts.retain(|s| s.id != remove_id);
         }
         if let Some(raw) = patch.add_shortcut {
             let mut shortcut = sanitize_shortcut(raw)
                 .ok_or_else(|| ConfigUpdateError::Validation("atalho inválido".to_owned()))?;
-            if !active.shortcuts.iter().any(|s| same_shortcut_choice(s, &shortcut)) {
-                if active.shortcuts.len() >= MAX_SHORTCUTS {
+            if !target.shortcuts.iter().any(|s| same_shortcut_choice(s, &shortcut)) {
+                if target.shortcuts.len() >= MAX_SHORTCUTS {
                     return Err(ConfigUpdateError::Validation(format!(
                         "limite de {MAX_SHORTCUTS} atalhos atingido"
                     )));
                 }
-                if !valid_shortcut_id(&shortcut.id) || active.shortcuts.iter().any(|s| s.id == shortcut.id) {
-                    shortcut.id = make_shortcut_id(&shortcut.name, &active.shortcuts);
-                }
-                active.shortcuts.push(shortcut);
+                assign_shortcut_id(&mut shortcut, &target.shortcuts);
+                target.shortcuts.push(shortcut);
             }
         }
 
@@ -1171,14 +1176,19 @@ fn make_shortcut_id(name: &str, existing: &[CentralShortcut]) -> String {
     (2..).map(|n| format!("{stem}-{n}")).find(|c| !taken(c)).unwrap_or_default()
 }
 
+/// Id inválido ou já usado na lista ganha outro, a partir do nome.
+fn assign_shortcut_id(shortcut: &mut CentralShortcut, existing: &[CentralShortcut]) {
+    if !valid_shortcut_id(&shortcut.id) || existing.iter().any(|s| s.id == shortcut.id) {
+        shortcut.id = make_shortcut_id(&shortcut.name, existing);
+    }
+}
+
 /// Atalhos lidos do disco: os inválidos saem, ids repetidos ganham outro e o teto vale.
 fn sanitize_saved_shortcuts(list: Vec<CentralShortcut>) -> Vec<CentralShortcut> {
     let mut clean: Vec<CentralShortcut> = Vec::new();
     for raw in list {
         let Some(mut shortcut) = sanitize_shortcut(raw) else { continue };
-        if !valid_shortcut_id(&shortcut.id) || clean.iter().any(|s| s.id == shortcut.id) {
-            shortcut.id = make_shortcut_id(&shortcut.name, &clean);
-        }
+        assign_shortcut_id(&mut shortcut, &clean);
         clean.push(shortcut);
         if clean.len() >= MAX_SHORTCUTS {
             break;

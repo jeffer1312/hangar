@@ -5,8 +5,7 @@ use crate::app::create::provider_name;
 use crate::app::create::recents::{is_home_dir, same_path};
 use crate::app::servers::norm;
 
-/// O teto do servidor (`MAX_SHORTCUTS` em `hangar-server`): acima dele o pedido volta recusado.
-const MAX_SHORTCUTS: usize = 12;
+use hangar_api::central::MAX_SHORTCUTS;
 const RECENT_LIMIT: usize = 3;
 
 fn account_key(s: &CentralShortcut) -> Option<&str> {
@@ -18,7 +17,8 @@ fn same_place(a: &CentralShortcut, b: &CentralShortcut) -> bool {
     a.machine.as_deref().map(norm) == b.machine.as_deref().map(norm)
         && same_path(&a.cwd, &b.cwd)
         && a.provider == b.provider
-        && account_key(a) == account_key(b)
+        // Recente sem conta (Codex, Antigravity) vale para qualquer conta do mesmo agente.
+        && account_key(a).zip(account_key(b)).is_none_or(|(x, y)| x == y)
 }
 
 /// A escolha inteira, a mesma conta do servidor para não duplicar um fixo.
@@ -46,9 +46,9 @@ fn recent_shortcuts<'a>(
             continue;
         }
         let provider = session.provider.as_str();
-        let account = session.conta.as_deref().map(str::trim).filter(|c| !c.is_empty()).map(|c| {
-            if provider == "claude" { c.strip_prefix("claude:").unwrap_or(c).to_owned() } else { c.to_owned() }
-        });
+        // Só a conta do Claude tem a mesma forma na sessão e na tela de criar; nas outras o recente usa a conta padrão.
+        let account = (provider == "claude").then(|| session.conta.as_deref().map(str::trim).filter(|c| !c.is_empty())
+            .map(|c| c.strip_prefix("claude:").unwrap_or(c).to_owned())).flatten();
         let candidate = CentralShortcut {
             id: String::new(),
             name: crate::composer::basename(cwd).to_owned(),
@@ -72,14 +72,28 @@ fn recent_shortcuts<'a>(
 /// O agente da pílula: o modelo quando o atalho tem um, senão o nome do agente.
 fn agent_label(s: &CentralShortcut) -> String {
     match s.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-        Some(model) if model.chars().all(|c| c.is_ascii_alphabetic()) => {
-            let mut chars = model.chars();
-            chars.next().map(|first| first.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
-        }
-        Some(model) => model.to_owned(),
+        Some(model) => crate::status::model_label(model),
         None => provider_name(&s.provider).to_owned(),
     }
 }
+
+/// O botão pequeno do canto da pílula (fixar ou tirar), que aparece ao passar o mouse.
+fn corner_action(id: String, icon: IconName, tip: String) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(id))
+        .role(Role::Button)
+        .aria_label(tip.clone())
+        .size(px(16.))
+        .rounded(px(3.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::hover()))
+        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        .child(chrome::small_icon(icon, 10., theme::muted()))
+}
+
 
 fn section_label(text: String) -> Div {
     div().font_family(theme::MONO).text_size(px(10.)).text_color(theme::faint()).child(text.to_uppercase())
@@ -138,7 +152,8 @@ impl Hangar {
             cx.notify();
             return;
         }
-        self.update_central_config(CentralConfigPatch { add_shortcut: Some(shortcut), ..Default::default() }, None, cx);
+        let shortcut_profile = Some(self.current_active_profile_id());
+        self.update_central_config(CentralConfigPatch { add_shortcut: Some(shortcut), shortcut_profile, ..Default::default() }, None, cx);
     }
 
     fn pin_current_shortcut(&mut self, cx: &mut Context<Self>) {
@@ -156,7 +171,8 @@ impl Hangar {
         if !self.central_shortcuts_supported(cx) || id.is_empty() {
             return;
         }
-        self.update_central_config(CentralConfigPatch { remove_shortcut: Some(id), ..Default::default() }, None, cx);
+        let shortcut_profile = Some(self.current_active_profile_id());
+        self.update_central_config(CentralConfigPatch { remove_shortcut: Some(id), shortcut_profile, ..Default::default() }, None, cx);
     }
 
     /// A pílula de um atalho: pasta, nome e agente; a ação do canto (tirar ou fixar) aparece sob o ponteiro.
@@ -183,48 +199,18 @@ impl Hangar {
         let action = if fixed {
             let id = shortcut.id.clone();
             // Antes de o servidor confirmar o atalho não tem id: ainda não dá para tirar.
-            (!id.is_empty()).then(|| {
-                let tip = tr("central_shortcut_remove");
-                div()
-                    .id(SharedString::from(format!("central-shortcut-remove-{key}")))
-                    .role(Role::Button)
-                    .aria_label(tip.clone())
-                    .size(px(16.))
-                    .rounded(px(3.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::hover()))
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.remove_central_shortcut(id.clone(), cx);
-                    }))
-                    .child(chrome::small_icon(IconName::Close, 10., theme::muted()))
-            })
+            (!id.is_empty()).then(|| corner_action(format!("central-shortcut-remove-{key}"), IconName::Close, tr("central_shortcut_remove"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.remove_central_shortcut(id.clone(), cx);
+                })))
         } else if self.central_shortcuts_supported(cx) {
             let pin = shortcut.clone();
-            let tip = tr("central_shortcut_pin");
-            Some(
-                div()
-                    .id(SharedString::from(format!("central-shortcut-pin-{key}")))
-                    .role(Role::Button)
-                    .aria_label(tip.clone())
-                    .size(px(16.))
-                    .rounded(px(3.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme::hover()))
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.pin_central_shortcut(pin.clone(), cx);
-                    }))
-                    .child(chrome::small_icon(IconName::Pin, 10., theme::muted())),
-            )
+            Some(corner_action(format!("central-shortcut-pin-{key}"), IconName::Pin, tr("central_shortcut_pin"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.pin_central_shortcut(pin.clone(), cx);
+                })))
         } else {
             // Servidor sem atalhos gravados: o recente aparece, mas não dá para fixar.
             None
@@ -281,18 +267,21 @@ impl Hangar {
             let add_tip = tr("central_shortcut_add");
             out.push(divider().into_any_element());
             out.push(section_label(tr("central_shortcuts_fixed")).into_any_element());
+            let pinned_count = pinned.len();
             for (ix, shortcut) in pinned.into_iter().enumerate() {
                 let on = current.as_ref().is_some_and(|c| same_choice(c, &shortcut));
                 let key = if shortcut.id.is_empty() { format!("new-{ix}") } else { shortcut.id.clone() };
                 out.push(self.central_shortcut_pill(key, shortcut, true, on, cx));
             }
-            out.push(
-                hud_button("central-shortcut-add", Some(IconName::Plus), None, false, true)
-                    .aria_label(add_tip.clone())
-                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(add_tip.clone()).build(w, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.pin_current_shortcut(cx)))
-                    .into_any_element(),
-            );
+            if pinned_count < MAX_SHORTCUTS {
+                out.push(
+                    hud_button("central-shortcut-add", Some(IconName::Plus), None, false, true)
+                        .aria_label(add_tip.clone())
+                        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(add_tip.clone()).build(w, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.pin_current_shortcut(cx)))
+                        .into_any_element(),
+                );
+            }
         }
         if !recent.is_empty() {
             out.push(divider().into_any_element());

@@ -63,6 +63,15 @@ impl NewSession {
         match PROVIDERS.iter().copied().find(|p| *p == shortcut.provider) {
             Some(provider) => {
                 self.set_provider(provider, window, cx);
+                // O atalho guarda a conta própria do Claude: sai do motor, como "Conta própria" no menu dele.
+                if provider == "claude" && !self.engine.is_empty() {
+                    self.engine.clear();
+                    self.model.clear();
+                    self.effort.clear();
+                    self.build_engine_pick(window, cx);
+                    self.build_engine_account_pick(window, cx);
+                    self.load_models(window, cx);
+                }
                 if matches!(provider, "claude" | "codex" | "antigravity") { wish.account = shortcut.account.clone(); }
             }
             None => wish.missed = true,

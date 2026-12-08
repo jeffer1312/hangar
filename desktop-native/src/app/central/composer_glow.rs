@@ -65,8 +65,10 @@ struct GlowView {
 }
 
 impl GlowView {
+    /// Sem foco e já parada, a borda não pede quadro: só volta a andar quando o campo muda ou ganha foco.
     fn awake(&self) -> bool {
-        self.visible.get() && !self.look.paused
+        let settled = (self.fill - target_fill(self.look.chars)).abs() < 0.001 && self.sparks.is_empty();
+        self.visible.get() && !self.look.paused && (self.look.focused || !settled)
     }
 
     fn random(&mut self) -> f32 {
@@ -81,7 +83,7 @@ impl Render for GlowView {
         let dt = now.saturating_duration_since(self.last).as_secs_f32().min(0.05);
         self.last = now;
         let moving = chrome::motion_allowed(cx) && !self.look.paused;
-        let target = (self.look.chars as f32 / FULL_AT).min(1.);
+        let target = target_fill(self.look.chars);
         let prev = self.fill;
         if moving {
             self.t += dt;
@@ -90,7 +92,7 @@ impl Render for GlowView {
             self.fill = target;
         }
         if moving && self.fill - prev > 0.0004 {
-            let lim = 0.035 + self.fill * 0.965;
+            let lim = lit_fraction(self.fill);
             for dir in [1., -1.] {
                 for _ in 0..2 {
                     let (off, speed, phase) = (2. + self.random() * 2., 10. + self.random() * 25., self.random() * 6.);
@@ -113,11 +115,7 @@ impl Render for GlowView {
             move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)),
             move |bounds, _, window, _| paint_glow(bounds, t, fill, look, &sparks, window),
         )
-        .absolute()
-        .top(px(-MARGIN))
-        .left(px(-MARGIN))
-        .right(px(-MARGIN))
-        .bottom(px(-MARGIN))
+        .size_full()
     }
 }
 
@@ -142,7 +140,8 @@ impl RenderOnce for ComposerGlow {
                 cx.notify();
             }
         });
-        view
+        // Em cache: a janela redesenhando (cada tecla, o logo grande) não repinta a borda fora do tique dela.
+        view.cached(StyleRefinement::default().absolute().top(px(-MARGIN)).left(px(-MARGIN)).right(px(-MARGIN)).bottom(px(-MARGIN)))
     }
 }
 
@@ -192,6 +191,15 @@ impl Outline {
     }
 }
 
+fn target_fill(chars: usize) -> f32 {
+    (chars as f32 / FULL_AT).min(1.)
+}
+
+/// Quanto da meia volta está aceso: um trecho mínimo junto do logo mesmo com o campo vazio.
+fn lit_fraction(fill: f32) -> f32 {
+    0.035 + fill * 0.965
+}
+
 fn mix(a: Hsla, b: Hsla, f: f32) -> Hsla {
     let (a, b) = (a.to_rgb(), b.to_rgb());
     let f = f.clamp(0., 1.);
@@ -210,7 +218,7 @@ fn paint_glow(bounds: Bounds<Pixels>, t: f32, fill: f32, look: GlowLook, sparks:
     let (ox, oy) = (f32::from(bounds.origin.x) + MARGIN, f32::from(bounds.origin.y) + MARGIN);
     let outline = Outline::new(w, h);
     let (len, s0) = (outline.len, outline.origin());
-    let lim = (0.035 + fill * 0.965) * len / 2.;
+    let lim = lit_fraction(fill) * len / 2.;
     let full = fill > 0.97;
     let breath = 0.5 + 0.5 * (t * 2.2).sin();
     let full_pulse = if full { 0.5 + 0.5 * (t * 3.).sin() } else { 0. };

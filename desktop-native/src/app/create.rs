@@ -3105,9 +3105,7 @@ impl NewSession {
         let open = self.menu.get() == Some(Menu::Folder);
         let folders_ready = !self.roots.loading && self.roots.ok().is_some_and(|roots| !roots.is_empty());
         let disabled = !folders_ready || self.creating;
-        let folder = if self.no_project() { tr("new_chat_choose_folder") } else {
-            self.picked.as_deref().map(basename).filter(|s| !s.is_empty()).map(str::to_owned).unwrap_or_else(|| tr("new_chat_folder"))
-        };
+        let folder = if self.no_project() { tr("new_chat_choose_folder") } else { self.folder_name().unwrap_or_else(|| tr("new_chat_folder")) };
         popup::anchor(div(), Menu::Folder.anchor()).child(Button::new(Menu::Folder.anchor())
             .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
             .h(px(26.)).px(px(6.)).rounded(px(6.)).selected(open).disabled(disabled)
@@ -4094,17 +4092,12 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return div().into_any_element() };
         let view = self.ensure_new_chat(api, window, cx);
         let tags = &self.tags;
-        let (folder, bottom, note) = view.update(cx, |view, cx| {
+        // A pasta e as escolhas discretas são desenhadas pelo próprio compositor, na faixa de baixo da caixa.
+        let note = view.update(cx, |view, _| {
             if view.tags != *tags { view.tags = tags.clone(); }
-            (view.render_folder_pill(cx), view.render_bottom_pills(true, cx), view.note())
+            view.note()
         });
         let note = self.action_feedback.get(&new_chat_key()).cloned().or(note);
-        // A pasta e a linha discreta de máquina, conta e terminal vão para dentro da caixa, na faixa de baixo dela.
-        let choices = div().min_w_0().flex().flex_wrap().items_center().gap(px(2.))
-            .child(folder)
-            .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(theme::border()))
-            .child(bottom);
-        self.set_central_choices(choices.into_any_element());
         let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
         div().w_full().flex().flex_col().gap(px(4.))
             .child(composer)

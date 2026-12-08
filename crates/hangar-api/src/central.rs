@@ -185,6 +185,9 @@ pub struct CentralProfile {
     pub shortcuts: Vec<CentralShortcut>,
 }
 
+/// Teto de atalhos fixos por perfil: o servidor recusa acima dele e o app esconde o "+".
+pub const MAX_SHORTCUTS: usize = 12;
+
 /// Combinação salva da nova conversa: pasta, máquina, agente, conta, modelo, esforço e modo.
 /// Campo ausente fica no padrão da tela ao aplicar.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +282,9 @@ pub struct CentralConfigPatch {
     /// Id do atalho a tirar do perfil ativo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remove_shortcut: Option<String>,
+    /// Perfil em que o atalho entra ou sai; sem ele, o ativo. Outro aparelho pode ter trocado o ativo no meio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut_profile: Option<String>,
 }
 
 fn default_trending_since() -> String {
