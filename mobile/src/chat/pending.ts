@@ -59,11 +59,22 @@ function cap(text: string): string {
   return (i >= 0 ? text.slice(0, i) : text).trim();
 }
 
+// O Claude grava o comando com o nome da skill (`/x:abrir_tarefa`) mesmo quando a pessoa digitou o apelido (`abrir-tarefa`).
+function slashCommand(text: string): string | null {
+  const t = text.trim();
+  if (!t.startsWith('/')) return null;
+  const [, name, args] = t.match(/^(\S+)\s*([\s\S]*)$/) ?? [];
+  if (!name || name.includes('/', 1)) return null;
+  return `${name.toLowerCase().replace(/_/g, '-')} ${args}`;
+}
+
 // Confirmação de entrega: a mensagem inteira, nunca uma linha de outra.
 export function sameMessage(sent: string, incoming: string): boolean {
   const s = sent.trim();
   const t = incoming.trim();
-  return s === t || (!!cap(s) && cap(s) === cap(t));
+  if (s === t || (!!cap(s) && cap(s) === cap(t))) return true;
+  const command = slashCommand(s);
+  return command !== null && command === slashCommand(t);
 }
 
 // Remove do pending o que o evento recém-chegado já cobre.
@@ -92,7 +103,7 @@ export function reconcilePending(pending: PendingMsg[], incoming: ChatEvent, ord
   return pending.filter((p) => {
     if (entry && p.known?.includes(entry)) return true;
     const pt = p.text.trim();
-    if (committed.has(pt)) return false;
+    if (committed.has(pt) || sameMessage(pt, t)) return false;
     const pc = cap(pt);
     if (pc && committed.has(pc)) return false;
     // linha do pending que casa com linha do incoming (multilinha fundida pelo Claude: "a\nb")

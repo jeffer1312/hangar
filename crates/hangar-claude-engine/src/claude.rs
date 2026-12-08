@@ -21,6 +21,7 @@ struct Wire {
     kind: String,
     request_id: Option<RequestId>,
     final_result: bool,
+    consumed: bool,
 }
 
 pub struct ClaudeEngine {
@@ -205,7 +206,7 @@ impl ClaudeEngine {
                 let (Some(operation_id),Some(subtype)) = (control["operation_id"].as_str(),control["subtype"].as_str()) else { continue };
                 engine.waiters.insert(request_id.clone(),Waiter { operation_id:operation_id.into(),subtype:subtype.into(),
                     payload:control["payload"].clone(),deadline:clock.monotonic_s,timed_out:true });
-                engine.wires.insert(operation_id.into(),Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false });
+                engine.wires.insert(operation_id.into(),Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false,consumed:false });
             }
         }
         engine
@@ -497,7 +498,11 @@ impl ClaudeEngine {
 
     fn uncertain_wire(&mut self,operation_id:String,effects:&mut Vec<Effect>) {
         if let Some(wire) = self.wires.get_mut(&operation_id) { wire.final_result = true; }
-        effects.push(Effect::Reply { operation_id,disposition:Disposition::Unknown,payload:json!({"error":"a conexão com o cano caiu"}) });
+        if self.active_input.as_deref() == Some(operation_id.as_str()) {
+            self.active_input = None; self.in_progress = false; self.turn_start = None; self.label_deadline = None;
+        }
+        effects.push(Effect::Reply { operation_id,disposition:Disposition::Unknown,
+            payload:json!({"error":"a conexão com o cano caiu","transport_lost":true}) });
     }
 
     fn changed(&mut self,effects:&mut Vec<Effect>,format:bool) {
@@ -536,6 +541,25 @@ impl ClaudeEngine {
         self.hooks_running.retain(|_,hook|!hook.shown);
     }
 
+    /// Novo turno da pessoa limpa o erro do turno anterior (em memória e no sidecar), sem esperar o próximo `result`.
+    fn clear_turn_error(&mut self, effects: &mut Vec<Effect>) {
+        if self.state.problema.as_deref() == Some("headless_turno_erro") {
+            self.state.problema = None;
+            self.state.problema_detalhe = None;
+            if std::mem::take(&mut self.problem_persisted) {
+                effects.push(Effect::PersistClaude { operation_id: None, patch: json!({"problema": null}) });
+            }
+        }
+    }
+
+    /// Aceite antecipado pelo stream da CLI (`command_lifecycle` ou `hook_started` de `UserPromptSubmit`), uma vez por operação.
+    fn mark_input_consumed(&mut self, operation_id: &str, effects: &mut Vec<Effect>) {
+        let Some(wire) = self.wires.get_mut(operation_id) else { return };
+        if wire.kind != "input" || wire.consumed { return; }
+        wire.consumed = true;
+        effects.push(Effect::InputConsumed { operation_id: operation_id.to_owned() });
+    }
+
     fn control(&mut self,operation_id:String,subtype:&str,payload:Value,effects:&mut Vec<Effect>) {
         self.counter += 1;
         let request_id = RequestId::String(format!("hangar:{}:{}",self.generation,self.counter));
@@ -543,7 +567,7 @@ impl ClaudeEngine {
         request.insert("subtype".into(),json!(subtype));
         self.waiters.insert(request_id.clone(),Waiter { operation_id:operation_id.clone(),subtype:subtype.into(),
             payload:payload.clone(),deadline:self.clock.monotonic_s + if subtype == "initialize" { 180.0 } else { 15.0 },timed_out:false });
-        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"control".into(),request_id:Some(request_id.clone()),final_result:false });
+        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"control".into(),request_id:Some(request_id.clone()),final_result:false,consumed:false });
         effects.push(Effect::Write { frame:json!({"type":"control_request","request_id":request_id,"request":request}),operation_id:Some(operation_id) });
     }
 
@@ -557,7 +581,7 @@ impl ClaudeEngine {
                 _=>return,
             };
             if kind == "input" && frame["uuid"].is_string() { self.expect_echo(&operation_id); }
-            self.wires.insert(operation_id,Wire { interaction:None,kind:kind.into(),request_id:None,final_result:false });
+            self.wires.insert(operation_id,Wire { interaction:None,kind:kind.into(),request_id:None,final_result:false,consumed:false });
             return;
         }
         let (Ok(request_id),Some(subtype)) = (serde_json::from_value::<RequestId>(frame["request_id"].clone()),frame["request"]["subtype"].as_str()) else { return };
@@ -566,7 +590,7 @@ impl ClaudeEngine {
         if let Some(fields) = payload.as_object_mut() { fields.remove("subtype"); }
         self.waiters.insert(request_id.clone(),Waiter { operation_id:operation_id.clone(),subtype:subtype.into(),payload,
             deadline:self.clock.monotonic_s,timed_out:true });
-        self.wires.insert(operation_id,Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false });
+        self.wires.insert(operation_id,Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false,consumed:false });
     }
 
     fn expect_echo(&mut self,operation_id:&str) -> String {
@@ -585,7 +609,7 @@ impl ClaudeEngine {
     }
 
     fn answer(&mut self,operation_id:String,request_id:RequestId,body:Value,effects:&mut Vec<Effect>) {
-        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"answer".into(),request_id:Some(request_id.clone()),final_result:false });
+        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"answer".into(),request_id:Some(request_id.clone()),final_result:false,consumed:false });
         effects.push(Effect::Write { frame:json!({"type":"control_response","response":{
             "subtype":"success","request_id":request_id,"response":body}}),operation_id:Some(operation_id) });
     }
@@ -687,9 +711,19 @@ impl ClaudeEngine {
                 if command.kind == OperationKind::Input && !self.deliverable() {
                     return Ok(vec![Effect::Reply { operation_id,disposition:Disposition::Deferred,payload:json!({}) }]);
                 }
+                if command.kind == OperationKind::Steer {
+                    if !self.transport_up || !self.initialized || self.initializing {
+                        return Ok(vec![Effect::Reply { operation_id,disposition:Disposition::Rejected,
+                            payload:json!({"code":"steer_not_ready","error":"sessão não está pronta para orientar"}) }]);
+                    }
+                    if !self.pending.is_empty() || self.question.is_some() {
+                        return Ok(vec![Effect::Reply { operation_id,disposition:Disposition::Rejected,
+                            payload:json!({"code":"steer_question_open","error":"Responda a permissão ou pergunta pendente antes de orientar"}) }]);
+                    }
+                }
                 let text = payload["text"].as_str().ok_or_else(||error("mensagem sem texto"))?;
                 if text.trim_start().starts_with('/') { self.slash_input = Some(text.trim().to_owned()); }
-                self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"input".into(),request_id:None,final_result:false });
+                self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"input".into(),request_id:None,final_result:false,consumed:false });
                 // Só o Orientar do botão corta o turno, como o ctrl+x ctrl+s; recado com `steer:true` espera a ferramenta acabar.
                 let cut = command.kind == OperationKind::Steer && payload["now"] == true && self.in_progress && self.steer_now.is_none();
                 // Só a escrita no meio do turno fica guardada na CLI; sem turno ela já o abre.
@@ -698,6 +732,7 @@ impl ClaudeEngine {
                 if !self.in_progress {
                     self.active_input = Some(operation_id.clone());
                     self.start_turn();
+                    self.clear_turn_error(&mut effects);
                 }
                 self.expect_echo(&operation_id);
                 let mut frame=Self::input_frame(&operation_id,&payload);
@@ -807,7 +842,7 @@ impl ClaudeEngine {
     }
 
     fn local_command(&mut self,operation_id:String,text:&str,effects:&mut Vec<Effect>) {
-        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:if text.starts_with("/effort ") { "effort" } else { "local" }.into(),request_id:None,final_result:false });
+        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:if text.starts_with("/effort ") { "effort" } else { "local" }.into(),request_id:None,final_result:false,consumed:false });
         self.start_turn();
         effects.push(Effect::Write { operation_id:Some(operation_id),frame:json!({"type":"user","session_id":"","parent_tool_use_id":null,
             "message":{"role":"user","content":[{"type":"text","text":text}]}}) });
@@ -877,6 +912,7 @@ impl ClaudeEngine {
         if wire.kind == "effort" && outcome == WriteOutcome::Written { return; }
         let kind = wire.kind.clone();
         let request_id = wire.request_id.clone();
+        let proven = wire.consumed;
         if matches!(kind.as_str(),"interrupt" | "stop_task" | "steer_written") && let Some(id) = &request_id { self.waiters.remove(id); }
         // O corte não saiu: nenhum `result` vai ser de corte.
         if kind == "steer_written" && outcome != WriteOutcome::Written { self.steer_now = None; }
@@ -894,7 +930,12 @@ impl ClaudeEngine {
             }
         }
         if outcome != WriteOutcome::Written && self.steer_now.as_deref() == Some(operation_id.as_str()) { self.steer_now = None; }
-        if kind == "input" && self.active_input.as_deref() == Some(operation_id.as_str()) && outcome == WriteOutcome::NotWritten {
+        // `NotWritten` sempre solta o turno; `Unknown` só solta quando o stream ainda não comprovou
+        // a execução (`!proven`), preservando `active_input` e `in_progress` até o `result` quando
+        // `command_lifecycle`/`hook_started`/eco já chegou antes de um ACK tardio.
+        let release_turn = outcome == WriteOutcome::NotWritten
+            || (outcome == WriteOutcome::Unknown && !proven);
+        if kind == "input" && self.active_input.as_deref() == Some(operation_id.as_str()) && release_turn {
             self.active_input = None; self.in_progress = false; self.turn_start = None; self.label_deadline = None;
         }
         if kind == "effort" && outcome != WriteOutcome::Written {
@@ -1006,12 +1047,27 @@ impl ClaudeEngine {
                 let uuid = event["command_uuid"].as_str();
                 let steer = self.steer_now.clone().filter(|id|uuid == Some(echo_uuid(id).as_str()));
                 let held = self.gentle.values().find(|id|uuid == Some(echo_uuid(id).as_str())).cloned();
+                let matched_op = uuid
+                    .and_then(|u| self.echoes.iter().find(|(known, _)| known == u).map(|(_, op)| op.clone()))
+                    .or_else(|| steer.clone())
+                    .or_else(|| held.clone())
+                    .or_else(|| self.active_input.clone().filter(|id| uuid == Some(echo_uuid(id).as_str())));
                 // A guardada começou (ou a CLI a descartou): já não há o que adiantar.
                 if matches!(event["state"].as_str(),Some("started" | "cancelled")) {
                     self.gentle.retain(|_,id|uuid != Some(echo_uuid(id).as_str()));
                 }
                 match event["state"].as_str() {
+                    Some("queued") => {
+                        // Só o turno ativo (`active_input`) marca consumido em `queued`: mensagens enviadas no meio
+                        // de um turno (`self.gentle` / `steer_now`) ainda esperam na fila interna da CLI até `started`.
+                        if let Some(op) = matched_op
+                            && self.active_input.as_deref() == Some(op.as_str())
+                        {
+                            self.mark_input_consumed(&op, effects);
+                        }
+                    }
                     Some("started") => {
+                        if let Some(op) = matched_op { self.mark_input_consumed(&op, effects); }
                         // A orientação que cortou vira o turno, e o `result` dele é a resposta dela. A CLI roda as
                         // guardadas em ordem: outra que começa depois do corte, antes da escolhida, também o encerra,
                         // senão o `result` dela seria lido como mais um corte e o turno não acabaria.
@@ -1269,6 +1325,7 @@ impl ClaudeEngine {
                 if event["isReplay"] == true && let Some(uuid) = event["uuid"].as_str()
                     && let Some(index) = self.echoes.iter().position(|(known,_)|known == uuid) {
                     let (_,operation_id) = self.echoes.remove(index).unwrap();
+                    if let Some(wire) = self.wires.get_mut(&operation_id) { wire.consumed = true; }
                     // A guardada no meio do turno é confirmada pelo recibo do transcript; a "Na conversa" que abriu
                     // o turno (sessão parada) é uma mensagem comum e o eco a confirma.
                     if self.gentle.values().any(|id|*id == operation_id) { effects.push(Effect::RecheckInputs); }
@@ -1468,6 +1525,11 @@ impl ClaudeEngine {
                 if let Some(id) = event["hook_id"].as_str() {
                     let name = event["hook_name"].as_str().or_else(||event["hook_event"].as_str()).unwrap_or("hook").to_owned();
                     self.hooks_running.insert(id.to_owned(),RunningHook { name,started:self.clock.monotonic_s,shown:false });
+                }
+                if event["hook_event"] == "UserPromptSubmit"
+                    && let Some(op) = self.active_input.clone()
+                {
+                    self.mark_input_consumed(&op, effects);
                 }
                 return;
             }
@@ -2068,5 +2130,139 @@ mod tests {
         line(&mut engine,json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}),13.1);
         let done = line(&mut engine,json!({"type":"result","subtype":"success","terminal_reason":"completed","uuid":"res-2"}),20.0);
         assert_eq!(stops(&done),vec![(StopKind::Normal,Some("res-2".to_owned()),1_800_000_020.0)]);
+    }
+
+    #[test]
+    fn starting_a_new_turn_clears_headless_turno_erro() {
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true,"problema":["headless_turno_erro","falha anterior"]}),1,clock(10.0));
+        assert_eq!(engine.public_state().problema.as_deref(), Some("headless_turno_erro"));
+        let effects = engine.command(RuntimeCommand { operation_id:"op-new".into(), kind:OperationKind::Input, payload:json!({"text":"tenta de novo"}) }, clock(11.0)).unwrap();
+        assert_eq!(engine.public_state().problema, None, "novo turno deve limpar headless_turno_erro imediatamente");
+        assert_eq!(engine.public_state().problema_detalhe, None);
+        assert!(effects.iter().any(|e| matches!(e, Effect::PersistClaude { patch, .. } if patch["problema"].is_null())),
+            "deve limpar problema persistido no sidecar: {effects:?}");
+    }
+
+    #[test]
+    fn command_lifecycle_and_hook_started_emit_input_consumed_once() {
+        // Via command_lifecycle (queued e depois started não duplica).
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}),1,clock(10.0));
+        let sent = engine.command(RuntimeCommand { operation_id:"op-life".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(11.0)).unwrap();
+        let uuid = sent.iter().find_map(|e| match e { Effect::Write { frame, .. } => frame["uuid"].as_str().map(str::to_owned), _ => None }).unwrap();
+        let queued = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"queued"}), 11.1);
+        assert!(queued.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-life")),
+            "command_lifecycle queued deve emitir InputConsumed: {queued:?}");
+        let started = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}), 11.2);
+        assert!(!started.iter().any(|e| matches!(e, Effect::InputConsumed { .. })),
+            "command_lifecycle started não deve duplicar InputConsumed: {started:?}");
+
+        // Via system/hook_started UserPromptSubmit quando command_lifecycle não chegou.
+        let mut engine2 = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}),1,clock(10.0));
+        engine2.command(RuntimeCommand { operation_id:"op-hook".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(11.0)).unwrap();
+        let hook = line(&mut engine2, json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.1);
+        assert!(hook.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-hook")),
+            "hook_started UserPromptSubmit deve emitir InputConsumed para active_input: {hook:?}");
+        let hook_again = line(&mut engine2, json!({"type":"system","subtype":"hook_started","hook_id":"h2","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.2);
+        assert!(!hook_again.iter().any(|e| matches!(e, Effect::InputConsumed { .. })),
+            "segundo UserPromptSubmit não deve duplicar InputConsumed: {hook_again:?}");
+
+        // Mensagem "Na conversa" durante turno em curso (self.gentle): `queued` NÃO pode marcar
+        // consumida (senão some "Em espera · Enviar agora"); só `started` emite InputConsumed.
+        let mut engine3 = turn();
+        let gentle_sent = engine3.command(RuntimeCommand { operation_id:"op-gentle".into(), kind:OperationKind::Steer, payload:json!({"text":"depois","entry_id":"e-1"}) }, clock(12.0)).unwrap();
+        let gentle_uuid = gentle_sent.iter().find_map(|e| match e { Effect::Write { frame, .. } => frame["uuid"].as_str().map(str::to_owned), _ => None }).unwrap();
+        let gentle_queued = line(&mut engine3, json!({"type":"command_lifecycle","command_uuid":gentle_uuid,"state":"queued"}), 12.1);
+        assert!(!gentle_queued.iter().any(|e| matches!(e, Effect::InputConsumed { .. })),
+            "queued de mensagem Na conversa não pode emitir InputConsumed: {gentle_queued:?}");
+        let gentle_started = line(&mut engine3, json!({"type":"command_lifecycle","command_uuid":gentle_uuid,"state":"started"}), 12.5);
+        assert!(gentle_started.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-gentle")),
+            "started de mensagem Na conversa deve emitir InputConsumed: {gentle_started:?}");
+    }
+
+    #[test]
+    fn transport_lost_marks_uncertain_wire_and_releases_active_turn() {
+        let mut engine = turn();
+        assert!(engine.in_progress);
+        assert_eq!(engine.active_input(), Some("op-1"));
+        let handed = BTreeSet::from(["op-1".to_owned()]);
+        let effects = engine.transport_lost(&handed);
+        let reply = effects.iter().find_map(|e| match e {
+            Effect::Reply { operation_id, disposition, payload } if operation_id == "op-1" => Some((*disposition, payload.clone())),
+            _ => None,
+        }).expect("deve responder op-1 como Unknown");
+        assert_eq!(reply.0, Disposition::Unknown);
+        assert_eq!(reply.1["transport_lost"], true, "queda do cano deve marcar transport_lost=true: {}", reply.1);
+        assert!(!engine.in_progress, "queda do cano com escrita incerta não pode deixar in_progress preso");
+        assert_eq!(engine.active_input(), None);
+    }
+
+    #[test]
+    fn write_outcome_unknown_releases_active_input_and_in_progress() {
+        let mut engine = turn();
+        let effects = engine.apply(EngineInput::WriteAck { operation_id: "op-1".into(), outcome: WriteOutcome::Unknown }, clock(12.0)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Unknown, .. } if operation_id == "op-1")));
+        assert!(!engine.in_progress, "WriteOutcome::Unknown não pode deixar in_progress travado");
+        assert_eq!(engine.active_input(), None, "WriteOutcome::Unknown não pode deixar active_input travado");
+        // Se a CLI realmente iniciou o turno apesar do ACK desconhecido, a primeira atividade reativa o turno.
+        line(&mut engine, json!({"type":"stream_event","event":{"type":"message_start"}}), 12.5);
+        assert!(engine.in_progress);
+    }
+
+    #[test]
+    fn proven_turn_survives_late_write_outcome_unknown_until_result() {
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
+        let sent = engine.command(RuntimeCommand { operation_id: "op-1".into(), kind: OperationKind::Input, payload: json!({"text":"oi"}) }, clock(11.0)).unwrap();
+        let uuid = sent.iter().find_map(|e| match e { Effect::Write { frame, .. } => frame["uuid"].as_str().map(str::to_owned), _ => None }).unwrap();
+
+        // Stream comprova início do turno antes de um ACK Unknown tardio (timeout de ACK sem queda de transporte).
+        let started = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}), 11.1);
+        assert!(started.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-1")));
+
+        let ack = engine.apply(EngineInput::WriteAck { operation_id: "op-1".into(), outcome: WriteOutcome::Unknown }, clock(12.0)).unwrap();
+        assert!(ack.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Unknown, .. } if operation_id == "op-1")));
+        assert!(engine.in_progress, "turno já comprovado pelo stream não pode perder in_progress em Unknown tardio");
+        assert_eq!(engine.active_input(), Some("op-1"), "active_input precisa permanecer associado até o result");
+        assert_eq!(engine.view()["deliverable"], false, "não pode admitir nova Input em paralelo ao turno em curso");
+
+        let done = line(&mut engine, json!({"type":"result","subtype":"success","terminal_reason":"completed"}), 13.0);
+        assert!(!engine.in_progress);
+        assert_eq!(engine.active_input(), None);
+        assert!(done.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Accepted, payload } if operation_id == "op-1" && payload["consumed"] == true)),
+            "result deve fechar op-1 como Accepted/consumed: {done:?}");
+    }
+
+    #[test]
+    fn steer_rejects_when_not_ready_or_interaction_open() {
+        // Sem initialized: recusa.
+        let mut uninit = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":false}), 1, clock(10.0));
+        let effects = uninit.command(RuntimeCommand { operation_id: "st-1".into(), kind: OperationKind::Steer, payload: json!({"text":"vira"}) }, clock(11.0)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-1")),
+            "Steer antes de initialize deve ser recusado: {effects:?}");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Sem transport_up: recusa.
+        let mut offline = turn();
+        offline.transport_lost(&BTreeSet::new());
+        let effects = offline.command(RuntimeCommand { operation_id: "st-2".into(), kind: OperationKind::Steer, payload: json!({"text":"vira"}) }, clock(12.0)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-2")),
+            "Steer sem transport_up deve ser recusado: {effects:?}");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Com aprovação pendente: recusa.
+        let mut with_pending = turn();
+        line(&mut with_pending, json!({"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}), 12.0);
+        let effects = with_pending.command(RuntimeCommand { operation_id: "st-3".into(), kind: OperationKind::Steer, payload: json!({"text":"vira"}) }, clock(12.5)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-3")),
+            "Steer com aprovação aberta deve ser recusado: {effects:?}");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Com pergunta aberta: recusa.
+        let mut with_question = turn();
+        line(&mut with_question, json!({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion",
+            "input":{"questions":[{"header":"h","question":"Qual?","multiSelect":false,"options":[{"label":"A","description":""}]}]}}}), 12.0);
+        let effects = with_question.command(RuntimeCommand { operation_id: "st-4".into(), kind: OperationKind::Steer, payload: json!({"text":"vira"}) }, clock(12.5)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-4")),
+            "Steer com pergunta aberta deve ser recusado: {effects:?}");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
     }
 }

@@ -1065,7 +1065,7 @@
     display: flex; align-items: center; gap: var(--space-2);
   }
   .queued-perdida p { margin: 0; }
-  /* `relative`: bloco com overflow proprio (ver CLAUDE.md, regra do .sr-only). */
+  /* `relative`: bloco com overflow proprio (ver docs/decisoes/frontend.md, regra do .sr-only). */
   .hook-erro {
     position: relative;
     margin: 2px 0 0 var(--space-1);
