@@ -50,10 +50,13 @@ pub struct SystemRestarter {
 fn task_attempts(output: &str) -> Vec<serde_json::Value> {
     output.lines().filter_map(|line| line.trim().strip_prefix("hangar-tarefa: ")).map(|attempt| serde_json::json!({
         "evento": "rust.update_task_start",
-        "nivel": if attempt.contains(" porta=sim ") { "ok" } else { "aviso" },
+        "nivel": if backend_up(attempt) { "ok" } else { "aviso" },
         "detalhe": attempt,
     })).collect()
 }
+
+/// A tentativa em que a porta do backend abriu.
+fn backend_up(attempt: &str) -> bool { attempt.contains(" porta=sim ") }
 
 impl SystemRestarter {
     /// O comando de reinício desta máquina; `None` na mão. `scripts`: a versão de onde vem o script do
@@ -125,12 +128,12 @@ impl SystemRestarter {
         let mut attempts = task_attempts(&run.output);
         // Preso depois de o backend subir (o resto do script, o PowerShell saindo): desfazer derrubaria
         // uma versão de pé. Quem decide é a espera da saúde da versão nova.
-        let stuck_up = run.code.is_none() && attempts.iter().any(|a| a["nivel"] == "ok");
+        let stuck_up = run.code.is_none() && run.output.lines().any(backend_up);
         if stuck_up {
             attempts.push(serde_json::json!({
                 "evento": "rust.update_restart_stuck",
                 "nivel": "aviso",
-                "detalhe": "o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide",
+                "detalhe": format!("o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide: {}", tail(&run.output)),
             }));
         }
         if !attempts.is_empty() {
@@ -138,7 +141,7 @@ impl SystemRestarter {
         }
         match run.code {
             Some(0) => Ok(()),
-            None if stuck_up => Ok(()),
+            _ if stuck_up => Ok(()),
             code => Err(format!("o reinício saiu com {code:?}: {}", tail(&run.output))),
         }
     }
