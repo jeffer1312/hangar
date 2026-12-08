@@ -3407,3 +3407,205 @@ mod cano_reconnect {
         handle.stop().await.unwrap();
     }
 }
+
+async fn spawn_claude_steer_fixture() -> (
+    RuntimeHandle,
+    tokio::sync::broadcast::Receiver<RuntimeEvent>,
+    tokio::sync::mpsc::UnboundedSender<Value>,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+    tempfile::TempDir,
+) {
+    use std::sync::{Arc, Mutex};
+
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("chat.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_server = seen.clone();
+    let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut reader = BufReader::new(read);
+        let mut header = String::new();
+        reader.read_line(&mut header).await.unwrap();
+        let snapshot = json!({
+            "type": "cano_snapshot", "versao": 2, "pid": 42, "init": null, "aberto": false,
+            "pendentes": [], "ultimo_result": null, "rate_limit": null, "stderr_tail": [],
+            "saiu": null, "inflight": {}
+        });
+        write.write_all(format!("{snapshot}\n").as_bytes()).await.unwrap();
+        loop {
+            let mut raw = String::new();
+            tokio::select! {
+                line = next_line(&mut reader, &mut raw) => {
+                    if !line { break; }
+                    let envelope: Value = serde_json::from_str(&raw).unwrap();
+                    let frame: Value = serde_json::from_str(envelope["frame"].as_str().unwrap()).unwrap();
+                    if frame["type"] == "user" {
+                        seen_server.lock().unwrap().push(frame.to_string());
+                    }
+                    let ack = json!({"type": "cano_input_ack", "operation_id": envelope["operation_id"], "outcome": "written"});
+                    write.write_all(format!("{ack}\n").as_bytes()).await.unwrap();
+                }
+                Some(extra) = push_rx.recv() => {
+                    let out = json!({"type": "cano_output", "frame": extra.to_string()});
+                    write.write_all(format!("{out}\n").as_bytes()).await.unwrap();
+                }
+            }
+        }
+    });
+
+    let target = RuntimeTarget {
+        key: "key".into(), generation: 1, name: "session".into(), provider: "claude".into(),
+        metadata: json!({"name": "session", "headless": true, "session_id": "sid-1", "initialized": true}),
+        binding: CanoBinding { pid: 42, escuta: format!("tcp:{address}"), token: "secret-test".into(), versao: 2 },
+        lease_path: dir.path().join("key.lock"),
+        state_path: dir.path().join("key.queue-state.json"),
+        projection_dir: dir.path().join("projection"),
+        transcript,
+        created: 0.0,
+    };
+    let lease = acquire_lease(&target.lease_path).unwrap();
+    let store = Store::open(&target.state_path, &target.projection_dir, State::new("key", 1, "session", vec![])).unwrap();
+    let queue = QueueActor::start(store, lease);
+    let connection = cano::connect(&target.binding).await.unwrap();
+    let engine = test_engine("claude", target.metadata.clone(), 1, ClockSample { monotonic_s: 0.0, epoch_s: 1_800_000_000.0 }).unwrap();
+    let handle = RuntimeActor::spawn(target, queue, connection, engine);
+    let events = handle.subscribe();
+    (handle, events, push_tx, seen, server, dir)
+}
+
+async fn wait_claude_idle(handle: &RuntimeHandle, events: &mut tokio::sync::broadcast::Receiver<RuntimeEvent>) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while handle.view().await.unwrap()["public_state"]["state"] != "idle" {
+            match events.recv().await {
+                Ok(event) if event.channel == "state" && event.data["state"] == "idle" => break,
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    }).await.expect("sessão deve voltar a idle após result");
+}
+
+/// Entrada adiada durante turno aberto seguida imediatamente de `SteerQueue` não pode sofrer
+/// `unclaim` tardio sobrescrevendo `delivered = false` e causando reenvio duplicado no `drain`.
+#[tokio::test]
+async fn deferred_input_followed_immediately_by_steer_queue_never_duplicates_on_drain() {
+    let (handle, mut events, push_tx, seen, server, dir) = spawn_claude_steer_fixture().await;
+
+    // Abre turno 1 (sem `result` ainda).
+    let first = handle.command(RuntimeCommand {
+        operation_id: "turn-1".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text": "primeiro"}),
+    }).await.unwrap();
+    assert_eq!(first.disposition, Disposition::Accepted);
+
+    // Repete o par `Input -> Deferred` + `SteerQueue` imediato como em `session_write/input.rs:552-563`.
+    for i in 0..15 {
+        let entry_id = format!("msg-{i}");
+        let text = format!("corrige-{i}");
+        let deferred = handle.command(RuntimeCommand {
+            operation_id: entry_id.clone(),
+            kind: OperationKind::Input,
+            payload: json!({"text": text}),
+        }).await.unwrap();
+        assert_eq!(deferred.disposition, Disposition::Deferred, "entrada {entry_id} deve adiar durante turno aberto");
+
+        let steered = handle.command(RuntimeCommand {
+            operation_id: format!("steer-{i}"),
+            kind: OperationKind::SteerQueue,
+            payload: json!({"entry_id": entry_id}),
+        }).await.unwrap();
+        assert_eq!(steered.disposition, Disposition::Accepted, "SteerQueue deve aceitar {entry_id}: {steered:?}");
+        assert_eq!(steered.payload["ids"], json!([entry_id]), "SteerQueue deve reivindicar e orientar {entry_id}");
+    }
+
+    // Encerra o turno 1 para acionar o drain da fila e espera o sinal de `idle` pelo canal de eventos.
+    push_tx.send(json!({"type": "result", "subtype": "success", "is_error": false})).unwrap();
+    wait_claude_idle(&handle, &mut events).await;
+    let drained = handle.drain().await.unwrap();
+    assert_eq!(drained["sent"], 0, "nenhuma entrada já orientada pode sair de novo no drain: {drained}");
+
+    let state = queue_state(dir.path());
+    let writes = seen.lock().unwrap().clone();
+    for i in 0..15 {
+        let entry_id = format!("msg-{i}");
+        let text = format!("corrige-{i}");
+        let row = state.rows.iter().find(|r| r["id"] == entry_id).expect("linha da fila precisa existir");
+        assert_eq!(row["delivered"], true, "unclaim tardio não pode zerar delivered de {entry_id}: {row}");
+        assert_eq!(row["steered"], true, "unclaim tardio não pode remover steered de {entry_id}: {row}");
+        let count = writes.iter().filter(|w| w.contains(&format!("\"{text}\""))).count();
+        assert_eq!(count, 1, "entrada {text} foi enviada {count} vezes ao cano: {writes:?}");
+    }
+
+    handle.stop().await.unwrap();
+    drop(push_tx);
+    server.await.unwrap();
+}
+
+/// Uma entrada já reivindicada/orientada (`delivered: true, steered: true`) não pode ser
+/// desmarcada por um `Deferred` de `Input` que não a despachou nem reenviada no `drain`.
+#[tokio::test]
+async fn deferred_input_never_unclaims_entry_already_steered_by_steer_queue() {
+    let (handle, mut events, push_tx, seen, server, dir) = spawn_claude_steer_fixture().await;
+
+    // Turno 1 aberto.
+    assert_eq!(
+        handle.command(RuntimeCommand {
+            operation_id: "turn-1".into(),
+            kind: OperationKind::Input,
+            payload: json!({"text": "primeiro"}),
+        }).await.unwrap().disposition,
+        Disposition::Accepted
+    );
+
+    // Entrada na fila é reivindicada e orientada via SteerQueue (`delivered: true, steered: true`).
+    handle.queue(
+        "append-msg".into(),
+        Action::Append {
+            text: "corrige-ja-orientada".into(),
+            delivered: false,
+            ts: None,
+            pre_transcript: false,
+            entry_id: Some("msg-steered".into()),
+        },
+    ).await.unwrap();
+    let steered = handle.command(RuntimeCommand {
+        operation_id: "steer-now".into(),
+        kind: OperationKind::SteerQueue,
+        payload: json!({"entry_id": "msg-steered"}),
+    }).await.unwrap();
+    assert_eq!(steered.disposition, Disposition::Accepted);
+    assert_eq!(steered.payload["ids"], json!(["msg-steered"]));
+
+    // `Input` da mesma entrada termina como `Deferred` sem ter reivindicado/despachado: não pode desfazer `delivered/steered`.
+    let deferred = handle.command(RuntimeCommand {
+        operation_id: "msg-steered".into(),
+        kind: OperationKind::Input,
+        payload: json!({"text": "corrige-ja-orientada"}),
+    }).await.unwrap();
+    assert_eq!(deferred.disposition, Disposition::Deferred);
+
+    // Encerra turno 1 e garante que o drain não reenvia a entrada já orientada.
+    push_tx.send(json!({"type": "result", "subtype": "success", "is_error": false})).unwrap();
+    wait_claude_idle(&handle, &mut events).await;
+    let drained = handle.drain().await.unwrap();
+    assert_eq!(drained["sent"], 0, "entrada já orientada não pode voltar ao drain: {drained}");
+
+    let state = queue_state(dir.path());
+    let row = state.rows.iter().find(|r| r["id"] == "msg-steered").expect("linha precisa existir");
+    assert_eq!(row["delivered"], true, "Deferred sem despacho não pode zerar delivered: {row}");
+    assert_eq!(row["steered"], true, "Deferred sem despacho não pode remover steered: {row}");
+    let writes = seen.lock().unwrap().clone();
+    let count = writes.iter().filter(|w| w.contains("\"corrige-ja-orientada\"")).count();
+    assert_eq!(count, 1, "entrada foi enviada {count} vezes ao cano: {writes:?}");
+
+    handle.stop().await.unwrap();
+    drop(push_tx);
+    server.await.unwrap();
+}
