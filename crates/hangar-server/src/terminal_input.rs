@@ -1261,7 +1261,7 @@ impl TerminalDriver {
             }
             if facts.ready { break; }
             // Sem permissão de teclado (`prompt_without_keys`) e sem canal sem tecla elegível: devolve logo
-            // em vez de prender o ator por `ready_attempts` (12 s) esperando o composer ficar legível.
+            // em vez de prender o ator por todas as `ready_attempts` esperando o composer ficar legível.
             if !allow_keys {
                 return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, unreadable_code(&facts)));
             }
