@@ -54,7 +54,7 @@ pub struct ReducerMemory {
     #[serde(skip)]
     pub divergence: Option<(String, String)>,
     /// Spinner `…` observado avançando neste turno: evita que um quadro repetido por aliasing do poll
-    /// (~200 ms) deixe um marcador/plugin `idle` antigo derrubar o estado por uma rodada.
+    /// deixe um marcador/plugin `idle` antigo derrubar o estado por uma rodada.
     #[serde(skip)]
     pub animated: bool,
 }
@@ -1811,7 +1811,7 @@ mod tests {
         let stale_plugin = || super::ReducerFacts { plugin_state: Some("idle".into()), ..Default::default() };
 
         let mut mem = super::ReducerMemory::default();
-        // Ciclo real com glifo ASCII `*` e uma repetição de `·` por aliasing de 200 ms.
+        // Ciclo real com glifo ASCII `*` e uma repetição de `·` por aliasing do poll.
         let frames = [
             "✢ Newspapering… (2h 36m 11s · ↓ 15.2k tokens)",
             "* Newspapering… (2h 36m 11s · ↓ 15.2k tokens)",
