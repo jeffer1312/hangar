@@ -592,7 +592,7 @@ struct HtmlRender { title: String, html: Option<String>, url: Option<String>, he
 struct Browser { verbo: String, args: Option<Value>, aba: Option<i64>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
-struct VisualCheck { state: String, url: Option<String>, #[serde(default)] sessao: String }
+struct VisualCheck { state: String, url: Option<String>, #[serde(default)] wait_for: Option<String>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
 struct Batch { #[serde(deserialize_with = "steps")] passos: Vec<Map<String, Value>>, #[serde(default)] sessao: String }
@@ -2245,6 +2245,7 @@ impl Tools {
     async fn visual_check(&self, headers: &HeaderMap, a: VisualCheck) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
         let url = a.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        let wait_for = a.wait_for.as_deref().map(str::trim).filter(|s| !s.is_empty());
         match a.state.as_str() {
             "before" => {
                 // Sem navegador nesta sessão, abre na `url` pelo mesmo caminho do `browser_open`.
@@ -2255,7 +2256,7 @@ impl Tools {
                 }
                 let lock = self.nav_lock(&me);
                 let _held = lock.lock().await;
-                let page = self.st.visual.before(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, None).await?
+                let page = self.st.visual.before_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, wait_for, None).await?
                     .ok_or("nenhuma página para fotografar")?;
                 let mut result = text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after."));
                 result.structured_content = Some(json!({"page": page}));
@@ -2265,8 +2266,15 @@ impl Tools {
                 let pairs = {
                     let lock = self.nav_lock(&me);
                     let _held = lock.lock().await;
-                    self.st.visual.after(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, url).await
+                    self.st.visual.after_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, url, wait_for).await
                 };
+                if pairs.is_empty() {
+                    return Err("não há print de antes desta tela: chame visual_check com state before, antes da mudança".into());
+                }
+                if pairs.iter().all(Result::is_err) {
+                    let errors: Vec<&str> = pairs.iter().filter_map(|r| r.as_ref().err().map(String::as_str)).collect();
+                    return Err(errors.join("; "));
+                }
                 let report = self.st.visual.report(&me, &pairs)
                     .ok_or("não há print de antes desta tela: chame visual_check com state before, antes da mudança")?;
                 let mut blocks = vec![ContentBlock::text(report.clone())];

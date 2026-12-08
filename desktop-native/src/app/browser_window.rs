@@ -287,6 +287,7 @@ impl Hangar {
                 DetachedContent::Remote(view) => {
                     view.update(cx, |view, cx| {
                         view.set_detached(true, cx);
+                        view.bind_window(popout_window, cx);
                         view.set_shown(true, cx);
                     });
                 }
@@ -350,7 +351,10 @@ impl Hangar {
                 });
             }
             DetachedContent::Remote(view) => {
-                view.update(cx, |view, cx| view.set_detached(false, cx));
+                view.update(cx, |view, cx| {
+                    view.set_detached(false, cx);
+                    view.bind_window(main_window, cx);
+                });
             }
         }
         let handle = detached.handle;
@@ -380,7 +384,10 @@ impl Hangar {
                 });
             }
             DetachedContent::Remote(view) => {
-                view.update(cx, |view, cx| view.set_detached(false, cx));
+                view.update(cx, |view, cx| {
+                    view.set_detached(false, cx);
+                    view.bind_window(main_window, cx);
+                });
             }
         }
         self.sync_browser(main_window, cx);

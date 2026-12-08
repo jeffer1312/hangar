@@ -5,7 +5,7 @@ use super::{
     ws::{Failure, Output, send},
 };
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, Notify};
 
 const FALLBACK_AFTER: Duration = Duration::from_millis(1500);
@@ -23,6 +23,7 @@ pub(super) async fn run(
     output: &Output,
     view: &Arc<Mutex<View>>,
     activity: &Arc<Notify>,
+    main_frame_id: &Arc<Mutex<Option<String>>>,
 ) -> Result<(), Failure> {
     cdp.cmd("Page.enable", json!({}), Duration::from_secs(10))
         .await?;
@@ -42,6 +43,7 @@ pub(super) async fn run(
     let mut retry_wait = INITIAL_RETRY_WAIT;
     let mut in_retry = false;
     let mut dirty = false;
+    let mut subframe_ids: HashSet<String> = HashSet::new();
     loop {
         let fallback = async {
             match fallback_at {
@@ -115,6 +117,19 @@ pub(super) async fn run(
             }
             Some("Page.frameNavigated") => {
                 if !input::truth(&p["frame"]["parentId"]) {
+                    match p["frame"]["id"].as_str().filter(|s| !s.is_empty()) {
+                        // O app nativo envia `"hangar-tab"` sintético na troca de aba: limpa o ID anterior para não
+                        // descartar os eventos reais do Chromium da nova aba.
+                        Some("hangar-tab") => {
+                            *main_frame_id.lock().await = None;
+                            subframe_ids.clear();
+                        }
+                        Some(fid) => {
+                            *main_frame_id.lock().await = Some(fid.to_owned());
+                            subframe_ids.clear();
+                        }
+                        None => {}
+                    }
                     send(output, json!({"t":"url","url":p["frame"]["url"]})).await?;
                     let now = tokio::time::Instant::now();
                     if fallback_at.is_none() {
@@ -126,6 +141,44 @@ pub(super) async fn run(
                             fallback_at = Some(now + ACTIVITY_FALLBACK_AFTER);
                         }
                     }
+                } else if let Some(fid) = p["frame"]["id"].as_str().filter(|s| !s.is_empty()) {
+                    subframe_ids.insert(fid.to_owned());
+                }
+            }
+            Some("Page.navigatedWithinDocument") => {
+                let fid = p["frameId"].as_str();
+                let main = main_frame_id.lock().await.clone();
+                let is_main = match (main.as_deref(), fid) {
+                    (Some(main), Some(id)) => main == id,
+                    (None, Some(id)) => !subframe_ids.contains(id),
+                    _ => true,
+                };
+                if is_main && let Some(url) = p["url"].as_str().filter(|s| !s.is_empty()) {
+                    send(output, json!({"t":"url","url":url})).await?;
+                    send(output, json!({"t":"nav","loading":false})).await?;
+                    let now = tokio::time::Instant::now();
+                    if fallback_at.is_none() {
+                        fallback_at = Some(now + ACTIVITY_FALLBACK_AFTER);
+                    } else {
+                        dirty = true;
+                        if in_retry {
+                            retry_wait = INITIAL_RETRY_WAIT;
+                            fallback_at = Some(now + ACTIVITY_FALLBACK_AFTER);
+                        }
+                    }
+                }
+            }
+            Some("Page.frameStartedLoading") | Some("Page.frameStoppedLoading") => {
+                let fid = p["frameId"].as_str();
+                let main = main_frame_id.lock().await.clone();
+                let is_main = match (main.as_deref(), fid) {
+                    (Some(main), Some(id)) => main == id,
+                    (None, Some(id)) => !subframe_ids.contains(id),
+                    _ => true,
+                };
+                if is_main {
+                    let loading = event["method"].as_str() == Some("Page.frameStartedLoading");
+                    send(output, json!({"t":"nav","loading":loading})).await?;
                 }
             }
             Some("Inspector.detached") => {

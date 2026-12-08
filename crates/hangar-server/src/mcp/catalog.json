@@ -981,7 +981,7 @@
  },
  {
   "name": "visual_check",
-  "description": "Antes de mudar um front, compare a tela antes e depois com diff de pixels. Chame `state=\"before\"` ANTES da edição (abre `url` se não houver navegador aberto; repita para cada tela) e `state=\"after\"` DEPOIS: recarrega cada tela na mesma rolagem e devolve o percentual mudado e `diff.png` (rosa = pixels mudados, caixas = regiões) para conferir regressão visual. Como `after` recarrega a página e restaura só a rolagem, serve para telas/URLs que sobrevivem ao reload (para estados transitórios como modais, use `browser` `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, editar sem chamar `visual_check` tira o par automaticamente no fim do turno; use esta tool para abrir a URL antes, comparar várias telas ou em outros agentes. `sessao`: só para a assistente de voz.",
+  "description": "Antes de mudar um front, compare a tela antes e depois com diff de pixels. Chame `state=\"before\"` ANTES da edição (abre `url` se não houver navegador aberto; repita para cada tela) e `state=\"after\"` DEPOIS: recarrega cada tela na mesma rolagem, espera a rede ficar ociosa, `document.readyState === 'complete'`, os skeletons sumirem e o DOM estabilizar (teto de 8 s, ou 10 s com `wait_for`; se o DOM continuar mudando até o teto sem indicadores de carregamento nem requisições pendentes, a captura pode prosseguir no limite) e devolve o percentual mudado e `diff.png` (rosa = pixels mudados, caixas = regiões) para conferir regressão visual. Em telas que carregam dados assíncronos/API, passe `wait_for` (texto visível esperado ou `css=<seletor>`) para garantir que o antes e o depois só fotografem com os dados carregados; se a página continuar em carregamento, o `before` fica preservado para nova tentativa no mesmo turno (iniciar um novo turno executa `reset` e descarta pendentes). Como `after` recarrega a página e restaura só a rolagem, serve para telas/URLs que sobrevivem ao reload (para estados transitórios como modais, use `browser` `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, editar sem chamar `visual_check` tira o par automaticamente no fim do turno; use esta tool para abrir a URL antes, comparar várias telas ou em outros agentes. `sessao`: só para a assistente de voz.",
   "inputSchema": {
    "properties": {
     "state": {
@@ -997,6 +997,19 @@
      "default": null,
      "description": "URL da tela (opcional: abre ou navega no `before`; filtra qual tela comparar no `after`).",
      "title": "Url",
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ]
+    },
+    "wait_for": {
+     "default": null,
+     "description": "Texto visível ou seletor `css=...` que confirma que os dados da tela carregaram antes do print (reaproveitado no `after`).",
+     "title": "Wait For",
      "anyOf": [
       {
        "type": "string"
