@@ -403,7 +403,8 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   O `windows-tasks.ps1` pode não terminar mesmo com a linha `hangar-tarefa: hangar-backend … porta=sim`
   (WMI lento no resto do script ou na saída do PowerShell). Estourado o `STEP_TIMEOUT` com essa linha, o
   reinício conta como feito, o diário ganha `rust.update_restart_stuck` e a prova de vida decide;
-  sem ela, segue falha. A porta do front não pede nada: com o `current`, quem a abre é o `hangar-server`.
+  sem ela, segue falha. A rodada ainda espera o prazo inteiro antes de seguir. O motor `git` segue a mesma
+  regra no prazo de 180 s dele (`git_engine/system.rs`), com a resposta do servidor conferida depois. A porta do front não pede nada: com o `current`, quem a abre é o `hangar-server`.
   O `taskkill /T` do prazo estourado continua sem prazo: cortado, o PowerShell preso seguiria dono do
   mutex e a volta seria recusada. Origem: relatório
   `hfzeswsq` (08/12/2026), servidor novo de pé por 16 min e desfeito pela volta.

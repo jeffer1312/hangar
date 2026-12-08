@@ -1,6 +1,9 @@
 //! Operações de serviço do checkout; a instalação manual nunca encerra processo alheio.
 use super::{Service, tail};
 use crate::update::stop_intent::{Marked, RestartIntent};
+
+/// Prazo do `Restart-HangarTasks`; curto no teste, que o vê estourar.
+const WINDOWS_RESTART_SECONDS: u64 = if cfg!(test) { 2 } else { 180 };
 impl Service {
     pub fn command(&self, args: &[&str], seconds: u64) -> Result<super::ProcessOutput, String> {
         self.run(
@@ -112,17 +115,17 @@ impl Service {
                 let root = quote(&self.root);
                 let front = self.frontend_port();
                 let command = crate::update::restart::guarded_ps(&format!(". '{helper}'; Restart-HangarTasks '{root}' {port} {front}"));
-                let output = self.command(
-                    &[
-                        "powershell",
-                        "-NoProfile",
-                        "-ExecutionPolicy",
-                        "Bypass",
-                        "-Command",
-                        &command,
-                    ],
-                    180,
-                )?;
+                let args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &command].map(String::from);
+                let output = match self.run_raw(&args, &self.root, WINDOWS_RESTART_SECONDS) {
+                    Ok(output) => output,
+                    // Preso depois de o backend subir: desfazer derrubaria uma versão de pé; a resposta
+                    // do servidor, conferida em seguida, decide.
+                    Err(crate::update::process::ProcessError::Timeout { stdout }) if crate::update::restart::backend_started(&stdout) => {
+                        tracing::warn!(linhas = stdout.lines().count(), "o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide");
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error.to_string()),
+                };
                 if output.code != 0 {
                     return Err(format!(
                         "nao consegui reiniciar as tarefas: {}",
