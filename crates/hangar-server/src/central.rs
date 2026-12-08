@@ -289,8 +289,14 @@ impl CentralWidgetService {
         if !force {
             if let Some(cached) = self.read_cache(&key) {
                 let age = now.saturating_sub(cached.fetched_at.unwrap_or(0)).max(0) as u64;
-                if age < cached.ttl_secs || self.in_retry_cooldown(&key, now) {
+                if age < cached.ttl_secs {
                     return Some(cached);
+                }
+                if self.in_retry_cooldown(&key, now) {
+                    // Vencido e no intervalo após falha: `stale` faz o cliente voltar logo, não só no fim do TTL.
+                    let mut stale = cached;
+                    stale.stale = true;
+                    return Some(stale);
                 }
                 if allow_stale {
                     let mut stale = cached;
@@ -543,8 +549,14 @@ impl CentralWidgetService {
         if !force {
             if let Some(cached) = self.read_cache(&key) {
                 let age = now.saturating_sub(cached.fetched_at.unwrap_or(0)).max(0) as u64;
-                if age < cached.ttl_secs || self.in_retry_cooldown(&key, now) {
+                if age < cached.ttl_secs {
                     return Some(cached);
+                }
+                if self.in_retry_cooldown(&key, now) {
+                    // Vencido e no intervalo após falha: `stale` faz o cliente voltar logo, não só no fim do TTL.
+                    let mut stale = cached;
+                    stale.stale = true;
+                    return Some(stale);
                 }
                 if allow_stale {
                     let mut stale = cached;

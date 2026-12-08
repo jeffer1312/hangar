@@ -173,7 +173,7 @@ struct ClusterReport {
 enum ContextOutcome {
     Ok(ClusterReport),
     Unreachable,
-    InvalidOutput(String),
+    InvalidOutput,
     MissingCli,
 }
 
@@ -229,8 +229,8 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
                 offline_count += 1;
                 unreachable_count += 1;
             }
-            ContextOutcome::InvalidOutput(ctx) => {
-                tracing::warn!(context = ctx, "central kubernetes resposta inválida do kubectl");
+            ContextOutcome::InvalidOutput => {
+                tracing::warn!(code = "central_k8s_output_unreadable", "central kubernetes: resposta inválida do kubectl");
                 unreachable_count += 1;
             }
             ContextOutcome::Ok(report) => {
@@ -418,10 +418,10 @@ async fn probe_context(context: &str) -> ContextOutcome {
     };
 
     let Ok((nodes_ready, nodes_total)) = parse_nodes(&nodes_out) else {
-        return ContextOutcome::InvalidOutput(context.to_owned());
+        return ContextOutcome::InvalidOutput;
     };
     let Ok((pods_healthy, pods_total, alerts)) = parse_pods(&pods_out) else {
-        return ContextOutcome::InvalidOutput(context.to_owned());
+        return ContextOutcome::InvalidOutput;
     };
 
     ContextOutcome::Ok(ClusterReport {
