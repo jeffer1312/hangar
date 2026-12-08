@@ -121,6 +121,7 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
         let pair = PairDir::new(home.join(".claude/.hangar-pair"), root.join("arquivo"));
         state.groups = Some(Arc::new(GroupService::new(pair, Arc::new(OrqVault::from_state(&state)), if server.is_empty() {"casa"} else {server}.into())));
     }
+    pinned_open(&mut state);
     tune(&mut state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -2189,7 +2190,7 @@ async fn fleet_mcp_tools_enforce_shared_session_guard() {
 /// Com `CP_SERVER_ID` vazio, `new_session(machine: "local")` nunca degrada para `"auto"`.
 #[tokio::test(flavor = "multi_thread")]
 async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
-    let s = scene_tuned(true, None, false, "", Share::Absent, |state| { isolated_accounts(state); pinned_open(state); }).await;
+    let s = scene_tuned(true, None, false, "", Share::Absent, isolated_accounts).await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
     // Sem `placement`, `POST /api/sessions` com `machine: "local"` passa direto pelo `choose_step` -> `Step::Here(None)`
     // e não devolve bloco `placement` (o que ocorreria se tivesse degradado para `"auto"`).
