@@ -197,15 +197,23 @@ impl State {
 
 type StdinPipe = Box<dyn AsyncWrite + Unpin + Send>;
 
+struct PendingTail {
+    remaining: Vec<u8>,
+    /// Linha original e revisão do filho quando começou, para o `Tracker` observá-la exatamente uma vez
+    /// somente depois que toda a cauda terminar de drenar no pipe.
+    line: String,
+    before_revision: u64,
+}
+
 struct StdinState {
     pipe: StdinPipe,
     /// Resto de uma linha NDJSON interrompida no meio durante takeover: precisa drenar antes de novo frame.
-    pending_tail: Vec<u8>,
+    pending_tail: Option<PendingTail>,
 }
 
 impl StdinState {
     fn new(pipe: StdinPipe) -> Self {
-        Self { pipe, pending_tail: Vec::new() }
+        Self { pipe, pending_tail: None }
     }
 }
 
@@ -459,32 +467,37 @@ async fn wait_grace(cancel: &mut watch::Receiver<bool>, deadline: &mut Option<to
 async fn write_stdin_frame(
     stdin: &mut Option<StdinState>,
     bytes: &[u8],
+    line: &str,
+    before_revision: u64,
     cancel: &mut watch::Receiver<bool>,
-) -> &'static str {
-    let Some(state) = stdin.as_mut() else { return "not_written" };
+) -> (&'static str, Option<(String, u64)>) {
+    let Some(state) = stdin.as_mut() else { return ("not_written", None) };
     let mut grace_deadline: Option<tokio::time::Instant> = None;
+    let mut completed_tail: Option<(String, u64)> = None;
 
     // Se um takeover anterior interrompeu uma linha pela metade, drena a cauda antes de iniciar outro JSON.
-    if !state.pending_tail.is_empty() {
-        let tail = std::mem::take(&mut state.pending_tail);
+    if let Some(mut tail) = state.pending_tail.take() {
         let mut tail_written = 0usize;
-        while tail_written < tail.len() {
+        while tail_written < tail.remaining.len() {
             let step = tokio::select! {
                 biased;
-                r = state.pipe.write(&tail[tail_written..]) => r,
+                r = state.pipe.write(&tail.remaining[tail_written..]) => r,
                 _ = wait_grace(cancel, &mut grace_deadline) => {
-                    state.pending_tail = tail[tail_written..].to_vec();
-                    return "not_written";
+                    tail.remaining = tail.remaining[tail_written..].to_vec();
+                    state.pending_tail = Some(tail);
+                    return ("not_written", None);
                 }
             };
             match step {
                 Ok(0) | Err(_) => {
-                    state.pending_tail = tail[tail_written..].to_vec();
-                    return "not_written";
+                    tail.remaining = tail.remaining[tail_written..].to_vec();
+                    state.pending_tail = Some(tail);
+                    return ("not_written", None);
                 }
                 Ok(n) => tail_written += n,
             }
         }
+        completed_tail = Some((tail.line, tail.before_revision));
     }
 
     #[cfg(unix)]
@@ -494,7 +507,7 @@ async fn write_stdin_frame(
             let step = if written == 0 {
                 tokio::select! {
                     biased;
-                    _ = wait_cancel(cancel) => return "not_written",
+                    _ = wait_cancel(cancel) => return ("not_written", completed_tail),
                     r = state.pipe.write(&bytes[written..]) => r,
                 }
             } else {
@@ -502,30 +515,40 @@ async fn write_stdin_frame(
                     biased;
                     r = state.pipe.write(&bytes[written..]) => r,
                     _ = wait_grace(cancel, &mut grace_deadline) => {
-                        state.pending_tail = bytes[written..].to_vec();
-                        return "unknown";
+                        state.pending_tail = Some(PendingTail {
+                            remaining: bytes[written..].to_vec(),
+                            line: line.to_owned(),
+                            before_revision,
+                        });
+                        return ("unknown", completed_tail);
                     }
                 }
             };
             match step {
                 Ok(0) | Err(_) => {
-                    if written == 0 { return "not_written"; }
-                    state.pending_tail = bytes[written..].to_vec();
-                    return "unknown";
+                    if written == 0 { return ("not_written", completed_tail); }
+                    state.pending_tail = Some(PendingTail {
+                        remaining: bytes[written..].to_vec(),
+                        line: line.to_owned(),
+                        before_revision,
+                    });
+                    return ("unknown", completed_tail);
                 }
                 Ok(n) => written += n,
             }
         }
-        tokio::select! {
+        let outcome = tokio::select! {
             biased;
             r = state.pipe.flush() => if r.is_ok() { "written" } else { "unknown" },
             _ = wait_grace(cancel, &mut grace_deadline) => "unknown",
-        }
+        };
+        (outcome, completed_tail)
     }
 
     #[cfg(not(unix))]
     {
-        if *cancel.borrow() { return "not_written"; }
+        let _ = (line, before_revision);
+        if *cancel.borrow() { return ("not_written", completed_tail); }
         let mut written = 0usize;
         let mut polled = false;
         while written < bytes.len() {
@@ -535,26 +558,27 @@ async fn write_stdin_frame(
                 r = state.pipe.write(&bytes[written..]) => r,
                 _ = wait_grace(cancel, &mut grace_deadline) => {
                     *stdin = None;
-                    return "unknown";
+                    return ("unknown", completed_tail);
                 }
             };
             match step {
                 Ok(0) | Err(_) => {
-                    if !polled || written == 0 { return "not_written"; }
+                    if !polled || written == 0 { return ("not_written", completed_tail); }
                     *stdin = None;
-                    return "unknown";
+                    return ("unknown", completed_tail);
                 }
                 Ok(n) => written += n,
             }
         }
-        tokio::select! {
+        let outcome = tokio::select! {
             biased;
             r = state.pipe.flush() => if r.is_ok() { "written" } else { "unknown" },
             _ = wait_grace(cancel, &mut grace_deadline) => {
                 *stdin = None;
                 "unknown"
             }
-        }
+        };
+        (outcome, completed_tail)
     }
 }
 
@@ -596,12 +620,16 @@ async fn read_client<R: AsyncRead + Unpin>(
         let mut bytes = Vec::with_capacity(line.len() + 1);
         bytes.extend_from_slice(line.as_bytes());
         bytes.push(b'\n');
-        let outcome = if inner.state().exited.is_some() || stdin.is_none() {
-            "not_written"
+        let (outcome, completed_tail) = if inner.state().exited.is_some() || stdin.is_none() {
+            ("not_written", None)
         } else {
-            write_stdin_frame(&mut stdin, &bytes, &mut cancel).await
+            write_stdin_frame(&mut stdin, &bytes, &line, before, &mut cancel).await
         };
         let mut st = inner.state();
+        if let Some((tail_line, tail_before)) = completed_tail {
+            st.tracker.observe_client(&tail_line);
+            if st.tracker.result_revision > tail_before { st.tracker.turn_open = false; }
+        }
         if outcome == "written" {
             st.tracker.observe_client(&line);
             if st.tracker.result_revision > before { st.tracker.turn_open = false; }
@@ -1020,7 +1048,9 @@ mod tests {
             .unwrap();
         assert!(matches!(snap2, Some(Frame::Line(_))), "cliente novo deve receber snapshot");
 
-        // Libera o pipe para o cliente 2 e prova que o lock do stdin foi realmente solto pelo cliente 1.
+        // Libera o pipe para o cliente 2 e valida o comportamento por plataforma:
+        // - Unix: o lock foi solto com 0 bytes escritos e o cliente 2 escreve normalmente (`written`).
+        // - Windows: a interrupção de escrita já iniciada em Blocking<File> invalida o pipe (`not_written`).
         release.store(true, Ordering::Release);
         let cmd2 = serde_json::json!({"type":"cano_input","operation_id":"op-new","frame":"{\"type\":\"user\",\"ok\":true}"});
         c2_w.write_all(format!("{cmd2}\n").as_bytes()).await.unwrap();
@@ -1030,8 +1060,16 @@ mod tests {
         let ack_json: serde_json::Value = serde_json::from_slice(&ack_bytes).unwrap();
         assert_eq!(ack_json["type"], "cano_input_ack");
         assert_eq!(ack_json["operation_id"], "op-new");
-        assert_eq!(ack_json["outcome"], "written");
-        assert_eq!(String::from_utf8(written.lock().unwrap().clone()).unwrap(), "{\"type\":\"user\",\"ok\":true}\n");
+        #[cfg(unix)]
+        {
+            assert_eq!(ack_json["outcome"], "written");
+            assert_eq!(String::from_utf8(written.lock().unwrap().clone()).unwrap(), "{\"type\":\"user\",\"ok\":true}\n");
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(ack_json["outcome"], "not_written");
+            assert!(inner.stdin.lock().await.is_none(), "no Windows, takeover interrompido invalida o pipe");
+        }
 
         drop(c2_w);
         drop(c2_r);
@@ -1091,8 +1129,12 @@ mod tests {
             notified: false,
             written: written.clone(),
         };
+        let mut state = State::default();
+        // Simula uma permissão pendente no Tracker para provar que `control_response` interrompida no meio
+        // só limpa `pendentes` depois que a cauda terminar de drenar no pipe.
+        state.tracker.observe_child(r#"{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash"}}"#);
         let inner = Arc::new(Inner {
-            state: Mutex::new(State::default()),
+            state: Mutex::new(state),
             stdin: tokio::sync::Mutex::new(Some(StdinState::new(Box::new(pipe)))),
             delivered: Notify::new(),
             token: Some("tok".into()),
@@ -1105,20 +1147,26 @@ mod tests {
         let (c1_r, mut c1_w) = tokio::io::split(c1_client);
         let mut c1_r = BufReader::new(c1_r);
         let _ = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c1_r, protocol::MAX_FRAME)).await.unwrap().unwrap();
-        let cmd1 = serde_json::json!({"type":"cano_input","operation_id":"op-1","frame":"{\"type\":\"user\",\"n\":1}"});
+        let resp_frame = r#"{"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{}}}"#;
+        let cmd1 = serde_json::json!({"type":"cano_input","operation_id":"op-1","frame":resp_frame});
         c1_w.write_all(format!("{cmd1}\n").as_bytes()).await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
 
-        // Cliente 2 assume durante escrita parcial travada: cliente 1 vence STDIN_PARTIAL_GRACE e guarda pending_tail.
+        // Cliente 2 assume durante escrita parcial travada: a permissão ainda NÃO foi respondida por inteiro.
         let (mut c2_client, c2_server) = tokio::io::duplex(4096);
         let t2 = tokio::spawn(serve_client(inner.clone(), c2_server));
         c2_client.write_all(b"tok\n").await.unwrap();
         let (c2_r, mut c2_w) = tokio::io::split(c2_client);
         let mut c2_r = BufReader::new(c2_r);
         let snap2 = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME)).await.unwrap().unwrap();
-        assert!(matches!(snap2, Some(Frame::Line(_))));
+        let Some(Frame::Line(snap2_bytes)) = snap2 else { panic!("esperava snapshot") };
+        let snap2_json: serde_json::Value = serde_json::from_slice(&snap2_bytes).unwrap();
+        assert_eq!(snap2_json["pendentes"].as_array().map(Vec::len), Some(1),
+            "permissão não pode ser marcada como respondida antes da cauda drenar");
 
-        // Quando o pipe volta a drenar, o próximo frame termina a linha anterior antes de escrever o novo JSON.
+        // Quando o pipe volta a drenar:
+        // - Unix: o próximo frame termina a linha anterior (observada no Tracker) antes de escrever o novo JSON.
+        // - Windows: o pipe foi invalidado no takeover, então a nova escrita recebe `not_written`.
         release.store(true, Ordering::Release);
         let cmd2 = serde_json::json!({"type":"cano_input","operation_id":"op-2","frame":"{\"type\":\"user\",\"n\":2}"});
         c2_w.write_all(format!("{cmd2}\n").as_bytes()).await.unwrap();
@@ -1126,11 +1174,26 @@ mod tests {
         let Some(Frame::Line(ack_bytes)) = ack else { panic!("esperava cano_input_ack") };
         let ack_json: serde_json::Value = serde_json::from_slice(&ack_bytes).unwrap();
         assert_eq!(ack_json["operation_id"], "op-2");
-        assert_eq!(ack_json["outcome"], "written");
-
-        let out = String::from_utf8(written.lock().unwrap().clone()).unwrap();
-        let lines: Vec<serde_json::Value> = out.lines().map(|l| serde_json::from_str(l).expect("cada linha precisa ser JSON válido")).collect();
-        assert_eq!(lines, vec![serde_json::json!({"type":"user","n":1}), serde_json::json!({"type":"user","n":2})]);
+        #[cfg(unix)]
+        {
+            assert_eq!(ack_json["outcome"], "written");
+            let out = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+            let lines: Vec<serde_json::Value> = out.lines().map(|l| serde_json::from_str(l).expect("cada linha precisa ser JSON válido")).collect();
+            assert_eq!(lines, vec![
+                serde_json::from_str::<serde_json::Value>(resp_frame).unwrap(),
+                serde_json::json!({"type":"user","n":2}),
+            ]);
+            let after_snap: serde_json::Value = serde_json::from_str(
+                &inner.state().tracker.snapshot(42, &VecDeque::new(), None)
+            ).unwrap();
+            assert_eq!(after_snap["pendentes"].as_array().map(Vec::len), Some(0),
+                "depois que a cauda de control_response drena, o Tracker deve limpar a permissão");
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(ack_json["outcome"], "not_written");
+            assert!(inner.stdin.lock().await.is_none(), "no Windows, escrita parcial interrompida invalida o pipe");
+        }
 
         drop(c2_w);
         drop(c2_r);

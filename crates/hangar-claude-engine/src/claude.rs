@@ -912,6 +912,7 @@ impl ClaudeEngine {
         if wire.kind == "effort" && outcome == WriteOutcome::Written { return; }
         let kind = wire.kind.clone();
         let request_id = wire.request_id.clone();
+        let proven = wire.consumed;
         if matches!(kind.as_str(),"interrupt" | "stop_task" | "steer_written") && let Some(id) = &request_id { self.waiters.remove(id); }
         // O corte não saiu: nenhum `result` vai ser de corte.
         if kind == "steer_written" && outcome != WriteOutcome::Written { self.steer_now = None; }
@@ -929,9 +930,12 @@ impl ClaudeEngine {
             }
         }
         if outcome != WriteOutcome::Written && self.steer_now.as_deref() == Some(operation_id.as_str()) { self.steer_now = None; }
-        // `Unknown` também solta o turno: se a escrita entrou na CLI, o primeiro evento do stream reativa `in_progress`;
-        // se não entrou, a sessão volta a ociosa e a reconciliação/desistência pelo transcript consegue agir.
-        if kind == "input" && self.active_input.as_deref() == Some(operation_id.as_str()) && outcome != WriteOutcome::Written {
+        // `NotWritten` sempre solta o turno; `Unknown` só solta quando o stream ainda não comprovou
+        // a execução (`!proven`), preservando `active_input` e `in_progress` até o `result` quando
+        // `command_lifecycle`/`hook_started`/eco já chegou antes de um ACK tardio.
+        let release_turn = outcome == WriteOutcome::NotWritten
+            || (outcome == WriteOutcome::Unknown && !proven);
+        if kind == "input" && self.active_input.as_deref() == Some(operation_id.as_str()) && release_turn {
             self.active_input = None; self.in_progress = false; self.turn_start = None; self.label_deadline = None;
         }
         if kind == "effort" && outcome != WriteOutcome::Written {
@@ -1321,6 +1325,7 @@ impl ClaudeEngine {
                 if event["isReplay"] == true && let Some(uuid) = event["uuid"].as_str()
                     && let Some(index) = self.echoes.iter().position(|(known,_)|known == uuid) {
                     let (_,operation_id) = self.echoes.remove(index).unwrap();
+                    if let Some(wire) = self.wires.get_mut(&operation_id) { wire.consumed = true; }
                     // A guardada no meio do turno é confirmada pelo recibo do transcript; a "Na conversa" que abriu
                     // o turno (sessão parada) é uma mensagem comum e o eco a confirma.
                     if self.gentle.values().any(|id|*id == operation_id) { effects.push(Effect::RecheckInputs); }
@@ -2201,6 +2206,29 @@ mod tests {
         // Se a CLI realmente iniciou o turno apesar do ACK desconhecido, a primeira atividade reativa o turno.
         line(&mut engine, json!({"type":"stream_event","event":{"type":"message_start"}}), 12.5);
         assert!(engine.in_progress);
+    }
+
+    #[test]
+    fn proven_turn_survives_late_write_outcome_unknown_until_result() {
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
+        let sent = engine.command(RuntimeCommand { operation_id: "op-1".into(), kind: OperationKind::Input, payload: json!({"text":"oi"}) }, clock(11.0)).unwrap();
+        let uuid = sent.iter().find_map(|e| match e { Effect::Write { frame, .. } => frame["uuid"].as_str().map(str::to_owned), _ => None }).unwrap();
+
+        // Stream comprova início do turno antes de um ACK Unknown tardio (timeout de ACK sem queda de transporte).
+        let started = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}), 11.1);
+        assert!(started.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-1")));
+
+        let ack = engine.apply(EngineInput::WriteAck { operation_id: "op-1".into(), outcome: WriteOutcome::Unknown }, clock(12.0)).unwrap();
+        assert!(ack.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Unknown, .. } if operation_id == "op-1")));
+        assert!(engine.in_progress, "turno já comprovado pelo stream não pode perder in_progress em Unknown tardio");
+        assert_eq!(engine.active_input(), Some("op-1"), "active_input precisa permanecer associado até o result");
+        assert_eq!(engine.view()["deliverable"], false, "não pode admitir nova Input em paralelo ao turno em curso");
+
+        let done = line(&mut engine, json!({"type":"result","subtype":"success","terminal_reason":"completed"}), 13.0);
+        assert!(!engine.in_progress);
+        assert_eq!(engine.active_input(), None);
+        assert!(done.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Accepted, payload } if operation_id == "op-1" && payload["consumed"] == true)),
+            "result deve fechar op-1 como Accepted/consumed: {done:?}");
     }
 
     #[test]
