@@ -572,8 +572,12 @@ impl Hangar {
         let is_last_group = self.prefix_items().last()
             .is_some_and(|item| matches!(item, Item::Group { id, .. } if id == row));
         let absorbed_live = live && is_last_group && !self.chat.live_thinking.trim().is_empty();
+        // Só o pensamento gravado abre as abas (`has_both`): contar o ao vivo esconderia as ações sem aba para voltar.
+        let filter = self.capsule_filters.get(row).copied()
+            .unwrap_or_else(|| default_capsule_filter(appearance::get().thinking_collapsed, summary.thoughts));
+        let live_thought_hidden = open && summary.actions > 0 && matches!(filter, CapsuleFilter::Actions);
 
-        let live_spinner_label = (live && is_last_group && !absorbed_live)
+        let live_spinner_label = (live && is_last_group && (!absorbed_live || live_thought_hidden))
             .then(|| super::live_activity_label(self.chat.state.label.as_deref()))
             .flatten();
         let headline = live_spinner_label.unwrap_or_else(|| capsule_headline(&summary, live));
@@ -627,16 +631,15 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().flex().items_center().gap(px(8.)).overflow_hidden()
                     .child(chrome::brain_badge(24., 15., pulse_slot))
                     .child(headline_el)
-                    .children(shown_meta.into_iter().map(|item| {
-                        div().flex_shrink_0().flex().items_center().gap(px(7.)).text_size(px(12.)).text_color(theme::muted())
-                            .child(div().opacity(0.45).child("·"))
-                            .child(item)
+                    .when(!shown_meta.is_empty(), |el| {
+                        el.child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted())
+                            .child(format!("· {}", shown_meta.join(" · "))))
                     }))
+                .child(div().flex_none().flex().items_center().gap(px(8.))
                     .when(summary.failed > 0 && !live, |el| {
                         el.child(div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme::danger().alpha(0.12))
                             .text_size(px(11.5)).text_color(theme::danger()).child(rows::failed_count(summary.failed)))
-                    }))
-                .child(div().flex_none().flex().items_center().gap(px(8.))
+                    })
                     .children(clock_el)
                     .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::muted()))))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
@@ -683,9 +686,6 @@ impl Hangar {
             Some(strip)
         }).flatten();
 
-        // Só o pensamento gravado abre as abas (`has_both`): contar o ao vivo esconderia as ações sem aba para voltar.
-        let filter = self.capsule_filters.get(row).copied()
-            .unwrap_or_else(|| default_capsule_filter(appearance::get().thinking_collapsed, summary.thoughts));
         // Corpo expandido: abertura direta quando só tem pensamentos, ou lista plana sem rolagem interna no turno misto.
         let mut shown_sent_calls: HashSet<usize> = HashSet::new();
         let body: Option<Div> = open.then(|| {

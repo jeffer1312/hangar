@@ -3887,16 +3887,10 @@ impl Hangar {
                 let finished = self.chat.state.state == "working" && state.state != "working";
                 let resumed = self.chat.state.state == "awaiting_input" && state.state == "working";
                 let turned = (self.chat.state.state == "working") != (state.state == "working");
-                // A duração sai do começo antes de ele ser zerado: é ela que a linha final mostra quando a linha
-                // de trabalhando estava na conversa (ou quando há `turn_note` excepcional, como hook que parou o turno);
-                // quando estava absorvida pela barra única do rodapé, omiti-la evita injetar 38 px ao fim do turno.
-                let has_turn_note = state.turn_note.as_deref().is_some_and(|n| !n.is_empty());
-                if finished {
-                    self.chat.turn_done = (!self.working_in_footer_bar() || has_turn_note)
-                        .then(|| turn_done_text(self.turn_start(), received_at));
-                } else if state.state == "working" {
-                    self.chat.turn_done = None;
-                }
+                // A duração sai do começo antes de ele ser zerado; `working_row_shown` decide se a linha
+                // aparece (omitida quando a barra única do rodapé permanece visível sem `turn_note`).
+                if finished { self.chat.turn_done = Some(turn_done_text(self.turn_start(), received_at)); }
+                else if state.state == "working" { self.chat.turn_done = None; }
                 let live_label_changed = live_activity_label(self.chat.state.label.as_deref())
                     != live_activity_label(state.label.as_deref());
                 // Estado vazio é a conversa recém-aberta: o turno já corria, e quem conta é o último envio.
