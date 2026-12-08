@@ -1271,10 +1271,34 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
             state
                 .central_widgets
                 .get_or_init(|| {
-                    crate::central::CentralWidgetService::new(
+                    let weak = Arc::downgrade(&state);
+                    let repo_paths: crate::central::RepoPathsFn = Arc::new(move || {
+                        let weak = weak.clone();
+                        Box::pin(async move {
+                            let st = weak.upgrade()?;
+                            let ctx = crate::worktree_context::load(st).await.ok()?;
+                            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+                            let mut push = |raw: &str| {
+                                if !raw.is_empty() {
+                                    dirs.push(std::path::PathBuf::from(raw));
+                                }
+                            };
+                            for s in &ctx.sessions {
+                                if let Some(p) = s.worktree_path.as_deref() { push(p); }
+                                if let Some(p) = s.git_cwd.as_deref() { push(p); }
+                                if let Some(p) = s.cwd.as_deref() { push(p); }
+                            }
+                            for cwd in &ctx.cwds {
+                                push(cwd);
+                            }
+                            Some(dirs)
+                        })
+                    });
+                    crate::central::CentralWidgetService::new_with_repo_paths(
                         state.hangar_dir.clone(),
                         state.accounts.env.home.clone(),
                         state.connectors.clone(),
+                        Some(repo_paths),
                     )
                 })
                 .clone(),

@@ -88,7 +88,10 @@ fn costs_finite(report: &report_costs::CostReport) -> bool {
 
 fn summary_finite(report: &report_costs::SummaryReport) -> bool {
     dimension_finite(&report.totals)
-        && [&report.by_day, &report.by_model].iter().all(|buckets| buckets.iter().all(dimension_finite))
+        && [&report.by_day, &report.by_source, &report.by_project, &report.by_model]
+            .iter()
+            .all(|buckets| buckets.iter().all(dimension_finite))
+        && report.anterior.as_ref().is_none_or(dimension_finite)
         && report.usd_brl.is_none_or(f64::is_finite)
 }
 

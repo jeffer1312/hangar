@@ -122,7 +122,6 @@ impl StatusFeed {
 /// Retrato resumido de processamento, memória e disco para o widget nativo da Central,
 /// lido direto do `StatusFeed` vivo sem abrir nenhuma conexão extra.
 pub(super) struct CentralMachineStatus {
-    pub glow: pulse::Glow,
     pub ring_memory: pulse::Bands,
     pub ring_cpu: pulse::Bands,
     pub cpu_value: String,
@@ -154,8 +153,8 @@ pub(super) fn central_band_colors() -> [Hsla; 3] {
     pulse_view::band_colors()
 }
 
-pub(super) fn central_health_glyph(side: f32, glow: pulse::Glow, memory: &[f32], cpu: &[f32]) -> Div {
-    pulse_view::health_glyph(side, glow, memory, cpu)
+pub(super) fn central_health_glyph(side: f32, memory: &[f32], cpu: &[f32]) -> Div {
+    pulse_view::health_glyph_clean(side, memory, cpu)
 }
 
 impl Hangar {
@@ -225,7 +224,6 @@ impl Hangar {
         };
 
         CentralMachineState::Ready(CentralMachineStatus {
-            glow: ic.glow,
             ring_memory: ic.memory,
             ring_cpu: ic.cpu,
             cpu_value,

@@ -2560,7 +2560,12 @@ impl Hangar {
                     }
                     self.remote_changed(&key, window, cx);
                     if changed {
-                        self.notify_areas(panes::AreaSet::NAV, cx);
+                        let areas = if self.new_chat_screen() && self.central_enabled() {
+                            panes::AreaSet::NAV | panes::AreaSet::BOTTOM
+                        } else {
+                            panes::AreaSet::NAV
+                        };
+                        self.notify_areas(areas, cx);
                     }
                     // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção.
                     self.forget_closed(&key, &gone, cx);
@@ -2623,7 +2628,12 @@ impl Hangar {
                 self.receive_mentions(seq, result, cx);
             }
             Payload::Sessions(Ok(sessions)) => {
-                notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
+                // A Central (Beta) desenha a caixa de atenção na área de baixo com esta mesma lista.
+                notify_areas = Some(if self.new_chat_screen() && self.central_enabled() {
+                    panes::AreaSet::NAV | panes::AreaSet::TOP | panes::AreaSet::BOTTOM
+                } else {
+                    panes::AreaSet::NAV | panes::AreaSet::TOP
+                });
                 let selected_before = self.selected.clone();
                 self.list_error = None;
                 self.list_down_since = None;
@@ -2809,6 +2819,8 @@ impl Hangar {
                                 // Se a sessão aberta mudou (pré-thread, estado/problema, contadores Git, conta, rótulo), invalida todas as áreas.
                                 if self.selected != selected_before {
                                     notify_areas = None;
+                                } else if changed && self.new_chat_screen() && self.central_enabled() {
+                                    notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::BOTTOM);
                                 }
                                 true
                             }

@@ -1125,7 +1125,7 @@ async fn summary_view_serves_only_home_fields_equal_to_the_full_report() {
         let full_raw = get(format!("/api/costs?period={period}")).await;
         let summary_raw = get(format!("/api/costs?period={period}&view=summary")).await;
         let (full, summary): (Value, Value) = (serde_json::from_slice(&full_raw).unwrap(), serde_json::from_slice(&summary_raw).unwrap());
-        let keys = ["totals", "by_day", "by_model", "sem_tarifa", "applied", "usd_brl"];
+        let keys = ["totals", "by_day", "by_source", "by_project", "by_model", "sem_tarifa", "anterior", "applied", "usd_brl"];
         assert_eq!(summary.as_object().unwrap().keys().map(String::as_str).collect::<Vec<_>>(), keys);
         for key in keys { assert_eq!(summary[key], full[key], "{period} {key}"); }
         // As amostras têm data fixa: só o período "all" garante dado em qualquer dia.

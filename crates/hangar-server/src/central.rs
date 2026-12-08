@@ -3,6 +3,9 @@
 //! - Nenhuma consulta em segundo plano quando a Central está fechada;
 //! - Single-flight por chave via canal `watch` com guarda `Drop` (cancel-safe);
 //! - Integração com conectores externos que declaram a capacidade `central_widgets`.
+pub mod ci_pipelines;
+pub mod docker_ports;
+pub mod git_worktrees;
 pub mod github_activity;
 pub mod github_trending;
 pub mod gitlab_activity;
@@ -28,14 +31,23 @@ use std::future::Future;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use tokio::sync::watch;
+
+/// Callback assíncrono que devolve diretórios recentes de sessões/worktrees para os coletores Git e CI.
+/// `None` é descoberta que falhou, diferente de não haver repositório: o coletor não consulta nada e o cache fica.
+pub type RepoPathsFn =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Option<Vec<PathBuf>>> + Send>> + Send + Sync>;
 
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
 const MAX_PROFILES: usize = 12;
 const FAILED_ATTEMPT_COOLDOWN_SECS: i64 = 90;
 const COLD_CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+/// A descoberta fica fora do orçamento dos coletores Git e CI: sem prazo próprio, ela seguraria a resposta.
+const REPO_PATHS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const REPO_DISCOVERY_FAILED: &str = "Não foi possível descobrir os repositórios recentes agora.";
 /// `connector:` + id do conector (até 64) + `:` + id do widget (até 64), o contrato do Host.
 const MAX_WIDGET_ID_LEN: usize = "connector:".len() + 64 + 1 + 64;
 const CONFIG_FILE: &str = "central-widgets.json";
@@ -211,6 +223,7 @@ pub struct CentralWidgetService {
     home_dir: PathBuf,
     http: reqwest::Client,
     connectors: Arc<hangar_connectors::Host>,
+    repo_paths: Option<RepoPathsFn>,
     config: Mutex<CentralConfig>,
     cache: Arc<Mutex<BTreeMap<String, WidgetSnapshot>>>,
     /// Última tentativa que falhou, com o retrato dela: sem retrato bom em cache, é ele que vale no intervalo.
@@ -223,6 +236,15 @@ pub struct CentralWidgetService {
 
 impl CentralWidgetService {
     pub fn new(hangar_dir: PathBuf, home_dir: PathBuf, connectors: Arc<hangar_connectors::Host>) -> Arc<Self> {
+        Self::new_with_repo_paths(hangar_dir, home_dir, connectors, None)
+    }
+
+    pub fn new_with_repo_paths(
+        hangar_dir: PathBuf,
+        home_dir: PathBuf,
+        connectors: Arc<hangar_connectors::Host>,
+        repo_paths: Option<RepoPathsFn>,
+    ) -> Arc<Self> {
         let mut config = load_json::<CentralConfig>(&hangar_dir.join(CONFIG_FILE)).unwrap_or_default();
         config.normalize();
         let disk = load_json::<DiskCache>(&hangar_dir.join(CACHE_FILE)).unwrap_or_default();
@@ -231,6 +253,7 @@ impl CentralWidgetService {
             home_dir,
             http: reqwest::Client::new(),
             connectors,
+            repo_paths,
             config: Mutex::new(config),
             cache: Arc::new(Mutex::new(disk.entries)),
             last_failure: Arc::new(Mutex::new(HashMap::new())),
@@ -239,6 +262,23 @@ impl CentralWidgetService {
             save_lock: Arc::new(Mutex::new(())),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    async fn resolve_repo_paths(&self) -> Option<Vec<PathBuf>> {
+        let Some(provider) = &self.repo_paths else {
+            return Some(Vec::new());
+        };
+        match tokio::time::timeout(REPO_PATHS_TIMEOUT, provider()).await {
+            Ok(Some(dirs)) => Some(dirs),
+            Ok(None) => {
+                tracing::warn!(code = "central_repo_discovery_failed", "central: descoberta de repositórios falhou");
+                None
+            }
+            Err(_) => {
+                tracing::warn!(code = "central_repo_discovery_timeout", "central: descoberta de repositórios expirou");
+                None
+            }
+        }
     }
 
     pub fn config_snapshot(&self) -> CentralConfigSnapshot {
@@ -345,7 +385,7 @@ impl CentralWidgetService {
             active.trending_since = normalize_since(&since).to_owned();
         }
         if let Some(order) = patch.widget_order {
-            active.widget_order = sanitize_id_list(order, 32);
+            active.widget_order = sanitize_id_list(order, 64);
         }
         if !hidden_already_migrated
             && let Some(hidden) = patch.hidden_widgets
@@ -407,6 +447,9 @@ impl CentralWidgetService {
                 github_activity::ID.to_owned(),
                 gitlab_activity::ID.to_owned(),
                 kubernetes::ID.to_owned(),
+                git_worktrees::ID.to_owned(),
+                docker_ports::ID.to_owned(),
+                ci_pipelines::ID.to_owned(),
             ],
         };
 
@@ -642,6 +685,15 @@ impl CentralWidgetService {
                 github_activity::ID => Some(github_activity::fetch().await),
                 gitlab_activity::ID => Some(gitlab_activity::fetch().await),
                 kubernetes::ID => Some(kubernetes::fetch(k8s_selected).await),
+                git_worktrees::ID => Some(match self.resolve_repo_paths().await {
+                    Some(dirs) => git_worktrees::fetch(dirs).await,
+                    None => git_worktrees::error_snapshot(REPO_DISCOVERY_FAILED),
+                }),
+                docker_ports::ID => Some(docker_ports::fetch().await),
+                ci_pipelines::ID => Some(match self.resolve_repo_paths().await {
+                    Some(dirs) => ci_pipelines::fetch(dirs).await,
+                    None => ci_pipelines::error_snapshot(REPO_DISCOVERY_FAILED),
+                }),
                 _ => None,
             }
         })
@@ -1047,7 +1099,13 @@ struct ConnectorWidgetRef {
 fn is_builtin(id: &str) -> bool {
     matches!(
         id,
-        github_trending::ID | github_activity::ID | gitlab_activity::ID | kubernetes::ID
+        github_trending::ID
+            | github_activity::ID
+            | gitlab_activity::ID
+            | kubernetes::ID
+            | git_worktrees::ID
+            | docker_ports::ID
+            | ci_pipelines::ID
     )
 }
 

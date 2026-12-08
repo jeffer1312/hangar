@@ -180,15 +180,26 @@ fn glow_color(glow: Glow) -> Hsla {
 /// O desenho do ícone, sem clique nem selo: o brilho na cor do estado, a memória no anel de fora, a CPU no de dentro e a
 /// marca. O ícone da barra e a animação da novidade desenham por aqui.
 pub(crate) fn health_glyph(side: f32, glow: Glow, memory: &[f32], cpu: &[f32]) -> Div {
-    let glow = glow_color(glow);
+    health_glyph_with_glow(side, Some(glow), memory, cpu)
+}
+
+/// Versão limpa dos anéis de memória/CPU sem a sombra externa de brilho, para cartões com clipping de rolagem.
+pub(crate) fn health_glyph_clean(side: f32, memory: &[f32], cpu: &[f32]) -> Div {
+    health_glyph_with_glow(side, None, memory, cpu)
+}
+
+fn health_glyph_with_glow(side: f32, glow: Option<Glow>, memory: &[f32], cpu: &[f32]) -> Div {
     let (stroke, outer, inner, inset) = (side * 0.074, side * 0.968, side * 0.726, side * 0.1);
     let (memory, cpu) = (arcs(memory), arcs(cpu));
     div().relative().size(px(side)).flex_shrink_0().flex().items_center().justify_center()
         // O brilho do mock (`filter: blur(10px)`, opacidade .55): só a sombra de um círculo sem fundo. A sombra do GPUI
         // usa metade do raio como desvio, então o dobro do blur do CSS; mais apertado, o brilho vira um disco que cobre os anéis.
-        .child(div().absolute().left(px(inset)).top(px(inset)).size(px(side - 2. * inset)).rounded_full()
-            .shadow(vec![BoxShadow { color: glow.opacity(0.5), offset: point(px(0.), px(0.)), blur_radius: px(side * 0.53),
-                spread_radius: px(0.), inset: false }]))
+        .when_some(glow, |el, g| {
+            let glow = glow_color(g);
+            el.child(div().absolute().left(px(inset)).top(px(inset)).size(px(side - 2. * inset)).rounded_full()
+                .shadow(vec![BoxShadow { color: glow.opacity(0.5), offset: point(px(0.), px(0.)), blur_radius: px(side * 0.53),
+                    spread_radius: px(0.), inset: false }]))
+        })
         .child(rings(memory, cpu, outer, inner, stroke))
         .child(chrome::hangar_mark(side * 0.47, theme::text()))
 }

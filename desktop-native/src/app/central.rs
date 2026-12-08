@@ -8,18 +8,22 @@ mod sparkline;
 mod tunnel_logo;
 
 use super::accounts::{CentralAccountQuota, CentralQuotasState};
-use super::costs::{Report, dec, money2, tok, web, web_with};
+use super::costs::{
+    Report, chart as cost_chart, dec, money2, project_label, source_color, source_name, tok, web,
+    web_with,
+};
 use super::device::Remote;
 use super::scheduled::CentralScheduledState;
 use super::status::CentralMachineState;
 use super::*;
+use crate::api::dto::WorkReviewState;
 use crate::appearance::CentralWidgets;
 use blocks::hud_button;
 use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use gpui_kit::component::switch::Switch;
 use hangar_api::central::{
     CentralConfigPatch, CentralProfile, CentralProfileRename, CentralWidgetsResponse,
-    K8sContextOption, WidgetSnapshot, WidgetSpan, WidgetStatus,
+    K8sContextOption, WidgetSnapshot, WidgetSpan, WidgetStatus, WidgetTone,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -38,10 +42,15 @@ const USAGE_TTL: Duration = Duration::from_secs(60);
 /// Intervalo mínimo entre revalidações automáticas dos widgets remotos com a Central aberta.
 const REMOTE_MIN_REFRESH: Duration = Duration::from_secs(45);
 
-const DEFAULT_WIDGET_ORDER: [&str; 9] = [
+const DEFAULT_WIDGET_ORDER: [&str; 14] = [
     "quotas",
     "machine",
+    "attention-inbox",
     "usage",
+    "usage-breakdown",
+    "git-worktrees",
+    "docker-ports",
+    "ci-pipelines",
     "github-trending",
     "github-activity",
     "gitlab-activity",
@@ -87,6 +96,44 @@ impl Render for CentralCardDragGhost {
 
 /// Versão mínima da API do servidor que suporta grade Bento 2D e perfis salvos.
 const CENTRAL_BENTO_MIN_API: u32 = 38;
+/// Versão mínima da API do servidor que traz os coletores `git-worktrees`, `docker-ports` e `ci-pipelines`.
+const CENTRAL_PACK_MIN_API: u32 = 39;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum AttentionFilter {
+    #[default]
+    All,
+    Questions,
+    Reviews,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BreakdownTab {
+    #[default]
+    Projects,
+    Agents,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum WorktreesFilter {
+    #[default]
+    All,
+    Pending,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DockerPortsTab {
+    #[default]
+    Containers,
+    Ports,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum CiFilter {
+    #[default]
+    All,
+    Failed,
+}
 
 #[derive(Clone, Debug)]
 struct CentralResizeDrag {
@@ -197,6 +244,21 @@ pub(super) struct Central {
     profile_form_mode: Option<ProfileFormMode>,
     profile_input: Option<(Entity<InputState>, Subscription)>,
     profile_action_error: Option<String>,
+    attention_filter: AttentionFilter,
+    breakdown_tab: BreakdownTab,
+    worktrees_filter: WorktreesFilter,
+    docker_ports_tab: DockerPortsTab,
+    ci_filter: CiFilter,
+    copied_port_row: Option<(u64, String)>,
+    copied_port_seq: u64,
+}
+
+#[derive(Clone, Debug)]
+struct BreakdownRow {
+    key: String,
+    label: String,
+    tokens: f64,
+    cost: f64,
 }
 
 struct WeekUsage {
@@ -205,6 +267,12 @@ struct WeekUsage {
     sessions: f64,
     rate: Option<f64>,
     series: Vec<f64>,
+    by_project: Vec<BreakdownRow>,
+    by_source: Vec<BreakdownRow>,
+    prev_tokens: Option<f64>,
+    prev_cost: Option<f64>,
+    /// Servidor anterior à API 39 manda o resumo sem `by_project`: o detalhamento não tem dado, não está vazio.
+    breakdown: bool,
 }
 
 impl WeekUsage {
@@ -212,6 +280,7 @@ impl WeekUsage {
         if !value.get("totals").is_some_and(Value::is_object) {
             return Err(tr("invalid_response"));
         }
+        let breakdown = value.get("by_project").is_some();
         if value.pointer("/applied/period").and_then(Value::as_str) != Some("7d") {
             return Err(web("home_usage_period_unsupported"));
         }
@@ -231,12 +300,61 @@ impl WeekUsage {
                 by_day.get(&day).copied().unwrap_or(0.)
             })
             .collect();
+        let mut by_project: Vec<BreakdownRow> = report
+            .by_project
+            .into_iter()
+            .filter(|b| b.raw() > 0. || b.cost > 0.)
+            .map(|b| {
+                let tokens = b.raw();
+                let label = project_label(b.label.as_deref().unwrap_or(&b.key));
+                BreakdownRow {
+                    label,
+                    key: b.key,
+                    tokens,
+                    cost: b.cost,
+                }
+            })
+            .collect();
+        by_project.sort_by(|a, b| {
+            b.cost
+                .total_cmp(&a.cost)
+                .then_with(|| b.tokens.total_cmp(&a.tokens))
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        let mut by_source: Vec<BreakdownRow> = report
+            .by_source
+            .into_iter()
+            .filter(|b| b.raw() > 0. || b.cost > 0.)
+            .map(|b| {
+                let tokens = b.raw();
+                let label = source_name(&b.key);
+                BreakdownRow {
+                    label,
+                    key: b.key,
+                    tokens,
+                    cost: b.cost,
+                }
+            })
+            .collect();
+        by_source.sort_by(|a, b| {
+            b.cost
+                .total_cmp(&a.cost)
+                .then_with(|| b.tokens.total_cmp(&a.tokens))
+                .then_with(|| a.label.cmp(&b.label))
+        });
+        let prev_tokens = report.anterior.as_ref().map(|a| a.raw()).filter(|&v| v > 0.);
+        let prev_cost = report.anterior.as_ref().map(|a| a.cost).filter(|&v| v > 0.);
         Ok(Self {
             tokens: report.totals.raw(),
             cost: report.totals.cost,
             sessions: report.totals.sessions,
             rate: report.usd_brl,
             series,
+            by_project,
+            by_source,
+            prev_tokens,
+            prev_cost,
+            breakdown,
         })
     }
 }
@@ -321,7 +439,7 @@ impl Hangar {
             self.central.profile_action_error = None;
         }
         let widgets = appearance::get().central_widgets;
-        if self.widget_visible("usage", widgets) {
+        if self.widget_visible("usage", widgets) || self.widget_visible("usage-breakdown", widgets) {
             let stale = self.central.usage_refreshed_at.is_some_and(|at| at.elapsed() >= USAGE_TTL);
             if self.api.is_some() && (self.central.usage_report.value.is_none() || stale) && !self.central.usage_report.loading {
                 self.load_central_usage(cx);
@@ -335,7 +453,7 @@ impl Hangar {
             self.central.scheduled_loaded_conn = Some(self.connection);
             self.scheduled_opened(cx);
         }
-        let wanted_remote = self.current_remote_widget_ids(widgets);
+        let wanted_remote = self.current_remote_widget_ids(widgets, cx);
         let sig = wanted_remote.join(",");
         let remote_stale = self.central.remote_refreshed_at.is_some_and(|at| at.elapsed() >= REMOTE_MIN_REFRESH);
         if self.api.is_some() && !self.central.remote_widgets.loading && !self.central.config_put_in_flight {
@@ -573,7 +691,7 @@ impl Hangar {
                     && !this.page_open()
                     && this.reopen.is_none();
                 if central_visible && !this.central.remote_widgets.loading && !this.central.config_put_in_flight {
-                    let ids = this.current_remote_widget_ids(appearance::get().central_widgets);
+                    let ids = this.current_remote_widget_ids(appearance::get().central_widgets, cx);
                     this.load_central_remote(ids, sync, false, cx);
                 }
             });
@@ -697,6 +815,33 @@ impl Hangar {
                 .remote_last_ok
                 .as_ref()
                 .is_some_and(|r| !r.profiles.is_empty())
+    }
+
+    /// Quantos ids da ordem o servidor guarda: 64 com a API 39 confirmada, 32 antes ou sem saber.
+    fn central_order_limit(&self, cx: &App) -> usize {
+        if self.central_v39_supported(cx) { 64 } else { 32 }
+    }
+
+    /// Só a API confirmada abaixo de 39 dispensa pedir os três coletores: com a versão desconhecida eles vão no
+    /// pedido (servidor antigo ignora id que não conhece) e aparecem quando a resposta os traz.
+    fn central_pack_unsupported(&self, cx: &App) -> bool {
+        cx.try_global::<crate::update::Handle>()
+            .and_then(|h| h.0.read(cx).active_api())
+            .is_some_and(|api| api < CENTRAL_PACK_MIN_API)
+    }
+
+    fn central_v39_supported(&self, cx: &App) -> bool {
+        if let Some(api) = cx
+            .try_global::<crate::update::Handle>()
+            .and_then(|h| h.0.read(cx).active_api())
+        {
+            return api >= CENTRAL_PACK_MIN_API;
+        }
+        self.central.remote_last_ok.as_ref().is_some_and(|r| {
+            r.widgets.iter().any(|w| {
+                matches!(w.id.as_str(), "git-worktrees" | "docker-ports" | "ci-pipelines")
+            })
+        })
     }
 
     fn record_confirmed_config(&mut self, reply: &CentralConfigReply) -> (bool, bool, bool) {
@@ -836,7 +981,7 @@ impl Hangar {
             self.central.config_reconcile_needed = false;
             self.central.pending_profile_reload = false;
             self.clear_central_local_overrides();
-            let ids = self.current_remote_widget_ids(appearance::get().central_widgets);
+            let ids = self.current_remote_widget_ids(appearance::get().central_widgets, cx);
             self.central.remote_ids_sig = ids.join(",");
             self.load_central_remote(ids, false, false, cx);
             cx.notify();
@@ -901,7 +1046,7 @@ impl Hangar {
                 this.central.config_reconcile_needed = false;
                 this.central.pending_profile_reload = false;
                 if need_reload {
-                    let ids = this.current_remote_widget_ids(appearance::get().central_widgets);
+                    let ids = this.current_remote_widget_ids(appearance::get().central_widgets, cx);
                     this.central.remote_ids_sig = ids.join(",");
                     this.load_central_remote(ids, false, false, cx);
                 }
@@ -993,11 +1138,18 @@ impl Hangar {
         native_widget_enabled(fallback, id)
     }
 
-    fn current_remote_widget_ids(&self, fallback: CentralWidgets) -> Vec<String> {
-        let mut ids = Vec::with_capacity(5);
+    fn current_remote_widget_ids(&self, fallback: CentralWidgets, cx: &App) -> Vec<String> {
+        let mut ids = Vec::with_capacity(8);
         for id in ["github-trending", "github-activity", "gitlab-activity", "kubernetes"] {
             if self.widget_visible(id, fallback) {
                 ids.push(id.to_owned());
+            }
+        }
+        if !self.central_pack_unsupported(cx) {
+            for id in ["git-worktrees", "docker-ports", "ci-pipelines"] {
+                if self.widget_visible(id, fallback) {
+                    ids.push(id.to_owned());
+                }
             }
         }
         ids.push("connectors".to_owned());
@@ -1278,7 +1430,8 @@ impl Hangar {
             grid_cols,
             dragged_id,
             target_id,
-        ) {
+        ) && order_change_fits(&order, &next_order, self.central_order_limit(cx))
+        {
             self.update_central_config(
                 CentralConfigPatch {
                     widget_order: Some(next_order),
@@ -1381,20 +1534,31 @@ impl Hangar {
 
     fn move_central_widget(&mut self, id: &str, delta: isize, cx: &mut Context<Self>) {
         let mut order = self.current_widget_order();
+        let v39_ok = self.central_v39_supported(cx);
+        let visible_in_catalog = |wid: &str| {
+            v39_ok || !matches!(wid, "git-worktrees" | "docker-ports" | "ci-pipelines")
+        };
         let Some(pos) = order.iter().position(|x| x == id) else { return };
-        let next_pos = pos.saturating_add_signed(delta);
-        if next_pos >= order.len() || next_pos == pos {
-            return;
+        let step: isize = if delta < 0 { -1 } else if delta > 0 { 1 } else { return };
+        let mut candidate = pos as isize + step;
+        while candidate >= 0 && (candidate as usize) < order.len() {
+            if visible_in_catalog(&order[candidate as usize]) {
+                if pos.max(candidate as usize) >= self.central_order_limit(cx) {
+                    return;
+                }
+                order.swap(pos, candidate as usize);
+                self.update_central_config(
+                    CentralConfigPatch {
+                        widget_order: Some(order),
+                        ..Default::default()
+                    },
+                    None,
+                    cx,
+                );
+                return;
+            }
+            candidate += step;
         }
-        order.swap(pos, next_pos);
-        self.update_central_config(
-            CentralConfigPatch {
-                widget_order: Some(order),
-                ..Default::default()
-            },
-            None,
-            cx,
-        );
     }
 
     fn load_central_usage(&mut self, cx: &mut Context<Self>) {
@@ -1492,7 +1656,12 @@ impl Hangar {
             match which {
                 "quotas" => next.central_widgets.quotas = !next.central_widgets.quotas,
                 "machine" => next.central_widgets.machine = !next.central_widgets.machine,
+                "attention-inbox" => next.central_widgets.attention_inbox = !next.central_widgets.attention_inbox,
                 "usage" => next.central_widgets.usage = !next.central_widgets.usage,
+                "usage-breakdown" => next.central_widgets.usage_breakdown = !next.central_widgets.usage_breakdown,
+                "git-worktrees" => next.central_widgets.git_worktrees = !next.central_widgets.git_worktrees,
+                "docker-ports" => next.central_widgets.docker_ports = !next.central_widgets.docker_ports,
+                "ci-pipelines" => next.central_widgets.ci_pipelines = !next.central_widgets.ci_pipelines,
                 "fleet" => next.central_widgets.fleet = !next.central_widgets.fleet,
                 "scheduled" => next.central_widgets.scheduled = !next.central_widgets.scheduled,
                 "github-trending" => next.central_widgets.github_trending = !next.central_widgets.github_trending,
@@ -1646,7 +1815,11 @@ impl Hangar {
             .then(|| self.central.profile_action_error.clone())
             .flatten()
             .map(|msg| div().text_xs().text_color(theme::warning()).child(msg));
-        let catalog = self.central.catalog_open.then(|| self.render_central_catalog(widgets, bento_supported, cx));
+        let v39_supported = self.central_v39_supported(cx);
+        let catalog = self
+            .central
+            .catalog_open
+            .then(|| self.render_central_catalog(widgets, inner_w, bento_supported, v39_supported, cx));
 
         let order = self.current_widget_order();
         let remote_resp = self.central.remote_last_ok.clone();
@@ -1665,9 +1838,11 @@ impl Hangar {
         let mut visible_items: Vec<(String, WidgetSpan)> = Vec::new();
         for id in &order {
             let show = match id.as_str() {
-                "quotas" | "machine" | "usage" | "fleet" | "scheduled"
-                | "github-trending" | "github-activity" | "gitlab-activity" | "kubernetes" => {
-                    self.widget_visible(id, widgets)
+                "quotas" | "machine" | "attention-inbox" | "usage" | "usage-breakdown" | "fleet"
+                | "scheduled" | "github-trending" | "github-activity" | "gitlab-activity"
+                | "kubernetes" => self.widget_visible(id, widgets),
+                "git-worktrees" | "docker-ports" | "ci-pipelines" => {
+                    v39_supported && self.widget_visible(id, widgets)
                 }
                 plugin_id if plugin_id.starts_with("connector:") => {
                     self.widget_visible(plugin_id, widgets)
@@ -1744,7 +1919,38 @@ impl Hangar {
                 let content = match card.id.as_str() {
                     "quotas" => self.render_central_quotas(cx),
                     "machine" => self.render_central_machine(cx),
+                    "attention-inbox" => {
+                        self.render_central_attention_inbox(&live_sessions, cx)
+                    }
                     "usage" => self.render_central_usage(spark_h, cx),
+                    "usage-breakdown" => self.render_central_usage_breakdown(card.row_span, cx),
+                    "git-worktrees" => self.render_central_remote_card(
+                        "git-worktrees",
+                        &tr("central_widget_git_worktrees"),
+                        "git",
+                        remote_resp.as_ref(),
+                        remote_loading,
+                        remote_error.as_deref(),
+                        cx,
+                    ),
+                    "docker-ports" => self.render_central_remote_card(
+                        "docker-ports",
+                        &tr("central_widget_docker_ports"),
+                        "local",
+                        remote_resp.as_ref(),
+                        remote_loading,
+                        remote_error.as_deref(),
+                        cx,
+                    ),
+                    "ci-pipelines" => self.render_central_remote_card(
+                        "ci-pipelines",
+                        &tr("central_widget_ci_pipelines"),
+                        "ci",
+                        remote_resp.as_ref(),
+                        remote_loading,
+                        remote_error.as_deref(),
+                        cx,
+                    ),
                     "fleet" => self.render_central_fleet(&machines, &live_sessions, card.row_span, cx),
                     "scheduled" => self.render_central_scheduled(window, card.row_span, cx),
                     "github-trending" => self.render_central_remote_card(
@@ -2471,7 +2677,9 @@ impl Hangar {
     fn render_central_catalog(
         &self,
         widgets: CentralWidgets,
+        inner_w: f32,
         bento_supported: bool,
+        v39_supported: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let plugin_snaps = self.central.remote_last_ok.as_ref().map(|r| r.widgets.as_slice()).unwrap_or(&[]);
@@ -2480,22 +2688,181 @@ impl Hangar {
             match id {
                 "quotas" => Some((id.to_owned(), tr("central_widget_quotas"), tr("central_widget_quotas_hint"), visible)),
                 "machine" => Some((id.to_owned(), tr("central_widget_machine"), tr("central_widget_machine_hint"), visible)),
+                "attention-inbox" => Some((id.to_owned(), tr("central_widget_attention_inbox"), tr("central_widget_attention_inbox_hint"), visible)),
                 "usage" => Some((id.to_owned(), tr("central_widget_usage"), tr("central_widget_usage_hint"), visible)),
+                "usage-breakdown" => Some((id.to_owned(), tr("central_widget_usage_breakdown"), tr("central_widget_usage_breakdown_hint"), visible)),
+                "git-worktrees" if v39_supported => Some((id.to_owned(), tr("central_widget_git_worktrees"), tr("central_widget_git_worktrees_hint"), visible)),
+                "docker-ports" if v39_supported => Some((id.to_owned(), tr("central_widget_docker_ports"), tr("central_widget_docker_ports_hint"), visible)),
+                "ci-pipelines" if v39_supported => Some((id.to_owned(), tr("central_widget_ci_pipelines"), tr("central_widget_ci_pipelines_hint"), visible)),
                 "github-trending" => Some((id.to_owned(), tr("central_widget_github_trending"), tr("central_widget_github_trending_hint"), visible)),
                 "github-activity" => Some((id.to_owned(), tr("central_widget_github_activity"), tr("central_widget_github_activity_hint"), visible)),
                 "gitlab-activity" => Some((id.to_owned(), tr("central_widget_gitlab_activity"), tr("central_widget_gitlab_activity_hint"), visible)),
                 "kubernetes" => Some((id.to_owned(), tr("central_widget_kubernetes"), tr("central_widget_kubernetes_hint"), visible)),
                 "fleet" => Some((id.to_owned(), tr("central_widget_fleet"), tr("central_widget_fleet_hint"), visible)),
                 "scheduled" => Some((id.to_owned(), tr("central_widget_scheduled"), tr("central_widget_scheduled_hint"), visible)),
-                plugin_id => plugin_snaps
+                plugin_id if plugin_id.starts_with("connector:") => plugin_snaps
                     .iter()
                     .find(|w| w.plugin && w.id == plugin_id)
                     .map(|snap| (snap.id.clone(), snap.title.clone(), snap.source.clone(), visible)),
+                _ => None,
             }
         };
         let order = self.current_widget_order();
         let items: Vec<_> = order.iter().filter_map(|id| meta(id)).collect();
         let total = items.len();
+        let cols: usize = ((inner_w - 28.).max(260.) / 340.).floor().clamp(1., 3.) as usize;
+        let mut cards: Vec<AnyElement> = items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (id, title, hint, checked))| {
+                let up_tip = tr("central_move_up");
+                let down_tip = tr("central_move_down");
+                let w_tip = tr("central_span_width");
+                let h_tip = tr("central_span_height");
+                let span = self.span_for_widget(&id);
+                let id_up = id.clone();
+                let id_dn = id.clone();
+                let id_sw = id.clone();
+                let id_w_dec = id.clone();
+                let id_w_inc = id.clone();
+                let id_h_dec = id.clone();
+                let id_h_inc = id.clone();
+                let w_tip2 = w_tip.clone();
+                let h_tip2 = h_tip.clone();
+                let show_order = total > 1;
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .rounded(px(6.))
+                    .bg(theme::inset())
+                    .border_1()
+                    .border_color(theme::border())
+                    .flex()
+                    .flex_col()
+                    .justify_between()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_start()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.))
+                                    .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+                                    .child(div().text_size(px(11.)).text_color(theme::muted()).whitespace_normal().child(hint)),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .pt(px(1.))
+                                    .child(
+                                        Switch::new(SharedString::from(format!("central-w-{id}")))
+                                            .checked(checked)
+                                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_central_widget(&id_sw, cx))),
+                                    ),
+                            ),
+                    )
+                    .when(bento_supported || show_order, |el| {
+                        el.child(
+                            div()
+                                .w_full()
+                                .pt(px(6.))
+                                .border_t_1()
+                                .border_color(theme::border())
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .when(bento_supported, |el| {
+                                            el.child(
+                                                hud_button(SharedString::from(format!("central-w-dec-{id}")), Some(IconName::Minus), None, false, true)
+                                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(w_tip.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_w_dec, -1, 0, cx))),
+                                            )
+                                            .child(
+                                                div()
+                                                    .font_family(theme::MONO)
+                                                    .text_size(px(10.))
+                                                    .text_color(theme::muted())
+                                                    .px(px(4.))
+                                                    .child(format!("{}×{}", span.cols, span.rows)),
+                                            )
+                                            .child(
+                                                hud_button(SharedString::from(format!("central-w-inc-{id}")), Some(IconName::Plus), None, false, true)
+                                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(w_tip2.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_w_inc, 1, 0, cx))),
+                                            )
+                                            .child(div().w(px(1.)).h(px(12.)).mx(px(2.)).bg(theme::border()))
+                                            .child(
+                                                hud_button(SharedString::from(format!("central-h-dec-{id}")), None, Some("−H".into()), false, true)
+                                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(h_tip.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_h_dec, 0, -1, cx))),
+                                            )
+                                            .child(
+                                                hud_button(SharedString::from(format!("central-h-inc-{id}")), None, Some("+H".into()), false, true)
+                                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(h_tip2.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_h_inc, 0, 1, cx))),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .when(idx > 0, |el| {
+                                            el.child(
+                                                hud_button(SharedString::from(format!("central-up-{id}")), Some(IconName::ChevronUp), None, false, true)
+                                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(up_tip.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |this, _, _, cx| this.move_central_widget(&id_up, -1, cx))),
+                                            )
+                                        })
+                                        .when(idx + 1 < total, |el| {
+                                            el.child(
+                                                hud_button(SharedString::from(format!("central-dn-{id}")), Some(IconName::ChevronDown), None, false, true)
+                                                    .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(down_tip.clone()).build(w, cx))
+                                                    .on_click(cx.listener(move |this, _, _, cx| this.move_central_widget(&id_dn, 1, cx))),
+                                            )
+                                        }),
+                                ),
+                        )
+                    })
+                    .into_any_element()
+            })
+            .collect();
+
+        let mut rows: Vec<AnyElement> = Vec::new();
+        while !cards.is_empty() {
+            let take = cols.min(cards.len());
+            let mut row_items: Vec<AnyElement> = cards.drain(..take).collect();
+            for _ in take..cols {
+                row_items.push(div().flex_1().min_w_0().into_any_element());
+            }
+            rows.push(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_stretch()
+                    .gap(px(8.))
+                    .children(row_items)
+                    .into_any_element(),
+            );
+        }
+
         hud_card(None, false)
             .p(px(14.))
             .flex()
@@ -2522,107 +2889,7 @@ impl Hangar {
                             })),
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(8.))
-                    .children(items.into_iter().enumerate().map(|(idx, (id, title, hint, checked))| {
-                        let up_tip = tr("central_move_up");
-                        let down_tip = tr("central_move_down");
-                        let w_tip = tr("central_span_width");
-                        let h_tip = tr("central_span_height");
-                        let span = self.span_for_widget(&id);
-                        let id_up = id.clone();
-                        let id_dn = id.clone();
-                        let id_sw = id.clone();
-                        let id_w_dec = id.clone();
-                        let id_w_inc = id.clone();
-                        let id_h_dec = id.clone();
-                        let id_h_inc = id.clone();
-                        let w_tip2 = w_tip.clone();
-                        let h_tip2 = h_tip.clone();
-                        div()
-                            .flex_1()
-                            .min_w(px(300.))
-                            .px(px(10.))
-                            .py(px(8.))
-                            .rounded(px(5.))
-                            .bg(theme::inset())
-                            .border_1()
-                            .border_color(theme::border())
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.))
-                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title))
-                                    .child(div().text_size(px(11.)).text_color(theme::muted()).child(hint)),
-                            )
-                            .child(
-                                div()
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .when(bento_supported, |el| {
-                                        el.child(
-                                            hud_button(SharedString::from(format!("central-w-dec-{id}")), Some(IconName::Minus), None, false, true)
-                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(w_tip.clone()).build(w, cx))
-                                                .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_w_dec, -1, 0, cx))),
-                                        )
-                                        .child(
-                                            div()
-                                                .font_family(theme::MONO)
-                                                .text_size(px(10.))
-                                                .text_color(theme::muted())
-                                                .px(px(3.))
-                                                .child(format!("{}×{}", span.cols, span.rows)),
-                                        )
-                                        .child(
-                                            hud_button(SharedString::from(format!("central-w-inc-{id}")), Some(IconName::Plus), None, false, true)
-                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(w_tip2.clone()).build(w, cx))
-                                                .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_w_inc, 1, 0, cx))),
-                                        )
-                                        .child(
-                                            hud_button(SharedString::from(format!("central-h-dec-{id}")), None, Some("−H".into()), false, true)
-                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(h_tip.clone()).build(w, cx))
-                                                .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_h_dec, 0, -1, cx))),
-                                        )
-                                        .child(
-                                            hud_button(SharedString::from(format!("central-h-inc-{id}")), None, Some("+H".into()), false, true)
-                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(h_tip2.clone()).build(w, cx))
-                                                .on_click(cx.listener(move |this, _, _, cx| this.adjust_central_widget_span(&id_h_inc, 0, 1, cx))),
-                                        )
-                                    })
-                                    .when(idx > 0, |el| {
-                                        el.child(
-                                            hud_button(SharedString::from(format!("central-up-{id}")), Some(IconName::ChevronUp), None, false, true)
-                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(up_tip.clone()).build(w, cx))
-                                                .on_click(cx.listener(move |this, _, _, cx| this.move_central_widget(&id_up, -1, cx))),
-                                        )
-                                    })
-                                    .when(idx + 1 < total, |el| {
-                                        el.child(
-                                            hud_button(SharedString::from(format!("central-dn-{id}")), Some(IconName::ChevronDown), None, false, true)
-                                                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(down_tip.clone()).build(w, cx))
-                                                .on_click(cx.listener(move |this, _, _, cx| this.move_central_widget(&id_dn, 1, cx))),
-                                        )
-                                    })
-                                    .child(
-                                        Switch::new(SharedString::from(format!("central-w-{id}")))
-                                            .checked(checked)
-                                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_central_widget(&id_sw, cx))),
-                                    ),
-                            )
-                    })),
-            )
+            .child(div().w_full().flex().flex_col().gap(px(8.)).children(rows))
             .into_any_element()
     }
 
@@ -2668,7 +2935,7 @@ impl Hangar {
                 .child(
                     hud_button(SharedString::from(format!("central-retry-{id}")), Some(IconName::RefreshCw), Some(tr("retry")), false, true)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let ids = this.current_remote_widget_ids(appearance::get().central_widgets);
+                            let ids = this.current_remote_widget_ids(appearance::get().central_widgets, cx);
                             this.load_central_remote(ids, true, true, cx);
                         })),
                 )
@@ -2719,6 +2986,11 @@ impl Hangar {
                     hud_button("central-trending-weekly", None, Some(tr("central_trending_weekly")), !daily, true)
                         .on_click(cx.listener(|this, _, _, cx| this.set_central_trending_since("weekly", cx))),
                 );
+        } else if snap.id == "git-worktrees" {
+            controls = controls.child(
+                hud_button("central-wt-open", None, Some(tr("central_worktrees_open")), false, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_worktrees(window, cx))),
+            );
         }
         if let Some(age_text) = age {
             controls = controls.child(
@@ -2788,6 +3060,165 @@ impl Hangar {
                 .children(k8s_picker)
                 .into_any_element()
         } else {
+            let sub_bar: Option<AnyElement> = match snap.id.as_str() {
+                "git-worktrees" => {
+                    let all = self.central.worktrees_filter == WorktreesFilter::All;
+                    Some(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                hud_button("central-wt-all", None, Some(tr("central_filter_all")), all, true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.central.worktrees_filter = WorktreesFilter::All;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                hud_button("central-wt-pending", None, Some(tr("central_filter_pending")), !all, true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.central.worktrees_filter = WorktreesFilter::Pending;
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element(),
+                    )
+                }
+                "docker-ports" => {
+                    let show_containers = self.central.docker_ports_tab == DockerPortsTab::Containers;
+                    Some(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                hud_button("central-dp-containers", None, Some(tr("central_docker_tab_containers")), show_containers, true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.central.docker_ports_tab = DockerPortsTab::Containers;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                hud_button("central-dp-ports", None, Some(tr("central_docker_tab_ports")), !show_containers, true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.central.docker_ports_tab = DockerPortsTab::Ports;
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element(),
+                    )
+                }
+                "ci-pipelines" => {
+                    let all = self.central.ci_filter == CiFilter::All;
+                    Some(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                hud_button("central-ci-all", None, Some(tr("central_filter_all")), all, true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.central.ci_filter = CiFilter::All;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                hud_button("central-ci-failed", None, Some(tr("central_ci_failed")), !all, true)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.central.ci_filter = CiFilter::Failed;
+                                        cx.notify();
+                                    })),
+                            )
+                            .into_any_element(),
+                    )
+                }
+                _ => None,
+            };
+            let rendered_blocks = if snap.id == "git-worktrees"
+                && self.central.worktrees_filter == WorktreesFilter::Pending
+            {
+                blocks::render_blocks_filtered(
+                    snap,
+                    &snap.id,
+                    |item| item.badge.as_deref() == Some("pendente"),
+                    Some(tr("central_worktrees_none_pending")),
+                    None,
+                )
+            } else if snap.id == "docker-ports" {
+                let show_containers = self.central.docker_ports_tab == DockerPortsTab::Containers;
+                let docker_down = blocks::docker_unavailable(snap);
+                let copied_now = self
+                    .central
+                    .copied_port_row
+                    .as_ref()
+                    .map(|(_, row)| row.clone());
+                let entity = cx.entity().downgrade();
+                let on_copy: std::sync::Arc<dyn Fn(String, String, &mut Window, &mut App) + Send + Sync> =
+                    std::sync::Arc::new(move |row, url, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(url));
+                        let ent = entity.clone();
+                        let seq = entity
+                            .update(cx, |this, cx| {
+                                this.central.copied_port_seq =
+                                    this.central.copied_port_seq.wrapping_add(1);
+                                let seq = this.central.copied_port_seq;
+                                this.central.copied_port_row = Some((seq, row));
+                                cx.notify();
+                                seq
+                            })
+                            .ok();
+                        if let Some(seq) = seq {
+                            cx.spawn(async move |cx| {
+                                cx.background_executor().timer(Duration::from_secs(2)).await;
+                                let _ = ent.update(cx, |this, cx| {
+                                    if this
+                                        .central
+                                        .copied_port_row
+                                        .as_ref()
+                                        .is_some_and(|(cur, _)| *cur == seq)
+                                    {
+                                        this.central.copied_port_row = None;
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                    });
+                // Servidor de outra máquina: `localhost` lá não é este computador, a linha fica só com o endereço.
+                let remote_view = (!self.api.as_ref().is_some_and(|api| api.is_loopback()))
+                    .then(|| blocks::without_loopback_urls(snap));
+                blocks::render_blocks_filtered(
+                    remote_view.as_ref().unwrap_or(snap),
+                    &snap.id,
+                    move |item| {
+                        let is_port = item.badge.as_deref() == Some("porta");
+                        if show_containers { !is_port } else { is_port }
+                    },
+                    Some(tr(if !show_containers {
+                        "central_docker_empty_ports"
+                    } else if docker_down {
+                        "central_docker_unavailable"
+                    } else {
+                        "central_docker_empty_containers"
+                    })),
+                    Some((copied_now, on_copy)),
+                )
+            } else if snap.id == "ci-pipelines" && self.central.ci_filter == CiFilter::Failed {
+                blocks::render_blocks_filtered(
+                    snap,
+                    &snap.id,
+                    |item| item.tone == WidgetTone::Bad,
+                    Some(tr("central_ci_none_failed")),
+                    None,
+                )
+            } else {
+                blocks::render_blocks(snap, &snap.id)
+            };
             div()
                 .flex_1()
                 .flex()
@@ -2799,7 +3230,8 @@ impl Hangar {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .children(blocks::render_blocks(snap, &snap.id))
+                        .children(sub_bar)
+                        .children(rendered_blocks)
                         .when(manual_error, |el| {
                             el.child(
                                 div()
@@ -3049,7 +3481,7 @@ impl Hangar {
                                     .flex()
                                     .items_center()
                                     .gap(px(16.))
-                                    .child(super::status::central_health_glyph(64., m.glow, &m.ring_memory, &m.ring_cpu))
+                                    .child(super::status::central_health_glyph(64., &m.ring_memory, &m.ring_cpu))
                                     .child(
                                         div()
                                             .flex_1()
@@ -3212,6 +3644,471 @@ impl Hangar {
         widget_shell(false)
             .child(header)
             .child(widget_body_scroll("usage", body))
+            .into_any_element()
+    }
+
+    fn render_central_attention_inbox(
+        &self,
+        live_sessions: &[(String, SessionInfo)],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        struct AttentionItem {
+            is_review: bool,
+            target: sidebar::Target,
+            title: String,
+            machine: String,
+            detail: String,
+            badge: String,
+        }
+
+        let mut questions: Vec<AttentionItem> = Vec::new();
+        for (server_key, session) in live_sessions {
+            if session.state == "awaiting_input" || session.pending_questions > 0 {
+                let machine = self.machine_tag_of(server_key).name;
+                let detail = session
+                    .question
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|q| !q.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| tr("central_attention_question_default"));
+                let badge = if session.pending_questions > 1 {
+                    format!("{} {}", session.pending_questions, tr("central_attention_badge_questions"))
+                } else {
+                    tr("central_attention_badge_question")
+                };
+                questions.push(AttentionItem {
+                    is_review: false,
+                    target: sidebar::Target::new(server_key, &session.name),
+                    title: session.name.clone(),
+                    machine,
+                    detail,
+                    badge,
+                });
+            }
+        }
+
+        let live_set: HashSet<(&str, &str)> = live_sessions
+            .iter()
+            .map(|(server, session)| (server.as_str(), session.name.as_str()))
+            .collect();
+        let mut reviews: Vec<(String, AttentionItem)> = Vec::new();
+        for (server_key, per_session) in &self.work_reviews {
+            let machine = self.machine_tag_of(server_key).name;
+            for (sess_name, summary) in per_session {
+                if summary.state != WorkReviewState::Waiting
+                    || !live_set.contains(&(server_key.as_str(), sess_name.as_str()))
+                {
+                    continue;
+                }
+                let badge = summary
+                    .badge
+                    .as_ref()
+                    .map(|b| b.text.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| tr("central_attention_badge_review"));
+                reviews.push((
+                    summary.updated_at.clone(),
+                    AttentionItem {
+                        is_review: true,
+                        target: sidebar::Target::new(server_key, sess_name),
+                        title: sess_name.clone(),
+                        machine: machine.clone(),
+                        detail: tr("central_attention_review_waiting"),
+                        badge,
+                    },
+                ));
+            }
+        }
+        reviews.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+        let reviews: Vec<AttentionItem> = reviews.into_iter().map(|(_, item)| item).collect();
+
+        let q_count = questions.len();
+        let r_count = reviews.len();
+        let total_count = q_count + r_count;
+        let filter = self.central.attention_filter;
+
+        let header = widget_header_draggable(
+            "attention-inbox",
+            tr("central_widget_attention_inbox"),
+            tr("central_source_native"),
+            false,
+            Some(
+                hud_button("central-att-open-rev", None, Some(tr("central_attention_open_reviews")), false, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_reviews(window, cx)))
+                    .into_any_element(),
+            ),
+            cx,
+        );
+
+        let filter_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                hud_button(
+                    "central-att-all",
+                    None,
+                    Some(format!("{} ({total_count})", tr("central_filter_all"))),
+                    filter == AttentionFilter::All,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.central.attention_filter = AttentionFilter::All;
+                    cx.notify();
+                })),
+            )
+            .child(
+                hud_button(
+                    "central-att-q",
+                    None,
+                    Some(format!("{} ({q_count})", tr("central_attention_questions"))),
+                    filter == AttentionFilter::Questions,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.central.attention_filter = AttentionFilter::Questions;
+                    cx.notify();
+                })),
+            )
+            .child(
+                hud_button(
+                    "central-att-r",
+                    None,
+                    Some(format!("{} ({r_count})", tr("central_attention_reviews"))),
+                    filter == AttentionFilter::Reviews,
+                    true,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.central.attention_filter = AttentionFilter::Reviews;
+                    cx.notify();
+                })),
+            );
+
+        // A altura do cartão limita a área visível; o resto se alcança pela rolagem, nunca some da lista.
+        let shown: Vec<AttentionItem> = match filter {
+            AttentionFilter::All => questions.into_iter().chain(reviews).collect(),
+            AttentionFilter::Questions => questions,
+            AttentionFilter::Reviews => reviews,
+        };
+        let empty_text = tr(if total_count == 0 { "central_attention_empty" } else { "central_attention_empty_filter" });
+
+        let list_area = if shown.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(5.))
+                .bg(theme::inset())
+                .border_1()
+                .border_color(theme::border())
+                .when(total_count == 0, |el| el.child(div().size(px(8.)).rounded_full().bg(theme::success())))
+                .child(div().text_xs().text_color(theme::muted()).child(empty_text))
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .children(shown.into_iter().enumerate().map(|(idx, item)| {
+                    let accent = if item.is_review { theme::accent() } else { theme::warning() };
+                    let target = item.target;
+                    let is_review = item.is_review;
+                    div()
+                        .id(SharedString::from(format!("central-att-item-{idx}")))
+                        .px(px(8.))
+                        .py(px(6.))
+                        .rounded(px(5.))
+                        .bg(theme::inset())
+                        .border_1()
+                        .border_color(theme::border())
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(theme::border_strong()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if is_review {
+                                this.open_work_review(&target, window, cx);
+                            } else {
+                                let _ = this.select_target(&target, window, cx);
+                            }
+                        }))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(div().size(px(6.)).flex_shrink_0().rounded_full().bg(accent))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme::text())
+                                                .child(item.title),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .font_family(theme::MONO)
+                                        .text_size(px(10.))
+                                        .text_color(theme::faint())
+                                        .child(div().flex_shrink_0().text_color(theme::muted()).child(item.machine))
+                                        .child(div().min_w_0().truncate().child(item.detail)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .px(px(6.))
+                                .py(px(2.))
+                                .rounded(px(4.))
+                                .bg(accent.opacity(0.14))
+                                .border_1()
+                                .border_color(accent.opacity(0.38))
+                                .font_family(theme::MONO)
+                                .text_size(px(9.5))
+                                .text_color(accent)
+                                .whitespace_nowrap()
+                                .child(item.badge),
+                        )
+                }))
+                .into_any_element()
+        };
+
+        let body = div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(filter_bar)
+            .child(list_area)
+            .into_any_element();
+
+        widget_shell(false)
+            .child(header)
+            .child(widget_body_scroll("attention-inbox", body))
+            .into_any_element()
+    }
+
+    fn render_central_usage_breakdown(&self, row_span: usize, cx: &mut Context<Self>) -> AnyElement {
+        let projects_tab = self.central.breakdown_tab == BreakdownTab::Projects;
+        let header = widget_header_draggable(
+            "usage-breakdown",
+            tr("central_widget_usage_breakdown"),
+            tr("central_source_native"),
+            false,
+            Some(
+                hud_button("central-bd-costs", None, Some(tr("central_usage_open")), false, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_costs(window, cx)))
+                    .into_any_element(),
+            ),
+            cx,
+        );
+        let tab_bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .child(
+                hud_button("central-bd-projects", None, Some(tr("central_breakdown_projects")), projects_tab, true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.central.breakdown_tab = BreakdownTab::Projects;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                hud_button("central-bd-agents", None, Some(tr("central_breakdown_agents")), !projects_tab, true)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.central.breakdown_tab = BreakdownTab::Agents;
+                        cx.notify();
+                    })),
+            );
+        let max_rows = match row_span {
+            1 => 3,
+            2 => 5,
+            3 => 8,
+            _ => 10,
+        };
+        let body = if self.central.usage_report.loading && self.central.usage_report.value.is_none() {
+            let text = self.central.usage_warming.map_or_else(
+                || tr("loading"),
+                |(read, total)| web_with("home_usage_warming", &[("read", read.to_string()), ("total", total.to_string())]),
+            );
+            div().text_xs().text_color(theme::muted()).child(text).into_any_element()
+        } else {
+            match &self.central.usage_report.value {
+                Some(Ok(summary)) if !summary.breakdown => div()
+                    .text_xs()
+                    .text_color(theme::muted())
+                    .child(tr("central_breakdown_needs_update"))
+                    .into_any_element(),
+                Some(Ok(summary)) => {
+                    let rows = if projects_tab { &summary.by_project } else { &summary.by_source };
+                    let displayed: Vec<&BreakdownRow> = rows.iter().take(max_rows).collect();
+                    if displayed.is_empty() {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .child(tab_bar)
+                            .child(div().text_xs().text_color(theme::muted()).child(web("home_usage_empty")))
+                            .into_any_element()
+                    } else {
+                        // Usa uma única unidade em todas as barras: custo só quando todas as linhas exibidas são tarifadas.
+                        let use_cost = displayed.iter().all(|r| r.cost > 0.);
+                        let max_val = displayed
+                            .iter()
+                            .map(|r| if use_cost { r.cost } else { r.tokens })
+                            .fold(0.0_f64, f64::max)
+                            .max(1e-9);
+                        let delta_text = summary.prev_cost.and_then(|prev| {
+                            if prev <= 0. {
+                                return None;
+                            }
+                            let pct = (summary.cost - prev) / prev * 100.;
+                            let sign = if pct >= 0. { "+" } else { "" };
+                            Some(
+                                tr("central_breakdown_delta")
+                                    .replace("{v}", &format!("{sign}{}%", dec(pct, 0))),
+                            )
+                        }).or_else(|| {
+                            summary.prev_tokens.and_then(|prev| {
+                                if prev <= 0. {
+                                    return None;
+                                }
+                                let pct = (summary.tokens - prev) / prev * 100.;
+                                let sign = if pct >= 0. { "+" } else { "" };
+                                Some(
+                                    tr("central_breakdown_delta")
+                                        .replace("{v}", &format!("{sign}{}%", dec(pct, 0))),
+                                )
+                            })
+                        });
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .justify_between()
+                            .gap(px(10.))
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(tab_bar)
+                                    .children(displayed.into_iter().enumerate().map(|(idx, row)| {
+                                        let metric = if use_cost { row.cost } else { row.tokens };
+                                        let fill = (metric / max_val).clamp(0.04, 1.0) as f32;
+                                        let color = if projects_tab {
+                                            cost_chart((idx % 4) + 1)
+                                        } else {
+                                            source_color(&row.key)
+                                        };
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.))
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_baseline()
+                                                    .justify_between()
+                                                    .gap(px(8.))
+                                                    .font_family(theme::MONO)
+                                                    .child(
+                                                        div()
+                                                            .min_w_0()
+                                                            .flex_1()
+                                                            .truncate()
+                                                            .text_xs()
+                                                            .text_color(theme::text())
+                                                            .child(row.label.clone()),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap(px(8.))
+                                                            .text_size(px(10.5))
+                                                            .child(div().text_color(theme::muted()).child(tok(row.tokens)))
+                                                            .child(
+                                                                div()
+                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                    .text_color(color)
+                                                                    .child(money2(row.cost, summary.rate)),
+                                                            ),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w_full()
+                                                    .h(px(5.))
+                                                    .rounded_full()
+                                                    .bg(theme::border().opacity(0.65))
+                                                    .overflow_hidden()
+                                                    .child(div().h_full().rounded_full().bg(color).w(relative(fill))),
+                                            )
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .pt(px(6.))
+                                    .border_t_1()
+                                    .border_color(theme::border())
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .font_family(theme::MONO)
+                                    .text_size(px(10.5))
+                                    .text_color(theme::muted())
+                                    .child(format!("7d · {}", money2(summary.cost, summary.rate)))
+                                    .when_some(delta_text, |el, delta| {
+                                        el.child(div().text_color(theme::accent_text()).child(delta))
+                                    }),
+                            )
+                            .into_any_element()
+                    }
+                }
+                Some(Err(err)) => div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().text_xs().text_color(theme::warning()).child(err.clone()))
+                    .child(
+                        hud_button("central-bd-retry", None, Some(tr("retry")), false, true)
+                            .on_click(cx.listener(|this, _, _, cx| this.load_central_usage(cx))),
+                    )
+                    .into_any_element(),
+                None => div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element(),
+            }
+        };
+        widget_shell(false)
+            .child(header)
+            .child(widget_body_scroll("usage-breakdown", body))
             .into_any_element()
     }
 
@@ -3506,7 +4403,12 @@ fn native_widget_enabled(widgets: CentralWidgets, id: &str) -> bool {
     match id {
         "quotas" => widgets.quotas,
         "machine" => widgets.machine,
+        "attention-inbox" => widgets.attention_inbox,
         "usage" => widgets.usage,
+        "usage-breakdown" => widgets.usage_breakdown,
+        "git-worktrees" => widgets.git_worktrees,
+        "docker-ports" => widgets.docker_ports,
+        "ci-pipelines" => widgets.ci_pipelines,
         "fleet" => widgets.fleet,
         "scheduled" => widgets.scheduled,
         "github-trending" => widgets.github_trending,
@@ -3522,7 +4424,12 @@ fn central_widgets_from_hidden(hidden: &[String]) -> CentralWidgets {
     CentralWidgets {
         quotas: shown("quotas"),
         machine: shown("machine"),
+        attention_inbox: shown("attention-inbox"),
         usage: shown("usage"),
+        usage_breakdown: shown("usage-breakdown"),
+        git_worktrees: shown("git-worktrees"),
+        docker_ports: shown("docker-ports"),
+        ci_pipelines: shown("ci-pipelines"),
         fleet: shown("fleet"),
         scheduled: shown("scheduled"),
         github_trending: shown("github-trending"),
@@ -3606,6 +4513,14 @@ fn hud_tag(label: String, accent: bool) -> Div {
         .text_size(px(9.5))
         .text_color(if accent { theme::accent_text() } else { theme::faint() })
         .child(label)
+}
+
+/// A mudança cabe no que o servidor guarda: a última posição alterada fica abaixo do limite da ordem.
+fn order_change_fits(before: &[String], after: &[String], limit: usize) -> bool {
+    (0..before.len().max(after.len()))
+        .rev()
+        .find(|&i| before.get(i) != after.get(i))
+        .is_none_or(|last| last < limit)
 }
 
 fn merge_widget_order(saved: &[String], available: &[String]) -> Vec<String> {
@@ -3844,7 +4759,7 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
 mod tests {
     use super::{
         CentralConfigPatch, DEFAULT_WIDGET_ORDER, WeekUsage, central_widgets_from_hidden,
-        merge_field_patch, merge_widget_order,
+        merge_field_patch, merge_widget_order, order_change_fits,
     };
     use hangar_api::central::WidgetSpan;
     use serde_json::json;
@@ -3852,13 +4767,48 @@ mod tests {
 
     #[test]
     fn central_widgets_from_hidden_reflects_profile_visibility() {
-        let hidden = vec!["usage".to_owned(), "kubernetes".to_owned(), "connector:a:b".to_owned()];
+        let hidden = vec![
+            "usage".to_owned(),
+            "kubernetes".to_owned(),
+            "docker-ports".to_owned(),
+            "connector:a:b".to_owned(),
+        ];
         let w = central_widgets_from_hidden(&hidden);
         assert!(w.quotas);
         assert!(w.machine);
+        assert!(w.attention_inbox);
         assert!(!w.usage);
+        assert!(w.usage_breakdown);
+        assert!(w.git_worktrees);
+        assert!(!w.docker_ports);
+        assert!(w.ci_pipelines);
         assert!(!w.kubernetes);
         assert!(w.fleet);
+    }
+
+    #[test]
+    fn week_usage_parses_breakdown_by_project_source_and_previous_week() {
+        let payload = json!({
+            "applied": { "period": "7d" },
+            "totals": { "input": 1000.0, "output": 500.0, "cost": 12.5, "sessions": 4.0 },
+            "by_day": [],
+            "by_project": [
+                { "key": "/repo/beta", "input": 300.0, "output": 100.0, "cost": 2.5 },
+                { "key": "/repo/alpha", "input": 700.0, "output": 400.0, "cost": 10.0 }
+            ],
+            "by_source": [
+                { "key": "codex", "input": 400.0, "output": 100.0, "cost": 3.0 },
+                { "key": "claude", "input": 600.0, "output": 400.0, "cost": 9.5 }
+            ],
+            "anterior": { "input": 800.0, "output": 200.0, "cost": 10.0 }
+        });
+        let parsed = WeekUsage::parse(payload).expect("deveria parsear 7d");
+        assert_eq!(parsed.by_project.len(), 2);
+        assert_eq!(parsed.by_project[0].label, "alpha");
+        assert_eq!(parsed.by_source.len(), 2);
+        assert_eq!(parsed.by_source[0].key, "claude");
+        assert_eq!(parsed.prev_cost, Some(10.0));
+        assert_eq!(parsed.prev_tokens, Some(1000.0));
     }
 
     #[test]
@@ -3878,6 +4828,15 @@ mod tests {
         );
         assert_eq!(a.grid_columns, Some(6));
         assert_eq!(a.widget_spans, Some(spans));
+    }
+
+    #[test]
+    fn order_change_beyond_the_saved_limit_is_refused() {
+        let ids = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let before = ids(&["a", "b", "c", "d"]);
+        assert!(order_change_fits(&before, &ids(&["b", "a", "c", "d"]), 3));
+        assert!(!order_change_fits(&before, &ids(&["a", "b", "d", "c"]), 3));
+        assert!(order_change_fits(&before, &before, 3));
     }
 
     #[test]
