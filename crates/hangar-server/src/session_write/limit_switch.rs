@@ -1321,11 +1321,10 @@ impl Host for Native {
     }
     fn refresh_antigravity_quota_if_stale(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let path = hangar_antigravity::Account::default()
-                .data_dir(&self.st.accounts.env.home)
-                .join(hangar_antigravity::quota::FILE);
-            if hangar_antigravity::usage::stale(&path, self.now()) {
-                self.st.accounts.refresh_agy_on_request(false).await;
+            // Só a conta padrão entra na troca: as outras não precisam de leitura nova.
+            let account = hangar_antigravity::Account::default();
+            if hangar_antigravity::usage::stale(&account.quota_path(&self.st.accounts.env.home), self.now()) {
+                self.st.accounts.refresh_agy_accounts(false, vec![account]).await;
             }
         })
     }

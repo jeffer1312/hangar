@@ -122,8 +122,8 @@ enum Origin {
     Account(Provider, Account),
     Other(other::Reader),
     CliProxy(String),
-    /// A conta padrão do `agy`, pelo arquivo que a statusline e o `/usage` gravam; fora da leitura de rede.
-    Antigravity,
+    /// Uma conta do `agy`, pelo arquivo que a statusline e o `/usage` gravam nela; fora da leitura de rede.
+    Antigravity(hangar_antigravity::Account),
 }
 
 
@@ -172,10 +172,11 @@ pub(crate) async fn refresh_agy_quota(
     diag: Option<&crate::diag::DiagClient>,
 ) -> Option<hangar_antigravity::usage::Outcome> {
     use hangar_antigravity::usage::Outcome;
-    // Diário só quando a falha muda: a mesma falha volta a cada minuto enquanto a tela pede.
-    static LAST: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+    // Diário só quando a falha da conta muda: a mesma falha volta a cada minuto enquanto a tela pede.
+    static LAST: ProblemLog = std::sync::LazyLock::new(Default::default);
     let program = crate::cli_probe::resolve_program("agy", env)?;
     let home = env.home.clone();
+    let path = account.quota_path(&home);
     let process = match hangar_antigravity::env::cli_env(&account, &home, env.base.keys().cloned()) {
         Ok(process) => process,
         Err(error) => return Some(Outcome::Failed("agy_cli_home_failed", error.to_string())),
@@ -184,7 +185,7 @@ pub(crate) async fn refresh_agy_quota(
         .await
         .unwrap_or_else(|error| Outcome::Failed("agy_usage_task_failed", error.to_string()));
     let code = match &outcome { Outcome::Failed(code, _) => Some(*code), Outcome::Fresh => return Some(outcome), _ => None };
-    let changed = std::mem::replace(&mut *LAST.lock().unwrap_or_else(|p| p.into_inner()), code) != code;
+    let changed = problem_changed(&LAST, &path, code);
     if let (Outcome::Failed(code, detail), true) = (&outcome, changed) {
         tracing::warn!(code, %detail, "cota do Antigravity não lida pelo /usage");
         if let Some(diag) = diag {
@@ -192,6 +193,15 @@ pub(crate) async fn refresh_agy_quota(
         }
     }
     Some(outcome)
+}
+
+type ProblemLog = std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, &'static str>>>;
+
+/// Guarda o último problema de cada arquivo de cota; `true` quando ele mudou.
+fn problem_changed(log: &ProblemLog, path: &std::path::Path, code: Option<&'static str>) -> bool {
+    let mut last = log.lock().unwrap_or_else(|p| p.into_inner());
+    let before = match code { Some(code) => last.insert(path.to_owned(), code), None => last.remove(path) };
+    before != code
 }
 
 pub fn reading(state: &str, windows: Vec<Value>, reason: Option<&str>) -> Value {
@@ -347,19 +357,17 @@ impl AccountService {
 
     /// A cota do `agy` pela última leitura gravada, da statusline ou do `/usage` (`hangar_antigravity::quota`). Arquivo
     /// local, lido a cada pedido e fora do cache das cotas; sem leitura ainda, a conta fica sem cota.
-    fn agy_quota(&self) -> Option<Value> {
-        // Diário só quando o problema muda: a lista relê a cota a cada pedido.
-        static LAST: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+    fn agy_quota(&self, account: &hangar_antigravity::Account) -> Option<Value> {
+        // Diário só quando o problema da conta muda: a lista relê a cota a cada pedido.
+        static LAST: ProblemLog = std::sync::LazyLock::new(Default::default);
+        let path = account.quota_path(&self.env.home);
         let problem = |code: Option<&'static str>| {
-            let mut last = LAST.lock().unwrap_or_else(|p| p.into_inner());
-            if *last == code { return false; }
-            *last = code;
+            if !problem_changed(&LAST, &path, code) { return false; }
             if let (Some(code), Some(diag)) = (code, self.quotas.diag.get()) {
                 diag.report("rust.quota_sources_partial", "cotas:antigravity", code, "cota do Antigravity gravada não lida");
             }
             code.is_some()
         };
-        let path = hangar_antigravity::Account::default().quota_path(&self.env.home);
         let saved = match hangar_antigravity::quota::read(&path) {
             Ok(saved) => saved?,
             Err(error) => {
@@ -384,14 +392,19 @@ impl AccountService {
         Some(value)
     }
 
-    /// O `/usage` da conta padrão antes da leitura: o Atualizar das telas (`force`) e a troca por limite;
-    /// espera no máximo `AGY_WAIT`, e o que passar disso aparece no pedido seguinte.
+    /// O `/usage` de cada conta do `agy` já usada, antes da leitura do Atualizar das telas (`force`); espera no
+    /// máximo `AGY_WAIT`, e o que passar disso aparece no pedido seguinte.
     pub async fn refresh_agy_on_request(&self, force: bool) {
-        let account = hangar_antigravity::Account::default();
-        if !account.data_dir(&self.env.home).is_dir() { return; }
-        let (env, diag) = (self.env.clone(), self.quotas.diag.get().cloned());
-        let task = tokio::spawn(async move { refresh_agy_quota(&env, account, force, diag.as_ref()).await; });
-        let _ = tokio::time::timeout(AGY_WAIT, task).await;
+        self.refresh_agy_accounts(force, hangar_antigravity::paths::used_accounts(&self.env.home)).await;
+    }
+
+    pub async fn refresh_agy_accounts(&self, force: bool, accounts: Vec<hangar_antigravity::Account>) {
+        let mut tasks = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            let (env, diag) = (self.env.clone(), self.quotas.diag.get().cloned());
+            tasks.push(tokio::spawn(async move { refresh_agy_quota(&env, account, force, diag.as_ref()).await; }));
+        }
+        let _ = tokio::time::timeout(AGY_WAIT, futures_util::future::join_all(tasks)).await;
     }
 
     async fn read_cliproxy_quota(&self, binding: &str) -> Value {
@@ -464,12 +477,11 @@ impl AccountService {
             sources.push((json!({"id":format!("codex:{}",path.to_string_lossy()),
                 "label":if account.is_default {"Codex"} else {&account.id},"provedor":"codex","ativa":false}),Origin::Account(Provider::Codex,account)));
         }
-        // Com terminal o `agy` só usa a conta padrão; sem o agy usado, nada a ler.
-        let agy = hangar_antigravity::Account::default();
-        if agy.data_dir(&self.env.home).is_dir() {
+        // Cada conta do `agy` tem o arquivo de cota dela; conta ainda não usada não tem o que ler.
+        for agy in hangar_antigravity::paths::used_accounts(&self.env.home) {
             let dir = crate::accounts::catalog::resolved(&agy.gemini_dir(&self.env.home));
             sources.push((json!({"id":format!("antigravity:{}", dir.to_string_lossy()),"label":crate::accounts::antigravity::label(&agy),
-                "provedor":"antigravity","ativa":false}), Origin::Antigravity));
+                "provedor":"antigravity","ativa":false}), Origin::Antigravity(agy)));
         }
         match crate::engines::proxy::quota_bindings(&self.env) {
             Ok(bindings) => sources.extend(bindings.into_iter().map(|(binding, label)| (
@@ -519,7 +531,7 @@ impl AccountService {
                 .iter()
                 .filter(|(row, origin)| {
                     !cached_only
-                        && !matches!(origin, Origin::Antigravity)
+                        && !matches!(origin, Origin::Antigravity(_))
                         && row["id"]
                             .as_str()
                             .is_some_and(|id| cache.needs_refresh(id, at, force))
@@ -552,7 +564,7 @@ impl AccountService {
                             }
                             Origin::CliProxy(binding) => (service.read_cliproxy_quota(&binding).await, None, false, None),
                             // Fica fora da leitura de rede (filtro acima): a cota sai do arquivo, na saída.
-                            Origin::Antigravity => (reading("indisponivel", vec![], None), None, false, None),
+                            Origin::Antigravity(_) => (reading("indisponivel", vec![], None), None, false, None),
                             Origin::Other(reader) => {
                                 let (outcome, endpoint) = other::read_source(
                                     &other_client,
@@ -641,8 +653,8 @@ impl AccountService {
                 let mut value = cached.unwrap_or_else(|| reading("indisponivel", vec![], None));
                 value["motivo"] = json!("cliproxy-gerenciamento-http-429");
                 value
-            } else if matches!(origin, Origin::Antigravity) {
-                let Some(value) = self.agy_quota() else { continue };
+            } else if let Origin::Antigravity(account) = &origin {
+                let Some(value) = self.agy_quota(account) else { continue };
                 value
             } else if let Some(value) = cached { value } else { continue };
             for field in ["id", "label", "provedor", "ativa"] {

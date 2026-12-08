@@ -2,8 +2,9 @@
 //! o pane aplica `unset` com `env -u`.
 use crate::Account;
 
-/// O `agy` 1.5 guarda o login da pessoa num item só do chaveiro do sistema, igual para toda pasta; com
-/// `SSH_CONNECTION` presente ele grava no arquivo da pasta. É o que separa uma conta adicional da padrão.
+/// O `agy` guarda o login da pessoa num item só do chaveiro do sistema, igual para toda pasta, e todo processo
+/// vivo o regrava ao renovar o token: uma sessão antiga trocava a conta das novas. Com `SSH_CONNECTION` presente ele
+/// grava no arquivo da pasta, e cada conta do Hangar, a padrão também, fica com o login dela.
 pub const SEPARATE_LOGIN: &str = "127.0.0.1 0 127.0.0.1 0";
 
 /// Credenciais e escolhas herdadas que trocariam a conta ou o modo de autenticação por baixo do Hangar.
@@ -56,15 +57,13 @@ pub fn process_env(account: &Account, inherited: impl IntoIterator<Item = String
     for key in inherited {
         if INHERITED_PREFIXES.iter().any(|p| key.starts_with(p)) && !unset.contains(&key) { unset.push(key); }
     }
-    let mut set = vec![("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "1".to_owned())];
-    match &account.gemini_home {
-        Some(dir) => {
-            set.push(("GEMINI_HOME".to_owned(), dir.to_string_lossy().into_owned()));
-            set.push(("SSH_CONNECTION".to_owned(), SEPARATE_LOGIN.to_owned()));
-            set.push(("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned()));
-        }
-        // Servidor tmux nascido de login SSH passaria um SSH_CONNECTION real e isolaria a conta padrão.
-        None => unset.push("SSH_CONNECTION".to_owned()),
+    let mut set = vec![
+        ("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "1".to_owned()),
+        ("SSH_CONNECTION".to_owned(), SEPARATE_LOGIN.to_owned()),
+        ("AGY_ACP_FORCE_FILE_STORAGE".to_owned(), "1".to_owned()),
+    ];
+    if let Some(dir) = &account.gemini_home {
+        set.push(("GEMINI_HOME".to_owned(), dir.to_string_lossy().into_owned()));
     }
     unset.retain(|key| !set.iter().any(|(k, _)| k == key));
     ProcessEnv { set, unset }
@@ -122,11 +121,13 @@ mod tests {
     }
 
     #[test]
-    fn the_default_account_drops_an_inherited_ssh_connection_and_never_sets_a_home() {
+    fn the_default_account_keeps_its_login_in_its_own_file_and_never_sets_a_home() {
         let env = process_env(&Account::default(), ["GOOGLE_CLOUD_REGION".to_owned(), "PATH".to_owned()]);
         assert_eq!(value(&env, "AGY_CLI_DISABLE_AUTO_UPDATE"), Some("1"));
         assert_eq!(value(&env, "GEMINI_HOME"), None);
-        assert!(env.unset.contains(&"SSH_CONNECTION".to_owned()));
+        assert_eq!(value(&env, "SSH_CONNECTION"), Some(SEPARATE_LOGIN), "o chaveiro é uma vaga só para todas as contas");
+        assert_eq!(value(&env, "AGY_ACP_FORCE_FILE_STORAGE"), Some("1"));
+        assert!(!env.unset.contains(&"SSH_CONNECTION".to_owned()));
         assert!(env.unset.contains(&"GEMINI_HOME".to_owned()));
         assert!(env.unset.contains(&"GOOGLE_CLOUD_REGION".to_owned()));
         assert!(!env.unset.contains(&"PATH".to_owned()));

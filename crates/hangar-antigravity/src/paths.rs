@@ -82,6 +82,11 @@ pub fn known_accounts(home: &Path) -> Vec<Account> {
     std::iter::once(Account::default()).chain(extra.into_iter().map(Account::extra)).collect()
 }
 
+/// As contas em que o `agy` já rodou (com a pasta de dados): só elas têm login e cota para ler.
+pub fn used_accounts(home: &Path) -> Vec<Account> {
+    known_accounts(home).into_iter().filter(|account| account.data_dir(home).is_dir()).collect()
+}
+
 /// A pasta de trabalho da conversa pelo `history.jsonl` do CLI (`{"workspace", "conversationId", …}` por mensagem
 /// digitada): o transcript não guarda a pasta. A última linha da conversa vale.
 pub fn workspace_of(account: &Account, home: &Path, conversation: &str) -> Option<String> {
