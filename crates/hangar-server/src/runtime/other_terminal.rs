@@ -1866,8 +1866,11 @@ async fn confirm(
                     let cursor_for_scan = cursor.clone();
                     let row_for_match = row.clone();
                     let used = state.used_occurrences.clone();
+                    let rows_now = Arc::clone(&state);
                     tokio::task::spawn_blocking(move || {
                         let mut guard = receipt.lock().map_err(|_| failed("receipt_panic"))?;
+                        // A seleção pelo maior prefixo precisa das confirmações feitas por `prove_inputs`.
+                        guard.set_other_rows(rows_now);
                         // `prove_inputs` sai cedo sem ler o transcript quando não há cursor válido; garante leitura aqui.
                         if guard.scan(&transcript).is_err() {
                             return Ok(BarrierCheck::Hold);
