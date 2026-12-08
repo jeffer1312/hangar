@@ -77,6 +77,9 @@ impl Chat {
     }
 
     /// Eventos do começo intactos desde a chamada anterior; o que vem depois deles pode ter mudado.
+    pub fn peek_unsynced(&self) -> usize { self.unsynced }
+
+    /// Eventos do começo intactos desde a chamada anterior; o que vem depois deles pode ter mudado.
     pub fn take_unsynced(&mut self) -> usize { std::mem::replace(&mut self.unsynced, self.events.len()) }
 
     /// O que é derivado dos eventos mudou por fora deles (idioma): a próxima leitura refaz tudo.

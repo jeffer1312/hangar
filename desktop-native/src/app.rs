@@ -2134,6 +2134,11 @@ impl Hangar {
         // A busca era da conversa anterior.
         self.find.reset();
         row_patch::reset_rows(&mut self.row_ids, &mut self.arrived, &mut self.tree_folds);
+        self.row_signatures.clear();
+        self.row_assets.clear();
+        self.prepared.clear();
+        self.tree_parts.clear();
+        self.part_arrived.clear();
         self.list_state.reset(0);
         self.follow_reset();
         let key = self.session_server().and_then(|server| SessionKey::for_open_chat(&server, &session));
@@ -3905,7 +3910,10 @@ impl Hangar {
                 let had_ask = self.chat.ask.is_some();
                 // Página pendente só aparece num turno: entrar ou sair dele refaz as linhas.
                 let pages_turned = !self.chat.pending_pages.is_empty() && self.chat.in_turn() != matches!(state.state.as_str(), "working" | "awaiting_input");
+                let tasks_on_bar = self.trailing_active_tasks().is_some();
                 self.chat.update_state(state);
+                let tasks_moved = tasks_on_bar != self.trailing_active_tasks().is_some();
+                let rebuilt_rows = pages_turned || native_changed || stalled_changed;
                 if pages_turned && !native_changed && !stalled_changed { self.sync_rows(cx); self.redraw(panes::Area::Conversation, cx); }
                 if native_changed { self.sync_codex_subagents(cx); self.sync_rows(cx); }
                 if stalled_changed {
@@ -3914,10 +3922,10 @@ impl Hangar {
                     self.redraw(panes::Area::Conversation, cx);
                     self.redraw(panes::Area::Bottom, cx);
                 }
-                if turned {
+                if turned || (tasks_moved && !rebuilt_rows) {
                     self.sync_tail_rows(cx);
                     self.redraw(panes::Area::Conversation, cx);
-                    self.restart_subagent_count(cx);
+                    if turned { self.restart_subagent_count(cx); }
                 } else {
                     self.sync_working_row(cx);
                 }
@@ -5440,8 +5448,17 @@ impl Hangar {
     /// os eventos são os mesmos, e os itens, o texto preparado e as assinaturas da última reconstrução continuam valendo.
     fn sync_tail_rows(&mut self, cx: &mut Context<Self>) {
         let prefix_items = self.prefix_items().len();
-        // Lista zerada (troca de sessão, reset) ainda sem os itens: só a reconstrução inteira sabe as linhas.
-        let full = self.row_ids.len() < prefix_items;
+        // Lista zerada (troca de sessão, reset), eventos pendentes de projeção (ex.: lote SSE) ou prefixo deslocado
+        // (ex.: `Item::Tasks` entrando ou saindo da barra de rodapé): só `sync_rows` mantém projeção e caches alinhados.
+        let full = row_patch::tail_needs_full_sync(
+            prefix_items,
+            self.row_ids.len(),
+            self.row_signatures.len(),
+            self.row_assets.len(),
+            self.chat.peek_unsynced(),
+            self.chat.events.len(),
+            self.conversation.cursor(),
+        );
         if full { self.sync_rows(cx) } else { self.sync_row_ids(None, cx) }
     }
 
@@ -5455,7 +5472,13 @@ impl Hangar {
         let has_live_thinking = !self.chat.live_thinking.trim().is_empty();
         let absorbs_live = cap_live_last && has_live_thinking;
         let had_cap_live = items > 0 && self.row_signatures.get(items - 1).is_some_and(|s| s.contains("|cap-live"));
-        let base_from = rebuilt.map_or(items, |delta| delta.from).min(items).min(self.row_ids.len());
+        let base_from = row_patch::suffix_from(
+            rebuilt.map(|delta| delta.from),
+            items,
+            self.row_ids.len(),
+            self.row_signatures.len(),
+            self.row_assets.len(),
+        );
         let from = if (cap_live_last || had_cap_live) && items > 0 { base_from.min(items - 1) } else { base_from };
         let stable = rebuilt.map_or(self.chat.events.len(), |delta| delta.stable_events);
         let opening = self.opening_row_shown();
