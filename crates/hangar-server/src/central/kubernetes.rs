@@ -51,6 +51,14 @@ pub fn discover_contexts(home: &Path) -> Vec<K8sContextOption> {
         .collect()
 }
 
+/// Mesmo critério na descoberta e no PUT: contexto oferecido é contexto que o servidor aceita salvar.
+pub(super) fn valid_context_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 160
+        && !name.starts_with('-')
+        && !name.chars().any(char::is_control)
+}
+
 fn parse_kubeconfig_yaml(
     content: &str,
     current: &mut Option<String>,
@@ -63,7 +71,7 @@ fn parse_kubeconfig_yaml(
     }
     for entry in cfg.contexts.unwrap_or_default() {
         let name = entry.name;
-        if !name.trim().is_empty() && seen.insert(name.clone()) {
+        if valid_context_name(&name) && seen.insert(name.clone()) {
             names.push(name);
         }
     }
@@ -589,6 +597,11 @@ contexts:
         let mut names = Vec::new();
         parse_kubeconfig_yaml("contexts:\n  - name: \"dev \"\n  - name: \"dev\"\n", &mut cur, &mut seen, &mut names);
         assert_eq!(names, vec!["dev ", "dev"]);
+
+        // Contexto que o PUT recusaria não é oferecido.
+        let mut names = Vec::new();
+        parse_kubeconfig_yaml("contexts:\n  - name: \"-dev\"\n  - name: \"ok\"\n", &mut cur, &mut BTreeSet::new(), &mut names);
+        assert_eq!(names, vec!["ok"]);
 
         let top = "node-1   450m   22%   4096Mi   48%\nnode-2   900m   44%   6144Mi   62%\n";
         assert_eq!(parse_top_nodes(top), Some((33, 55)));

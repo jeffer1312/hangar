@@ -12,6 +12,7 @@ const CMD_TIMEOUT: Duration = Duration::from_secs(9);
 const EVENTS_BUDGET: Duration = Duration::from_secs(12);
 const EVENTS_PER_PAGE: usize = 100;
 const MAX_EVENT_PAGES: usize = 5;
+const MRS_SHOWN: usize = 5;
 
 #[derive(Deserialize)]
 struct GitLabUser {
@@ -30,6 +31,9 @@ struct GitLabEvent {
 struct GitLabPushData {
     #[serde(default)]
     commit_count: u64,
+    /// Só vem em push de muitas refs de uma vez, em que o GitLab não informa os commits.
+    #[serde(default)]
+    ref_count: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +45,8 @@ struct GitLabPipeline {
 #[derive(Deserialize)]
 struct GitLabMr {
     iid: u64,
+    #[serde(default)]
+    project_id: Option<u64>,
     title: String,
     web_url: String,
     #[serde(default)]
@@ -55,6 +61,13 @@ struct GitLabMr {
     head_pipeline: Option<GitLabPipeline>,
     #[serde(default)]
     references: Option<GitLabRefs>,
+}
+
+/// Detalhe do MR: só ele traz `head_pipeline`; a listagem não.
+#[derive(Deserialize)]
+struct GitLabMrDetail {
+    #[serde(default)]
+    head_pipeline: Option<GitLabPipeline>,
 }
 
 #[derive(Deserialize)]
@@ -178,28 +191,61 @@ pub async fn fetch() -> WidgetSnapshot {
         }
     };
 
-    let (events_res, mrs_res) = tokio::join!(fetch_events_paginated(&after), glab_api(mrs_ep, CMD_TIMEOUT));
+    let deadline = Instant::now() + EVENTS_BUDGET;
+    let (events_res, mrs_res) = tokio::join!(fetch_events_paginated(&after), fetch_mrs(mrs_ep, deadline));
     let (events, partial) = match events_res {
         Ok(res) => res,
         Err(GlabError::Unavailable(msg)) => return unavailable(msg, now_ts),
         Err(GlabError::Transient) => return transient_unavailable(now_ts),
         Err(GlabError::Failed(msg)) => return errored(msg, now_ts),
     };
-    let mrs_bytes = match mrs_res {
-        Ok(b) => b,
+    let mrs = match mrs_res {
+        Ok(list) => list,
         Err(GlabError::Unavailable(msg)) => return unavailable(msg, now_ts),
         Err(GlabError::Transient) => return transient_unavailable(now_ts),
         Err(GlabError::Failed(msg)) => return errored(msg, now_ts),
     };
-    let mrs: Vec<GitLabMr> = match serde_json::from_slice(&mrs_bytes) {
-        Ok(list) => list,
-        Err(_) => {
-            tracing::warn!("central gitlab_activity payload de MRs inválido");
-            return errored("Resposta inesperada do GitLab.".to_owned(), now_ts);
-        }
-    };
 
     build_snapshot_from_parsed(&user.username, events, partial, mrs, now.date_naive(), now_ts)
+}
+
+async fn fetch_mrs(endpoint: &str, deadline: Instant) -> Result<Vec<GitLabMr>, GlabError> {
+    let bytes = glab_api(endpoint, CMD_TIMEOUT).await?;
+    let mut mrs: Vec<GitLabMr> = serde_json::from_slice(&bytes).map_err(|_| {
+        tracing::warn!("central gitlab_activity payload de MRs inválido");
+        GlabError::Failed("Resposta inesperada do GitLab.".to_owned())
+    })?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Ok(mrs);
+    }
+    // Só os MRs exibidos que dependem do pipeline: falha aqui mantém o selo neutro, sem derrubar o cartão.
+    let lookups = mrs.iter().take(MRS_SHOWN).enumerate().filter_map(|(idx, mr)| {
+        let project = mr.project_id.filter(|_| needs_pipeline_detail(mr))?;
+        let ep = format!("projects/{project}/merge_requests/{}", mr.iid);
+        Some(async move {
+            let detail = glab_api(&ep, remaining.min(CMD_TIMEOUT))
+                .await
+                .ok()
+                .and_then(|b| serde_json::from_slice::<GitLabMrDetail>(&b).ok());
+            (idx, detail)
+        })
+    });
+    let details = futures_util::future::join_all(lookups).await;
+    for (idx, detail) in details {
+        if let Some(detail) = detail {
+            mrs[idx].head_pipeline = detail.head_pipeline;
+        }
+    }
+    Ok(mrs)
+}
+
+fn needs_pipeline_detail(mr: &GitLabMr) -> bool {
+    !mr.draft
+        && !mr.work_in_progress
+        && !mr.has_conflicts
+        && mr.head_pipeline.is_none()
+        && mr.detailed_merge_status.as_deref() == Some("ci_must_pass")
 }
 
 fn build_snapshot_from_parsed(
@@ -211,6 +257,10 @@ fn build_snapshot_from_parsed(
     now_ts: i64,
 ) -> WidgetSnapshot {
     let mut by_day: BTreeMap<String, u64> = BTreeMap::new();
+    let bulk_push = events
+        .iter()
+        .any(|ev| ev.push_data.as_ref().is_some_and(|p| p.ref_count.is_some_and(|n| n > 0)));
+    let partial = partial || bulk_push;
     for ev in events {
         let count = ev.push_data.map_or(0, |p| p.commit_count);
         if count > 0
@@ -258,7 +308,7 @@ fn build_snapshot_from_parsed(
     } else {
         let items = mrs
             .into_iter()
-            .take(5)
+            .take(MRS_SHOWN)
             .map(|mr| {
                 let (badge, tone) = mr_badge(&mr);
                 let project = mr
@@ -438,6 +488,54 @@ mod tests {
             }
             other => panic!("esperava List, veio {other:?}"),
         }
+    }
+
+    #[test]
+    fn bulk_push_marks_count_as_partial_but_plain_zero_push_does_not() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let plain: Vec<GitLabEvent> = serde_json::from_slice(br#"[
+          {"created_at": "2026-12-07T10:00:00Z", "push_data": {"commit_count": 0, "ref_count": null}}
+        ]"#)
+        .unwrap();
+        let snap = build_snapshot_from_parsed("dev", plain, false, Vec::new(), today, 1_700_000_000);
+        match &snap.blocks[0] {
+            WidgetBlock::MetricSpark { value, .. } => assert_eq!(value, "0 commits"),
+            other => panic!("esperava MetricSpark, veio {other:?}"),
+        }
+
+        let bulk: Vec<GitLabEvent> = serde_json::from_slice(br#"[
+          {"created_at": "2026-12-07T10:00:00Z", "push_data": {"commit_count": 0, "ref_count": 4}}
+        ]"#)
+        .unwrap();
+        let snap = build_snapshot_from_parsed("dev", bulk, false, Vec::new(), today, 1_700_000_000);
+        match &snap.blocks[0] {
+            WidgetBlock::MetricSpark { value, footer, .. } => {
+                assert_eq!(value, "0+ commits");
+                assert!(footer.iter().any(|f| f.contains("parcial")));
+            }
+            other => panic!("esperava MetricSpark, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn only_displayed_ci_must_pass_mrs_need_the_pipeline_detail() {
+        let mrs: Vec<GitLabMr> = serde_json::from_slice(br#"[
+          {"iid": 1, "project_id": 7, "title": "a", "web_url": "https://g/a", "detailed_merge_status": "ci_must_pass"},
+          {"iid": 2, "project_id": 7, "title": "b", "web_url": "https://g/b", "detailed_merge_status": "mergeable"},
+          {"iid": 3, "project_id": 7, "title": "c", "web_url": "https://g/c", "detailed_merge_status": "ci_must_pass", "draft": true}
+        ]"#)
+        .unwrap();
+        let wanted: Vec<bool> = mrs.iter().map(needs_pipeline_detail).collect();
+        assert_eq!(wanted, vec![true, false, false]);
+
+        let detail: GitLabMrDetail = serde_json::from_slice(br#"{"iid": 1, "head_pipeline": {"status": "failed"}}"#).unwrap();
+        let mut mr = mrs.into_iter().next().unwrap();
+        mr.head_pipeline = detail.head_pipeline;
+        assert_eq!(mr_badge(&mr), ("CI falhou".to_owned(), WidgetTone::Bad));
+
+        let none: GitLabMrDetail = serde_json::from_slice(br#"{"iid": 1, "head_pipeline": null}"#).unwrap();
+        mr.head_pipeline = none.head_pipeline;
+        assert_eq!(mr_badge(&mr), ("pipeline obrigatório".to_owned(), WidgetTone::Neutral));
     }
 
     #[test]

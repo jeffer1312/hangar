@@ -16,6 +16,7 @@ query($from: DateTime!, $to: DateTime!) {
     login
     contributionsCollection(from: $from, to: $to) {
       totalCommitContributions
+      totalRepositoriesWithContributedCommits
       commitContributionsByRepository(maxRepositories: 50) {
         contributions(first: 100) {
           nodes {
@@ -70,6 +71,8 @@ struct Viewer {
 struct ContributionsCollection {
     #[serde(rename = "totalCommitContributions", default)]
     total_commits: u64,
+    #[serde(rename = "totalRepositoriesWithContributedCommits", default)]
+    total_repos: u64,
     #[serde(rename = "commitContributionsByRepository", default)]
     by_repo: Vec<RepoCommitContributions>,
 }
@@ -236,13 +239,19 @@ fn parse_graphql(bytes: &[u8], today: chrono::NaiveDate, now_ts: i64) -> Result<
         })
         .collect();
     let commits_val = viewer.contributions.total_commits;
+    // A série cobre só os repositórios que a consulta trouxe; o total é global.
+    let window_label = if viewer.contributions.total_repos > viewer.contributions.by_repo.len() as u64 {
+        "últimos 7 dias (parcial)".to_owned()
+    } else {
+        "últimos 7 dias".to_owned()
+    };
 
     let mut blocks = vec![WidgetBlock::MetricSpark {
         value: format!("{commits_val} commits"),
         secondary: Some(format!("@{}", viewer.login)),
         series,
         footer: vec![
-            "últimos 7 dias".to_owned(),
+            window_label,
             format!("{} PRs abertos", viewer.pull_requests.total_count),
         ],
     }];
@@ -451,6 +460,34 @@ mod tests {
             WidgetBlock::MetricSpark { value, series, .. } => {
                 assert_eq!(value, "0 commits");
                 assert!(series.iter().all(|&v| v == 0.0));
+            }
+            other => panic!("esperava MetricSpark, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn series_is_marked_partial_when_repositories_were_cut() {
+        let payload = br#"{
+          "data": {
+            "viewer": {
+              "login": "octocat",
+              "contributionsCollection": {
+                "totalCommitContributions": 51,
+                "totalRepositoriesWithContributedCommits": 51,
+                "commitContributionsByRepository": [
+                  {"contributions": {"nodes": [{"occurredAt": "2026-12-07T12:00:00Z", "commitCount": 1}]}}
+                ]
+              },
+              "pullRequests": { "totalCount": 0, "nodes": [] }
+            }
+          }
+        }"#;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
+        let snap = parse_graphql(payload, today, 1_700_000_000).unwrap();
+        match &snap.blocks[0] {
+            WidgetBlock::MetricSpark { value, footer, .. } => {
+                assert_eq!(value, "51 commits");
+                assert_eq!(footer[0], "últimos 7 dias (parcial)");
             }
             other => panic!("esperava MetricSpark, veio {other:?}"),
         }

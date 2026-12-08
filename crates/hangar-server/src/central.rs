@@ -33,6 +33,9 @@ use tokio::sync::watch;
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
 const FAILED_ATTEMPT_COOLDOWN_SECS: i64 = 90;
+const COLD_CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+/// `connector:` + id do conector (até 64) + `:` + id do widget (até 64), o contrato do Host.
+const MAX_WIDGET_ID_LEN: usize = "connector:".len() + 64 + 1 + 64;
 const CONFIG_FILE: &str = "central-widgets.json";
 const CACHE_FILE: &str = "central-widgets-cache.json";
 
@@ -145,7 +148,7 @@ impl CentralWidgetService {
         if let Some(selected) = patch.k8s_selected {
             let mut clean = Vec::new();
             for ctx in selected {
-                if valid_k8s_context_name(&ctx) && !clean.contains(&ctx) {
+                if kubernetes::valid_context_name(&ctx) && !clean.contains(&ctx) {
                     clean.push(ctx);
                 }
                 if clean.len() >= 4 {
@@ -363,13 +366,24 @@ impl CentralWidgetService {
     /// a falha só quando foi um pedido manual.
     fn commit_attempt(&self, key: &str, attempt: Option<WidgetSnapshot>, now: i64) -> Option<WidgetSnapshot> {
         let snap = attempt?;
+        if snap.status == WidgetStatus::Loading {
+            // Carregando não é resultado: não entra no cache com o TTL do catálogo, e `stale` faz o cliente voltar logo.
+            let mut out = match self.read_cache(key) {
+                Some(existing) if existing.status == WidgetStatus::Ready => existing,
+                _ => snap,
+            };
+            out.stale = true;
+            return Some(out);
+        }
         let is_transient_failure = snap.status == WidgetStatus::Error
             || (snap.status == WidgetStatus::Unavailable && snap.ttl_secs <= 90);
         if is_transient_failure {
-            self.last_failure
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key.to_owned(), (now, snap.clone()));
+            {
+                let mut failures = self.last_failure.lock().unwrap_or_else(|e| e.into_inner());
+                // Cada seleção de contextos é uma chave: as vencidas saem para o mapa não crescer.
+                failures.retain(|_, (ts, _)| now.saturating_sub(*ts) < FAILED_ATTEMPT_COOLDOWN_SECS);
+                failures.insert(key.to_owned(), (now, snap.clone()));
+            }
             if let Some(mut existing) = self.read_cache(key)
                 && existing.status == WidgetStatus::Ready
             {
@@ -437,6 +451,8 @@ impl CentralWidgetService {
             return Vec::new();
         };
         let mut out = Vec::new();
+        // Um prazo só para todos os conectores frios: a espera não soma por conector.
+        let cold_deadline = tokio::time::Instant::now() + COLD_CATALOG_WAIT;
         for status in list {
             if !status.entry.enabled || !status.entry.manifest.capabilities.contains_key(WIDGETS_CAP) {
                 continue;
@@ -449,10 +465,33 @@ impl CentralWidgetService {
                 }
             }
             let conn_name = status.entry.manifest.name.clone();
-            let specs = if allow_stale {
+            let specs = if allow_stale && self.catalog_known(&conn_id) {
                 let cached = self.cached_connector_catalog(&conn_id, &conn_name);
-                self.spawn_catalog_refresh(conn_id.clone(), conn_name.clone());
+                let _ = self.spawn_catalog_refresh(conn_id.clone(), conn_name.clone());
                 cached
+            } else if allow_stale {
+                // Sem catálogo conhecido o widget só apareceria na próxima rodada do cliente: espera a
+                // descoberta por um prazo curto, e ela segue em segundo plano se passar dele.
+                match self.spawn_catalog_refresh(conn_id.clone(), conn_name.clone()) {
+                    Some(task) => match tokio::time::timeout_at(cold_deadline, task).await {
+                        Ok(Ok(list)) => list,
+                        Ok(Err(_)) => {
+                            tracing::debug!(connector = %conn_id, "central descoberta de catálogo do conector caiu");
+                            Vec::new()
+                        }
+                        Err(_) => {
+                            // A descoberta segue sozinha; marcado como conhecido, a próxima leitura não espera de novo.
+                            self.connector_catalogs
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .entry(conn_id.clone())
+                                .or_default();
+                            Vec::new()
+                        }
+                    },
+                    // Outra leitura já espera esta descoberta.
+                    None => Vec::new(),
+                }
             } else {
                 self.refresh_connector_catalog(&conn_id, &conn_name).await
             };
@@ -466,6 +505,24 @@ impl CentralWidgetService {
             }
         }
         out
+    }
+
+    /// Catálogo já lido nesta vida do servidor ou com retratos no cache em disco.
+    fn catalog_known(&self, conn_id: &str) -> bool {
+        if self
+            .connector_catalogs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(conn_id)
+        {
+            return true;
+        }
+        let prefix = format!("connector:{conn_id}:");
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .any(|snap| snap.plugin && snap.id.starts_with(&prefix))
     }
 
     fn cached_connector_catalog(&self, conn_id: &str, conn_name: &str) -> Vec<ConnectorWidgetRef> {
@@ -499,21 +556,27 @@ impl CentralWidgetService {
             .collect()
     }
 
-    fn spawn_catalog_refresh(self: &Arc<Self>, conn_id: String, conn_name: String) {
+    /// Uma descoberta por conector: `None` quando já há outra em andamento.
+    fn spawn_catalog_refresh(
+        self: &Arc<Self>,
+        conn_id: String,
+        conn_name: String,
+    ) -> Option<tokio::task::JoinHandle<Vec<ConnectorWidgetRef>>> {
         {
             let mut active = self.catalog_in_flight.lock().unwrap_or_else(|e| e.into_inner());
             if !active.insert(conn_id.clone()) {
-                return;
+                return None;
             }
         }
         let svc = Arc::clone(self);
-        tokio::spawn(async move {
-            let _ = svc.refresh_connector_catalog(&conn_id, &conn_name).await;
+        Some(tokio::spawn(async move {
+            let list = svc.refresh_connector_catalog(&conn_id, &conn_name).await;
             svc.catalog_in_flight
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&conn_id);
-        });
+            list
+        }))
     }
 
     async fn refresh_connector_catalog(&self, conn_id: &str, conn_name: &str) -> Vec<ConnectorWidgetRef> {
@@ -538,7 +601,14 @@ impl CentralWidgetService {
             }
             Err(_) => {
                 tracing::debug!(connector = conn_id, "central listagem de catálogo do conector falhou");
-                self.cached_connector_catalog(conn_id, conn_name)
+                let fallback = self.cached_connector_catalog(conn_id, conn_name);
+                // Marca como conhecido: conector quebrado não pode prender toda leitura na espera da descoberta.
+                self.connector_catalogs
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .entry(conn_id.to_owned())
+                    .or_insert_with(|| fallback.clone());
+                fallback
             }
         }
     }
@@ -671,7 +741,7 @@ fn sanitize_id_list(items: Vec<String>, limit: usize) -> Vec<String> {
     let mut clean = Vec::new();
     for item in items {
         let t = item.trim().to_owned();
-        if !t.is_empty() && !t.chars().any(char::is_control) && t.len() <= 128 && !clean.contains(&t) {
+        if !t.is_empty() && !t.chars().any(char::is_control) && t.len() <= MAX_WIDGET_ID_LEN && !clean.contains(&t) {
             clean.push(t);
         }
         if clean.len() >= limit {
@@ -716,13 +786,6 @@ fn is_builtin(id: &str) -> bool {
 fn parse_connector_widget_id(id: &str) -> Option<(&str, &str)> {
     let rest = id.strip_prefix("connector:")?;
     rest.split_once(':')
-}
-
-fn valid_k8s_context_name(name: &str) -> bool {
-    !name.trim().is_empty()
-        && name.len() <= 160
-        && !name.starts_with('-')
-        && !name.chars().any(char::is_control)
 }
 
 fn normalize_since(raw: &str) -> &'static str {
@@ -1009,6 +1072,72 @@ mod tests {
         // Sem retrato bom, o próximo GET dentro do intervalo devolve a falha em vez de tentar de novo.
         assert_eq!(svc.failure_in_cooldown("kubernetes", at + FAILED_ATTEMPT_COOLDOWN_SECS - 1), Some(failed));
         assert!(svc.failure_in_cooldown("kubernetes", at + FAILED_ATTEMPT_COOLDOWN_SECS).is_none());
+    }
+
+    fn snapshot(id: &str, status: WidgetStatus, fetched_at: i64, ttl_secs: u64) -> WidgetSnapshot {
+        WidgetSnapshot {
+            id: id.into(),
+            title: "t".into(),
+            source: "s".into(),
+            plugin: true,
+            status,
+            message: None,
+            fetched_at: Some(fetched_at),
+            ttl_secs,
+            stale: false,
+            refresh_error: None,
+            blocks: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn loading_reply_never_replaces_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let at = 1_700_000_000;
+
+        // Sem retrato anterior: devolve o Loading marcado para nova consulta logo, sem gravar.
+        let first = svc.commit_attempt("connector:a:w", Some(snapshot("connector:a:w", WidgetStatus::Loading, at, 300)), at).unwrap();
+        assert_eq!(first.status, WidgetStatus::Loading);
+        assert!(first.stale);
+        assert!(svc.read_cache("connector:a:w").is_none());
+
+        // Com retrato pronto: ele continua valendo.
+        let ready = snapshot("connector:a:w", WidgetStatus::Ready, at, 300);
+        svc.commit_attempt("connector:a:w", Some(ready.clone()), at);
+        let later = svc.commit_attempt("connector:a:w", Some(snapshot("connector:a:w", WidgetStatus::Loading, at + 400, 300)), at + 400).unwrap();
+        assert_eq!(later.status, WidgetStatus::Ready);
+        assert_eq!(later.fetched_at, Some(at));
+        assert!(later.stale);
+        assert_eq!(svc.read_cache("connector:a:w"), Some(ready));
+    }
+
+    #[test]
+    fn expired_failures_are_pruned_when_a_new_one_is_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+        let at = 1_700_000_000;
+        svc.commit_attempt("kubernetes:[\"a\"]", Some(snapshot("kubernetes", WidgetStatus::Error, at, 60)), at);
+        svc.commit_attempt("kubernetes:[\"b\"]", Some(snapshot("kubernetes", WidgetStatus::Error, at + 10, 60)), at + 10);
+        svc.commit_attempt(
+            "kubernetes:[\"c\"]",
+            Some(snapshot("kubernetes", WidgetStatus::Error, at + FAILED_ATTEMPT_COOLDOWN_SECS, 60)),
+            at + FAILED_ATTEMPT_COOLDOWN_SECS,
+        );
+        let failures = svc.last_failure.lock().unwrap();
+        assert!(!failures.contains_key("kubernetes:[\"a\"]"));
+        assert!(failures.contains_key("kubernetes:[\"b\"]"));
+        assert!(failures.contains_key("kubernetes:[\"c\"]"));
+    }
+
+    #[test]
+    fn preferences_keep_the_longest_connector_widget_id() {
+        let longest = format!("connector:{}:{}", "a".repeat(64), "b".repeat(64));
+        assert_eq!(longest.len(), MAX_WIDGET_ID_LEN);
+        assert_eq!(sanitize_id_list(vec![longest.clone(), longest.clone()], 8), vec![longest.clone()]);
+        assert!(sanitize_id_list(vec![format!("{longest}x")], 8).is_empty());
     }
 
     #[test]

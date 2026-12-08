@@ -428,6 +428,9 @@ impl Hangar {
                             resp.widgets.push(snap);
                         }
                     }
+                } else {
+                    // Pedido manual sem resposta legível: o cartão mantém o retrato e diz que a ação falhou.
+                    this.central.remote_manual_refresh_failed.insert(id.clone());
                 }
                 cx.notify();
             });
@@ -2486,5 +2489,13 @@ mod tests {
             text: "ok".into(),
             tone: WidgetTone::Neutral,
         }]));
+        let spark = |secondary: Option<&str>| WidgetBlock::MetricSpark {
+            value: String::new(),
+            secondary: secondary.map(str::to_owned),
+            series: Vec::new(),
+            footer: Vec::new(),
+        };
+        assert!(super::blocks::has_visible_content(&[spark(Some("Saudável"))]));
+        assert!(!super::blocks::has_visible_content(&[spark(Some("  ")), spark(None)]));
     }
 }

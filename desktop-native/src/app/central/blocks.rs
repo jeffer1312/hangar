@@ -83,8 +83,11 @@ pub(super) fn fetched_age_label(fetched_at: Option<i64>) -> Option<String> {
 /// Indica se os blocos declarativos trazem conteúdo real para exibir (não vazio).
 pub(super) fn has_visible_content(blocks: &[WidgetBlock]) -> bool {
     blocks.iter().any(|block| match block {
-        WidgetBlock::MetricSpark { value, series, footer, .. } => {
-            !value.trim().is_empty() || !series.is_empty() || !footer.is_empty()
+        WidgetBlock::MetricSpark { value, secondary, series, footer } => {
+            !value.trim().is_empty()
+                || secondary.as_deref().is_some_and(|s| !s.trim().is_empty())
+                || !series.is_empty()
+                || !footer.is_empty()
         }
         WidgetBlock::Meters { items } => !items.is_empty(),
         WidgetBlock::List { items } => !items.is_empty(),
@@ -354,7 +357,7 @@ fn render_notice(text: &str, tone: WidgetTone) -> AnyElement {
 }
 
 /// Estado resumido quando o widget está carregando, indisponível ou com erro.
-/// Erros de consultas automáticas ficam em tom neutro; avisos visuais só aparecem em falha de ação manual.
+/// Só a falha de um pedido manual ganha caixa de aviso; o resto é texto discreto.
 pub(super) fn status_fallback(snap: &WidgetSnapshot, manual_error: bool) -> Option<AnyElement> {
     let message = snap
         .message
@@ -364,18 +367,28 @@ pub(super) fn status_fallback(snap: &WidgetSnapshot, manual_error: bool) -> Opti
     match snap.status {
         WidgetStatus::Ready => None,
         WidgetStatus::Loading => Some(div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element()),
-        // Indisponível (sem VPN, sem CLI) é estado passageiro: texto discreto, sem caixa de aviso.
-        WidgetStatus::Unavailable => Some(
+        // Indisponível (sem VPN, sem CLI) e falha de leitura automática são passageiros: texto discreto,
+        // sem caixa de aviso. A caixa fica para o pedido manual que falhou.
+        WidgetStatus::Error if manual_error => Some(render_notice(
+            &message.map_or_else(|| tr("central_widget_error"), str::to_owned),
+            WidgetTone::Warn,
+        )),
+        WidgetStatus::Unavailable | WidgetStatus::Error => Some(
             div()
                 .text_xs()
                 .text_color(theme::muted())
                 .whitespace_normal()
-                .child(message.map_or_else(|| tr("central_widget_unavailable"), str::to_owned))
+                .child(message.map_or_else(
+                    || {
+                        tr(if snap.status == WidgetStatus::Error {
+                            "central_widget_error"
+                        } else {
+                            "central_widget_unavailable"
+                        })
+                    },
+                    str::to_owned,
+                ))
                 .into_any_element(),
         ),
-        WidgetStatus::Error => Some(render_notice(
-            &message.map_or_else(|| tr("central_widget_error"), str::to_owned),
-            if manual_error { WidgetTone::Warn } else { WidgetTone::Neutral },
-        )),
     }
 }
