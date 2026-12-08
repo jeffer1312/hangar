@@ -453,9 +453,9 @@ fn now_secs() -> f64 {
 fn slash_command(text: &str) -> Option<String> {
     let text = text.trim();
     if !text.starts_with('/') { return None; }
-    let mut words = text.split_whitespace();
-    let name = words.next()?.to_lowercase().replace('_', "-");
-    Some(std::iter::once(name).chain(words.map(str::to_owned)).collect::<Vec<_>>().join(" "))
+    let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    if name[1..].contains('/') { return None; }
+    Some(format!("{} {}", name.to_lowercase().replace('_', "-"), args.trim_start()))
 }
 
 pub fn matches_real(real: &str, sent: &str) -> bool {
@@ -828,6 +828,8 @@ mod tests {
         assert!(matches_real("/plugin:abrir_tarefa https://tracker.example/t/1", typed));
         assert!(!matches_real("/plugin:abrir_tarefa https://tracker.example/t/2", typed));
         assert!(!matches_real("/plugin:fechar_tarefa", "/plugin:abrir-tarefa"));
+        assert!(!matches_real("/tmp/a_b", "/tmp/a-b"));
+        assert!(!matches_real("/cmd a b", "/cmd a\nb"));
     }
 
     #[test]

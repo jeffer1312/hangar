@@ -16,6 +16,8 @@ describe('reconcilePending', () => {
     expect(reconcilePending([p(typed)], incoming('/plugin:abrir_tarefa https://tracker.example/t/2'))).toHaveLength(1);
     expect(sameMessage(typed, '/plugin:abrir_tarefa https://tracker.example/t/1')).toBe(true);
     expect(sameMessage('/plugin:abrir-tarefa', '/plugin:fechar_tarefa')).toBe(false);
+    expect(sameMessage('/tmp/a-b', '/tmp/a_b')).toBe(false);
+    expect(sameMessage('/cmd a\nb', '/cmd a b')).toBe(false);
   });
 
   test('mesmo texto sai', () => {

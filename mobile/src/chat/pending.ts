@@ -63,8 +63,9 @@ function cap(text: string): string {
 function slashCommand(text: string): string | null {
   const t = text.trim();
   if (!t.startsWith('/')) return null;
-  const [name, ...rest] = t.split(/\s+/);
-  return [name.toLowerCase().replace(/_/g, '-'), ...rest].join(' ');
+  const [, name, args] = t.match(/^(\S+)\s*([\s\S]*)$/) ?? [];
+  if (!name || name.includes('/', 1)) return null;
+  return `${name.toLowerCase().replace(/_/g, '-')} ${args}`;
 }
 
 // Confirmação de entrega: a mensagem inteira, nunca uma linha de outra.

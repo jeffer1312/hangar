@@ -897,6 +897,8 @@ def server_dependents(head: str) -> list[str]:
 def agents_md_over(head: str) -> list[str]:
     """Lê a ponta, não a árvore."""
     entry = git("ls-tree", "-l", head, "--", "AGENTS.md").split()
+    if entry and entry[0] == "120000":
+        return ["AGENTS.md é link: o tamanho medido seria o do caminho, não o do conteúdo"]
     size = int(entry[3]) if entry else 0
     return [f"AGENTS.md: {size} bytes"] if size > AGENTS_MD_LIMIT else []
 
