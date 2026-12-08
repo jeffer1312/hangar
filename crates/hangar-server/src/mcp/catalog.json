@@ -2313,5 +2313,232 @@
    "title": "session_readDictOutput",
    "type": "object"
   }
+ },
+ {
+  "name": "remote_read",
+  "description": "Lê um arquivo de texto em modo somente-leitura em qualquer máquina online do dono (sem abrir nem acordar sessão lá). `machine`: id da máquina, `local`, rótulo ou apelido (tool `machines`). `path`: caminho absoluto dentro de uma raiz autorizada, com `~`, relativo a `root`, ou `<repo>/<arquivo>` para repositórios conhecidos na máquina destino. `root`: raiz ou nome curto de repositório opcional. Paginação segura no destino: `start_line` (padrão 1), `max_lines` (padrão 400, teto 2000), `max_bytes` (padrão 65536, teto 163840). Recusa binários e bloqueia estritamente arquivos/pastas sensíveis (`.env*`, `*.key`, `*.pem`, `vault`, `.git`, credenciais e config privada do Hangar e dos agentes). Só em sessões privadas do dono.",
+  "inputSchema": {
+   "properties": {
+    "machine": {
+     "title": "Machine",
+     "type": "string"
+    },
+    "path": {
+     "title": "Path",
+     "type": "string"
+    },
+    "root": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Root"
+    },
+    "start_line": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Start Line"
+    },
+    "max_lines": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Lines"
+    },
+    "max_bytes": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Bytes"
+    }
+   },
+   "required": [
+    "machine",
+    "path"
+   ],
+   "title": "remote_readArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "remote_readDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "remote_list",
+  "description": "Lista um diretório ou busca arquivos por padrão `glob` em modo somente-leitura em qualquer máquina online do dono (sem abrir sessão lá). `machine`: id da máquina, `local`, rótulo ou apelido (tool `machines`). Sem `path` nem `root`, lista as raízes autorizadas da máquina. `path`: caminho absoluto, com `~`, nome curto de repositório (`acme-api`) ou subcaminho (`acme-api/src`). `glob`: padrão opcional (ex.: `*.rs`, `**/*.toml`, `src/**/mod.rs`). `limit`: máximo de entradas (padrão 200, teto 500). `include_hidden`: inclui arquivos iniciados por `.` (arquivos/pastas sensíveis como `.env*`, `.git`, `.ssh`, `.hangar` e credenciais continuam sempre bloqueados). Só em sessões privadas do dono.",
+  "inputSchema": {
+   "properties": {
+    "machine": {
+     "title": "Machine",
+     "type": "string"
+    },
+    "path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Path"
+    },
+    "root": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Root"
+    },
+    "glob": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Glob"
+    },
+    "limit": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Limit"
+    },
+    "include_hidden": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Include Hidden"
+    }
+   },
+   "required": [
+    "machine"
+   ],
+   "title": "remote_listArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "remote_listDictOutput",
+   "type": "object"
+  }
+ },
+ {
+  "name": "remote_status",
+  "description": "Inspeciona `git status`, branch atual, branches locais/remotas, arquivos alterados e portas TCP em escuta / serviços configurados em qualquer máquina online do dono (sem abrir sessão lá). `machine`: id da máquina, `local`, rótulo ou apelido (tool `machines`). `path`/`root`: opcionais (caminho absoluto, com `~` ou nome curto de repositório); sem eles, retorna apenas portas em escuta e serviços da máquina. `include_ports`: incluir portas e serviços (padrão true). `max_files`: máximo de arquivos do `git status` (padrão 200, teto 500). Só em sessões privadas do dono.",
+  "inputSchema": {
+   "properties": {
+    "machine": {
+     "title": "Machine",
+     "type": "string"
+    },
+    "path": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Path"
+    },
+    "root": {
+     "anyOf": [
+      {
+       "type": "string"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Root"
+    },
+    "include_ports": {
+     "anyOf": [
+      {
+       "type": "boolean"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Include Ports"
+    },
+    "max_files": {
+     "anyOf": [
+      {
+       "type": "integer"
+      },
+      {
+       "type": "null"
+      }
+     ],
+     "default": null,
+     "title": "Max Files"
+    }
+   },
+   "required": [
+    "machine"
+   ],
+   "title": "remote_statusArguments",
+   "type": "object"
+  },
+  "outputSchema": {
+   "additionalProperties": true,
+   "title": "remote_statusDictOutput",
+   "type": "object"
+  }
  }
 ]
