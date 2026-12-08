@@ -312,22 +312,20 @@ mod tests {
         let diary = dir.path().join("diario");
         let up = "hangar-tarefa: hangar-backend tentativa=1 porta=sim estado=Running ms=1754\n";
         let runner = script(move |_| StepRun { code: None, output: up.into() });
-        let mut restarter = restarter(Topology::Windows, runner.clone(), dir.path());
-        restarter.diary_dir = Some(diary.clone());
-        restarter.restart(why()).await.unwrap();
+        let mut stuck = restarter(Topology::Windows, runner.clone(), dir.path());
+        stuck.diary_dir = Some(diary.clone());
+        stuck.restart(why()).await.unwrap();
         let lines: String = std::fs::read_dir(&diary).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
         assert!(lines.contains("rust.update_restart_stuck"), "{lines}");
         assert_eq!(runner.ran.lock().unwrap().len(), 1, "só o script de reinício");
 
         for output in ["hangar-tarefa: hangar-backend tentativa=3 porta=nao estado=Ready ms=20000\n",
                        "hangar-tarefa: hangar-frontend tentativa=1 porta=sim estado=Running ms=900\n"] {
-            let error = restarter_for(dir.path(), script(move |_| StepRun { code: None, output: output.into() }))
+            let error = restarter(Topology::Windows, script(move |_| StepRun { code: None, output: output.into() }), dir.path())
                 .restart(why()).await.unwrap_err();
             assert!(error.contains("saiu com None"), "{output}: {error}");
         }
     }
-
-    fn restarter_for(home: &Path, runner: Arc<Script>) -> SystemRestarter { restarter(Topology::Windows, runner, home) }
 
     #[tokio::test]
     async fn update_windows_restart_reads_the_front_port_like_the_env_and_refuses_a_bad_one() {

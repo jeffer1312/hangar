@@ -404,8 +404,8 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   (WMI lento no resto do script ou na saída do PowerShell). Estourado o `STEP_TIMEOUT` com essa linha, o
   reinício conta como feito, o diário ganha `rust.update_restart_stuck` e a prova de vida decide;
   sem ela, segue falha. A porta do front não pede nada: com o `current`, quem a abre é o `hangar-server`.
-  O `taskkill /T` do prazo estourado continua sem prazo: com ele
-  cortado, o PowerShell preso seguiria dono do mutex e a volta seria recusada. Origem: relatório
+  O `taskkill /T` do prazo estourado continua sem prazo: cortado, o PowerShell preso seguiria dono do
+  mutex e a volta seria recusada. Origem: relatório
   `hfzeswsq` (08/12/2026), servidor novo de pé por 16 min e desfeito pela volta.
 - **A atualização automática espera a máquina parar** (`update/periodic.rs`, `busy_now`): sessão
   trabalhando, fila com mensagem esperando ou entrega sem prova adiam o tique, que reconfere a cada
