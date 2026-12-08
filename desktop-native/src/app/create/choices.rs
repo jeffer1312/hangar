@@ -665,9 +665,33 @@ impl NewSession {
             }
         }
         self.build_model_picks(window, cx);
+        self.settle_wish(window, cx);
     }
 
     fn catalog(&self) -> &[ModelOption] { self.models.ok().map(|c| c.models.as_slice()).unwrap_or_default() }
+
+    /// O modelo e o esforço de um atalho, pelo mesmo caminho do menu; `false` quando algum não existe no catálogo lido e
+    /// ficou no padrão.
+    pub(super) fn apply_wished_model(&mut self, model: Option<&str>, effort: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut whole = true;
+        let proxy = self.proxy_accounts().is_some();
+        if let Some(wanted) = model {
+            if matched_model(self.catalog(), self.provider, proxy, wanted).is_some() {
+                self.model_choice_touched = true;
+                self.model = chosen_model(self.catalog(), self.provider, proxy, &self.model, wanted);
+                if !self.fast_available() { self.service_tier = None; }
+            } else { whole = false; }
+        }
+        if !self.levels().contains(&self.effort) { self.effort.clear(); }
+        if let Some(wanted) = effort {
+            if self.levels().iter().any(|level| level == wanted) {
+                self.model_choice_touched = true;
+                self.effort = wanted.to_owned();
+            } else { whole = false; }
+        }
+        self.build_model_picks(window, cx);
+        whole
+    }
 
     pub(super) fn has_transfer_models(&self) -> bool { self.models.ok().is_some_and(|c| !c.models.is_empty()) }
 
@@ -1036,7 +1060,8 @@ impl NewSession {
     }
 
     /// Abaixo das pílulas: a conta que a cota tirou, com "abrir nela mesmo assim", ou a forçada, com o desfazer.
-    pub(super) fn render_account_note(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    /// O aviso da conta cheia: o texto, o uso em destaque, se a conta foi forçada e a ação do link.
+    fn account_note_parts(&self) -> Option<(String, String, bool, String)> {
         if !self.quota_rule_applies() { return None; }
         let forced = self.force_account;
         let from = if forced { self.config.clone()? } else { self.switched_from.clone()? };
@@ -1055,19 +1080,38 @@ impl NewSession {
             let destination = name(self.config.as_deref()?);
             tr_shared("new_chat_account_force_note", &[("conta", &account), ("pct", &pct), ("janela", &window), ("destino", &destination)])
         };
+        let action = if forced { tr_shared("comum_desfazer", &[]) } else { tr_shared("new_chat_account_force_action", &[("conta", &account)]) };
+        Some((text, format!("{pct}%"), forced, action))
+    }
+
+    fn act_on_account_note(&mut self, forced: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if forced { self.undo_forced_account(window, cx) } else { self.force_switched_account(window, cx) }
+        cx.notify();
+    }
+
+    pub(super) fn render_account_note(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (text, number, forced, action) = self.account_note_parts()?;
         // O uso em vermelho, como no menu de contas.
-        let number = format!("{pct}%");
         let highlights: Vec<_> = text.find(&number).map(|at| (at..at + number.len(),
             gpui_kit::HighlightStyle { color: Some(theme::danger()), ..Default::default() })).into_iter().collect();
-        let action = if forced { tr_shared("comum_desfazer", &[]) } else { tr_shared("new_chat_account_force_action", &[("conta", &account)]) };
         Some(div().id("new-chat-account-note").flex().flex_wrap().items_center().gap_x(px(8.))
             .text_size(px(12.5)).text_color(theme::muted())
             .child(gpui_kit::StyledText::new(text).with_highlights(highlights))
             .child(Button::new("new-chat-account-force").link().xsmall().label(action)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if forced { this.undo_forced_account(window, cx) } else { this.force_switched_account(window, cx) }
-                    cx.notify();
-                }))))
+                .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))))
+    }
+
+    /// O mesmo aviso, compacto: um ponto vermelho ao lado da conta, com o texto ao passar o mouse; o clique faz a ação do link.
+    pub(super) fn render_account_dot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (text, _, forced, action) = self.account_note_parts()?;
+        let tip = format!("{text}\n{action}");
+        Some(div().id("new-chat-account-dot").size(px(16.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(4.))
+            .cursor_pointer().hover(|s| s.bg(theme::hover()))
+            .role(Role::Button).aria_label(tip.clone())
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))
+            .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
+            .into_any_element())
     }
 
     /// Cota lida com a janela de sessão ou de semana cheia e ainda não renovada.

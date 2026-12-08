@@ -1,0 +1,130 @@
+//! Atalhos da Central: ler as escolhas da nova conversa para salvá-las e aplicar uma combinação salva (máquina, pasta,
+//! agente, conta, modelo, esforço e modo) pelos mesmos caminhos dos menus.
+use super::*;
+use hangar_api::central::CentralShortcut;
+
+/// O que do atalho espera as listas da máquina: conta, depois modelo e esforço do catálogo dela.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Wish {
+    account: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    /// Alguma parte não existe mais aqui: o aviso sai quando o resto assentar.
+    missed: bool,
+}
+
+fn filled(value: &str) -> Option<String> { Some(value.trim().to_owned()).filter(|v| !v.is_empty()) }
+
+impl NewSession {
+    /// As escolhas da tela como atalho; sem pasta escolhida não há o que salvar.
+    pub(in crate::app) fn current_shortcut(&self) -> Option<CentralShortcut> {
+        let cwd = self.picked.clone().filter(|p| p != NO_PROJECT_CWD && !p.trim().is_empty())?;
+        let account = match self.provider {
+            // Com motor, a conta é a do motor, que o atalho não guarda.
+            "claude" if self.engine.is_empty() => self.config.clone(),
+            "codex" => filled(&self.codex_account),
+            "antigravity" => filled(&self.agy_account),
+            _ => None,
+        };
+        Some(CentralShortcut {
+            id: String::new(),
+            name: basename(&cwd).to_owned(),
+            machine: Some(self.here_key()),
+            provider: self.provider.to_owned(),
+            account,
+            model: filled(&self.model),
+            effort: filled(&self.effort),
+            surface: has_surfaces(self.provider).then(|| if self.headless_on() { "headless" } else { "terminal" }.to_owned()),
+            cwd,
+        })
+    }
+
+    /// Aplica o atalho como se cada escolha fosse feita à mão. Máquina que não está na lista ou fora do ar não muda nada e
+    /// diz por quê; conta ou modelo que não existem mais ficam no padrão, com aviso.
+    pub(in crate::app) fn apply_shortcut(&mut self, shortcut: &CentralShortcut, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.compact || self.creating || self.account_busy || self.baton.is_some() { return; }
+        let key = shortcut.machine.as_deref().map(crate::app::servers::norm).filter(|k| !k.is_empty()).unwrap_or_else(|| self.here_key());
+        if key != self.here_key() {
+            let choice = self.servers.ok().and_then(|list| list.iter().find(|c| c.key == key)).cloned();
+            match choice {
+                None => { self.error = Some(tr("central_shortcut_machine_missing")); cx.notify(); return; }
+                Some(choice) if choice.offline => {
+                    self.error = Some(tr("central_shortcut_machine_offline").replace("{machine}", &choice.label));
+                    cx.notify();
+                    return;
+                }
+                Some(_) => {}
+            }
+            self.pick_machine(key.clone(), window, cx);
+            // A troca recusou (criação em voo, endereço inválido): o erro dela já está na tela.
+            if key != self.here_key() { cx.notify(); return; }
+        }
+        let mut wish = Wish { model: shortcut.model.clone(), effort: shortcut.effort.clone(), ..Default::default() };
+        match PROVIDERS.iter().copied().find(|p| *p == shortcut.provider) {
+            Some(provider) => {
+                self.set_provider(provider, window, cx);
+                if matches!(provider, "claude" | "codex" | "antigravity") { wish.account = shortcut.account.clone(); }
+            }
+            None => wish.missed = true,
+        }
+        if let Some(surface) = shortcut.surface.as_deref().filter(|_| has_surfaces(self.provider)) {
+            // Direto, como a tarefa agendada: o modo vale mesmo antes de o padrão do servidor ser lido.
+            self.headless = surface == "headless";
+            self.headless_touched = true;
+            self.restore_saved_permission();
+            self.build_permission_pick(window, cx);
+        }
+        if self.picked.as_deref() != Some(shortcut.cwd.as_str()) { self.pick(shortcut.cwd.clone(), window, cx); }
+        self.wish = Some(wish);
+        self.settle_wish(window, cx);
+        cx.notify();
+    }
+
+    /// Chamado a cada lista que chega (contas, catálogo): aplica o que já dá e guarda o resto para a próxima.
+    pub(super) fn settle_wish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut wish) = self.wish.take() else { return };
+        if let Some(account) = wish.account.clone() {
+            match self.provider {
+                "claude" => {
+                    if self.configs.loading || self.configs.value.is_none() { self.wish = Some(wish); return; }
+                    let path = account.strip_prefix("claude:").unwrap_or(&account).to_owned();
+                    if self.accounts().any(|c| c.path == path) {
+                        // Como o clique no menu: a sugestão de cota que chegar depois não troca a conta.
+                        (self.model_choice_touched, self.account_touched) = (true, true);
+                        if self.config.as_ref() != Some(&path) { self.pick_account(path, window, cx); }
+                    } else { wish.missed = true; }
+                }
+                "codex" => {
+                    if self.codex.loading || self.codex.value.is_none() { self.wish = Some(wish); return; }
+                    let found = self.codex.ok().and_then(|list| list.iter()
+                        .find(|a| a.id == account || a.credential_id.as_deref() == Some(account.as_str()))).map(|a| a.id.clone());
+                    match found {
+                        Some(id) => if self.codex_account != id { self.codex_account = id; self.load_models(window, cx); },
+                        None => wish.missed = true,
+                    }
+                }
+                "antigravity" => {
+                    if self.agy.loading || self.agy.value.is_none() { self.wish = Some(wish); return; }
+                    let found = self.agy.ok().and_then(|list| list.iter()
+                        .find(|a| a.id == account || a.folder == account || a.credential == account)).map(|a| a.id.clone());
+                    match found {
+                        Some(id) => self.choose_agy_account(id, window, cx),
+                        None => wish.missed = true,
+                    }
+                }
+                _ => {}
+            }
+            wish.account = None;
+        }
+        if wish.model.is_some() || wish.effort.is_some() {
+            // O catálogo vale só depois de a conta assentar: cada troca de conta relê o dele.
+            if self.models.loading || self.models.value.is_none() || self.configs.loading || self.codex.loading || self.agy.loading {
+                self.wish = Some(wish);
+                return;
+            }
+            if !self.apply_wished_model(wish.model.as_deref(), wish.effort.as_deref(), window, cx) { wish.missed = true; }
+        }
+        if wish.missed { self.error = Some(tr("central_shortcut_partial")); }
+        cx.notify();
+    }
+}

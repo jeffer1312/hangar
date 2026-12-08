@@ -18,8 +18,8 @@ use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use chrono::Utc;
 use hangar_api::central::{
-    CentralConfigPatch, CentralProfile, CentralWidgetsResponse, WidgetSnapshot, WidgetSpan,
-    WidgetStatus,
+    CentralConfigPatch, CentralProfile, CentralShortcut, CentralWidgetsResponse, WidgetSnapshot,
+    WidgetSpan, WidgetStatus,
 };
 use hangar_connectors::central_widgets::CAPABILITY as WIDGETS_CAP;
 use hangar_core::edge::Edge;
@@ -43,6 +43,7 @@ pub type RepoPathsFn =
 const MAX_BODY: usize = 64 * 1024;
 const MAX_CACHE_ENTRIES: usize = 64;
 const MAX_PROFILES: usize = 12;
+const MAX_SHORTCUTS: usize = 12;
 const FAILED_ATTEMPT_COOLDOWN_SECS: i64 = 90;
 const COLD_CATALOG_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
 /// A descoberta fica fora do orçamento dos coletores Git e CI: sem prazo próprio, ela seguraria a resposta.
@@ -90,6 +91,7 @@ impl CentralConfig {
                 hidden_widgets: self.hidden_widgets.clone(),
                 widget_spans: sanitize_spans(self.widget_spans.clone()),
                 grid_columns: normalize_grid_columns(self.grid_columns),
+                shortcuts: Vec::new(),
             });
             self.active_profile_id = DEFAULT_PROFILE_ID.to_owned();
         }
@@ -107,6 +109,7 @@ impl CentralConfig {
             profile.trending_since = normalize_since(&profile.trending_since).to_owned();
             profile.grid_columns = normalize_grid_columns(profile.grid_columns);
             profile.widget_spans = sanitize_spans(std::mem::take(&mut profile.widget_spans));
+            profile.shortcuts = sanitize_saved_shortcuts(std::mem::take(&mut profile.shortcuts));
         }
         if !self.profiles.iter().any(|p| p.id == self.active_profile_id) {
             self.active_profile_id = self.profiles[0].id.clone();
@@ -397,6 +400,25 @@ impl CentralWidgetService {
         }
         if let Some(cols) = patch.grid_columns {
             active.grid_columns = normalize_grid_columns(cols);
+        }
+        // Tirar um atalho que já não existe é o estado pedido: dois cliques ou outro aparelho não viram erro.
+        if let Some(remove_id) = patch.remove_shortcut {
+            active.shortcuts.retain(|s| s.id != remove_id);
+        }
+        if let Some(raw) = patch.add_shortcut {
+            let mut shortcut = sanitize_shortcut(raw)
+                .ok_or_else(|| ConfigUpdateError::Validation("atalho inválido".to_owned()))?;
+            if !active.shortcuts.iter().any(|s| same_shortcut_choice(s, &shortcut)) {
+                if active.shortcuts.len() >= MAX_SHORTCUTS {
+                    return Err(ConfigUpdateError::Validation(format!(
+                        "limite de {MAX_SHORTCUTS} atalhos atingido"
+                    )));
+                }
+                if !valid_shortcut_id(&shortcut.id) || active.shortcuts.iter().any(|s| s.id == shortcut.id) {
+                    shortcut.id = make_shortcut_id(&shortcut.name, &active.shortcuts);
+                }
+                active.shortcuts.push(shortcut);
+            }
         }
 
         next.sync_flat_fields();
@@ -1041,7 +1063,8 @@ fn sanitize_profile_name(raw: &str) -> Option<String> {
     (!clean.trim().is_empty()).then(|| clean.trim().to_owned())
 }
 
-fn make_profile_id(name: &str, existing: &[CentralProfile]) -> String {
+/// Minúsculas ASCII e hífens, até 28 caracteres; vazio quando o nome não tem letra nem número ASCII.
+fn slug(name: &str) -> String {
     let mut base = String::new();
     let mut last_dash = false;
     for ch in name.chars() {
@@ -1057,8 +1080,12 @@ fn make_profile_id(name: &str, existing: &[CentralProfile]) -> String {
             break;
         }
     }
-    let base = base.trim_matches('-');
-    let stem = if base.is_empty() { "perfil" } else { base };
+    base.trim_matches('-').to_owned()
+}
+
+fn make_profile_id(name: &str, existing: &[CentralProfile]) -> String {
+    let base = slug(name);
+    let stem = if base.is_empty() { "perfil" } else { base.as_str() };
     if !existing.iter().any(|p| p.id == stem) {
         return stem.to_owned();
     }
@@ -1069,6 +1096,95 @@ fn make_profile_id(name: &str, existing: &[CentralProfile]) -> String {
         }
     }
     format!("perfil-{}", existing.len() + 1)
+}
+
+const MAX_SHORTCUT_PATH: usize = 1024;
+
+/// Texto aparado, sem caractere de controle e dentro do teto; vazio ou longo demais não vale.
+fn clean_field(raw: &str, max: usize) -> Option<String> {
+    let t = raw.trim();
+    (!t.is_empty() && !t.chars().any(char::is_control) && t.chars().count() <= max).then(|| t.to_owned())
+}
+
+/// Campo opcional: vazio vira ausente; presente e inválido recusa o atalho inteiro (`None`).
+fn optional_field(raw: Option<String>, max: usize) -> Option<Option<String>> {
+    match raw {
+        None => Some(None),
+        Some(value) if value.trim().is_empty() => Some(None),
+        Some(value) => clean_field(&value, max).map(Some),
+    }
+}
+
+fn folder_name(path: &str) -> &str {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed)
+}
+
+/// Pasta e agente são obrigatórios; o nome vazio vira o nome da pasta.
+fn sanitize_shortcut(raw: CentralShortcut) -> Option<CentralShortcut> {
+    let cwd = clean_field(&raw.cwd, MAX_SHORTCUT_PATH)?;
+    let provider = clean_field(&raw.provider, 32)?;
+    let name = sanitize_profile_name(&raw.name)
+        .or_else(|| sanitize_profile_name(folder_name(&cwd)))
+        .unwrap_or_else(|| cwd.chars().take(40).collect());
+    let surface = optional_field(raw.surface, 16)?;
+    if surface.as_deref().is_some_and(|s| s != "terminal" && s != "headless") {
+        return None;
+    }
+    Some(CentralShortcut {
+        id: raw.id.trim().to_owned(),
+        name,
+        machine: optional_field(raw.machine, 512)?,
+        provider,
+        account: optional_field(raw.account, MAX_SHORTCUT_PATH)?,
+        model: optional_field(raw.model, 128)?,
+        effort: optional_field(raw.effort, 32)?,
+        surface,
+        cwd,
+    })
+}
+
+/// O que o atalho escolhe, sem id nem nome: duas pílulas iguais seriam a mesma escolha.
+fn same_shortcut_choice(a: &CentralShortcut, b: &CentralShortcut) -> bool {
+    a.machine == b.machine
+        && a.cwd == b.cwd
+        && a.provider == b.provider
+        && a.account == b.account
+        && a.model == b.model
+        && a.effort == b.effort
+        && a.surface == b.surface
+}
+
+fn valid_shortcut_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 40
+        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn make_shortcut_id(name: &str, existing: &[CentralShortcut]) -> String {
+    let base = slug(name);
+    let stem = if base.is_empty() { "atalho" } else { base.as_str() };
+    let taken = |id: &str| existing.iter().any(|s| s.id == id);
+    if !taken(stem) {
+        return stem.to_owned();
+    }
+    (2..).map(|n| format!("{stem}-{n}")).find(|c| !taken(c)).unwrap_or_default()
+}
+
+/// Atalhos lidos do disco: os inválidos saem, ids repetidos ganham outro e o teto vale.
+fn sanitize_saved_shortcuts(list: Vec<CentralShortcut>) -> Vec<CentralShortcut> {
+    let mut clean: Vec<CentralShortcut> = Vec::new();
+    for raw in list {
+        let Some(mut shortcut) = sanitize_shortcut(raw) else { continue };
+        if !valid_shortcut_id(&shortcut.id) || clean.iter().any(|s| s.id == shortcut.id) {
+            shortcut.id = make_shortcut_id(&shortcut.name, &clean);
+        }
+        clean.push(shortcut);
+        if clean.len() >= MAX_SHORTCUTS {
+            break;
+        }
+    }
+    clean
 }
 
 fn prune_cache(map: &mut BTreeMap<String, WidgetSnapshot>) {
@@ -1385,6 +1501,136 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    fn service(dir: &tempfile::TempDir) -> Arc<CentralWidgetService> {
+        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host)
+    }
+
+    fn shortcut(cwd: &str) -> CentralShortcut {
+        CentralShortcut {
+            cwd: cwd.into(),
+            provider: "claude".into(),
+            machine: Some("http://127.0.0.1:8765".into()),
+            account: Some("/home/u/.claude".into()),
+            model: Some("opus".into()),
+            effort: Some("high".into()),
+            surface: Some("headless".into()),
+            ..Default::default()
+        }
+    }
+
+    fn add(svc: &CentralWidgetService, s: CentralShortcut) -> Result<CentralConfigSnapshot, ConfigUpdateError> {
+        svc.update_config(CentralConfigPatch { add_shortcut: Some(s), ..Default::default() })
+    }
+
+    fn active_shortcuts(snap: &CentralConfigSnapshot) -> Vec<CentralShortcut> {
+        snap.profiles.iter().find(|p| p.id == snap.active_profile_id).unwrap().shortcuts.clone()
+    }
+
+    #[test]
+    fn shortcuts_are_sanitized_added_once_and_removed_from_the_active_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let mut raw = shortcut("  /home/u/Projetos/hangar/ ");
+        raw.name = "   ".into();
+        raw.model = Some("  ".into());
+        let snap = add(&svc, raw.clone()).unwrap();
+        let saved = active_shortcuts(&snap);
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, "hangar");
+        assert_eq!(saved[0].name, "hangar");
+        assert_eq!(saved[0].cwd, "/home/u/Projetos/hangar/");
+        assert_eq!(saved[0].model, None);
+
+        // A mesma escolha de novo não vira segunda pílula, mesmo com outro nome.
+        raw.name = "Outro nome".into();
+        assert_eq!(active_shortcuts(&add(&svc, raw).unwrap()).len(), 1);
+
+        // O atalho fica gravado no disco e só no perfil ativo.
+        let reloaded = service(&dir).config_snapshot();
+        assert_eq!(active_shortcuts(&reloaded), saved);
+        svc.update_config(CentralConfigPatch { create_profile: Some("Trabalho".into()), ..Default::default() }).unwrap();
+        let other = svc
+            .update_config(CentralConfigPatch { remove_shortcut: Some("hangar".into()), ..Default::default() })
+            .unwrap();
+        assert!(active_shortcuts(&other).is_empty());
+        let back = svc
+            .update_config(CentralConfigPatch { active_profile_id: Some("default".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(active_shortcuts(&back), saved);
+
+        // Tirar de novo o que já saiu não é erro.
+        svc.update_config(CentralConfigPatch { remove_shortcut: Some("hangar".into()), ..Default::default() }).unwrap();
+        assert!(
+            svc.update_config(CentralConfigPatch { remove_shortcut: Some("hangar".into()), ..Default::default() })
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn shortcuts_stop_at_twelve_per_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        for n in 0..MAX_SHORTCUTS {
+            add(&svc, shortcut(&format!("/p/projeto-{n}"))).unwrap();
+        }
+        let refused = add(&svc, shortcut("/p/mais-um"));
+        assert!(matches!(refused, Err(ConfigUpdateError::Validation(_))));
+        assert_eq!(active_shortcuts(&svc.config_snapshot()).len(), MAX_SHORTCUTS);
+        // A escolha que já existe continua aceita no teto: nada muda.
+        assert!(add(&svc, shortcut("/p/projeto-0")).is_ok());
+    }
+
+    #[test]
+    fn shortcut_ids_are_generated_when_missing_invalid_or_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let mut first = shortcut("/p/app");
+        first.id = "meu-atalho".into();
+        let mut bad = shortcut("/q/app");
+        bad.id = "Bad Id!".into();
+        let mut taken = shortcut("/r/app");
+        taken.id = "meu-atalho".into();
+        let mut accents = shortcut("/s/çã");
+        accents.name = "çã".into();
+        for s in [first, bad, taken, accents] {
+            add(&svc, s).unwrap();
+        }
+        let ids: Vec<String> = active_shortcuts(&svc.config_snapshot()).into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["meu-atalho", "app", "app-2", "atalho"]);
+    }
+
+    #[test]
+    fn invalid_shortcuts_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        let mut no_cwd = shortcut("  ");
+        no_cwd.name = "x".into();
+        let mut control = shortcut("/p/app");
+        control.account = Some("/home/u/.claude\n".into());
+        let mut surface = shortcut("/p/app");
+        surface.surface = Some("janela".into());
+        let mut no_provider = shortcut("/p/app");
+        no_provider.provider = String::new();
+        for s in [no_cwd, control, surface, no_provider] {
+            assert!(matches!(add(&svc, s), Err(ConfigUpdateError::Validation(_))));
+        }
+        assert!(active_shortcuts(&svc.config_snapshot()).is_empty());
+    }
+
+    #[test]
+    fn new_profile_copies_the_active_shortcuts() {
+        let dir = tempfile::tempdir().unwrap();
+        let svc = service(&dir);
+        add(&svc, shortcut("/p/app")).unwrap();
+        let created = svc
+            .update_config(CentralConfigPatch { create_profile: Some("Infra".into()), ..Default::default() })
+            .unwrap();
+        assert_eq!(created.active_profile_id, "infra");
+        assert_eq!(active_shortcuts(&created).len(), 1);
+        assert_eq!(active_shortcuts(&created)[0].cwd, "/p/app");
     }
 
     #[test]
