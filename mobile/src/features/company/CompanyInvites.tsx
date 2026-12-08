@@ -30,6 +30,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { formatMemberLabel, isConnectUnlinkedError, orgErrorText } from './helpers';
 import { CompanyInvitesButton, useCompanyInvites } from './CompanyInvitesBanner';
 import { OrgPhoto } from './OrgPhoto';
+import { CreateSessionSheet, type PairOpenBody } from '../create/CreateSessionSheet';
 
 export { CompanyInvitesButton, useCompanyInvites };
 
@@ -193,7 +194,8 @@ export function CompanyInvitesSheet() {
   const [pendingShareNav, setPendingShareNav] = useState<Record<string, { serverId: string; session: string }>>({});
   const [level, setLevel] = useState<OrgPairLevel>('view');
   const [newName, setNewName] = useState('');
-  const [newCwd, setNewCwd] = useState('');
+  // O pedido de abertura montado pelas escolhas da nova sessão (pasta, agente, conta, modo); `null` enquanto carrega.
+  const [pairBody, setPairBody] = useState<PairOpenBody | null>(null);
   const [busy, setBusy] = useState(false);
   const lastPairInviteIdRef = useRef<string | null>(null);
 
@@ -302,9 +304,8 @@ export function CompanyInvitesSheet() {
       if (mode === 'new') {
         const name = newName.trim();
         if (!name) throw new Error(m.company_inbox_new_name_placeholder());
-        const newSession: Record<string, unknown> = { name };
-        if (newCwd.trim()) newSession.cwd = newCwd.trim();
-        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: newSession, level });
+        if (!pairBody) return;
+        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, name }, level });
         completePending = Boolean(res.complete_pending);
       } else {
         const picked = ownRows.find((r) => `${r.serverId}::${r.name}` === chosenKey);
@@ -486,13 +487,8 @@ export function CompanyInvitesSheet() {
                   placeholderTextColor={theme.tokens.text.muted}
                   style={[styles.input, { color: theme.tokens.text.primary, borderColor: theme.tokens.border.default }]}
                 />
-                <TextInput
-                  value={newCwd}
-                  onChangeText={setNewCwd}
-                  placeholder={m.company_inbox_new_cwd_placeholder()}
-                  placeholderTextColor={theme.tokens.text.muted}
-                  style={[styles.input, { color: theme.tokens.text.primary, borderColor: theme.tokens.border.default }]}
-                />
+                {/* As escolhas da nova sessão, na máquina da caixa: o aceite leva o mesmo pedido da criação. */}
+                {originServer ? <CreateSessionSheet key={responding.id} layout="pair" initial={{ server: originServer.id }} onPairBody={setPairBody} /> : null}
               </>
             )}
 
@@ -502,7 +498,8 @@ export function CompanyInvitesSheet() {
               <Pressable accessibilityRole="button" disabled={busy} onPress={() => setResponding(null)} style={[styles.modeBtn, { borderColor: theme.tokens.border.default }]}>
                 <Text style={[styles.modeBtnText, { color: theme.tokens.text.primary }]}>{m.comum_voltar()}</Text>
               </Pressable>
-              <Pressable accessibilityRole="button" disabled={busy} onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy ? 0.5 : 1 }]}>
+              <Pressable accessibilityRole="button" disabled={busy || (mode === 'new' && !pairBody)} accessibilityState={{ disabled: busy || (mode === 'new' && !pairBody), busy }}
+                onPress={() => void confirmPair()} style={[styles.primaryBtn, { backgroundColor: theme.tokens.accent.base, opacity: busy || (mode === 'new' && !pairBody) ? 0.5 : 1 }]}>
                 <Text style={[styles.primaryBtnText, { color: theme.tokens.text.inverse }]}>
                   {busy ? m.company_inbox_working() : m.company_inbox_confirm_pair()}
                 </Text>
@@ -569,7 +566,6 @@ export function CompanyInvitesSheet() {
                               if (isPair) {
                                 if (lastPairInviteIdRef.current !== inv.id) {
                                   setNewName('');
-                                  setNewCwd('');
                                   lastPairInviteIdRef.current = inv.id;
                                 }
                                 setResponding(inv);

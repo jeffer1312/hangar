@@ -29,6 +29,7 @@ mod controls;
 pub(crate) use controls::control_option;
 mod plan_review;
 mod create;
+mod folder_picker;
 mod device;
 mod follow;
 mod row_patch;
@@ -1282,6 +1283,8 @@ pub struct Hangar {
     new_chat_focus: FocusHandle,
     /// O menu aberto da tela sem sessão (máquina, pasta, modelo, conta, branch): a tela escreve; a camada da raiz lê.
     new_chat_folders: std::rc::Rc<std::cell::Cell<Option<create::Menu>>>,
+    /// As escolhas da sessão nova do aceite de par aberto: as leituras dela voltam por `receive_create`.
+    pair_new_chat: Option<WeakEntity<create::NewSession>>,
     /// A chegada da primeira mensagem da tela sem sessão (`landing.rs`).
     landing: Option<landing::Landing>,
     /// A mensagem mandada da tela sem sessão, mostrada como enviada até o transcript trazer a real (`landing.rs`).
@@ -1536,6 +1539,9 @@ impl Hangar {
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
+                        "company-pair" => this.company_pair_preview(None, window, cx),
+                        "company-pair-folder" => this.company_pair_preview(Some(create::Menu::Folder), window, cx),
+                        "company-pair-model" => this.company_pair_preview(Some(create::Menu::Model), window, cx),
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
                         "tour" | "tour-new" => this.tour_preview(&name, cx),
                         _ => crate::news::open_preview(name, window, cx),
@@ -1624,7 +1630,7 @@ impl Hangar {
             act: activity::ActivityState::new(cx), files: files::Files::new(window, cx), keyboard: keyboard::Keyboard::new(window, cx), session_picker: Default::default(),
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
-            new_chat_folders: Default::default(), landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
+            new_chat_folders: Default::default(), pair_new_chat: None, landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
             machine_moves: Default::default(), servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),

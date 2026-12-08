@@ -1,7 +1,7 @@
 //! Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` no app desktop nativo.
 use hangar_api::session::display_name;
 use reqwest::{Client, Method};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use std::time::Duration;
@@ -178,13 +178,6 @@ pub struct OrgInviteLink {
     pub level: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
-pub struct AcceptPairNewSession {
-    pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-}
-
 #[derive(Clone, Debug)]
 pub enum AcceptPairOutcome {
     Done { complete_pending: bool },
@@ -338,13 +331,14 @@ impl Api {
         &self,
         id: &str,
         session: Option<&str>,
-        new_session: Option<AcceptPairNewSession>,
+        // O mesmo pedido de abertura do `POST /api/sessions`: o servidor o lê com o mesmo parser.
+        new_session: Option<Value>,
         level: PairLevel,
     ) -> AcceptPairOutcome {
         let level = match level { PairLevel::Full => "full", PairLevel::View => "view" };
         let mut body = json!({"level": level});
         if let Some(s) = session { body["session"] = json!(s); }
-        if let Some(ns) = new_session { body["new_session"] = json!(ns); }
+        if let Some(ns) = new_session { body["new_session"] = ns; }
         let url = self.server_url(&["orgs", "invites", id, "accept-pair"], &[]);
         let resp = match self.client.post(url).json(&body).timeout(std::time::Duration::from_secs(90)).send_by(self).await {
             Ok(r) => r,

@@ -55,6 +55,9 @@ const placementMachines = (list: readonly Server[]) => ownUpdatableServers(list)
 
 type ProviderProbe = Record<string, { disponivel: boolean; motivo: string | null; default?: boolean }>;
 type Choice = Omit<ComponentProps<typeof QuietPill>, 'ref'>;
+type CreateLayout = 'conversation' | 'form' | 'pair';
+/** O pedido de abertura do aceite de par: o mesmo da criação, com a pasta só quando escolhida e sem o nome. */
+export type PairOpenBody = Omit<NewConversationInput['body'], 'cwd'> & { cwd?: string };
 // Em cima só o vão até a pílula da máquina: mais que isso roubaria o toque dela.
 const LINK_SLOP = { top: 4, bottom: 12, left: 12, right: 12 };
 
@@ -88,11 +91,14 @@ function PanelSelect({
   </>;
 }
 
-// `layout: 'form'`: o formulário completo em linhas (Nova sessão do menu); o padrão é a conversa nova da inicial.
-export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'conversation', initial }: {
-  onClose?: () => void; keyboardOffset?: number; home?: HomePresentation; layout?: 'conversation' | 'form';
+// `layout: 'form'`: o formulário completo em linhas (Nova sessão do menu); `'pair'`: só pasta e escolhas, dentro do aceite de
+// par, que manda o corpo pronto por `onPairBody`; o padrão é a conversa nova da inicial.
+export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'conversation', initial, onPairBody }: {
+  onClose?: () => void; keyboardOffset?: number; home?: HomePresentation; layout?: CreateLayout;
   /** Quem abre já sabendo onde e com qual motor do Claude (o assistente do CLIProxyAPI); não vira escolha lembrada. */
   initial?: { server?: string; engine?: string };
+  /** No aceite de par: o pedido de abertura sem o nome, ou `null` enquanto as escolhas não assentaram. */
+  onPairBody?: (body: PairOpenBody | null) => void;
 }) {
   const servers = useServers((s) => s.servers);
   const activeId = useServers((s) => s.activeId);
@@ -135,16 +141,19 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   }, [servers, activeId, home?.mode]);
   // O motor é de uma máquina: trocar a pílula de máquina descarta o pedido.
   const initialEngine = initial?.engine && (!initial.server || initial.server === target?.id) ? initial.engine : undefined;
+  // No aceite de par a sessão nasce na máquina da caixa: sem ela na lista, as escolhas seriam de outra máquina.
+  if (layout === 'pair' && target?.id !== initial?.server) return null;
   return target ? <CreateSessionForm key={`${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
-    machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine} />
+    machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine}
+    onPairBody={onPairBody} />
     : home?.mode === 'sessions' ? <View style={{ flex: 1 }}>{home.sessions}</View>
       : <Text accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
 }
 
-function CreateSessionForm({ active, machines, onPickMachine, machinePicked, suggestion, onTouched, onClose, keyboardOffset, home, layout, initialEngine }: {
+function CreateSessionForm({ active, machines, onPickMachine, machinePicked, suggestion, onTouched, onClose, keyboardOffset, home, layout, initialEngine, onPairBody }: {
   active: Server; machines: Server[]; onPickMachine: (id: string) => void; machinePicked: { current: boolean }; suggestion: PlacementSuggestion | null; onTouched: () => void;
   onClose?: () => void; keyboardOffset?: number; home?: HomePresentation;
-  layout: 'conversation' | 'form'; initialEngine?: string;
+  layout: CreateLayout; initialEngine?: string; onPairBody?: (body: PairOpenBody | null) => void;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
@@ -719,7 +728,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setHasSameFolder(false);
     setRuleOffer(null);
     setRuleTaken(false);
-    if (p !== NO_PROJECT_CWD && isOwnMachine(active)) {
+    // No aceite de par a máquina é a da caixa: a regra de projeto não oferece outra.
+    if (p !== NO_PROJECT_CWD && layout !== 'pair' && isOwnMachine(active)) {
       placementRuleOfferFor(active, placementMachines(machinesRef.current), p).then((offer) => {
         if (!mounted.current || generation !== pickGeneration.current) return;
         setRuleOffer(offer);
@@ -735,9 +745,20 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       if (!mounted.current || generation !== pickGeneration.current) return;
       setError(cause instanceof Error ? cause.message : m.criar_sessao_erro());
     }
-  }, [active, machinePicked]);
+  }, [active, machinePicked, layout]);
   // Escolha da pessoa, não a pasta que o seletor marca sozinho ao abrir: a sugestão de máquina que chega depois não a tira.
   const pickByHand = useCallback((p: string, root?: string) => { onTouched(); return handlePick(p, root); }, [handlePick, onTouched]);
+  // Sem pasta, o aceite de par abre a sessão onde o servidor decidir; a resposta da pasta anterior não volta.
+  const clearPick = useCallback(() => {
+    pickGeneration.current++;
+    setPicked(null);
+    setWorktree(null);
+    basePicked.current = null;
+    setHasSameFolder(false);
+    setFolderOpen(false);
+    setError('');
+    setProjectWarning('');
+  }, []);
 
   // O formulário abre na última pasta usada nesta máquina, como a conversa nova. Uma vez por montagem:
   // o objeto do servidor muda de identidade (rede local, token) e não pode desfazer a escolha da pessoa.
@@ -797,7 +818,15 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       subagent_model: provider === 'claude' && !engine ? subagente || null : null,
       ...headlessField,
     };
-  const body = picked && defaultsReady && !(canHeadless && modeUnknown && !agyExtra) && !bindingBlocked && !seedPending && !modelsLoading && codexReady && agyReady && !providersLoading && (!providersError || providerTouched.current) ? { ...settings, ...(fastAvailable && serviceTier ? { service_tier: serviceTier } : {}), cwd: picked, remember_provider: true, ...(name.trim() ? { name: name.trim() } : {}), ...(worktree ?? {}) } : null;
+  const choicesReady = defaultsReady && !(canHeadless && modeUnknown && !agyExtra) && !bindingBlocked && !seedPending && !modelsLoading && codexReady && agyReady && !providersLoading && (!providersError || providerTouched.current);
+  const opening = { ...settings, ...(fastAvailable && serviceTier ? { service_tier: serviceTier } : {}), remember_provider: true };
+  const body = picked && choicesReady ? { ...opening, cwd: picked, ...(name.trim() ? { name: name.trim() } : {}), ...(worktree ?? {}) } : null;
+  // O aceite de par pede o mesmo corpo, com a pasta opcional; o nome é do campo do aceite.
+  const pairBody: PairOpenBody | null = layout === 'pair' && choicesReady ? { ...opening, ...(picked && picked !== NO_PROJECT_CWD ? { cwd: picked } : {}), ...(worktree ?? {}) } : null;
+  const pairKey = pairBody ? JSON.stringify(pairBody) : '';
+  const pairListener = useRef(onPairBody);
+  pairListener.current = onPairBody;
+  useEffect(() => { if (layout === 'pair') pairListener.current?.(pairKey ? JSON.parse(pairKey) as PairOpenBody : null); }, [layout, pairKey]);
 
   // Reserva pré-aquecida enquanto a tela está aberta, na frente e compondo; o form remonta por
   // máquina, então desmontar também cobre a troca de servidor.
@@ -822,7 +851,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   }), [agyServerId]);
   useEffect(() => () => reserve.current?.release(), []);
   // A reserva só sobe sem terminal; sem escolha, ela leva o modo lido do servidor, o mesmo que a criação vai resolver.
-  const reserveBody = foreground && home?.mode !== 'sessions' && body
+  const reserveBody = foreground && home?.mode !== 'sessions' && layout !== 'pair' && body
     ? (headlessPick === null && canHeadless && !agyExtra && serverHeadless !== null ? { ...body, headless: serverHeadless } : body) : null;
   const reserveKey = reserveBody ? JSON.stringify(reserveBody) : '';
   useEffect(() => { reserve.current?.update(active, reserveBody); }, [active, reserveKey]);
@@ -1390,7 +1419,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     }, () => { if (current()) setProjectWarning(m.criar_projeto_salvar_erro()); });
   };
   const recentLine = recents.length ? (
-    <View style={styles.recents}>
+    <View style={[styles.recents, layout === 'pair' && styles.recentsPair]}>
       <Text style={styles.recentsLabel}>{m.native_new_chat_recents()}</Text>
       <View style={styles.recentGrid}>
         {recents.map((path) => (
@@ -1477,6 +1506,78 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       if (mounted.current) setCreating(false);
     }
   };
+
+  // Agente e modelo, esforço e o resto do menu da conversa nova, também no aceite de par.
+  const providerChip = (
+    <SessionSettingsControl leading={retomavel ? undefined : <ProviderGlyph provider={provider} size={16} inline />} open={settingsOpen} onOpen={() => setSettingsOpen(true)} onClose={() => setSettingsOpen(false)}
+      header={<View style={styles.menuHeader}>
+        <ProviderLogoTabs value={provider} onChange={chooseProvider} probe={providerProbe} disabled={creating} />
+        {engineField ? <View style={styles.menuEngine}>{engineField}</View> : null}
+      </View>}
+      model={{ display: chipLabel, loading: modelsLoading, notice: erroModelos,
+        items: retomavel ? [] : [{ id: '', label: m.criar_padrao(), selected: !modelo },
+          // A dica do PC: o id quando o nome é outro, o provedor e a janela.
+          ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), label: md.name ?? md.id,
+            hint: [md.name && md.name !== md.id ? md.id : '', md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')]
+              .filter(Boolean).join(' · '), selected: valorModelo(md) === modelo }))],
+        select: async (it) => chooseModel(it.id ?? '') }}
+      effort={{ value: esforco, hidden: !!retomavel || !niveisEsforco.length,
+        items: [{ id: '', label: m.criar_padrao(), selected: !esforco }, ...niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco }))],
+        select: async (value) => chooseEffort(value) }}
+      fast={{ hidden: !!retomavel || !fastVisible, tier: speed, available: fastAvailable, ultrafast: ultrafastAvailable,
+        choose: chooseSpeed }}>
+      {defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady}
+        disabled={creating} /> : null}
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: extrasOpen }}
+        onPress={() => setExtrasOpen((value) => !value)} style={styles.more}>
+        <Text style={styles.hint}>{m.criar_mais_opcoes()}</Text>
+      </Pressable>
+      {extrasOpen ? <View style={styles.extras}>{options}</View> : null}
+    </SessionSettingsControl>
+  );
+
+  if (layout === 'pair') {
+    return (
+      <View style={styles.pair}>
+        <Text style={styles.label}>{m.company_inbox_new_folder()}</Text>
+        {recentLine}
+        <View style={styles.pairFolder}>
+          <Pressable onPress={() => setFolderOpen((open) => !open)} style={styles.pairFolderMain} accessibilityRole="button"
+            accessibilityLabel={`${m.native_new_chat_folder()}: ${picked ? folderLabel : m.company_inbox_new_no_folder()}`}
+            accessibilityState={{ expanded: folderOpen }}>
+            <Icon name="Folder" size={18} color={theme.tokens.accent.base} />
+            <Text style={styles.pairFolderText} numberOfLines={1}>{picked ? folderLabel : m.company_inbox_new_no_folder()}</Text>
+          </Pressable>
+          {picked ? (
+            <Pressable onPress={clearPick} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button" accessibilityLabel={m.company_inbox_new_clear_folder()}>
+              <Icon name="X" size={16} color={theme.tokens.text.muted} />
+            </Pressable>
+          ) : null}
+          <Pressable onPress={() => setFolderOpen((open) => !open)} hitSlop={8} style={styles.pairFolderIcon} accessibilityRole="button"
+            accessibilityLabel={m.native_new_chat_folder()} accessibilityState={{ expanded: folderOpen }}>
+            <Icon name={folderOpen ? 'ChevronUp' : 'ChevronDown'} size={16} color={theme.tokens.text.muted} />
+          </Pressable>
+        </View>
+        {folderOpen ? (
+          <CwdPicker server={active} onPick={pickByHand} selected={picked} autoSelect={false} onDone={() => setFolderOpen(false)} compact repos={repos} />
+        ) : null}
+        {error ? <Text style={styles.error} accessibilityRole="alert">{error}</Text> : null}
+        <Text style={styles.label}>{m.company_inbox_new_how()}</Text>
+        {notices}
+        <View style={styles.pairPills}>
+          {branchPicker ? <QuietPill ref={branchRef} icon="GitBranch" aria={m.native_create_checkout_branch()}
+            label={worktree ? m.native_new_chat_place_new() : pickedWorktree ? branchLabel : m.native_new_chat_place_here()}
+            onPress={() => setBranchOpen(true)} /> : null}
+          {accountPill}
+          <QuietPill {...terminalChoice} iconOnly tone={sessionHeadless ? undefined : 'accent'} />
+        </View>
+        <View style={styles.pairPills}>{providerChip}</View>
+        {accountNotice}
+        {quotaNotice}
+        {branchPanel}
+      </View>
+    );
+  }
 
   if (layout === 'form') {
     const modelActions = [{ id: '', title: m.criar_padrao(), state: on(!modelo) },
@@ -1639,33 +1740,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
           <QuietPill {...terminalChoice} iconOnly tone={sessionHeadless ? undefined : 'accent'} />
         </>
       )}
-      providerChip={(
-        <SessionSettingsControl leading={retomavel ? undefined : <ProviderGlyph provider={provider} size={16} inline />} open={settingsOpen} onOpen={() => setSettingsOpen(true)} onClose={() => setSettingsOpen(false)}
-          header={<View style={styles.menuHeader}>
-            <ProviderLogoTabs value={provider} onChange={chooseProvider} probe={providerProbe} disabled={creating} />
-            {engineField ? <View style={styles.menuEngine}>{engineField}</View> : null}
-          </View>}
-          model={{ display: chipLabel, loading: modelsLoading, notice: erroModelos,
-            items: retomavel ? [] : [{ id: '', label: m.criar_padrao(), selected: !modelo },
-              // A dica do PC: o id quando o nome é outro, o provedor e a janela.
-              ...modelos.filter((md) => md.id !== 'default').map((md) => ({ id: valorModelo(md), label: md.name ?? md.id,
-                hint: [md.name && md.name !== md.id ? md.id : '', md.provider, md.context ?? (md.context_length ? ctxWindow(md.context_length).toUpperCase() : '')]
-                  .filter(Boolean).join(' · '), selected: valorModelo(md) === modelo }))],
-            select: async (it) => chooseModel(it.id ?? '') }}
-          effort={{ value: esforco, hidden: !!retomavel || !niveisEsforco.length,
-            items: [{ id: '', label: m.criar_padrao(), selected: !esforco }, ...niveisEsforco.map((lv) => ({ label: lv, selected: lv === esforco }))],
-            select: async (value) => chooseEffort(value) }}
-          fast={{ hidden: !!retomavel || !fastVisible, tier: speed, available: fastAvailable, ultrafast: ultrafastAvailable,
-            choose: chooseSpeed }}>
-          {defaultChecksShown ? <DefaultChecks control={defaultChecks} providerLabel={providerName(provider)} ready={defaultsReady}
-            disabled={creating} /> : null}
-          <Pressable accessibilityRole="button" accessibilityState={{ expanded: extrasOpen }}
-            onPress={() => setExtrasOpen((value) => !value)} style={styles.more}>
-            <Text style={styles.hint}>{m.criar_mais_opcoes()}</Text>
-          </Pressable>
-          {extrasOpen ? <View style={styles.extras}>{options}</View> : null}
-        </SessionSettingsControl>
-      )}
+      providerChip={providerChip}
       resume={provider === 'codex' && retomaveis.length ? {
         entries: retomaveis.map((entry) => ({ id: entry.session_id, label: contextRefsPlainText(entry.ultima || entry.preview || '') || entry.session_id })),
         busy: retomando,
@@ -1693,6 +1768,15 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
 
 const styles = StyleSheet.create((theme) => ({
   form: { flex: 1 },
+  pair: { gap: theme.base.space[2] },
+  pairFolder: {
+    minHeight: 44, flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: theme.tokens.border.default,
+    borderRadius: theme.base.radius.md, backgroundColor: superficie(theme), paddingRight: theme.base.space[1],
+  },
+  pairFolderMain: { flex: 1, minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], paddingHorizontal: theme.base.space[3] },
+  pairFolderText: { flex: 1, fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  pairFolderIcon: { minWidth: 36, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  pairPills: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.base.space[1] },
   ruleLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.base.space[2], rowGap: theme.base.space[1], paddingHorizontal: theme.base.space[2] },
   ruleText: { flexShrink: 1, fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
   navbar: { minHeight: 48, flexDirection: 'row', alignItems: 'center', paddingHorizontal: theme.base.space[3] },
@@ -1749,6 +1833,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.base.space[2], paddingVertical: theme.base.space[2],
     borderRadius: theme.base.radius.md, borderWidth: 1, borderColor: theme.tokens.border.subtle, backgroundColor: superficie(theme),
   },
+  recentsPair: { marginTop: 0, paddingHorizontal: 0, maxWidth: undefined },
   recentName: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary, textAlign: 'center' },
   // A pasta do título: sublinhada, para se ler como o que dá para trocar.
   headingFolder: {

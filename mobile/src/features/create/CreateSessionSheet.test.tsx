@@ -502,6 +502,34 @@ describe('CreateSessionSheet Codex', () => {
     return { container, root };
   }
 
+  it('no aceite de par o pedido sai sem pasta e sem reserva; a pasta escolhida entra e o × a tira', async () => {
+    const bodies: unknown[] = [];
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(CreateSessionSheet, { layout: 'pair', initial: { server: server.id }, onPairBody: (body: unknown) => bodies.push(body) })));
+    for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+    try {
+      const last = () => bodies[bodies.length - 1] as Record<string, unknown> | null;
+      expect(last()).toMatchObject({ provider: 'claude', remember_provider: true });
+      expect(last()).not.toHaveProperty('cwd');
+      expect(last()).not.toHaveProperty('name');
+      const field = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith('native_new_chat_folder:'))!;
+      await act(async () => field.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+      await act(async () => button(container, 'native_create_use_named')!.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+      expect(last()).toMatchObject({ provider: 'claude', cwd: '/repo' });
+      // A máquina é a da caixa: nem a regra de projeto nem a reserva pré-aquecida entram.
+      expect(calls.ruleOffer).not.toHaveBeenCalled();
+      expect(calls.prewarm).not.toHaveBeenCalled();
+      expect(calls.placement).not.toHaveBeenCalled();
+      const clear = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => ['Tirar a pasta', 'Clear folder'].includes(b.getAttribute('aria-label') ?? ''))!;
+      await act(async () => clear.click());
+      for (let i = 0; i < 2; i++) await act(async () => Promise.resolve());
+      expect(last()).not.toHaveProperty('cwd');
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it('a pílula vem na máquina sugerida pelo balanceamento, com o motivo no menu, sem virar escolha lembrada', async () => {
     calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
     calls.placement.mockResolvedValue({ serverId: 'server-c', text: 'motivo-fixture' });

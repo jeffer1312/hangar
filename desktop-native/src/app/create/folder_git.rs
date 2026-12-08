@@ -97,7 +97,7 @@ impl NewSession {
     pub(super) fn load_git(&mut self, cx: &mut Context<Self>) {
         // Uma ação da pasta anterior pode terminar depois do clique em "Sem projeto".
         if self.no_project() { return; }
-        let (Some(root), Some(path)) = (self.root.as_ref().map(|r| r.path.clone()), self.picked.clone()) else { return };
+        let (Some(root), Some(path)) = (self.root_path(cx), self.picked.clone()) else { return };
         let seq = self.git.status.start();
         self.request(cx, move |api, send| Box::pin(async move {
             send(CreateReply::Git(seq, api.server_read(&["fs", "git"], &[("root", root.as_str()), ("path", path.as_str())], 30).await)).await
@@ -129,7 +129,7 @@ impl NewSession {
 
     fn git_act(&mut self, action: GitAction, branch: String, confirm: bool, cx: &mut Context<Self>) {
         if self.git.busy.is_some() || self.creating { return; }
-        let (Some(root), Some(path)) = (self.root.as_ref().map(|r| r.path.clone()), self.picked.clone()) else { return };
+        let (Some(root), Some(path)) = (self.root_path(cx), self.picked.clone()) else { return };
         let mut body = json!({"root": root, "path": path});
         match action {
             GitAction::Switch => { body["branch"] = json!(branch); body["confirm_sessions"] = json!(confirm); }
@@ -165,7 +165,7 @@ impl NewSession {
     fn close_elsewhere(&mut self, branch: String, path: String, cx: &mut Context<Self>) {
         if self.git.busy.is_some() || self.creating { return; }
         if self.git.status.ok().is_some_and(|g| g.dirty > 0) { self.git.note = Some(GitNote::Refused("dirty")); cx.notify(); return; }
-        let (Some(root), Some(folder)) = (self.root.as_ref().map(|r| r.path.clone()), self.picked.clone()) else { return };
+        let (Some(root), Some(folder)) = (self.root_path(cx), self.picked.clone()) else { return };
         (self.git.busy, self.git.note) = (Some(GitAction::Switch), None);
         let name = basename(&path).to_owned();
         self.request(cx, move |api, send| Box::pin(async move {

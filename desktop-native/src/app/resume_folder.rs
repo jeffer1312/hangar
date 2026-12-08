@@ -1,6 +1,7 @@
 //! A pasta da conversa sumiu: navega pelas pastas da máquina dela e diz onde retomar.
 use super::*;
-use super::create::{Root, Scan, choice, crumbs, scan_of};
+use super::create::choice;
+use super::folder_picker::{Root, Scan, crumbs, scan_of};
 use super::device::Remote;
 
 /// Só esta recusa abre o seletor: as outras não se resolvem trocando de pasta.
