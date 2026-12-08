@@ -32,6 +32,38 @@ pub(super) fn continues(preview: &str, recorded: &str) -> bool {
     recorded.starts_with(preview) && preview.len() * 2 >= recorded.len()
 }
 
+/// `sync_tail_rows` só pode mexer na cauda se `self.chat.events` continua alinhado à projeção de `conversation`
+/// e se `row_ids`, `row_signatures` e `row_assets` cobrem exatamente o prefixo atual de itens (ex.: quando
+/// `Item::Tasks` sai da barra de rodapé para a conversa no fim do turno, ou quando um lote SSE removeu evento
+/// antes de um quadro de estado).
+pub(super) fn tail_needs_full_sync(
+    prefix_items: usize,
+    row_ids_len: usize,
+    row_signatures_len: usize,
+    row_assets_len: usize,
+    chat_unsynced: usize,
+    events_len: usize,
+    conversation_cursor: usize,
+) -> bool {
+    chat_unsynced < events_len
+        || events_len != conversation_cursor
+        || row_ids_len < prefix_items
+        || row_signatures_len < prefix_items
+        || row_assets_len != prefix_items
+}
+
+/// Índice de partida do sufixo a reconstruir: nunca ultrapassa `items` nem os vetores paralelos
+/// (`row_ids`, `row_signatures`, `row_assets`), evitando pânico em `drain(from..)` e slices `[from..]`.
+pub(super) fn suffix_from(
+    delta_from: Option<usize>,
+    items: usize,
+    row_ids_len: usize,
+    row_signatures_len: usize,
+    row_assets_len: usize,
+) -> usize {
+    delta_from.unwrap_or(items).min(items).min(row_ids_len).min(row_signatures_len).min(row_assets_len)
+}
+
 pub(super) fn reset_rows(
     ids: &mut Vec<String>,
     arrived: &mut HashMap<String, std::time::Instant>,
@@ -169,5 +201,25 @@ mod tests {
         let patch = RowPatch::between(12000, &[], &[], &[], &[], 0);
         assert_eq!(patch.remove, 12000..12000);
         assert!(patch.insert.is_empty());
+    }
+
+    #[test]
+    fn tail_sync_forces_full_rebuild_and_suffix_clamps_to_row_assets_when_tasks_leave_footer() {
+        // Caso real do pânico: 44 itens em `row_assets` enquanto `Item::Tasks` (índice 44) estava na barra,
+        // `row_ids` com 45+ por causa de linhas ao vivo na cauda; ao virar `idle`, `prefix_items` sobe para 45.
+        assert!(super::tail_needs_full_sync(45, 45, 45, 44, 100, 100, 100));
+        assert!(super::tail_needs_full_sync(45, 46, 46, 44, 100, 100, 100));
+        // Direção inversa (`idle` → `working`): `Item::Tasks` volta para a barra e `prefix_items` cai para 44.
+        assert!(super::tail_needs_full_sync(44, 45, 45, 45, 100, 100, 100));
+        // Lote SSE alterou ou encolheu `chat.events` antes do `sync_rows` do fim do lote.
+        assert!(super::tail_needs_full_sync(44, 46, 46, 44, 99, 100, 100));
+        assert!(super::tail_needs_full_sync(44, 46, 46, 44, 99, 99, 100));
+        // Alinhado com cauda viva: pode atualizar só a cauda.
+        assert!(!super::tail_needs_full_sync(44, 46, 46, 44, 100, 100, 100));
+        // `suffix_from` nunca excede `row_assets_len` mesmo quando `delta.from == 45` e `row_ids_len >= 45`.
+        assert_eq!(super::suffix_from(Some(45), 45, 45, 45, 44), 44);
+        assert_eq!(super::suffix_from(Some(45), 46, 46, 46, 44), 44);
+        assert_eq!(super::suffix_from(None, 45, 46, 46, 44), 44);
+        assert_eq!(super::suffix_from(Some(42), 45, 46, 46, 44), 42);
     }
 }

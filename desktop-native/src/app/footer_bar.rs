@@ -60,16 +60,20 @@ struct StatusBarView<'a> {
 }
 
 impl Hangar {
-    /// A linha de "Trabalhando" da conversa é absorvida pela barra única quando a barra já está em cena.
-    pub(super) fn working_in_footer_bar(&self) -> bool {
+    /// A barra única do rodapé está em cena (passos, subagentes ou faixa do mod): mantém a mesma
+    /// moldura e altura tanto trabalhando quanto parado, sem injetar linha de turno na conversa.
+    pub(super) fn footer_bar_shown(&self) -> bool {
         let readable = self.selected.as_ref().is_some_and(|s| s.readable());
-        let working_live = self.chat.state.state == "working";
-        working_absorbed(
+        should_show_bar(
             self.footer_has_tasks(),
             self.footer_has_running_agents(),
-            working_live,
             self.footer_has_visible_band(readable),
         )
+    }
+
+    /// A linha de "Trabalhando" da conversa é absorvida pela barra única quando a barra já está em cena.
+    pub(super) fn working_in_footer_bar(&self) -> bool {
+        self.chat.state.state == "working" && self.footer_bar_shown()
     }
 
     /// Redesenha `Area::Bottom` sempre que os dados exibidos na barra única ou na gaveta mudam.
@@ -84,7 +88,7 @@ impl Hangar {
         }
     }
 
-    /// Renderiza a gaveta aberta (se houver) e a barra única do rodapé (ou só `plg-band` quando não há barra).
+    /// Renderiza a gaveta aberta (se houver) e a barra única do rodapé (passos, subagentes ou faixa do mod).
     pub(super) fn render_footer_dock(
         &mut self,
         readable: bool,
@@ -98,28 +102,8 @@ impl Hangar {
         let working_live = self.chat.state.state == "working";
         let has_band = self.footer_has_visible_band(readable);
 
-        if !should_show_bar(
-            !task_lists.is_empty(),
-            !running_agents.is_empty(),
-            working_live,
-            has_band,
-        ) {
-            let band = readable
-                .then(|| {
-                    crate::plugin_ui::band(
-                        &self.plugin_band,
-                        &self.plugin_view(cx),
-                        max_height,
-                        promote_tasks,
-                    )
-                })
-                .flatten()
-                .map(|band| {
-                    in_column_with(band, true)
-                        .min_h(px(BAND_MIN_HEIGHT))
-                        .into_any_element()
-                });
-            return band.into_iter().collect();
+        if !should_show_bar(!task_lists.is_empty(), !running_agents.is_empty(), has_band) {
+            return Vec::new();
         }
 
         // Não muta `footer_drawer` durante `render`: no quadro de carregamento ou em prévia de aba
@@ -527,7 +511,7 @@ impl Hangar {
             .children(steps_pill)
             .children(agents_pill)
             .children(band_el)
-            .child(div().ml_auto().flex_shrink_0().min_w(px(WORKING_SLOT_W)).flex().justify_end().children(working_el))
+            .child(div().ml_auto().flex_shrink_0().min_w(px(WORKING_SLOT_W)).h(px(24.)).flex().items_center().justify_end().children(working_el))
             .into_any_element()
     }
 
@@ -865,8 +849,9 @@ fn toggle_drawer(current: FooterDrawer, target: FooterDrawer) -> FooterDrawer {
     }
 }
 
+#[cfg(test)]
 fn working_absorbed(has_steps: bool, has_agents: bool, working_live: bool, has_band: bool) -> bool {
-    working_live && should_show_bar(has_steps, has_agents, working_live, has_band)
+    working_live && should_show_bar(has_steps, has_agents, has_band)
 }
 
 /// Largura fixa do chip das tarefas: o texto do passo muda a cada etapa e não pode empurrar o chip vizinho.
@@ -888,8 +873,8 @@ fn plugin_list_in_bar(list: &crate::plugin_ui::PluginTaskList) -> bool {
     !list.is_error() && list.tasks.iter().any(|task| matches!(task.status, TaskStatus::Pending | TaskStatus::InProgress))
 }
 
-fn should_show_bar(has_steps: bool, has_agents: bool, working_live: bool, has_band: bool) -> bool {
-    has_steps || has_agents || (working_live && has_band)
+fn should_show_bar(has_steps: bool, has_agents: bool, has_band: bool) -> bool {
+    has_steps || has_agents || has_band
 }
 
 fn summarize_steps(lists: &[FooterTaskList]) -> Option<StepsSummary> {
@@ -1169,12 +1154,10 @@ mod tests {
 
     #[test]
     fn should_show_bar_and_working_absorption_cover_all_combinations() {
-        assert!(!should_show_bar(false, false, false, false));
-        assert!(!should_show_bar(false, false, true, false));
-        assert!(!should_show_bar(false, false, false, true));
-        assert!(should_show_bar(false, false, true, true));
-        assert!(should_show_bar(true, false, false, false));
-        assert!(should_show_bar(false, true, false, false));
+        assert!(!should_show_bar(false, false, false));
+        assert!(should_show_bar(false, false, true));
+        assert!(should_show_bar(true, false, false));
+        assert!(should_show_bar(false, true, false));
 
         assert!(!working_absorbed(false, false, true, false));
         assert!(working_absorbed(false, false, true, true));
