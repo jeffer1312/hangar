@@ -149,7 +149,8 @@ mod tests {
     #[test]
     fn startup_records_the_origin_of_a_worktree_still_on_disk() {
         let home = tempfile::tempdir().unwrap();
-        let main = repo(&home.path().join("projetos/app")).to_owned();
+        // A origem gravada sai normalizada: com `/` no join, o esperado teria barras misturadas no Windows.
+        let main = repo(&home.path().join("projetos").join("app")).to_owned();
         std::fs::create_dir_all(main.join(".git/worktrees/PM-4")).unwrap();
         let tree = home.path().join(".hangar/worktrees/app/PM-4");
         std::fs::create_dir_all(&tree).unwrap();
