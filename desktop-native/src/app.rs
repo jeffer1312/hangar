@@ -7207,9 +7207,13 @@ impl Hangar {
             None => if new_chat { self.new_chat_provider(cx) } else { provider }.to_owned(),
         };
         let provider = provider.as_str();
+        // Na Central o mesmo compositor fica em duas faixas, com o logo do túnel antes do texto.
+        let central = self.new_chat_screen() && self.central_enabled();
         // A dica do terminal e o destinatário moram no placeholder, como no web.
         let placeholder = if readable && !self.terminal_suggestion.is_empty() {
             tr("terminal_suggestion").replace("{text}", &conversation::one_line(&self.terminal_suggestion, 120))
+        } else if let Some(folder) = central.then(|| self.new_chat.as_ref().and_then(|view| view.read(cx).folder_name())).flatten() {
+            tr("composer_in_folder").replace("{agent}", agent_name(provider)).replace("{folder}", &folder)
         } else { tr("composer").replace("{agent}", agent_name(provider)) };
         // Com a mensagem enviada ainda por cima do campo, o texto de exemplo apareceria por baixo dela.
         let placeholder = if self.send_over_field() { String::new() } else { placeholder };
@@ -7232,7 +7236,7 @@ impl Hangar {
         let textarea = Textarea::new(&self.composer).accessibility_id("composer-input").appearance(false).disabled(!editable || creating || resuming).on_paste(move |item, window, cx| {
             paste_target.update(cx, |this, cx| { if preview { this.enter_tab_preview_event(window, cx); } this.paste(item, cx) }).unwrap_or(false)
         });
-        let roomy = self.new_chat_screen();
+        let roomy = self.new_chat_screen() && !central;
         let field = div().id("composer-field").text_base()
             // Na tela inicial a caixa nasce com três linhas: o campo cresce de uma, e a área vazia abaixo dele também foca.
             .when(roomy, |el| el.min_h(px(78.)).text_size(px(15.)).cursor_text()
@@ -7255,7 +7259,7 @@ impl Hangar {
                 }))
             .child(textarea)
             // De onde o texto enviado sai em viagem até a conversa ou a fila.
-            .when(!preview && !roomy, |el| el.relative().child(send_flight::record(&self.flight_places, |p| &p.input)));
+            .when(!preview && !roomy && !central, |el| el.relative().child(send_flight::record(&self.flight_places, |p| &p.input)));
 
         // Aviso e sugestões seguem o que se digita: ficam presos à borda de cima, sem cortina. Os painéis abertos por
         // botão moram na camada da raiz (`popup.rs`), presos ao botão.
@@ -7413,25 +7417,58 @@ impl Hangar {
         let microphone = popup::anchor(div(), crate::tour::anchors::DICTATION_TOGGLE).child(microphone);
         let steer_pill = steer_text.then(|| chrome::pill_button("steer-text", cx).label(tr("steer_text")).disabled(blocked)
             .on_click(cx.listener(|this, _, window, cx| this.submit(true, false, window, cx))).into_any_element());
-        let control_row = composer_control_row(
-            [commands.into_any_element(), attach.into_any_element(), recent_btn.into_any_element(), microphone.into_any_element()].into_iter().chain(dictation_style),
-            steer_pill.into_iter().chain(pills).chain(mode), action);
+        let (body, controls) = if central {
+            // Central: a mesma caixa em duas faixas. Em cima o logo, o texto e as ações; embaixo, separadas por um fio, a
+            // pasta e a linha discreta de máquina, conta e terminal, com o ditado e o modelo à direita.
+            let choices = self.new_chat.clone().map(|view| view.update(cx, |view, cx| div().min_w_0().flex().flex_wrap().items_center().gap(px(2.))
+                .child(view.render_folder_pill(cx))
+                .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(theme::border()))
+                .child(view.render_bottom_pills(true, cx))));
+            let actions = div().flex_shrink_0().flex().items_center().gap(px(2.))
+                .child(commands).child(attach).child(recent_btn).child(microphone);
+            // Coluna estreita: os botões descem para a linha de baixo em vez de espremer o texto.
+            let top = div().flex().flex_wrap().items_center().gap(px(10.)).gap_y(px(4.))
+                .children(self.central_composer_logo())
+                .child(div().flex_1().min_w(px(160.)).child(field))
+                .child(actions)
+                .child(action);
+            let bottom = div().flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(4.)).pt(px(6.)).border_t_1().border_color(theme::border())
+                .children(choices)
+                .child(div().flex_1())
+                .children(dictation_style)
+                .children(steer_pill)
+                .children(pills)
+                .children(mode);
+            (top.into_any_element(), bottom)
+        } else {
+            let control_row = composer_control_row(
+                [commands.into_any_element(), attach.into_any_element(), recent_btn.into_any_element(), microphone.into_any_element()].into_iter().chain(dictation_style),
+                steer_pill.into_iter().chain(pills).chain(mode), action);
+            (field.into_any_element(), control_row)
+        };
         let card = composer_card(focused)
             // Conversa nova: canto de 16 e o texto recuado como as caixas acima, com o filete da sugestão.
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
+            .when(central, |el| el.gap(px(6.)).pt(px(8.)).pb(px(6.)))
             .children(refs_tray)
             .when_some(tray, |el, tray| el.child(tray))
             .when_some(uploading, |el, (done, total)| el.child(div().text_xs().text_color(theme::accent())
                 .child(tr("attach_progress").replace("{done}", &done.to_string()).replace("{total}", &total.to_string()))))
             .children(self.queue_editing_note())
-            .child(field)
+            .child(body)
             .children(draft_hint)
             .children(dictation_strip)
-            .child(control_row);
+            .child(controls);
         // Na conversa, a caixa e o recuo de 12 px do `.composer` do web; a tela sem sessão fica na largura dela.
         let landing = self.new_chat_screen();
-        let frame = if landing { div().w_full().max_w(px(column_width())) } else { column_box() };
-        div().id("composer").relative().flex_shrink_0().w_full().px(px(if landing { 36. } else { 12. })).pb(px(10.)).flex().justify_center()
+        let frame = if central { div().w_full() } else if landing { div().w_full().max_w(px(column_width())) } else { column_box() };
+        let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
+        // Na Central, os pontinhos da borda acendem a partir do logo conforme o texto cresce.
+        let panel = if central {
+            div().relative().child(panel).children(self.central_composer_glow(text.chars().take(121).count(), focused)).into_any_element()
+        } else { panel };
+        div().id("composer").relative().flex_shrink_0().w_full().px(px(if central { 0. } else if landing { 36. } else { 12. }))
+            .pb(px(if central { 0. } else { 10. })).flex().justify_center()
             .when(attachable, |el| el.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx))))
             .child(popup::anchor(frame.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
@@ -7439,7 +7476,7 @@ impl Hangar {
                     .occlude().children(floating)))
                 .children(queue_panel)
                 .children(queue_row)
-                .child(chrome::glass_panel(card, px(if beta { 16. } else { 18. })))
+                .child(panel)
                 .children(footer))
             .into_any_element()
     }
@@ -10569,6 +10606,7 @@ impl Hangar {
         if self.new_chat_screen() { self.plugin_question_seen = None; }
         if self.new_chat_screen() && self.reopen.is_some() { return self.render_reopen(window, cx); }
         if self.new_chat_screen() && self.central_enabled() { return self.render_central(window, cx); }
+        self.central_left();
         if self.new_chat_screen() { return self.render_new_chat(window, cx); }
         let content = self.render_bottom_content(window, cx);
         // A faixa fica com a coluna menos o cabeçalho, o piso da conversa, a faixa do cofre e o terminal inteiro; sem medida
@@ -10916,6 +10954,14 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::TOPBAR_CENTRAL && !self.central_enabled() {
             self.open_settings(settings::Page::Beta, window, cx);
             return;
+        }
+        // A caixa da Central só existe na tela da Central: desligada, o mesmo caminho do botão; ligada, abre a Central.
+        if note.anchor == crate::tour::anchors::CENTRAL_COMPOSER {
+            if !self.central_enabled() {
+                self.open_settings(settings::Page::Beta, window, cx);
+                return;
+            }
+            self.open_central(window, cx);
         }
         // As Telas moram no Contexto da sessão aberta: o painel abre nele.
         if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {

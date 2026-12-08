@@ -4,7 +4,9 @@
 mod bento;
 mod blocks;
 mod clock;
+mod shortcuts;
 mod sparkline;
+mod composer_glow;
 mod tunnel_logo;
 
 use super::accounts::{CentralAccountQuota, CentralQuotasState};
@@ -22,7 +24,7 @@ use blocks::hud_button;
 use chrono::{Duration as ChronoDuration, Local, NaiveDate};
 use gpui_kit::component::switch::Switch;
 use hangar_api::central::{
-    CentralConfigPatch, CentralProfile, CentralProfileRename, CentralWidgetsResponse,
+    CentralConfigPatch, CentralProfile, CentralProfileRename, CentralShortcut, CentralWidgetsResponse,
     K8sContextOption, WidgetSnapshot, WidgetSpan, WidgetStatus, WidgetTone,
 };
 use serde::Deserialize;
@@ -32,6 +34,7 @@ use tunnel_logo::{TunnelLogo, TunnelLook};
 /// Peças reutilizadas pelas animações de novidade (`src/news/central_*.rs`).
 pub(crate) mod parts {
     pub(crate) use super::blocks::{hud_button, render_blocks};
+    pub(crate) use super::composer_glow::{ComposerGlow, GlowLook};
     pub(crate) use super::hud_card;
     pub(crate) use super::sparkline::sparkline;
     pub(crate) use super::tunnel_logo::{TunnelLogo, TunnelLook};
@@ -98,6 +101,8 @@ impl Render for CentralCardDragGhost {
 const CENTRAL_BENTO_MIN_API: u32 = 38;
 /// Versão mínima da API do servidor que traz os coletores `git-worktrees`, `docker-ports` e `ci-pipelines`.
 const CENTRAL_PACK_MIN_API: u32 = 39;
+/// Versão mínima da API do servidor que guarda atalhos fixos por perfil (`add_shortcut`/`remove_shortcut`).
+const CENTRAL_SHORTCUTS_MIN_API: u32 = 41;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum AttentionFilter {
@@ -202,7 +207,10 @@ impl From<&CentralWidgetsResponse> for CentralConfigReply {
 #[derive(Default)]
 pub(super) struct Central {
     catalog_open: bool,
-    quick_input: Option<(Entity<InputState>, Subscription)>,
+    /// O campo de conversa já ganhou o foco nesta visita à Central.
+    composer_focused: bool,
+    /// O estado do túnel que o logo do campo de conversa repete.
+    composer_look: Option<TunnelLook>,
     usage_connection: Option<u64>,
     usage_report: Remote<WeekUsage>,
     usage_warming: Option<(u64, u64)>,
@@ -238,6 +246,8 @@ pub(super) struct Central {
     local_grid_columns: Option<u8>,
     local_active_profile_id: Option<String>,
     local_native_visibility_migrated: Option<bool>,
+    /// Atalhos fixos do perfil ativo enquanto a gravação não volta do servidor.
+    local_shortcuts: Option<Vec<CentralShortcut>>,
     dragged_id: Option<String>,
     drag_over_id: Option<String>,
     resize_drag: Option<CentralResizeDrag>,
@@ -389,16 +399,25 @@ impl Hangar {
         self.go_home(window, cx);
     }
 
-    /// Devolve o texto enviado ao campo rápido da Central quando a criação falha (sem perder o que foi digitado).
-    pub(super) fn restore_central_quick(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((input, _)) = self.central.quick_input.as_ref()
-            && input.read(cx).value().is_empty()
-        {
-            input.update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
-        }
+    /// Fora da Central: a próxima visita volta com o foco no campo de conversa.
+    pub(super) fn central_left(&mut self) {
+        self.central.composer_focused = false;
     }
 
-    fn central_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// O logo do túnel no começo do campo de conversa da Central, no mesmo estado do logo grande.
+    pub(super) fn central_composer_logo(&self) -> Option<AnyElement> {
+        let look = self.central.composer_look?;
+        Some(div().flex_shrink_0().size(px(26.)).mt(px(-1.)).child(TunnelLogo::new("central-composer-logo", 26., 26., look)).into_any_element())
+    }
+
+    /// Os pontinhos da borda do campo de conversa da Central, que acendem conforme o texto cresce.
+    pub(super) fn central_composer_glow(&self, chars: usize, focused: bool) -> Option<AnyElement> {
+        let look = self.central.composer_look?;
+        let glow = composer_glow::GlowLook { base: look.color, warm: theme::warning(), chars, focused, paused: look.paused };
+        Some(composer_glow::ComposerGlow::new("central-composer-glow", glow).into_any_element())
+    }
+
+    fn central_opened(&mut self, cx: &mut Context<Self>) {
         if self.central.usage_connection != Some(self.connection) {
             self.central.usage_connection = Some(self.connection);
             self.central.usage_report.reset();
@@ -467,15 +486,6 @@ impl Hangar {
                 // Restabelece o agendamento periódico se ele foi pausado enquanto outra página ocultava a Central.
                 self.schedule_central_remote_refresh(self.connection, REMOTE_MIN_REFRESH, false, cx);
             }
-        }
-        if self.central.quick_input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(tr("central_quick_placeholder")));
-            let sub = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit_central_quick(window, cx);
-                }
-            });
-            self.central.quick_input = Some((input, sub));
         }
     }
 
@@ -782,6 +792,7 @@ impl Hangar {
         self.central.local_grid_columns = None;
         self.central.local_active_profile_id = None;
         self.central.local_native_visibility_migrated = None;
+        self.central.local_shortcuts = None;
     }
 
     pub(super) fn end_central_drag(&mut self, cx: &mut Context<Self>) {
@@ -881,7 +892,10 @@ impl Hangar {
             return;
         }
         let structural = is_structural_profile_patch(&patch);
-        let expected_profile_id = if is_profile_switch_or_mutation(&patch) {
+        // Atalho não se junta a outro pedido: dois acréscimos na fila virariam um só.
+        let mergeable = !structural && !is_shortcut_patch(&patch);
+        // Atalho com perfil de destino vale mesmo se outro aparelho trocar o ativo no meio: o servidor acha o perfil pelo id.
+        let expected_profile_id = if is_profile_switch_or_mutation(&patch) || patch.shortcut_profile.is_some() {
             None
         } else {
             Some(self.current_active_profile_id())
@@ -919,6 +933,16 @@ impl Hangar {
         if let Some(cols) = patch.grid_columns {
             self.central.local_grid_columns = Some(cols);
         }
+        if is_shortcut_patch(&patch) {
+            let mut list = self.current_shortcuts();
+            if let Some(id) = &patch.remove_shortcut {
+                list.retain(|s| &s.id != id);
+            }
+            if let Some(shortcut) = &patch.add_shortcut {
+                list.push(shortcut.clone());
+            }
+            self.central.local_shortcuts = Some(list);
+        }
         if patch.reset_layout == Some(true) {
             self.central.local_widget_order = Some(Vec::new());
             self.central.local_widget_spans = Some(BTreeMap::new());
@@ -940,6 +964,7 @@ impl Hangar {
             self.central.local_hidden_widgets = Some(profile.hidden_widgets.clone());
             self.central.local_widget_spans = Some(profile.widget_spans.clone());
             self.central.local_grid_columns = Some(profile.grid_columns);
+            self.central.local_shortcuts = Some(profile.shortcuts.clone());
         }
         cx.notify();
 
@@ -949,9 +974,10 @@ impl Hangar {
             refreshes: refresh_id.into_iter().collect(),
         };
         if self.central.config_put_in_flight {
-            if !structural
+            if mergeable
                 && let Some(last) = self.central.pending_config_queue.back_mut()
                 && !is_structural_profile_patch(&last.patch)
+                && !is_shortcut_patch(&last.patch)
                 && last.expected_profile_id == item.expected_profile_id
             {
                 merge_field_patch(&mut last.patch, item.patch);
@@ -1622,29 +1648,6 @@ impl Hangar {
         .detach();
     }
 
-    fn submit_central_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((input, _)) = self.central.quick_input.as_ref().map(|(i, _)| (i.clone(), ())) else { return };
-        let text = input.read(cx).value().to_string();
-        if text.trim().is_empty() {
-            self.open_new_session(None, window, cx);
-            return;
-        }
-        let Some(api) = self.api.clone() else { return };
-        let view = self.ensure_new_chat(api, window, cx);
-        // Se a criação ainda não pode iniciar (ex.: padrões/pasta ainda carregando), preserva o texto e abre o diálogo completo.
-        if !view.read(cx).can_create(cx) {
-            self.composer.update(cx, |composer, cx| composer.set_value(text, window, cx));
-            self.open_new_session(None, window, cx);
-            return;
-        }
-        self.composer.update(cx, |composer, cx| composer.set_value(text.clone(), window, cx));
-        self.submit(false, false, window, cx);
-        let started = view.read(cx).creating || self.opening.is_some() || self.agy_resend.is_some();
-        if started {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
-        }
-    }
-
     fn toggle_central_widget(&mut self, which: &str, cx: &mut Context<Self>) {
         let is_known = DEFAULT_WIDGET_ORDER.contains(&which) || which.starts_with("connector:");
         if !is_known {
@@ -1754,7 +1757,7 @@ impl Hangar {
         if self.opening.is_some() && view.read(cx).creating {
             return self.render_opening(view, window, cx);
         }
-        self.central_opened(window, cx);
+        self.central_opened(cx);
         if !cx.has_active_drag() {
             self.central.dragged_id = None;
             self.central.drag_over_id = None;
@@ -1808,8 +1811,13 @@ impl Hangar {
         };
 
         let bento_supported = self.central_bento_supported(cx);
-        let quick_error = view.read(cx).error.clone();
-        let hero = self.render_central_hero(avail_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, quick_error, cx);
+        if !self.central.composer_focused {
+            self.central.composer_focused = true;
+            self.composer.update(cx, |input, cx| input.focus(window, cx));
+        }
+        self.central.composer_look = Some(tunnel_look);
+        let composer = self.render_central_new_chat(window, cx);
+        let hero = self.render_central_hero(avail_w, tunnel_look, state_text, online_count, machines.len(), voice_live, app_look.central_motion_paused, composer, cx);
         let profile_bar = bento_supported.then(|| self.render_central_profile_bar(grid_cols, cx));
         let legacy_error = (!bento_supported)
             .then(|| self.central.profile_action_error.clone())
@@ -2330,6 +2338,10 @@ impl Hangar {
             );
         }
 
+        if let Some(shortcuts) = self.render_central_shortcuts(cx) {
+            left = left.children(shortcuts);
+        }
+
         let active_for_rename = active_id.clone();
         let right = div()
             .flex_shrink_0()
@@ -2421,7 +2433,7 @@ impl Hangar {
         total_machines: usize,
         voice_live: bool,
         motion_paused: bool,
-        quick_error: Option<String>,
+        composer: AnyElement,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let compact = avail_w < 860.;
@@ -2434,65 +2446,6 @@ impl Hangar {
         };
         let voice_available = self.voice.enabled || voice_live;
         let pause_label = tr(if motion_paused { "central_resume_motion" } else { "central_pause_motion" });
-
-        // Barra de comando unificada: fundo escuro recuado, prompt vivo e ações embutidas dentro da cápsula
-        // com largura contida (evita um campo esticado de 1800px em monitores grandes).
-        let command_bar = div()
-            .w_full()
-            .when(!compact, |el| el.max_w(px(740.)))
-            .h(px(38.))
-            .pl(px(12.))
-            .pr(px(5.))
-            .rounded(px(7.))
-            .bg(theme::inset())
-            .border_1()
-            .border_color(theme::border_strong())
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .font_family(theme::MONO)
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(tunnel_look.color)
-                    .child(">"),
-            )
-            .children(self.central.quick_input.as_ref().map(|(input, _)| {
-                Input::new(input).appearance(false).small().flex_1().min_w_0()
-            }))
-            .when(voice_available, |el| {
-                let voice_tip = tr("central_quick_voice");
-                el.child(
-                    hud_button("central-quick-voice", Some(IconName::Mic), None, voice_live, true)
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(voice_tip.clone()).build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_voice_panel(window, cx))),
-                )
-            })
-            .child(
-                div()
-                    .id("central-quick-open")
-                    .flex_shrink_0()
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded(px(5.))
-                    .bg(tunnel_look.color.opacity(0.18))
-                    .border_1()
-                    .border_color(tunnel_look.color.opacity(0.45))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(tunnel_look.color.opacity(0.28)))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme::text())
-                    .child(tr("central_quick_open"))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit_central_quick(window, cx))),
-            );
 
         let identity = div()
             .flex()
@@ -2559,6 +2512,14 @@ impl Hangar {
             .flex()
             .items_center()
             .gap(px(6.))
+            .when(voice_available, |el| {
+                let voice_tip = tr("central_quick_voice");
+                el.child(
+                    hud_button("central-quick-voice", Some(IconName::Mic), None, voice_live, false)
+                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(voice_tip.clone()).build(window, cx))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_voice_panel(window, cx))),
+                )
+            })
             .child(
                 hud_button(
                     "central-toggle-motion",
@@ -2590,16 +2551,12 @@ impl Hangar {
 
         let logo = TunnelLogo::new("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
 
-        let command_block = div()
-            .w_full()
-            .when(!compact, |el| el.max_w(px(740.)))
-            .flex()
-            .flex_col()
-            .gap(px(5.))
-            .child(command_bar)
-            .when_some(quick_error, |el, err| {
-                el.child(div().text_xs().text_color(theme::danger()).child(err))
-            });
+        // Âncora própria por fora: o compositor já registra a dele (`COMPOSER`) no quadro de dentro.
+        let command_block = popup::anchor(
+            div().relative().w_full().when(!compact, |el| el.max_w(px(760.))).pt(px(4.)),
+            crate::tour::anchors::CENTRAL_COMPOSER,
+        )
+        .child(composer);
 
         if compact {
             hud_card(Some(tunnel_look.color.opacity(0.68)), true)
@@ -4373,6 +4330,10 @@ fn is_profile_switch_or_mutation(patch: &CentralConfigPatch) -> bool {
 
 fn is_structural_profile_patch(patch: &CentralConfigPatch) -> bool {
     is_profile_switch_or_mutation(patch) || patch.reset_layout == Some(true)
+}
+
+fn is_shortcut_patch(patch: &CentralConfigPatch) -> bool {
+    patch.add_shortcut.is_some() || patch.remove_shortcut.is_some()
 }
 
 fn merge_field_patch(dst: &mut CentralConfigPatch, src: CentralConfigPatch) {

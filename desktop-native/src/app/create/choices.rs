@@ -665,9 +665,33 @@ impl NewSession {
             }
         }
         self.build_model_picks(window, cx);
+        self.settle_wish(window, cx);
     }
 
     fn catalog(&self) -> &[ModelOption] { self.models.ok().map(|c| c.models.as_slice()).unwrap_or_default() }
+
+    /// O modelo e o esforço de um atalho, pelo mesmo caminho do menu; `false` quando algum não existe no catálogo lido e
+    /// ficou no padrão.
+    pub(super) fn apply_wished_model(&mut self, model: Option<&str>, effort: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut whole = true;
+        let proxy = self.proxy_accounts().is_some();
+        if let Some(wanted) = model {
+            if matched_model(self.catalog(), self.provider, proxy, wanted).is_some() {
+                self.model_choice_touched = true;
+                self.model = chosen_model(self.catalog(), self.provider, proxy, &self.model, wanted);
+                if !self.fast_available() { self.service_tier = None; }
+            } else { whole = false; }
+        }
+        if !self.levels().contains(&self.effort) { self.effort.clear(); }
+        if let Some(wanted) = effort {
+            if self.levels().iter().any(|level| level == wanted) {
+                self.model_choice_touched = true;
+                self.effort = wanted.to_owned();
+            } else { whole = false; }
+        }
+        self.build_model_picks(window, cx);
+        whole
+    }
 
     pub(super) fn has_transfer_models(&self) -> bool { self.models.ok().is_some_and(|c| !c.models.is_empty()) }
 
@@ -773,7 +797,7 @@ impl NewSession {
         self.model_pick = Some(picker(models, at, true, |this, id, window, cx| {
             this.scheduled_touch(&["model", "effort", "service_tier"]);
             this.model_choice_touched = true;
-            this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
+            this.wish = None; this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
             if !this.fast_available() { this.service_tier = None; }
             // Trocar de modelo pode tirar o nível escolhido da lista (só o Codex tem níveis por modelo).
             if !this.levels().contains(&this.effort) { this.effort.clear(); }
@@ -791,7 +815,7 @@ impl NewSession {
         let choices: Vec<ModelChoice> = std::iter::once(String::new()).chain(self.levels())
             .map(|n| ModelChoice { label: if n.is_empty() { tr("create_default") } else { n.clone() }, id: n, hint: String::new() }).collect();
         let at = Self::pick_at(&choices, &self.effort);
-        self.effort_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["effort"]); this.model_choice_touched = true; this.effort = id; }, window, cx));
+        self.effort_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["effort"]); this.model_choice_touched = true; this.wish = None; this.effort = id; }, window, cx));
     }
 
     /// O nome do modo no seletor. O "padrão" do Antigravity diz o modo que o servidor vai usar, quando é um modo dele.
@@ -915,7 +939,7 @@ impl NewSession {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 // O menu fica aberto: o raciocínio, ao lado, costuma ser a escolha seguinte.
                                 this.model_choice_touched = true;
-                                this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
+                                this.wish = None; this.model = chosen_model(this.catalog(), this.provider, this.proxy_accounts().is_some(), &this.model, &id);
                                 if !this.fast_available() { this.service_tier = None; }
                                 if !this.levels().contains(&this.effort) { this.effort.clear(); }
                                 this.build_effort_pick(window, cx);
@@ -933,7 +957,7 @@ impl NewSession {
             std::iter::once(String::new()).chain(levels).map(|level| {
                 let label = if level.is_empty() { tr("create_default") } else { level.clone() };
                 picker::effort_row(&label, self.effort == level).disabled(self.creating)
-                    .on_click(cx.listener(move |this, _, window, cx| { this.model_choice_touched = true; this.effort = level.clone(); this.build_effort_pick(window, cx); cx.notify(); }))
+                    .on_click(cx.listener(move |this, _, window, cx| { this.model_choice_touched = true; this.wish = None; this.effort = level.clone(); this.build_effort_pick(window, cx); cx.notify(); }))
                     .into_any_element()
             }).collect()
         };
@@ -987,6 +1011,8 @@ impl NewSession {
     /// Escolha à mão no menu. A conta a 95% ou mais cede a vez à de mais folga, como no servidor; a linha abaixo das
     /// pílulas deixa abrir nela mesmo assim.
     pub(super) fn pick_account(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Escolha à mão vence o atalho que ainda esperava a lista; vindo do atalho, ele já saiu da fila.
+        self.wish = None;
         self.scheduled_touch(&["config_dir", "model", "effort", "service_tier", "subagent_model", "permission_mode"]);
         let target = if self.quota_rule_applies() { self.quota_target(Some(&path)) } else { None };
         self.force_account = false;
@@ -1036,7 +1062,8 @@ impl NewSession {
     }
 
     /// Abaixo das pílulas: a conta que a cota tirou, com "abrir nela mesmo assim", ou a forçada, com o desfazer.
-    pub(super) fn render_account_note(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    /// O aviso da conta cheia: o texto, o uso em destaque, se a conta foi forçada e a ação do link.
+    fn account_note_parts(&self) -> Option<(String, String, bool, String)> {
         if !self.quota_rule_applies() { return None; }
         let forced = self.force_account;
         let from = if forced { self.config.clone()? } else { self.switched_from.clone()? };
@@ -1055,19 +1082,38 @@ impl NewSession {
             let destination = name(self.config.as_deref()?);
             tr_shared("new_chat_account_force_note", &[("conta", &account), ("pct", &pct), ("janela", &window), ("destino", &destination)])
         };
+        let action = if forced { tr_shared("comum_desfazer", &[]) } else { tr_shared("new_chat_account_force_action", &[("conta", &account)]) };
+        Some((text, format!("{pct}%"), forced, action))
+    }
+
+    fn act_on_account_note(&mut self, forced: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if forced { self.undo_forced_account(window, cx) } else { self.force_switched_account(window, cx) }
+        cx.notify();
+    }
+
+    pub(super) fn render_account_note(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (text, number, forced, action) = self.account_note_parts()?;
         // O uso em vermelho, como no menu de contas.
-        let number = format!("{pct}%");
         let highlights: Vec<_> = text.find(&number).map(|at| (at..at + number.len(),
             gpui_kit::HighlightStyle { color: Some(theme::danger()), ..Default::default() })).into_iter().collect();
-        let action = if forced { tr_shared("comum_desfazer", &[]) } else { tr_shared("new_chat_account_force_action", &[("conta", &account)]) };
         Some(div().id("new-chat-account-note").flex().flex_wrap().items_center().gap_x(px(8.))
             .text_size(px(12.5)).text_color(theme::muted())
             .child(gpui_kit::StyledText::new(text).with_highlights(highlights))
             .child(Button::new("new-chat-account-force").link().xsmall().label(action)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if forced { this.undo_forced_account(window, cx) } else { this.force_switched_account(window, cx) }
-                    cx.notify();
-                }))))
+                .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))))
+    }
+
+    /// O mesmo aviso, compacto: um ponto vermelho ao lado da conta, com o texto ao passar o mouse; o clique faz a ação do link.
+    pub(super) fn render_account_dot(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (text, _, forced, action) = self.account_note_parts()?;
+        let tip = format!("{text}\n{action}");
+        Some(div().id("new-chat-account-dot").size(px(16.)).flex_shrink_0().flex().items_center().justify_center().rounded(px(4.))
+            .cursor_pointer().hover(|s| s.bg(theme::hover()))
+            .role(Role::Button).aria_label(tip.clone())
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| this.act_on_account_note(forced, window, cx)))
+            .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
+            .into_any_element())
     }
 
     /// Cota lida com a janela de sessão ou de semana cheia e ainda não renovada.

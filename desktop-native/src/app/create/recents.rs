@@ -12,7 +12,7 @@ pub(super) fn root_containing<'a>(roots: &'a [Root], path: &str) -> Option<&'a R
 }
 
 /// A pasta pessoal é o "sem projeto": o servidor às vezes manda o caminho inteiro em vez de `~`.
-pub(super) fn is_home_dir(cwd: &str) -> bool {
+pub(in crate::app) fn is_home_dir(cwd: &str) -> bool {
     let p = cwd.trim().trim_end_matches(['/', '\\']);
     if p == "~" || p == "/root" { return true; }
     let parts: Vec<&str> = p.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
@@ -24,7 +24,7 @@ pub(super) fn is_home_dir(cwd: &str) -> bool {
 }
 
 /// Mesma pasta com outra grafia (barra final, `\`): uma contém a outra.
-pub(super) fn same_path(a: &str, b: &str) -> bool { inside(a, b) && inside(b, a) }
+pub(in crate::app) fn same_path(a: &str, b: &str) -> bool { inside(a, b) && inside(b, a) }
 
 /// Pasta recente de uma sessão, marcando se a própria pasta é uma worktree (viva ou apagada).
 #[derive(Clone, Debug, PartialEq, Eq)]
