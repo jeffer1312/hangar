@@ -10955,6 +10955,14 @@ impl Hangar {
             self.open_settings(settings::Page::Beta, window, cx);
             return;
         }
+        // A caixa da Central só existe na tela da Central: desligada, o mesmo caminho do botão; ligada, abre a Central.
+        if note.anchor == crate::tour::anchors::CENTRAL_COMPOSER {
+            if !self.central_enabled() {
+                self.open_settings(settings::Page::Beta, window, cx);
+                return;
+            }
+            self.open_central(window, cx);
+        }
         // As Telas moram no Contexto da sessão aberta: o painel abre nele.
         if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {
             if !self.side.open { self.toggle_side(cx); }

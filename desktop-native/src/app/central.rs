@@ -34,6 +34,7 @@ use tunnel_logo::{TunnelLogo, TunnelLook};
 /// Peças reutilizadas pelas animações de novidade (`src/news/central_*.rs`).
 pub(crate) mod parts {
     pub(crate) use super::blocks::{hud_button, render_blocks};
+    pub(crate) use super::composer_glow::{ComposerGlow, GlowLook};
     pub(crate) use super::hud_card;
     pub(crate) use super::sparkline::sparkline;
     pub(crate) use super::tunnel_logo::{TunnelLogo, TunnelLook};
@@ -2550,11 +2551,12 @@ impl Hangar {
 
         let logo = TunnelLogo::new("central-tunnel-logo-view", logo_w, logo_h, tunnel_look);
 
-        let command_block = div()
-            .w_full()
-            .when(!compact, |el| el.max_w(px(760.)))
-            .pt(px(4.))
-            .child(composer);
+        // Âncora própria por fora: o compositor já registra a dele (`COMPOSER`) no quadro de dentro.
+        let command_block = popup::anchor(
+            div().relative().w_full().when(!compact, |el| el.max_w(px(760.))).pt(px(4.)),
+            crate::tour::anchors::CENTRAL_COMPOSER,
+        )
+        .child(composer);
 
         if compact {
             hud_card(Some(tunnel_look.color.opacity(0.68)), true)

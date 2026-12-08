@@ -14527,5 +14527,8 @@
   "native_central_scheduled_paused": "paused",
   "native_central_all_hidden": "All widgets are hidden. Use the Widgets button above to choose what to display.",
   "native_tour_tip_central_home_title": "Back to Central",
-  "native_tour_tip_central_home_body": "Click Central to return to your widget dashboard without closing the open conversation."
+  "native_tour_tip_central_home_body": "Click Central to return to your widget dashboard without closing the open conversation.",
+  "native_tour_tip_central_composer_title": "Start a conversation from Central",
+  "native_tour_tip_central_composer_body": "Pick the folder, machine, account and agent right here and start the conversation; profile shortcuts fill it all in with one click.",
+  "native_news_central_composer_sample": "review the login screen, align the footer buttons and run the front-end tests before opening the PR with a fresh screenshot"
 }

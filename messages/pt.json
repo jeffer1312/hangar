@@ -14527,5 +14527,8 @@
   "native_central_scheduled_paused": "pausada",
   "native_central_all_hidden": "Todos os widgets estão desmarcados. Use o botão Widgets acima para escolher o que mostrar.",
   "native_tour_tip_central_home_title": "Volte à Central",
-  "native_tour_tip_central_home_body": "Clique em Central para voltar à tela inicial com seus widgets sem fechar a conversa aberta."
+  "native_tour_tip_central_home_body": "Clique em Central para voltar à tela inicial com seus widgets sem fechar a conversa aberta.",
+  "native_tour_tip_central_composer_title": "Comece a conversa pela Central",
+  "native_tour_tip_central_composer_body": "Escolha pasta, máquina, conta e agente aqui mesmo e comece a conversa; os atalhos do perfil preenchem tudo com um clique.",
+  "native_news_central_composer_sample": "revisa a tela de login, alinha os botões do rodapé e roda os testes do front antes de abrir o PR com um print novo da tela"
 }
