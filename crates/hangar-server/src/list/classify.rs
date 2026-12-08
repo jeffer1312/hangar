@@ -141,7 +141,8 @@ fn mtime(name: &str, jsonl: Option<&str>) -> Option<f64> {
 
 /// Sem terminal: o runtime vivo responde; parado (fora do retrato ou `alive: false`), vale o marcador
 /// `working`/`idle`. Sem retrato nenhum, também o marcador, com a ausência na linha: sessão parada
-/// calada esconderia que o runtime não foi consultado. Devolve `true` quando o ator está vivo e saudável.
+/// calada esconderia que o runtime não foi consultado. Devolve `true` quando o ator vivo reportou o
+/// campo `problema` (mesmo `null`), tornando o estado do ator autoritativo sobre o sidecar.
 fn headless_state(row: &mut SessionRow, retrato: Option<&BTreeMap<String, Value>>, marker: Option<&facts_files::Marker>) -> bool {
     // Candidata do sidecar: só vira adormecida onde o runtime confirma a sessão parada, abaixo.
     let candidate = std::mem::take(&mut row.asleep);
@@ -192,7 +193,7 @@ fn headless_state(row: &mut SessionRow, retrato: Option<&BTreeMap<String, Value>
     if row.problema.is_none() { row.problema = text("problema"); }
     codex_question(row, state["codex_question"].as_object());
     codex_pending(row, Some(retrato));
-    true
+    state.as_object().is_some_and(|m| m.contains_key("problema"))
 }
 
 /// Pergunta do Codex na linha: com o turno rodando a assíncrona não troca "trabalhando" por espera
@@ -404,11 +405,11 @@ impl Classifier {
             let marker = facts.hooks.get_state(sid.as_deref(), facts.alive);
             if row.headless {
                 row.last_activity = mtime(&row.name, row.jsonl.as_deref());
-                let live_actor = headless_state(row, facts.headless, marker.as_ref());
-                // O problema persistido no sidecar só vale como fallback quando o ator não está vivo e
-                // saudável (senão um sidecar atrasado sobrescreve o estado real do ator); a ausência do
-                // retrato fica, senão a linha passaria por consultada.
-                if !live_actor
+                let live_problem_known = headless_state(row, facts.headless, marker.as_ref());
+                // O problema persistido no sidecar só vale como fallback quando o ator não está vivo ou o
+                // retrato não traz o campo `problema` (senão um sidecar atrasado sobrescreve o estado real
+                // do ator); a ausência do retrato fica, senão a linha passaria por consultada.
+                if !live_problem_known
                     && row.problema.as_deref() != Some(RUNTIME_ABSENT)
                     && let Some(p) = facts.problems.get(&row.name)
                 {
