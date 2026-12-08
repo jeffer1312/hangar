@@ -2553,7 +2553,7 @@ impl Hangar {
 
         // Âncora própria por fora: o compositor já registra a dele (`COMPOSER`) no quadro de dentro.
         let command_block = popup::anchor(
-            div().relative().w_full().when(!compact, |el| el.max_w(px(760.))).pt(px(4.)),
+            div().relative().w_full().when(!compact, |el| el.max_w(px(1040.))).pt(px(4.)),
             crate::tour::anchors::CENTRAL_COMPOSER,
         )
         .child(composer);
