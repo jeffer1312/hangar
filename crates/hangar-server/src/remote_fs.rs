@@ -74,6 +74,8 @@ const SENSITIVE_DIRS: &[&str] = &[
     "keyrings",
     "keychains",
     ".cliproxyapi",
+    ".mozilla",
+    ".thunderbird",
 ];
 
 /// Prefixos de pastas que só guardam configuração e login (`.hangar-*`, `.aider*`, `.vault*`).
@@ -118,6 +120,12 @@ const SENSITIVE_CONFIG_SUBDIRS: &[&str] = &[
     "omp",
     "sops",
     "age",
+    "google-chrome",
+    "chromium",
+    "bravesoftware",
+    "microsoft-edge",
+    "slack",
+    "discord",
 ];
 
 /// Extensões de chave privada / keystore / segredos.
@@ -264,7 +272,12 @@ impl SensitiveGuard {
                 return true;
             }
             if is_agent_dir_name(comp) {
-                if components[idx + 1..].iter().any(|c| AGENT_CONVERSATION_DIRS.contains(&c.as_str())) {
+                // Conversas ficam logo abaixo da pasta (`.claude/projects`) ou de `agent/` (`.pi/agent/sessions`).
+                let below = match components.get(idx + 1).map(String::as_str) {
+                    Some("agent") => components.get(idx + 2),
+                    _ => components.get(idx + 1),
+                };
+                if below.is_some_and(|c| AGENT_CONVERSATION_DIRS.contains(&c.as_str())) {
                     continue;
                 }
                 return true;
@@ -1438,6 +1451,10 @@ fn is_sensitive_filename(normalized: &str) -> bool {
     if SENSITIVE_FILENAMES.contains(&normalized) {
         return true;
     }
+    // Login e MCPs do Claude, inclusive as cópias de segurança (`.claude.json.backup`).
+    if normalized.starts_with(".claude.json") {
+        return true;
+    }
     // `.env` e qualquer `.env.*` / `.env-*` / `.env_*`.
     if normalized.starts_with(".env") {
         return true;
@@ -1834,6 +1851,11 @@ mod tests {
             home.join(".config/hangar/AuthKey_X.p8"),
             home.join(".config/kimi-key"),
             home.join(".ssh/id_ed25519"),
+            home.join(".claude.json"),
+            home.join(".claude.json.backup"),
+            home.join(".claude/plugins/cache/x/sessions/state.json"),
+            home.join(".mozilla/firefox/x.default/logins.json"),
+            home.join(".config/google-chrome/Default/Preferences"),
             home.join(".aws/credentials"),
             home.join(".kube/config"),
             home.join(".config/gh/hosts.yml"),
