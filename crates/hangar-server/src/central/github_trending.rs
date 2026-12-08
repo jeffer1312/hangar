@@ -35,6 +35,7 @@ pub async fn fetch(http: &reqwest::Client, since: &str) -> WidgetSnapshot {
                 fetched_at: Some(now),
                 ttl_secs: 180,
                 stale: false,
+                refresh_error: None,
                 blocks: Vec::new(),
             }
         }
@@ -61,6 +62,7 @@ pub async fn fetch(http: &reqwest::Client, since: &str) -> WidgetSnapshot {
                 fetched_at: Some(now),
                 ttl_secs: TTL_SECS,
                 stale: false,
+                refresh_error: None,
                 blocks: vec![WidgetBlock::List { items }],
             }
         }
@@ -76,6 +78,7 @@ pub async fn fetch(http: &reqwest::Client, since: &str) -> WidgetSnapshot {
                 fetched_at: Some(now),
                 ttl_secs: 180,
                 stale: false,
+                refresh_error: None,
                 blocks: Vec::new(),
             }
         }

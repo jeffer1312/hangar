@@ -364,10 +364,15 @@ pub(super) fn status_fallback(snap: &WidgetSnapshot, manual_error: bool) -> Opti
     match snap.status {
         WidgetStatus::Ready => None,
         WidgetStatus::Loading => Some(div().text_xs().text_color(theme::muted()).child(tr("loading")).into_any_element()),
-        WidgetStatus::Unavailable => Some(render_notice(
-            &message.map_or_else(|| tr("central_widget_unavailable"), str::to_owned),
-            WidgetTone::Neutral,
-        )),
+        // Indisponível (sem VPN, sem CLI) é estado passageiro: texto discreto, sem caixa de aviso.
+        WidgetStatus::Unavailable => Some(
+            div()
+                .text_xs()
+                .text_color(theme::muted())
+                .whitespace_normal()
+                .child(message.map_or_else(|| tr("central_widget_unavailable"), str::to_owned))
+                .into_any_element(),
+        ),
         WidgetStatus::Error => Some(render_notice(
             &message.map_or_else(|| tr("central_widget_error"), str::to_owned),
             if manual_error { WidgetTone::Warn } else { WidgetTone::Neutral },

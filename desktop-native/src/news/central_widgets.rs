@@ -65,6 +65,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         fetched_at: None,
         ttl_secs: 2700,
         stale: false,
+        refresh_error: None,
         blocks: vec![WidgetBlock::List {
             items: vec![
                 ListItem {
@@ -97,6 +98,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         fetched_at: None,
         ttl_secs: 45,
         stale: false,
+        refresh_error: None,
         blocks: vec![WidgetBlock::StatusGrid {
             items: vec![
                 StatusTile {

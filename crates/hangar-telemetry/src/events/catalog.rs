@@ -231,7 +231,7 @@ pub const WARN_CODES: &[&str] = &[
     "baton_history_unavailable", "baton_hook_noise", "baton_pair_unreadable", "baton_rewrite_failed",
     "baton_rewrite_short", "baton_rewrite_unavailable", "baton_section_failed", "baton_write_failed",
     "boot_version_failed", "boot_version_git_failed", "browser_login_lookup_failed", "browser_sidecar_unreadable",
-    "cancelled", "cano_breakaway_refused", "cano_saiu_antes_de_escutar", "citations_needle_pattern_failed",
+    "cancelled", "cano_breakaway_refused", "cano_saiu_antes_de_escutar", "central_k8s_unreachable", "citations_needle_pattern_failed",
     "citations_transcript_read_failed", "citations_transcript_unreadable", "claude_commands_cache_invalid",
     "claude_commands_cache_unreadable", "claude_commands_cli_unavailable", "claude_commands_cwd_unavailable",
     "claude_commands_directory_unreadable", "claude_commands_environ_unreadable",

@@ -309,6 +309,19 @@ impl Hangar {
                 });
                 let (any_stale, min_ttl) = match &merged {
                     Ok(resp) => {
+                        // Dado novo depois da falha manual: o aviso dela deixa de valer.
+                        if let Some(prev) = &this.central.remote_last_ok {
+                            for w in &resp.widgets {
+                                let newer = prev
+                                    .widgets
+                                    .iter()
+                                    .find(|p| p.id == w.id)
+                                    .is_none_or(|p| w.fetched_at.unwrap_or(0) > p.fetched_at.unwrap_or(0));
+                                if newer && w.status == WidgetStatus::Ready && w.refresh_error.is_none() {
+                                    this.central.remote_manual_refresh_failed.remove(&w.id);
+                                }
+                            }
+                        }
                         this.central.remote_last_ok = Some(resp.clone());
                         this.central.remote_manual_error = false;
                         let stale = resp.widgets.iter().any(|w| w.stale);
@@ -396,7 +409,7 @@ impl Hangar {
                 }
                 this.central.remote_refresh_seq.remove(&id);
                 if let Some(snap) = reply {
-                    if snap.status == WidgetStatus::Error {
+                    if snap.status == WidgetStatus::Error || snap.refresh_error.is_some() {
                         this.central.remote_manual_refresh_failed.insert(snap.id.clone());
                     } else {
                         this.central.remote_manual_refresh_failed.remove(&snap.id);
@@ -1553,7 +1566,15 @@ impl Hangar {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .children(blocks::render_blocks(snap, &snap.id)),
+                        .children(blocks::render_blocks(snap, &snap.id))
+                        .when(manual_error, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme::warning())
+                                    .child(tr("central_widget_refresh_failed")),
+                            )
+                        }),
                 )
                 .children(k8s_picker)
                 .into_any_element()

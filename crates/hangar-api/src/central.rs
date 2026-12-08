@@ -133,6 +133,9 @@ pub struct WidgetSnapshot {
     pub ttl_secs: u64,
     #[serde(default)]
     pub stale: bool,
+    /// Última tentativa falhou e os blocos são os do último retrato bom; leva a mensagem da falha.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_error: Option<String>,
     #[serde(default)]
     pub blocks: Vec<WidgetBlock>,
 }

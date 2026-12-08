@@ -172,7 +172,7 @@ struct ClusterReport {
 
 enum ContextOutcome {
     Ok(ClusterReport),
-    Unreachable(String),
+    Unreachable,
     InvalidOutput(String),
     MissingCli,
 }
@@ -190,6 +190,7 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
             fetched_at: Some(now_ts),
             ttl_secs: TTL_SECS,
             stale: false,
+            refresh_error: None,
             blocks: Vec::new(),
         };
     }
@@ -217,14 +218,15 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
     let mut blocks = Vec::new();
     let mut ok_count = 0usize;
     let mut unreachable_count = 0usize;
+    let mut offline_count = 0usize;
     for (_, outcome) in ordered {
         match outcome {
             ContextOutcome::MissingCli => {
                 missing_cli = true;
                 break;
             }
-            ContextOutcome::Unreachable(ctx) => {
-                tracing::debug!(context = ctx, "central kubernetes contexto inacessível");
+            ContextOutcome::Unreachable => {
+                offline_count += 1;
                 unreachable_count += 1;
             }
             ContextOutcome::InvalidOutput(ctx) => {
@@ -298,6 +300,16 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
         }
     }
 
+    // Fora da VPN é condição passageira: só o log, uma linha por leitura (já limitada pelo TTL), sem nome de contexto.
+    if offline_count > 0 && !missing_cli {
+        tracing::info!(
+            code = "central_k8s_unreachable",
+            unreachable = offline_count,
+            total = total_targets,
+            "central kubernetes: contextos sem resposta"
+        );
+    }
+
     if missing_cli {
         return WidgetSnapshot {
             id: ID.to_owned(),
@@ -309,6 +321,7 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
             fetched_at: Some(now_ts),
             ttl_secs: TTL_SECS,
             stale: false,
+            refresh_error: None,
             blocks: Vec::new(),
         };
     }
@@ -324,6 +337,7 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
             fetched_at: Some(now_ts),
             ttl_secs: TTL_SECS,
             stale: false,
+            refresh_error: None,
             blocks: Vec::new(),
         };
     }
@@ -349,6 +363,7 @@ pub async fn fetch(selected: &[String]) -> WidgetSnapshot {
         fetched_at: Some(now_ts),
         ttl_secs: TTL_SECS,
         stale: false,
+        refresh_error: None,
         blocks,
     }
 }
@@ -390,12 +405,12 @@ async fn probe_context(context: &str) -> ContextOutcome {
     let nodes_out = match nodes_res {
         Ok(Ok(out)) if out.status.success() => out.stdout,
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => return ContextOutcome::MissingCli,
-        _ => return ContextOutcome::Unreachable(context.to_owned()),
+        _ => return ContextOutcome::Unreachable,
     };
     let pods_out = match pods_res {
         Ok(Ok(out)) if out.status.success() => out.stdout,
         Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => return ContextOutcome::MissingCli,
-        _ => return ContextOutcome::Unreachable(context.to_owned()),
+        _ => return ContextOutcome::Unreachable,
     };
     let metrics = match top_res {
         Ok(Ok(out)) if out.status.success() => parse_top_nodes(&String::from_utf8_lossy(&out.stdout)),

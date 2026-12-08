@@ -14371,6 +14371,7 @@
   "native_central_move_down": "Move down",
   "native_central_widget_unavailable": "Widget currently unavailable.",
   "native_central_widget_error": "Could not load this widget.",
+  "native_central_widget_refresh_failed": "Refresh failed; showing the last reading.",
   "native_central_widget_empty": "No data to display right now.",
   "native_central_news_k8s_nodes": "prod · nodes",
   "native_central_news_k8s_ready": "ready",

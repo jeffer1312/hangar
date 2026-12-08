@@ -97,7 +97,8 @@ pub struct CentralWidgetService {
     connectors: Arc<hangar_connectors::Host>,
     config: Mutex<CentralConfig>,
     cache: Arc<Mutex<BTreeMap<String, WidgetSnapshot>>>,
-    last_attempt: Arc<Mutex<HashMap<String, i64>>>,
+    /// Última tentativa que falhou, com o retrato dela: sem retrato bom em cache, é ele que vale no intervalo.
+    last_failure: Arc<Mutex<HashMap<String, (i64, WidgetSnapshot)>>>,
     connector_catalogs: Arc<Mutex<HashMap<String, Vec<ConnectorWidgetRef>>>>,
     catalog_in_flight: Arc<Mutex<HashSet<String>>>,
     save_lock: Arc<Mutex<()>>,
@@ -115,7 +116,7 @@ impl CentralWidgetService {
             connectors,
             config: Mutex::new(config),
             cache: Arc::new(Mutex::new(disk.entries)),
-            last_attempt: Arc::new(Mutex::new(HashMap::new())),
+            last_failure: Arc::new(Mutex::new(HashMap::new())),
             connector_catalogs: Arc::new(Mutex::new(HashMap::new())),
             catalog_in_flight: Arc::new(Mutex::new(HashSet::new())),
             save_lock: Arc::new(Mutex::new(())),
@@ -303,10 +304,13 @@ impl CentralWidgetService {
                     });
                     return Some(stale);
                 }
+            } else if let Some(failed) = self.failure_in_cooldown(&key, now) {
+                return Some(failed);
             }
         }
 
-        self.fetch_and_store(id, k8s_selected, trending_since).await
+        let snap = self.fetch_and_store(id, k8s_selected, trending_since).await;
+        if force { snap } else { snap.map(without_refresh_error) }
     }
 
     async fn run_single_flight<F, Fut>(&self, key: &str, run: F) -> Option<WidgetSnapshot>
@@ -339,7 +343,7 @@ impl CentralWidgetService {
                 }
                 Err(guard) => {
                     let raw = run().await;
-                    let effective = self.commit_attempt(key, raw);
+                    let effective = self.commit_attempt(key, raw, Utc::now().timestamp());
                     guard.finish(effective.clone());
                     return effective;
                 }
@@ -349,25 +353,27 @@ impl CentralWidgetService {
 
     /// Separa o resultado da tentativa do último snapshot `Ready`: em falha ou indisponibilidade
     /// transitória, preserva o último `Ready` em memória e disco sem avançar seu `fetched_at`.
-    fn commit_attempt(&self, key: &str, attempt: Option<WidgetSnapshot>) -> Option<WidgetSnapshot> {
+    /// Com o último `Ready` preservado, `refresh_error` avisa que esta tentativa falhou: o cliente mostra
+    /// a falha só quando foi um pedido manual.
+    fn commit_attempt(&self, key: &str, attempt: Option<WidgetSnapshot>, now: i64) -> Option<WidgetSnapshot> {
         let snap = attempt?;
-        let now = Utc::now().timestamp();
         let is_transient_failure = snap.status == WidgetStatus::Error
             || (snap.status == WidgetStatus::Unavailable && snap.ttl_secs <= 90);
         if is_transient_failure {
-            self.last_attempt
+            self.last_failure
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(key.to_owned(), now);
-            if let Some(existing) = self.read_cache(key)
+                .insert(key.to_owned(), (now, snap.clone()));
+            if let Some(mut existing) = self.read_cache(key)
                 && existing.status == WidgetStatus::Ready
             {
+                existing.refresh_error = Some(snap.message.unwrap_or_default());
                 return Some(existing);
             }
             return Some(snap);
         }
 
-        self.last_attempt
+        self.last_failure
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(key);
@@ -376,11 +382,20 @@ impl CentralWidgetService {
     }
 
     fn in_retry_cooldown(&self, key: &str, now: i64) -> bool {
-        self.last_attempt
+        self.last_failure
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(key)
-            .is_some_and(|&ts| now.saturating_sub(ts) < FAILED_ATTEMPT_COOLDOWN_SECS)
+            .is_some_and(|(ts, _)| now.saturating_sub(*ts) < FAILED_ATTEMPT_COOLDOWN_SECS)
+    }
+
+    fn failure_in_cooldown(&self, key: &str, now: i64) -> Option<WidgetSnapshot> {
+        self.last_failure
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .filter(|(ts, _)| now.saturating_sub(*ts) < FAILED_ATTEMPT_COOLDOWN_SECS)
+            .map(|(_, snap)| snap.clone())
     }
 
     async fn fetch_and_store(
@@ -541,9 +556,12 @@ impl CentralWidgetService {
                     });
                     return Some(stale);
                 }
+            } else if let Some(failed) = self.failure_in_cooldown(&key, now) {
+                return Some(failed);
             }
         }
-        self.fetch_connector_and_store(spec).await
+        let snap = self.fetch_connector_and_store(spec).await;
+        if force { snap } else { snap.map(without_refresh_error) }
     }
 
     async fn fetch_connector_and_store(&self, spec: ConnectorWidgetRef) -> Option<WidgetSnapshot> {
@@ -567,6 +585,7 @@ impl CentralWidgetService {
                         fetched_at: Some(now),
                         ttl_secs: spec.ttl_secs,
                         stale: false,
+                        refresh_error: None,
                         blocks: reply.blocks,
                     },
                     Err(_) => {
@@ -585,6 +604,7 @@ impl CentralWidgetService {
                             fetched_at: Some(now),
                             ttl_secs: 60,
                             stale: false,
+                            refresh_error: None,
                             blocks: Vec::new(),
                         }
                     }
@@ -701,6 +721,13 @@ fn cache_key(id: &str, k8s_selected: &[String], trending_since: &str) -> String 
         ),
         _ => id.to_owned(),
     }
+}
+
+/// A falha de uma tentativa só vai a quem pediu o refresh manual; a leitura automática que esperou
+/// pela mesma busca recebe só o dado preservado.
+fn without_refresh_error(mut snap: WidgetSnapshot) -> WidgetSnapshot {
+    snap.refresh_error = None;
+    snap
 }
 
 fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
@@ -892,6 +919,7 @@ mod tests {
             fetched_at: Some(1_700_000_000),
             ttl_secs: 240,
             stale: false,
+            refresh_error: None,
             blocks: vec![
                 WidgetBlock::MetricSpark {
                     value: "3 commits".into(),
@@ -910,7 +938,7 @@ mod tests {
                 },
             ],
         };
-        let committed = svc.commit_attempt("github-activity", Some(ready.clone())).unwrap();
+        let committed = svc.commit_attempt("github-activity", Some(ready.clone()), 1_700_000_000).unwrap();
         assert_eq!(committed.status, WidgetStatus::Ready);
 
         // Nova tentativa falha não pode apagar o retrato válido nem avançar o fetched_at.
@@ -924,17 +952,46 @@ mod tests {
             fetched_at: Some(1_700_000_500),
             ttl_secs: 90,
             stale: false,
+            refresh_error: None,
             blocks: Vec::new(),
         };
-        let after_error = svc.commit_attempt("github-activity", Some(failed)).unwrap();
+        let after_error = svc.commit_attempt("github-activity", Some(failed), 1_700_000_500).unwrap();
         assert_eq!(after_error.status, WidgetStatus::Ready);
         assert_eq!(after_error.fetched_at, Some(1_700_000_000));
+        assert_eq!(after_error.refresh_error.as_deref(), Some("Falha temporária"));
 
         // Recarrega do disco sob arbitrary_precision para garantir que decimais sobrevivem.
         let host2 = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
         let svc2 = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host2);
         let reloaded = svc2.read_cache("github-activity").expect("cache em disco deve recarregar");
         assert_eq!(reloaded, ready);
+    }
+
+    #[test]
+    fn failure_without_ready_cache_holds_the_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = hangar_connectors::Host::new(Registry::new(dir.path().join("connectors.json")), HostOptions::default());
+        let svc = CentralWidgetService::new(dir.path().to_path_buf(), dir.path().to_path_buf(), host);
+
+        let failed = WidgetSnapshot {
+            id: "kubernetes".into(),
+            title: "Kubernetes".into(),
+            source: "k8s".into(),
+            plugin: false,
+            status: WidgetStatus::Unavailable,
+            message: Some("0 de 1 contextos acessíveis.".into()),
+            fetched_at: Some(1_700_000_000),
+            ttl_secs: 45,
+            stale: false,
+            refresh_error: None,
+            blocks: Vec::new(),
+        };
+        let at = 1_700_000_000;
+        assert_eq!(svc.commit_attempt("kubernetes", Some(failed.clone()), at), Some(failed.clone()));
+        assert!(svc.read_cache("kubernetes").is_none());
+        // Sem retrato bom, o próximo GET dentro do intervalo devolve a falha em vez de tentar de novo.
+        assert_eq!(svc.failure_in_cooldown("kubernetes", at + FAILED_ATTEMPT_COOLDOWN_SECS - 1), Some(failed));
+        assert!(svc.failure_in_cooldown("kubernetes", at + FAILED_ATTEMPT_COOLDOWN_SECS).is_none());
     }
 
     #[test]
@@ -994,6 +1051,7 @@ mod tests {
                         fetched_at: Some(1_700_000_000),
                         ttl_secs: 60,
                         stale: false,
+                        refresh_error: None,
                         blocks: Vec::new(),
                     })
                 }

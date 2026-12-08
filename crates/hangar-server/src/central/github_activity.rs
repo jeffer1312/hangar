@@ -293,6 +293,7 @@ fn parse_graphql(bytes: &[u8], today: chrono::NaiveDate, now_ts: i64) -> Result<
         fetched_at: Some(now_ts),
         ttl_secs: TTL_SECS,
         stale: false,
+        refresh_error: None,
         blocks,
     })
 }
@@ -327,6 +328,7 @@ fn unavailable(msg: &str, now_ts: i64) -> WidgetSnapshot {
         fetched_at: Some(now_ts),
         ttl_secs: TTL_SECS,
         stale: false,
+        refresh_error: None,
         blocks: Vec::new(),
     }
 }
@@ -342,6 +344,7 @@ fn errored(msg: String, now_ts: i64) -> WidgetSnapshot {
         fetched_at: Some(now_ts),
         ttl_secs: 90,
         stale: false,
+        refresh_error: None,
         blocks: Vec::new(),
     }
 }

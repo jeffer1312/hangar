@@ -14371,6 +14371,7 @@
   "native_central_move_down": "Mover para baixo",
   "native_central_widget_unavailable": "Widget indisponível no momento.",
   "native_central_widget_error": "Não foi possível carregar este widget.",
+  "native_central_widget_refresh_failed": "A atualização falhou; mostrando a última leitura.",
   "native_central_widget_empty": "Sem dados para exibir no momento.",
   "native_central_news_k8s_nodes": "prod · nós",
   "native_central_news_k8s_ready": "prontos",
