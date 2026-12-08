@@ -10,6 +10,31 @@ static CODEX_PASTE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[Pasted Content (\d+) chars\]").unwrap());
 static AGENT_ROW: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(?:❯\s+)?[●◯]\s+(\S+)").unwrap());
+/// Linhas de paginação que o painel de agentes do Claude desenha quando há mais de 5 subagentes (`↓ 2 more`, `↑ 3 more`).
+static AGENT_MORE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*[↑↓]\s+\d+\s+more\b").unwrap());
+
+/// Remove o painel de agentes do pé da tela para não estourar a distância do composer ao fim do pane.
+/// Só corta quando há `◯` acompanhado de `main` ou de paginação (`↑/↓ N more`), preservando diálogos comuns.
+pub(crate) fn strip_agent_panel(lines: &mut Vec<&str>) {
+    let panel = lines
+        .iter()
+        .rev()
+        .take_while(|line| AGENT_ROW.is_match(line) || AGENT_MORE.is_match(line))
+        .count();
+    let rows = &lines[lines.len() - panel..];
+    let has_subagent = rows.iter().any(|line| line.contains('◯'));
+    let has_main = rows
+        .iter()
+        .any(|line| AGENT_ROW.captures(line).is_some_and(|c| &c[1] == "main"));
+    let has_more = rows.iter().any(|line| AGENT_MORE.is_match(line));
+    if has_subagent && (has_main || has_more) {
+        lines.truncate(lines.len() - panel);
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+    }
+}
 static PI_NOTICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"Subagentasyncgroupedresultintercomdeliverywasnotacknowledgedfor.*?/tmp/pi-subagents-[^']*'?\.?").unwrap()
 });
@@ -69,22 +94,7 @@ pub fn composer(provider: Provider, frame: CapturedPane<'_>) -> Option<Composer>
     while lines.last().is_some_and(|line| line.trim().is_empty()) {
         lines.pop();
     }
-    let panel = lines
-        .iter()
-        .rev()
-        .take_while(|line| AGENT_ROW.is_match(line))
-        .count();
-    let rows = &lines[lines.len() - panel..];
-    if rows.iter().any(|line| line.contains('◯'))
-        && rows
-            .iter()
-            .any(|line| AGENT_ROW.captures(line).is_some_and(|c| &c[1] == "main"))
-    {
-        lines.truncate(lines.len() - panel);
-        while lines.last().is_some_and(|line| line.trim().is_empty()) {
-            lines.pop();
-        }
-    }
+    strip_agent_panel(&mut lines);
     let rules: Vec<_> = lines
         .iter()
         .enumerate()

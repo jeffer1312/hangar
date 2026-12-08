@@ -7,8 +7,8 @@ use std::sync::{Arc,Mutex,atomic::AtomicU64};
 use std::time::Duration;
 use tokio::sync::{broadcast,Notify};
 
-struct Io { native_record:Mutex<Option<(std::path::PathBuf,u32,std::path::PathBuf)>>, idle:Arc<std::sync::atomic::AtomicBool>, ready:Arc<std::sync::atomic::AtomicBool>, native:Arc<std::sync::atomic::AtomicBool>, generation:Arc<AtomicU64>, binding_generation:AtomicU64, capture_error:std::sync::atomic::AtomicBool, calls:Mutex<Vec<CommandRequest>>, text:Mutex<String>, gate:Notify, blocked:std::sync::atomic::AtomicBool, fail_write:std::sync::atomic::AtomicBool, fail_enter:std::sync::atomic::AtomicBool, rotate_enter:std::sync::atomic::AtomicBool, conversation:Arc<Mutex<String>>, socket_calls:Mutex<Vec<Vec<u8>>>, ghost:Mutex<String>, hold_capture:std::sync::atomic::AtomicBool, hold_skip:std::sync::atomic::AtomicUsize, mods_screen:Mutex<Option<String>>, ring_keys:std::sync::atomic::AtomicUsize, ring_returns:std::sync::atomic::AtomicBool, swallow:std::sync::atomic::AtomicBool, footer:std::sync::atomic::AtomicBool, panes:Mutex<Vec<String>>, created:AtomicU64, switch_at:Mutex<Option<(usize,&'static str)>>, projection_at_facts:Mutex<Option<(std::path::PathBuf,Vec<String>)>>, send_now_hint:std::sync::atomic::AtomicBool, enter_hint:std::sync::atomic::AtomicBool, drop_enter:std::sync::atomic::AtomicUsize, enqueue_on_drop:Mutex<Option<std::path::PathBuf>>, direct:std::sync::atomic::AtomicBool, direct_calls:Mutex<Vec<CommandRequest>>, direct_once:std::sync::atomic::AtomicBool, fail_capture_after_drop:std::sync::atomic::AtomicUsize, capture_countdown:std::sync::atomic::AtomicUsize }
-impl Io { fn new()->Self { Self { projection_at_facts:Mutex::new(None),native_record:Default::default(),idle:Arc::new(std::sync::atomic::AtomicBool::new(true)),ready:Arc::new(std::sync::atomic::AtomicBool::new(true)),native:Default::default(),generation:Arc::new(AtomicU64::new(1)),binding_generation:AtomicU64::new(1),capture_error:Default::default(),calls:Mutex::new(vec![]),text:Mutex::new(String::new()),gate:Notify::new(),blocked:std::sync::atomic::AtomicBool::new(false),fail_write:std::sync::atomic::AtomicBool::new(false),fail_enter:std::sync::atomic::AtomicBool::new(false),rotate_enter:std::sync::atomic::AtomicBool::new(false),conversation:Arc::new(Mutex::new("sid".into())),socket_calls:Mutex::new(vec![]),ghost:Mutex::new(String::new()),hold_capture:std::sync::atomic::AtomicBool::new(false),hold_skip:Default::default(),mods_screen:Mutex::new(None),ring_keys:Default::default(),ring_returns:Default::default(),swallow:Default::default(),footer:Default::default(),panes:Mutex::new(vec![]),created:AtomicU64::new(1),switch_at:Mutex::new(None),send_now_hint:std::sync::atomic::AtomicBool::new(false),enter_hint:Default::default(),drop_enter:Default::default(),enqueue_on_drop:Mutex::new(None),direct:Default::default(),direct_calls:Mutex::new(vec![]),direct_once:Default::default(),fail_capture_after_drop:Default::default(),capture_countdown:Default::default() } } }
+struct Io { native_record:Mutex<Option<(std::path::PathBuf,u32,std::path::PathBuf)>>, idle:Arc<std::sync::atomic::AtomicBool>, ready:Arc<std::sync::atomic::AtomicBool>, native:Arc<std::sync::atomic::AtomicBool>, generation:Arc<AtomicU64>, binding_generation:AtomicU64, capture_error:std::sync::atomic::AtomicBool, calls:Mutex<Vec<CommandRequest>>, text:Mutex<String>, gate:Notify, blocked:std::sync::atomic::AtomicBool, fail_write:std::sync::atomic::AtomicBool, fail_enter:std::sync::atomic::AtomicBool, rotate_enter:std::sync::atomic::AtomicBool, conversation:Arc<Mutex<String>>, socket_calls:Mutex<Vec<Vec<u8>>>, socket_outcome:Mutex<WriteOutcome>, ghost:Mutex<String>, hold_capture:std::sync::atomic::AtomicBool, hold_skip:std::sync::atomic::AtomicUsize, mods_screen:Mutex<Option<String>>, ring_keys:std::sync::atomic::AtomicUsize, ring_returns:std::sync::atomic::AtomicBool, swallow:std::sync::atomic::AtomicBool, footer:std::sync::atomic::AtomicBool, panes:Mutex<Vec<String>>, created:AtomicU64, switch_at:Mutex<Option<(usize,&'static str)>>, projection_at_facts:Mutex<Option<(std::path::PathBuf,Vec<String>)>>, send_now_hint:std::sync::atomic::AtomicBool, enter_hint:std::sync::atomic::AtomicBool, drop_enter:std::sync::atomic::AtomicUsize, enqueue_on_drop:Mutex<Option<std::path::PathBuf>>, direct:std::sync::atomic::AtomicBool, direct_calls:Mutex<Vec<CommandRequest>>, direct_once:std::sync::atomic::AtomicBool, fail_capture_after_drop:std::sync::atomic::AtomicUsize, capture_countdown:std::sync::atomic::AtomicUsize }
+impl Io { fn new()->Self { Self { projection_at_facts:Mutex::new(None),native_record:Default::default(),idle:Arc::new(std::sync::atomic::AtomicBool::new(true)),ready:Arc::new(std::sync::atomic::AtomicBool::new(true)),native:Default::default(),generation:Arc::new(AtomicU64::new(1)),binding_generation:AtomicU64::new(1),capture_error:Default::default(),calls:Mutex::new(vec![]),text:Mutex::new(String::new()),gate:Notify::new(),blocked:std::sync::atomic::AtomicBool::new(false),fail_write:std::sync::atomic::AtomicBool::new(false),fail_enter:std::sync::atomic::AtomicBool::new(false),rotate_enter:std::sync::atomic::AtomicBool::new(false),conversation:Arc::new(Mutex::new("sid".into())),socket_calls:Mutex::new(vec![]),socket_outcome:Mutex::new(WriteOutcome::Unknown),ghost:Mutex::new(String::new()),hold_capture:std::sync::atomic::AtomicBool::new(false),hold_skip:Default::default(),mods_screen:Mutex::new(None),ring_keys:Default::default(),ring_returns:Default::default(),swallow:Default::default(),footer:Default::default(),panes:Mutex::new(vec![]),created:AtomicU64::new(1),switch_at:Mutex::new(None),send_now_hint:std::sync::atomic::AtomicBool::new(false),enter_hint:Default::default(),drop_enter:Default::default(),enqueue_on_drop:Mutex::new(None),direct:Default::default(),direct_calls:Mutex::new(vec![]),direct_once:Default::default(),fail_capture_after_drop:Default::default(),capture_countdown:Default::default() } } }
 impl Io {
     fn refresh_record(&self) {
         if let Some((path,pid,socket))=&*self.native_record.lock().unwrap() {
@@ -94,7 +94,7 @@ impl TerminalIo for Io {
         self.refresh_record();
         Ok(CommandOutput {success:true,stdout})
     }) }
-    fn socket<'a>(&'a self,_:&'a NativeMessage,envelope:Vec<u8>)->IoFuture<'a,WriteOutcome> { Box::pin(async move {self.socket_calls.lock().unwrap().push(envelope);Ok(WriteOutcome::Unknown)}) }
+    fn socket<'a>(&'a self,_:&'a NativeMessage,envelope:Vec<u8>)->IoFuture<'a,WriteOutcome> { Box::pin(async move {self.socket_calls.lock().unwrap().push(envelope);Ok(*self.socket_outcome.lock().unwrap())}) }
     // `direct`: o servidor do multiplexador conferido, que recebe o texto como foi escrito.
     fn command_direct<'a>(&'a self,r:CommandRequest)->IoFuture<'a,Option<CommandOutput>> { Box::pin(async move {
         if !self.direct.load(std::sync::atomic::Ordering::Acquire) {return Ok(None);}
@@ -2755,5 +2755,105 @@ async fn engine_model_actor_refuses_borrowed_keyboard_before_waiting_for_default
     let refusal=tokio::time::timeout(Duration::from_secs(1),h.control("engine".into(),"set_engine_model".into(),json!({"model":"k3","effort":null}))).await.unwrap();
     assert_eq!(refusal.unwrap_err().code,"erro_opcao_nao_convergiu");
     assert!(io.keys.lock().unwrap().is_empty());
+    h.stop().await.unwrap();
+}
+
+/// Com `composer_unreadable` e plugin `User` ativo:
+/// 1) recado fora da cabeça FIFO selecionado pelo socket nativo NÃO pode cair em `PluginMode::User` se o socket retornar `NotWritten`;
+/// 2) quando o socket retorna `Written`, o recado sai pelo socket sem erro de validação de payload;
+/// 3) quando o item elegível é a cabeça FIFO, o fallback `PluginMode::User` entrega direto sem tocar no teclado.
+#[tokio::test]
+async fn composer_unreadable_native_bypass_preserves_fifo_on_not_written_and_delivers_on_written() {
+    use std::sync::atomic::Ordering::Release;
+    let f=Fixture::new().await;
+    f.ready.store(false,Release);
+    f.native.store(true,Release);
+    f.fill_plugin.store(true,Release);
+    *f.io.socket_outcome.lock().unwrap()=WriteOutcome::NotWritten;
+    let h=f.start();
+    let binding=hangar_server::terminal_facts::LocalTerminalFacts::binding(&f.target);
+    f.wait_for("plugin /pull aberto",||f.plugin.waiting(&binding).unwrap_or(false)).await;
+
+    // A (cabeça FIFO, não elegível ao plugin `User` nem ao socket) antes de B (recado nativo).
+    h.queue("append-a".into(),Action::Append {text:"revisar @arquivo".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("a".into())}).await.unwrap();
+    h.queue("append-b".into(),Action::Append {text:"[de: origem] continua".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("b".into())}).await.unwrap();
+
+    // 1) Socket retorna `NotWritten`: B é tentada no socket e adiada sem furar A via `PluginMode::User` (e sem `terminal_payload`).
+    let _=h.drain().await.unwrap();
+    f.wait_for("socket tentado para B",||!f.io.socket_calls.lock().unwrap().is_empty()).await;
+    assert!(f.plugin_requests.lock().unwrap().is_empty(),"B fora da cabeça FIFO nunca pode cair em PluginMode::User");
+    let rows=f.state()["rows"].as_array().unwrap().clone();
+    assert!(rows.iter().all(|r|r["delivered"]==false),"nenhuma linha entregue após NotWritten: {rows:?}");
+    h.stop().await.unwrap();
+
+    // 2) Novo ator com socket retornando `Written`: B sai pelo socket nativo sem erro `terminal_payload` e A continua na fila.
+    *f.io.socket_outcome.lock().unwrap()=WriteOutcome::Written;
+    let h=f.start();
+    f.wait_for("B entregue pelo socket nativo",||f.state()["rows"].as_array().is_some_and(|rows|
+        rows.iter().any(|r|r["id"]=="b" && r["delivered"]==true)
+    )).await;
+    assert!(f.plugin_requests.lock().unwrap().is_empty(),"B saiu pelo socket, sem PluginMode::User");
+    assert!(f.state()["rows"].as_array().unwrap().iter().any(|r|r["id"]=="a" && r["delivered"]==false),"A segue pendente na fila");
+    h.stop().await.unwrap();
+
+    // 3) Cabeça FIFO elegível ao `PluginMode::User` com `composer_unreadable` e socket ausente: entrega direto pelo plugin `User`.
+    let f2=Fixture::new().await;
+    f2.ready.store(false,Release);
+    f2.native.store(false,Release);
+    f2.fill_plugin.store(true,Release);
+    let h2=f2.start();
+    let binding2=hangar_server::terminal_facts::LocalTerminalFacts::binding(&f2.target);
+    f2.wait_for("plugin2 /pull aberto",||f2.plugin.waiting(&binding2).unwrap_or(false)).await;
+    h2.queue("append-c".into(),Action::Append {text:"pode continuar".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("c".into())}).await.unwrap();
+    f2.wait_for("C entregue via PluginMode::User",||f2.plugin_requests.lock().unwrap().iter().any(|req|req["modo"]=="user" && req["text"]=="pode continuar")).await;
+    assert!(f2.io.calls.lock().unwrap().iter().all(|c|c.args[0]!="send-keys"),"não digita às cegas no teclado");
+    h2.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn composer_unreadable_plugin_user_delivers_pending_common_rows_as_one_batch() {
+    use std::sync::atomic::Ordering::Release;
+    let f=Fixture::new().await;
+    f.ready.store(false,Release);
+    f.native.store(false,Release);
+    // Sem plugin no primeiro ator: as duas comuns ficam juntas na fila antes de qualquer entrega.
+    let h=f.start();
+    h.queue("append-a".into(),Action::Append {text:"pode continuar".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("a".into())}).await.unwrap();
+    h.queue("append-c".into(),Action::Append {text:"sem alterar arquivos".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("c".into())}).await.unwrap();
+    h.stop().await.unwrap();
+
+    f.fill_plugin.store(true,Release);
+    let h=f.start();
+    let binding=hangar_server::terminal_facts::LocalTerminalFacts::binding(&f.target);
+    f.wait_for("plugin /pull aberto",||f.plugin.waiting(&binding).unwrap_or(false)).await;
+    let _=h.drain().await.unwrap();
+    f.wait_for("lote entregue via PluginMode::User",||f.plugin_requests.lock().unwrap().iter().any(|req|req["modo"]=="user")).await;
+    let first=f.plugin_requests.lock().unwrap().iter().find(|req|req["modo"]=="user").and_then(|req|req["text"].as_str().map(str::to_owned));
+    assert_eq!(first.as_deref(),Some("pode continuar\nsem alterar arquivos"),"as comuns pendentes chegam juntas");
+    h.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn composer_unreadable_native_not_written_does_not_hold_eligible_fifo_head() {
+    use std::sync::atomic::Ordering::Release;
+    let f=Fixture::new().await;
+    f.ready.store(false,Release);
+    f.native.store(false,Release);
+    // Sem socket nem plugin no primeiro ator: A e B entram na fila sem entrega.
+    let h=f.start();
+    h.queue("append-a".into(),Action::Append {text:"pode continuar".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("a".into())}).await.unwrap();
+    h.queue("append-b".into(),Action::Append {text:"[de: origem] continua".into(),delivered:false,ts:None,pre_transcript:false,entry_id:Some("b".into())}).await.unwrap();
+    h.stop().await.unwrap();
+
+    f.native.store(true,Release);
+    f.fill_plugin.store(true,Release);
+    *f.io.socket_outcome.lock().unwrap()=WriteOutcome::NotWritten;
+    let h=f.start();
+    let binding=hangar_server::terminal_facts::LocalTerminalFacts::binding(&f.target);
+    f.wait_for("plugin /pull aberto",||f.plugin.waiting(&binding).unwrap_or(false)).await;
+    let _=h.drain().await.unwrap();
+    f.wait_for("socket tentado para B",||!f.io.socket_calls.lock().unwrap().is_empty()).await;
+    f.wait_for("A entregue via PluginMode::User com B em espera",||f.plugin_requests.lock().unwrap().iter().any(|req|req["modo"]=="user" && req["text"]=="pode continuar")).await;
+    assert!(f.plugin_requests.lock().unwrap().iter().all(|req|req["text"]!="[de: origem] continua"),"B fora da cabeça não sai pelo plugin");
     h.stop().await.unwrap();
 }
