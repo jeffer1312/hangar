@@ -281,10 +281,9 @@ async fn after_close(st: &Arc<AppState>, name: &str) -> Vec<Value> {
                     &share,
                     Arc::new(crate::share::pair_routes::Direct),
                 ).await {
+                    // A varredura periódica refaz a poda: fica no log e no diário, fora da tela.
                     tracing::error!(session = %name, code = "share_pairs_cleanup_failed", "pares externos revogados não foram limpos: {error}");
                     st.diag.report("rust.close_failed", name, "share_pairs_cleanup_failed", "os pares externos revogados da sessão encerrada não foram limpos");
-                    warnings.push(json!({"code": "erro_convite_nao_acompanhou", "params": {"codigo": "share_pairs_cleanup_failed"},
-                        "msg": "o par externo desta sessão não acompanhou a mudança (share_pairs_cleanup_failed)"}));
                 }
                 crate::share::owner_routes::sync_tunnel(&share).await;
             }
@@ -392,8 +391,10 @@ pub fn other_cleanup(state:std::sync::Weak<AppState>)->crate::runtime::other_ter
             match share.store.revoke_session(&name,None) {
                 Ok(0)=>{},
                 Ok(_)=>{
-                    if crate::share::pair_routes::prune_revoked_pairs(&st,&share,Arc::new(crate::share::pair_routes::Direct)).await.is_err() {
-                        warnings.push(json!({"code":"other_share_pairs_cleanup_failed"}));
+                    // A varredura periódica refaz a poda: fica no log e no diário, fora da tela.
+                    if let Err(error)=crate::share::pair_routes::prune_revoked_pairs(&st,&share,Arc::new(crate::share::pair_routes::Direct)).await {
+                        tracing::error!(session = %name, code = "share_pairs_cleanup_failed", "pares externos revogados não foram limpos: {error}");
+                        st.diag.report("rust.close_failed", &name, "share_pairs_cleanup_failed", "os pares externos revogados da sessão encerrada não foram limpos");
                     }
                     crate::share::owner_routes::sync_tunnel(&share).await;
                 },
