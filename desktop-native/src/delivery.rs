@@ -449,7 +449,7 @@ fn now_secs() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.)
 }
 
-/// O Claude grava o comando com o nome da skill (`/x:iniciar_pm`) mesmo quando a pessoa digitou o apelido (`iniciar-pm`).
+/// O Claude grava o comando com o nome da skill (`/x:abrir_tarefa`) mesmo quando a pessoa digitou o apelido (`abrir-tarefa`).
 fn slash_command(text: &str) -> Option<String> {
     let text = text.trim();
     if !text.starts_with('/') { return None; }
@@ -824,10 +824,10 @@ mod tests {
 
     #[test]
     fn a_slash_command_typed_by_its_alias_matches_the_name_the_transcript_records() {
-        let typed = "/pmedico:iniciar-pm  https://help.example/pm/PM-1";
-        assert!(matches_real("/pmedico:iniciar_pm https://help.example/pm/PM-1", typed));
-        assert!(!matches_real("/pmedico:iniciar_pm https://help.example/pm/PM-2", typed));
-        assert!(!matches_real("/pmedico:finalizar_pm", "/pmedico:iniciar-pm"));
+        let typed = "/plugin:abrir-tarefa  https://tracker.example/t/1";
+        assert!(matches_real("/plugin:abrir_tarefa https://tracker.example/t/1", typed));
+        assert!(!matches_real("/plugin:abrir_tarefa https://tracker.example/t/2", typed));
+        assert!(!matches_real("/plugin:fechar_tarefa", "/plugin:abrir-tarefa"));
     }
 
     #[test]

@@ -11,11 +11,11 @@ function incoming(text: string, id = 'a:1'): ChatEvent {
 
 describe('reconcilePending', () => {
   test('comando digitado pelo apelido sai com o nome que o transcript grava', () => {
-    const typed = '/pmedico:iniciar-pm  https://help.example/pm/PM-1';
-    expect(reconcilePending([p(typed)], incoming('/pmedico:iniciar_pm https://help.example/pm/PM-1'))).toEqual([]);
-    expect(reconcilePending([p(typed)], incoming('/pmedico:iniciar_pm https://help.example/pm/PM-2'))).toHaveLength(1);
-    expect(sameMessage(typed, '/pmedico:iniciar_pm https://help.example/pm/PM-1')).toBe(true);
-    expect(sameMessage('/pmedico:iniciar-pm', '/pmedico:finalizar_pm')).toBe(false);
+    const typed = '/plugin:abrir-tarefa  https://tracker.example/t/1';
+    expect(reconcilePending([p(typed)], incoming('/plugin:abrir_tarefa https://tracker.example/t/1'))).toEqual([]);
+    expect(reconcilePending([p(typed)], incoming('/plugin:abrir_tarefa https://tracker.example/t/2'))).toHaveLength(1);
+    expect(sameMessage(typed, '/plugin:abrir_tarefa https://tracker.example/t/1')).toBe(true);
+    expect(sameMessage('/plugin:abrir-tarefa', '/plugin:fechar_tarefa')).toBe(false);
   });
 
   test('mesmo texto sai', () => {

@@ -59,7 +59,7 @@ function cap(text: string): string {
   return (i >= 0 ? text.slice(0, i) : text).trim();
 }
 
-// O Claude grava o comando com o nome da skill (`/x:iniciar_pm`) mesmo quando a pessoa digitou o apelido (`iniciar-pm`).
+// O Claude grava o comando com o nome da skill (`/x:abrir_tarefa`) mesmo quando a pessoa digitou o apelido (`abrir-tarefa`).
 function slashCommand(text: string): string | null {
   const t = text.trim();
   if (!t.startsWith('/')) return null;

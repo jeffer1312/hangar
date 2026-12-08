@@ -4,4 +4,4 @@ tipo: correcao
 onde: todos
 ---
 
-Mandar um comando de barra pelo apelido da skill (`/pmedico:iniciar-pm` no lugar de `/pmedico:iniciar_pm`) deixava a mensagem duas vezes na conversa até recarregar. Agora ela aparece uma vez só.
+Mandar um comando de barra pelo apelido da skill (`/plugin:abrir-tarefa` no lugar de `/plugin:abrir_tarefa`) deixava a mensagem duas vezes na conversa até recarregar. Agora ela aparece uma vez só.
