@@ -85,6 +85,8 @@ const POPUPS: &[&[&str]] = &[HEALTH_POPOVER];
 pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
 /// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
 pub const COMPANY: &str = "settings-company";
+/// "Enviar foto" em Configurações › Empresa › Como você aparece na empresa.
+pub const COMPANY_PHOTO: &str = "settings-company-photo";
 /// A entrada Webhooks em Configurações (URLs públicas fixas pelo Hangar Connect e inspetor ao vivo).
 pub const WEBHOOKS: &str = "settings-webhooks";
 /// "Telas · N" com o interruptor dos prints de antes e depois, no painel Contexto › Repositório.
@@ -105,7 +107,7 @@ pub const TOPBAR_CENTRAL: &str = "topbar-central";
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
-    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, THEMES_GALLERY,
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, THEMES_GALLERY,
     TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.

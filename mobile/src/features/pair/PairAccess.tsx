@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  cancelPairAccessRequest, declinePairAccess, errorText, pairExternals, requestPairAccess, setPairAccess,
-  type AggSession, type PairExternal, type PairLevel,
+  cancelPairAccessRequest, declinePairAccess, distinctPeople, errorText, pairChipGroups, pairExternals, pairShownName, personName,
+  requestPairAccess, setPairAccess, type AggSession, type PairExternal, type PairLevel,
 } from '@hangar/core';
 import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
@@ -14,7 +14,8 @@ import { toast } from '../../ui/Toast';
 import { haptic } from '../../ui/haptics';
 import { superficie } from '../../theme/superficie';
 import { LevelChoice } from './PairInviteSheet';
-import { PairButton, PairLevelChip, PairRequestCard, levelText, pairCardStyles as card } from './PairCards';
+import { PairButton, PairLevelChip, PairPeopleChip, PairRequestCard, levelText, pairCardStyles as card } from './PairCards';
+import { PairPersonPhoto } from './PairPersonPhoto';
 import { useTourAnchor } from '../tour/TourAnchor';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -58,12 +59,19 @@ export function PairAccessChips({ serverId, name }: { serverId: string; name: st
   const { theme } = useUnistyles();
   const row = useRow(serverId, name);
   const pairs = useOwnPairs(row);
-  const owner = row?.outside?.owner ?? null;
+  const owner = row?.outside ? pairShownName(row.outside) : null;
   const [selected, setSelected] = useState<string | null>(null);
+  // Várias pessoas da empresa: a mesma folha abre primeiro na lista delas.
+  const [listing, setListing] = useState(false);
   // A folha nasce no primeiro toque e fica montada para a animação de fechar.
   const [mounted, setMounted] = useState(false);
   const editing = pairs.find((p) => pairKey(p) === selected) ?? null;
+  const groups = useMemo(() => pairChipGroups(pairs), [pairs]);
   const anchor = useTourAnchor(!owner && pairs.length > 0 ? 'pair-access' : null);
+  // Abaixo de duas pessoas a lista some dos grupos: a folha aberta nela fecha na hora, sem desenhar a lista vazia.
+  const peopleCount = groups.people.length;
+  const showingPeople = listing && peopleCount >= 2;
+  useEffect(() => { if (listing && peopleCount < 2) setListing(false); }, [listing, peopleCount]);
 
   if (owner) {
     const full = row?.guest_kind === 'share';
@@ -75,28 +83,49 @@ export function PairAccessChips({ serverId, name }: { serverId: string; name: st
     );
   }
   if (pairs.length === 0) return null;
+  const people = distinctPeople(groups.people);
+  const peopleLabel = people.length === 1 ? personName(people[0]) : m.pair_people_count({ n: String(people.length) });
   return (
     <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false} style={styles.chips}>
-      {pairs.map((p) => {
+      {groups.people.length > 0 ? (
+        <Pressable hitSlop={{ top: 10, bottom: 10 }} accessibilityRole="button" accessibilityLabel={m.pair_people_title()}
+          accessibilityValue={{ text: peopleLabel }} onPress={() => { setMounted(true); setListing(true); }}
+          style={({ pressed }) => [styles.chipTap, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
+          <PairPeopleChip label={peopleLabel}
+            photos={people.slice(0, 3).map((person) => <PairPersonPhoto key={person.account} serverId={serverId} person={person} size={14} />)} />
+        </Pressable>
+      ) : null}
+      {groups.single.map((p) => {
         const level = levelText(p.level);
         return (
           <Pressable key={pairKey(p)} hitSlop={{ top: 10, bottom: 10 }} accessibilityRole="button"
-            accessibilityLabel={m.pair_access_title({ dono: p.owner })} accessibilityValue={{ text: level }}
+            accessibilityLabel={m.pair_access_title({ dono: pairShownName(p) })} accessibilityValue={{ text: level }}
             onPress={() => { setMounted(true); setSelected(pairKey(p)); }}
             style={({ pressed }) => [styles.chipTap, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
-            <PairLevelChip owner={p.owner} level={p.level} />
+            <PairLevelChip owner={pairShownName(p)} level={p.level}
+              photo={p.person ? <PairPersonPhoto serverId={serverId} person={p.person} size={14} /> : undefined} />
           </Pressable>
         );
       })}
-      {mounted ? <PairAccessSheet open={editing !== null} serverId={serverId} name={name} pair={editing} onClose={() => setSelected(null)} /> : null}
+      {mounted ? (
+        <PairAccessSheet open={editing !== null || showingPeople} serverId={serverId} name={name} pair={editing}
+          people={showingPeople ? groups.people : null} onPick={(p) => setSelected(pairKey(p))}
+          onClose={() => { setSelected(null); setListing(false); }} />
+      ) : null}
     </View>
   );
 }
 
-function PairAccessSheet({ open, serverId, name, pair, onClose }: {
-  open: boolean; serverId: string; name: string; pair: PairExternal | null; onClose: () => void;
+function PairAccessSheet({ open, serverId, name, pair: livePair, people: livePeople, onPick, onClose }: {
+  open: boolean; serverId: string; name: string; pair: PairExternal | null;
+  /** Lista das pessoas, mostrada até uma ser escolhida. */
+  people: PairExternal[] | null; onPick: (p: PairExternal) => void; onClose: () => void;
 }) {
   const { theme } = useUnistyles();
+  // Fechando, o pai já zerou a escolha: a folha segue com o último conteúdo até sumir, sem trocar de tela na animação.
+  const lastShown = useRef({ pair: livePair, people: livePeople });
+  if (open) lastShown.current = { pair: livePair, people: livePeople };
+  const { pair, people } = lastShown.current;
   const { busy, run } = usePairAction<{ key: string; level: PairLevel }>();
   const key = pair ? pairKey(pair) : null;
   const keyRef = useRef(key);
@@ -107,7 +136,7 @@ function PairAccessSheet({ open, serverId, name, pair, onClose }: {
   useEffect(() => setApplied(null), [current, key]);
   const shown = applied?.key === key ? applied.level : null;
   const pending = busy?.key === key ? busy.level : null;
-  const owner = pair?.owner ?? '';
+  const owner = pair ? pairShownName(pair) : '';
 
   const choose = async (level: PairLevel) => {
     if (!pair || busy || level === (shown ?? current)) return;
@@ -120,6 +149,27 @@ function PairAccessSheet({ open, serverId, name, pair, onClose }: {
     });
   };
 
+  if (!pair && people) {
+    return (
+      <Sheet open={open} sizes={['auto', 'large']} onDismiss={onClose} scrollable>
+        <View style={styles.sheet}>
+          <Text style={[styles.title, { color: theme.tokens.text.primary }]} accessibilityRole="header">{m.pair_people_title()}</Text>
+          {people.map((p) => (
+            <Pressable key={pairKey(p)} accessibilityRole="button" accessibilityLabel={m.pair_access_title({ dono: pairShownName(p) })}
+              accessibilityValue={{ text: levelText(p.level) }} onPress={() => { haptic.selection(); onPick(p); }}
+              style={({ pressed }) => [styles.person, pressed && { backgroundColor: theme.tokens.bg.hover }]}>
+              {p.person ? <PairPersonPhoto serverId={serverId} person={p.person} size={32} /> : null}
+              <View style={styles.personText}>
+                <Text style={[styles.personName, { color: theme.tokens.text.primary }]} numberOfLines={1}>{pairShownName(p)}</Text>
+                <Text style={[styles.mono, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{`${p.session} · ${levelText(p.level)}`}</Text>
+              </View>
+              <Icon name="ChevronRight" size={16} color={theme.tokens.text.muted} />
+            </Pressable>
+          ))}
+        </View>
+      </Sheet>
+    );
+  }
   return (
     <Sheet open={open} onDismiss={onClose}>
       <View style={styles.sheet}>
@@ -151,7 +201,7 @@ export function PairAccessRequestBanner({ serverId, name }: { serverId: string; 
   return (
     <>
       {asking.map((p) => (
-        <PairRequestCard key={p.alias} owner={p.owner} name={name} disabled={busy !== null} busy={busy === p.alias}
+        <PairRequestCard key={p.alias} owner={pairShownName(p)} name={name} disabled={busy !== null} busy={busy === p.alias}
           onDecline={() => void act(p, false)} onAllow={() => void act(p, true)} />
       ))}
     </>
@@ -163,7 +213,7 @@ export function PairGuestCard({ serverId, name, fallback }: { serverId: string; 
   const { theme } = useUnistyles();
   const row = useRow(serverId, name);
   const { busy: running, run } = usePairAction<true>();
-  const owner = row?.outside?.owner ?? null;
+  const owner = row?.outside ? pairShownName(row.outside) : null;
   if (!owner) return <>{fallback}</>;
   const pending = row?.access_request === 'pending';
   // Recusado há pouco: o servidor segura um pedido novo por alguns minutos, então o cartão não oferece o botão.
@@ -203,4 +253,7 @@ const styles = StyleSheet.create((theme) => ({
   title: { fontSize: theme.base.text.base, fontWeight: theme.base.weight.semibold },
   mono: { fontSize: theme.base.text.xs, fontFamily: theme.base.fontMono },
   hint: { fontSize: theme.base.text.xs },
+  person: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3], minHeight: 44, paddingVertical: theme.base.space[1], borderRadius: theme.base.radius.md },
+  personText: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
+  personName: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
 }));

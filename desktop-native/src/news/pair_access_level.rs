@@ -44,7 +44,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         frame(t)
     };
     let compact = width < px(COMPACT_BELOW);
-    let chip = app::pair_level_chip("news", SAMPLE_OWNER, f.full, f.open).tab_stop(false);
+    let chip = app::pair_level_chip("news", SAMPLE_OWNER, Some(app::person_photo(None, SAMPLE_OWNER, 16.)), f.full, f.open).tab_stop(false);
     let pointer = |left: f32, top: f32| chrome::small_icon(IconName::MousePointerClick, 16., theme::text()).absolute().left(px(left)).top(px(top));
     let header = div().h(px(HEADER_HEIGHT)).flex_shrink_0().px(px(12.)).flex().items_center().gap(px(8.)).bg(theme::chrome())
         .border_b_1().border_color(theme::border().alpha(0.08))

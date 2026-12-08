@@ -182,6 +182,8 @@ struct Env {
     pair_dir: PathBuf,
     app: Arc<AppState>,
     share: Arc<ShareState>,
+    /// O estado das rotas de par, para chamar o aceite da empresa, que não tem rota própria aqui.
+    pair: Arc<PairState>,
     other: Arc<Other>,
     other_base: String,
     remote: Arc<FakeRemote>,
@@ -231,12 +233,12 @@ async fn env_with(o: Opts) -> Env {
         net: Arc::new(NoNet), reach });
     let pair_state = Arc::new(PairState { app: app.clone(), owner: owner_state, remote: remote.clone() });
     let owner = format!("http://{}", serve(owner_pair_router(pair_state.clone())).await);
-    let guarded = guest_pair_router(pair_state)
+    let guarded = guest_pair_router(pair_state.clone())
         .layer(axum::middleware::from_fn_with_state(Arc::new(Gate::new(share.clone())), guard));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let guest = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, guarded.into_make_service_with_connect_info::<GuestConn>()).await.unwrap() });
-    Env { _dir: dir, root, pair_dir, app, share, other, other_base, remote, owner, guest, clock, http: fake::client(), sink }
+    Env { _dir: dir, root, pair_dir, app, share, pair: pair_state, other, other_base, remote, owner, guest, clock, http: fake::client(), sink }
 }
 
 async fn env() -> Env { env_with(Opts::default()).await }
@@ -1290,4 +1292,140 @@ async fn owner_send_to_a_non_anchor_outside_member_from_any_local_member() {
     assert_eq!(e.other.calls()[0]["body"], json!({"text": "oi", "session": "Y", "from": "s2", "to": "Y2"}));
     let (status, body) = send(&e, json!({"sender": "s3", "target": "pc-ana::Y2"})).await;
     assert_eq!((status, &body["detail"]["code"]), (404, &json!("erro_par_inexistente")));
+}
+
+// --- pessoa da empresa no registro do convite ou do par (`shares.json`, campo `person`) ----------
+
+fn ana() -> hangar_api::session::PairPerson {
+    hangar_api::session::PairPerson { account: "ana".into(), display_name: "Ana Souza".into(), org_slug: "acme".into() }
+}
+
+fn bia(display_name: &str) -> hangar_api::session::PairPerson {
+    hangar_api::session::PairPerson { account: "bia".into(), display_name: display_name.into(), org_slug: "acme".into() }
+}
+
+/// O registro `id` como está no `shares.json`.
+fn share_on_disk(e: &Env, id: &str) -> Value {
+    let all: Vec<Value> = serde_json::from_slice(&std::fs::read(e.root.join("shares.json")).unwrap()).unwrap();
+    all.into_iter().find(|r| r["id"] == id).unwrap_or_else(|| panic!("{id} fora do shares.json"))
+}
+
+/// O par de fora `pc-ana::Y` como a lista do dono o mostra na linha de `name`, em JSON.
+fn listed_pair(share: &ShareState, name: &str) -> Value {
+    let mut row: hangar_api::session::SessionRow = serde_json::from_value(json!({"name": name, "pair_externals": [
+        {"alias": "pc-ana", "owner": "pc-ana", "session": "Y", "address": ADDR, "level": "view", "pending": false}]})).unwrap();
+    hangar_server::list::links::mark_pair_levels([&mut row], share);
+    serde_json::to_value(&row.pair_externals.unwrap()[0]).unwrap()
+}
+
+/// `GET /api/sessions/{name}/share` da porta do dono.
+async fn owner_shares(e: &Env, name: &str) -> Vec<Value> {
+    let (status, body) = e.call(&owner_share_base(e).await, "GET", &format!("/api/sessions/{name}/share"), None, None).await;
+    assert_eq!(status, 200, "{body}");
+    body["shares"].as_array().unwrap().clone()
+}
+
+async fn owner_share_base(e: &Env) -> String {
+    let state = Arc::new(OwnerShareState { share: e.share.clone(), owner_port: 8765, bind_ip: "127.0.0.1".into(),
+        net: Arc::new(NoNet), reach: reach_ok().await });
+    format!("http://{}", serve(hangar_server::share::owner_routes::owner_router(state)).await)
+}
+
+/// Par de `local` com `pc-ana::Y` cujo registro nasceu com `person`, como o aceite da empresa grava.
+fn seed_company_pair(e: &Env, local: &str, person: hangar_api::session::PairPerson) -> String {
+    let (s, _) = e.share.store.create_redeemed_with_person(local, Some("t:1".into()), Kind::Pair, Some(person)).unwrap();
+    e.share.pairs.add(ExternalPair { share_id: s.id.clone(), local_session: local.into(), alias: "pc-ana".into(),
+        peer_owner: "pc-ana".into(), peer_session: "Y".into(), peer_address: ADDR.into(), peer_token: tok_y(), created_at: 1.0 }).unwrap();
+    s.id
+}
+
+fn members_with(account: &str, display_name: Option<&str>) -> hangar_connect_client::OrgMembersResponse {
+    hangar_connect_client::OrgMembersResponse {
+        org: hangar_connect_client::OrgInfo { slug: "acme".into(), name: "Acme".into(), role: "member".into() },
+        members: vec![hangar_connect_client::OrgMember { account: account.into(), display_name: display_name.map(Into::into),
+            role: "member".into(), online: true, avatar_url: None, avatar_version: 0 }],
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_people_accept_creates_the_pair_record_with_the_inviter() {
+    let e = env().await;
+    e.other.reply("POST /api/pair/redeem", 200, good());
+    let resp = pair_routes::execute_pair_accept_with_base(&e.pair, "s1".into(), LINK, Kind::Pair, None, None, Some(ana())).await;
+    let status = resp.status();
+    let body: Value = serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"ok": true, "alias": "pc-ana", "owner": "pc-ana", "session": "Y", "level": "view", "level_given": "view"}),
+        "a resposta do aceite não muda");
+    let share_id = e.share.pairs.by_address("pc-ana::Y").unwrap().share_id;
+    assert_eq!(e.share.store.person(&share_id), Some(ana()));
+    assert_eq!(share_on_disk(&e, &share_id)["person"], json!({"account": "ana", "display_name": "Ana Souza", "org_slug": "acme"}));
+    // O `external_pairs.json` não muda de formato e não existe arquivo à parte.
+    let pairs: Value = serde_json::from_slice(&std::fs::read(e.pairs_file()).unwrap()).unwrap();
+    assert!(pairs[0].get("person").is_none(), "{pairs}");
+    assert!(!e.pair_dir.join("pair_people.json").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_people_listing_and_share_route_carry_the_person() {
+    let e = env().await;
+    seed_company_pair(&e, "s0", ana());
+    assert_eq!(listed_pair(&e.share, "s0")["person"], json!({"account": "ana", "display_name": "Ana Souza", "org_slug": "acme"}));
+    // Convite da empresa: nasce com a conta; a lista de membros põe o nome (a conta casa sem diferença de caixa).
+    let (named, _) = e.share.store.create_with_ttl("s1", Some("t:1".into()), Kind::Share, false, 3_600.0, Some(bia(""))).unwrap();
+    hangar_server::orgs::name_invited_person(&e.share.store, &named.id, bia(""), Ok::<_, String>(members_with("Bia", Some("Bia Lima"))));
+    // Consulta que falha deixa só a conta.
+    let (unnamed, _) = e.share.store.create_with_ttl("s1", Some("t:1".into()), Kind::Share, false, 3_600.0, Some(bia(""))).unwrap();
+    hangar_server::orgs::name_invited_person(&e.share.store, &unnamed.id, bia(""), Err::<hangar_connect_client::OrgMembersResponse, _>("fora do ar"));
+    let shares = owner_shares(&e, "s1").await;
+    let person_of = |id: &str| shares.iter().find(|s| s["id"] == id).map(|s| s["person"].clone());
+    assert_eq!(person_of(&named.id), Some(json!({"account": "bia", "display_name": "Bia Lima", "org_slug": "acme"})));
+    assert_eq!(person_of(&unnamed.id), Some(json!({"account": "bia", "display_name": "", "org_slug": "acme"})), "nome vazio: o cliente mostra a conta");
+    assert_eq!(share_on_disk(&e, &named.id)["person"]["display_name"], "Bia Lima", "o nome também vai ao disco");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_people_without_person_the_field_is_left_out_of_the_json() {
+    let e = env().await;
+    let (pair_id, _) = e.seed_pair("s0", "pc-ana", "Y", ADDR);
+    let listed = listed_pair(&e.share, "s0");
+    assert!(listed.get("person").is_none(), "{listed}");
+    let (invite, _) = e.share.store.create_redeemed("s1", Some("t:1".into()), Kind::Share).unwrap();
+    let shares = owner_shares(&e, "s1").await;
+    assert!(shares[0].get("person").is_none(), "{shares:?}");
+    for id in [&pair_id, &invite.id] {
+        assert!(share_on_disk(&e, id).get("person").is_none(), "registro sem pessoa grava como antes");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pair_people_undone_pair_and_revoked_invite_drop_the_person() {
+    let e = env().await;
+    let pair_id = seed_company_pair(&e, "s0", ana());
+    let (status, body) = e.call(&e.owner, "DELETE", "/api/external-pairs/pc-ana?session=Y", None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(e.share.store.person(&pair_id), None);
+    let (invite, _) = e.share.store.create_with_ttl("s1", Some("t:1".into()), Kind::Share, false, 3_600.0, Some(bia(""))).unwrap();
+    let (status, body) = e.call(&owner_share_base(&e).await, "DELETE", &format!("/api/sessions/s1/share/{}", invite.id), None, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(e.share.store.person(&invite.id), None);
+    assert!(!e.share.store.set_person(&invite.id, bia("Bia")).unwrap(), "revogado não ganha pessoa de novo");
+    assert!(owner_shares(&e, "s1").await.is_empty());
+}
+
+#[test]
+fn pair_people_shares_json_without_person_still_loads() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shares.json");
+    // Registro como a versão anterior grava: sem o campo.
+    std::fs::write(&file, json!([{"id": "a1", "session": "s0", "life": "t:1", "created_at": 1.0, "code_expires_at": 1.0,
+        "code_hash": "", "token_hash": "h", "redeemed_at": 1.0, "kind": "pair"}]).to_string()).unwrap();
+    let clock: hangar_server::share::store::Clock = Arc::new(|| 2.0);
+    let store = ShareStore::open(file.clone(), clock.clone());
+    assert!(!store.unreadable());
+    assert_eq!(store.all().len(), 1);
+    assert_eq!(store.person("a1"), None);
+    assert!(store.set_person("a1", ana()).unwrap());
+    assert!(!store.set_person("sumido", ana()).unwrap(), "id desconhecido não grava nada");
+    assert_eq!(ShareStore::open(file, clock).person("a1"), Some(ana()), "a pessoa gravada volta na abertura");
 }

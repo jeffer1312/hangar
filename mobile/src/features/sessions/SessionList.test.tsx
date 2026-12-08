@@ -1091,3 +1091,30 @@ describe('melhorias opcionais da lista', () => {
     expect(dots?.getAttribute('importantforaccessibility')).toBe('no-hide-descendants');
   });
 });
+
+describe('SessionList · par da empresa', () => {
+  const person = { account: 'ana', display_name: 'Ana Souza', org_slug: 'acme' };
+  async function mountPair() {
+    calls.realRow = true;
+    await mount();
+    const row = useSessions.getState().rows[0];
+    const pair = { alias: 'peer', owner: 'machine-owner', session: 'web', address: 'https://outside.test', level: 'full' as const, pending: true, person };
+    await act(async () => useSessions.setState({ loading: false, rows: [
+      { ...row, name: 'local', state: 'idle', pair_externals: [pair] },
+      { ...row, name: 'outside-web', state: 'idle', serverId: 'outside',
+        outside: { alias: 'peer', owner: 'machine-owner', localServerId: 'srv1', localSession: 'local', person } },
+    ] }));
+  }
+  const action = (id: string) => container.querySelector<HTMLButtonElement>(`[data-action="${id}"]`)!;
+
+  it('sair, desfazer e liberar nomeiam a pessoa, não a máquina', async () => {
+    await mountPair();
+    await act(async () => action('leave').click());
+    await act(async () => action('undo:0').click());
+    await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${msg.pair_release({ dono: 'Ana Souza' })}"]`)!.click());
+    expect(calls.alert.mock.calls.map((c) => c[0])).toEqual([
+      'leave-Ana Souza', msg.pair_undo_own({ dono: 'Ana Souza' }), msg.pair_release({ dono: 'Ana Souza' }),
+    ]);
+    expect(JSON.stringify(calls.alert.mock.calls)).not.toContain('machine-owner');
+  });
+});

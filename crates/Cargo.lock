@@ -1968,6 +1968,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-util",
+ "hangar-api",
  "hangar-auth",
  "hangar-local-server",
  "http-body-util",

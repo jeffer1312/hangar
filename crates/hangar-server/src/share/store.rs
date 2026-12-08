@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use hangar_api::session::PairPerson;
 use indexmap::IndexMap;
 
 pub const CODE_TTL: f64 = 24.0 * 3600.0;
@@ -143,22 +144,22 @@ impl ShareStore {
     }
 
     pub fn create(&self, session: &str, life: Option<String>, kind: Kind, local: bool) -> io::Result<(Share, String)> {
-        self.create_with(session, life, kind, local, None, CODE_TTL)
+        self.create_with(session, life, kind, local, None, CODE_TTL, None)
     }
 
-    /// Como `create`, mas com prazo próprio.
-    pub fn create_with_ttl(&self, session: &str, life: Option<String>, kind: Kind, local: bool, ttl: f64) -> io::Result<(Share, String)> {
-        self.create_with(session, life, kind, local, None, ttl)
+    /// Como `create`, mas com prazo próprio e, no convite da empresa, a pessoa convidada.
+    pub fn create_with_ttl(&self, session: &str, life: Option<String>, kind: Kind, local: bool, ttl: f64, person: Option<PairPerson>) -> io::Result<(Share, String)> {
+        self.create_with(session, life, kind, local, None, ttl, person)
     }
 
     /// Convite de par com o nível que o resgate dará.
     pub fn create_pair_invite(&self, session: &str, life: Option<String>, level: Kind) -> io::Result<(Share, String)> {
-        self.create_with(session, life, Kind::Pair, false, Some(level), CODE_TTL)
+        self.create_with(session, life, Kind::Pair, false, Some(level), CODE_TTL, None)
     }
 
-    /// Como `create_pair_invite`, mas com prazo próprio.
-    pub fn create_pair_invite_with_ttl(&self, session: &str, life: Option<String>, level: Kind, ttl: f64) -> io::Result<(Share, String)> {
-        self.create_with(session, life, Kind::Pair, false, Some(level), ttl)
+    /// Como `create_pair_invite`, mas com prazo próprio e, no convite da empresa, a pessoa convidada.
+    pub fn create_pair_invite_with_ttl(&self, session: &str, life: Option<String>, level: Kind, ttl: f64, person: Option<PairPerson>) -> io::Result<(Share, String)> {
+        self.create_with(session, life, Kind::Pair, false, Some(level), ttl, person)
     }
 
     /// Verifica sob o mesmo lock do estado que nenhuma das sessões do grupo tem compartilhamento/par ativo
@@ -170,6 +171,7 @@ impl ShareStore {
         level: Kind,
         ttl: f64,
         check_sessions: &[String],
+        person: Option<PairPerson>,
     ) -> io::Result<Option<(Share, String)>> {
         let mut state = self.lock();
         let now = self.now();
@@ -192,19 +194,21 @@ impl ShareStore {
             kind: Kind::Pair,
             parent_id: None,
             level: Some(level),
+            person,
         };
         state.insert(share.id.clone(), share.clone());
         self.persist(state)?;
         Ok(Some((share, code)))
     }
 
-    fn create_with(&self, session: &str, life: Option<String>, kind: Kind, local: bool, level: Option<Kind>, ttl: f64) -> io::Result<(Share, String)> {
+    #[allow(clippy::too_many_arguments)]
+    fn create_with(&self, session: &str, life: Option<String>, kind: Kind, local: bool, level: Option<Kind>, ttl: f64, person: Option<PairPerson>) -> io::Result<(Share, String)> {
         let now = self.now();
         let code = new_code();
         let share = Share {
             id: new_id(), session: session.into(), life, created_at: now,
             code_expires_at: now + ttl, code_hash: hash(&code), token_hash: None, device: None,
-            redeemed_at: None, revoked_at: None, local, kind, parent_id: None, level,
+            redeemed_at: None, revoked_at: None, local, kind, parent_id: None, level, person,
         };
         self.insert(share.clone())?;
         Ok((share, code))
@@ -238,15 +242,34 @@ impl ShareStore {
 
     /// Registro já resgatado, sem código: o token sai direto para quem o criou.
     pub fn create_redeemed(&self, session: &str, life: Option<String>, kind: Kind) -> io::Result<(Share, String)> {
+        self.create_redeemed_with_person(session, life, kind, None)
+    }
+
+    /// Como `create_redeemed`, já com a pessoa da empresa: o par aceito nasce com ela numa gravação só.
+    pub fn create_redeemed_with_person(&self, session: &str, life: Option<String>, kind: Kind, person: Option<PairPerson>) -> io::Result<(Share, String)> {
         let now = self.now();
         let token = new_token();
         let share = Share {
             id: new_id(), session: session.into(), life, created_at: now, code_expires_at: now,
             code_hash: String::new(), token_hash: Some(hash(&token)), device: None,
-            redeemed_at: Some(now), revoked_at: None, local: false, kind, parent_id: None, level: None,
+            redeemed_at: Some(now), revoked_at: None, local: false, kind, parent_id: None, level: None, person,
         };
         self.insert(share.clone())?;
         Ok((share, token))
+    }
+
+    /// A pessoa da empresa de um registro vivo; revogado não mostra mais ninguém.
+    pub fn person(&self, id: &str) -> Option<PairPerson> {
+        self.lock().get(id).filter(|s| s.revoked_at.is_none()).and_then(|s| s.person.clone())
+    }
+
+    /// Troca a pessoa do registro `id` (o nome do colega chega depois da criação). `Ok(false)`: id
+    /// desconhecido ou revogado, nada gravado.
+    pub fn set_person(&self, id: &str, person: PairPerson) -> io::Result<bool> {
+        let mut state = self.lock();
+        let Some(share) = state.get_mut(id).filter(|s| s.revoked_at.is_none()) else { return Ok(false) };
+        share.person = Some(person);
+        self.persist(state).map(|()| true)
     }
 
     pub fn lookup_token(&self, token: &str) -> Option<Guest> {
@@ -287,7 +310,7 @@ impl ShareStore {
                 id: new_id(), session: s.session.clone(), life: s.life.clone(), created_at: now,
                 code_expires_at: now, code_hash: String::new(), token_hash: Some(h.token_hash.clone()),
                 device: None, redeemed_at: Some(now), revoked_at: None, local: false, kind: s.kind,
-                parent_id: Some(root), level: None,
+                parent_id: Some(root), level: None, person: None,
             });
         }
         let count = added.len();
@@ -332,7 +355,7 @@ impl ShareStore {
                 let child = Share {
                     id: new_id(), session: session.clone(), life: life.clone(), created_at: now, code_expires_at: now,
                     code_hash: String::new(), token_hash: Some(t), device: None, redeemed_at: Some(now),
-                    revoked_at: None, local: false, kind, parent_id: Some(root_id.into()), level: None,
+                    revoked_at: None, local: false, kind, parent_id: Some(root_id.into()), level: None, person: None,
                 };
                 state.insert(child.id.clone(), child);
             }

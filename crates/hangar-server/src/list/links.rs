@@ -115,12 +115,12 @@ pub(crate) fn pair_externals(peers: &[String], pair_dir: &Path) -> Vec<PairExter
     let text = |r: &Map<String, Value>, k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
     external_records_in(peers, pair_dir, |_| true).iter().map(|r| PairExternal {
         alias: text(r, "alias"), owner: text(r, "peer_owner"), session: text(r, "peer_session"),
-        address: text(r, "peer_address"), level: "view".into(), pending: false, requested: false,
+        address: text(r, "peer_address"), level: "view".into(), pending: false, requested: false, person: None,
     }).collect()
 }
 
 /// Nível de cada sessão sob cada par de fora: o do registro filho dela sob a chave do par; o do
-/// par é o da ponta (`local_session`).
+/// par é o da ponta (`local_session`). A pessoa da empresa, quando há, vem do registro do par na loja de convites.
 /// Roda a cada tique da lista: as duas lojas são lidas uma vez, e só se alguma linha tem par de fora.
 pub fn mark_pair_levels<'a>(rows: impl IntoIterator<Item = &'a mut SessionRow>, share: &crate::share::ShareState) {
     let mut rows = rows.into_iter().filter(|r| r.pair_externals.as_ref().is_some_and(|e| !e.is_empty())).peekable();
@@ -140,6 +140,7 @@ pub fn mark_pair_levels<'a>(rows: impl IntoIterator<Item = &'a mut SessionRow>, 
             e.level = if mine { "full" } else { "view" }.into();
             e.pending = !mine && full.contains(local);
             e.requested = !mine && share.access_requests.get(root, &row.name) == Some(crate::share::access_requests::Request::Pending);
+            e.person = share.store.person(root);
         }
     }
 }

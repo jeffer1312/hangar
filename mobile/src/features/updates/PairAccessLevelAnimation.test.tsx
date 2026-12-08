@@ -7,6 +7,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 // O mock padrão do reanimated já responde movimento reduzido.
 vi.mock('expo-router', () => ({ useIsFocused: () => true }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('../company/OrgPhoto', () => ({ PersonCircle: () => null }));
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 (HTMLElement.prototype as HTMLElement & { measureInWindow?: unknown }).measureInWindow =
   (done: (x: number, y: number, w: number, h: number) => void) => done(0, 0, 340, 400);

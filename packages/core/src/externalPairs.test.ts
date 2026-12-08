@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { reconcilePairEntries, placeExternalRows, pairHeaderLabel, pairExternals, pairsLeft, fullPairsByAlias, grantFull, createExternalPairSync, type ExternalPair } from './externalPairs';
+import { reconcilePairEntries, placeExternalRows, pairHeaderLabel, pairExternals, pairsLeft, fullPairsByAlias, grantFull, createExternalPairSync, personName, pairShownName, pairChipGroups, distinctPeople, type ExternalPair } from './externalPairs';
 import { setPairAccess } from './api';
 
 vi.mock('./api', () => ({ setPairAccess: vi.fn() }));
@@ -61,6 +61,14 @@ describe('placeExternalRows', () => {
     const placed = r.byServer[0].sessions[1];
     expect(placed).toMatchObject({ name: 'h', serverId: 'e', pair_gid: 'g1', outside: { alias: 'casa', owner: 'Ana', localServerId: 'o', localSession: 's' } });
     expect(r.rows.map((x) => x.name)).toEqual(['s', 'h']);
+  });
+  it('a pessoa da empresa do par vai junto na marca da linha de fora, para o nome mostrado', () => {
+    const person = { account: 'ana', display_name: 'Ana Souza', org_slug: 'acme' };
+    const local = row(PROPRIO, { name: 's', pair_gid: 'g1', pair_externals: [ext({ person })] });
+    const fora = row(ENTRADA, { name: 'h' });
+    const placed = placeExternalRows({ rows: [], byServer: [bucket(PROPRIO, [local]), bucket(ENTRADA, [fora])] }).byServer[0].sessions[1];
+    expect(placed.outside).toEqual({ alias: 'casa', owner: 'Ana', localServerId: 'o', localSession: 's', person });
+    expect(pairShownName(placed.outside!)).toBe('Ana Souza');
   });
   it('convite de verdade continua como seção; só a sessão do par sai dele', () => {
     const convite: Server = { ...ENTRADA, ephemeral: undefined, label: 'Convite · Ana' };
@@ -197,5 +205,35 @@ describe('createExternalPairSync', () => {
     read.mockResolvedValue([]);
     await tick([]);
     expect(left).toEqual([]);
+  });
+});
+
+describe('pessoa da empresa no selo do par', () => {
+  const pair = (alias: string, over: Partial<PairExternal> = {}): PairExternal =>
+    ({ alias, owner: `maquina-${alias}`, session: 's', address: '', level: 'view', pending: false, ...over });
+  const ana = { account: 'ana', display_name: 'Ana Souza', org_slug: 'acme' };
+  const bia = { account: 'bia', display_name: '', org_slug: 'acme' };
+
+  it('mostra o nome da pessoa, a conta sem nome e, sem pessoa, o nome de sempre', () => {
+    expect(personName(ana)).toBe('Ana Souza');
+    expect(personName({ ...ana, display_name: '   ' })).toBe('ana');
+    expect(personName({ account: 'ana', display_name: null })).toBe('ana');
+    expect(pairShownName(pair('x', { person: ana }))).toBe('Ana Souza');
+    expect(pairShownName(pair('y', { person: bia }))).toBe('bia');
+    expect(pairShownName(pair('z'))).toBe('maquina-z');
+    expect(pairShownName(pair('z', { person: null }))).toBe('maquina-z');
+  });
+
+  it('uma pessoa fica no selo próprio; duas ou mais viram um selo só e o par sem pessoa continua à parte', () => {
+    const one = [pair('a', { person: ana }), pair('m')];
+    expect(pairChipGroups(one)).toEqual({ people: [], single: one });
+    const many = [pair('a', { person: ana }), pair('m'), pair('b', { person: bia })];
+    expect(pairChipGroups(many)).toEqual({ people: [many[0], many[2]], single: [many[1]] });
+  });
+
+  it('a mesma pessoa em dois pares conta uma vez nas fotos', () => {
+    const pairs = [pair('a', { person: ana, session: 's1' }), pair('a', { person: ana, session: 's2' }), pair('b', { person: bia })];
+    expect(pairChipGroups(pairs).people).toHaveLength(3);
+    expect(distinctPeople(pairs).map((p) => p.account)).toEqual(['ana', 'bia']);
   });
 });

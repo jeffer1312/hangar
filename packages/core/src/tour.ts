@@ -157,6 +157,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'status-machines', anchor: 'status-machines', need: 'none', screen: 'settings' },
   // Os MCPs que os agentes já usam ficam numa seção que ninguém procura dentro de Integrações.
   { id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' },
+  // O botão da foto mora dentro da Empresa: quem já tem a empresa não volta à dica dela.
+  { id: 'company-photo', anchor: 'settings-company-photo', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

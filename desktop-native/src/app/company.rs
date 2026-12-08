@@ -3,7 +3,8 @@
 use super::server_config::chip;
 use super::settings::{Page, PageHeader, SettingsPage, settings_alert_banner, settings_box};
 use super::*;
-use crate::api::orgs::{OrgJoinInvite, OrgSummary, OrgsOverview, org_failure_text};
+use super::org_photo::{self, Person, PrepareError};
+use crate::api::orgs::{OrgJoinInvite, OrgSummary, OrgsOverview, avatar_failure_text, org_failure_text};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) enum CompanyRead {
@@ -102,6 +103,32 @@ pub(super) fn slug_from_name(name: &str) -> String {
     out.trim_matches('-').to_owned()
 }
 
+/// Limites do convite de entrada. O permanente manda os dois em 0: o Connect antigo recusa (422)
+/// e o erro aparece, em vez de virar um convite comum.
+fn join_invite_limits(permanent: bool) -> (Option<u32>, Option<u32>) {
+    if permanent { (Some(0), Some(0)) } else { (Some(20), Some(7)) }
+}
+
+/// Por que a foto não subiu, já na frase da tela.
+enum PhotoFailure { Picker, Prepare(PrepareError), Server(Failure) }
+
+fn photo_failure_text(failure: &PhotoFailure) -> String {
+    match failure {
+        PhotoFailure::Picker => tr("picker_failed"),
+        PhotoFailure::Prepare(PrepareError::TooBig) => tr_shared("company_photo_too_big", &[]),
+        PhotoFailure::Prepare(PrepareError::Unreadable) => tr_shared("company_photo_unreadable", &[]),
+        PhotoFailure::Server(error) => avatar_failure_text(error),
+    }
+}
+
+/// Lê o arquivo escolhido e o reduz para o envio; roda fora da thread da janela.
+fn read_photo(path: &std::path::Path) -> Result<(&'static str, Vec<u8>), PrepareError> {
+    let size = std::fs::metadata(path).map_err(|_| PrepareError::Unreadable)?.len();
+    if size > org_photo::PICK_MAX_BYTES { return Err(PrepareError::TooBig); }
+    let bytes = std::fs::read(path).map_err(|_| PrepareError::Unreadable)?;
+    org_photo::prepare_upload(&bytes)
+}
+
 impl Hangar {
     pub(in crate::app) fn company_opened(&mut self, cx: &mut Context<Self>) {
         let same_conn = self.company.opened && self.company.connection == self.connection;
@@ -136,6 +163,7 @@ impl Hangar {
         }
         self.company.action_error = None;
         self.company.action_ok = None;
+        let server_key = self.active_key();
         let task = self.runtime.spawn(async move { api.list_organizations().await });
         cx.spawn(async move |this, cx| {
             let answer = task.await.unwrap_or_else(|_| Err(Failure::local("invalid_response")));
@@ -153,6 +181,8 @@ impl Hangar {
                             .or_else(|| overview.orgs.first())
                             .map(|o| (o.slug.clone(), o.role == "admin"));
                         this.company.selected_slug = first_admin.as_ref().map(|(s, _)| s.clone());
+                        // O cabeçalho da sessão compartilhada lê a mesma lista para a foto.
+                        org_photo::seed_members(&server_key, &overview.orgs, cx);
                         this.company.read = CompanyRead::Ready(overview);
                         if let Some((slug, true)) = first_admin {
                             this.load_company_join_invites(slug, cx);
@@ -334,7 +364,116 @@ impl Hangar {
         cx.notify();
     }
 
-    fn company_generate_join_invite(&mut self, slug: String, cx: &mut Context<Self>) {
+    fn company_pick_photo(&mut self, cx: &mut Context<Self>) {
+        if self.company.busy {
+            return;
+        }
+        let (Some(api), CompanyRead::Ready(overview)) = (self.api.clone(), &self.company.read) else { return };
+        let account = overview.account.clone();
+        self.company.busy = true;
+        self.company.action_error = None;
+        self.company.action_ok = None;
+        let connection = self.connection;
+        let mutation_generation = self.company.mutation_generation;
+        let runtime = self.runtime.clone();
+        let prompt = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        cx.spawn(async move |this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(mut paths))) if !paths.is_empty() => Ok(paths.swap_remove(0)),
+                Ok(Ok(_)) => {
+                    let _ = this.update(cx, |this, cx| {
+                        if this.connection == connection && this.company.mutation_generation == mutation_generation {
+                            this.company.busy = false;
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
+                _ => Err(PhotoFailure::Picker),
+            };
+            let task = runtime.spawn(async move {
+                let path = path?;
+                let (content_type, bytes) = tokio::task::spawn_blocking(move || read_photo(&path))
+                    .await
+                    .unwrap_or(Err(PrepareError::Unreadable))
+                    .map_err(PhotoFailure::Prepare)?;
+                let version = api.org_profile_avatar_put(content_type, &bytes).await.map_err(PhotoFailure::Server)?;
+                let shown = tokio::task::spawn_blocking(move || org_photo::decode_photo(&bytes)).await.ok().flatten();
+                Ok::<_, PhotoFailure>((version, shown))
+            });
+            let result = task.await.unwrap_or_else(|_| Err(PhotoFailure::Server(Failure::local("network_error"))));
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection || this.company.mutation_generation != mutation_generation {
+                    return;
+                }
+                this.company.busy = false;
+                match result {
+                    Ok((version, shown)) => {
+                        if let Some(image) = shown {
+                            org_photo::seed(&account, version, image, cx);
+                        }
+                        this.company_photo_changed(version, cx);
+                        this.company.action_ok = Some(tr_shared("company_photo_saved", &[]));
+                    }
+                    Err(failure) => this.company.action_error = Some(photo_failure_text(&failure)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn company_remove_photo(&mut self, cx: &mut Context<Self>) {
+        if self.company.busy {
+            return;
+        }
+        let Some(api) = self.api.clone() else { return };
+        self.company.busy = true;
+        self.company.action_error = None;
+        self.company.action_ok = None;
+        let connection = self.connection;
+        let mutation_generation = self.company.mutation_generation;
+        let task = self.runtime.spawn(async move { api.org_profile_avatar_delete().await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update(cx, |this, cx| {
+                if this.connection != connection || this.company.mutation_generation != mutation_generation {
+                    return;
+                }
+                this.company.busy = false;
+                match result {
+                    Ok(_) => {
+                        this.company_photo_changed(0, cx);
+                        this.company.action_ok = Some(tr_shared("company_photo_removed", &[]));
+                    }
+                    Err(error) => this.company.action_error = Some(org_failure_text(&error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// A foto própria passou a `version` (0 = removida): o perfil e a própria linha de cada empresa mudam aqui, e o
+    /// cabeçalho recebe as listas novas, sem reler a página.
+    fn company_photo_changed(&mut self, version: u64, cx: &mut Context<Self>) {
+        // Leitura em voo pode ter saído antes da foto nova: refeita, a resposta antiga cai pela geração.
+        if self.company.refreshing {
+            let keep_snapshot = matches!(self.company.read, CompanyRead::Ready(_));
+            self.load_company_inner(keep_snapshot, cx);
+        }
+        let server = self.active_key();
+        let CompanyRead::Ready(overview) = &mut self.company.read else { return };
+        overview.avatar_version = Some(version);
+        for member in overview.orgs.iter_mut().flat_map(|org| org.members.iter_mut()).filter(|m| m.is_self) {
+            member.avatar_version = version;
+        }
+        org_photo::seed_members(&server, &overview.orgs, cx);
+    }
+
+    fn company_generate_join_invite(&mut self, slug: String, permanent: bool, cx: &mut Context<Self>) {
         if self.company.busy {
             return;
         }
@@ -344,7 +483,8 @@ impl Hangar {
         let connection = self.connection;
         let mutation_generation = self.company.mutation_generation;
         let reload_slug = slug.clone();
-        let task = self.runtime.spawn(async move { api.org_create_join_invite(&slug, Some(20), Some(7)).await });
+        let (max_uses, ttl_days) = join_invite_limits(permanent);
+        let task = self.runtime.spawn(async move { api.org_create_join_invite(&slug, max_uses, ttl_days).await });
         cx.spawn(async move |this, cx| {
             let result = task.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
@@ -536,11 +676,73 @@ impl Hangar {
                     inputs.display_name.clone(),
                 );
 
+                // Foto: a miniatura pela rota de membro de qualquer empresa em que a pessoa está.
+                let photo_api = self.api.clone();
+                let photo_runtime = self.runtime.handle().clone();
+                let own_slug = self.company.selected_org().map(|o| o.slug.clone());
+                let own = Person {
+                    slug: own_slug.as_deref(),
+                    account: &overview.account,
+                    name: overview.display_name.as_deref(),
+                    avatar_url: overview.avatar_url.as_deref(),
+                    avatar_version: overview.avatar_version.unwrap_or(0),
+                };
+                let own_photo = photo_api.as_ref().and_then(|api| org_photo::photo(api, &photo_runtime, own, cx));
+                // Sem avatar_version o Connect não aceita foto: os botões somem.
+                let photo_supported = overview.avatar_version.is_some();
+                let has_thumbnail = overview.avatar_version.is_some_and(|v| v > 0);
+
                 // Perfil opcional do usuário na empresa
                 body = body.child(chrome::section_label(tr_shared("company_profile_title", &[]))).child(
                     settings_box()
                         .p_4()
                         .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .child(org_photo::person_photo(own_photo, own.shown_name(), 48.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_wrap()
+                                                .gap_2()
+                                                .when(photo_supported, |el| {
+                                                    el.child(
+                                                        popup::anchor(div(), crate::tour::anchors::COMPANY_PHOTO).child(
+                                                            Button::new("company-photo-upload")
+                                                                .outline()
+                                                                .small()
+                                                                .label(tr_shared("company_photo_upload", &[]))
+                                                                .disabled(busy)
+                                                                .on_click(cx.listener(|this, _, _, cx| this.company_pick_photo(cx))),
+                                                        ),
+                                                    )
+                                                })
+                                                .when(has_thumbnail, |el| {
+                                                    el.child(
+                                                        Button::new("company-photo-remove")
+                                                            .ghost()
+                                                            .small()
+                                                            .label(tr_shared("company_photo_remove", &[]))
+                                                            .disabled(busy)
+                                                            .on_click(cx.listener(|this, _, _, cx| this.company_remove_photo(cx))),
+                                                    )
+                                                }),
+                                        )
+                                        .when(photo_supported, |el| {
+                                            el.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("company_photo_hint", &[])))
+                                        }),
+                                ),
+                        )
                         .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("company_profile_hint", &[("account", &overview.account)])))
                         .child(
                             div()
@@ -599,6 +801,11 @@ impl Hangar {
                         let slug_for_leave = org.slug.clone();
                         let self_account = overview.account.clone();
                         let members_failed = org.members_error.clone();
+                        let member_photos: Vec<_> = org
+                            .members
+                            .iter()
+                            .map(|m| photo_api.as_ref().and_then(|api| org_photo::photo(api, &photo_runtime, Person::member(&org.slug, m), cx)))
+                            .collect();
                         let members_box = if let Some(err) = members_failed {
                             settings_box()
                                 .p_4()
@@ -634,12 +841,14 @@ impl Hangar {
                             let role_btn = if m.role == "admin" { "company_demote" } else { "company_promote" };
                             let slug_rm = org.slug.clone();
                             let acc_rm = m.account.clone();
+                            let photo = org_photo::person_photo(member_photos[i].clone(), Person::member(&org.slug, m).shown_name(), 28.);
                             div()
                                 .flex()
                                 .items_center()
                                 .gap_2()
                                 .py_1()
                                 .child(div().size(px(8.)).rounded_full().flex_shrink_0().bg(dot_color))
+                                .child(photo)
                                 .child(
                                     div()
                                         .flex_1()
@@ -700,6 +909,7 @@ impl Hangar {
 
                         if is_admin {
                             let slug_gen = org.slug.clone();
+                            let slug_gen_permanent = org.slug.clone();
                             let invites = if self.company.join_invites_slug.as_deref() == Some(org.slug.as_str()) {
                                 self.company.join_invites.clone()
                             } else {
@@ -717,14 +927,31 @@ impl Hangar {
                                         .gap_2()
                                         .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("company_invites_hint", &[])))
                                         .child(
-                                            Button::new("company-gen-invite")
-                                                .primary()
-                                                .small()
-                                                .label(tr_shared("company_invite_generate", &[]))
-                                                .disabled(busy)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.company_generate_join_invite(slug_gen.clone(), cx);
-                                                })),
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .flex_shrink_0()
+                                                .child(
+                                                    Button::new("company-gen-invite-permanent")
+                                                        .outline()
+                                                        .small()
+                                                        .label(tr_shared("company_invite_generate_permanent", &[]))
+                                                        .disabled(busy)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.company_generate_join_invite(slug_gen_permanent.clone(), true, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    Button::new("company-gen-invite")
+                                                        .primary()
+                                                        .small()
+                                                        .label(tr_shared("company_invite_generate", &[]))
+                                                        .disabled(busy)
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.company_generate_join_invite(slug_gen.clone(), false, cx);
+                                                        })),
+                                                ),
                                         ),
                                 );
                             if let Some(err) = self.company.join_invites_error.clone() {
@@ -741,10 +968,11 @@ impl Hangar {
                                     let id_rev = inv.id.clone();
                                     let slug_rev = org.slug.clone();
                                     let is_copied = copied.as_deref() == Some(inv.id.as_str());
+                                    // max_uses 0 é o código permanente: o expires_at dele (ano 9999) não é mostrado.
                                     let uses_text = if inv.max_uses > 0 {
                                         tr_shared("company_invite_uses", &[("used", &inv.uses.to_string()), ("max", &inv.max_uses.to_string())])
                                     } else {
-                                        tr_shared("company_invite_uses_unlimited", &[("used", &inv.uses.to_string())])
+                                        tr_shared("company_invite_permanent", &[("used", &inv.uses.to_string())])
                                     };
                                     div()
                                         .flex()
@@ -844,6 +1072,12 @@ mod tests {
         assert_eq!(slug_from_name("Promedico Saúde"), "promedico-sa-de");
         assert_eq!(slug_from_name("  Acme Corp 2026 "), "acme-corp-2026");
         assert_eq!(slug_from_name("---"), "");
+    }
+
+    #[test]
+    fn permanent_join_invite_sends_zero_uses_and_zero_days() {
+        assert_eq!(join_invite_limits(true), (Some(0), Some(0)));
+        assert_eq!(join_invite_limits(false), (Some(20), Some(7)));
     }
 
     #[test]

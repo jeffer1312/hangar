@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { PairLevel } from '@hangar/core';
@@ -11,8 +12,18 @@ import * as m from '@hangar/core/src/paraglide/messages';
 export const levelText = (level: PairLevel) => (level === 'full' ? m.pair_level_full() : m.pair_level_view());
 
 /** Selo do par no cabeçalho: o mesmo na conversa e na animação da novidade. */
-export function PairLevelChip({ owner, level }: { owner: string; level: PairLevel }) {
-  return <Chip tone="accent" icon="Link">{`${owner} · ${levelText(level)}`}</Chip>;
+export function PairLevelChip({ owner, level, photo }: { owner: string; level: PairLevel; photo?: ReactNode }) {
+  return <Chip tone="accent" icon="Link" leading={photo}>{`${owner} · ${levelText(level)}`}</Chip>;
+}
+
+/** Selo de várias pessoas da empresa no mesmo cabeçalho: as fotos lado a lado e quantas são. */
+export function PairPeopleChip({ photos, label }: { photos: ReactNode[]; label: string }) {
+  const faces = (
+    <View style={styles.faces}>
+      {photos.map((photo, i) => <View key={i} style={i > 0 ? styles.faceOverlap : null}>{photo}</View>)}
+    </View>
+  );
+  return <Chip tone="accent" leading={faces}>{label}</Chip>;
 }
 
 /** Cartão do pedido de acesso completo: o mesmo acima da caixa de texto e na animação da novidade. */
@@ -53,6 +64,8 @@ export function PairButton({ label, onPress, disabled, primary = false, busy = f
 
 const styles = StyleSheet.create((theme) => ({
   hint: { fontSize: theme.base.text.xs },
+  faces: { flexDirection: 'row', alignItems: 'center' },
+  faceOverlap: { marginLeft: -4 },
   card: { marginHorizontal: theme.base.space[2], marginBottom: theme.base.space[2], borderWidth: 1, borderRadius: theme.base.radius.md, padding: theme.base.space[3], gap: theme.base.space[2] },
   cardHead: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.base.space[2] },
   cardTitle: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },

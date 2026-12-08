@@ -31,6 +31,7 @@ mod connect_remove_computer;
 mod connect_sign_in;
 mod company_connect;
 mod company_invites_bar;
+mod company_photos;
 mod pair_access_level;
 mod webhooks_connect;
 mod conversation_gallery;
@@ -193,6 +194,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "saude-outras-maquinas" => Some(health_machines::render),
         "empresa-connect" => Some(company_connect::render),
         "company-invites-bar" => Some(company_invites_bar::render),
+        "fotos-da-empresa" => Some(company_photos::render),
         "pair-access-level" => Some(pair_access_level::render),
         "antes-e-depois-da-tela" => Some(visual_screens::render),
         "dispensar-cartao-visual" => Some(visual_card_dismiss::render),
