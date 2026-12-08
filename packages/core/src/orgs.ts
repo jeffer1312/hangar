@@ -211,7 +211,7 @@ export function orgThumbnailUri(
     },
     (cause: unknown) => {
       const { status, code } = (cause ?? {}) as { status?: unknown; code?: unknown };
-      console.warn('org thumbnail: fetch failed', status ?? 'no status', code ?? '');
+      console.warn('org thumbnail: fetch failed', status, code);
       return null;
     },
   ).then((uri) => {
