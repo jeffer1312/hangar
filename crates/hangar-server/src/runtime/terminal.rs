@@ -618,7 +618,7 @@ impl Executor {
                         if !self.starting.is_empty() {
                             if self.conversation_pending().await {continue;}
                             while let Some(Message::Command {id,kind,payload,response})=self.starting.pop_front() {
-                                let result=self.execute(&id,&kind,payload,None,false).await;
+                                let result=self.execute(&id,&kind,payload,None,false,false).await;
                                 let _=response.send(result);
                             }
                         }
@@ -678,7 +678,7 @@ impl Executor {
                         // Fora do `execute`: o Orientar entrega pela drenagem, que já chama o `execute`.
                         else if kind=="steer_entry" {self.steer_entry(&id,&payload).await}
                         else if kind=="steer_first" {self.steer_first(&id).await}
-                        else {self.execute(&id,&kind,payload,None,false).await};
+                        else {self.execute(&id,&kind,payload,None,false,false).await};
                     let _=response.send(result);},
                 Some(Message::Queue {id,action,response})=>{
                     let retry_batch=matches!(&action,Action::Append {delivered:false,..}|Action::Edit {..}|Action::Cancel {..}|Action::Remove {..});
@@ -1133,7 +1133,7 @@ impl Executor {
     }
 
     /// `steer`: o "Orientar" de uma entrada, que passa pelo turno em curso em vez de esperar o Claude parar.
-    async fn execute(&mut self,id:&str,kind:&str,mut payload:Value,entry:Option<String>,steer:bool)->Result<RuntimeReply,RuntimeError> {
+    async fn execute(&mut self,id:&str,kind:&str,mut payload:Value,entry:Option<String>,steer:bool,native_only:bool)->Result<RuntimeReply,RuntimeError> {
         if !valid_operation_id(id) {return Err(error("operation_id"));}
         // Texto colado no Windows chega com `\r\n`; o `\r` é controle e o Claude Code só entende `\n`. Outro controle
         // colado (um NUL invisível) sai do texto: recusar travava o envio sem a pessoa ver o que apagar.
@@ -1280,7 +1280,6 @@ impl Executor {
         if fresh && conversation && current && ok.is_some() && !busy && state.pending_ahead(self.target.created) {
             return self.defer(id,json!({"code":"queue_ahead","queued":true,"cleanup":"not_needed"})).await;
         }
-        let native_only=payload["native_only"]==true;
         let mut result=if !current {reply(id,Disposition::Deferred,json!({"code":"terminal_facts","cleanup":"not_needed"}))}
             else if held {reply(id,Disposition::Deferred,json!({"code":"terminal_turn_hold","queued":true,"cleanup":"not_needed"}))}
             else if prompt && !slash && !ok.is_some_and(|f|(!native_only && f.ready && !f.open_question) || f.native.is_some() || (!native_only && input::plugin_user_deliverable(f,text))) {reply(id,Disposition::Deferred,json!({"queued":true,"cleanup":"not_needed"}))}
@@ -1720,8 +1719,7 @@ impl Executor {
         let mut payload=json!({"text":row["text"],"pre_transcript":row["pre_transcript"]==true});
         // Só a escolhida a dedo leva a marca; o lote é fila comum.
         if directed && row["conversation"]==true {payload["conversation"]=json!(true);}
-        if native_only {payload["native_only"]=json!(true);}
-        let outcome=self.execute(&attempt,"input",payload,Some(row_id),steer).await?;
+        let outcome=self.execute(&attempt,"input",payload,Some(row_id),steer,native_only).await?;
         if directed && self.batch_blocked {self.batch_blocked=false;self.publish().await?;}
         Ok(json!({"drained":1,"reply":outcome}))
     }
@@ -1897,7 +1895,7 @@ impl Executor {
         }
         let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
         let Some(first)=super::queue::waiting_ids(&state,self.target.created).into_iter().next() else {
-            return self.execute(id,"steer",json!({}),None,false).await;
+            return self.execute(id,"steer",json!({}),None,false,false).await;
         };
         let mut answer=self.steer_entry(id,&json!({"entry_id":first})).await?;
         answer.payload["entry_id"]=json!(first);
