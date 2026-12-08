@@ -21,6 +21,7 @@ import { LiveVoiceChatButton } from '../src/features/voice/LiveVoiceChatButton';
 import { HealthIcon } from '../src/features/status/HealthIcon';
 import { CompanyInvitesButton } from '../src/features/company/CompanyInvitesBanner';
 import { useTourAnchor } from '../src/features/tour/TourAnchor';
+import { reportTourAction } from '../src/features/tour/anchors';
 import { useServers } from '../src/stores/servers';
 import { useSessions } from '../src/stores/sessions';
 import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
@@ -112,22 +113,28 @@ export default function Index() {
   );
 }
 
-// Custos, Revisões, Servidores e as linhas da lista: com nome no menu do sistema, a engrenagem fica sempre à vista.
-// A dica do tour das linhas aponta para este botão.
+// Custos, Revisões, Servidores, as linhas da lista e os tours: com nome no menu do sistema, a engrenagem fica sempre à vista.
+// A dica do tour das linhas e o passo dos tours apontam para este botão.
 function MoreMenu({ onServers }: { onServers: () => void }) {
   const router = useRouter();
   const { theme } = useUnistyles();
   const anchor = useTourAnchor('row-layout');
+  const more = useTourAnchor('home-more');
   const actions = [
     { id: 'costs', title: m.nav_custos(), image: Platform.select({ ios: 'dollarsign.circle' }) },
     { id: 'reviews', title: m.native_review_title(), image: Platform.select({ ios: 'arrow.triangle.pull' }) },
     { id: 'servers', title: m.maquinas_titulo(), image: Platform.select({ ios: 'server.rack' }) },
     { id: 'row-layout', title: m.native_settings_row_layout_open(), image: Platform.select({ ios: 'list.bullet.rectangle' }) },
+    { id: 'tours', title: m.native_tours_button(), image: Platform.select({ ios: 'questionmark.circle' }) },
   ];
   // O id de cada ação é a rota dela; Servidores abre a folha.
-  const onPressAction = ({ nativeEvent }: NativeActionEvent) =>
-    nativeEvent.event === 'servers' ? onServers() : router.push(`/${nativeEvent.event}` as never);
+  const onPressAction = ({ nativeEvent }: NativeActionEvent) => {
+    if (nativeEvent.event === 'tours') reportTourAction('tours');
+    if (nativeEvent.event === 'servers') onServers();
+    else router.push(`/${nativeEvent.event}` as never);
+  };
   return (
+    <View ref={more.ref} onLayout={more.onLayout} collapsable={false}>
     <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
       <MenuView actions={actions} onPressAction={onPressAction}>
         {/* O Pressable do React Native, sem onPress, como nos outros menus: o leitor de tela abre o menu por ele. */}
@@ -135,6 +142,7 @@ function MoreMenu({ onServers }: { onServers: () => void }) {
           <Icon name="Ellipsis" size={20} color={theme.tokens.text.secondary} />
         </NativePressable>
       </MenuView>
+    </View>
     </View>
   );
 }

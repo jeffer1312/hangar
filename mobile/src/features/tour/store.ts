@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import {
-  errorClass, mergeTourProgress, mobileTourOutcome, planMobileTour, registrarDiag, runAction, runChoice, runDropStep, sameTourProgress, seenTip, seenTour,
-  startTourRun, tipsSwitch, tourProgressFor, type Server, type TourChoice, type TourHomeMode, type TourProgress, type TourRun, type TourStep,
+  errorClass, mergeTourProgress, mobileAreaSteps, overviewRun, planMobileTour, registrarDiag, runAction, runChoice, runDropStep, sameTourProgress, seenTip, seenTour,
+  startTourRun, tipsSwitch, tourProgressFor, type MobileTourArea, type Server, type TourChoice, type TourHomeMode, type TourProgress, type TourRun, type TourStep,
 } from '@hangar/core';
 import { prefs } from '../../stores/prefs';
 import { ownServers, useServers } from '../../stores/servers';
@@ -33,10 +33,12 @@ interface TourState {
   replay: boolean;
   run: TourRun | null;
   tips: TourStep[];
+  /** O último "Entendi" de dica, em ms: a próxima espera `MOBILE_TIP_GAP_MS`. */
+  tipOkAt: number | null;
 }
 
 export const useTour = create<TourState>(() => ({
-  progress: loadLocal(), synced: false, planned: false, replay: false, run: null, tips: [],
+  progress: loadLocal(), synced: false, planned: false, replay: false, run: null, tips: [], tipOkAt: null,
 }));
 
 const servers = (): Server[] => ownServers(useServers.getState().servers).filter((s) => !s.disabled && s.baseUrl !== DEMO_BASE_URL);
@@ -104,21 +106,21 @@ async function syncRound(): Promise<void> {
  * nem dica; tudo espera ele chegar. O tour já visto (ou pulado) só deixa as dicas.
  */
 export function planTour(sessions: number, home: TourHomeMode = 'sessions') {
-  const { progress, planned, synced, replay } = useTour.getState();
+  const { progress, planned, synced, replay, run: current } = useTour.getState();
   if (planned) return;
   const { steps, tips } = planMobileTour(sessions, home);
   // Sem o visto dos servidores, nem dica: quem já a viu ou desligou noutro aparelho a veria de novo.
   if (!synced && !replay) return;
-  const run = replay || mobileTourOutcome(progress) === null ? startTourRun(steps) : null;
+  // Tour de área pedido antes do primeiro plano segue na tela.
+  const run = current && current.which !== 'overview' && current.index !== null ? current : overviewRun(steps, progress, replay);
   useTour.setState({ planned: true, replay: false, run, tips });
 }
 
 function settle(next: { run: TourRun; outcome: TourProgress['tour'] }) {
   useTour.setState({ run: next.run });
-  if (next.outcome) {
-    record(seenTour(next.outcome));
-    if (next.outcome === 'done') haptic.success();
-  }
+  if (next.outcome === 'done') haptic.success();
+  // Só a visão geral grava o visto; o tour de área pode ser repetido quantas vezes a pessoa quiser.
+  if (next.outcome && next.run.which === 'overview') record(seenTour(next.outcome));
 }
 
 /** A pessoa fez a ação de um passo (segurou a sessão, tocou na busca…): só o passo na tela anda. */
@@ -139,8 +141,8 @@ export function dropStalledStep() {
   const { run, tips } = useTour.getState();
   if (!run) return;
   const { tip, ...next } = runDropStep(run, new Set(useAnchors.getState().onScreen));
-  if (!tip) return;
-  if (!tips.some((t) => t.id === tip.id)) useTour.setState({ tips: [tip, ...tips] });
+  if (next.run === run) return;
+  if (tip && !tips.some((t) => t.id === tip.id)) useTour.setState({ tips: [tip, ...tips] });
   settle(next);
 }
 
@@ -149,9 +151,17 @@ export function tourChoice(choice: TourChoice) {
   if (run) settle(runChoice(run, choice));
 }
 
-export function tipSeen(id: string) { record(seenTip(id)); }
+export function tipSeen(id: string) {
+  useTour.setState({ tipOkAt: Date.now() });
+  record(seenTip(id));
+}
 
 export function setTipsOff(on: boolean) { record(tipsSwitch(on)); }
+
+/** Um tour de área, pedido na folha Tours: mostra os passos que cabem agora e não grava nada. */
+export function startAreaTour(which: MobileTourArea, sessions: number, home: TourHomeMode) {
+  useTour.setState({ run: startTourRun(mobileAreaSteps(which, sessions, home), which) });
+}
 
 /** "Ver o tour de novo": a próxima tela com lista planeja outra volta; o visto não volta atrás. */
 export function replayTour() { useTour.setState({ planned: false, replay: true, run: null }); }

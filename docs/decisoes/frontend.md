@@ -1565,8 +1565,14 @@ Shift+Tab só no Claude e no Codex). Decidido com o dono sobre um mock em cima d
   principal usa a cor "sobre o destaque" do tema: branco sumia no destaque lavanda.
 - **Atalho do texto sai do teclado configurado**: `{key_<comando>}`, `{hold}` e `{secondary}` nas
   mensagens, preenchidos por `Keyboard::tour_keys` na hora de desenhar.
-- Pendente: o Expo ainda tem o tour antigo de 6 passos; levar visão geral, Voltar e menu ao celular
-  pede um mock sobre o print do celular.
+- **No Expo, as mesmas regras, com os tours no ⋯ da lista** (mock sobre o print do celular aprovado
+  no mesmo dia). O topo do celular não tem lugar para outro botão: o item Tours do ⋯ abre uma folha
+  com Visão geral, Lista de sessões e Conversa (sem Atalhos, que são de teclado) e o "Mostrar dicas";
+  sem sessão, os dois de área ficam apagados com o motivo. O tour da Conversa abre a conversa mais
+  recente. A visão geral tem 4 paradas (nova conversa, sessões, busca e o ⋯), a versão vai em
+  `mobile-tour-version:N`, e quem viu o tour antigo recebe só a parada do ⋯, com "Novo no tour" e um
+  "Entendi". O balão ganhou Voltar e perdeu o "Ver depois"; as dicas esperam 2 min depois de um
+  "Entendi" (`MOBILE_TIP_GAP_MS`). "Ver o tour de novo", em Configurações › Sobre, abre a mesma folha.
 
 ## Mudança numa lista de sessões vale para todas (31/10/2026)
 
