@@ -254,8 +254,14 @@ impl Hangar {
 
     pub(super) fn popup_open(&self) -> bool { self.floating().is_some() }
 
+    /// As peças de dentro do painel suspenso aberto que podem ter balão de dica; `None` sem painel aberto.
+    pub(super) fn popup_tip_anchors(&self) -> Option<&'static [&'static str]> {
+        self.floating().map(|floating| match floating { Floating::Health => crate::tour::anchors::HEALTH_POPOVER, _ => &[] })
+    }
+
     /// Fecha o painel aberto sobre o compositor; diz se havia um.
     pub(super) fn close_popups(&mut self) -> bool {
+        if self.popup_open() { self.popup_tip_closed(); }
         let folders = self.new_chat_folders.replace(None).is_some();
         let picker = self.pair_access.close();
         let open = folders || self.controls_open() || self.command_panel || self.recent.is_some() || self.accounts.card || self.context_card

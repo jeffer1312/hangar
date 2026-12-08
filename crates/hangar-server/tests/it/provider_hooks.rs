@@ -1730,7 +1730,12 @@ fn provider_hooks_agy_statusline_records_the_quota_and_prints_nothing() {
     let payload = include_bytes!("../../../hangar-antigravity/tests/fixtures/agy-statusline.json");
     let data = root.path().join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&data).unwrap();
-    let result = run(root.path(), "agy-statusline", payload, &[]);
+    // O agy aberto fora do Hangar entra pelo chaveiro, talvez noutra conta Google: a cota dele não é gravada.
+    let outside = run(root.path(), "agy-statusline", payload, &[]);
+    assert!(outside.status.success() && outside.stdout.is_empty());
+    assert!(!data.join("hangar-quota.json").exists(), "agy sem o login em arquivo não grava a cota da conta");
+    let hangar = [("SSH_CONNECTION", hangar_antigravity::env::SEPARATE_LOGIN)];
+    let result = run(root.path(), "agy-statusline", payload, &hangar);
     assert!(result.status.success());
     assert!(result.stdout.is_empty(), "sem saída, a barra padrão do agy segue sozinha");
     let saved = hangar_antigravity::quota::read(&data.join("hangar-quota.json")).unwrap().expect("cota gravada");
@@ -1739,7 +1744,7 @@ fn provider_hooks_agy_statusline_records_the_quota_and_prints_nothing() {
     let extra = root.path().join(".antigravity-trabalho");
     std::fs::create_dir_all(extra.join("antigravity-cli")).unwrap();
     std::fs::remove_file(data.join("hangar-quota.json")).unwrap();
-    let result = run(root.path(), "agy-statusline", payload, &[("GEMINI_HOME", extra.to_str().unwrap())]);
+    let result = run(root.path(), "agy-statusline", payload, &[hangar[0], ("GEMINI_HOME", extra.to_str().unwrap())]);
     assert!(result.status.success());
     assert!(hangar_antigravity::quota::read(&data.join("hangar-quota.json")).unwrap().is_some());
     assert!(!extra.join("antigravity-cli/hangar-quota.json").exists());

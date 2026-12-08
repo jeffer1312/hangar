@@ -331,6 +331,9 @@ fn agy_statusline(host: &dyn Host, input: Result<&[u8], &'static str>) -> ExitCo
             ) {
                 log_failure(host, "agy_statusline_error.log", code);
             }
+            // Só o `agy` aberto pelo Hangar guarda o login no arquivo da conta; outro `agy` entra pelo chaveiro, talvez
+            // noutra conta Google, e a cota dele não é a desta conta.
+            if std::env::var("SSH_CONNECTION").ok().as_deref() != Some(hangar_antigravity::env::SEPARATE_LOGIN) { return Ok(false); }
             hangar_antigravity::quota::record(&value, &account.quota_path(&home), now.as_secs_f64())
                 .map_err(|error| format!("quota_write_failed:{:?}", error.kind()))
         });

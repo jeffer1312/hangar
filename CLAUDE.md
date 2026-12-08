@@ -1167,7 +1167,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   8766). A política tenta primeiro outra conta com folga no mesmo harness e, sem ela (com
   `allow_cross_harness` ligado), segue a ordem configurável (padrão `Claude → Antigravity → Codex →
   Kimi`), transferindo na mesma sessão com dossiê sem ferramentas e consultando a cota do Antigravity
-  sob demanda via `refresh_agy_on_request(false)` antes de decidir. Login recusado
+  da conta padrão sob demanda via `refresh_agy_accounts` antes de decidir. Login recusado
   segue o mesmo vigia: com login no disco reabre uma vez na mesma conta; recusou de novo ou o login
   sumiu, vai à conta logada de mais folga; sem nenhuma, avisa `limit_switch_login_lost`. Não há lançador
   Python. Decisões e medições em

@@ -82,6 +82,31 @@ fn answer(success: bool, text: &str) -> Option<bool> {
     (success && text.lines().any(|l| l.contains('\t'))).then_some(true)
 }
 
+/// O e-mail com que o `agy` da conta entrou, pelo log que ele mesmo grava (`authenticated successfully as …`) no
+/// `agy` sem `acp` aberto por último na pasta: é o do `agy models` que confere o login. Só o log, nunca o token.
+pub fn signed_email(account: &Account, home: &Path) -> Option<String> {
+    use std::io::Read;
+    const MARK: &str = "authenticated successfully as ";
+    const HEAD: u64 = 512 * 1024;
+    // O nome traz a hora em que o `agy` abriu: uma sessão longa segue escrevendo no log dela, que fica com a data
+    // de alteração mais nova sem ser a conferência de agora.
+    // Entrada ilegível deixa a lista incompleta, e o mais novo dela podia ser um log antigo: sem e-mail.
+    let mut newest = None;
+    for entry in std::fs::read_dir(account.data_dir(home).join("log")).ok()? {
+        let path = entry.ok()?.path();
+        let cli = path.file_name().and_then(|n| n.to_str()).is_some_and(|name| name.starts_with("cli-") && name.ends_with(".log"));
+        if cli && path.is_file() && newest.as_ref().is_none_or(|best| path > *best) { newest = Some(path); }
+    }
+    let newest = newest?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(newest).ok()?.take(HEAD).read_to_end(&mut bytes).ok()?;
+    String::from_utf8_lossy(&bytes).lines().rev().find_map(|line| {
+        let email = line.split_once(MARK)?.1.split_whitespace().next()?;
+        let valid = email.contains('@') && email.chars().all(|c| c.is_ascii_alphanumeric() || "@._%+-".contains(c));
+        valid.then(|| email.to_owned())
+    })
+}
+
 /// Os Termos do Google aceitos nesta pasta (cache/onboarding.json). Pasta nova abre a tela de aceite na
 /// primeira sessão com terminal; quem aceita é a pessoa, nunca o Hangar.
 pub fn onboarding_complete(account: &Account, home: &Path) -> bool {
@@ -126,6 +151,33 @@ pub fn logout(program: &Path, cwd: &Path, account: &Account, env: &ProcessEnv, l
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_signed_email_comes_from_the_newest_cli_log_of_the_account() {
+        let home = tempfile::tempdir().unwrap();
+        let account = Account::extra(home.path().join(".antigravity-x"));
+        let log = account.data_dir(home.path()).join("log");
+        std::fs::create_dir_all(&log).unwrap();
+        assert_eq!(signed_email(&account, home.path()), None, "sem log não há e-mail");
+        let line = |email: &str| format!("I1204 19:24:34.190579 1 server_oauth.go:226] OAuth: authenticated successfully as {email}\n");
+        let put = |name: &str, text: &str, secs: u64| {
+            let path = log.join(name);
+            std::fs::write(&path, text).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        };
+        put("cli-20261204_190000.log", &line("antiga@example.com"), 1_000);
+        put("cli-20261204_200000.log", &format!("começo\n{}", line("nova@example.com")), 2_000);
+        put("acp-server-20261204_210000-1.log", &line("sessao@example.com"), 3_000);
+        assert_eq!(signed_email(&account, home.path()).as_deref(), Some("nova@example.com"));
+        put("cli-20261204_190000.log", &line("antiga@example.com"), 5_000);
+        assert_eq!(signed_email(&account, home.path()).as_deref(), Some("nova@example.com"),
+            "a sessão longa que segue escrevendo no log antigo não vence a conferência aberta depois");
+        std::fs::write(log.join("cli-20261204_210000.log"), [line("nova@example.com").as_bytes(), &[0xff, 0xfe]].concat()).unwrap();
+        assert_eq!(signed_email(&account, home.path()).as_deref(), Some("nova@example.com"), "byte fora do UTF-8 não apaga o e-mail");
+        put("cli-20261204_220000.log", "You are not logged into Antigravity.\n", 4_000);
+        assert_eq!(signed_email(&account, home.path()), None, "o log mais novo sem login não herda o e-mail de antes");
+    }
 
     #[test]
     fn the_models_answer_says_if_there_is_a_login() {

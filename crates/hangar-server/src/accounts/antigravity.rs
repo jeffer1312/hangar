@@ -104,7 +104,8 @@ impl TermsAttempts {
 }
 
 /// O agy models leva ~1 s: a lista guarda a resposta por conta.
-static SIGNED: LazyLock<Mutex<HashMap<PathBuf, (Instant, Option<bool>)>>> = LazyLock::new(Default::default);
+/// Login de cada pasta com o e-mail do log, que só muda quando a conferência roda de novo.
+static SIGNED: LazyLock<Mutex<HashMap<PathBuf, (Instant, Option<bool>, Option<String>)>>> = LazyLock::new(Default::default);
 
 fn fail(status: u16, code: &'static str, message: &str) -> Response {
     error(AccountError::new(status, code, message, json!({})))
@@ -195,20 +196,19 @@ async fn list(state: &crate::routes::AppState, home: &Path) -> Response {
     let checks = accounts.iter().map(|account| {
         let (account, home, program, keys) = (account.clone(), home.to_owned(), program.clone(), base_keys.clone());
         tokio::task::spawn_blocking(move || {
-            let signed = program.as_deref().and_then(|program| signed_in(program, &home, &account, keys));
-            let in_use = in_use(&account);
-            (account, signed, in_use)
+            let (signed, email) = program.as_deref().map_or((None, None), |program| signed_in(program, &home, &account, keys));
+            (signed, email, in_use(&account))
         })
     });
     let mut rows = Vec::new();
     let results = futures_util::future::join_all(checks).await;
     for (account, check) in accounts.iter().zip(results) {
         // Conferência que caiu não tira a conta da lista: ela segue com o login desconhecido.
-        let (signed, in_use) = match check {
-            Ok((_, signed, in_use)) => (signed, in_use),
+        let (signed, email, in_use) = match check {
+            Ok(check) => check,
             Err(error) => {
                 tracing::warn!(code = "agy_account_check_failed", error = &error as &dyn std::error::Error, "conferência da conta do Antigravity caiu");
-                (None, false)
+                (None, None, false)
             }
         };
         rows.push(json!({
@@ -217,6 +217,7 @@ async fn list(state: &crate::routes::AppState, home: &Path) -> Response {
             "pasta": account.gemini_dir(home).to_string_lossy(),
             "credencial": format!("antigravity:{}", super::catalog::resolved(&account.gemini_dir(home)).to_string_lossy()),
             "logado": signed,
+            "email": email,
             "termos_aceitos": probe::onboarding_complete(&account, home),
             "em_uso": in_use,
         }));
@@ -224,17 +225,17 @@ async fn list(state: &crate::routes::AppState, home: &Path) -> Response {
     Json(json!({"instalado": program.is_some(), "contas": rows})).into_response()
 }
 
-/// "logado" com cache curto. Falha ou prazo estourado vira desconhecido (null), nunca "não logado".
-fn signed_in(program: &Path, home: &Path, account: &Account, keys: Vec<String>) -> Option<bool> {
+/// "logado" e o e-mail com cache curto. Falha ou prazo estourado vira desconhecido (null), nunca "não logado".
+fn signed_in(program: &Path, home: &Path, account: &Account, keys: Vec<String>) -> (Option<bool>, Option<String>) {
     let dir = account.gemini_dir(home);
-    if let Some((at, value)) = SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&dir).copied() && at.elapsed() < signed_ttl(value) {
-        return value;
+    if let Some((at, value, email)) = SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&dir).cloned() && at.elapsed() < signed_ttl(value) {
+        return (value, email);
     }
     let env = match hangar_antigravity::env::cli_env(account, home, keys) {
         Ok(env) => env,
         Err(error) => {
             tracing::warn!(code = "agy_cli_home_failed", error = &error as &dyn std::error::Error, "HOME da conta adicional do Antigravity não preparado");
-            return None;
+            return (None, None);
         }
     };
     let value = match probe::signed_in(program, home, &env, PROBE_LIMIT) {
@@ -242,23 +243,24 @@ fn signed_in(program: &Path, home: &Path, account: &Account, keys: Vec<String>) 
         // Erro de execução não entra no cache: a próxima leitura tenta de novo.
         Err(error) => {
             tracing::warn!(code = "agy_signed_probe_failed", error = &error as &dyn std::error::Error, "agy models não rodou para conferir o login");
-            return None;
+            return (None, None);
         }
     };
-    SIGNED.lock().unwrap_or_else(|e| e.into_inner()).insert(dir, (Instant::now(), value));
-    value
+    let email = (value == Some(true)).then(|| probe::signed_email(account, home)).flatten();
+    SIGNED.lock().unwrap_or_else(|e| e.into_inner()).insert(dir, (Instant::now(), value, email.clone()));
+    (value, email)
 }
 
 /// Só o que a tela de contas já guardou: a lista de credenciais não roda o agy.
 pub(crate) fn cached_signed(account: &Account, home: &Path) -> Option<bool> {
-    SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&account.gemini_dir(home)).and_then(|(at, value)| (at.elapsed() < signed_ttl(*value)).then_some(*value)).flatten()
+    SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&account.gemini_dir(home)).and_then(|(at, value, _)| (at.elapsed() < signed_ttl(*value)).then_some(*value)).flatten()
 }
 
 /// Consulta o login do Antigravity (reaproveitando o cache curto `SIGNED` de 60s/5s).
 pub(crate) fn probe_signed(env: &crate::accounts::environment::AccountEnvironment, account: &Account) -> Option<bool> {
     let program = crate::cli_probe::resolve_program("agy", env)?;
     let keys: Vec<String> = env.base.keys().cloned().collect();
-    signed_in(&program, &env.home, account, keys)
+    signed_in(&program, &env.home, account, keys).0
 }
 
 /// Nome da conta nas listas: "Google (padrão)" ou o nome da pasta adicional.
@@ -782,7 +784,8 @@ mod tests {
             let options = fake.world(|w| w.sessions[&name].clone());
             assert_eq!((options["@cp_hidden"].as_str(), options["@cp_login_owner"].as_str()), ("1", OWNER));
             let typed = fake.world(|w| w.typed.clone());
-            assert!(typed.len() == 1 && typed[0].starts_with("env -u ") && typed[0].contains("-u SSH_CONNECTION") && typed[0].ends_with(" agy"), "{typed:?}");
+            assert!(created.contains(&format!("SSH_CONNECTION={}", hangar_antigravity::env::SEPARATE_LOGIN)), "{created:?}");
+            assert!(typed.len() == 1 && typed[0].starts_with("env -u ") && !typed[0].contains("-u SSH_CONNECTION") && typed[0].ends_with(" agy"), "{typed:?}");
             assert_eq!(fake.world(|w| w.keys.clone()), ["Enter"], "só a tela de cores ganha tecla antes da pessoa");
         }
 
