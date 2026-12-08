@@ -186,3 +186,59 @@ fn saved_agy_manual_comes_back_when_the_server_mode_arrives_headless(cx: &mut Te
         assert_eq!(dialog.permission, "", "com terminal o manual sai");
     }));
 }
+
+fn pair_dialog(cx: &mut TestAppContext) -> (Entity<NewSession>, &mut VisualTestContext) {
+    cx.update(gpui_kit::init);
+    let cx = cx.add_empty_window();
+    let dialog = cx.update(|window, cx| cx.new(|cx| NewSession::for_pair_accept(Link {
+        api: Api::new("http://127.0.0.1:1", "fixture-owner").unwrap(),
+        runtime: Arc::new(Runtime::new().unwrap()), tx: async_channel::unbounded().0,
+        connection: 1, servers: Vec::new(), servers_rev: 0,
+    }, window, cx)));
+    (dialog, cx)
+}
+
+/// O aceite de par manda o mesmo pedido da nova conversa; sem pasta escolhida o `cwd` fica de fora e o servidor usa a
+/// pasta pessoal, como antes.
+#[::gpui::test]
+fn pair_body_sends_the_chosen_folder_and_leaves_cwd_out_without_one(cx: &mut TestAppContext) {
+    let (view, cx) = pair_dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+        let body = dialog.pair_body("revisao-api", cx);
+        assert_eq!(body["name"], json!("revisao-api"));
+        assert_eq!(body["provider"], json!("claude"));
+        assert!(body.get("cwd").is_none());
+        dialog.picked = Some("/r/app".into());
+        assert_eq!(dialog.pair_body("revisao-api", cx)["cwd"], json!("/r/app"));
+        dialog.picked = Some(NO_PROJECT_CWD.into());
+        assert!(dialog.pair_body("revisao-api", cx).get("cwd").is_none());
+    }));
+}
+
+/// A sessão do aceite nasce na máquina da caixa da Empresa: trocar de máquina não vale ali.
+#[::gpui::test]
+fn pair_session_keeps_the_inbox_machine(cx: &mut TestAppContext) {
+    let (view, cx) = pair_dialog(cx);
+    cx.update(|window, cx| view.update(cx, |dialog, cx| {
+        dialog.servers.set(Ok(vec![ServerChoice { key: "other".into(), label: "Outra máquina".into(),
+            address: "http://127.0.0.1:2".into(), token: "fixture-owner".into(), offline: false, id: "other".into() }]));
+        let before = dialog.link.api.identity();
+        dialog.pick_machine("other".into(), window, cx);
+        assert_eq!(dialog.link.api.identity(), before);
+    }));
+}
+
+/// Worktree nova sem branch digitada no aceite: a branch é o nome do aceite normalizado, válido para o Git, e é a mesma
+/// que a validação confere.
+#[::gpui::test]
+fn pair_new_worktree_branch_is_the_accept_name_normalized(cx: &mut TestAppContext) {
+    let (view, cx) = pair_dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+        dialog.picked = Some("/r/app".into());
+        dialog.new_branch = true;
+        dialog.set_pair_name("Revisão API".into(), cx);
+        assert_eq!(dialog.pair_body("Revisão API", cx)["branch"], json!("Revisao-API"));
+        assert_eq!(dialog.wanted_branch(cx), "Revisao-API");
+        assert_eq!(dialog.pair_body("***", cx)["branch"], json!("sessao"));
+    }));
+}

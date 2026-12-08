@@ -8,7 +8,8 @@ use super::share::{level_choice, level_label};
 use super::*;
 use crate::api::PairLevel;
 use super::org_photo::{self, Person};
-use crate::api::orgs::{AcceptPairNewSession, AcceptPairOutcome, OrgInvitesInbox, OrgSessionInvite, org_failure_text};
+use super::create::NewSession;
+use crate::api::orgs::{AcceptPairOutcome, OrgInvitesInbox, OrgSessionInvite, org_failure_text};
 
 const POLL_EVERY: Duration = Duration::from_secs(20);
 
@@ -131,7 +132,8 @@ struct PairRespondState {
     chosen: Option<usize>,
     level: PairLevel,
     new_name: Entity<InputState>,
-    new_cwd: Entity<InputState>,
+    /// As escolhas da sessão nova (pasta, agente, conta, modo), lidas da máquina da caixa só quando o modo é escolhido.
+    new_session: Option<(Entity<NewSession>, [Subscription; 2])>,
 }
 
 struct CompanyInboxDialog {
@@ -596,7 +598,6 @@ impl CompanyInboxDialog {
         let mode = if self.sessions.is_empty() { PairMode::NewSession } else { PairMode::Existing };
         let chosen = (!self.sessions.is_empty()).then_some(0);
         let new_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("company_inbox_new_name_placeholder", &[])));
-        let new_cwd = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("company_inbox_new_cwd_placeholder", &[])));
         self.error = None;
         self.responding = Some(PairRespondState {
             invite,
@@ -604,9 +605,43 @@ impl CompanyInboxDialog {
             chosen,
             level: PairLevel::View,
             new_name,
-            new_cwd,
+            new_session: None,
         });
+        if mode == PairMode::NewSession { self.ensure_new_session(window, cx); }
         cx.notify();
+    }
+
+    /// A sessão nova nasce na máquina da caixa: as escolhas leem as listas dela, uma vez por resposta.
+    fn ensure_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.responding.as_ref().is_none_or(|r| r.new_session.is_some()) { return; }
+        let api = self.inbox_api.clone();
+        // Depois do efeito atual: quem abriu a resposta pode estar dentro de uma atualização da janela.
+        cx.defer_in(window, move |this, window, cx| {
+            if this.responding.as_ref().is_none_or(|r| r.new_session.is_some()) { return; }
+            let Ok(view) = this.hangar.update(cx, |h, cx| h.pair_new_session(api, window, cx)) else { return };
+            this.attach_new_session(view, cx);
+        });
+    }
+
+    fn attach_new_session(&mut self, view: Entity<NewSession>, cx: &mut Context<Self>) {
+        let Some(r) = self.responding.as_mut() else { return };
+        let observed = cx.observe(&view, |_, _, cx| cx.notify());
+        // A branch automática da worktree nova sai do nome do aceite: a validação e o pedido usam o mesmo.
+        let name = r.new_name.read(cx).value().trim().to_owned();
+        view.update(cx, |view, cx| view.set_pair_name(name, cx));
+        let named = view.clone();
+        let typed = cx.subscribe(&r.new_name, move |_, input, event: &InputEvent, cx| if matches!(event, InputEvent::Change) {
+            let name = input.read(cx).value().trim().to_owned();
+            named.update(cx, |view, cx| view.set_pair_name(name, cx));
+        });
+        r.new_session = Some((view, [observed, typed]));
+        cx.notify();
+    }
+
+    fn set_new_session_busy(&self, busy: bool, cx: &mut Context<Self>) {
+        if let Some((view, _)) = self.responding.as_ref().and_then(|r| r.new_session.as_ref()) {
+            view.update(cx, |view, cx| view.set_pair_busy(busy, cx));
+        }
     }
 
     fn confirm_respond_pair(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -622,7 +657,7 @@ impl CompanyInboxDialog {
         enum Plan {
             ActiveExisting(String),
             RemoteExisting(Api, String),
-            ActiveNew(AcceptPairNewSession),
+            ActiveNew(Value),
         }
 
         let plan = match state.mode {
@@ -655,14 +690,15 @@ impl CompanyInboxDialog {
                     cx.notify();
                     return;
                 }
-                let cwd_raw = state.new_cwd.read(cx).value().trim().to_owned();
-                let cwd = (!cwd_raw.is_empty()).then_some(cwd_raw);
-                Plan::ActiveNew(AcceptPairNewSession { name, cwd })
+                let Some((view, _)) = state.new_session.as_ref() else { return };
+                if !view.read(cx).can_create(cx) { return; }
+                Plan::ActiveNew(view.read(cx).pair_body(&name, cx))
             }
         };
 
         self.busy = true;
         self.error = None;
+        self.set_new_session_busy(true, cx);
         enum PairRunResult {
             Done { complete_pending: bool },
             Uncertain {
@@ -724,7 +760,7 @@ impl CompanyInboxDialog {
                     },
                 },
                 Plan::ActiveNew(new_session) => {
-                    let expected_name = new_session.name.clone();
+                    let expected_name = new_session.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
                     match inbox_api.org_accept_pair(&req_invite_id, None, Some(new_session), level).await {
                         AcceptPairOutcome::Done { complete_pending } => PairRunResult::Done { complete_pending },
                         AcceptPairOutcome::Failed { error, created_session } if error.uncertain => {
@@ -768,6 +804,7 @@ impl CompanyInboxDialog {
             let res = task.await.unwrap_or_else(|_| PairRunResult::Failed { msg: tr("network_error"), created_session: None });
             let _ = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
+                this.set_new_session_busy(false, cx);
                 match res {
                     PairRunResult::Done { complete_pending: false } => {
                         this.reload_seq += 1;
@@ -835,8 +872,9 @@ impl CompanyInboxDialog {
 }
 
 impl Render for CompanyInboxDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div().flex().flex_col().gap_3();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Com as escolhas da sessão nova e um menu aberto, o conteúdo passa da altura da janela: ele rola dentro do diálogo.
+        let mut root = div().id("company-inbox").flex().flex_col().gap_3().max_h((window.viewport_size().height - px(260.)).max(px(240.))).overflow_y_scroll();
         if let Some(err) = self.error.clone() {
             root = root.child(
                 div()
@@ -858,7 +896,7 @@ impl Render for CompanyInboxDialog {
             let chosen = state.chosen;
             let level = state.level;
             let new_name = state.new_name.clone();
-            let new_cwd = state.new_cwd.clone();
+            let new_session = state.new_session.as_ref().map(|(view, _)| view.clone());
             let group = if mode == PairMode::Existing {
                 chosen.and_then(|i| self.sessions.get(i)).map(|s| s.group.clone()).unwrap_or_default()
             } else {
@@ -886,10 +924,11 @@ impl Render for CompanyInboxDialog {
                                 .when(mode == PairMode::Existing, |b| b.primary())
                                 .label(tr_shared("company_inbox_pick_existing", &[]))
                                 .disabled(self.busy)
-                                .on_click(cx.listener(|d, _, _, cx| {
+                                .on_click(cx.listener(|d, _, window, cx| {
                                     if let Some(r) = d.responding.as_mut() {
                                         r.mode = PairMode::Existing;
                                     }
+                                    window.refresh();
                                     cx.notify();
                                 })),
                         )
@@ -899,10 +938,13 @@ impl Render for CompanyInboxDialog {
                                 .when(mode == PairMode::NewSession, |b| b.primary())
                                 .label(tr_shared("company_inbox_open_new", &[]))
                                 .disabled(self.busy)
-                                .on_click(cx.listener(|d, _, _, cx| {
+                                .on_click(cx.listener(|d, _, window, cx| {
                                     if let Some(r) = d.responding.as_mut() {
                                         r.mode = PairMode::NewSession;
                                     }
+                                    d.ensure_new_session(window, cx);
+                                    // A largura do diálogo é lida pela camada dos diálogos, não por esta vista.
+                                    window.refresh();
                                     cx.notify();
                                 })),
                         ),
@@ -935,7 +977,7 @@ impl Render for CompanyInboxDialog {
                 PairMode::NewSession => {
                     panel = panel
                         .child(Input::new(&new_name).disabled(self.busy))
-                        .child(Input::new(&new_cwd).disabled(self.busy));
+                        .children(new_session.as_ref().map(|view| view.update(cx, |view, cx| view.render_pair_choices(cx))));
                 }
             }
 
@@ -976,7 +1018,7 @@ impl Render for CompanyInboxDialog {
                                 .primary()
                                 .small()
                                 .label(tr_shared(if self.busy { "company_inbox_working" } else { "company_inbox_confirm_pair" }, &[]))
-                                .disabled(self.busy)
+                                .disabled(self.busy || (mode == PairMode::NewSession && !new_session.as_ref().is_some_and(|view| view.read(cx).can_create(cx))))
                                 .on_click(cx.listener(|d, _, window, cx| d.confirm_respond_pair(window, cx))),
                         ),
                 );
@@ -1252,8 +1294,40 @@ impl Hangar {
         super::chime::alert(notices, window, cx);
     }
 
-    fn open_company_inbox_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(inbox_api) = self.api.clone() else { return };
+    fn open_company_inbox_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.show_company_inbox(window, cx); }
+
+    /// `HANGAR_NATIVE_PREVIEW=company-pair` (build de debug): a caixa já respondendo um pedido de par de amostra, em
+    /// "Abrir nova sessão", com as pastas do servidor conectado.
+    #[cfg(debug_assertions)]
+    pub(super) fn company_pair_preview(&mut self, menu: Option<super::create::Menu>, window: &mut Window, cx: &mut Context<Self>) {
+        let sample = OrgSessionInvite {
+            id: "preview".into(), org_slug: "empresa-exemplo".into(), org_name: Some("Empresa Exemplo".into()), kind: "pair".into(),
+            from_account: "ana".into(), from_display_name: Some("Ana Souza".into()), to_account: "voce".into(), to_display_name: None,
+            level: Some("view".into()), session_name: "revisao-api".into(), note: None, created_at: 0., expires_at: 0.,
+            from_avatar_url: None, from_avatar_version: 0,
+        };
+        let Some(api) = self.api.clone() else { return };
+        // A prévia roda dentro da atualização da janela: as escolhas nascem aqui, não pelo diálogo.
+        let view = self.pair_new_session(api, window, cx);
+        let Some(dialog) = self.show_company_inbox(window, cx) else { return };
+        dialog.update(cx, |d, cx| {
+            // A leitura real da caixa não substitui a amostra.
+            (d.reload_seq, d.loading, d.incoming) = (d.reload_seq + 1, false, vec![sample.clone()]);
+            d.start_respond_pair(sample, window, cx);
+            if let Some(r) = d.responding.as_mut() { r.mode = PairMode::NewSession; }
+            d.attach_new_session(view.clone(), cx);
+            if let Some(menu) = menu {
+                // As listas da máquina chegam antes de o menu ser desenhado.
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_secs(4)).await;
+                    let _ = view.update(cx, |view, cx| view.show_pair_menu(menu, cx));
+                }).detach();
+            }
+        });
+    }
+
+    fn show_company_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<CompanyInboxDialog>> {
+        let inbox_api = self.api.clone()?;
         let active_key = self.active_key();
         let active_label = self.server_label(cx);
         let mut sessions: Vec<OpenSessionChoice> = self
@@ -1323,15 +1397,19 @@ impl Hangar {
         });
         dialog.update(cx, |d, cx| d.reload(cx));
         let title = tr_shared("company_inbox_title", &[]);
-        window.open_dialog(cx, move |d, _, cx| {
+        let shown = dialog.clone();
+        window.open_dialog(cx, move |d, window, cx| {
             let busy = dialog.read(cx).busy;
+            // As escolhas da sessão nova trazem o menu de modelos, com trilho e duas colunas: o diálogo alarga.
+            let wide = dialog.read(cx).responding.as_ref().is_some_and(|r| r.mode == PairMode::NewSession);
             popup::dialog(d)
-                .w(px(540.))
+                .w(px(if wide { 760. } else { 540. }).min(window.viewport_size().width * 0.94))
                 .title(title.clone())
                 .child(dialog.clone())
                 .keyboard(!busy)
                 .overlay_closable(!busy)
                 .close_button(!busy)
         });
+        Some(shown)
     }
 }
