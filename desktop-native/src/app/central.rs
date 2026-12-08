@@ -876,7 +876,7 @@ impl Hangar {
                     }
                     Err(err) => {
                         this.central.config_reconcile_needed = true;
-                        // Toda escrita em `/api/central/config` vem de ação explícita da pessoa.
+                        // Toda escrita de configuração da Central vem de ação explícita da pessoa.
                         this.central.profile_action_error = Some(err);
                         if was_structural {
                             // Se a troca/criação/exclusão de perfil falhou, descarta edições dependentes
