@@ -114,7 +114,9 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
     return servers.find((s) => s.id === initial?.server)?.id ?? servers.find((s) => s.id === remembered)?.id
       ?? servers.find((s) => s.id === activeId)?.id ?? servers[0]?.id ?? null;
   });
-  const target = servers.find((s) => s.id === machine) ?? servers.find((s) => s.id === activeId) ?? servers[0];
+  // No aceite de par a sessão nasce na máquina da caixa, sem cair noutra.
+  const target = layout === 'pair' ? servers.find((s) => s.id === initial?.server)
+    : servers.find((s) => s.id === machine) ?? servers.find((s) => s.id === activeId) ?? servers[0];
   // Fixa também o destino que apareceu após a carga das máquinas ou a remoção da escolhida.
   useEffect(() => { if (target && target.id !== machine) setMachine(target.id); }, [machine, target?.id]);
   const pickMachine = useCallback((id: string) => {
@@ -141,8 +143,8 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   }, [servers, activeId, home?.mode]);
   // O motor é de uma máquina: trocar a pílula de máquina descarta o pedido.
   const initialEngine = initial?.engine && (!initial.server || initial.server === target?.id) ? initial.engine : undefined;
-  // No aceite de par a sessão nasce na máquina da caixa: sem ela na lista, as escolhas seriam de outra máquina.
-  if (layout === 'pair' && target?.id !== initial?.server) return null;
+  // Sem a máquina da caixa na lista não há de onde ler as escolhas: o motivo aparece no lugar delas.
+  if (layout === 'pair' && !target) return <Text style={styles.error} accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
   return target ? <CreateSessionForm key={`${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
     machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine}
     onPairBody={onPairBody} />
@@ -730,7 +732,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const handlePick = useCallback(async (p: string, root?: string) => {
     const generation = resetPick();
     setPicked(p);
-    if (root) {
+    // A pasta do aceite de par não vira a pasta de abertura da nova sessão.
+    if (root && layout !== 'pair') {
       try { rememberProject(active.id, { root, cwd: p }); }
       catch { setProjectWarning(m.criar_projeto_salvar_erro()); }
     }

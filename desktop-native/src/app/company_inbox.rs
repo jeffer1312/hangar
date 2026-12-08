@@ -1389,12 +1389,12 @@ impl Hangar {
         dialog.update(cx, |d, cx| d.reload(cx));
         let title = tr_shared("company_inbox_title", &[]);
         let shown = dialog.clone();
-        window.open_dialog(cx, move |d, _, cx| {
+        window.open_dialog(cx, move |d, window, cx| {
             let busy = dialog.read(cx).busy;
             // As escolhas da sessão nova trazem o menu de modelos, com trilho e duas colunas: o diálogo alarga.
             let wide = dialog.read(cx).responding.as_ref().is_some_and(|r| r.mode == PairMode::NewSession);
             popup::dialog(d)
-                .w(px(if wide { 760. } else { 540. }))
+                .w(px(if wide { 760. } else { 540. }).min(window.viewport_size().width * 0.94))
                 .title(title.clone())
                 .child(dialog.clone())
                 .keyboard(!busy)

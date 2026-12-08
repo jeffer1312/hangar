@@ -530,6 +530,18 @@ describe('CreateSessionSheet Codex', () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it('no aceite de par sem a máquina da caixa na lista o motivo aparece no lugar das escolhas', async () => {
+    const bodies: unknown[] = [];
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(CreateSessionSheet, { layout: 'pair', initial: { server: 'fora-da-lista' }, onPairBody: (body: unknown) => bodies.push(body) })));
+    for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+    try {
+      expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+      expect(bodies).toEqual([]);
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it('a pílula vem na máquina sugerida pelo balanceamento, com o motivo no menu, sem virar escolha lembrada', async () => {
     calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
     calls.placement.mockResolvedValue({ serverId: 'server-c', text: 'motivo-fixture' });

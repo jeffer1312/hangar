@@ -1230,8 +1230,11 @@ impl NewSession {
         cx.notify();
     }
 
-    /// A raiz da pasta escolhida: as leituras de git e de branch vão por ela.
-    pub(super) fn root_path(&self, cx: &App) -> Option<String> { self.picker.read(cx).root_path() }
+    /// A raiz da pasta escolhida: as leituras de git e de branch vão por ela, mesmo com outra raiz aberta no seletor.
+    pub(super) fn root_path(&self, cx: &App) -> Option<String> {
+        let picker = self.picker.read(cx);
+        self.picked.as_deref().and_then(|picked| picker.root_for(picked)).map(|root| root.path).or_else(|| picker.root_path())
+    }
 
     /// Trocar de provider preserva o modo escolhido e relê as opções e permissões dele.
     fn choose_provider(&mut self, provider: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -3220,6 +3223,8 @@ impl NewSession {
         let wanted = if cwd.is_some() { self.requested_branch(name, cx) } else { String::new() };
         let mut body = self.open_body(name, cwd.as_deref().unwrap_or_default(), &wanted, cx);
         if cwd.is_none() && let Some(obj) = body.as_object_mut() { obj.remove("cwd"); }
+        // Como na criação: o agente escolhido vira o padrão da próxima conversa.
+        if self.provider_touched || self.providers.ok().is_some() { body["remember_provider"] = json!(true); }
         body
     }
 
