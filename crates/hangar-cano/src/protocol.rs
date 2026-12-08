@@ -1,9 +1,11 @@
 //! O que o cano observa nos dois sentidos para montar o snapshot, e as linhas que ele mesmo
 //! escreve. Port de `cano.py:103-158` e `cano.py:183,213-221`.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 
-use serde::Serialize;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 pub const VERSION: u32 = 2;
@@ -76,6 +78,11 @@ impl Tracker {
     /// Linha que o filho escreveu (`cano.py:103`). Devolve `true` se o frame é um delta/batimento
     /// descartável quando a fila de saída enche (frames críticos nunca são descartados).
     pub fn observe_child(&mut self, line: &str) -> bool {
+        // Caminho rápido sem montar `Map<String, Value>` para frames frequentes do Claude (`stream_event`,
+        // `tool_progress`, `keep_alive`, `result`), que respondem pela maior parte do tráfego em streaming.
+        if let Some(droppable) = self.try_observe_claude_fast(line) {
+            return droppable;
+        }
         let Some(ev) = parse_object(line) else { return false };
         let droppable = is_droppable_child_frame(&ev);
         self.child_revision += 1;
@@ -108,6 +115,99 @@ impl Tracker {
             _ => {}
         }
         droppable
+    }
+
+    /// Trata `stream_event`, `tool_progress`, `keep_alive` e `result` sem alocar `Map<String, Value>`.
+    /// Qualquer frame com `method`, tipo diferente, erro de parse (ex.: surrogate solto) ou formato fora
+    /// do esperado devolve `None` e segue pelo caminho completo `parse_object`.
+    fn try_observe_claude_fast(&mut self, line: &str) -> Option<bool> {
+        // Evita até o desserializador tipado em linhas JSON-RPC/ACP ou sem `type` de caminho rápido.
+        if !line.contains("\"stream_event\"")
+            && !line.contains("\"tool_progress\"")
+            && !line.contains("\"keep_alive\"")
+            && !line.contains("\"result\"")
+        {
+            return None;
+        }
+        let probe: ChildProbe<'_> = serde_json::from_str(line).ok()?;
+        if probe.has_method {
+            return None;
+        }
+        match probe.kind.as_deref() {
+            Some("stream_event") => {
+                let event = probe.event.as_ref();
+                let event_type = event.and_then(|e| e.kind.as_deref());
+                let droppable = event_type == Some("content_block_delta");
+                self.child_revision += 1;
+                if probe.parent_tool_use_id.is_some() {
+                    return Some(droppable);
+                }
+                if let Some(event) = event {
+                    self.observe_claude_stream_event(event);
+                }
+                Some(droppable)
+            }
+            Some("tool_progress" | "keep_alive") => {
+                self.child_revision += 1;
+                Some(true)
+            }
+            Some("result") => {
+                self.child_revision += 1;
+                if probe.parent_tool_use_id.is_some() {
+                    return Some(false);
+                }
+                self.inflight.claude = ClaudePrefix::default();
+                self.result_revision = self.child_revision;
+                self.turn_open = false;
+                self.last_result = Some(line.to_owned());
+                self.pending.clear();
+                Some(false)
+            }
+            _ => None,
+        }
+    }
+
+    fn observe_claude_stream_event(&mut self, event: &ClaudeStreamEvent<'_>) {
+        let prefix = &mut self.inflight.claude;
+        match event.kind.as_deref() {
+            Some("content_block_start") => {
+                let Some(block) = event.content_block.as_ref() else { return };
+                match block.kind.as_deref() {
+                    Some("text") => { prefix.text.clear(); prefix.complete = true; }
+                    Some("thinking") => { prefix.thinking.clear(); }
+                    Some("tool_use" | "server_tool_use" | "mcp_tool_use") => {
+                        prefix.tool = ToolPrefix {
+                            name: block.name.as_deref().map(str::to_owned),
+                            input: String::new(),
+                            index: event.index,
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            Some("content_block_delta") if prefix.complete => {
+                let Some(delta) = event.delta.as_ref() else { return };
+                let piece = delta.text.as_deref()
+                    .or(delta.thinking.as_deref())
+                    .or(delta.partial_json.as_deref())
+                    .unwrap_or("");
+                if prefix.text.len() + prefix.thinking.len() + prefix.tool.input.len() + piece.len() > MAX_FRAME / 2 {
+                    prefix.complete = false;
+                    prefix.text.clear();
+                    prefix.thinking.clear();
+                    prefix.tool.input.clear();
+                    return;
+                }
+                match delta.kind.as_deref() {
+                    Some("text_delta") => prefix.text.push_str(piece),
+                    Some("thinking_delta") => prefix.thinking.push_str(piece),
+                    Some("input_json_delta") => prefix.tool.input.push_str(piece),
+                    _ => {}
+                }
+            }
+            Some("content_block_stop") => prefix.tool = ToolPrefix::default(),
+            _ => {}
+        }
     }
 
     /// Resposta do `agy acp` a um pedido do cliente: a do `session/new`/`resume` é o `init` (a conversa
@@ -344,6 +444,15 @@ struct ExitLine<'a> {
     stderr_tail: &'a VecDeque<String>,
 }
 
+/// Serializa `cano_output` já terminado em `\n`, sem alocar `serde_json::Value` intermediário.
+pub fn output_line(frame: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(frame.len() + 40);
+    out.extend_from_slice(br#"{"type":"cano_output","frame":"#);
+    serde_json::to_writer(&mut out, frame).expect("serializar string em Vec nunca falha");
+    out.extend_from_slice(b"}\n");
+    out
+}
+
 /// `cano.py:101`.
 pub fn stderr_line(line: &str) -> String {
     to_json(&StderrLine { kind: "cano_stderr", linha: line })
@@ -352,6 +461,72 @@ pub fn stderr_line(line: &str) -> String {
 /// `cano.py:183`.
 pub fn exit_line(rc: Option<i64>, stderr_tail: &VecDeque<String>) -> String {
     to_json(&ExitLine { kind: "cano_saiu", rc, stderr_tail })
+}
+
+/// Serializa `cano_input_ack` já terminado em `\n`, sem montar `serde_json::Value`.
+#[allow(dead_code)] // incluído também em `tests/cano_v2.rs` via `mod protocol`.
+pub fn input_ack_line(operation_id: &str, outcome: &str) -> Vec<u8> {
+    #[derive(Serialize)]
+    struct Ack<'a> {
+        #[serde(rename = "type")]
+        kind: &'static str,
+        operation_id: &'a str,
+        outcome: &'a str,
+    }
+    let mut out = Vec::with_capacity(operation_id.len() + outcome.len() + 64);
+    serde_json::to_writer(&mut out, &Ack { kind: "cano_input_ack", operation_id, outcome })
+        .expect("struct sem mapa sempre vira JSON");
+    out.push(b'\n');
+    out
+}
+
+fn deserialize_present<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    let _ = IgnoredAny::deserialize(d)?;
+    Ok(true)
+}
+
+#[derive(Deserialize)]
+struct ChildProbe<'a> {
+    #[serde(rename = "type", default, borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default)]
+    parent_tool_use_id: Option<IgnoredAny>,
+    #[serde(rename = "method", default, deserialize_with = "deserialize_present")]
+    has_method: bool,
+    #[serde(default, borrow)]
+    event: Option<ClaudeStreamEvent<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeStreamEvent<'a> {
+    #[serde(rename = "type", default, borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default)]
+    index: Option<u64>,
+    #[serde(default, borrow)]
+    content_block: Option<ClaudeContentBlock<'a>>,
+    #[serde(default, borrow)]
+    delta: Option<ClaudeDelta<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeContentBlock<'a> {
+    #[serde(rename = "type", default, borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    name: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeDelta<'a> {
+    #[serde(rename = "type", default, borrow)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    text: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    thinking: Option<Cow<'a, str>>,
+    #[serde(default, borrow)]
+    partial_json: Option<Cow<'a, str>>,
 }
 
 fn to_json<T: Serialize>(v: &T) -> String {
@@ -709,5 +884,34 @@ mod tests {
         assert!(t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk"}}}"#));
         assert!(!t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"tool_call"}}}"#));
         assert!(!t.observe_child(r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{}}"#));
+    }
+
+    #[test]
+    fn fast_path_matches_inflight_and_handles_surrogates_and_subagents() {
+        let mut t = Tracker::default();
+        assert!(!t.observe_child(r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}"#));
+        assert!(t.observe_child(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"olá "}}}"#));
+        // Delta de subagente (parent_tool_use_id preenchido) é descartável e não entra na prévia da raiz.
+        assert!(t.observe_child(r#"{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"sub"}}}"#));
+        // Delta com surrogate UTF-16 solto cai no fallback com scrub e continua sendo observado.
+        assert!(t.observe_child("{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"\\ud83d\"}}}"));
+        assert_eq!(snap(&t)["inflight"]["claude"]["text"], "olá \u{FFFD}");
+
+        // Bloco de ferramenta no caminho rápido.
+        assert!(!t.observe_child(r#"{"type":"stream_event","event":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","name":"Bash"}}}"#));
+        assert!(t.observe_child(r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ls\"}"}}}"#));
+        assert_eq!(snap(&t)["inflight"]["claude"]["tool"]["name"], "Bash");
+        assert_eq!(snap(&t)["inflight"]["claude"]["tool"]["index"], 2);
+        assert_eq!(snap(&t)["inflight"]["claude"]["tool"]["input"], "{\"cmd\":\"ls\"}");
+        assert!(!t.observe_child(r#"{"type":"stream_event","event":{"type":"content_block_stop"}}"#));
+        assert!(snap(&t)["inflight"]["claude"]["tool"]["name"].is_null());
+
+        // `output_line` gera envelope v2 válido terminado em `\n`.
+        let raw = r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"a\"b\\c"}}}"#;
+        let encoded = output_line(raw);
+        assert!(encoded.ends_with(b"\n"));
+        let envelope: Value = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(envelope["type"], "cano_output");
+        assert_eq!(envelope["frame"], raw);
     }
 }
