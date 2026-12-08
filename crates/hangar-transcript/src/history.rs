@@ -1036,7 +1036,7 @@ pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
         ChatEvent { text, ..event(ChatKind::AssistantMsg, format!("local-{id}")) }
     } else {
         ChatEvent {
-            text: entry.get("text").and_then(Value::as_str).map(crate::handoff::strip_inline_dossier),
+            text: entry.get("text").and_then(Value::as_str).map(hangar_core::handoff::strip_inline_dossier),
             queued_delivered: entry.get("delivered").and_then(Value::as_bool),
             desistiu: py::truthy(entry.get("desistiu")).then_some(true),
             queued_consumed: (entry.get("consumed") == Some(&Value::Bool(true))).then_some(true),
@@ -1109,7 +1109,7 @@ pub fn queue_panel_entries(queue: &Path, start_ts: f64) -> io::Result<QueuePanel
         .map(|entry| {
             serde_json::json!({
                 "id": entry.get("id").map_or_else(|| "None".to_string(), py::py_str),
-                "text": entry["text"].as_str().map(crate::handoff::strip_inline_dossier),
+                "text": entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier),
                 "ts": entry.get("ts").and_then(py::number),
             })
         })

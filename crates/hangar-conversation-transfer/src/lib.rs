@@ -17,7 +17,7 @@ pub use portable::{
     portable_dossier, portable_dossier_snapshot, portable_snapshot, render_inline_dossier,
     render_machine_move_note,
 };
-pub use hangar_transcript::handoff::strip_inline_dossier;
+pub use hangar_core::handoff::strip_inline_dossier;
 pub use sources::{SourceProvider, compose_snapshot, normalize_source};
 pub use store::{
     ConversationSource, ImportBoundary, IncompleteScan, MACHINE_MOVE_LIFE, Store, TransferPhase,

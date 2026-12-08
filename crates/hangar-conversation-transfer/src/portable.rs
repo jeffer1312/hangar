@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use hangar_transcript::handoff::{envelope, strip_inline_dossier};
+use hangar_core::handoff::{envelope, strip_inline_dossier};
 
 use crate::{ImportedContext, TransferError, digest, reconstruct_chain};
 

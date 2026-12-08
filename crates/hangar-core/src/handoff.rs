@@ -23,15 +23,27 @@ pub fn envelope(attributes: &str, body: &str) -> String {
 /// O Hangar só injeta o envelope prefixando o pedido; a tag em qualquer outro ponto é citação da pessoa e fica.
 pub fn strip_inline_dossier(text: &str) -> String {
     let start = text.len() - text.trim_start().len();
+    let cursor = envelope_end(text, start);
+    if cursor == start {
+        return text.to_owned();
+    }
+    format!("{}{}", &text[..start], &text[cursor..])
+}
+
+/// O começo do texto até o fim do último envelope e das linhas em branco seguintes; vazio sem envelope.
+pub fn leading_envelopes(text: &str) -> &str {
+    let start = text.len() - text.trim_start().len();
+    let cursor = envelope_end(text, start);
+    if cursor == start { "" } else { &text[..cursor] }
+}
+
+fn envelope_end(text: &str, start: usize) -> usize {
     let mut cursor = start;
     // Trocas encadeadas podem empilhar envelopes no começo.
     while let Some(end) = leading_envelope_end(&text[cursor..]) {
         cursor = skip_following_blank_lines(text, cursor + end);
     }
-    if cursor == start {
-        return text.to_owned();
-    }
-    format!("{}{}", &text[..start], &text[cursor..])
+    cursor
 }
 
 /// Fim do envelope que abre o texto: a tag de abertura numa linha só e a primeira tag de fechamento depois dela,
