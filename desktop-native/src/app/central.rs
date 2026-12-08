@@ -817,9 +817,9 @@ impl Hangar {
                 .is_some_and(|r| !r.profiles.is_empty())
     }
 
-    /// Quantos ids da ordem o servidor guarda: a partir da API 39 são 64, antes eram 32.
+    /// Quantos ids da ordem o servidor guarda: 64 com a API 39 confirmada, 32 antes ou sem saber.
     fn central_order_limit(&self, cx: &App) -> usize {
-        if self.central_pack_unsupported(cx) { 32 } else { 64 }
+        if self.central_v39_supported(cx) { 64 } else { 32 }
     }
 
     /// Só a API confirmada abaixo de 39 dispensa pedir os três coletores: com a versão desconhecida eles vão no
@@ -4759,7 +4759,7 @@ fn render_quota_account_row(acc: &CentralAccountQuota, is_best: bool) -> Div {
 mod tests {
     use super::{
         CentralConfigPatch, DEFAULT_WIDGET_ORDER, WeekUsage, central_widgets_from_hidden,
-        merge_field_patch, merge_widget_order,
+        merge_field_patch, merge_widget_order, order_change_fits,
     };
     use hangar_api::central::WidgetSpan;
     use serde_json::json;
