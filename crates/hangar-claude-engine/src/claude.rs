@@ -121,6 +121,15 @@ pub struct ClaudeEngine {
     active_at: f64,
     /// O cano parou de repassar a saída da CLI (`headless_cano_surdo`): entrega desligada até trocar o processo.
     deaf: bool,
+    /// Versão da CLI informada em `system/init` (ou `initialize`), usada para recursos de controle ao vivo.
+    cli_version: Option<(u32,u32,u32)>,
+    /// A CLI recusou `apply_flag_settings` como subtipo desconhecido nesta vida: volta ao `/effort`.
+    apply_flag_settings_rejected: bool,
+    /// A CLI já comprovou entrada no turno atual (`session_state_changed: running`, atividade ou consumo):
+    /// impede que um `session_state_changed: idle` atrasado do turno anterior feche um turno recém-aberto.
+    turn_cli_active: bool,
+    /// Comando local em voo (`/compact`, `/effort`), que precisa do `result` para `ConfirmLocalCommands`.
+    local_command_active: bool,
     idle_compact: IdleCompact,
 }
 
@@ -199,7 +208,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,turn_cli_active:false,local_command_active:false,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -488,7 +497,7 @@ impl ClaudeEngine {
         for operation_id in open { self.on_ack(operation_id,WriteOutcome::NotWritten,&mut effects); }
         self.waiters.clear();
         self.transport_up = true;
-        self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
+        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
         self.gentle.clear();
         self.drop_turn_notices();
         self.pending.clear(); self.question = None; self.clear_streams(&mut effects);
@@ -534,7 +543,7 @@ impl ClaudeEngine {
     }
 
     fn start_turn(&mut self) {
-        self.in_progress = true; self.turn_start = Some(self.clock.monotonic_s); self.stop_label = None;
+        self.in_progress = true; self.turn_cli_active = false; self.local_command_active = false; self.turn_start = Some(self.clock.monotonic_s); self.stop_label = None;
         self.label_deadline = Some(self.clock.monotonic_s+1.0); self.tokens_closed = 0; self.tokens_message = None;
         self.token_chars = 0; self.thinking_start = None; self.thought_s = 0.0; self.compacting = false;
         // Hook já lento antes do turno começou com a sessão parada (assíncrono que talvez nunca responda).
@@ -634,7 +643,7 @@ impl ClaudeEngine {
         });
         self.replaying = false;
         replayed?;
-        if snapshot.aberto { self.start_turn(); }
+        if snapshot.aberto { self.start_turn(); self.turn_cli_active = true; }
         for raw in snapshot.pendentes {
             effects.extend(self.apply(EngineInput::Line(serde_json::from_str(&raw).map_err(|_|error("pedido pendente inválido"))?),self.clock)?);
         }
@@ -725,9 +734,20 @@ impl ClaudeEngine {
                 if text.trim_start().starts_with('/') { self.slash_input = Some(text.trim().to_owned()); }
                 self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"input".into(),request_id:None,final_result:false,consumed:false });
                 // Só o Orientar do botão corta o turno, como o ctrl+x ctrl+s; recado com `steer:true` espera a ferramenta acabar.
-                let cut = command.kind == OperationKind::Steer && payload["now"] == true && self.in_progress && self.steer_now.is_none();
-                // Só a escrita no meio do turno fica guardada na CLI; sem turno ela já o abre.
-                let held = (command.kind == OperationKind::Steer && !cut && self.in_progress)
+                // Durante compactação ativa (CLI >= 2.1.339), `priority: "now"` abortaria e reiniciaria o `/compact`,
+                // então `priority: "next"` encaixa a mensagem logo após o resumo sem cortar a compactação.
+                let next_after_compact = command.kind == OperationKind::Steer
+                    && payload["now"] == true
+                    && self.in_progress
+                    && self.compacting
+                    && self.cli_version.is_some_and(|v| v >= (2, 1, 339));
+                let cut = command.kind == OperationKind::Steer
+                    && payload["now"] == true
+                    && self.in_progress
+                    && self.steer_now.is_none()
+                    && !next_after_compact;
+                // Só a escrita no meio do turno sem corte e fora do `priority: "next"` da compactação fica em `gentle`.
+                let held = (command.kind == OperationKind::Steer && !cut && !next_after_compact && self.in_progress)
                     .then(||payload["entry_id"].as_str().map(str::to_owned)).flatten();
                 if !self.in_progress {
                     self.active_input = Some(operation_id.clone());
@@ -737,6 +757,7 @@ impl ClaudeEngine {
                 self.expect_echo(&operation_id);
                 let mut frame=Self::input_frame(&operation_id,&payload);
                 if cut { frame["priority"]=json!("now"); self.steer_now = Some(operation_id.clone()); }
+                else if next_after_compact { frame["priority"]=json!("next"); }
                 if let Some(entry) = held { self.gentle.insert(entry,operation_id.clone()); }
                 effects.push(Effect::Write { operation_id:Some(operation_id),frame });
             }
@@ -844,20 +865,40 @@ impl ClaudeEngine {
     fn local_command(&mut self,operation_id:String,text:&str,effects:&mut Vec<Effect>) {
         self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:if text.starts_with("/effort ") { "effort" } else { "local" }.into(),request_id:None,final_result:false,consumed:false });
         self.start_turn();
+        self.local_command_active = true;
         effects.push(Effect::Write { operation_id:Some(operation_id),frame:json!({"type":"user","session_id":"","parent_tool_use_id":null,
             "message":{"role":"user","content":[{"type":"text","text":text}]}}) });
+    }
+
+    fn supports_apply_flag_settings(&self) -> bool {
+        self.initialized
+            && self.transport_up
+            && !self.apply_flag_settings_rejected
+            && self.cli_version.is_some_and(|v| v >= (2, 1, 50))
     }
 
     fn request_effort(&mut self,operation_id:String,payload:&Value,effects:&mut Vec<Effect>) -> Result<(),RuntimeError> {
         let effort = payload["effort"].as_str().filter(|s|!s.is_empty()).ok_or_else(||error("esforço não informado"))?;
         if self.effort.as_deref() == Some(effort) {
+            if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") {
+                self.effort_intent = None;
+                self.effort_deadline = None;
+            }
             effects.push(Effect::Reply { operation_id,disposition:Disposition::Accepted,payload:json!({"applied":true}) });
             return Ok(());
         }
+        if self.supports_apply_flag_settings() {
+            self.control(operation_id,"apply_flag_settings",json!({"settings":{"effortLevel":effort}}),effects);
+            return Ok(());
+        }
+        self.request_effort_legacy(operation_id,effort,effects);
+        Ok(())
+    }
+
+    fn request_effort_legacy(&mut self,operation_id:String,effort:&str,effects:&mut Vec<Effect>) {
         self.effort_intent = Some(json!({"operation_id":operation_id,"value":effort,"status":"prepared"}));
         if self.deliverable() { self.dispatch_effort(effects); }
         else { effects.push(Effect::Reply { operation_id,disposition:Disposition::Deferred,payload:json!({"applied":false}) }); }
-        Ok(())
     }
 
     fn dispatch_effort(&mut self,effects:&mut Vec<Effect>) {
@@ -941,8 +982,13 @@ impl ClaudeEngine {
         if kind == "effort" && outcome != WriteOutcome::Written {
             self.effort_deadline = None;
             if let Some(intent) = self.effort_intent.as_mut() {
-                if operation_id == format!("{}:effort",intent["operation_id"].as_str().unwrap_or("")) {
+                let parent_op = intent["operation_id"].as_str().unwrap_or("").to_owned();
+                if operation_id == format!("{parent_op}:effort") {
                     intent["status"] = json!(if outcome == WriteOutcome::NotWritten { "rejected" } else { "unknown" });
+                    if let Some(parent_wire) = self.wires.get_mut(&parent_op) && !parent_wire.final_result {
+                        parent_wire.final_result = outcome != WriteOutcome::Unknown;
+                        effects.push(Effect::Reply { operation_id:parent_op,disposition,payload:json!({"write_outcome":outcome,"applied":false}) });
+                    }
                 }
             }
         }
@@ -957,7 +1003,9 @@ impl ClaudeEngine {
         if !event["parent_tool_use_id"].is_null() && !kind.starts_with("control_") && kind != "sdk_control_request" { return Ok(()); }
         // Turno que a CLI já tocava quando o motor abriu (Rust reiniciado, turno emendado pela própria
         // CLI) não passou por `start_turn`: sem isto a sessão fica livre e a fila entrega no meio dele.
-        if !self.in_progress && turn_activity(kind,&event) { self.start_turn(); self.changed(effects,true); }
+        let active_line = turn_activity(kind,&event);
+        if !self.in_progress && active_line { self.start_turn(); self.turn_cli_active = true; self.changed(effects,true); }
+        else if self.in_progress && active_line { self.turn_cli_active = true; }
         match kind {
             "control_response" => {
                 let response = &event["response"];
@@ -978,6 +1026,11 @@ impl ClaudeEngine {
                             "initialize" => {
                                 self.initialized = true; self.initializing = false; self.init_warning = None;
                                 self.commands = result.get("commands").cloned();
+                                if self.cli_version.is_none()
+                                    && let Some(ver) = result["claude_code_version"].as_str().and_then(parse_cli_version)
+                                {
+                                    self.cli_version = Some(ver);
+                                }
                                 // A vida subiu: a queda da anterior (na tela e no arquivo da sessão) não vale mais.
                                 self.state.problema = None; self.state.problema_detalhe = None;
                                 if std::mem::take(&mut self.problem_persisted) {
@@ -1001,15 +1054,43 @@ impl ClaudeEngine {
                                     self.request_effort(waiter.operation_id.clone(),&waiter.payload,effects)?;
                                 }
                             }
+                            "apply_flag_settings" => {
+                                if let Some(effort) = waiter.payload["settings"]["effortLevel"].as_str().filter(|s|!s.is_empty()) {
+                                    self.effort = Some(effort.to_owned());
+                                    if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") {
+                                        self.effort_intent = None;
+                                        self.effort_deadline = None;
+                                    }
+                                    self.policy("session.patch_meta",json!({"effort":self.effort}),effects);
+                                }
+                            }
                             _ => {},
                         }
-                        if waiter.subtype != "set_model" || !waiter.payload["effort"].is_string() {
+                        if waiter.subtype == "apply_flag_settings" {
+                            effects.push(Effect::Reply { operation_id:waiter.operation_id,disposition:Disposition::Accepted,payload:json!({"applied":true}) });
+                        } else if waiter.subtype != "set_model" || !waiter.payload["effort"].is_string() {
                             effects.push(Effect::Reply { operation_id:waiter.operation_id,disposition:Disposition::Accepted,payload:result });
                         } else if waiter.timed_out {
                             effects.push(Effect::Reply { operation_id:waiter.operation_id,disposition:Disposition::Unknown,
                                 payload:json!({"phase_resolved":true,"applied":false,"remaining_phase":"effort"}) });
                         }
                     } else {
+                        if waiter.subtype == "apply_flag_settings"
+                            && is_unsupported_control_error(response["error"].as_str().unwrap_or(""))
+                        {
+                            self.apply_flag_settings_rejected = true;
+                            if !waiter.timed_out
+                                && let Some(effort) = waiter.payload["settings"]["effortLevel"].as_str().filter(|s|!s.is_empty())
+                            {
+                                let will_dispatch = self.deliverable();
+                                if will_dispatch && let Some(wire) = self.wires.get_mut(&waiter.operation_id) {
+                                    wire.final_result = false;
+                                }
+                                self.request_effort_legacy(waiter.operation_id,effort,effects);
+                                self.changed(effects,true);
+                                return Ok(());
+                            }
+                        }
                         if waiter.subtype=="set_permission_mode" && waiter.timed_out {
                             effects.push(Effect::Reply {operation_id:waiter.operation_id,disposition:Disposition::Unknown,
                                 payload:json!({"error":"permission_response_after_timeout","uncertain":true})});
@@ -1075,11 +1156,12 @@ impl ClaudeEngine {
                             self.steer_now = None; if self.active_input.is_none() { self.active_input = Some(id); }
                         }
                         if !self.in_progress { self.start_turn(); self.changed(effects,true); }
+                        self.turn_cli_active = true;
                     }
                     Some("cancelled") if steer.is_some() => {
                         self.steer_now = None;
                         if self.active_input.is_none() {
-                            self.in_progress = false; self.turn_start = None; self.label_deadline = None;
+                            self.in_progress = false; self.turn_cli_active = false; self.turn_start = None; self.label_deadline = None;
                             self.changed(effects,true); effects.push(Effect::WakeQueue);
                         }
                     }
@@ -1102,21 +1184,24 @@ impl ClaudeEngine {
                     if let Some(intent) = self.effort_intent.clone().filter(|i|effort_source && (i["status"] == "dispatching" || i["status"] == "unknown")) {
                         answered_intent = true;
                         let value = intent["value"].as_str().unwrap_or("");
-                        let child = format!("{}:effort",intent["operation_id"].as_str().unwrap_or(""));
+                        let parent = intent["operation_id"].as_str().unwrap_or("");
+                        let child = format!("{parent}:effort");
                         if text.starts_with(&format!("Set effort level to {value}")) && self.wires.contains_key(&child) {
                             self.effort = Some(value.into()); self.effort_intent = None; self.effort_deadline = None;
                             if let Some(wire) = self.wires.get_mut(&child) { wire.final_result = true; }
+                            if let Some(wire) = self.wires.get_mut(parent) { wire.final_result = true; }
                             effects.push(Effect::Reply { operation_id:child,disposition:Disposition::Accepted,payload:json!({"applied":true}) });
-                            effects.push(Effect::Reply { operation_id:intent["operation_id"].as_str().unwrap_or("").into(),
+                            effects.push(Effect::Reply { operation_id:parent.into(),
                                 disposition:Disposition::Accepted,payload:json!({"applied":true}) });
                             self.policy("session.patch_meta",json!({"effort":self.effort}),effects);
                         } else if self.wires.contains_key(&child) {
                             self.effort_deadline = None;
                             if let Some(pending) = self.effort_intent.as_mut() { pending["status"] = json!("rejected"); }
                             if let Some(wire) = self.wires.get_mut(&child) { wire.final_result = true; }
+                            if let Some(wire) = self.wires.get_mut(parent) { wire.final_result = true; }
                             self.state.problema = Some("headless_turno_erro".into());
                             self.state.problema_detalhe = Some(format!("esforço {value:?} não aceito: {}",text.chars().take(200).collect::<String>()));
-                            for operation_id in [child,intent["operation_id"].as_str().unwrap_or("").into()] {
+                            for operation_id in [child,parent.into()] {
                                 effects.push(Effect::Reply { operation_id,disposition:Disposition::Rejected,payload:json!({"applied":false}) });
                             }
                         }
@@ -1206,7 +1291,7 @@ impl ClaudeEngine {
                 if let Some(text) = note { self.cli_note(None,text,effects); }
             }
             "result" => {
-                self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.current_tool = None;
+                self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None; self.current_tool = None;
                 self.end_turn_notices(effects);
                 // O agente de fundo ainda vivo segue no rótulo; o resto acabou com o turno.
                 let background = &self.background;
@@ -1287,7 +1372,7 @@ impl ClaudeEngine {
                 if let Some(report) = self.crash_reporter {
                     report("headless_processo_caiu", &self.state.session, &event, working);
                 }
-                self.alive = false; self.in_progress = false; self.initializing = false;
+                self.alive = false; self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.initializing = false;
                 self.turn_start = None; self.label_deadline = None; self.init_warning = None; self.effort_deadline = None;
                 self.pending.clear(); self.question = None; self.steer_now = None; self.gentle.clear(); self.clear_streams(effects);
                 // O trabalho de fundo morre com o processo.
@@ -1465,8 +1550,55 @@ impl ClaudeEngine {
                 }
                 // Sessão com motor: o proxy pode devolver só o modelo base; a rota fixa é a escolha da sessão.
                 if let Some(model) = event["model"].as_str().filter(|_|self.metadata["engine_account"].as_str().is_none_or(str::is_empty)) { self.model = Some(model.into()); }
+                if let Some(ver) = event["claude_code_version"].as_str().and_then(parse_cli_version) {
+                    self.cli_version = Some(ver);
+                }
                 if event["terminal_slash_commands"].is_array() { self.terminal_commands = event["terminal_slash_commands"].clone(); }
                 self.startup_notices(event,effects);
+            }
+            "session_state_changed" => {
+                // `running` prova que a CLI já entrou no turno atual; `idle` só encerra turno aberto
+                // depois dessa prova (nunca por um `idle` residual do turno anterior), preservando
+                // permissões/perguntas pendentes, cortes em voo, `/effort` e comandos locais.
+                let state = event["state"].as_str();
+                if state == Some("running") && self.in_progress {
+                    self.turn_cli_active = true;
+                }
+                if state == Some("idle")
+                    && self.in_progress
+                    && self.turn_cli_active
+                    && self.pending.is_empty()
+                    && self.question.is_none()
+                    && self.steer_now.is_none()
+                    && self.slash_input.is_none()
+                    && !self.local_command_active
+                    && self.effort_intent.as_ref().is_none_or(|intent| intent["status"] != "dispatching")
+                {
+                    self.in_progress = false;
+                    self.turn_cli_active = false;
+                    self.turn_start = None;
+                    self.label_deadline = None;
+                    self.current_tool = None;
+                    self.compacting = false;
+                    self.end_turn_notices(effects);
+                    let background = &self.background;
+                    self.tasks.retain(|(key,_)|background.contains(key));
+                    self.label = self.tasks_label();
+                    self.restore_plan = None;
+                    if let Some(id) = self.active_input.take() {
+                        if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
+                        effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
+                    }
+                    self.clear_streams(effects);
+                    self.gentle.clear();
+                    if !self.replaying {
+                        effects.push(Effect::TurnStopped { kind:hangar_auto_continue::StopKind::Other,line_id:None,at:self.clock.epoch_s });
+                    }
+                    if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") { self.dispatch_effort(effects); }
+                    else { effects.push(Effect::WakeQueue); }
+                } else if event["permissionMode"].is_null() {
+                    return;
+                }
             }
             "status" => {
                 if event["status"] == "compacting" { self.compacting = true; self.label = Some("Compactando…".into()); }
@@ -1529,6 +1661,7 @@ impl ClaudeEngine {
                 if event["hook_event"] == "UserPromptSubmit"
                     && let Some(op) = self.active_input.clone()
                 {
+                    self.turn_cli_active = true;
                     self.mark_input_consumed(&op, effects);
                 }
                 return;
@@ -1942,6 +2075,28 @@ fn permission_text(request:&Value) -> String {
         .or_else(||request["input"]["file_path"].as_str()).or_else(||request["input"]["path"].as_str()).unwrap_or("");
     let detail = if detail.chars().count() > 200 { format!("{}…",detail.chars().take(200).collect::<String>()) } else { detail.into() };
     format!("Permitir {}? {detail}",request["tool_name"].as_str().unwrap_or("ferramenta")).trim().into()
+}
+
+fn parse_cli_version(raw:&str) -> Option<(u32,u32,u32)> {
+    let mut parts = raw.trim().trim_start_matches('v').split('.');
+    let parse_num = |seg:&str| {
+        let digits:String = seg.chars().take_while(|c|c.is_ascii_digit()).collect();
+        (!digits.is_empty()).then(||digits.parse::<u32>().ok()).flatten()
+    };
+    Some((parse_num(parts.next()?)?,parse_num(parts.next()?)?,parse_num(parts.next()?)?))
+}
+
+fn is_unsupported_control_error(msg:&str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    let mentions_control = lower.contains("subtype")
+        || lower.contains("apply_flag_settings")
+        || lower.contains("control_request")
+        || lower.contains("control request");
+    mentions_control
+        && (lower.contains("unknown")
+            || lower.contains("unsupported")
+            || lower.contains("not supported")
+            || lower.contains("unrecognized"))
 }
 
 fn turn_activity(kind:&str,event:&Value) -> bool {
