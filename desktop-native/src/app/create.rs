@@ -1241,8 +1241,8 @@ impl NewSession {
     /// A raiz da pasta escolhida: as leituras de git e de branch vão por ela, mesmo com outra raiz aberta no seletor.
     pub(super) fn root_path(&self, cx: &App) -> Option<String> {
         let picker = self.picker.read(cx);
-        let picked = self.picked.as_deref()?;
-        picker.picked_root().or_else(|| picker.root_for(picked).map(|root| root.path)).or_else(|| picker.root_path())
+        let chosen = self.picked.as_deref().and_then(|picked| picker.picked_root().or_else(|| picker.root_for(picked).map(|root| root.path)));
+        chosen.or_else(|| picker.root_path())
     }
 
     /// Trocar de provider preserva o modo escolhido e relê as opções e permissões dele.

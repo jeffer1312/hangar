@@ -172,6 +172,8 @@ pub(super) struct FolderPicker {
     picked: Option<String>,
     /// A raiz em que a pasta foi escolhida: as operações de git vão por ela, não pela raiz aberta depois.
     picked_root: Option<String>,
+    /// A última falha das raízes que foi ao log.
+    roots_failure_logged: Option<String>,
     /// O texto da busca quando a pasta foi escolhida: o Enter com a busca igual segue, com outra escolhe a pasta.
     picked_query: String,
     /// A pasta listada quando a pasta foi escolhida: entrar numa subpasta troca a lista sem mudar a busca.
@@ -213,7 +215,7 @@ impl FolderPicker {
         Self {
             api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, enter_repeat: false, recent: Vec::new(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
-            folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None,
+            folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None, roots_failure_logged: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,
             repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(), _subscriptions: subscriptions,
         }
@@ -255,7 +257,12 @@ impl FolderPicker {
 
     fn roots_arrived(&mut self, seq: u64, roots: Result<Vec<Root>, String>, last: Option<String>, cx: &mut Context<Self>) {
         if !self.roots.finish(seq, roots) { return; }
-        if let Some(Err(error)) = &self.roots.value { eprintln!("[pastas] raízes não lidas: {error}"); }
+        // A leitura se repete sozinha: só a falha que muda vai ao log.
+        let failure = self.roots.value.as_ref().and_then(|v| v.as_ref().err()).cloned();
+        if failure.is_some() && failure != self.roots_failure_logged {
+            eprintln!("[pastas] raízes de {} não lidas: {}", self.api.identity(), failure.as_deref().unwrap_or_default());
+        }
+        self.roots_failure_logged = failure;
         // A tela sem sessão fica aberta por horas: uma falha passageira (backend subindo) não pode ficar presa nela.
         if self.roots.ok().is_none() {
             cx.spawn(async move |this, cx| {
