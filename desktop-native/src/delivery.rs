@@ -469,7 +469,7 @@ pub fn matches_real(real: &str, sent: &str) -> bool {
         || legend != sent && !legend.is_empty() && crate::composer::caption(real) == legend
         // Mensagens que chegam no meio do turno o Claude grava num `user` só, separadas por quebra de linha.
         || format!("\n{real}\n").contains(&format!("\n{sent}\n"))
-        || slash_command(sent).is_some_and(|sent| slash_command(real).as_deref() == Some(sent.as_str()))
+        || slash_command(sent).is_some_and(|sent| slash_command(real) == Some(sent))
 }
 
 #[cfg(test)]

@@ -71,8 +71,7 @@ function slashCommand(text: string): string | null {
 export function sameMessage(sent: string, incoming: string): boolean {
   const s = sent.trim();
   const t = incoming.trim();
-  const command = slashCommand(s);
-  return s === t || (!!cap(s) && cap(s) === cap(t)) || (command !== null && command === slashCommand(t));
+  return s === t || (!!cap(s) && cap(s) === cap(t)) || (s.startsWith('/') && slashCommand(s) === slashCommand(t));
 }
 
 // Remove do pending o que o evento recém-chegado já cobre.
@@ -93,8 +92,6 @@ export function reconcilePending(pending: PendingMsg[], incoming: ChatEvent, ord
   committed.add(t);
   if (c) committed.add(c);
   for (const ln of lines) committed.add(ln);
-  const command = slashCommand(t);
-  if (command) committed.add(command);
   // A bolha de uma entrada que o eco já conhecia é de outra mensagem de mesmo texto: não é ela que o confirma.
   const entry = incoming.id.startsWith('queued-') ? incoming.id.slice('queued-'.length) : null;
 
@@ -103,9 +100,7 @@ export function reconcilePending(pending: PendingMsg[], incoming: ChatEvent, ord
   return pending.filter((p) => {
     if (entry && p.known?.includes(entry)) return true;
     const pt = p.text.trim();
-    if (committed.has(pt)) return false;
-    const pendingCommand = slashCommand(pt);
-    if (pendingCommand && committed.has(pendingCommand)) return false;
+    if (committed.has(pt) || sameMessage(pt, t)) return false;
     const pc = cap(pt);
     if (pc && committed.has(pc)) return false;
     // linha do pending que casa com linha do incoming (multilinha fundida pelo Claude: "a\nb")
