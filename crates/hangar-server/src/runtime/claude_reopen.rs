@@ -84,7 +84,10 @@ fn engine_source_changed() -> RuntimeError {
 enum BusyCheck { Skip, Refuse, RefuseUnlessStalled }
 
 /// O que a vida nova precisa, montado antes de encerrar a antiga.
-enum Start { Terminal(Box<PaneSpec>,TerminalEnv), Headless(Value) }
+enum Start {
+    Terminal(Box<PaneSpec>, TerminalEnv),
+    Headless(Value, Box<super::gateway::PreparedClaudeLaunch>),
+}
 
 /// A marca `asleep` do sidecar, se ele for de uma sessão adormecida.
 fn asleep_of(meta:&Value) -> Option<Surface> { meta.as_object().and_then(super::gateway::asleep_surface) }
@@ -264,27 +267,84 @@ async fn wait_gone(lives:Vec<(i64,f64)>,limit:Duration) -> Result<(),RuntimeErro
     }
 }
 
-/// `committed_user_lines`: os textos que chegaram ao transcript (as linhas `user` e o `enqueue` da fila
-/// interna do Claude), com as variantes que a confirmação compara. Ausente ou ilegível é erro: nunca
-/// "nada chegou", que reenviaria tudo.
-fn committed_user_lines(path:&std::path::Path) -> std::io::Result<std::collections::BTreeSet<String>> {
-    let raw=std::fs::read(path)?;
-    let mut out=std::collections::BTreeSet::new();
-    for line in String::from_utf8_lossy(&raw).lines() {
-        if !line.contains("\"user\"") && !line.contains("\"enqueue\"") {continue;}
-        let Ok(value)=serde_json::from_str::<Value>(line) else {continue};
-        let text=match value["type"].as_str() {
-            Some("queue-operation") if value["operation"]=="enqueue"=>value["content"].as_str().map(str::to_owned),
-            Some("user")=>match &value["message"]["content"] {
-                Value::String(text)=>Some(text.clone()),
-                Value::Array(blocks)=>Some(blocks.iter().filter(|b|b["type"]=="text").filter_map(|b|b["text"].as_str()).collect::<Vec<_>>().join("\n")),
-                _=>None,
+/// Tamanho da janela de cauda lida primeiro ao conferir mensagens não confirmadas no transcript.
+/// Em conversas longas (dezenas/centenas de MB), as entregas recentes quase sempre estão no fim.
+const REQUEUE_TAIL_BYTES: u64 = 256 * 1024;
+
+/// Conferência incremental em `path` para encontrar quais textos de `wanted` já chegaram ao
+/// transcript (linhas `user` e `queue-operation`/`enqueue`), sem carregar o arquivo inteiro em RAM.
+/// Lê primeiro os últimos `REQUEUE_TAIL_BYTES`; só se ainda restar texto não encontrado percorre o
+/// prefixo em streaming linha a linha (incluindo eventual linha que cruzou a fronteira da cauda).
+/// Ausente ou ilegível é erro: nunca "nada chegou", que reenviaria tudo.
+fn committed_user_lines_matching(
+    path: &std::path::Path,
+    wanted: &std::collections::HashSet<String>,
+) -> std::io::Result<std::collections::BTreeSet<String>> {
+    use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+
+    fn extract_line(line: &str, remaining: &mut std::collections::HashSet<String>, found: &mut std::collections::BTreeSet<String>) {
+        if !line.contains("\"user\"") && !line.contains("\"enqueue\"") { return; }
+        let Ok(value) = serde_json::from_str::<Value>(line) else { return };
+        let text = match value["type"].as_str() {
+            Some("queue-operation") if value["operation"] == "enqueue" => value["content"].as_str().map(str::to_owned),
+            Some("user") => match &value["message"]["content"] {
+                Value::String(text) => Some(text.clone()),
+                Value::Array(blocks) => Some(blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")),
+                _ => None,
             },
-            _=>None,
+            _ => None,
         };
-        if let Some(text)=text {out.extend(crate::transcript::history::chaves_de_commit(&text));}
+        if let Some(text) = text {
+            for key in crate::transcript::history::chaves_de_commit(&text) {
+                if remaining.remove(&key) {
+                    found.insert(key);
+                }
+            }
+        }
     }
-    Ok(out)
+
+    fn scan_range(
+        file: &mut std::fs::File,
+        start: u64,
+        end: u64,
+        skip_partial_first: bool,
+        remaining: &mut std::collections::HashSet<String>,
+        found: &mut std::collections::BTreeSet<String>,
+    ) -> std::io::Result<u64> {
+        file.seek(SeekFrom::Start(start))?;
+        let mut reader = BufReader::new(file.take(end.saturating_sub(start)));
+        let mut buf = Vec::new();
+        let mut skipped = 0u64;
+        if skip_partial_first {
+            skipped = reader.read_until(b'\n', &mut buf)? as u64;
+            buf.clear();
+        }
+        while !remaining.is_empty() {
+            buf.clear();
+            let n = reader.read_until(b'\n', &mut buf)?;
+            if n == 0 { break; }
+            let text = String::from_utf8_lossy(&buf);
+            extract_line(text.trim_end_matches(['\r', '\n']), remaining, found);
+        }
+        Ok(skipped)
+    }
+
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut found = std::collections::BTreeSet::new();
+    let mut remaining = wanted.clone();
+    if remaining.is_empty() {
+        return Ok(found);
+    }
+    let tail_start = len.saturating_sub(REQUEUE_TAIL_BYTES);
+    let skipped = scan_range(&mut file, tail_start, len, tail_start > 0, &mut remaining, &mut found)?;
+    if !remaining.is_empty() && tail_start > 0 {
+        // Inclui os bytes descartados na fronteira da cauda para ler inteira qualquer linha que
+        // começou antes de `tail_start` e terminou depois dele.
+        let prefix_end = tail_start.saturating_add(skipped).min(len);
+        scan_range(&mut file, 0, prefix_end, false, &mut remaining, &mut found)?;
+    }
+    Ok(found)
 }
 
 /// Quanto as sobras mortas à força têm para sumir.
@@ -1101,7 +1161,7 @@ impl RuntimeRegistry {
         if !warnings.is_empty() {self.diag.report("runtime.reopen_engine_gone",name,"reopen_engine_gone","o motor saiu do catálogo e a sessão volta na conta Anthropic");}
         warnings.extend(reconcile_account(&self.codex_environment(),next.account.config_dir(),&next.cwd).await.map_err(ReopenFailure::refused)?);
         if let Some(between)=between {between.check(&current.spec,&next,&current.sid).await.map_err(ReopenFailure::refused)?;}
-        let start=self.prepare_start(name,&next,&current,&sid,provider_route.as_ref()).await.map_err(ReopenFailure::refused)?;
+        let start=self.prepare_start_with(name,&next,&current,&sid,provider_route.as_ref(),true).await.map_err(ReopenFailure::refused)?;
         if let Some(source) = provider_source {
             let last = self.claude_current(name, BusyCheck::Refuse, false).await.map_err(ReopenFailure::refused)?;
             if self.panel_open(name) { return Err(ReopenFailure::refused(busy("terminal_panel_active"))); }
@@ -1143,8 +1203,14 @@ impl RuntimeRegistry {
                 tracing::warn!(session=%name,code=%error.code,"mensagens sem confirmação ficaram como estavam");
             }
         }
-        if let Some(between)=between && let Err(error)=between.apply(&current.spec,&next,&current.sid).await {
-            return Err(self.restore_claude(name,&current,error).await);
+        if let Some(between)=between {
+            let applied=between.apply(&current.spec,&next,&current.sid).await;
+            let env=self.codex_environment();
+            super::claude_launch::invalidate_moved_miss_for(&env,&current.spec,&current.sid);
+            super::claude_launch::invalidate_moved_miss_for(&env,&next,&current.sid);
+            if let Err(error)=applied {
+                return Err(self.restore_claude(name,&current,error).await);
+            }
         }
         match self.start_claude(name,&next,start,&sid).await {
             Ok(())=>{
@@ -1173,10 +1239,18 @@ impl RuntimeRegistry {
             },
             Err(error)=>{
                 // A conversa que não voltou para a conta de antes não é reaberta lá: seria outra conversa.
-                if let Some(between)=between && let Err(undo)=between.undo(&current.spec,&next,&current.sid).await {
-                    let error=RuntimeError::new(&error.code,&format!("{}; {}",error.message,undo.message));
-                    super::actor::mark_live_error(&self.live_channel(name),&error.code,&error.message);
-                    return Err(ReopenFailure { error,stopped:true,landed:None });
+                if let Some(between)=between {
+                    let env=self.codex_environment();
+                    super::claude_launch::invalidate_moved_miss_for(&env,&next,&current.sid);
+                    super::claude_launch::invalidate_moved_miss_for(&env,&current.spec,&current.sid);
+                    let undone=between.undo(&current.spec,&next,&current.sid).await;
+                    super::claude_launch::invalidate_moved_miss_for(&env,&next,&current.sid);
+                    super::claude_launch::invalidate_moved_miss_for(&env,&current.spec,&current.sid);
+                    if let Err(undo)=undone {
+                        let error=RuntimeError::new(&error.code,&format!("{}; {}",error.message,undo.message));
+                        super::actor::mark_live_error(&self.live_channel(name),&error.code,&error.message);
+                        return Err(ReopenFailure { error,stopped:true,landed:None });
+                    }
                 }
                 Err(self.restore_before_provider_switch(name, &current, provider_mark, error).await)
             },
@@ -1311,6 +1385,10 @@ impl RuntimeRegistry {
 
     /// O comando da vida nova, com tudo que pode recusar antes de encerrar a antiga.
     async fn prepare_start(&self,name:&str,next:&SessionSpec,current:&Current,sid:&str,expected_provider:Option<&crate::session_open::claude::EngineRoute>) -> Result<Start,RuntimeError> {
+        self.prepare_start_with(name,next,current,sid,expected_provider,false).await
+    }
+
+    async fn prepare_start_with(&self,name:&str,next:&SessionSpec,current:&Current,sid:&str,expected_provider:Option<&crate::session_open::claude::EngineRoute>,reconciled:bool) -> Result<Start,RuntimeError> {
         let env=self.codex_environment();
         let mode=next.permission_mode.ok_or_else(||refused("permission_mode_unknown","o modo de permissão da sessão não é conhecido; nada foi reaberto"))?;
         if mode==PermissionMode::BypassPermissions {
@@ -1351,12 +1429,20 @@ impl RuntimeRegistry {
                     let fields:&[&str]=if next.account==current.spec.account {&["created","problema"]} else {&["created"]};
                     for field in fields { if let Some(value)=old.get(*field) {meta[*field]=value.clone();} }
                 }
-                // Confere a subida inteira (conta, motor, modo, Fast) antes de encerrar a vida antiga.
+                // Confere e guarda a receita pronta da subida (conta, motor, modo, Fast) antes de encerrar
+                // a vida antiga, aplicando ajustes de `context_window`/`service_tier` direto em `meta`.
                 let (bridge,owned,handle)=(self.policy_plugin_bridge(),name.to_owned(),tokio::runtime::Handle::current());
-                let (check,env)=(meta.clone(),env.clone());
-                let checked=tokio::task::spawn_blocking(move||super::claude_launch::prepare(&env,bridge.as_ref(),&check,&owned,handle)).await
-                    .map_err(|_|refused("relaunch_recipe","a subida nova não pôde ser preparada"))?;
-                checked.map(|_|Start::Headless(meta))
+                let (mut check,env,next_cwd)=(meta,env.clone(),next.cwd.clone());
+                let (meta,prepared)=tokio::task::spawn_blocking(move||{
+                    let launch=super::claude_launch::prepare_for_reopen(&env,bridge.as_ref(),&mut check,&owned,handle)?;
+                    let stamp=super::gateway::claude_config_stamp(check["config_dir"].as_str().filter(|d|!d.is_empty()));
+                    let cwd=super::launch_cwd::resolve(&env.home,&check)?;
+                    // Só conta como já reconciliada se a pasta resolvida coincide com `&next.cwd` que passou em `reconcile_account`.
+                    let reconciled=reconciled && cwd==std::path::Path::new(&next_cwd);
+                    Ok::<_,RuntimeError>((check,super::gateway::PreparedClaudeLaunch { launch,stamp,cwd,reconciled }))
+                }).await
+                    .map_err(|_|refused("relaunch_recipe","a subida nova não pôde ser preparada"))??;
+                Ok(Start::Headless(meta,Box::new(prepared)))
             },
             Surface::Terminal=>{
                 let read_only=if next.read_only {
@@ -1554,13 +1640,21 @@ impl RuntimeRegistry {
                     tokio::time::sleep(Duration::from_millis(200)).await;
                 }
             },
-            Start::Headless(meta)=>{
+            Start::Headless(meta,mut prepared)=>{
                 let dir=self.claude_sidecars();
-                {let (dir,owned,meta)=(dir.clone(),name.to_owned(),meta.as_object().cloned().unwrap_or_default());
-                    tokio::task::spawn_blocking(move||super::codex_sidecar::put(&dir,&owned,&meta)).await
+                // Grava o sidecar e confere o transcript fora do worker async (sem cache negativo, para
+                // enxergar conversa recém-movida em troca de conta).
+                let resume_now={
+                    let (dir,owned,meta,env,spec,sid)=(dir.clone(),name.to_owned(),meta.as_object().cloned().unwrap_or_default(),env.clone(),next.clone(),sid.to_owned());
+                    tokio::task::spawn_blocking(move||{
+                        super::codex_sidecar::put(&dir,&owned,&meta)?;
+                        Ok::<bool,std::io::Error>(super::claude_launch::transcript_fresh(&env,&spec,&sid).exists())
+                    }).await
                         .map_err(|_|refused("lifecycle_sidecar_io","o arquivo da sessão não foi gravado"))?
-                        .map_err(|_|refused("lifecycle_sidecar_io","o arquivo da sessão não foi gravado"))?;}
-                let opened=self.open_claude_headless(name,true).await.unwrap_or_else(||Err(refused("runtime_binding","a sessão sem terminal sumiu")));
+                        .map_err(|_|refused("lifecycle_sidecar_io","o arquivo da sessão não foi gravado"))?
+                };
+                sync_claude_resume_flag(&mut prepared.launch.program,resume_now);
+                let opened=self.open_claude_headless_prepared(name,*prepared).await.unwrap_or_else(||Err(refused("runtime_binding","a sessão sem terminal sumiu")));
                 if let Err(error)=opened {
                     self.drop_failed_headless(name,&next.key).await?;
                     return Err(error);
@@ -1721,7 +1815,6 @@ impl RuntimeRegistry {
         let (state_path,lease_path)=super::codex_terminal::queue_files(&queue,key);
         let key=key.to_owned();
         tokio::task::spawn_blocking(move||{
-            let committed=committed_user_lines(&transcript).map_err(|_|refused("reopen_transcript_read","o transcript da conversa não pôde ser lido"))?;
             let _lease=super::queue::acquire_lease_within(&lease_path,Duration::from_secs(3)).map_err(|_|refused("queue_lease","a fila da sessão está presa"))?;
             let mut store=match super::queue::open_observed_store(&state_path,&queue,super::queue::State::new(&key,1,"",Vec::new())) {
                 Ok(store)=>store,
@@ -1729,6 +1822,15 @@ impl RuntimeRegistry {
             };
             let generation=store.state().generation;
             let rows:Vec<Value>=store.state().rows.iter().filter(|r|r["delivered"]==true && r["confirmed"]!=true && r["desistiu"]!=true && r["papel"]!="assistant").cloned().collect();
+            if rows.is_empty() { return Ok(0); }
+            let wanted:std::collections::HashSet<String>=rows.iter()
+                .filter_map(|r|r["text"].as_str().map(str::trim).filter(|t|!t.is_empty()).map(str::to_owned))
+                .collect();
+            let committed=if wanted.is_empty() {
+                std::collections::BTreeSet::new()
+            } else {
+                committed_user_lines_matching(&transcript,&wanted).map_err(|_|refused("reopen_transcript_read","o transcript da conversa não pôde ser lido"))?
+            };
             let clock=||super::protocol::ClockSample {monotonic_s:0.0,epoch_s:std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
             let mut requeued=0;
             for row in rows {
@@ -1944,5 +2046,57 @@ mod tree_identity_tests {
     fn an_unreadable_codex_root_refuses_instead_of_dropping_its_tree() {
         assert_eq!(trees_from(&CodexRoots,[1,2,9,0]).unwrap(),vec![(1,11.0),(2,12.0)],"morto sai, repetido não duplica");
         assert_eq!(trees_from(&CodexRoots,[1,5]).unwrap_err().code,"lifecycle_process_read");
+    }
+
+    #[test]
+    fn committed_user_lines_matching_finds_tail_boundary_and_prefix_without_loading_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conv.jsonl");
+        let mut content = String::new();
+        // Mensagem antiga no início do arquivo, antes da cauda de `REQUEUE_TAIL_BYTES`.
+        content.push_str("{\"type\":\"user\",\"message\":{\"content\":\"mensagem antiga\"}}\n");
+        // Enchimento maior que a cauda, de eventos de assistente, para forçar busca em cauda + prefixo.
+        let pad_line = format!("{{\"type\":\"assistant\",\"message\":{{\"content\":\"{}\"}}}}\n", "x".repeat(4000));
+        for _ in 0..80 {
+            content.push_str(&pad_line);
+        }
+        // Mensagem recente dentro da cauda.
+        content.push_str("{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"mensagem recente\"}\n");
+        std::fs::write(&path, &content).unwrap();
+
+        let tail_only: std::collections::HashSet<String> = ["mensagem recente".to_owned()].into();
+        let found = committed_user_lines_matching(&path, &tail_only).unwrap();
+        assert!(found.contains("mensagem recente"));
+
+        let both: std::collections::HashSet<String> = [
+            "mensagem antiga".to_owned(),
+            "mensagem recente".to_owned(),
+            "nunca gravada".to_owned(),
+        ].into();
+        let found = committed_user_lines_matching(&path, &both).unwrap();
+        assert!(found.contains("mensagem antiga"));
+        assert!(found.contains("mensagem recente"));
+        assert!(!found.contains("nunca gravada"));
+
+        // Transcript ausente continua retornando erro.
+        assert!(committed_user_lines_matching(&dir.path().join("ausente.jsonl"), &tail_only).is_err());
+    }
+
+    #[test]
+    fn sync_claude_resume_flag_flips_only_between_session_id_and_resume() {
+        let mut argv = vec!["claude".into(), "-p".into(), "--session-id".into(), "sid-1".into()];
+        sync_claude_resume_flag(&mut argv, true);
+        assert_eq!(argv, vec!["claude", "-p", "--resume", "sid-1"]);
+        sync_claude_resume_flag(&mut argv, false);
+        assert_eq!(argv, vec!["claude", "-p", "--session-id", "sid-1"]);
+    }
+}
+
+/// Atualiza `--session-id` / `--resume` no `program` já preparado quando a existência do transcript
+/// no destino mudou entre `prepare_start` e `start_claude` (caso da troca de conta).
+fn sync_claude_resume_flag(program: &mut [String], resume: bool) {
+    let (from, to) = if resume { ("--session-id", "--resume") } else { ("--resume", "--session-id") };
+    if let Some(arg) = program.iter_mut().find(|a| a.as_str() == from) {
+        *arg = to.to_owned();
     }
 }
