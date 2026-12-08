@@ -192,8 +192,19 @@ describe('volta do tour', () => {
     expect(useTour.getState().run?.which).toBe('conversation');
     for (let i = 0; i < 5; i++) tourChoice('next');
     expect(useTour.getState().run?.index).toBeNull();
-    expect(useTour.getState().progress.tips ?? []).toEqual([]);
-    expect(tourProgressFor).not.toHaveBeenCalled();
+    // Só o visto das dicas que o tour mostrou; o tour de área em si não grava nada.
+    expect(useTour.getState().progress.tips).toEqual(['mobile-tip:media', 'mobile-tip:session-description']);
+    expect(useTour.getState().progress.tips?.some((t) => t.startsWith('mobile-tour'))).toBe(false);
+  });
+
+  it('passo de área que também é dica conta como visto ao passar', () => {
+    tourProgressFor.mockResolvedValue({});
+    planTour(2);
+    startAreaTour('conversation', 2, 'sessions');
+    for (let i = 0; i < 4; i++) tourChoice('next');
+    expect(useTour.getState().progress.tips).toEqual(['mobile-tip:media']);
+    tourChoice('next');
+    expect(useTour.getState().progress.tips).toEqual(['mobile-tip:media', 'mobile-tip:session-description']);
   });
 
   it('o Entendi de uma dica marca a hora para a próxima esperar', () => {

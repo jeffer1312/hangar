@@ -33,9 +33,12 @@ export function ToursList({ entries, tipsOn, onOpen, onTips }: {
   </>;
 }
 
-/** Os textos das linhas com o que o app tem agora: sem sessão, os tours de área ficam apagados com o motivo. */
-export function tourEntries(sessions: number, home: TourHomeMode, seen: boolean): TourEntry[] {
-  const none = sessions === 0 ? m.native_tours_need_session() : null;
+/**
+ * Os textos das linhas com o que o app tem agora. `sessions` conta o que a tela inicial desenha (decide os passos);
+ * `listed`: há sessão na lista. Sem ela, os tours de área ficam apagados com o motivo.
+ */
+export function tourEntries(sessions: number, home: TourHomeMode, seen: boolean, listed: boolean): TourEntry[] {
+  const none = listed ? null : m.native_tours_need_session();
   const overview = stepsText(mobileOverviewSteps(sessions, home).length);
   return [
     { id: 'overview', title: m.native_tours_overview(), detail: seen ? `${overview} · ${m.native_tours_seen()}` : overview, reason: null },
@@ -51,20 +54,22 @@ export function ToursSheet() {
   const { count, home } = useTourScope();
   const seen = useTour((s) => mobileTourOutcome(s.progress) !== null);
   const tipsOn = useTour((s) => !tourTipsOff(s.progress));
+  // A mesma escolha do tour da Conversa: sem ela, não há conversa para abrir.
+  const listed = useSessions((s) => recentSessions(s.rows, 1).length > 0);
 
   const open = (id: MobileTourId) => {
+    // O tour da conversa abre a conversa mais recente: as peças dele moram lá.
+    const [latest] = recentSessions(useSessions.getState().rows, 1);
+    if (id === 'conversation' && !latest) return;
     if (id === 'overview') replayTour();
     else startAreaTour(id, count, home);
     router.navigate('/' as never);
-    if (id !== 'conversation') return;
-    // O tour da conversa abre a conversa mais recente: as peças dele moram lá.
-    const [latest] = recentSessions(useSessions.getState().rows, 1);
-    if (latest) router.push(`/s/${encodeURIComponent(latest.serverId)}/${encodeURIComponent(latest.name)}` as never);
+    if (id === 'conversation') router.push(`/s/${encodeURIComponent(latest.serverId)}/${encodeURIComponent(latest.name)}` as never);
   };
 
   return <ScrollView contentContainerStyle={[styles.page, { paddingBottom: insets.bottom + 24 }]}>
     <PageHeader title={m.native_tours_menu_title()} subtitle={m.mobile_tours_intro()} />
-    <ToursList entries={tourEntries(count, home, seen)} tipsOn={tipsOn} onOpen={open} onTips={(on) => setTipsOff(!on)} />
+    <ToursList entries={tourEntries(count, home, seen, listed)} tipsOn={tipsOn} onOpen={open} onTips={(on) => setTipsOff(!on)} />
   </ScrollView>;
 }
 

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import {
-  MOBILE_TIP_GAP_MS, errorClass, mergeTourProgress, mobileAreaSteps, overviewRun, planMobileTour, registrarDiag, runAction, runChoice, runDropStep, sameTourProgress, seenTip, seenTour,
-  startTourRun, tipsSwitch, tourProgressFor, type MobileTourArea, type Server, type TourChoice, type TourHomeMode, type TourProgress, type TourRun, type TourStep,
+  MOBILE_TIP_GAP_MS, MOBILE_TIPS, errorClass, mergeTourProgress, mobileAreaSteps, overviewRun, planMobileTour, registrarDiag, runAction, runChoice, runDropStep, sameTourProgress, seenTip, seenTour,
+  startTourRun, tipsSwitch, tourTipSeen, tourProgressFor, type MobileTourArea, type Server, type TourChoice, type TourHomeMode, type TourProgress, type TourRun, type TourStep,
 } from '@hangar/core';
 import { prefs } from '../../stores/prefs';
 import { ownServers, useServers } from '../../stores/servers';
@@ -116,7 +116,10 @@ export function planTour(sessions: number, home: TourHomeMode = 'sessions') {
   useTour.setState({ planned: true, replay: false, run, tips });
 }
 
-function settle(next: { run: TourRun; outcome: TourProgress['tour'] }) {
+function settle(next: { run: TourRun; outcome: TourProgress['tour'] }, before?: TourRun) {
+  // O passo de área que também é dica (mídia, descrição, linhas) já foi mostrado: a dica não repete logo depois.
+  const shown = before && before.which !== 'overview' && before.index !== null && next.run.index !== before.index ? before.steps[before.index] : null;
+  if (shown && MOBILE_TIPS.some((t) => t.id === shown.id) && !tourTipSeen(useTour.getState().progress, shown.id)) record(seenTip(shown.id));
   useTour.setState({ run: next.run });
   if (next.outcome === 'done') haptic.success();
   // Só a visão geral grava o visto; o tour de área pode ser repetido quantas vezes a pessoa quiser.
@@ -130,7 +133,7 @@ export function tourAction(stepId: string) {
   const before = run.index;
   const next = runAction(run, stepId);
   if (next.run.index !== before) haptic.selection();
-  settle(next);
+  settle(next, run);
 }
 
 /**
@@ -148,7 +151,7 @@ export function dropStalledStep() {
 
 export function tourChoice(choice: TourChoice) {
   const { run } = useTour.getState();
-  if (run) settle(runChoice(run, choice));
+  if (run) settle(runChoice(run, choice), choice === 'back' ? undefined : run);
 }
 
 let gapTimer: ReturnType<typeof setTimeout> | null = null;

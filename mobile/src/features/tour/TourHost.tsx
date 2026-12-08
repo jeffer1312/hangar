@@ -31,7 +31,7 @@ export function useTourScope(): { count: number; home: TourHomeMode } {
   const homeRows = useAnchors((s) => s.homeRows);
   const tablet = useTabletLandscape();
   const homeScreen = useAparencia((s) => s.homeScreen);
-  const home: TourHomeMode = tablet ? 'newConversation' : homeScreen;
+  const home: TourHomeMode = tablet ? 'tablet' : homeScreen;
   // A lista da tela inicial diz quantas linhas desenha; sem ela montada, vale a contagem da lista inteira.
   return { count: home === 'sessions' && homeRows !== null ? homeRows : allRows, home };
 }

@@ -69,6 +69,11 @@ describe('plano do tour do celular', () => {
     expect(mobileAreaSteps('list', 0).map((s) => s.id)).toEqual(['new', 'search', 'row-layout']);
     expect(mobileAreaSteps('conversation', 3).map((s) => s.id)).toEqual(['attach', 'dictation', 'model', 'media', 'session-description']);
   });
+
+  it('no tablet não há o ⋯ da barra do celular: a visão geral fica sem paradas', () => {
+    expect(planMobileTour(3, 'tablet').steps).toEqual([]);
+    expect(mobileAreaSteps('list', 3, 'tablet').map((s) => s.id)).toEqual(['row-layout']);
+  });
 });
 
 describe('versão da visão geral', () => {

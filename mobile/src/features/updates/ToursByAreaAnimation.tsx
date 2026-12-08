@@ -38,7 +38,7 @@ export function ToursByAreaAnimation({ width }: { width: number }) {
       </View>
       {sheet
         ? <Animated.View key="sheet" entering={still ? undefined : FadeIn.duration(220)} style={styles.sheet}>
-          <ToursList entries={tourEntries(3, 'sessions', true)} tipsOn onOpen={noop} onTips={noop} />
+          <ToursList entries={tourEntries(3, 'sessions', true, true)} tipsOn onOpen={noop} onTips={noop} />
         </Animated.View>
         : <Animated.View key="balloon" entering={still ? undefined : FadeIn.duration(200)} style={styles.balloon}>
           <TourBalloon fresh tag={m.native_tour_new_tag()} title={title} body={body} arrow="up" arrowX={330}

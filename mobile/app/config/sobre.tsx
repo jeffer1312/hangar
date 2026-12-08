@@ -72,7 +72,7 @@ export default function Sobre() {
         </SectionCard>
       ) : null}
       <SectionCard icon="Sparkles" title={m.native_tour_replay()}>
-        <SettingsRow title={m.native_tour_replay_start()} description={m.native_tour_replay_desc()}
+        <SettingsRow title={m.native_tours_menu_title()} description={m.mobile_tours_intro()}
           onPress={() => router.push('/tours' as never)} />
         <SettingsRow title={m.native_tour_tips_show()} description={m.mobile_tour_tips_desc()}
           right={<Switch accessibilityLabel={m.native_tour_tips_show()} value={tipsOn} onValueChange={(on) => setTipsOff(!on)} />} />

@@ -164,10 +164,13 @@ export const stepTipId = (step: TourStep) => `tour-${step.id}`;
 
 /** Peças que só existem na tela inicial em modo lista: no modo nova conversa (e no tablet) elas não aparecem. */
 const LIST_ANCHORS = new Set(['home-new', 'session-row', 'list-search']);
-export type TourHomeMode = 'sessions' | 'newConversation';
+/** `tablet`: a tela inicial do tablet, sem a lista e sem a barra de cima do celular (o ⋯). */
+export type TourHomeMode = 'sessions' | 'newConversation' | 'tablet';
+const PHONE_BAR_ANCHORS = new Set(['home-more']);
 
 const fits = (step: TourStep, sessions: number, home: TourHomeMode) =>
-  (home === 'sessions' || !LIST_ANCHORS.has(step.anchor)) && (step.need !== 'sessions' || sessions > 0);
+  (home === 'sessions' || !LIST_ANCHORS.has(step.anchor)) && (home !== 'tablet' || !PHONE_BAR_ANCHORS.has(step.anchor))
+  && (step.need !== 'sessions' || sessions > 0);
 
 /**
  * Planeja a visão geral com o número de sessões lido e o modo da tela inicial. Passo sem a condição, ou
