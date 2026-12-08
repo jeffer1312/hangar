@@ -845,6 +845,9 @@ impl Tools {
             "machines" => match args(name, raw) { Ok(a) => self.machines(headers, a).await, Err(e) => Err(e) },
             "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
             "session_read" => match args(name, raw) { Ok(a) => super::fleet::session_read(self, headers, a).await, Err(e) => Err(e) },
+            "remote_read" => match args(name, raw) { Ok(a) => super::remote_fs::remote_read(self, headers, a).await, Err(e) => Err(e) },
+            "remote_list" => match args(name, raw) { Ok(a) => super::remote_fs::remote_list(self, headers, a).await, Err(e) => Err(e) },
+            "remote_status" => match args(name, raw) { Ok(a) => super::remote_fs::remote_status(self, headers, a).await, Err(e) => Err(e) },
             "send" => match args(name, raw) { Ok(a) => self.send(headers, a).await, Err(e) => Err(e) },
             "group" => match args(name, raw) { Ok(a) => self.group(headers, a).await, Err(e) => Err(e) },
             "pair" => match args(name, raw) { Ok(a) => self.pair(headers, a).await, Err(e) => Err(e) },
@@ -2655,10 +2658,11 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 30] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 33] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
-            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "fleet_search", "session_read"];
+            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "fleet_search", "session_read",
+            "remote_read", "remote_list", "remote_status"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
         }
