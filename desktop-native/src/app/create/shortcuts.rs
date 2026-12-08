@@ -21,7 +21,11 @@ impl NewSession {
     /// Ainda chegando a lista de contas, o catálogo ou o resto de um atalho: o retrato da tela não é o final.
     pub(in crate::app) fn choices_settling(&self) -> bool {
         self.wish.is_some() || self.models.loading || self.configs.loading || self.codex.loading || self.agy.loading
+            || self.providers.loading || self.engines.loading || self.headless_unread()
     }
+
+    /// Com motor do Claude a conta é a do motor, que o atalho não guarda: essa combinação não vira atalho.
+    pub(in crate::app) fn engine_active(&self) -> bool { self.provider == "claude" && !self.engine.is_empty() }
 
     /// As escolhas da tela como atalho; sem pasta escolhida não há o que salvar.
     pub(in crate::app) fn current_shortcut(&self) -> Option<CentralShortcut> {

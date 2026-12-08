@@ -162,6 +162,11 @@ impl Hangar {
     }
 
     fn pin_current_shortcut(&mut self, cx: &mut Context<Self>) {
+        if self.new_chat.as_ref().is_some_and(|view| view.read(cx).engine_active()) {
+            self.central.profile_action_error = Some(tr("central_shortcut_engine"));
+            cx.notify();
+            return;
+        }
         if self.new_chat.as_ref().is_some_and(|view| view.read(cx).choices_settling()) {
             self.central.profile_action_error = Some(tr("central_shortcut_wait"));
             cx.notify();
@@ -336,6 +341,7 @@ mod tests {
             (a, engine),
             (a, session("/p/web", "codex", "codex:/h/.codex", 7., false)),
             (a, session("/p/api", "pi", "", 2., false)),
+            (a, session("/p/orq", "orq", "", 10., false)),
         ];
         let pinned = [CentralShortcut {
             cwd: "/p/web".into(),

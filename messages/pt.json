@@ -14494,6 +14494,7 @@
   "native_central_shortcut_machine_offline": "{machine} está fora do ar; o atalho não foi aplicado.",
   "native_central_shortcut_partial": "Parte do atalho não existe mais nesta máquina. Confira a conta, o modelo e o esforço antes de enviar.",
   "native_central_shortcut_wait": "As escolhas ainda estão carregando. Tente de novo em instantes.",
+  "native_central_shortcut_engine": "Com um provedor do Claude escolhido, a combinação não vira atalho. Use a conta própria para fixar.",
   "native_central_grid_columns": "Colunas",
   "native_central_grid_auto": "Auto",
   "native_central_grid_reset": "Restaurar grade",

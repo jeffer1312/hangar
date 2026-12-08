@@ -2056,6 +2056,7 @@ impl NewSession {
                 self.codex_pick = Some(picker(choices, at, false, |this, id, window, cx| {
                     if this.creating { return; }
                     this.scheduled_touch(&["codex_account", "model", "effort", "service_tier", "subagent_model", "permission_mode"]);
+                    this.wish = None;
                     this.codex_account = id;
                     this.error = None;
                     this.load_models(window, cx);
@@ -2085,7 +2086,7 @@ impl NewSession {
                     self.load_models(window, cx);
                 }
                 let choices = accounts.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.label(), hint: a.hint() }).collect();
-                self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| this.choose_agy_account(id, window, cx), window, cx));
+                self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| { this.wish = None; this.choose_agy_account(id, window, cx) }, window, cx));
                 self.settle_wish(window, cx);
                 // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
                 // sessão quem envia é o app, que leva o texto do compositor.
@@ -3550,6 +3551,7 @@ impl NewSession {
                         account.name.clone(), account.hint(), quota)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.menu.set(None);
+                            this.wish = None;
                             if this.codex_account != id { this.codex_account = id.clone(); this.load_models(window, cx); }
                             cx.notify();
                         }))

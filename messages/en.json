@@ -14494,6 +14494,7 @@
   "native_central_shortcut_machine_offline": "{machine} is offline; the shortcut was not applied.",
   "native_central_shortcut_partial": "Part of the shortcut no longer exists on this machine. Check the account, model and effort before sending.",
   "native_central_shortcut_wait": "The choices are still loading. Try again in a moment.",
+  "native_central_shortcut_engine": "With a Claude provider selected, the combination can't become a shortcut. Use your own account to pin it.",
   "native_central_grid_columns": "Columns",
   "native_central_grid_auto": "Auto",
   "native_central_grid_reset": "Reset grid",
