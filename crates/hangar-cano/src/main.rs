@@ -64,6 +64,7 @@ async fn read_frame_into<R: tokio::io::AsyncBufRead + Unpin>(
         } else if frame.len() + take > limit + 1 {
             skipped = Some(frame.len() + take);
             frame.clear();
+            frame.shrink_to(REUSE_BUF_CAP);
         } else {
             frame.extend_from_slice(&bytes[..take]);
         }
@@ -715,7 +716,7 @@ fn listen(spec: &str) -> io::Result<Listener> {
     Ok(Listener::Tcp(sock.listen(2)?))
 }
 
-/// Desliga Nagle no socket TCP aceito (evita 40–200 ms de Nagle + Delayed ACK por frame pequeno).
+/// Desliga Nagle no socket TCP aceito, para não atrasar quadros pequenos com Delayed ACK.
 fn configure_tcp_stream(stream: &tokio::net::TcpStream) {
     if let Err(e) = stream.set_nodelay(true) {
         log(&format!("TCP_NODELAY falhou no socket aceito: {e}"));

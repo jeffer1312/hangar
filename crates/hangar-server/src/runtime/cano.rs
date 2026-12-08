@@ -453,6 +453,14 @@ mod guard_tests {
         assert!(frame.is_empty());
         assert!(matches!(parsed, ParsedEnvelope::Output(v) if v["type"] == "result"));
     }
+
+    #[test]
+    fn parse_envelope_rejects_positional_arrays_before_and_after_scrub() {
+        let err = parse_envelope(br#"["cano_saiu",null,null,null,null,0]"#).err().expect("array não é envelope");
+        assert_eq!(err.code, "frame_shape");
+        let err_scrub = parse_envelope(br#"["cano_saiu","\ud83d",null,null,null,0]"#).err().expect("array com surrogate também não é envelope");
+        assert_eq!(err_scrub.code, "frame_shape");
+    }
 }
 
 /// Quanto o `open` espera o cano lançado começar a escutar, como o Python antigo antes de matá-lo.
@@ -618,9 +626,9 @@ impl CanoConnection {
                         }
                         continue;
                     }
-                    if raw.capacity() > REUSE_BUF_CAP { raw.shrink_to(REUSE_BUF_CAP); }
                     write_input_envelope(&mut raw, &command.operation_id, &frame);
                     if raw.len() > MAX_ENVELOPE + 1 {
+                        reset_reusable_buf(&mut raw);
                         if !ephemeral {
                             let _ = events_tx.send(IoEvent::WriteAck { operation_id: command.operation_id, outcome: WriteOutcome::NotWritten }).await;
                         }
@@ -628,7 +636,9 @@ impl CanoConnection {
                     }
                     if !ephemeral { pending.lock().unwrap().insert(command.operation_id.clone(), Instant::now() + Duration::from_secs(30)); }
                     write_state.lock().unwrap().prepare(command.guard);
-                    if let Err((outcome, error)) = guarded_bytes(&mut write, &raw, &write_state).await {
+                    let write_result = guarded_bytes(&mut write, &raw, &write_state).await;
+                    reset_reusable_buf(&mut raw);
+                    if let Err((outcome, error)) = write_result {
                         if !ephemeral {
                             pending.lock().unwrap().remove(&command.operation_id);
                             let event = match error {
@@ -787,6 +797,25 @@ impl<'de: 'a, 'a> Deserialize<'de> for RawFrame<'a> {
     }
 }
 
+/// Exige objeto JSON (rejeitando arrays posicionais aceitos pelo `Deserialize` derivado de struct).
+struct MapOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = MapOnly<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("objeto JSON")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(MapOnly)
+            }
+        }
+        deserializer.deserialize_map(V(std::marker::PhantomData))
+    }
+}
+
 #[derive(Deserialize)]
 struct RawEnvelope<'a> {
     #[serde(rename = "type", default, borrow)]
@@ -806,8 +835,8 @@ struct RawEnvelope<'a> {
 /// Decodifica o envelope do cano sem montar `serde_json::Map` para o invólucro externo.
 /// Aceita `cano_output.frame` como string (protocolo v2 padrão) ou já como objeto JSON.
 fn parse_envelope(raw: &[u8]) -> Result<ParsedEnvelope, RuntimeError> {
-    let scrubbed: Cow<'_, [u8]> = match serde_json::from_slice::<RawEnvelope<'_>>(raw) {
-        Ok(env) => return Ok(interpret_envelope(env, raw.len())),
+    let scrubbed: Cow<'_, [u8]> = match serde_json::from_slice::<MapOnly<RawEnvelope<'_>>>(raw) {
+        Ok(env) => return Ok(interpret_envelope(env.0, raw.len())),
         Err(_) => match crate::session_write::input::scrub_lone_surrogates(raw) {
             Cow::Owned(clean) => Cow::Owned(clean),
             Cow::Borrowed(_) => {
@@ -818,13 +847,13 @@ fn parse_envelope(raw: &[u8]) -> Result<ParsedEnvelope, RuntimeError> {
             }
         },
     };
-    let env = serde_json::from_slice::<RawEnvelope<'_>>(&scrubbed).map_err(|_| {
+    let env = serde_json::from_slice::<MapOnly<RawEnvelope<'_>>>(&scrubbed).map_err(|_| {
         if serde_json::from_slice::<Value>(&scrubbed).is_ok_and(|v| !v.is_object()) {
             RuntimeError::new("frame_shape", "linha do cano inválida")
         } else {
             RuntimeError::new("frame_json", "linha do cano inválida")
         }
-    })?;
+    })?.0;
     Ok(interpret_envelope(env, scrubbed.len()))
 }
 
@@ -835,7 +864,7 @@ fn interpret_envelope(env: RawEnvelope<'_>, raw_len: usize) -> ParsedEnvelope {
                 Some(frame) => ParsedEnvelope::Output(frame),
                 None => ParsedEnvelope::OutputInvalidJson,
             },
-            // Envelope mínimo `{"type":"cano_output","frame":{}}\n` ocupa ~33 bytes além do objeto.
+            // Cabe o envelope além do objeto, por isso a folga em `MAX_FRAME + 64`.
             Some(RawFrame::Obj(map)) if raw_len <= MAX_FRAME + 64 => ParsedEnvelope::Output(Value::Object(map)),
             _ => ParsedEnvelope::OutputInvalidEnvelope,
         },

@@ -43,10 +43,10 @@ pub fn complete(current: impl Fn(&str) -> Option<String>, systemd: &str, runtime
 
 /// Prazo de cache do ambiente do gerenciador do usuário (`systemctl --user show-environment`)
 /// no `for_launch`: evita disparar um subprocesso síncrono a cada abertura, pré-aquecimento ou
-/// reabertura de sessão, acompanhando o mesmo prazo de 60 s do `TerminalEnvCache`.
+/// reabertura de sessão, acompanhando o mesmo prazo do `TerminalEnvCache`.
 const SYSTEMD_ENV_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 /// Prazo curto quando o gerenciador ainda não tem tela (ex.: serviço subiu antes do compositor) ou
-/// falhou a leitura: evita travar 3 s em cascata sem fixar a ausência de tela por 60 s.
+/// falhou a leitura: evita repetir a leitura bloqueante em sequência sem fixar a ausência de tela.
 const SYSTEMD_EMPTY_TTL: std::time::Duration = std::time::Duration::from_secs(5);
 
 struct CachedSystemdEnv {
@@ -110,7 +110,7 @@ fn cached_display_alive(systemd: &str) -> bool {
     let runtime = value("XDG_RUNTIME_DIR").map(Path::new);
     if let Some(sig) = value("HYPRLAND_INSTANCE_SIGNATURE")
         && let Some(run) = runtime
-        && !run.join("hypr").join(sig).exists()
+        && !hyprland_socket_alive(&run.join("hypr").join(sig).join(".socket.sock"))
     {
         return false;
     }
@@ -131,8 +131,8 @@ fn cached_display_alive(systemd: &str) -> bool {
 
 static LAUNCH_SYSTEMD_CACHE: SystemdEnvCache = SystemdEnvCache::new();
 
-/// `complete` no Linux, com o gerenciador do usuário lido só se faltar alguma chave e cacheado por 60 s
-/// (ou 5 s sem tela), invalidado na hora se o compositor reiniciar e os sockets cacheados morrerem.
+/// `complete` no Linux, com o gerenciador do usuário lido só se faltar alguma chave e cacheado,
+/// invalidado na hora se o compositor reiniciar e os sockets cacheados morrerem.
 pub fn for_launch(current: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     if !cfg!(target_os = "linux") { return complete(current, "", None); }
     let (systemd, runtime) = if KEYS.iter().all(|key| current(key).is_some()) {
@@ -200,6 +200,15 @@ fn is_socket(path: &Path) -> bool {
     { use std::os::unix::fs::FileTypeExt; std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) }
     #[cfg(not(unix))]
     { let _ = path; false }
+}
+
+/// A instância do Hyprland só continua viva se o `.socket.sock` dela aceitar conexão (pasta vazia ou
+/// socket órfão deixado após reinício do compositor não valem).
+fn hyprland_socket_alive(socket: &Path) -> bool {
+    #[cfg(unix)]
+    { std::os::unix::net::UnixStream::connect(socket).is_ok() }
+    #[cfg(not(unix))]
+    { let _ = socket; false }
 }
 
 /// `has_display` com o gerenciador lido agora; fora do Linux, não.
@@ -395,5 +404,25 @@ mod tests {
         assert_eq!(miss_calls.load(Ordering::Relaxed), 1);
         assert_eq!(miss_cache.get_with(|| t0 + empty_ttl, ttl, empty_ttl, |_| false, || { miss_calls.fetch_add(1, Ordering::Relaxed); Some("DISPLAY=:1\n".into()) }).as_deref(), Some("DISPLAY=:1\n"));
         assert_eq!(miss_calls.load(Ordering::Relaxed), 2, "ausência de tela expira no TTL curto");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_display_alive_checks_hyprland_ipc_socket_not_only_directory() {
+        let run = tempfile::tempdir().unwrap();
+        let _wl = std::os::unix::net::UnixListener::bind(run.path().join("wayland-1")).unwrap();
+        let hypr_dir = run.path().join("hypr").join("inst_a");
+        std::fs::create_dir_all(&hypr_dir).unwrap();
+        let env = format!(
+            "XDG_RUNTIME_DIR={}\nWAYLAND_DISPLAY=wayland-1\nHYPRLAND_INSTANCE_SIGNATURE=inst_a\n",
+            run.path().display()
+        );
+        // Só a pasta existir (sem `.socket.sock` atendendo) não basta.
+        assert!(!cached_display_alive(&env));
+        let hypr_sock = std::os::unix::net::UnixListener::bind(hypr_dir.join(".socket.sock")).unwrap();
+        assert!(cached_display_alive(&env));
+        drop(hypr_sock);
+        // Arquivo de socket órfão na pasta antiga após reinício do compositor também invalida o cache.
+        assert!(!cached_display_alive(&env));
     }
 }

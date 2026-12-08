@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 
-use serde::de::IgnoredAny;
+use serde::de::{self, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -117,25 +117,25 @@ impl Tracker {
         droppable
     }
 
-    /// Trata `stream_event`, `tool_progress`, `keep_alive` e `result` sem alocar `Map<String, Value>`.
-    /// Qualquer frame com `method`, tipo diferente, erro de parse (ex.: surrogate solto) ou formato fora
-    /// do esperado devolve `None` e segue pelo caminho completo `parse_object`.
+    /// Trata `stream_event`, `tool_progress` e `keep_alive` sem alocar `Map<String, Value>`.
+    /// Qualquer frame com `method`, tipo diferente (incluindo `result`, validado pelo parser completo
+    /// antes de entrar no snapshot), erro de parse (ex.: surrogate solto) ou formato fora do esperado
+    /// devolve `None` e segue pelo caminho completo `parse_object`.
     fn try_observe_claude_fast(&mut self, line: &str) -> Option<bool> {
         // Evita até o desserializador tipado em linhas JSON-RPC/ACP ou sem `type` de caminho rápido.
         if !line.contains("\"stream_event\"")
             && !line.contains("\"tool_progress\"")
             && !line.contains("\"keep_alive\"")
-            && !line.contains("\"result\"")
         {
             return None;
         }
-        let probe: ChildProbe<'_> = serde_json::from_str(line).ok()?;
+        let probe = serde_json::from_str::<MapOnly<ChildProbe<'_>>>(line).ok()?.0;
         if probe.has_method {
             return None;
         }
         match probe.kind.as_deref() {
             Some("stream_event") => {
-                let event = probe.event.as_ref();
+                let event = probe.event.as_ref().map(|e| &e.0);
                 let event_type = event.and_then(|e| e.kind.as_deref());
                 let droppable = event_type == Some("content_block_delta");
                 self.child_revision += 1;
@@ -151,18 +151,6 @@ impl Tracker {
                 self.child_revision += 1;
                 Some(true)
             }
-            Some("result") => {
-                self.child_revision += 1;
-                if probe.parent_tool_use_id.is_some() {
-                    return Some(false);
-                }
-                self.inflight.claude = ClaudePrefix::default();
-                self.result_revision = self.child_revision;
-                self.turn_open = false;
-                self.last_result = Some(line.to_owned());
-                self.pending.clear();
-                Some(false)
-            }
             _ => None,
         }
     }
@@ -171,7 +159,7 @@ impl Tracker {
         let prefix = &mut self.inflight.claude;
         match event.kind.as_deref() {
             Some("content_block_start") => {
-                let Some(block) = event.content_block.as_ref() else { return };
+                let Some(block) = event.content_block.as_ref().map(|b| &b.0) else { return };
                 match block.kind.as_deref() {
                     Some("text") => { prefix.text.clear(); prefix.complete = true; }
                     Some("thinking") => { prefix.thinking.clear(); }
@@ -186,7 +174,7 @@ impl Tracker {
                 }
             }
             Some("content_block_delta") if prefix.complete => {
-                let Some(delta) = event.delta.as_ref() else { return };
+                let Some(delta) = event.delta.as_ref().map(|d| &d.0) else { return };
                 let piece = delta.text.as_deref()
                     .or(delta.thinking.as_deref())
                     .or(delta.partial_json.as_deref())
@@ -485,6 +473,25 @@ fn deserialize_present<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error
     Ok(true)
 }
 
+/// Exige objeto JSON (rejeitando arrays posicionais aceitos pelo `Deserialize` derivado de struct).
+struct MapOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> de::Visitor<'de> for V<T> {
+            type Value = MapOnly<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("objeto JSON")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(MapOnly)
+            }
+        }
+        deserializer.deserialize_map(V(std::marker::PhantomData))
+    }
+}
+
 #[derive(Deserialize)]
 struct ChildProbe<'a> {
     #[serde(rename = "type", default, borrow)]
@@ -494,7 +501,7 @@ struct ChildProbe<'a> {
     #[serde(rename = "method", default, deserialize_with = "deserialize_present")]
     has_method: bool,
     #[serde(default, borrow)]
-    event: Option<ClaudeStreamEvent<'a>>,
+    event: Option<MapOnly<ClaudeStreamEvent<'a>>>,
 }
 
 #[derive(Deserialize)]
@@ -504,9 +511,9 @@ struct ClaudeStreamEvent<'a> {
     #[serde(default)]
     index: Option<u64>,
     #[serde(default, borrow)]
-    content_block: Option<ClaudeContentBlock<'a>>,
+    content_block: Option<MapOnly<ClaudeContentBlock<'a>>>,
     #[serde(default, borrow)]
-    delta: Option<ClaudeDelta<'a>>,
+    delta: Option<MapOnly<ClaudeDelta<'a>>>,
 }
 
 #[derive(Deserialize)]
@@ -913,5 +920,31 @@ mod tests {
         let envelope: Value = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(envelope["type"], "cano_output");
         assert_eq!(envelope["frame"], raw);
+    }
+
+    #[test]
+    fn fast_path_rejects_positional_arrays_and_deep_results() {
+        let mut t = Tracker::default();
+        let prev_result = r#"{"type":"result","subtype":"success"}"#;
+        t.observe_child(prev_result);
+        t.observe_client(r#"{"type":"user","message":{"role":"user","content":"oi"}}"#);
+        t.observe_child(r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool"}}"#);
+        assert_eq!(snap(&t)["aberto"], true);
+
+        // Arrays posicionais não podem fechar turno, limpar permissões nem poluir inflight.
+        assert!(!t.observe_child(r#"["result"]"#));
+        assert!(!t.observe_child(r#"["stream_event",null,false,["content_block_delta",null,null,["text_delta","x"]]]"#));
+        assert!(!t.observe_child(r#"{"type":"stream_event","event":["content_block_delta",null,null,["text_delta","y"]]}"#));
+        assert_eq!(snap(&t)["aberto"], true);
+        assert_eq!(pending_ids(&t), vec![Value::from("r1")]);
+        assert_eq!(snap(&t)["inflight"]["claude"]["text"], "");
+
+        // `result` acima do limite de profundidade do `serde_json::Value` é rejeitado preservando o snapshot anterior.
+        let deep = format!(r#"{{"type":"result","extra":{}{}}}"#, "[".repeat(130), "]".repeat(130));
+        assert!(!t.observe_child(&deep));
+        let s = snap(&t);
+        assert_eq!(s["aberto"], true);
+        assert_eq!(s["ultimo_result"], prev_result);
+        assert_eq!(pending_ids(&t), vec![Value::from("r1")]);
     }
 }
