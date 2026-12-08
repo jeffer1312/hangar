@@ -14,11 +14,21 @@ pub struct Item {
     inactive_reason: Option<InactiveReason>,
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InactiveReason {
     OrchestrationDisabled,
     WhatsappNotInstalled,
+    ConnectNotLinked,
+    NoPeersConfigured,
+}
+
+/// Entrada de ferramenta MCP para compor o inventário com peso no catálogo, disponibilidade e guia sob demanda.
+#[derive(Debug, Clone)]
+pub struct ToolEntry {
+    pub tool: Value,
+    pub inactive_reason: Option<InactiveReason>,
+    pub load: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -27,8 +37,13 @@ struct Metadata {
     description: String,
 }
 
-fn tokens(text: &str) -> usize {
+/// Estima tokens pelo mesmo critério usado no catálogo (4 caracteres por token, arredondando para cima).
+pub fn estimate_tokens(text: &str) -> usize {
     text.chars().count().div_ceil(4)
+}
+
+fn tokens(text: &str) -> usize {
+    estimate_tokens(text)
 }
 
 /// Cabeçalho e corpo do `SKILL.md`; o `---` de fechamento pode ser a última linha, sem corpo.
@@ -39,6 +54,18 @@ fn split_header(text: &str) -> Option<(&str, &str)> {
 }
 
 pub fn inventory(home: &Path, tools: &[(Value, Option<InactiveReason>)]) -> io::Result<Value> {
+    let entries: Vec<ToolEntry> = tools
+        .iter()
+        .map(|(tool, inactive_reason)| ToolEntry {
+            tool: tool.clone(),
+            inactive_reason: *inactive_reason,
+            load: None,
+        })
+        .collect();
+    inventory_entries(home, &entries)
+}
+
+pub fn inventory_entries(home: &Path, tools: &[ToolEntry]) -> io::Result<Value> {
     let root = hangar_core::install_root::root(home)
         .ok_or_else(|| io::Error::other("Instalação do Hangar indisponível"))?;
     let mut skills = Vec::new();
@@ -81,13 +108,13 @@ pub fn inventory(home: &Path, tools: &[(Value, Option<InactiveReason>)]) -> io::
     skills.sort_by(|a, b| a.name.cmp(&b.name));
     let tools: Vec<Item> = tools
         .iter()
-        .map(|(tool, inactive_reason)| Item {
-            name: tool["name"].as_str().unwrap_or_default().into(),
-            description: tool["description"].as_str().unwrap_or_default().into(),
-            details: format!("{tool:#}"),
-            catalog: tokens(&tool.to_string()),
-            load: None,
-            inactive_reason: *inactive_reason,
+        .map(|entry| Item {
+            name: entry.tool["name"].as_str().unwrap_or_default().into(),
+            description: entry.tool["description"].as_str().unwrap_or_default().into(),
+            details: format!("{:#}", entry.tool),
+            catalog: tokens(&entry.tool.to_string()),
+            load: entry.load,
+            inactive_reason: entry.inactive_reason,
         })
         .collect();
     Ok(serde_json::json!({"skills": skills, "tools": tools}))
