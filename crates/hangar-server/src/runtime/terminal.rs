@@ -1280,9 +1280,10 @@ impl Executor {
         if fresh && conversation && current && ok.is_some() && !busy && state.pending_ahead(self.target.created) {
             return self.defer(id,json!({"code":"queue_ahead","queued":true,"cleanup":"not_needed"})).await;
         }
+        let native_only=payload["native_only"]==true;
         let mut result=if !current {reply(id,Disposition::Deferred,json!({"code":"terminal_facts","cleanup":"not_needed"}))}
             else if held {reply(id,Disposition::Deferred,json!({"code":"terminal_turn_hold","queued":true,"cleanup":"not_needed"}))}
-            else if prompt && !slash && !ok.is_some_and(|f|f.ready && !f.open_question || f.native.is_some() || input::plugin_user_deliverable(f,text)) {reply(id,Disposition::Deferred,json!({"queued":true,"cleanup":"not_needed"}))}
+            else if prompt && !slash && !ok.is_some_and(|f|(!native_only && f.ready && !f.open_question) || f.native.is_some() || (!native_only && input::plugin_user_deliverable(f,text))) {reply(id,Disposition::Deferred,json!({"queued":true,"cleanup":"not_needed"}))}
             else {
                 let mut dispatch_actions = Vec::with_capacity(2);
                 let bound = match row_id.is_some() {
@@ -1329,12 +1330,19 @@ impl Executor {
                         // e a guarda só custaria leituras e atraso.
                         "input"=>{
                             let plugin_live=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|f.plugin_live));
-                            let fast_no_keys=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text)));
+                            let fast_no_keys=native_only || facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text)));
                             let fast=if fast_no_keys && let Some(Ok(initial))=facts {
-                                driver.prompt_without_keys(text,&publication,initial).await
-                            }else{input::NoKeysOutcome::Fallback {allow_plugin:true,allow_native:true}};
+                                if native_only {driver.prompt_native_only(text,&publication,initial).await}
+                                else {driver.prompt_without_keys(text,&publication,initial).await}
+                            }else{input::NoKeysOutcome::Fallback {allow_plugin:!native_only,allow_native:true}};
                             match fast {
                                 input::NoKeysOutcome::Done(result)=>result,
+                                // Linha fora da cabeça FIFO só pode sair pelo socket nativo: nunca cai no `PluginMode::User` nem teclado.
+                                input::NoKeysOutcome::Fallback {..} if native_only => DeliveryResult {
+                                    disposition:input::Disposition::Deferred,stage:input::DeliveryStage::Native,
+                                    cleanup:input::Cleanup::NotNeeded,native:false,message_id:None,
+                                    code:"queue_ahead".into(),draft:None,consumed:false
+                                },
                                 // Se o caminho sem tecla caiu no fallback (ex.: plugin desconectou ou recusou),
                                 // confere o foco em mod antes de tocar no composer/teclado e relê fatos frescos.
                                 input::NoKeysOutcome::Fallback {allow_plugin,allow_native}=>match self.focus_guard(root,plugin_live).await {
@@ -1590,8 +1598,10 @@ impl Executor {
         // Composer que não se lê (o desenho mudou): não digita às cegas, mas canais sem tecla (socket nativo
         // e fast-lane `PluginMode::User` com a sessão parada) ainda podem entregar sem tocar no composer.
         let mut composer_bypass=false;
+        let mut native_only=false;
         if !self.deliverable && facts.binding==self.target.binding && !facts.open_question && facts.screen.as_deref().is_some_and(input::composer_unreadable) {
             let waiting=super::queue::waiting_ids(&state,self.target.created);
+            let fifo_head=waiting.first().map(String::as_str);
             let native_candidate=state.rows.iter().filter_map(|r|Some((r["id"].as_str()?,r["text"].as_str()?)))
                 .find(|(id,text)|waiting.iter().any(|w|w==id) && entry.as_deref().is_none_or(|e|e==*id) && input::message_prefix(text).is_some())
                 .map(|(id,text)|(id.to_owned(),text.to_owned()));
@@ -1600,15 +1610,23 @@ impl Executor {
                     .filter(|f|f.binding==self.target.binding && input::native_message(f,&text)).map(|_|id),
                 None=>None,
             };
-            let selected=native.or_else(|| {
-                if self.turn_busy(facts.foreground_idle()) { return None; }
+            let selected=if let Some(id)=native {
+                // Fora da cabeça FIFO: permite apenas o socket nativo; se ele retornar `NotWritten`,
+                // não pode cair em `PluginMode::User` nem teclado passando na frente da fila.
+                native_only=fifo_head.is_some_and(|head|head!=id.as_str());
+                Some(id)
+            } else if self.turn_busy(facts.foreground_idle()) {
+                None
+            } else {
                 // Para `PluginMode::User`, avalia apenas a cabeça FIFO da fila (sem pular mensagens anteriores do usuário).
-                let head=entry.as_deref().or_else(||waiting.first().map(String::as_str))?;
-                state.rows.iter().filter_map(|r|Some((r["id"].as_str()?,r["text"].as_str()?)))
-                    .find(|(id,_)|*id==head)
-                    .filter(|(_,text)|input::plugin_user_deliverable(&facts,text))
-                    .map(|(id,_)|id.to_owned())
-            });
+                let head=entry.as_deref().or(fifo_head);
+                head.and_then(|head| {
+                    state.rows.iter().filter_map(|r|Some((r["id"].as_str()?,r["text"].as_str()?)))
+                        .find(|(id,_)|*id==head)
+                        .filter(|(_,text)|input::plugin_user_deliverable(&facts,text))
+                        .map(|(id,_)|id.to_owned())
+                })
+            };
             if let Some(selected)=selected {
                 entry=Some(selected);
                 composer_bypass=true;
@@ -1702,6 +1720,7 @@ impl Executor {
         let mut payload=json!({"text":row["text"],"pre_transcript":row["pre_transcript"]==true});
         // Só a escolhida a dedo leva a marca; o lote é fila comum.
         if directed && row["conversation"]==true {payload["conversation"]=json!(true);}
+        if native_only {payload["native_only"]=json!(true);}
         let outcome=self.execute(&attempt,"input",payload,Some(row_id),steer).await?;
         if directed && self.batch_blocked {self.batch_blocked=false;self.publish().await?;}
         Ok(json!({"drained":1,"reply":outcome}))

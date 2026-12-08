@@ -1196,6 +1196,11 @@ impl TerminalDriver {
     pub async fn prompt_without_keys(&self, text: &str, id: &str, initial_facts: InputFacts) -> NoKeysOutcome {
         self.prompt_inner(text, id, Some(initial_facts), true, true, false).await
     }
+    /// Tenta apenas o socket nativo (sem `PluginMode::User` e sem teclado): usado para recado fora da cabeça FIFO
+    /// para não furar mensagens anteriores da fila caso o socket recuse.
+    pub async fn prompt_native_only(&self, text: &str, id: &str, initial_facts: InputFacts) -> NoKeysOutcome {
+        self.prompt_inner(text, id, Some(initial_facts), false, true, false).await
+    }
     /// Continuação depois de o `focus_guard` liberar o foco: relê fatos frescos antes de tocar no composer.
     pub async fn prompt_after_focus_guard(&self, text: &str, id: &str, allow_plugin: bool, allow_native: bool) -> DeliveryResult {
         match self.prompt_inner(text, id, None, allow_plugin, allow_native, true).await {
@@ -1240,11 +1245,12 @@ impl TerminalDriver {
                         allow_plugin = false;
                         // O publish pode ter esperado o rearm ou a recusa do plugin: reconfere antes de tocar no composer.
                         facts = match self.verify().await { Ok(f) => f, Err(e) => return NoKeysOutcome::Done(Self::failed(e, DeliveryStage::Identity)) };
-                        if facts.open_question {
-                            return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, "question_open"));
-                        }
-                        if !facts.ready {
-                            let code = if facts.screen.as_deref().is_some_and(composer_unreadable) { "composer_unreadable" } else { "input_unavailable" };
+                        if facts.open_question || !facts.ready {
+                            let code = if !facts.open_question && facts.screen.as_deref().is_some_and(composer_unreadable) {
+                                "composer_unreadable"
+                            } else {
+                                "input_unavailable"
+                            };
                             return NoKeysOutcome::Done(DeliveryResult::new(Disposition::Deferred, DeliveryStage::Ready, code));
                         }
                         if !allow_keys { return NoKeysOutcome::Fallback { allow_plugin, allow_native }; }

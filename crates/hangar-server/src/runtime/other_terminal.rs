@@ -1818,7 +1818,7 @@ async fn confirm(
 ) -> Result<Value, RuntimeError> {
     let state = queue.snapshot().await.map_err(|_| failed("queue_io"))?;
     receipt.lock().map_err(|_| failed("receipt_panic"))?.set_other_rows(state);
-    let (confirmed, legacy) = super::actor::prove_inputs(
+    let (mut confirmed, legacy) = super::actor::prove_inputs(
         queue.clone(),
         receipt.clone(),
         target.transcript.clone(),
@@ -1839,53 +1839,85 @@ async fn confirm(
     if blocked && composer_empty {
         let owner = state.runtime_state["terminal_write_barrier"]["operation_id"].as_str();
         let op = owner
-            .and_then(|id| state.operations.get(id))
+            .and_then(|id| state.operations.get(id).map(|op| (id, op)))
             // Trava sem dona gravada: a incerta que segura a escrita, nunca outra linha à espera de prova.
             .or_else(|| {
                 state.operations.iter()
                     .find(|(key, op)| !key.starts_with("call::") && op.status == super::queue::Status::Unknown
                         && op.entry_id.is_some() && op.payload["kind"] == "input")
-                    .map(|(_, op)| op)
+                    .map(|(key, op)| (key.as_str(), op))
             });
-        if let Some(op) = op && let Some(entry_id) = op.entry_id.clone() {
-            let dispatched = state.rows.iter()
-                .find(|row| row["id"].as_str() == Some(entry_id.as_str()))
+        if let Some((op_id, op)) = op && let Some(entry_id) = op.entry_id.clone() {
+            let row = state.rows.iter().find(|row| row["id"].as_str() == Some(entry_id.as_str())).cloned();
+            let dispatched = row.as_ref()
                 .and_then(|row| ["attempt_ts", "dispatched_ts", "claimed_ts", "ts"].iter().find_map(|key| row[*key].as_f64()));
             if dispatched.is_some_and(|ts| sample.epoch_s - ts >= UNPROVED_GIVE_UP_AFTER) {
                 let cursor = serde_json::from_value::<super::receipt::DispatchCursor>(op.dispatch_cursor.clone()).ok();
-                let advanced = if public_state.as_deref() == Some("idle") {
-                    true
+                enum BarrierCheck {
+                    Confirmed(super::receipt::ReceiptProof),
+                    Advanced,
+                    Hold,
+                }
+                let check = if public_state.as_deref() == Some("idle") {
+                    BarrierCheck::Advanced
                 } else {
                     let receipt = Arc::clone(receipt);
                     let transcript = target.transcript.clone();
                     let cursor_for_scan = cursor.clone();
+                    let row_for_match = row.clone();
+                    let used = state.used_occurrences.clone();
                     tokio::task::spawn_blocking(move || {
                         let mut guard = receipt.lock().map_err(|_| failed("receipt_panic"))?;
                         // `prove_inputs` sai cedo sem ler o transcript quando não há cursor válido; garante leitura aqui.
                         if guard.scan(&transcript).is_err() {
-                            return Ok(false);
+                            return Ok(BarrierCheck::Hold);
                         }
-                        Ok(guard.has_user_after(&transcript, cursor_for_scan.as_ref(), dispatched))
+                        // Se a própria entrada apareceu no transcript entre `prove_inputs` e este scan,
+                        // confirma a ocorrência em vez de gravar `GiveUp` falso.
+                        if let (Some(cur), Some(r)) = (cursor_for_scan.as_ref(), row_for_match.as_ref())
+                            && let Ok(Some(proof)) = guard.match_after(&transcript, cur, r, &used)
+                        {
+                            return Ok(BarrierCheck::Confirmed(proof));
+                        }
+                        if guard.has_user_after(&transcript, cursor_for_scan.as_ref(), dispatched) {
+                            Ok(BarrierCheck::Advanced)
+                        } else {
+                            Ok(BarrierCheck::Hold)
+                        }
                     })
                     .await
                     .map_err(|_| failed("receipt_worker"))??
                 };
-                if advanced {
-                    let given = queue.exec(
-                        target.generation,
-                        &format!("other-give-up:{entry_id}:{}", state.next_seq),
-                        sample,
-                        Action::GiveUp { entry_id: entry_id.clone() },
-                    ).await.map_err(|_| failed("queue_io"))?;
-                    if given == json!(true) {
-                        tracing::warn!(
-                            key = %target.key,
-                            session = %target.name,
-                            code = "delivery_given_up",
-                            entry = %entry_id,
-                            "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
-                        );
+                match check {
+                    BarrierCheck::Confirmed(proof) => {
+                        let accepted = queue.exec(
+                            target.generation,
+                            &format!("other-proof:{op_id}:{}", state.next_seq),
+                            sample,
+                            Action::ConfirmOccurrence { id: op_id.to_owned(), proof },
+                        ).await.map_err(|_| failed("queue_io"))?;
+                        if accepted == json!(true) {
+                            confirmed.push(op_id.to_owned());
+                        }
                     }
+                    BarrierCheck::Advanced => {
+                        let given = queue.exec(
+                            target.generation,
+                            &format!("other-give-up:{entry_id}:{}", state.next_seq),
+                            sample,
+                            Action::GiveUp { entry_id: entry_id.clone() },
+                        ).await.map_err(|_| failed("queue_io"))?;
+                        if given == json!(true) {
+                            tracing::warn!(
+                                key = %target.key,
+                                session = %target.name,
+                                code = "delivery_given_up",
+                                entry = %entry_id,
+                                "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
+                            );
+                        }
+                    }
+                    BarrierCheck::Hold => {}
                 }
             }
         }
