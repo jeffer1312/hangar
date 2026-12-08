@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(second.as_deref(), Some("DISPLAY=:1\n"));
         assert_eq!(calls.load(Ordering::Relaxed), 1, "dentro do TTL com tela viva não dispara novo subprocesso");
 
-        // Se o compositor reiniciou e o socket morreu, invalida na hora mesmo dentro dos 60 s.
+        // Se o compositor reiniciou e o socket morreu, invalida na hora mesmo dentro do prazo do cache.
         alive.store(false, Ordering::Relaxed);
         let reloaded = cache.get_with(|| t0 + std::time::Duration::from_secs(35), ttl, empty_ttl, |_| alive.load(Ordering::Relaxed), || {
             calls.fetch_add(1, Ordering::Relaxed);
@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(refreshed.as_deref(), Some("DISPLAY=:4\n"));
         assert_eq!(calls.load(Ordering::Relaxed), 3);
 
-        // Falha (None) ou ambiente ainda sem tela usa o TTL curto (5 s), nunca 60 s.
+        // Falha (None) ou ambiente ainda sem tela usa o prazo curto, nunca o longo.
         let miss_cache = SystemdEnvCache::new();
         let miss_calls = AtomicUsize::new(0);
         assert_eq!(miss_cache.get_with(|| t0, ttl, empty_ttl, |_| false, || { miss_calls.fetch_add(1, Ordering::Relaxed); None }), None);

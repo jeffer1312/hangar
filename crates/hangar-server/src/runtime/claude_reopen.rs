@@ -2053,14 +2053,14 @@ mod tree_identity_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("conv.jsonl");
         let mut content = String::new();
-        // Mensagem antiga no início do arquivo (antes dos últimos 256 KiB).
+        // Mensagem antiga no início do arquivo, antes da cauda de `REQUEUE_TAIL_BYTES`.
         content.push_str("{\"type\":\"user\",\"message\":{\"content\":\"mensagem antiga\"}}\n");
-        // Enchimento > 300 KiB de eventos de assistente para forçar busca em cauda + prefixo.
+        // Enchimento maior que a cauda, de eventos de assistente, para forçar busca em cauda + prefixo.
         let pad_line = format!("{{\"type\":\"assistant\",\"message\":{{\"content\":\"{}\"}}}}\n", "x".repeat(4000));
         for _ in 0..80 {
             content.push_str(&pad_line);
         }
-        // Mensagem recente na cauda (nos últimos 256 KiB).
+        // Mensagem recente dentro da cauda.
         content.push_str("{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"content\":\"mensagem recente\"}\n");
         std::fs::write(&path, &content).unwrap();
 
