@@ -204,31 +204,56 @@ fn load(api: &Api, runtime: &tokio::runtime::Handle, account: &str, sources: &[(
     None
 }
 
+/// De onde veio a foto, para o log: o endereço pode levar dados do colega no caminho, o host basta.
+fn source_label(source: &PhotoSource) -> String {
+    match source {
+        PhotoSource::Thumbnail { .. } => "thumbnail".to_owned(),
+        PhotoSource::Url(url) => url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default(),
+    }
+}
+
 /// Pede uma fonte e grava o resultado na chave dela; a falha marca a hora, para a nova tentativa esperar.
 fn fetch_slot(api: &Api, runtime: &tokio::runtime::Handle, account: &str, source: &PhotoSource, key: &str, photos: &Entity<OrgPhotos>, cx: &mut App) {
     let (api, account, source, key) = (api.clone(), account.to_owned(), source.clone(), key.to_owned());
+    let task_account = account.clone();
+    // A tela cai nas iniciais em toda falha; o motivo fica no log.
     let job = runtime.spawn(async move {
+        let account = task_account;
         let _turn = PHOTO_FETCHES.acquire().await;
         let bytes = match &source {
             PhotoSource::Thumbnail { slug } => api.org_member_avatar(slug, &account).await,
             PhotoSource::Url(url) => api.org_photo_url(url).await,
         };
-        match bytes {
-            Ok(bytes) => tokio::task::spawn_blocking(move || decode_photo(&bytes)).await.ok().flatten(),
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
             Err(error) => {
-                // A tela cai nas iniciais; o motivo fica no log.
                 eprintln!("org photo {account}: {}", error.detail);
-                None
+                return Err("download failed".to_owned());
+            }
+        };
+        let (kind, size) = (media::sniff(&bytes).map_or("unknown", |f| f.to_mime_type()), bytes.len());
+        match tokio::task::spawn_blocking(move || decode_photo(&bytes)).await {
+            Ok(Some(image)) => Ok(image),
+            Ok(None) => {
+                eprintln!("org photo {account} ({}): not drawable, type {kind}, {size} bytes", source_label(&source));
+                Err(format!("not drawable: {kind}"))
+            }
+            Err(error) => {
+                eprintln!("org photo {account} ({}): decode task failed: {error}", source_label(&source));
+                Err("decode task failed".to_owned())
             }
         }
     });
     let weak = photos.downgrade();
     cx.spawn(async move |cx| {
-        let image = job.await.ok().flatten();
+        let image = job.await.unwrap_or_else(|error| {
+            eprintln!("org photo {account}: fetch task failed: {error}");
+            Err("fetch task failed".to_owned())
+        });
         let _ = weak.update(cx, |p, cx| {
             match image {
-                Some(image) => { p.failed_at.remove(&key); p.slots.insert(key, media::MediaState::Image(image)); }
-                None => { p.failed_at.insert(key.clone(), Instant::now()); p.slots.insert(key, media::MediaState::Failed(String::new())); }
+                Ok(image) => { p.failed_at.remove(&key); p.slots.insert(key, media::MediaState::Image(image)); }
+                Err(reason) => { p.failed_at.insert(key.clone(), Instant::now()); p.slots.insert(key, media::MediaState::Failed(reason)); }
             }
             cx.notify();
         });
@@ -283,7 +308,10 @@ fn member(api: &Api, runtime: &tokio::runtime::Handle, server: &str, slug: &str,
                 eprintln!("org members {slug}: {}", error.detail);
                 None
             }
-            Err(_) => None,
+            Err(error) => {
+                eprintln!("org members {slug}: fetch task failed: {error}");
+                None
+            }
         };
         let _ = weak.update(cx, |p, cx| {
             let orgs = p.members.entry(server).or_default();
@@ -346,6 +374,12 @@ mod tests {
         assert_eq!(slot_step(Some(&failed), Some(Duration::from_secs(10))), SlotStep::Skip);
         assert_eq!(slot_step(Some(&failed), Some(MEMBERS_RETRY)), SlotStep::Fetch { first: false });
         assert_eq!(slot_step(Some(&media::MediaState::Loading), Some(Duration::ZERO)), SlotStep::Skip, "nova tentativa não esconde a foto seguinte");
+    }
+
+    #[test]
+    fn the_log_names_only_the_host_of_the_address() {
+        assert_eq!(source_label(&PhotoSource::Url("https://cdn.example.com/u/ana@acme.com/a.png?t=1".into())), "cdn.example.com");
+        assert_eq!(source_label(&PhotoSource::Thumbnail { slug: "acme".into() }), "thumbnail");
     }
 
     #[test]

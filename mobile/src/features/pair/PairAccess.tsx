@@ -68,6 +68,10 @@ export function PairAccessChips({ serverId, name }: { serverId: string; name: st
   const editing = pairs.find((p) => pairKey(p) === selected) ?? null;
   const groups = useMemo(() => pairChipGroups(pairs), [pairs]);
   const anchor = useTourAnchor(!owner && pairs.length > 0 ? 'pair-access' : null);
+  // Abaixo de duas pessoas a lista some dos grupos: a folha aberta nela fecha na hora, sem desenhar a lista vazia.
+  const peopleCount = groups.people.length;
+  const showingPeople = listing && peopleCount >= 2;
+  useEffect(() => { if (listing && peopleCount < 2) setListing(false); }, [listing, peopleCount]);
 
   if (owner) {
     const full = row?.guest_kind === 'share';
@@ -104,20 +108,24 @@ export function PairAccessChips({ serverId, name }: { serverId: string; name: st
         );
       })}
       {mounted ? (
-        <PairAccessSheet open={editing !== null || listing} serverId={serverId} name={name} pair={editing}
-          people={listing ? groups.people : null} onPick={(p) => setSelected(pairKey(p))}
+        <PairAccessSheet open={editing !== null || showingPeople} serverId={serverId} name={name} pair={editing}
+          people={showingPeople ? groups.people : null} onPick={(p) => setSelected(pairKey(p))}
           onClose={() => { setSelected(null); setListing(false); }} />
       ) : null}
     </View>
   );
 }
 
-function PairAccessSheet({ open, serverId, name, pair, people, onPick, onClose }: {
+function PairAccessSheet({ open, serverId, name, pair: livePair, people: livePeople, onPick, onClose }: {
   open: boolean; serverId: string; name: string; pair: PairExternal | null;
   /** Lista das pessoas, mostrada até uma ser escolhida. */
   people: PairExternal[] | null; onPick: (p: PairExternal) => void; onClose: () => void;
 }) {
   const { theme } = useUnistyles();
+  // Fechando, o pai já zerou a escolha: a folha segue com o último conteúdo até sumir, sem trocar de tela na animação.
+  const lastShown = useRef({ pair: livePair, people: livePeople });
+  if (open) lastShown.current = { pair: livePair, people: livePeople };
+  const { pair, people } = lastShown.current;
   const { busy, run } = usePairAction<{ key: string; level: PairLevel }>();
   const key = pair ? pairKey(pair) : null;
   const keyRef = useRef(key);

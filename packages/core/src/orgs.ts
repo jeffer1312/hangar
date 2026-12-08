@@ -182,38 +182,46 @@ export function orgAvatarDataUri(avatar: OrgAvatar): string | null {
   return `data:${type};base64,${avatar.data_base64}`;
 }
 
-/** Busca guardada por chave; `value` é o resultado já resolvido, lido sem esperar (a tela nasce com a foto). */
-interface Cached<T> { promise: Promise<T | null>; value?: T }
+/** Miniatura guardada por chave; `value` é a foto já lida, sem esperar (a tela nasce com ela); `until` é quando a
+ *  busca seguinte vai à rede (Infinity em voo ou com a foto). */
+interface Thumbnail { promise: Promise<string | null>; value?: string; until: number }
 
-// null = falhou: não fica guardado, e a próxima tela tenta de novo.
-function cachedPromise<T>(map: Map<string, Cached<T>>, key: string, load: () => Promise<T | null>): Promise<T | null> {
-  const known = map.get(key);
-  if (known) return known.promise;
-  const entry: Cached<T> = {
-    promise: load().then((value) => {
-      if (value !== null) entry.value = value;
-      else if (map.get(key) === entry) map.delete(key);
-      return value;
-    }),
-  };
-  map.set(key, entry);
-  return entry.promise;
-}
-
-const thumbnails = new Map<string, Cached<string>>();
+const thumbnails = new Map<string, Thumbnail>();
 const thumbnailKey = (account: string, avatarVersion: number) => orgPhotoKey(account, { kind: 'thumbnail', slug: '' }, avatarVersion);
 
 /** A miniatura como data URI, buscada uma vez por conta e versão; null quando não veio (a tela segue para o endereço
- *  ou as iniciais). */
+ *  ou as iniciais). A falha é lembrada por `ORG_MEMBERS_RETRY_MS`. */
 export function orgThumbnailUri(
   server: Server,
   slug: string,
   account: string,
   avatarVersion: number,
   fetchAvatar: typeof getOrgMemberAvatar = getOrgMemberAvatar,
+  now: () => number = Date.now,
 ): Promise<string | null> {
-  return cachedPromise(thumbnails, thumbnailKey(account, avatarVersion), () =>
-    fetchAvatar(server, slug, account).then(orgAvatarDataUri, () => null));
+  const key = thumbnailKey(account, avatarVersion);
+  const known = thumbnails.get(key);
+  if (known && now() < known.until) return known.promise;
+  const entry: Thumbnail = { promise: Promise.resolve(null), until: Infinity };
+  entry.promise = fetchAvatar(server, slug, account).then(
+    (avatar) => {
+      const uri = orgAvatarDataUri(avatar);
+      if (uri === null) console.warn('org thumbnail: unsupported content type', avatar.content_type);
+      return uri;
+    },
+    (cause: unknown) => {
+      const { status, code } = (cause ?? {}) as { status?: unknown; code?: unknown };
+      console.warn('org thumbnail: fetch failed', status ?? 'no status', code ?? '');
+      return null;
+    },
+  ).then((uri) => {
+    if (uri !== null) entry.value = uri;
+    // Sem esperar, cada foto montada refaria o pedido (um 403 que não muda, por exemplo).
+    else if (thumbnails.get(key) === entry) entry.until = now() + ORG_MEMBERS_RETRY_MS;
+    return uri;
+  });
+  thumbnails.set(key, entry);
+  return entry.promise;
 }
 
 /** A miniatura já buscada, sem esperar; null enquanto não chegou. */
@@ -223,7 +231,8 @@ export function orgThumbnailKnown(account: string, avatarVersion: number): strin
 
 /** Quanto a lista de membros vale: foto trocada por um colega aparece no selo sem abrir a Empresa. */
 export const ORG_MEMBERS_TTL_MS = 5 * 60_000;
-/** Quanto uma busca que falhou é lembrada: cada cabeçalho montado não espera outro prazo de rede. */
+/** Quanto uma busca que falhou (lista de membros ou miniatura) é lembrada: cada cabeçalho ou foto montada não espera
+ *  outro prazo de rede. */
 export const ORG_MEMBERS_RETRY_MS = 60_000;
 
 /** `value` é a última lista lida, mesmo vencida; `until` é quando a busca seguinte vai à rede (Infinity em voo). */

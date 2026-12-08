@@ -81,7 +81,7 @@ describe('foto da empresa', () => {
     expect(fetchMock).toHaveBeenLastCalledWith(server, '/api/orgs/acme%20co/members/ana/avatar', undefined, 15_000);
   });
 
-  it('miniatura buscada uma vez por conta e versão; falha não fica guardada', async () => {
+  it('miniatura buscada uma vez por conta e versão', async () => {
     const fetchAvatar = vi.fn().mockResolvedValue({ content_type: 'image/png', data_base64: 'QUJD' });
     expect(orgThumbnailKnown('ana', 1)).toBeNull();
     await expect(orgThumbnailUri(server, 'acme', 'ana', 1, fetchAvatar)).resolves.toBe('data:image/png;base64,QUJD');
@@ -90,12 +90,37 @@ describe('foto da empresa', () => {
     expect(fetchAvatar).toHaveBeenCalledTimes(1);
     await orgThumbnailUri(server, 'acme', 'ana', 2, fetchAvatar);
     expect(fetchAvatar).toHaveBeenCalledTimes(2);
+  });
 
-    const failing = vi.fn().mockRejectedValue(Object.assign(new Error('404'), { status: 404 }));
-    await expect(orgThumbnailUri(server, 'acme', 'bia', 1, failing)).resolves.toBeNull();
-    await orgThumbnailUri(server, 'acme', 'bia', 1, failing);
-    expect(failing).toHaveBeenCalledTimes(2);
+  it('miniatura que falha é registrada e lembrada por 60 s: a foto montada de novo não volta à rede', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let t = 0;
+    const now = () => t;
+    const fetchAvatar = vi.fn()
+      .mockRejectedValueOnce(Object.assign(new Error('403: fora'), { status: 403, code: 'org_forbidden' }))
+      .mockResolvedValue({ content_type: 'image/png', data_base64: 'QUJD' });
+    await expect(orgThumbnailUri(server, 'acme', 'bia', 1, fetchAvatar, now)).resolves.toBeNull();
+    expect(warn).toHaveBeenCalledWith('org thumbnail: fetch failed', 403, 'org_forbidden');
     expect(orgThumbnailKnown('bia', 1)).toBeNull();
+    t = ORG_MEMBERS_RETRY_MS - 1;
+    await expect(orgThumbnailUri(server, 'acme', 'bia', 1, fetchAvatar, now)).resolves.toBeNull();
+    expect(fetchAvatar).toHaveBeenCalledTimes(1);
+    t = ORG_MEMBERS_RETRY_MS;
+    await expect(orgThumbnailUri(server, 'acme', 'bia', 1, fetchAvatar, now)).resolves.toBe('data:image/png;base64,QUJD');
+    expect(fetchAvatar).toHaveBeenCalledTimes(2);
+    expect(orgThumbnailKnown('bia', 1)).toBe('data:image/png;base64,QUJD');
+    warn.mockRestore();
+  });
+
+  it('miniatura em formato fora da lista também é registrada e lembrada', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const now = () => 0;
+    const fetchAvatar = vi.fn().mockResolvedValue({ content_type: 'image/gif', data_base64: 'QUJD' });
+    await expect(orgThumbnailUri(server, 'acme', 'caio', 1, fetchAvatar, now)).resolves.toBeNull();
+    await orgThumbnailUri(server, 'acme', 'caio', 1, fetchAvatar, now);
+    expect(fetchAvatar).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('org thumbnail: unsupported content type', 'image/gif');
+    warn.mockRestore();
   });
 });
 

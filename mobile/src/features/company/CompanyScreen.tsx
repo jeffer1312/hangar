@@ -83,6 +83,7 @@ export default function CompanyScreen() {
   const [joinCode, setJoinCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [photoUploading, setPhotoUploading] = useState(false);
+  const [photoRemoving, setPhotoRemoving] = useState(false);
   const photoAnchor = useTourAnchor(state.kind === 'ready' && orgPhotoSupported(state.profile) ? 'settings-company-photo' : null);
   const seq = useRef(0);
   const invitesSeq = useRef(0);
@@ -238,11 +239,16 @@ export default function CompanyScreen() {
   const handleRemovePhoto = () => {
     if (!server) return;
     void runAction(async (isCurrent) => {
-      await deleteOrgAvatar(server);
-      if (!isCurrent()) return;
-      haptic.success();
-      toast.ok(m.company_photo_removed());
-      setOwnPhotoVersion(0);
+      setPhotoRemoving(true);
+      try {
+        await deleteOrgAvatar(server);
+        if (!isCurrent()) return;
+        haptic.success();
+        toast.ok(m.company_photo_removed());
+        setOwnPhotoVersion(0);
+      } finally {
+        setPhotoRemoving(false);
+      }
     });
   };
 
@@ -372,6 +378,8 @@ export default function CompanyScreen() {
                   <View ref={photoAnchor.ref} onLayout={photoAnchor.onLayout} collapsable={false} style={styles.flexBtn}>
                     <Pressable
                       accessibilityRole="button"
+                      // Enviando, o texto vira o indicador: sem o rótulo o leitor de tela anunciaria um botão sem nome.
+                      accessibilityLabel={m.company_photo_upload()}
                       accessibilityState={{ busy: photoUploading, disabled: busy }}
                       disabled={busy}
                       onPress={handleUploadPhoto}
@@ -388,6 +396,8 @@ export default function CompanyScreen() {
                 {(state.profile.avatar_version ?? 0) > 0 ? (
                   <Pressable
                     accessibilityRole="button"
+                    accessibilityLabel={m.company_photo_remove()}
+                    accessibilityState={{ busy: photoRemoving, disabled: busy }}
                     disabled={busy}
                     onPress={handleRemovePhoto}
                     style={[styles.outlineBtn, styles.flexBtn, { borderColor: c.border, opacity: busy ? 0.5 : 1 }]}
