@@ -419,6 +419,12 @@ pub(super) enum CreateReply {
 /// A regra do backend (`names.sanitize_session_name`): acento vira a letra sem ele, o que não for letra, número, `_` ou `-` vira `-`,
 /// e as pontas perdem os `-`.
 // ponytail: o NFKD do Latin-1 e do Latin Extended-A em tabela; letra fora dela some, como no `encode("ascii", "ignore")` do backend.
+/// A branch automática de um nome de sessão: o nome normalizado como o servidor faz, que o Git aceita.
+fn branch_from_name(name: &str) -> String {
+    let branch = sanitize(name);
+    if branch.is_empty() { "sessao".to_owned() } else { branch }
+}
+
 pub(super) fn sanitize(name: &str) -> String {
     let folded: String = name.trim().chars().map(|c| if c.is_ascii() { c.to_string() } else { base_letters(c).to_owned() }).collect();
     folded.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).collect::<String>().trim_matches('-').to_owned()
@@ -508,6 +514,8 @@ pub(in crate::app) struct NewSession {
     compact: bool,
     /// A nova sessão do aceite de par: a máquina é a da caixa da Empresa e a pasta é opcional.
     pair: bool,
+    /// O nome digitado no aceite de par.
+    pair_name: String,
     scheduled: bool,
     scheduled_template: Option<Value>,
     scheduled_original: Option<Value>,
@@ -743,7 +751,7 @@ impl NewSession {
         ];
         let prewarm = prewarm::Reserve::new(link.runtime.clone());
         let mut dialog = Self {
-            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
+            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
             picker, picked: None, enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
@@ -1233,7 +1241,8 @@ impl NewSession {
     /// A raiz da pasta escolhida: as leituras de git e de branch vão por ela, mesmo com outra raiz aberta no seletor.
     pub(super) fn root_path(&self, cx: &App) -> Option<String> {
         let picker = self.picker.read(cx);
-        self.picked.as_deref().and_then(|picked| picker.root_for(picked)).map(|root| root.path).or_else(|| picker.root_path())
+        let picked = self.picked.as_deref()?;
+        picker.picked_root().or_else(|| picker.root_for(picked).map(|root| root.path)).or_else(|| picker.root_path())
     }
 
     /// Trocar de provider preserva o modo escolhido e relê as opções e permissões dele.
@@ -2779,7 +2788,8 @@ impl NewSession {
         [
             self.error.clone(),
             self.proxy_note(),
-            self.picker.read(cx).roots_failure().map(|e| format!("{} {e}", tr("create_roots_failed"))),
+            // No aceite a pasta é opcional: falha das raízes (que se repete sozinha) vai só ao log.
+            self.picker.read(cx).roots_failure().filter(|_| !self.pair).map(|e| format!("{} {e}", tr("create_roots_failed"))),
             failed(&self.providers).cloned(),
             failed(&self.configs).filter(|_| claude).cloned(),
             failed(&self.codex).filter(|_| self.provider == "codex").cloned(),
@@ -2787,7 +2797,7 @@ impl NewSession {
             (self.provider == "antigravity" && !self.agy.loading && self.agy.ok().is_some() && !self.agy_ready()).then(|| self.agy_needs_login()),
             failed(&self.models).map(|e| format!("{}: {e}", tr("create_models_failed"))),
             failed(&self.checkout).map(|e| tr("create_checkout_failed").replace("{reason}", e)),
-            self.picker.read(cx).roots_empty().then(|| tr("new_chat_no_roots")),
+            (self.picker.read(cx).roots_empty() && !self.pair).then(|| tr("new_chat_no_roots")),
             (claude && !self.configs.loading && self.configs.ok().is_some_and(Vec::is_empty)).then(|| tr("new_chat_no_accounts")),
             (self.provider_ready() == Some(false)).then(|| tr("create_provider_missing").replace("{p}", self.provider)),
         ].into_iter().flatten().next().map(|text| (text, true))
@@ -3178,6 +3188,8 @@ impl NewSession {
     fn wanted_branch(&self, cx: &App) -> String {
         let typed = self.new_branch_name.read(cx).value().trim().to_owned();
         if !typed.is_empty() { return typed; }
+        // No aceite de par a branch automática é a do nome do aceite, a mesma que o pedido leva.
+        if self.pair { return branch_from_name(&self.pair_name); }
         // No compacto a criação usa o nome único da sessão (`unique_name` sobre a lista na hora): a mesma regra aqui.
         if self.compact {
             let taken: HashSet<String> = self.sessions.ok().into_iter().flatten().map(|s| s.name.clone()).collect();
@@ -3214,7 +3226,12 @@ impl NewSession {
     /// A branch que a abertura pede: na worktree nova, o nome digitado ou o da sessão; senão, a escolhida.
     fn requested_branch(&self, name: &str, cx: &App) -> String {
         let typed = self.new_branch_name.read(cx).value().trim().to_owned();
-        if !self.new_branch { self.branch.clone() } else if typed.is_empty() { name.to_owned() } else { typed }
+        if !self.new_branch { self.branch.clone() } else if typed.is_empty() { branch_from_name(name) } else { typed }
+    }
+
+    /// O nome digitado no aceite de par: a branch automática da worktree nova sai dele.
+    pub(in crate::app) fn set_pair_name(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.pair_name != name { self.pair_name = name; cx.notify(); }
     }
 
     /// O pedido de abertura que vai no `new_session` do aceite: o mesmo da nova conversa, sem `cwd` quando não há pasta.

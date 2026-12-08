@@ -227,3 +227,18 @@ fn pair_session_keeps_the_inbox_machine(cx: &mut TestAppContext) {
         assert_eq!(dialog.link.api.identity(), before);
     }));
 }
+
+/// Worktree nova sem branch digitada no aceite: a branch é o nome do aceite normalizado, válido para o Git, e é a mesma
+/// que a validação confere.
+#[::gpui::test]
+fn pair_new_worktree_branch_is_the_accept_name_normalized(cx: &mut TestAppContext) {
+    let (view, cx) = pair_dialog(cx);
+    cx.update(|_, cx| view.update(cx, |dialog, cx| {
+        dialog.picked = Some("/r/app".into());
+        dialog.new_branch = true;
+        dialog.set_pair_name("Revisão API".into(), cx);
+        assert_eq!(dialog.pair_body("Revisão API", cx)["branch"], json!("Revisao-API"));
+        assert_eq!(dialog.wanted_branch(cx), "Revisao-API");
+        assert_eq!(dialog.pair_body("***", cx)["branch"], json!("sessao"));
+    }));
+}

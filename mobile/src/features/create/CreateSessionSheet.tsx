@@ -93,12 +93,14 @@ function PanelSelect({
 
 // `layout: 'form'`: o formulário completo em linhas (Nova sessão do menu); `'pair'`: só pasta e escolhas, dentro do aceite de
 // par, que manda o corpo pronto por `onPairBody`; o padrão é a conversa nova da inicial.
-export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'conversation', initial, onPairBody }: {
+export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'conversation', initial, onPairBody, pairName }: {
   onClose?: () => void; keyboardOffset?: number; home?: HomePresentation; layout?: CreateLayout;
   /** Quem abre já sabendo onde e com qual motor do Claude (o assistente do CLIProxyAPI); não vira escolha lembrada. */
   initial?: { server?: string; engine?: string };
   /** No aceite de par: o pedido de abertura sem o nome, ou `null` enquanto as escolhas não assentaram. */
   onPairBody?: (body: PairOpenBody | null) => void;
+  // O nome da sessão que o aceite de par vai abrir: a branch automática sai dele.
+  pairName?: string;
 }) {
   const servers = useServers((s) => s.servers);
   const activeId = useServers((s) => s.activeId);
@@ -148,15 +150,15 @@ export function CreateSessionSheet({ onClose, keyboardOffset, home, layout = 'co
   // No aceite a máquina é fixa: trocar só a rota (rede local, Connect) não pode apagar as escolhas.
   return target ? <CreateSessionForm key={layout === 'pair' ? target.id : `${target.id}:${target.baseUrl}`} active={target} machines={servers} onPickMachine={pickMachine}
     machinePicked={machinePicked} suggestion={suggestion} onTouched={keepChoice} onClose={onClose} keyboardOffset={keyboardOffset} home={home} layout={layout} initialEngine={initialEngine}
-    onPairBody={onPairBody} />
+    onPairBody={onPairBody} pairName={pairName} />
     : home?.mode === 'sessions' ? <View style={{ flex: 1 }}>{home.sessions}</View>
       : <Text accessibilityRole="alert">{m.servidor_nao_existe()}</Text>;
 }
 
-function CreateSessionForm({ active, machines, onPickMachine, machinePicked, suggestion, onTouched, onClose, keyboardOffset, home, layout, initialEngine, onPairBody }: {
+function CreateSessionForm({ active, machines, onPickMachine, machinePicked, suggestion, onTouched, onClose, keyboardOffset, home, layout, initialEngine, onPairBody, pairName }: {
   active: Server; machines: Server[]; onPickMachine: (id: string) => void; machinePicked: { current: boolean }; suggestion: PlacementSuggestion | null; onTouched: () => void;
   onClose?: () => void; keyboardOffset?: number; home?: HomePresentation;
-  layout: CreateLayout; initialEngine?: string; onPairBody?: (body: PairOpenBody | null) => void;
+  layout: CreateLayout; initialEngine?: string; onPairBody?: (body: PairOpenBody | null) => void; pairName?: string;
 }) {
   const router = useRouter();
   const { theme } = useUnistyles();
@@ -831,7 +833,10 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // O aceite de par pede o mesmo corpo, com a pasta opcional; o nome é do campo do aceite.
   // Os mesmos bloqueios do Criar: branch nova com nome já usado ou contexto do Codex sendo gravado.
   const pairBlocked = contextBusy || !!(worktree?.new_branch && branchTaken);
-  const pairBody: PairOpenBody | null = layout === 'pair' && choicesReady && !pairBlocked ? { ...opening, ...(picked && picked !== NO_PROJECT_CWD ? { cwd: picked } : {}), ...(worktree ?? {}) } : null;
+  // Worktree nova sem branch digitada: a branch é o nome do aceite, a mesma que o seletor de branch confere.
+  const pairBranch = sanitizeSessionName(pairName ?? '') || 'sessao';
+  const pairBody: PairOpenBody | null = layout === 'pair' && choicesReady && !pairBlocked ? { ...opening, ...(picked && picked !== NO_PROJECT_CWD ? { cwd: picked } : {}), ...(worktree ?? {}),
+    ...(worktree?.new_branch && !worktree.branch?.trim() ? { branch: pairBranch } : {}) } : null;
   // O corpo é objeto novo a cada desenho: o pai só ouve quando o conteúdo muda.
   const pairKey = pairBody ? JSON.stringify(pairBody) : '';
   const pairListener = useRef(onPairBody);
@@ -1171,10 +1176,11 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     ? <TourAnchor id={agyAnchor} style={styles.pillAnchor}><QuietPill {...accountChoice} /></TourAnchor>
     : <QuietPill {...accountChoice} />;
   // Leitura nova falhou e ficaram os números da anterior: sem o motivo, eles pareceriam atuais.
-  const cotaAntiga = motivoCotaAntiga(cotaSelecionada);
+  // No aceite de par só bloqueio real aparece; o motivo da leitura antiga fica de fora.
+  const cotaAntiga = layout === 'pair' ? '' : motivoCotaAntiga(cotaSelecionada);
   // Conta com a janela em 100% não responde: o aviso diz isso em cor de alerta, além dos números.
   const quotaNotice = proxyEngine ? (boundAccount ? <Text style={styles.hint}>
-    {[resumoCota(proxyQuota) || m.conta_cota_sem_leitura(), motivoCotaAntiga(proxyQuota)].filter(Boolean).join(' · ')}
+    {[resumoCota(proxyQuota) || m.conta_cota_sem_leitura(), layout === 'pair' ? '' : motivoCotaAntiga(proxyQuota)].filter(Boolean).join(' · ')}
   </Text> : null)
     : provider === 'claude' && cotaSelecionada ? (
     <Text style={[styles.hint, janelaCheia ? styles.hintAlerta : null]} accessibilityRole={janelaCheia ? 'alert' : undefined}>
@@ -1337,11 +1343,12 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     <>
       {picked ? <Text style={styles.pickedPath}>{picked}</Text> : null}
       {quotaNotice}
-      {nameField}
+      {/* No aceite o nome é o do pedido e retomar não aceitaria o par: os dois ficam de fora. */}
+      {layout !== 'pair' ? nameField : null}
       {codexContextField}
       {permissionField}
       {subagentField}
-      {resumeField}
+      {layout !== 'pair' ? resumeField : null}
     </>
   );
 
@@ -1353,7 +1360,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
 
   // Mesmo seletor de branch/worktree nas duas apresentações: linha no formulário, pílula acima da caixa na conversa nova.
   const branchPicker = picked && !noProject ? <BranchPicker server={active} cwd={pickedRepo ?? picked} worktreePath={pickedRepo && pickedRepo !== picked ? picked : undefined}
-                              sessionName={name.trim() || basename(picked)}
+                              sessionName={layout === 'pair' ? pairBranch : name.trim() || basename(picked)}
                               value={worktree} onChange={onWorktree} basePicked={basePicked}
                               onPickFolder={(path, keepOpen, repo) => { setFolderRepo(repo ? { path, repo } : null); void pickByHand(path); if (!keepOpen) setBranchOpen(false); }}
                               onTakenChange={setBranchTaken} /> : null;
@@ -1420,6 +1427,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const recents = active.invite ? [] : recentProjects(lastCwds, repos, picked, 3, worktreeCwds);
   const pickRecent = (path: string) => {
     void pickByHand(path);
+    // A pasta do aceite de par não vira a pasta de abertura da nova sessão.
+    if (layout === 'pair') return;
     const generation = pickGeneration.current;
     const current = () => mounted.current && generation === pickGeneration.current;
     // Como a escolha no painel, a pasta fica lembrada com a raiz dela; sem raiz conhecida vale só a escolha.

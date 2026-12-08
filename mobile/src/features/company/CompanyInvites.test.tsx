@@ -36,9 +36,9 @@ vi.mock('../../stores/servers', () => ({
 vi.mock('../../stores/sessions', () => ({ useSessions: (selector: (state: { rows: unknown[] }) => unknown) => selector({ rows: [] }) }));
 // O formulário da nova sessão é provado no próprio teste; aqui ele só entrega o pedido montado.
 vi.mock('../create/CreateSessionSheet', () => ({
-  CreateSessionSheet: ({ layout, initial, onPairBody }: { layout: string; initial: { server: string }; onPairBody: (body: unknown) => void }) => {
+  CreateSessionSheet: ({ layout, initial, onPairBody, pairName }: { layout: string; initial: { server: string }; onPairBody: (body: unknown) => void; pairName?: string }) => {
     useEffect(() => { onPairBody(calls.pairBody); }, [onPairBody]);
-    return createElement('div', { 'data-testid': 'pair-form', 'data-layout': layout, 'data-server': initial.server });
+    return createElement('div', { 'data-testid': 'pair-form', 'data-layout': layout, 'data-server': initial.server, 'data-pair-name': pairName ?? '' });
   },
 }));
 vi.mock('@hangar/core', async (original) => ({
@@ -105,12 +105,13 @@ it('sem o pedido das escolhas pronto, Parear agora não manda nada', async () =>
   expect(calls.accept).not.toHaveBeenCalled();
 });
 
-it('worktree nova sem nome de branch leva o nome da sessão como branch, como na criação', async () => {
-  calls.pairBody = { provider: 'claude', cwd: '/r/app', new_branch: true, base: 'main' };
+it('o formulário recebe o nome do aceite, de onde sai a branch automática, e o pedido vai como ele montou', async () => {
+  calls.pairBody = { provider: 'claude', cwd: '/r/app', new_branch: true, base: 'main', branch: 'Revisao-API' };
   const { company_inbox_respond_pair, company_inbox_open_new, company_inbox_confirm_pair } = await import('@hangar/core/src/paraglide/messages');
   await press(company_inbox_respond_pair());
   await press(company_inbox_open_new());
   await typeName('Revisão API');
+  expect(container.querySelector('[data-testid="pair-form"]')!.getAttribute('data-pair-name')).toBe('Revisão API');
   await press(company_inbox_confirm_pair());
   expect(calls.accept).toHaveBeenCalledWith(server, 'inv-1', {
     new_session: { provider: 'claude', cwd: '/r/app', new_branch: true, base: 'main', branch: 'Revisao-API', name: 'Revisão API' },

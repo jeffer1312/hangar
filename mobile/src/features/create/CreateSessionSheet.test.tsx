@@ -530,6 +530,69 @@ describe('CreateSessionSheet Codex', () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  async function renderPair(pairName: string) {
+    const bodies: unknown[] = [];
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(CreateSessionSheet, { layout: 'pair', initial: { server: server.id }, pairName, onPairBody: (body: unknown) => bodies.push(body) })));
+    for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+    const last = () => bodies[bodies.length - 1] as Record<string, unknown> | null;
+    const pickRepo = async () => {
+      await openFolder(container);
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+      await act(async () => button(container, 'native_create_use_named')!.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+    };
+    const newWorktree = async () => {
+      const pill = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith('native_create_checkout_branch'))!;
+      await act(async () => pill.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+      const panel = container.querySelector('[data-testid="folder-panel"][aria-label="native_create_checkout_branch"]') as HTMLElement;
+      await act(async () => button(panel, 'native_where_new')!.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+    };
+    return { container, root, last, pickRepo, newWorktree };
+  }
+
+  it('no aceite de par a worktree nova sem branch digitada leva o nome do aceite, e é ele que o seletor confere', async () => {
+    const { root, last, pickRepo, newWorktree } = await renderPair('Revisão API');
+    try {
+      await pickRepo();
+      await newWorktree();
+      expect(last()).toMatchObject({ cwd: '/repo', new_branch: true, branch: 'Revisao-API' });
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('no aceite de par o nome que vira uma branch já aberta trava o pedido, como no Criar', async () => {
+    const { root, last, pickRepo, newWorktree } = await renderPair('main');
+    try {
+      await pickRepo();
+      await newWorktree();
+      expect(last()).toBeNull();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('no aceite de par as opções não têm Nome, a recente não vira pasta lembrada e a cota antiga não aparece', async () => {
+    calls.configs.mockResolvedValue([{ path: '/a', label: 'Conta A', active: true }]);
+    const antiga: CotaContaResumo = { id: 'claude:/a', estado: 'lida', janelas: [{ rotulo: '5h', pct: 42 }], motivo: 'sem-resposta' };
+    calls.cotas = [antiga];
+    const session = (name: string, cwd: string, last_activity: number) => ({ name, cwd, last_activity, state: 'idle' });
+    useSessions.setState({ byServerRecord: { [server.id]: [session('a', '/repo/web', 40), session('b', '/repo/api', 30)] } } as never);
+    localStorage.removeItem(`create.project.v1:${server.id}`);
+    const { container, root } = await renderPair('revisao');
+    try {
+      await act(async () => button(container, 'native_new_chat_recent_aria:/repo/api')!.click());
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(localStorage.getItem(`create.project.v1:${server.id}`)).toBeNull();
+      await openOptions(container);
+      expect(container.querySelector('textarea[aria-label="comum_nome"]')).toBeNull();
+      expect(container.textContent).not.toContain(motivoCotaAntiga(antiga));
+    } finally {
+      useSessions.setState({ byServerRecord: {} } as never);
+      await act(async () => root.unmount());
+    }
+  });
+
   it('no aceite de par sem a máquina da caixa na lista o motivo aparece no lugar das escolhas', async () => {
     const bodies: unknown[] = [];
     const container = document.createElement('div');

@@ -133,7 +133,7 @@ struct PairRespondState {
     level: PairLevel,
     new_name: Entity<InputState>,
     /// As escolhas da sessão nova (pasta, agente, conta, modo), lidas da máquina da caixa só quando o modo é escolhido.
-    new_session: Option<(Entity<NewSession>, Subscription)>,
+    new_session: Option<(Entity<NewSession>, [Subscription; 2])>,
 }
 
 struct CompanyInboxDialog {
@@ -624,8 +624,17 @@ impl CompanyInboxDialog {
     }
 
     fn attach_new_session(&mut self, view: Entity<NewSession>, cx: &mut Context<Self>) {
+        let Some(r) = self.responding.as_mut() else { return };
         let observed = cx.observe(&view, |_, _, cx| cx.notify());
-        if let Some(r) = self.responding.as_mut() { r.new_session = Some((view, observed)); }
+        // A branch automática da worktree nova sai do nome do aceite: a validação e o pedido usam o mesmo.
+        let name = r.new_name.read(cx).value().trim().to_owned();
+        view.update(cx, |view, cx| view.set_pair_name(name, cx));
+        let named = view.clone();
+        let typed = cx.subscribe(&r.new_name, move |_, input, event: &InputEvent, cx| if matches!(event, InputEvent::Change) {
+            let name = input.read(cx).value().trim().to_owned();
+            named.update(cx, |view, cx| view.set_pair_name(name, cx));
+        });
+        r.new_session = Some((view, [observed, typed]));
         cx.notify();
     }
 

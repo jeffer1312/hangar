@@ -65,10 +65,12 @@ fn rel_path(root: &str, path: &str) -> String {
 
 /// Migalhas da raiz até a pasta atual: rótulo e caminho de cada nível.
 pub(super) fn crumbs(root: &Root, path: &str) -> Vec<(String, String)> {
+    // Raiz de servidor Windows separa por `\`; num servidor POSIX a `\` é parte do nome.
+    let sep = if root.path.contains('\\') && !root.path.contains('/') { '\\' } else { '/' };
     let mut out = vec![(root.name.clone(), root.path.clone())];
-    let mut acc = root.path.clone();
-    for part in path.strip_prefix(&root.path).unwrap_or_default().split('/').filter(|s| !s.is_empty()) {
-        acc = format!("{acc}/{part}");
+    let mut acc = root.path.trim_end_matches(sep).to_owned();
+    for part in path.strip_prefix(&root.path).unwrap_or_default().split(sep).filter(|s| !s.is_empty()) {
+        acc = format!("{acc}{sep}{part}");
         out.push((part.to_owned(), acc.clone()));
     }
     out
@@ -168,6 +170,8 @@ pub(super) struct FolderPicker {
     search_error: Option<String>,
     query: Entity<InputState>,
     picked: Option<String>,
+    /// A raiz em que a pasta foi escolhida: as operações de git vão por ela, não pela raiz aberta depois.
+    picked_root: Option<String>,
     /// O texto da busca quando a pasta foi escolhida: o Enter com a busca igual segue, com outra escolhe a pasta.
     picked_query: String,
     /// A pasta listada quando a pasta foi escolhida: entrar numa subpasta troca a lista sem mudar a busca.
@@ -209,7 +213,7 @@ impl FolderPicker {
         Self {
             api, runtime, send, compact: false, locked: false, submit_on_enter: true, computer: true, pick_root: true, enter_repeat: false, recent: Vec::new(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
-            folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None,
+            folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,
             repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(), _subscriptions: subscriptions,
         }
@@ -221,7 +225,7 @@ impl FolderPicker {
     /// Outra máquina: o que era da anterior sai, e `load` lê o desta.
     pub(super) fn set_api(&mut self, api: Api, cx: &mut Context<Self>) {
         self.api = api;
-        (self.root, self.picked, self.folder_active) = (None, None, None);
+        (self.root, self.picked, self.picked_root, self.folder_active) = (None, None, None, None);
         self.dir.clear();
         self.folders.clear();
         self.repos.reset();
@@ -251,6 +255,7 @@ impl FolderPicker {
 
     fn roots_arrived(&mut self, seq: u64, roots: Result<Vec<Root>, String>, last: Option<String>, cx: &mut Context<Self>) {
         if !self.roots.finish(seq, roots) { return; }
+        if let Some(Err(error)) = &self.roots.value { eprintln!("[pastas] raízes não lidas: {error}"); }
         // A tela sem sessão fica aberta por horas: uma falha passageira (backend subindo) não pode ficar presa nela.
         if self.roots.ok().is_none() {
             cx.spawn(async move |this, cx| {
@@ -266,7 +271,8 @@ impl FolderPicker {
         let preferred = matched
             .or_else(|| list.iter().find(|r| Some(&r.path) == last.as_ref()).cloned())
             .or_else(|| list.first().cloned());
-        if let Some(root) = preferred { self.open_root(root, self.picked.is_none(), cx); }
+        // Abrir a primeira lista não é escolha: não grava a raiz lembrada e, com o aceite em voo, não vira a pasta.
+        if let Some(root) = preferred { self.open_root(root, self.picked.is_none() && !self.locked, false, cx); }
         cx.emit(FolderPickerEvent::RootsLoaded { matched: found });
         self.refilter(cx);
         cx.notify();
@@ -317,6 +323,9 @@ impl FolderPicker {
     /// A raiz navegada, que é a da pasta escolhida: as leituras de git e de branch vão por ela.
     pub(super) fn root_path(&self) -> Option<String> { self.root.as_ref().map(|r| r.path.clone()) }
 
+    /// A raiz em que a pasta escolhida foi escolhida.
+    pub(super) fn picked_root(&self) -> Option<String> { self.picked_root.clone() }
+
     /// A raiz autorizada mais específica que contém `path`.
     pub(super) fn root_for(&self, path: &str) -> Option<Root> {
         recents::root_containing(self.roots.ok()?, path).cloned()
@@ -326,19 +335,24 @@ impl FolderPicker {
 
     pub(super) fn search_focus(&self, cx: &App) -> FocusHandle { self.query.read(cx).focus_handle(cx) }
 
-    fn select_root(&mut self, root: Root, cx: &mut Context<Self>) { self.open_root(root, true, cx); }
-
-    fn open_root(&mut self, root: Root, pick: bool, cx: &mut Context<Self>) {
+    fn select_root(&mut self, root: Root, cx: &mut Context<Self>) {
         // A pasta do que está sendo criado não muda: a lista fica parada até a resposta.
         if self.locked { return; }
+        self.open_root(root, true, true, cx);
+    }
+
+    /// `remember`: a raiz foi escolhida pela pessoa e vira a lembrada neste aparelho.
+    fn open_root(&mut self, root: Root, pick: bool, remember: bool, cx: &mut Context<Self>) {
         let path = root.path.clone();
         self.root = Some(root);
         if self.compact && pick && self.pick_root {
-            self.picked = Some(path.clone());
+            (self.picked, self.picked_root) = (Some(path.clone()), Some(path.clone()));
             cx.emit(FolderPickerEvent::RootPicked(path.clone()));
         }
-        let remember = path.clone();
-        self.runtime.spawn_blocking(move || crate::appearance::remember_root(&remember));
+        if remember {
+            let remember = path.clone();
+            self.runtime.spawn_blocking(move || crate::appearance::remember_root(&remember));
+        }
         self.scan_dir(path, cx);
     }
 
@@ -394,8 +408,9 @@ impl FolderPicker {
         if self.root.as_ref().is_none_or(|r| !super::worktrees::inside(&path, &r.path))
             && let Some(root) = self.root_for(&path)
         {
-            self.open_root(root, false, cx);
+            self.open_root(root, false, true, cx);
         }
+        self.picked_root = self.root_path();
         // A escolhida vira a realçada: um realce velho de antes da escolha não rouba o Enter seguinte.
         (self.picked_query, self.picked_dir) = (self.query.read(cx).value().to_string(), self.dir.clone());
         (self.folder_active, self.picked) = (Some(path.clone()), Some(path));
@@ -411,7 +426,7 @@ impl FolderPicker {
 
     /// A escolha desfeita por quem usa o seletor (outra máquina, sem pasta).
     pub(super) fn clear_pick(&mut self, cx: &mut Context<Self>) {
-        (self.picked, self.folder_active) = (None, None);
+        (self.picked, self.picked_root, self.folder_active) = (None, None, None);
         cx.notify();
     }
 
@@ -636,6 +651,8 @@ impl FolderPicker {
 
     /// Escolher uma cópia entra na raiz do repositório dela, como escolher o repositório.
     fn pick_row(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // Com a pasta nova ainda sendo lida, as linhas são da anterior: nenhuma vale como escolha.
+        if self.scan.loading && !self.global_search(cx) { return; }
         let (root_ix, path) = match self.folders.get(ix) {
             Some(FolderIndex::Copy { parent, path }) => (*parent, path.clone()),
             Some(FolderIndex::Merged { parent, .. }) => {
@@ -947,6 +964,10 @@ mod tests {
         let root = Root { name: "pessoal".into(), path: "/home/x/pessoal".into() };
         assert_eq!(rel_path(&root.path, "/home/x/pessoal/hangar"), "pessoal/hangar");
         assert_eq!(crumbs(&root, "/home/x/pessoal/hangar/app").into_iter().map(|(l, _)| l).collect::<Vec<_>>(), ["pessoal", "hangar", "app"]);
+        // Servidor Windows: cada pasta do caminho vira um nível, com o caminho na grafia de lá.
+        let windows = Root { name: "Projetos".into(), path: r"C:\Projetos".into() };
+        assert_eq!(crumbs(&windows, r"C:\Projetos\app\src"), [("Projetos".into(), r"C:\Projetos".into()),
+            ("app".into(), r"C:\Projetos\app".into()), ("src".into(), r"C:\Projetos\app\src".into())]);
     }
 
     #[test]

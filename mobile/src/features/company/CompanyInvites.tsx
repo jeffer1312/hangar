@@ -15,7 +15,6 @@ import {
   redeemInvite,
   registrarDiag,
   revokeLocalOrgSessionInvite,
-  sanitizeSessionName,
   type OrgPairLevel,
   type OrgSessionInvite,
   type Server,
@@ -308,9 +307,7 @@ export function CompanyInvitesSheet() {
       if (mode === 'new') {
         const name = newName.trim();
         if (!name) throw new Error(m.company_inbox_new_name_placeholder());
-        // Worktree nova sem nome de branch: a branch é o nome da sessão, como na criação.
-        const branch = pairBody?.new_branch && !pairBody.branch?.trim() ? { branch: sanitizeSessionName(name) || 'sessao' } : {};
-        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, ...branch, name }, level });
+        const res = await acceptOrgPairInvite(originServer, responding.id, { new_session: { ...pairBody, name }, level });
         completePending = Boolean(res.complete_pending);
       } else {
         const picked = ownRows.find((r) => `${r.serverId}::${r.name}` === chosenKey);
@@ -493,7 +490,7 @@ export function CompanyInvitesSheet() {
                   style={[styles.input, { color: theme.tokens.text.primary, borderColor: theme.tokens.border.default }]}
                 />
                 {/* As escolhas da nova sessão, na máquina da caixa: o aceite leva o mesmo pedido da criação. */}
-                {originServer ? <CreateSessionSheet key={responding.id} layout="pair" initial={{ server: originServer.id }} onPairBody={setPairBody} /> : null}
+                {originServer ? <CreateSessionSheet key={responding.id} layout="pair" initial={{ server: originServer.id }} onPairBody={setPairBody} pairName={newName.trim()} /> : null}
               </>
             )}
 
