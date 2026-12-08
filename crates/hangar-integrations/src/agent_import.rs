@@ -212,10 +212,8 @@ fn account_dirs(home: &std::path::Path, prefix: &str) -> Vec<(String, PathBuf)> 
 
 fn tilde(home: &std::path::Path, path: &std::path::Path) -> String {
     match path.strip_prefix(home) {
-        Ok(rest) => {
-            let parts: Vec<_> = rest.components().map(|part| part.as_os_str().to_string_lossy()).collect();
-            format!("~/{}", parts.join("/"))
-        }
+        Ok(rest) if cfg!(windows) => format!("~/{}", rest.display().to_string().replace('\\', "/")),
+        Ok(rest) => format!("~/{}", rest.display()),
         Err(_) => path.display().to_string(),
     }
 }
