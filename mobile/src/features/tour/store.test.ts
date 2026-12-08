@@ -172,6 +172,7 @@ describe('volta do tour', () => {
   });
 
   it('voltar recua um passo; ver o tour de novo planeja outra volta mesmo já visto', () => {
+    tourProgressFor.mockResolvedValue({});
     planTour(2);
     tourChoice('next');
     tourChoice('back');
