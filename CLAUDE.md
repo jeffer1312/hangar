@@ -101,6 +101,7 @@ scripts/cargo-pinned build -p hangar-server   # um build por vez na máquina, jo
 scripts/verificar-local                    # opcional: só o ligado aos arquivos mudados (quem trava o PR é o CI)
 scripts/verificar-local --completo         # o que o CI rodaria para o commit (Linux + VM Windows)
 scripts/verificar-local --passos rust      # repete só um passo (o que já passou nesta árvore fica gravado)
+scripts/check-pr-locally --body-file <f>   # antes do gh pr create: as travas de diff do portão e a descrição (--pr N lê pelo gh)
 ./scripts/test-wrappers.sh                 # claude-engine (bash/zsh/fish) against a fake `claude`, no tmux
 ./scripts/test-statusline.sh               # statusline.js contract (engine sessions suppress cost), needs node
 node scripts/test-pi-hangar-state.mjs          # hangar-state.ts: fork de subagente do Pi não rouba o pane
@@ -117,8 +118,8 @@ máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra desc
 que não compila ou quebra teste do que o PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
 testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila em três binários paralelos para
 quatro fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
-diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
-`gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
+diff do PR (`omp`, `frontend-check`, `frontend`, `dist`, `statusline`). As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push não
+exige nada local; no Claude Code, o hook do `gh pr create` roda o `scripts/check-pr-locally`. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
 `HANGAR_<REGRA>_AUTORIZADO: <motivo>` só entra num commit com a autorização dita pelo dono; decisão em
 [instalacao.md](docs/decisoes/instalacao.md#portão-do-pr-compila-e-testa-o-que-mudou-24112026).
@@ -330,17 +331,22 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   real no ponto do código onde ela acontece, nunca por polling. O que foi visto fica em `tour.json`
   e em `/api/tour-progress` de cada servidor (junção que nunca desfaz). O primeiro acesso de um
   celular chega pelo parâmetro `device` da lista ao vivo do dono, lido só no ramo do dono; o aparelho
-  que entra pelo Connect com credencial própria também é registrado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026).
+  que entra pelo Connect com credencial própria também é registrado. Só a visão geral abre sozinha e grava o visto, com
+  a versão dela em `tips` (`tour-version:N`): quem já viu recebe só os passos com `since` maior. Os tours por área
+  abrem pelo "?" da barra e não gravam nada; passo sem peça por 4 s é pulado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026)
+  e [tour por área](docs/decisoes/frontend.md#tour-por-área-com-visão-geral-versionada-08122026).
 - **Mudança visível ou commit `feat` sem novidade barra o portão, e peça nova do nativo ganha dica.**
   `scripts/check-novidade.sh` falha sem arquivo novo em `docs/novidades/` (escape:
   `HANGAR_SEM_NOVIDADE` no próprio commit, só para o que a pessoa não percebe); toda âncora de `tour/anchors.rs` tem passo
   ou dica em `tour/steps.rs` (`every_anchor_has_a_tour_step_or_a_tip`). Quem escreve é a skill
   `hangar-novidade`. [Motivo](docs/decisoes/frontend.md#novidade-barra-o-portão-e-peça-nova-ganha-dica-28112026).
-- **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Passos e dicas em
-  `MOBILE_TOUR`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra com `useTourAnchor`
-  e o balão é o `TourHost` (`mobile/src/features/tour/`). O visto do celular entra na lista `tips`
-  (`mobile-tour:done|skipped`, `mobile-tip:<id>`), sem campo novo no servidor; `tips_off` vale para
-  PC e celular. Recurso novo com peça própria no Expo também ganha dica.
+- **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
+  dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
+  com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
+  do ⋯ da lista. O visto do celular entra na lista `tips` (`mobile-tour:done|skipped`,
+  `mobile-tour-version:N`, `mobile-tip:<id>`), sem campo novo no servidor; passo novo na visão geral sobe
+  `MOBILE_OVERVIEW_VERSION` e leva `since`. `tips_off` vale para PC e celular. Recurso novo com peça própria
+  no Expo também ganha dica.
 - **Mensagem esperando na fila do Hangar aparece no painel "Na fila", não como bolha.** A lista e a
   ordem vêm do evento `queue`; o modelo é `packages/core/src/queuePanel.ts` (o nativo repete em
   `desktop-native/src/queue_panel.rs`). Exceção: linha mandada "Na conversa" (`queued_conversation`)
@@ -617,12 +623,13 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   lista (`shortcut_terminals`), nunca por SSE próprio; convidado não vê.
 - **Revisão de código: o PR nasce pronto para mesclar.** Antes do `gh pr create`, o autor mescla a
   `origin/main`, roda `simplify` e depois `code-review high` no diff, confere as regras deste arquivo e
-  de `docs/decisoes/` que o diff toca e corrige o que achar. PR que muda uma regra muda o texto dela no
+  de `docs/decisoes/` que o diff toca, roda `scripts/check-pr-locally` (as travas de diff do portão) e corrige o
+  que achar. PR que muda uma regra muda o texto dela no
   mesmo PR e a lista em `## Regras alteradas` na descrição, com o motivo; a descrição traz
   `## Revisão local` com o commit em que a revisão rodou. Quem barra é o portão do CI (job `description`,
   `scripts/check-local-review.py`), qualquer que seja o agente ou a pessoa que abriu o PR; editar a
   descrição reexecuta o check sem commit novo (`pr-description.yml`). No Claude Code, o hook do
-  `gh pr create` avisa antes, recusando a abertura sem a seção. No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
+  `gh pr create` avisa antes, recusando a abertura sem a seção ou com trava do diff falhando; o pre-push só avisa. No PR, o app CodeRabbit revisa sozinho (`.coderabbit.yaml`) e o autor trata as conversas dele
   até ficarem resolvidas; PR aberto antes da instalação só com o comentário `@coderabbitai review`. CodeRabbit
   sem cota (check NEUTRAL) não segura o merge: vale a revisão local do head. Quem mescla corrige
   na branch do PR o que achar com razão (conversa do CodeRabbit, CI que falha por causa do PR, conflito
@@ -729,7 +736,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   DNS público e a página do Funnel ou do Connect igual à de `127.0.0.1:8766`; não abriu, revoga e responde 409
   `share_reach_failed` com a etapa. Nativo e PWA não chamam mais `/api/share/reachability`. Evidência em [plataforma.md](docs/decisoes/plataforma.md#link-de-convite-só-aparece-conferido-de-fora).
 - **Par externo: o token de entrada é a raiz `Share` de `kind: "pair"`, o de saída mora
-  em `external_pairs.json`; os dois arquivos são só do Rust.** O Python pede por
+  em `external_pairs.json`; os dois arquivos são só do Rust.** A pessoa da empresa mora no registro do
+  convite (`shares.json`, campo `person`) e sai com ele
+  ([contrato](docs/decisoes/plataforma.md#pessoa-da-empresa-no-par-e-no-convite-07122026)). O Python pede por
   `/__hangar_server/share` (fechar, renomear, trocar de modo). Só endereço `https://*.ts.net:8443` ou
   `https://<máquina>--guest.<conta>.hangar.dev.br`, sem porta (`<máquina>.<conta>` é a porta do dono e
   recebe recusa, porque o link de par leva o token desta máquina); quem assina o recado é o token
@@ -866,6 +875,13 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   do destino. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#uma-configuração-do-jev-para-os-quatro-usos) e
   [plataforma.md](docs/decisoes/plataforma.md#jev-vê-o-print-21102026).
+- **O modelo auxiliar do Jev passa pelo proxy do servidor, que soma os tokens por chave.** Sessões
+  (`jev_pairs`) e o MCP do Computer Use (`jev_env`) recebem o endereço `/api/jev/aux/proxy` e uma senha
+  derivada do token do servidor (`hangar-jev-aux-usage`), nunca o endereço nem a chave do provedor; sem
+  como chegar ao proxy, a dúvida volta à sessão. A página do Computer Use mostra o auxiliar gravado
+  (`jev_shown`). `GET /api/jev/aux/uso` (só o dono) devolve a soma do `usage` da chave atual, com
+  `entrada` = `prompt_tokens` cru; trocar a chave zera. `LLM_*` que aponta para o proxy nunca é lido
+  como auxiliar antigo. [Decisão](docs/decisoes/plataforma.md#modelo-auxiliar-pelo-proxy-do-servidor-07122026).
 - **Hangar Connect entra por `127.0.0.1:8768`, que é do Rust, e nada que chega por ela é local.**
   O porteiro (`crates/hangar-server/src/connect/`) nega por padrão, recusa a senha do dono ali e só
   deixa passar o aparelho com credencial própria, aprovada na máquina; nunca decidir "local" por
@@ -883,7 +899,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#entrar-pelo-connect-e-convidados-pelo-connect-22112026).
 - **Empresa no Hangar Connect: visibilidade mínima e entrega sobre a porta `8766`.** O diretório
   mostra só pessoas (`account`, `display_name`, `role`, `online`/`offline`), nunca máquinas nem
-  sessões antes do convite. Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` ficam em
+  sessões antes do convite. A foto vai junto (`avatar_url`/`avatar_version`); a miniatura sai por
+  `GET /api/orgs/{slug}/members/{account}/avatar`, só para quem é da mesma empresa; o perfil só traz
+  `avatar_version` quando o Connect aceita foto, e sem ele os clientes não oferecem enviar. Rotas `/api/orgs*` e `/api/sessions/{name}/org-*` ficam em
   `crates/hangar-server/src/orgs/mod.rs` sob `owner_only` (fora da `8766`); regras puras em
   `crates/hangar-org`. Agentes (`org_members` / `org_pair_request`, `--empresa` / `--pedir-par`)
   são bloqueados em sessão compartilhada (`shared_guard::ORGS`), só podem pedir par em nível `view`
@@ -925,7 +943,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
 - **Tela de Status: um retrato do Rust, produtor só com assinante (a tela ou o ícone), motivo da parada
   gravado na parada.** `GET /api/status` e o SSE `/api/status/events` (só do dono) entregam o
   `StatusSnapshot` de `hangar-api`; bloco sem fonte vem ausente; quem não mostra a tela pede `?light=1`.
-  O número do ícone conta só problema sério de agora (`exits_crash` e máquina remota fora nunca). O reinício recebe a intenção
+  O número do ícone conta só problema sério de agora (`exits_crash` e máquina remota fora nunca), somado o das outras
+  máquinas. O retrato de outra máquina vem pelo `GET /api/status/peer/{id}` do servidor local (o cliente não sabe qual servidor
+  dele é cada máquina), puxado só com o ícone ativo: 10 s com o popover aberto, 25 s fechado (abaixo dos 30 s em que o produtor de lá para), 5 s na
+  tela; o repasse espera até 25 s pelo primeiro retrato de lá e recusa o retrato que se diz desta máquina. O reinício recebe a intenção
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
   servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
   primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha
@@ -1155,7 +1176,7 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   8766). A política tenta primeiro outra conta com folga no mesmo harness e, sem ela (com
   `allow_cross_harness` ligado), segue a ordem configurável (padrão `Claude → Antigravity → Codex →
   Kimi`), transferindo na mesma sessão com dossiê sem ferramentas e consultando a cota do Antigravity
-  sob demanda via `refresh_agy_on_request(false)` antes de decidir. Login recusado
+  da conta padrão sob demanda via `refresh_agy_accounts` antes de decidir. Login recusado
   segue o mesmo vigia: com login no disco reabre uma vez na mesma conta; recusou de novo ou o login
   sumiu, vai à conta logada de mais folga; sem nenhuma, avisa `limit_switch_login_lost`. Não há lançador
   Python. Decisões e medições em

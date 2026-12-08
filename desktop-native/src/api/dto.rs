@@ -113,7 +113,7 @@ pub use hangar_api::chat::{ChatEvent, PatchHunk};
 pub use hangar_api::preview::PreviewEvent as Preview;
 pub use hangar_api::state::{ShellVivo as ShellAlive, StateEvent as SessionState};
 /// `pair_tag` e `current_tool` da linha, os tipos do servidor.
-pub use hangar_api::session::{CurrentTool, PairTag as GroupTag, ScheduledMark, ToolFamily};
+pub use hangar_api::session::{CurrentTool, PairPerson, PairTag as GroupTag, ScheduledMark, ToolFamily};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct ContextUse {
@@ -267,6 +267,14 @@ pub struct PairExternalEntry {
     /// A outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu.
     #[serde(default)]
     pub requested: bool,
+    /// Quem é, quando o par veio da empresa no Hangar Connect; sem ela, vale o nome de sempre (`owner`).
+    #[serde(default)]
+    pub person: Option<PairPerson>,
+}
+
+impl PairExternalEntry {
+    /// O nome no selo: a pessoa da empresa, senão quem deu a sessão.
+    pub fn shown_name(&self) -> &str { self.person.as_ref().map_or(self.owner.as_str(), PairPerson::shown_name) }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -1088,6 +1096,21 @@ mod tests {
         let entry = PairExternalEntry { alias: "bia".into(), level: "full".into(), ..Default::default() };
         let new = SessionInfo { pair_externals: Some(vec![entry.clone()]), ..old };
         assert_eq!(new.outside_pairs(), vec![entry], "a lista nova vence o campo antigo");
+    }
+
+    #[test]
+    fn the_pair_person_is_read_and_names_the_chip() {
+        let row: SessionInfo = serde_json::from_value(json!({"name": "api", "pair_externals": [
+            {"alias": "a", "owner": "maquina-a", "session": "s", "address": "", "level": "view", "pending": false,
+                "person": {"account": "ana", "display_name": "Ana Souza", "org_slug": "acme"}},
+            {"alias": "b", "owner": "maquina-b", "session": "s", "address": "", "level": "full", "pending": false,
+                "person": {"account": "bia", "display_name": "  ", "org_slug": "acme"}},
+            {"alias": "c", "owner": "maquina-c", "session": "s", "address": "", "level": "view", "pending": false}]})).unwrap();
+        let pairs = row.outside_pairs();
+        assert_eq!(pairs[0].person.as_ref().map(|p| (p.account.as_str(), p.org_slug.as_str())), Some(("ana", "acme")));
+        let names: Vec<&str> = pairs.iter().map(|p| p.shown_name()).collect();
+        assert_eq!(names, ["Ana Souza", "bia", "maquina-c"], "sem nome vale a conta; sem pessoa, o nome de sempre");
+        assert!(pairs[2].person.is_none());
     }
 
     #[test]

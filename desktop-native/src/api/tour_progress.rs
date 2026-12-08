@@ -95,8 +95,8 @@ mod tests {
         assert_eq!(body["tour"], "done");
 
         // O local passa a `done` e o tour que ainda não apareceu não abre.
-        let step = crate::tour::Step { id: "new", anchor: crate::tour::anchors::COMPOSER, title_key: "tour_later", body_key: "tour_later" };
-        let free = crate::tour::Gate { dialogs_open: false, window_visible: true, server_read: true };
+        let step = crate::tour::Step { id: "new", anchor: crate::tour::anchors::COMPOSER, title_key: "tour_later", body_key: "tour_later", since: 1 };
+        let free = crate::tour::Gate { dialogs_open: false, popup: None, window_visible: true, server_read: true, now: std::time::Duration::ZERO };
         let mut tour = crate::tour::Tour::with_steps(Seen::default(), vec![step]);
         assert!(tour.next_surface(&free).is_some());
         assert!(tour.absorb(joined));

@@ -672,7 +672,7 @@ impl Hangar {
                 .child(div().flex_1().min_w_0().flex().flex_col()
                     .child(div().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(name))
                     .child(div().text_xs().text_color(theme::warning()).child(tr_shared("pair_full_pending", &[]))))
-                .child(Button::new(("group-release", i)).small().label(tr_shared("pair_release", &[("dono", &p.owner)]))
+                .child(Button::new(("group-release", i)).small().label(tr_shared("pair_release", &[("dono", p.shown_name())]))
                     .on_click(cx.listener(move |this, _, window, cx| this.release_pair(target.clone(), alias.clone(), window, cx)))))
         });
         let outside = self.sheet_live().is_some_and(|s| !s.outside_pairs().is_empty());

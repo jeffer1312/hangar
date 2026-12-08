@@ -8,7 +8,8 @@ use super::{CELEBRATION, Choice, Kind, Surface};
 
 pub type OnChoice = Rc<dyn Fn(Choice, &mut Window, &mut App)>;
 
-const WIDTH: f32 = 320.;
+/// Cabe Pular o tour, Ver depois, Voltar e Próximo numa linha.
+const WIDTH: f32 = 340.;
 /// Altura típica do balão, para escolher o lado antes de ele ter tamanho.
 const EST_HEIGHT: f32 = 200.;
 /// Distância entre a peça e o balão; a seta ocupa ela.
@@ -51,7 +52,10 @@ fn place(target: Bounds<Pixels>, viewport: Size<Pixels>) -> Placed {
     let center = f32::from(target.center().x);
     let left = (center - width / 2.).min(vw - width - MARGIN).max(MARGIN);
     let arrow_x = (center - left - ARROW_W / 2.).clamp(16., width - 16. - ARROW_W);
-    if below { Placed { left, width, top: Some(bottom + GAP), bottom: None, arrow_x } }
+    let mut under = bottom + GAP;
+    // Peça mais alta que o balão perto do pé da janela: ele sobe sobre a metade de baixo dela em vez de sair da janela.
+    if bottom - top > EST_HEIGHT { under = under.min(vh - EST_HEIGHT - MARGIN).max(f32::from(target.center().y)); }
+    if below { Placed { left, width, top: Some(under), bottom: None, arrow_x } }
     else { Placed { left, width, top: None, bottom: Some(vh - top + GAP), arrow_x } }
 }
 
@@ -128,8 +132,10 @@ pub fn render(surface: &Surface, target: Bounds<Pixels>, on_choice: OnChoice, wi
                         el.child(div().id("tour-news-scroll").max_h(px(news_room)).overflow_y_scroll()
                             .child(TextView::markdown(SharedString::from(format!("tour-news-body-{}", surface.id)), surface.body.clone()).scrollable(false)))
                     } else { el.child(surface.body.clone()) }))
-                .when(surface.kind == Kind::Tour, |el| el.child(waiting(wave)))
-                .child(footer(surface.kind, on_choice)),
+                // Quem já viu o tour recebe só o passo novo: o balão avisa e não espera a ação.
+                .when(surface.kind == Kind::Tour && !surface.fresh, |el| el.child(waiting(wave)))
+                .child(footer(surface.kind, surface.can_back, surface.progress, on_choice))
+                .when(surface.kind == Kind::Tour && surface.progress.is_some_and(|(_, total)| total > 1), |el| el.child(keys_hint())),
         });
     let balloon = div().id("tour-balloon").absolute().left(px(placed.left)).w(px(placed.width))
         .map(|el| match (placed.top, placed.bottom) { (Some(top), _) => el.top(px(top)), (_, Some(bottom)) => el.bottom(px(bottom)), _ => el })
@@ -190,7 +196,8 @@ pub(crate) fn header(surface: &Surface) -> Div {
     let row = div().flex().items_center().gap(px(6.));
     match (surface.kind, surface.progress) {
         (Kind::Tour, Some((at, total))) => row
-            .children((1..=total).map(|n| div().size(px(6.)).rounded_full()
+            .when(surface.fresh, |row| row.child(tag(tr("tour_new_tag"), theme::accent(), theme::on_accent())))
+            .children((total > 1).then_some(1..=total).into_iter().flatten().map(|n| div().size(px(6.)).rounded_full()
                 .bg(if n == at { theme::accent() } else if n < at { muted_color() } else { faint_color() })))
             .child(div().flex_1())
             .child(div().text_size(px(11.)).text_color(muted_color())
@@ -205,6 +212,11 @@ fn tag(text: String, bg: Hsla, color: Hsla) -> Div {
     div().px(px(7.)).py(px(1.)).rounded(px(6.)).bg(bg).text_color(color).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(text)
 }
 
+/// As teclas do balão do tour, só com o foco fora do campo de texto (lá ← e → movem o cursor).
+fn keys_hint() -> Div {
+    div().mt(px(-4.)).text_size(px(11.)).text_color(hsla(0., 0., 1., 0.4)).child(tr("tour_keys"))
+}
+
 /// "Esperando você…" com o ponto pulsando.
 pub(crate) fn waiting(wave: Option<f32>) -> Div {
     let alpha = wave.map_or(1., |w| 0.35 + 0.65 * w);
@@ -213,13 +225,16 @@ pub(crate) fn waiting(wave: Option<f32>) -> Div {
         .child(tr("tour_waiting"))
 }
 
-fn footer(kind: Kind, on_choice: OnChoice) -> Div {
+fn footer(kind: Kind, can_back: bool, progress: Option<(usize, usize)>, on_choice: OnChoice) -> Div {
     let row = div().flex().items_center().justify_end().gap(px(6.)).pt(px(2.));
+    let (last, single) = progress.map_or((false, false), |(at, total)| (at == total, total == 1));
     match kind {
-        Kind::Tour => row.child(button("tour-skip-all", tr("tour_skip_all"), false, Choice::SkipTour, on_choice.clone()))
+        // Um passo só: não há o que pular nem para onde voltar.
+        Kind::Tour => row.when(!single, |row| row.child(button("tour-skip-all", tr("tour_skip_all"), false, Choice::SkipTour, on_choice.clone())))
             .child(div().flex_1())
             .child(button("tour-later", tr("tour_later"), false, Choice::Later, on_choice.clone()))
-            .child(button("tour-skip", tr("tour_skip"), true, Choice::Skip, on_choice)),
+            .when(!single, |row| row.child(button("tour-back", tr("tour_back"), false, Choice::Back, on_choice.clone()).when(!can_back, |el| el.opacity(0.35))))
+            .child(button("tour-skip", tr(if last { "tour_done" } else { "tour_skip" }), true, Choice::Skip, on_choice)),
         Kind::Tip => row.child(button("tour-tips-off", tr("tour_tips_off"), false, Choice::TipsOff, on_choice.clone()))
             .child(button("tour-tip-ok", tr("tour_tip_ok"), true, Choice::TipOk, on_choice)),
         Kind::News => row.child(button("tour-news-close", tr("tour_news_close"), true, Choice::Close, on_choice)),
@@ -230,7 +245,8 @@ fn footer(kind: Kind, on_choice: OnChoice) -> Div {
 fn button(id: &'static str, label: String, primary: bool, choice: Choice, on_choice: OnChoice) -> Stateful<Div> {
     let on_a11y = on_choice.clone();
     div().id(id).px(px(10.)).py(px(5.)).rounded(px(8.)).cursor_pointer().text_size(px(12.5)).font_weight(FontWeight::MEDIUM)
-        .map(|el| if primary { el.bg(theme::accent()).text_color(hsla(0., 0., 1., 1.)).hover(|el| el.bg(theme::accent_press())) }
+        // O texto sobre o destaque é a cor do tema para isso: branco some num destaque claro (lavanda).
+        .map(|el| if primary { el.bg(theme::accent()).text_color(theme::on_accent()).hover(|el| el.bg(theme::accent_press())) }
             else { el.text_color(muted_color()).hover(|el| el.bg(hsla(0., 0., 1., 0.08)).text_color(text_color())) })
         .role(Role::Button).aria_label(label.clone())
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
@@ -299,7 +315,7 @@ fn paint_confetti(b: Bounds<Pixels>, progress: f32, window: &mut Window) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ARROW_W, GAP, MARGIN, WIDTH, place};
+    use super::{ARROW_W, EST_HEIGHT, GAP, MARGIN, WIDTH, place};
     use gpui_kit::{Bounds, point, px, size};
 
     fn at(x: f32, y: f32, w: f32, h: f32) -> Bounds<gpui_kit::Pixels> { Bounds::new(point(px(x), px(y)), size(px(w), px(h))) }
@@ -328,6 +344,17 @@ mod tests {
         let middle = place(at(590., 100., 20., 20.), viewport);
         assert_eq!(middle.left + middle.arrow_x + ARROW_W / 2., 600.);
         assert_eq!(middle.width, WIDTH);
+    }
+
+    #[test]
+    fn a_tall_piece_keeps_the_balloon_inside_a_short_window() {
+        // O trilho de máquinas do popover de saúde numa janela baixa: logo abaixo dele, os botões sairiam pela borda.
+        let rail = place(at(10., 50., 70., 540.), size(px(760.), px(740.)));
+        let top = rail.top.expect("peça no alto: o balão fica abaixo dela");
+        assert!(top + EST_HEIGHT + MARGIN <= 740., "o balão inteiro cabe na janela; topo em {top}");
+        assert!(top >= 50. + 540. / 2., "cobre no máximo a metade de baixo do trilho; topo em {top}");
+        let small = place(at(100., 100., 30., 30.), size(px(800.), px(300.)));
+        assert_eq!(small.top, Some(130. + GAP), "peça baixa nunca fica coberta pelo balão");
     }
 
     #[test]

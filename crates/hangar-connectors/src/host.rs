@@ -1,5 +1,6 @@
 //! Host dos conectores: uma vida por conector, aberta no primeiro pedido e fechada pela
 //! ociosidade, pelo desligamento, pela remoção ou pelo fim do host.
+use crate::central_widgets::{self, Catalog as WidgetCatalog, SnapshotReply as WidgetSnapshotReply, WidgetSpec};
 use crate::error::{AdminError, CallError};
 use crate::manifest::Manifest;
 use crate::process::Life;
@@ -157,6 +158,22 @@ impl Host {
     /// Repasse direto, sem conferir o estado: o `decide` repetido é idempotente no conector.
     pub async fn decide_review(self: &Arc<Self>, id: &str, params: DecideParams) -> Result<(), CallError> {
         self.call(id, work_review::CAPABILITY, work_review::DECIDE, json!(params), work_review::decided).await
+    }
+
+    pub async fn list_central_widgets(self: &Arc<Self>, id: &str) -> Result<Vec<WidgetSpec>, CallError> {
+        self.call(id, central_widgets::CAPABILITY, central_widgets::LIST, json!({}), |value| {
+            Ok(WidgetCatalog::from_connector(value)?.widgets)
+        }).await
+    }
+
+    pub async fn get_central_widget(self: &Arc<Self>, id: &str, widget_id: &str) -> Result<WidgetSnapshotReply, CallError> {
+        self.call(
+            id,
+            central_widgets::CAPABILITY,
+            central_widgets::SNAPSHOT,
+            json!({ "widget_id": widget_id }),
+            WidgetSnapshotReply::from_connector,
+        ).await
     }
 
     async fn call<T>(self: &Arc<Self>, id: &str, capability: &str, method: &str, params: Value,

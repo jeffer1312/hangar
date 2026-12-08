@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
-import { deriveKeys, syncCrypto, toBase64 } from './syncCrypto';
+import { toBase64 } from '../../ui/base64';
+import { deriveKeys, syncCrypto } from './syncCrypto';
 import { signInAtAddress } from './addressSignIn';
 import * as m from '@hangar/core/src/paraglide/messages';
 

@@ -228,6 +228,47 @@ impl Default for ModeColors {
     fn default() -> Self { MODE_COLORS }
 }
 
+/// Quais widgets estão ligados na Central (beta); todos começam ligados e podem ser marcados ou desmarcados na própria tela.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CentralWidgets {
+    pub quotas: bool,
+    pub machine: bool,
+    pub attention_inbox: bool,
+    pub usage: bool,
+    pub usage_breakdown: bool,
+    pub git_worktrees: bool,
+    pub docker_ports: bool,
+    pub ci_pipelines: bool,
+    pub fleet: bool,
+    pub scheduled: bool,
+    pub github_trending: bool,
+    pub github_activity: bool,
+    pub gitlab_activity: bool,
+    pub kubernetes: bool,
+}
+
+const CENTRAL_WIDGETS_DEFAULT: CentralWidgets = CentralWidgets {
+    quotas: true,
+    machine: true,
+    attention_inbox: true,
+    usage: true,
+    usage_breakdown: true,
+    git_worktrees: true,
+    docker_ports: true,
+    ci_pipelines: true,
+    fleet: true,
+    scheduled: true,
+    github_trending: true,
+    github_activity: true,
+    gitlab_activity: true,
+    kubernetes: true,
+};
+
+impl Default for CentralWidgets {
+    fn default() -> Self { CENTRAL_WIDGETS_DEFAULT }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
@@ -314,6 +355,13 @@ pub struct Appearance {
     /// Cópia da escolha de Code Mode da tela Beta. A abertura nunca lê daqui: o padrão mora no servidor
     /// (`/api/session-options`), e esta cópia só vai, uma vez, a um servidor que ainda não tem a escolha.
     pub claude_code_mode: bool,
+    /// Tela inicial Central (beta): layout HUD modular com logo Túnel 3D e widgets configuráveis.
+    /// Desligada por padrão: mantém a tela inicial atual até a pessoa ligar em Configurações › Beta.
+    pub central_beta: bool,
+    /// Quais widgets nativos aparecem na Central.
+    pub central_widgets: CentralWidgets,
+    /// Pausa a animação do logo Túnel 3D na Central, independente do movimento reduzido do sistema.
+    pub central_motion_paused: bool,
     pub ask_highlight: AskHighlight,
     pub answer_buttons: AnswerButtons,
     pub composer_pills: ComposerPills,
@@ -358,7 +406,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     font: Font::System, text_size: 100, before_themes: false, new_look_asked: false, ui_text_offset: 0, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, sidebar_compact: false, tabs_full: false, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, manual_order: false, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
-    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
+    tool_look: ToolLook::Classic, task_list: true, task_list_default_on: true, thinking_tools: ThinkingTools::Search, thinking_collapsed: true, table_chart: false, conversation_beta: false, claude_code_mode: false, central_beta: false, central_widgets: CENTRAL_WIDGETS_DEFAULT, central_motion_paused: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent, composer_pills: ComposerPills::Bordered, composer_button: ComposerButton::Auto,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
     terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false };
 
@@ -395,7 +443,7 @@ impl Appearance {
         Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, theme_id: self.theme_id, before_themes: self.before_themes, new_look_asked: self.new_look_asked, desktop_text: self.desktop_text,
             surface_material: self.surface_material,
             background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list, task_list_default_on: self.task_list_default_on,
-            thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
+            thinking_tools: self.thinking_tools, thinking_collapsed: self.thinking_collapsed, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, central_beta: self.central_beta, central_widgets: self.central_widgets, central_motion_paused: self.central_motion_paused, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
             side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height,
             language: self.language, currency: self.currency, hands_free: self.hands_free, skip_chat_confirmations: self.skip_chat_confirmations,
             delivery: self.delivery, steer_while_working: self.steer_while_working, jev_delivery: self.jev_delivery, accounts_compact: self.accounts_compact, machines_tray_compact: self.machines_tray_compact, sidebar_group: self.sidebar_group, side_tab: self.side_tab,
@@ -1119,5 +1167,19 @@ mod tests {
         }
         a.reading = Reading::Sheet;
         assert_eq!(a.effective_reading(), Reading::Sheet);
+    }
+
+    #[test]
+    fn central_beta_defaults_off_and_survives_reset() {
+        let def = Appearance::default();
+        assert!(!def.central_beta);
+        assert!(def.central_widgets.quotas && def.central_widgets.machine && def.central_widgets.usage && def.central_widgets.fleet && def.central_widgets.scheduled);
+        assert!(!def.central_motion_paused);
+        let parsed: Appearance = serde_json::from_str(r#"{"central_beta":true,"central_widgets":{"scheduled":false},"central_motion_paused":true}"#).unwrap();
+        assert!(parsed.central_beta);
+        assert!(parsed.central_widgets.quotas && parsed.central_widgets.machine && !parsed.central_widgets.scheduled);
+        assert!(parsed.central_motion_paused);
+        let reset = parsed.reset_keeping_choices();
+        assert!(reset.central_beta && !reset.central_widgets.scheduled && reset.central_motion_paused);
     }
 }

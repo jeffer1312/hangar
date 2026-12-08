@@ -48,7 +48,7 @@ const JEV_UNCONFIGURED: &str = "o Jev não está configurado neste servidor: cad
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
 const ROUTE_BODY_LIMIT: usize = 16 << 20;
 
-type Outcome = Result<CallToolResult, String>;
+pub(super) type Outcome = Result<CallToolResult, String>;
 
 tokio::task_local! {
     pub(super) static ARGUMENTS_REJECTED: std::cell::Cell<bool>;
@@ -75,7 +75,13 @@ const SESSION_TOOLS: [&str; 10] = ["send", "new_session", "close_session", "inte
     "group", "pair", "unpair"];
 
 /// O que a sessão de convidado com login usa; o resto do catálogo é só do dono.
-fn guest_tool(name: &str) -> bool { SESSION_TOOLS.contains(&name) || matches!(name, "who_am_i" | "sessions" | "html_render") }
+fn guest_tool(name: &str) -> bool { SESSION_TOOLS.contains(&name) || matches!(name, "who_am_i" | "sessions" | "html_render" | "hangar_help") }
+
+/// Destino resolvido para um prefixo `servidor::sessao` (pode ser apelido desta própria máquina ou um peer).
+pub(super) enum PeerTarget {
+    Local,
+    Remote(String),
+}
 
 /// O que a chamada não deixou saber: quem chama, ou se a sessão dele é de convidado.
 enum Unknown { Caller(String), Guests(String) }
@@ -114,8 +120,8 @@ pub(super) async fn observed<T>(call: impl std::future::Future<Output = T>) -> (
 }
 
 pub struct Tools {
-    st: Arc<AppState>,
-    api: Router,
+    pub(super) st: Arc<AppState>,
+    pub(super) api: Router,
     http: reqwest::Client,
     server_id: String,
     /// Índice das tools fixadas (`int__<id>__<tool>`) descobertas no último `tools/list`.
@@ -123,7 +129,7 @@ pub struct Tools {
 }
 
 /// Resultado de dicionário: o texto indentado e o mesmo valor estruturado, como o SDK do Python.
-fn dict(value: Value) -> CallToolResult {
+pub(super) fn dict(value: Value) -> CallToolResult {
     let mut result = CallToolResult::success(vec![ContentBlock::text(serde_json::to_string_pretty(&value).unwrap_or_default())]);
     result.structured_content = Some(value);
     result
@@ -164,6 +170,24 @@ fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| 
 
 fn header(headers: &HeaderMap, name: &str) -> Option<String> {
     headers.get(name).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_owned())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionsArgs {
+    #[serde(default)]
+    all_machines: Option<bool>,
+    #[serde(default)]
+    machine: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MachinesArgs {
+    #[serde(default)]
+    query: Option<String>,
+    #[serde(default)]
+    refresh: bool,
 }
 
 #[derive(Deserialize)]
@@ -271,6 +295,13 @@ struct OrgPairRequestArgs {
     org: Option<String>,
     #[serde(default)]
     note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HelpArgs {
+    #[serde(default)]
+    topic: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -409,7 +440,7 @@ impl NewSession {
 }
 
 /// `servidor::nome` → `Some((servidor, nome))`; nome sem `::` é desta máquina.
-fn remote_target(nome: &str) -> Result<Option<(String, String)>, String> {
+pub(super) fn remote_target(nome: &str) -> Result<Option<(String, String)>, String> {
     let Some((server, name)) = nome.split_once("::") else { return Ok(None) };
     if server.is_empty() || name.is_empty() || name.contains("::") {
         fail("invalid_target_name");
@@ -491,6 +522,42 @@ fn close_target(alvo: &str, own_server: &str) -> Result<(Option<String>, String)
     })
 }
 
+fn format_session_row(s: &Value, server: Option<&str>, me: Option<&str>, is_local: bool) -> Value {
+    let name = s["name"].as_str().unwrap_or_default();
+    let target = match server.filter(|_| !is_local) {
+        Some(srv) => format!("{srv}::{name}"),
+        None => name.to_owned(),
+    };
+    let mut row = json!({
+        "name": name,
+        "target": target,
+        "state": s["state"],
+        "cwd": s["cwd"],
+        "provider": s["provider"],
+        "headless": s["headless"],
+        "voce": is_local && me == Some(name),
+        "grupo": s["pair_gid"],
+        // Membro de outra máquina vem como `servidor::sessao`; `dona` só em grupo entre máquinas.
+        "membros": s["pair_peers"],
+        "dona": s["pair_owner"],
+        // A filha ligada diz quem a abriu (ou de quem ficou sem, se ele fechou), e a pergunta aberta dela
+        // aparece sem abrir a conversa.
+        "linked_by": s["linked_by"],
+        "question": s["question"],
+        "orphaned_from": s["orphaned_from"],
+    });
+    if let Some(srv) = server.filter(|s| !s.is_empty()) {
+        row["server"] = json!(srv);
+    }
+    if let Some(desc) = s["description"].as_str().filter(|d| !d.is_empty()) {
+        row["description"] = json!(desc);
+    }
+    if let Some(branch) = s["branch"].as_str().filter(|b| !b.is_empty()) {
+        row["branch"] = json!(branch);
+    }
+    row
+}
+
 /// O `user-agent` que o diário grava como `cliente`.
 fn mcp_agent(caller: &str) -> String { format!("hangar-mcp (de {caller})") }
 
@@ -532,7 +599,7 @@ struct HtmlRender { title: String, html: Option<String>, url: Option<String>, he
 struct Browser { verbo: String, args: Option<Value>, aba: Option<i64>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
-struct VisualCheck { state: String, url: Option<String>, #[serde(default)] sessao: String }
+struct VisualCheck { state: String, url: Option<String>, #[serde(default)] wait_for: Option<String>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
 struct Batch { #[serde(deserialize_with = "steps")] passos: Vec<Map<String, Value>>, #[serde(default)] sessao: String }
@@ -665,9 +732,9 @@ fn interrupt_caller_refusal(me: &str, voice: bool, alvo: &str, sid: &str) -> Opt
     (alvo == me || (!sid.is_empty() && alvo == format!("{sid}::{me}"))).then(|| { fail("self_target"); format!("recusado: '{alvo}' é esta sessão") })
 }
 
-/// `child_status` e `child_answer` leem a filha por rotas desta máquina: a de outra (`servidor::nome`) fica de fora.
-fn child_caller_refusal(me: &str, voice: bool, alvo: &str) -> Option<String> {
-    interrupt_caller_refusal(me, voice, alvo, "").or_else(|| alvo.contains("::").then(|| { fail("child_remote_unsupported"); "só alcança filha desta máquina".into() }))
+/// `child_status` e `child_answer`: a voz não abre filha ligada e a própria sessão nunca é alvo.
+fn child_caller_refusal(me: &str, voice: bool, alvo: &str, sid: &str) -> Option<String> {
+    interrupt_caller_refusal(me, voice, alvo, sid)
 }
 
 /// O vínculo só vale com o pai ainda no grupo da filha: sair do grupo desfaz o poder sobre ela. `code` é o da tool.
@@ -680,19 +747,19 @@ fn link_refusal(me: &str, alvo: &str, sidecar: Option<&Sidecar>, code: &str) -> 
 
 /// Só a pergunta (`AskUserQuestion`) é do pai; menu da TUI, aprovação de plano e permissão são do dono. Tipo
 /// desconhecido segue à rota, que confere a identidade e só responde pergunta.
-fn answer_refusal(kind: Option<&InteractionKind>, alvo: &str) -> Option<String> {
+pub(crate) fn answer_refusal(kind: Option<&InteractionKind>, alvo: &str) -> Option<String> {
     matches!(kind, Some(InteractionKind::Menu | InteractionKind::Approval)).then(|| { fail("erro_permissao_do_dono"); format!(
         "erro_permissao_do_dono: o pedido aberto em '{alvo}' é menu ou permissão, e quem decide é o dono no app; child_answer só responde pergunta") })
 }
 
 /// O corpo da resposta escrita sem confirmação, igual na tool e na rota do `hangar-send --responder`.
-pub(super) fn answer_unconfirmed() -> Value {
+pub(crate) fn answer_unconfirmed() -> Value {
     json!({"sent": true, "confirmed": false, "message": "enviada, sem confirmação; não tente de novo"})
 }
 
 /// Sem confirmação a escrita já foi feita (o Codex com terminal não diz quem resolveu): é resultado, não erro,
 /// para o pai não repetir.
-pub(super) fn unconfirmed(status: u16, value: &Value) -> bool {
+pub(crate) fn unconfirmed(status: u16, value: &Value) -> bool {
     status == 409 && value["detail"]["code"] == "erro_sem_confirmacao_resposta"
 }
 
@@ -709,7 +776,7 @@ const CHILD_WINDOWS: [usize; 2] = [400, 4000];
 /// A rota junta a fila do Hangar e as notas dos avisos da CLI; o retorno lê sem elas. Mantidas, a nota viraria a
 /// resposta e o recado ainda na fila abriria um turno vazio, e `returned` não bateria com o `returned_key` gravado.
 /// `queued-agent:` e afins (com `:`) vêm do próprio transcript e ficam.
-fn transcript_only(e: &ChatEvent) -> bool {
+pub(crate) fn transcript_only(e: &ChatEvent) -> bool {
     let queued = e.id.starts_with("local-") || e.id.strip_prefix("queued-").is_some_and(|rest| !rest.contains(':'));
     !queued && !crate::transcript::is_cli_note(&e.id)
 }
@@ -772,7 +839,7 @@ impl Tools {
             Ok(guest) => guest,
             Err(Unknown::Caller(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
             // Sessão identificada sem saber de quem é: corromper o arquivo não a leva ao que é do dono.
-            Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "html_render") => None,
+            Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "html_render" | "hangar_help") => None,
             Err(Unknown::Guests(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         if guest.is_some() && !guest_tool(name) {
@@ -781,7 +848,13 @@ impl Tools {
         }
         let outcome = GUEST.scope(guest, async move { match name {
             "who_am_i" => self.who_am_i(headers).await,
-            "sessions" => self.sessions(headers).await,
+            "sessions" => match args(name, raw) { Ok(a) => self.sessions(headers, a).await, Err(e) => Err(e) },
+            "machines" => match args(name, raw) { Ok(a) => self.machines(headers, a).await, Err(e) => Err(e) },
+            "fleet_search" => match args(name, raw) { Ok(a) => super::fleet::fleet_search(self, headers, a).await, Err(e) => Err(e) },
+            "session_read" => match args(name, raw) { Ok(a) => super::fleet::session_read(self, headers, a).await, Err(e) => Err(e) },
+            "remote_read" => match args(name, raw) { Ok(a) => super::remote_fs::remote_read(self, headers, a).await, Err(e) => Err(e) },
+            "remote_list" => match args(name, raw) { Ok(a) => super::remote_fs::remote_list(self, headers, a).await, Err(e) => Err(e) },
+            "remote_status" => match args(name, raw) { Ok(a) => super::remote_fs::remote_status(self, headers, a).await, Err(e) => Err(e) },
             "send" => match args(name, raw) { Ok(a) => self.send(headers, a).await, Err(e) => Err(e) },
             "group" => match args(name, raw) { Ok(a) => self.group(headers, a).await, Err(e) => Err(e) },
             "pair" => match args(name, raw) { Ok(a) => self.pair(headers, a).await, Err(e) => Err(e) },
@@ -853,6 +926,10 @@ impl Tools {
                 Ok(a) => self.webhooks(headers, a).await,
                 Err(e) => Err(e),
             },
+            "hangar_help" => match args::<HelpArgs>(name, raw) {
+                Ok(a) => Ok(text(super::help::lookup(a.topic.as_deref()))),
+                Err(e) => Err(e),
+            },
             other if other.starts_with("int__") => {
                 mcp_integrations::call_pinned_tool(
                     &self.st,
@@ -884,8 +961,15 @@ impl Tools {
 
     pub(super) fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { self.st.counting() }
 
-    pub(super) fn whatsapp_enabled(&self) -> bool {
-        super::whatsapp_enabled(&self.st)
+    pub(super) fn feature_flags(&self) -> super::FeatureFlags {
+        super::feature_flags(&self.st)
+    }
+
+    pub(super) async fn feature_flags_async(&self) -> super::FeatureFlags {
+        let st = Arc::clone(&self.st);
+        tokio::task::spawn_blocking(move || super::feature_flags(&st))
+            .await
+            .unwrap_or_else(|_| super::feature_flags(&self.st))
     }
 
     /// O bearer também serve a agentes de convidados; só a chave da vida, a propriedade e o
@@ -926,7 +1010,7 @@ impl Tools {
 
     /// O convidado com login dono da sessão `name`; `None` = sessão do dono. Convidados ilegíveis sem última leitura
     /// boa é erro: a lista inteira não sai sem saber quem pergunta.
-    async fn login_guest_of(&self, name: &str) -> Result<Option<crate::login_guests::store::Guest>, String> {
+    pub(super) async fn login_guest_of(&self, name: &str) -> Result<Option<crate::login_guests::store::Guest>, String> {
         // Nascendo para um convidado, antes do dono gravado: já é dele.
         if let Some(id) = self.st.login_guests.opening_owner(name) {
             let store = self.st.login_guests.store.clone();
@@ -966,7 +1050,7 @@ impl Tools {
     }
 
     /// A rota pública, como o dono desta máquina; `(status, corpo)`.
-    async fn route(&self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) { self.route_from(None, method, path, body).await }
+    pub(super) async fn route(&self, method: Method, path: &str, body: Option<Value>) -> (u16, Value) { self.route_from(None, method, path, body).await }
 
     /// `caller`: a sessão que chamou a tool. Vai no `user-agent`, que o diário grava como `cliente`:
     /// sem ele, fechar ou mandar pelo MCP fica igual a um clique do dono.
@@ -1045,34 +1129,205 @@ impl Tools {
 
     async fn who_am_i(&self, headers: &HeaderMap) -> Outcome {
         let (name, origin) = self.resolve(headers).await?;
-        Ok(dict(if origin == Origin::Voice {
-            json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})
-        } else {
-            json!({"name": name, "origem": origin.as_str()})
-        }))
+        if origin == Origin::Voice {
+            return Ok(dict(json!({"name": name, "origem": origin.as_str(), "kind": "voice", "label": "assistente de voz do Hangar"})));
+        }
+        let mut out = Map::from_iter([("name".into(), json!(name)), ("origem".into(), json!(origin.as_str()))]);
+        let can_see_fleet = acting_guest().is_none()
+            && matches!(self.login_guest_of(&name).await, Ok(None))
+            && super::shared_guard::ensure_unshared(&self.st, &self.api, &name, super::shared_guard::FLEET).await.is_ok();
+        if can_see_fleet {
+            let sid = self.st.current_server_id();
+            if !sid.is_empty() {
+                out.insert("server_id".into(), json!(sid));
+            }
+            let home = self.home();
+            if let Ok(Ok(profile)) = tokio::task::spawn_blocking(move || hangar_placement::profile::load_profile(&home)).await {
+                if let Some(label) = profile.label {
+                    out.insert("label".into(), json!(label));
+                }
+                if let Some(notes) = profile.notes {
+                    out.insert("notes".into(), json!(notes));
+                }
+            }
+            if let Some(summary) = self.st.fleet.cached(&self.st.hangar_dir).await.as_ref().and_then(crate::fleet::render_context_summary) {
+                out.insert("fleet".into(), json!(summary));
+            }
+            if out.contains_key("server_id")
+                || out.contains_key("label")
+                || out.contains_key("notes")
+                || out.contains_key("fleet")
+            {
+                out.insert("os".into(), json!(std::env::consts::OS));
+                out.insert("arch".into(), json!(std::env::consts::ARCH));
+            }
+        }
+        Ok(dict(Value::Object(out)))
     }
 
-    async fn sessions(&self, headers: &HeaderMap) -> Outcome {
-        let me = self.caller(headers).await.ok().filter(|(_, voice)| !voice).map(|(name, _)| name);
-        let rows = self.ok(Method::GET, "/api/sessions", None).await?;
-        let mut rows: Vec<Value> = rows.as_array().cloned().unwrap_or_default();
-        // A rota é lida com o token do dono: a sessão de um convidado com login só vê o que ele alcança.
-        if let Some(name) = &me && let Some(guest) = self.login_guest_of(name).await? {
-            let store = self.st.login_guests.store.clone();
-            rows = tokio::task::spawn_blocking(move || guest_view(rows, |name, life| store.visible(Some(&guest), name, life))).await
-                .map_err(|_| "sessions_guests_unreadable: a leitura dos convidados foi interrompida".to_owned())?;
+    async fn machines(&self, headers: &HeaderMap, a: MachinesArgs) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::FLEET).await?;
         }
-        let rows: Vec<Value> = rows.iter().map(|s| json!({"name": s["name"], "state": s["state"],
-            "cwd": s["cwd"], "provider": s["provider"], "headless": s["headless"],
-            "voce": s["name"].as_str().is_some_and(|n| Some(n) == me.as_deref()), "grupo": s["pair_gid"],
-            // Membro de outra máquina vem como `servidor::sessao`; `dona` só em grupo entre máquinas.
-            "membros": s["pair_peers"], "dona": s["pair_owner"],
-            // A filha ligada diz quem a abriu (ou de quem ficou sem, se ele fechou), e a pergunta aberta dela
-            // aparece sem abrir a conversa.
-            "linked_by": s["linked_by"], "question": s["question"], "orphaned_from": s["orphaned_from"]})).collect();
-        let content = rows.iter().map(|r| ContentBlock::text(serde_json::to_string_pretty(r).unwrap_or_default())).collect();
+        let snap = self.st.fleet.snapshot(&self.st, a.refresh).await;
+        if !voice {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, &me, super::shared_guard::FLEET).await?;
+        }
+        let total = snap.machines.len();
+        let filtered = match a.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            Some(q) => crate::fleet::filter_machines(&snap.machines, q),
+            None => snap.machines,
+        };
+        Ok(dict(json!({
+            "this_machine": snap.local_id,
+            "updated_at": snap.updated_at,
+            "total": total,
+            "machines": filtered,
+        })))
+    }
+
+    pub(super) async fn resolve_peer_or_local(&self, raw: &str) -> Result<Option<String>, String> {
+        match self.st.fleet.resolve_machine(&self.st, raw).await {
+            crate::fleet::ResolveResult::Local => Ok(None),
+            crate::fleet::ResolveResult::Peer(id) => Ok(Some(id)),
+            crate::fleet::ResolveResult::Ambiguous(ids) => Err(format!(
+                "máquina '{raw}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                ids.join(", ")
+            )),
+            crate::fleet::ResolveResult::NotFound => Err(format!(
+                "máquina '{raw}' não encontrada nos peers (tool `machines`)"
+            )),
+        }
+    }
+
+    pub(super) async fn resolve_peer_target(&self, raw: &str) -> Result<PeerTarget, String> {
+        if self.st.peers.addressable().await.contains(raw) {
+            return Ok(PeerTarget::Remote(raw.to_owned()));
+        }
+        match self.st.fleet.resolve_machine(&self.st, raw).await {
+            crate::fleet::ResolveResult::Local => Ok(PeerTarget::Local),
+            crate::fleet::ResolveResult::Peer(id) => Ok(PeerTarget::Remote(id)),
+            crate::fleet::ResolveResult::Ambiguous(ids) => Err(format!(
+                "máquina '{raw}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                ids.join(", ")
+            )),
+            crate::fleet::ResolveResult::NotFound => Ok(PeerTarget::Remote(raw.to_owned())),
+        }
+    }
+
+    /// Traduz `cwd` curto (nome de repositório, ex.: `acme-api`) para o caminho real na máquina destino.
+    async fn resolve_remote_repo_cwd(&self, server: &str, cwd: &str) -> Option<String> {
+        if !crate::fleet::is_short_repo_name(cwd) {
+            return None;
+        }
+        let snap = self.st.fleet.snapshot(&self.st, false).await;
+        let machine = snap.machines.iter().find(|m| m.id == server || m.server_id.as_deref() == Some(server))?;
+        crate::fleet::find_repo_root(&machine.repos, cwd)
+    }
+
+    async fn sessions(&self, headers: &HeaderMap, a: SessionsArgs) -> Outcome {
+        const REMOTE_SESSIONS_TIMEOUT: Duration = Duration::from_millis(2500);
+        let (me, voice) = if identity::presented(headers) {
+            let (name, voice) = self.caller(headers).await?;
+            (Some(name), voice)
+        } else {
+            (None, false)
+        };
+        let me_session = (!voice).then_some(me).flatten();
+        let guest = match acting_guest() {
+            Some(guest) => Some(guest),
+            None => match &me_session {
+                Some(name) => self.login_guest_of(name).await?,
+                None => None,
+            },
+        };
+        let requested_machine = a.machine.as_deref().map(str::trim).filter(|m| !m.is_empty());
+        let own_server = self.st.current_server_id();
+        let is_explicit_local = |m: &str| m.eq_ignore_ascii_case("local") || (!own_server.is_empty() && m == own_server);
+        if guest.is_some()
+            && (a.all_machines == Some(true) || requested_machine.is_some_and(|m| !is_explicit_local(m)))
+        {
+            return Err("erro_fora_do_convidado: a sessão de convidado só alcança esta máquina".into());
+        }
+        let fleet_refusal = if guest.is_none() && let Some(name) = me_session.as_deref() {
+            super::shared_guard::ensure_unshared(&self.st, &self.api, name, super::shared_guard::FLEET).await.err()
+        } else {
+            None
+        };
+        if let Some(ref refusal) = fleet_refusal
+            && (a.all_machines == Some(true) || requested_machine.is_some_and(|m| !is_explicit_local(m)))
+        {
+            return Err(refusal.clone());
+        }
+        let own_label = (!own_server.is_empty()).then_some(own_server.as_str());
+
+        let (fetch_local, remote_peers): (bool, Vec<String>) = if guest.is_some() || fleet_refusal.is_some() {
+            (true, Vec::new())
+        } else if let Some(machine) = requested_machine {
+            match self.resolve_peer_or_local(machine).await? {
+                None => (true, Vec::new()),
+                Some(peer_id) => (false, vec![peer_id]),
+            }
+        } else if a.all_machines == Some(false) {
+            (true, Vec::new())
+        } else {
+            let peers = self.st.peers.clone();
+            let keys = tokio::task::spawn_blocking(move || peers.enabled_ids()).await.unwrap_or_default();
+            let filtered = keys.into_iter().filter(|k| own_server.is_empty() || k != &own_server).collect();
+            (true, filtered)
+        };
+
+        let mut out_rows: Vec<Value> = Vec::new();
+        if fetch_local {
+            let rows = self.ok(Method::GET, "/api/sessions", None).await?;
+            let mut rows: Vec<Value> = rows.as_array().cloned().unwrap_or_default();
+            // A rota é lida com o token do dono: a sessão de um convidado com login só vê o que ele alcança.
+            if let Some(guest) = guest {
+                let store = self.st.login_guests.store.clone();
+                rows = tokio::task::spawn_blocking(move || guest_view(rows, |name, life| store.visible(Some(&guest), name, life))).await
+                    .map_err(|_| "sessions_guests_unreadable: a leitura dos convidados foi interrompida".to_owned())?;
+            }
+            for s in &rows {
+                out_rows.push(format_session_row(s, own_label, me_session.as_deref(), true));
+            }
+        }
+
+        if !remote_peers.is_empty() {
+            let single_explicit = requested_machine.is_some();
+            let calls = remote_peers.into_iter().map(|peer_id| {
+                let peers = self.st.peers.clone();
+                async move {
+                    let res = tokio::time::timeout(
+                        REMOTE_SESSIONS_TIMEOUT,
+                        peers.call(&peer_id, reqwest::Method::GET, "/api/sessions", None),
+                    )
+                    .await;
+                    (peer_id, res)
+                }
+            });
+            for (peer_id, res) in futures_util::future::join_all(calls).await {
+                match res {
+                    Ok(Ok(Some(Value::Array(items)))) => {
+                        for s in &items {
+                            out_rows.push(format_session_row(s, Some(peer_id.as_str()), None, false));
+                        }
+                    }
+                    Ok(Err(e)) if single_explicit => return Err(peer_failed(&e, &peer_id)),
+                    Err(_) if single_explicit => {
+                        return Err(format!("{peer_id}: sem resposta em {} ms", REMOTE_SESSIONS_TIMEOUT.as_millis()));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(name) = me_session.as_deref() {
+                super::shared_guard::ensure_unshared(&self.st, &self.api, name, super::shared_guard::FLEET).await?;
+            }
+        }
+
+        let content = out_rows.iter().map(|r| ContentBlock::text(serde_json::to_string_pretty(r).unwrap_or_default())).collect();
         let mut result = CallToolResult::success(content);
-        result.structured_content = Some(json!({"result": rows}));
+        result.structured_content = Some(json!({"result": out_rows}));
         Ok(result)
     }
 
@@ -1110,11 +1365,22 @@ impl Tools {
                 return Err(format!("'{}': {}", a.alvo, if msg.is_empty() { detail(status, &value) } else { msg.to_owned() }));
             }
         }
+        let resolved_server = match self.resolve_peer_target(server_id).await? {
+            PeerTarget::Local => {
+                if !voice && session == me {
+                    fail("self_target");
+                    return Err(format!("recusado: '{}' é esta sessão — o recado voltaria pra você. Quem é quem: tool `sessions` (campo `voce`).", a.alvo));
+                }
+                let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
+                return self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/input", segment(session)), Some(body)).await.map(with_target);
+            }
+            PeerTarget::Remote(id) => id,
+        };
         if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
-        match self.st.peers.call(server_id, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
+        match self.st.peers.call(&resolved_server, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
-            Err(e) => Err(peer_failed(&e, server_id)),
+            Err(e) => Err(peer_failed(&e, &resolved_server)),
         }
     }
 
@@ -1159,7 +1425,18 @@ impl Tools {
         let (me, _) = self.caller(headers).await?;
         // A identidade muda em execução pelo painel: `self.server_id` é a da subida.
         let own = self.st.current_server_id();
-        let server = a.server.take().filter(|s| !s.is_empty() && *s != own);
+        let server = match a.server.take().filter(|s| !s.is_empty() && *s != own) {
+            Some(raw) => match self.st.fleet.resolve_machine(&self.st, &raw).await {
+                crate::fleet::ResolveResult::Local => None,
+                crate::fleet::ResolveResult::Peer(id) => Some(id),
+                crate::fleet::ResolveResult::Ambiguous(ids) => return Err(format!(
+                    "máquina '{raw}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                    ids.join(", ")
+                )),
+                crate::fleet::ResolveResult::NotFound => Some(raw),
+            },
+            None => None,
+        };
         let (method, path, body) = theme_request(a)
             .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
         match server {
@@ -1179,9 +1456,46 @@ impl Tools {
         if let Some((server, name)) = remote_target(&a.nome)? {
             guest_stays_here()?;
             if a.machine.is_some() { fail("target_conflict"); return Err("use `servidor::nome` ou `machine`, não os dois".into()); }
-            a.nome = name;
-            // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
-            if a.link { a.machine = Some(server); } else { return remote_session(&self.st.peers, &server, a).await; }
+            match self.resolve_peer_target(&server).await? {
+                PeerTarget::Local => {
+                    let local = self.st.current_server_id();
+                    a.nome = name;
+                    a.machine = Some(if !local.is_empty() { local } else { "local".into() });
+                }
+                PeerTarget::Remote(server) => {
+                    a.nome = name;
+                    // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
+                    if a.link {
+                        a.machine = Some(server);
+                    } else {
+                        if let Some(cwd) = a.cwd.as_deref()
+                            && let Some(resolved_cwd) = self.resolve_remote_repo_cwd(&server, cwd).await
+                        {
+                            a.cwd = Some(resolved_cwd);
+                        }
+                        return remote_session(&self.st.peers, &server, a).await;
+                    }
+                }
+            }
+        }
+        if let Some(ref raw_machine) = a.machine.clone().filter(|m| !m.is_empty() && m != crate::placement::suggest::AUTO) {
+            guest_stays_here()?;
+            match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
+                crate::fleet::ResolveResult::Peer(id) => {
+                    a.machine = Some(id);
+                }
+                crate::fleet::ResolveResult::Local => {
+                    let local = self.st.current_server_id();
+                    a.machine = Some(if !local.is_empty() { local } else { "local".into() });
+                }
+                crate::fleet::ResolveResult::Ambiguous(ids) => {
+                    return Err(format!(
+                        "máquina '{raw_machine}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                        ids.join(", ")
+                    ));
+                }
+                crate::fleet::ResolveResult::NotFound => {}
+            }
         }
         if let Some(sid) = a.resume.as_deref().filter(|s| !s.is_empty()) { return self.resume_session(sid, a.clone_for_resume()).await; }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
@@ -1210,8 +1524,10 @@ impl Tools {
         let (server, alvo) = close_target(alvo, &own)?;
         if let Some(server) = server {
             guest_stays_here()?;
-            let caller = if own.is_empty() { me } else { format!("{own}::{me}") };
-            return remote_close(&self.st.peers, &server, &alvo, &caller).await;
+            if let PeerTarget::Remote(server) = self.resolve_peer_target(&server).await? {
+                let caller = if own.is_empty() { me } else { format!("{own}::{me}") };
+                return remote_close(&self.st.peers, &server, &alvo, &caller).await;
+            }
         }
         let alvo = alvo.as_str();
         if alvo == me { return Err(format!("recusado: '{alvo}' é esta sessão — peça pra outra fechar")); }
@@ -1231,12 +1547,23 @@ impl Tools {
         let alvo = match remote_target(alvo)? {
             Some((server, name)) if server != sid => {
                 guest_stays_here()?;
-                if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra interromper filha noutra máquina".into()); }
-                // Lá é que o vínculo da filha é conferido.
-                let body = json!({"parent": format!("{sid}::{me}")});
-                let path = format!("/api/sessions/{}/linked-interrupt", segment(&name));
-                return self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&body)).await
-                    .map(|answer| dict(answer.unwrap_or_else(|| json!({})))).map_err(|e| peer_failed(&e, &server));
+                match self.resolve_peer_target(&server).await? {
+                    PeerTarget::Local => {
+                        if name == me {
+                            fail("self_target");
+                            return Err(format!("recusado: '{alvo}' é esta sessão"));
+                        }
+                        name
+                    }
+                    PeerTarget::Remote(server) => {
+                        if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra interromper filha noutra máquina".into()); }
+                        // Lá é que o vínculo da filha é conferido.
+                        let body = json!({"parent": format!("{sid}::{me}")});
+                        let path = format!("/api/sessions/{}/linked-interrupt", segment(&name));
+                        return self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&body)).await
+                            .map(|answer| dict(answer.unwrap_or_else(|| json!({})))).map_err(|e| peer_failed(&e, &server));
+                    }
+                }
             }
             Some((_, name)) => name,
             None => alvo.to_owned(),
@@ -1270,11 +1597,24 @@ impl Tools {
     async fn continue_on_machine(&self, headers: &HeaderMap, a: ContinueOnMachine) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
         if voice { fail("voice_needs_session"); return Err("a assistente de voz não é uma sessão: continue_on_machine muda a sessão que chama".into()); }
-        let machine = move_machine(&a.machine).inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
+        let raw_machine = move_machine(&a.machine).inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
         super::shared_guard::ensure_movable(&self.st, &me).await.map_err(|e| format!("{}: {}", e.code.unwrap_or_default(), e.msg))?;
+        let machine = match self.st.fleet.resolve_machine(&self.st, raw_machine).await {
+            crate::fleet::ResolveResult::Peer(id) => id,
+            crate::fleet::ResolveResult::Local => {
+                return Err(format!("continue_on_machine: '{raw_machine}' já é esta máquina"));
+            }
+            crate::fleet::ResolveResult::Ambiguous(ids) => {
+                return Err(format!(
+                    "continue_on_machine: máquina '{raw_machine}' é ambígua entre: {} — informe o id exato (tool `machines`)",
+                    ids.join(", ")
+                ));
+            }
+            crate::fleet::ResolveResult::NotFound => raw_machine.to_owned(),
+        };
         let path = format!("/api/sessions/{}/move", segment(&me));
         let answer = self.answer(Some(&me), Method::POST, &path, Some(json!({"machine": machine})), coded).await?;
-        Ok(dict(move_started(&answer, machine, &me)))
+        Ok(dict(move_started(&answer, &machine, &me)))
     }
 
     /// `alvo` é filha ligada a `me`, pelo arquivo de grupo dela; senão a recusa com o código da tool.
@@ -1287,63 +1627,126 @@ impl Tools {
         link_refusal(me, alvo, sidecar.as_ref(), code).map_or(Ok(()), Err)
     }
 
-    /// Estado e resposta final da filha ligada, sem `sleep` nem recado: o histórico pela rota de sempre e os fatos da
-    /// linha da lista. A resposta só existe com o turno terminado; enquanto a filha trabalha ou pergunta, `answer` é nulo.
+    /// Estado e resposta final da filha ligada (desta máquina ou `servidor::filha`), sem `sleep` nem recado:
+    /// o histórico pela rota de sempre e os fatos da linha da lista. A resposta só existe com o turno terminado;
+    /// enquanto a filha trabalha ou pergunta, `answer` é nulo.
     async fn child_status(&self, headers: &HeaderMap, a: ChildStatus) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
+        let sid = self.st.current_server_id();
         let alvo = a.alvo.as_str();
-        if let Some(refusal) = child_caller_refusal(&me, voice, alvo) { return Err(refusal); }
-        self.linked_child(&me, alvo, "erro_nao_ligada").await?;
-        let produced = self.st.list.snapshot().await.map_err(|_| "child_status_list_failed: a lista de sessões não respondeu")?;
-        let row = produced.rows.iter().find(|r| r.name == alvo);
-        // A mesma leitura do retorno (cauda e varredura): `returned` e `notified` batem com a chave gravada por ele.
-        let local = row.and_then(|r| Some((crate::transcript::Provider::parse(&r.provider).filter(|p| crate::transcript::history::scans(*p))?,
-            PathBuf::from(r.jsonl.as_deref().filter(|j| !j.is_empty())?), r.last_reply_at)));
-        let read = match local {
-            Some((provider, jsonl, reply_at)) => {
-                let child = alvo.to_owned();
-                link_state::blocking(move || link_return::child_turn(&child, provider, &jsonl, reply_at)).await
-                    .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({:?})", e.kind()))?
+        if let Some(refusal) = child_caller_refusal(&me, voice, alvo, &sid) { return Err(refusal); }
+        let alvo = match remote_target(alvo)? {
+            Some((server, name)) if server != sid => {
+                guest_stays_here()?;
+                match self.resolve_peer_target(&server).await? {
+                    PeerTarget::Local => {
+                        if name == me {
+                            fail("self_target");
+                            return Err(format!("recusado: '{alvo}' é esta sessão"));
+                        }
+                        name
+                    }
+                    PeerTarget::Remote(server) => {
+                        if sid.is_empty() {
+                            fail("server_id_missing");
+                            return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra consultar filha noutra máquina".into());
+                        }
+                        let mut body = json!({"parent": format!("{sid}::{me}")});
+                        if let Some(offset) = a.offset { body["offset"] = json!(offset); }
+                        if let Some(key) = a.answer_key.filter(|k| !k.is_empty()) { body["answer_key"] = json!(key); }
+                        let path = format!("/api/sessions/{}/linked-child-status", segment(&name));
+                        return self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&body)).await
+                            .map(|answer| dict(answer.unwrap_or_else(|| json!({}))))
+                            .map_err(|e| remote_child_error(&e, &server));
+                    }
+                }
             }
-            None => None,
+            Some((_, name)) => name,
+            None => alvo.to_owned(),
         };
-        let (events, checked) = match read {
-            Some((mut events, checked)) => { events.retain(transcript_only); (events, checked) }
-            None => (self.child_events(&me, alvo, row.is_some()).await?, true),
-        };
-        let busy = row.is_some_and(|r| matches!(r.state.as_str(), "working" | "awaiting_input"));
-        let answer = if busy { None } else { link_return::final_answer(&events).map(|(e, _)| e.text.clone().unwrap_or_default()) };
-        let key = link_return::reply_key(&events);
-        if let Some(asked) = a.answer_key.as_deref().filter(|k| !k.is_empty()) && (answer.is_none() || asked != key) {
-            return Err(format!("child_status_cursor_expired: a resposta de '{alvo}' mudou desde a página lida; recomece sem offset"));
-        }
-        let dir = self.st.hangar_dir.clone();
-        let links = link_state::blocking(move || link_state::read(&dir)).await
-            .map_err(|e| format!("child_status_returns_unreadable: link-returns.json ilegível ({:?})", e.kind()))?;
-        let returned = returned_text(links.get(alvo), &key);
-        let unchecked = (!checked).then(|| link_return::unchecked_key(&events));
-        let notified = notified_instead(links.get(alvo), &key, unchecked.as_deref());
-        Ok(dict(json!({
-            "state": row.map(|r| r.state.clone()), "question": row.and_then(|r| r.question.clone()),
-            "options": row.and_then(|r| r.options.clone()), "interaction_id": row.and_then(|r| link_return::open_interaction(r).or_else(|| r.interaction_id.clone())),
-            "last_reply_at": row.and_then(|r| r.last_reply_at), "returned": returned, "notified": notified,
-            "answer": answer.map(|text| answer_page(&text, a.offset.unwrap_or(0), &key)),
-        })))
+        let alvo = alvo.as_str();
+        self.linked_child(&me, alvo, "erro_nao_ligada").await?;
+        let me_for_events = me.clone();
+        let alvo_for_events = alvo.to_owned();
+        let out = local_child_status(
+            &self.st,
+            alvo,
+            a.offset.unwrap_or(0),
+            a.answer_key.as_deref(),
+            |listed| async move { self.child_events(&me_for_events, &alvo_for_events, listed).await },
+        )
+        .await?;
+        Ok(dict(out))
     }
 
-    /// Responde a pergunta aberta na filha ligada pela rota `/answer` de sempre, uma vez só: a rota confere o
-    /// `interaction_id` e recusa o que mudou (`erro_interacao_desatualizada`).
+    /// Responde a pergunta aberta na filha ligada (desta máquina ou `servidor::filha`) pela rota `/answer`,
+    /// uma vez só: a rota confere o `interaction_id` e recusa o que mudou (`erro_interacao_desatualizada`).
     async fn child_answer(&self, headers: &HeaderMap, a: ChildAnswer) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
-        self.answerable_child(&me, voice, &a.alvo).await?;
-        let (status, value) = self.answer_child(&me, &a.alvo, &a.interaction_id, a.answers).await?;
+        let sid = self.st.current_server_id();
+        if let Some(refusal) = child_caller_refusal(&me, voice, &a.alvo, &sid) { return Err(refusal); }
+        let local_alvo = match remote_target(&a.alvo)? {
+            Some((server, name)) if server != sid => {
+                guest_stays_here()?;
+                match self.resolve_peer_target(&server).await? {
+                    PeerTarget::Local => {
+                        if name == me {
+                            fail("self_target");
+                            return Err(format!("recusado: '{}' é esta sessão", a.alvo));
+                        }
+                        name
+                    }
+                    PeerTarget::Remote(server) => {
+                        if sid.is_empty() {
+                            fail("server_id_missing");
+                            return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra responder filha noutra máquina".into());
+                        }
+                        let body = json!({
+                            "parent": format!("{sid}::{me}"),
+                            "interaction_id": a.interaction_id,
+                            "answers": a.answers,
+                        });
+                        let path = format!("/api/sessions/{}/linked-child-answer", segment(&name));
+                        return match self.st.peers.call_unsent(&server, reqwest::Method::POST, &path, Some(&body)).await {
+                            Ok(answer) => Ok(dict(answer.unwrap_or_else(|| json!({})))),
+                            Err((crate::groups::peers::PeerError::Refused { status, detail }, _)) => {
+                                let wrapped = json!({"detail": detail});
+                                if unconfirmed(status, &wrapped) {
+                                    Ok(dict(answer_unconfirmed()))
+                                } else {
+                                    let sent = detail["params"]["maybe_sent"]
+                                        .as_bool()
+                                        .unwrap_or_else(|| link_return::answer_maybe_sent(status, &wrapped));
+                                    let erro = remote_child_error(&crate::groups::peers::PeerError::Refused { status, detail }, &server);
+                                    if sent {
+                                        Err(format!("{erro} — a resposta pode ter chegado em '{server}'; confira com `child_status` antes de tentar de novo"))
+                                    } else {
+                                        Err(erro)
+                                    }
+                                }
+                            }
+                            Err((error, true)) => Err(remote_child_error(&error, &server)),
+                            Err((error, false)) => Err(format!(
+                                "child_answer_failed: {} — a resposta pode ter chegado em '{server}'; confira com `child_status` antes de tentar de novo",
+                                peer_failed(&error, &server)
+                            )),
+                        };
+                    }
+                }
+            }
+            Some((_, name)) => name,
+            None => a.alvo.clone(),
+        };
+        self.linked_child(&me, &local_alvo, "erro_nao_ligada").await?;
+        let (status, value) = self.answer_child(&me, &local_alvo, &a.interaction_id, a.answers).await?;
         answer_outcome(status, value)
     }
 
-    /// Quem chama alcança a filha: as recusas do `child_answer` antes de ler a pergunta. A rota do
-    /// `hangar-send --responder` passa pelas mesmas.
+    /// Quem chama alcança a filha desta máquina: as recusas do `child_answer` antes de ler a pergunta.
+    /// A rota do `hangar-send --responder` passa pelas mesmas.
     pub(super) async fn answerable_child(&self, me: &str, voice: bool, alvo: &str) -> Result<(), String> {
-        if let Some(refusal) = child_caller_refusal(me, voice, alvo) { return Err(refusal); }
+        let sid = self.st.current_server_id();
+        if let Some(refusal) = child_caller_refusal(me, voice, alvo, &sid) { return Err(refusal); }
         self.linked_child(me, alvo, "erro_nao_ligada").await
     }
 
@@ -1383,27 +1786,17 @@ impl Tools {
 
     /// O tipo da interação pelo mesmo vínculo que a rota confere; vínculo ilegível ou ID fora da loja é `None`.
     async fn interaction_kind(&self, alvo: &str, id: &str) -> Option<InteractionKind> {
-        let runtime = self.st.state.runtime.get()?;
-        let binding = runtime.interaction_binding(alvo).await.ok()?;
-        self.st.interactions.expected(&binding, Some(id)).ok().map(|expected| expected.target.kind)
+        interaction_kind_for(&self.st, alvo, id).await
     }
 
     /// O fim do histórico até o último pedido, pulando o continue sozinho como o retorno. Rota com erro ou corpo torto é erro, nunca página vazia.
     /// `listed`: a filha está na lista; sem transcript ainda, ela acabou de nascer e não tem resposta.
     async fn child_events(&self, me: &str, alvo: &str, listed: bool) -> Result<Vec<ChatEvent>, String> {
-        let mut events = Vec::new();
-        for limit in CHILD_WINDOWS {
-            let path = format!("/api/sessions/{}/history?limit={limit}", segment(alvo));
-            let (status, value) = self.route_from(Some(me), Method::GET, &path, None).await;
-            if listed && not_born_yet(status, &value) { return Ok(Vec::new()); }
-            if !(200..300).contains(&status) { return Err(format!("child_status_history_failed: {}", coded(status, &value))); }
-            events = serde_json::from_value::<Vec<ChatEvent>>(value)
-                .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({e})"))?;
-            let exhausted = events.len() < limit;
-            events.retain(transcript_only);
-            if exhausted || events.iter().any(link_return::user_request) { break; }
-        }
-        Ok(events)
+        collect_child_events(alvo, listed, |limit| async move {
+            let path = format!("/api/sessions/{}/history?limit={limit}&no_reopen=1", segment(alvo));
+            Ok(self.route_from(Some(me), Method::GET, &path, None).await)
+        })
+        .await
     }
 
     /// O navegador fica no app que mostrou a sessão por último: o de outra máquina quando ele a mostrou depois do app
@@ -1820,7 +2213,8 @@ impl Tools {
             .filter(|(k, _)| k != "TYPESAFE_API_KEY" && !k.starts_with("JEV_")
                 && !matches!(k.as_str(), "CP_AUTH_TOKEN" | "HANGAR_INTERNAL_SECRET" | "HANGAR_RUNTIME_INSTANCE" | "HANGAR_AUTH_CONTEXT"))
             .collect();
-        env.extend(crate::session_open::claude::jev_pairs(true, &runtime));
+        let proxy = hangar_jev_aux_usage::ProxyAccess::new(self.st.cfg.listen.port(), &self.st.cfg.auth_token);
+        env.extend(crate::session_open::claude::jev_pairs(true, &runtime, proxy.as_ref()));
         if !env.iter().any(|(k, v)| k == "TYPESAFE_API_KEY" && !v.is_empty()) { fail("jev_unconfigured"); return Err(JEV_UNCONFIGURED.into()); }
         let node = crate::runtime::process::resolve_program("node", env.iter().map(|(k, v)| (k, v)))
             .ok_or("node não encontrado no PATH do backend: o objetivo roda pelo hangar-preview")?;
@@ -1872,6 +2266,7 @@ impl Tools {
     async fn visual_check(&self, headers: &HeaderMap, a: VisualCheck) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
         let url = a.url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+        let wait_for = a.wait_for.as_deref().map(str::trim).filter(|s| !s.is_empty());
         match a.state.as_str() {
             "before" => {
                 // Sem navegador nesta sessão, abre na `url` pelo mesmo caminho do `browser_open`.
@@ -1882,7 +2277,7 @@ impl Tools {
                 }
                 let lock = self.nav_lock(&me);
                 let _held = lock.lock().await;
-                let page = self.st.visual.before(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, None).await?
+                let page = self.st.visual.before_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, wait_for, None).await?
                     .ok_or("nenhuma página para fotografar")?;
                 let mut result = text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after."));
                 result.structured_content = Some(json!({"page": page}));
@@ -1892,8 +2287,15 @@ impl Tools {
                 let pairs = {
                     let lock = self.nav_lock(&me);
                     let _held = lock.lock().await;
-                    self.st.visual.after(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, url).await
+                    self.st.visual.after_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, url, wait_for).await
                 };
+                if pairs.is_empty() {
+                    return Err("não há print de antes desta tela: chame visual_check com state before, antes da mudança".into());
+                }
+                if pairs.iter().all(Result::is_err) {
+                    let errors: Vec<&str> = pairs.iter().filter_map(|r| r.as_ref().err().map(String::as_str)).collect();
+                    return Err(errors.join("; "));
+                }
                 let report = self.st.visual.report(&me, &pairs)
                     .ok_or("não há print de antes desta tela: chame visual_check com state before, antes da mudança")?;
                 let mut blocks = vec![ContentBlock::text(report.clone())];
@@ -2274,10 +2676,11 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 27] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
+        const OWNER_ONLY: [&str; 33] = ["theme", "browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "visual_check", "request_secret",
             "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call",
-            "org_members", "org_pair_request", "webhooks", "continue_on_machine"];
+            "org_members", "org_pair_request", "webhooks", "continue_on_machine", "machines", "fleet_search", "session_read",
+            "remote_read", "remote_list", "remote_status"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
         }
@@ -2603,10 +3006,12 @@ mod tests {
         assert!(interrupt_caller_refusal("voz", true, "filha", "casa").is_some());
         assert!(interrupt_caller_refusal("pai", false, "pai", "casa").is_some());
         assert!(interrupt_caller_refusal("pai", false, "casa::pai", "casa").is_some(), "o próprio com o id daqui");
-        // A filha de outra máquina segue para lá, que confere o vínculo.
+        // A filha de outra máquina segue para lá, que confere o vínculo (em interrupt, child_status e child_answer).
         assert_eq!(interrupt_caller_refusal("pai", false, "lab::filha", "casa"), None);
         assert_eq!(interrupt_caller_refusal("pai", false, "filha", "casa"), None);
-        assert!(child_caller_refusal("pai", false, "lab::filha").is_some(), "child_status e child_answer só leem filha daqui");
+        assert_eq!(child_caller_refusal("pai", false, "lab::filha", "casa"), None);
+        assert!(child_caller_refusal("pai", false, "casa::pai", "casa").is_some(), "o próprio com o id daqui");
+        assert!(child_caller_refusal("voz", true, "lab::filha", "casa").is_some());
     }
 
     fn new_args(v: Value) -> NewSession { serde_json::from_value(v).unwrap() }
@@ -2828,16 +3233,167 @@ fn route_failure(status: u16, failure: Option<&'static str>, value: &Value) -> O
 }
 
 /// A frase do erro da outra máquina, com o tipo dele marcado na chamada.
-fn peer_failed(error: &crate::groups::peers::PeerError, server: &str) -> String {
+pub(super) fn peer_failed(error: &crate::groups::peers::PeerError, server: &str) -> String {
     fail(error.code());
     error.text(server)
+}
+
+/// Erro de `linked-child-status` / `linked-child-answer`: preserva o código estruturado da máquina destino
+/// (`erro_nao_ligada`, `erro_permissao_do_dono`, `child_status_cursor_expired`, `erro_interacao_desatualizada`).
+pub(super) fn remote_child_error(error: &crate::groups::peers::PeerError, server: &str) -> String {
+    if let crate::groups::peers::PeerError::Refused { detail, .. } = error
+        && let Some(code) = detail["code"].as_str().filter(|c| !c.is_empty())
+    {
+        fail(hangar_telemetry::events::Code::known(code, hangar_telemetry::events::MCP_CAUSES).as_str());
+        let msg = detail["msg"].as_str().filter(|m| !m.is_empty()).unwrap_or(code);
+        return if msg.starts_with(code) { msg.to_owned() } else { format!("{code}: {msg}") };
+    }
+    if error.missing_route() {
+        fail("peer_refused");
+        return format!("{server} está numa versão do Hangar sem suporte remoto para filha ligada; atualize o Hangar lá");
+    }
+    peer_failed(error, server)
+}
+
+/// O tipo da interação aberta na sessão `alvo`, reutilizado tanto pelo MCP local quanto por `linked-child-answer`.
+pub(crate) async fn interaction_kind_for(st: &AppState, alvo: &str, id: &str) -> Option<InteractionKind> {
+    let runtime = st.state.runtime.get()?;
+    let binding = runtime.interaction_binding(alvo).await.ok()?;
+    st.interactions.expected(&binding, Some(id)).ok().map(|expected| expected.target.kind)
+}
+
+/// Calcula o estado e a resposta final paginada de uma filha local (reutilizado pelo MCP `child_status`
+/// e pela rota `POST /api/sessions/{name}/linked-child-status` para pais de outra máquina).
+pub(crate) async fn local_child_status<F, Fut>(
+    st: &Arc<AppState>,
+    alvo: &str,
+    offset: usize,
+    answer_key: Option<&str>,
+    fallback_events: F,
+) -> Result<Value, String>
+where
+    F: FnOnce(bool) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<ChatEvent>, String>>,
+{
+    let produced = st.list.snapshot().await.map_err(|_| "child_status_list_failed: a lista de sessões não respondeu")?;
+    let row = produced.rows.iter().find(|r| r.name == alvo);
+    // A mesma leitura do retorno (cauda e varredura): `returned` e `notified` batem com a chave gravada por ele.
+    let local = row.and_then(|r| {
+        Some((
+            crate::transcript::Provider::parse(&r.provider).filter(|p| crate::transcript::history::scans(*p))?,
+            PathBuf::from(r.jsonl.as_deref().filter(|j| !j.is_empty())?),
+            r.last_reply_at,
+        ))
+    });
+    let read = match local {
+        Some((provider, jsonl, reply_at)) => {
+            let child = alvo.to_owned();
+            link_state::blocking(move || link_return::child_turn(&child, provider, &jsonl, reply_at))
+                .await
+                .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({:?})", e.kind()))?
+        }
+        None => None,
+    };
+    let (events, checked) = match read {
+        Some((mut events, checked)) => {
+            events.retain(transcript_only);
+            (events, checked)
+        }
+        None => (fallback_events(row.is_some()).await?, true),
+    };
+    let busy = row.is_some_and(|r| matches!(r.state.as_str(), "working" | "awaiting_input"));
+    let answer = if busy {
+        None
+    } else {
+        link_return::final_answer(&events).map(|(e, _)| e.text.clone().unwrap_or_default())
+    };
+    let key = link_return::reply_key(&events);
+    if let Some(asked) = answer_key.filter(|k| !k.is_empty())
+        && (answer.is_none() || asked != key)
+    {
+        return Err(format!("child_status_cursor_expired: a resposta de '{alvo}' mudou desde a página lida; recomece sem offset"));
+    }
+    let dir = st.hangar_dir.clone();
+    let links = link_state::blocking(move || link_state::read(&dir))
+        .await
+        .map_err(|e| format!("child_status_returns_unreadable: link-returns.json ilegível ({:?})", e.kind()))?;
+    let returned = returned_text(links.get(alvo), &key);
+    let unchecked = (!checked).then(|| link_return::unchecked_key(&events));
+    let notified = notified_instead(links.get(alvo), &key, unchecked.as_deref());
+    Ok(json!({
+        "state": row.map(|r| r.state.clone()),
+        "question": row.and_then(|r| r.question.clone()),
+        "options": row.and_then(|r| r.options.clone()),
+        "interaction_id": row.and_then(|r| link_return::open_interaction(r).or_else(|| r.interaction_id.clone())),
+        "last_reply_at": row.and_then(|r| r.last_reply_at),
+        "returned": returned,
+        "notified": notified,
+        "answer": answer.map(|text| answer_page(&text, offset, &key)),
+    }))
+}
+
+/// Laço comum de seleção de janela de histórico para `child_status` (local e remoto).
+async fn collect_child_events<F, Fut>(alvo: &str, listed: bool, mut fetch: F) -> Result<Vec<ChatEvent>, String>
+where
+    F: FnMut(usize) -> Fut,
+    Fut: std::future::Future<Output = Result<(u16, Value), String>>,
+{
+    let mut events = Vec::new();
+    for limit in CHILD_WINDOWS {
+        let (status, value) = fetch(limit).await?;
+        if listed && not_born_yet(status, &value) {
+            return Ok(Vec::new());
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("child_status_history_failed: {}", coded(status, &value)));
+        }
+        events = serde_json::from_value::<Vec<ChatEvent>>(value)
+            .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({e})"))?;
+        let exhausted = events.len() < limit;
+        events.retain(transcript_only);
+        if exhausted || events.iter().any(link_return::user_request) {
+            break;
+        }
+    }
+    Ok(events)
+}
+
+/// Fallback de leitura do histórico direto pelo handler `routes::history` (para `linked-child-status` fora do MCP).
+pub(crate) async fn direct_child_events(st: &Arc<AppState>, alvo: &str, listed: bool, peer: SocketAddr) -> Result<Vec<ChatEvent>, String> {
+    collect_child_events(alvo, listed, |limit| async move {
+        let path = format!("/api/sessions/{}/history?limit={limit}&no_reopen=1", segment(alvo));
+        let Ok(req) = Request::builder()
+            .method(Method::GET)
+            .uri(&path)
+            .header("authorization", format!("Bearer {}", st.cfg.auth_token))
+            .header("user-agent", "hangar-linked-child-status")
+            .body(Body::empty())
+        else {
+            return Err("child_status_history_failed: caminho de histórico inválido".into());
+        };
+        let response = crate::routes::history(
+            axum::extract::State(st.clone()),
+            ConnectInfo(peer),
+            Ok(axum::extract::Path(alvo.to_owned())),
+            req,
+        )
+        .await;
+        let status = response.status().as_u16();
+        let raw = axum::body::to_bytes(response.into_body(), ROUTE_BODY_LIMIT)
+            .await
+            .map_err(|e| format!("child_status_history_failed: resposta ilegível ({e})"))?;
+        let value = serde_json::from_slice::<Value>(&raw)
+            .unwrap_or_else(|_| json!({"detail": String::from_utf8_lossy(&raw)}));
+        Ok((status, value))
+    })
+    .await
 }
 
 fn unshared_failed(why: &str) -> String {
     format!("{}: {why}; a sessão não lê o WhatsApp sem saber se é compartilhada", whatsapp::CHECK_FAILED)
 }
 /// O código na frente, quando a rota deu um: o agente decide por ele (`erro_contrato_mudou`, `mission_gate_pending`).
-fn coded(status: u16, value: &Value) -> String {
+pub(super) fn coded(status: u16, value: &Value) -> String {
     match value["detail"]["code"].as_str() {
         Some(code) => format!("{code}: {}", detail(status, value)),
         None => detail(status, value),

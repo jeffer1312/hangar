@@ -4,6 +4,8 @@
 /// Os dois botões de nova sessão (lista e barra de abas): só um aparece por vez.
 pub const NEW_SESSION: &str = "new-session";
 pub const TOPBAR_SEARCH: &str = "topbar-search";
+/// O botão "?" da barra do topo, que abre o menu de tours.
+pub const TOPBAR_TOURS: &str = "topbar-tours";
 pub const TOPBAR_PRESENCE: &str = "topbar-presence";
 pub const COMPOSER: &str = "composer";
 pub const COMPOSER_ACCOUNT: &str = "composer-account";
@@ -37,6 +39,8 @@ pub const BROWSER_TABS: &str = "browser-tabs";
 pub const BROWSER_DOWNLOADS: &str = "browser-downloads";
 /// A linha "O agente usa" da aba Navegador, em sessão de outra máquina.
 pub const BROWSER_USE: &str = "browser-use";
+/// O botão de destacar o navegador em janela própria.
+pub const BROWSER_POPOUT: &str = "browser-popout";
 /// O ícone de convites da Empresa na barra do topo (só com convite pendente).
 pub const TOPBAR_COMPANY_INVITES: &str = "topbar-company-invites";
 /// O selo "pessoa · nível" do par de fora no cabeçalho da conversa.
@@ -70,24 +74,43 @@ pub const COSTS_WEEK: &str = "costs-week-limit";
 pub const CREATE_AGY_ACCOUNT: &str = "create-agy-account";
 /// O ícone vivo da marca do Hangar (anéis de memória e CPU do PC), que abre o popover de saúde.
 pub const HEALTH_ICON: &str = "hangar-health";
+/// O trilho das máquinas à esquerda do popover de saúde; só existe com duas máquinas ou mais.
+pub const HEALTH_MACHINES: &str = "hangar-health-machines";
+/// As peças de dentro do popover de saúde.
+pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
+/// As peças de cada painel suspenso; o painel novo com dica entra aqui e no `popup_tip_anchors`.
+const POPUPS: &[&[&str]] = &[HEALTH_POPOVER];
+
+/// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
+pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
 /// A entrada Empresa em Configurações (diretório da equipe e convites no Hangar Connect).
 pub const COMPANY: &str = "settings-company";
+/// "Enviar foto" em Configurações › Empresa › Como você aparece na empresa.
+pub const COMPANY_PHOTO: &str = "settings-company-photo";
 /// A entrada Webhooks em Configurações (URLs públicas fixas pelo Hangar Connect e inspetor ao vivo).
 pub const WEBHOOKS: &str = "settings-webhooks";
 /// "Telas · N" com o interruptor dos prints de antes e depois, no painel Contexto › Repositório.
 pub const VISUAL_SCREENS: &str = "visual-screens";
 /// O primeiro cartão de mod da aba Contexto que abre a tela grande.
 pub const CONTEXT_CARD: &str = "context-card";
+/// Os botões fixos no topo da tela grande do cartão; só registra com algum painel que declarou o seu.
+pub const EXPANDED_TOP_ACTIONS: &str = "expanded-top-actions";
 /// A fase da mudança de máquina na linha da sessão; só existe enquanto uma sessão muda de máquina.
 pub const MACHINE_MOVE: &str = "session-machine-move";
 
 /// A galeria de temas da Aparência.
 pub const THEMES_GALLERY: &str = "settings-themes";
-pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
+/// A seção "Encontradas nos seus agentes" da página Integrações; só registra com algum MCP achado.
+pub const INTEGRATIONS_FOUND: &str = "settings-integrations-found";
+/// O botão "Central" na barra do topo; só aparece com a tela inicial Central (Beta) ligada.
+pub const TOPBAR_CENTRAL: &str = "topbar-central";
+/// A caixa de conversa da Central (logo, texto, pasta, máquina, conta e terminal); só existe na tela da Central.
+pub const CENTRAL_COMPOSER: &str = "central-composer";
+pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
-    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, COMPANY, WEBHOOKS, CONTEXT_CARD, VISUAL_SCREENS, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE];
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, THEMES_GALLERY,
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL, CENTRAL_COMPOSER];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

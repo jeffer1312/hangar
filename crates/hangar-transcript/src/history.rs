@@ -128,14 +128,14 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
         false,
         n,
         true,
-        |ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty()),
+        |ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()),
     )?;
     if let Some(queue) = &req.queue {
         merge_queue(queue, &mut parsed)?;
     }
     sort_items(&mut parsed.items);
     let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, _, ev)| ev)
-        .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty()))
+        .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
         .collect();
     msgs.drain(..msgs.len().saturating_sub(n));
     Ok(msgs)
@@ -1036,7 +1036,7 @@ pub fn entry_event(entry: &Map<String, Value>) -> ChatEvent {
         ChatEvent { text, ..event(ChatKind::AssistantMsg, format!("local-{id}")) }
     } else {
         ChatEvent {
-            text,
+            text: entry.get("text").and_then(Value::as_str).map(hangar_core::handoff::strip_inline_dossier),
             queued_delivered: entry.get("delivered").and_then(Value::as_bool),
             desistiu: py::truthy(entry.get("desistiu")).then_some(true),
             queued_consumed: (entry.get("consumed") == Some(&Value::Bool(true))).then_some(true),
@@ -1109,7 +1109,7 @@ pub fn queue_panel_entries(queue: &Path, start_ts: f64) -> io::Result<QueuePanel
         .map(|entry| {
             serde_json::json!({
                 "id": entry.get("id").map_or_else(|| "None".to_string(), py::py_str),
-                "text": entry["text"],
+                "text": entry["text"].as_str().map(hangar_core::handoff::strip_inline_dossier),
                 "ts": entry.get("ts").and_then(py::number),
             })
         })
@@ -1152,6 +1152,19 @@ pub fn history_etag(req: &HistoryRequest) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn queued_bubble_and_panel_hide_the_handoff_envelope() {
+        let text = "<hangar-handoff-context kind=\"machine_move\" move_id=\"m\">\nVeio de outra máquina\n</hangar-handoff-context>\n\nNada";
+        let row = serde_json::json!({"id":"q1","text":text,"ts":10.0,"delivered":false});
+        assert_eq!(super::entry_event(row.as_object().unwrap()).text.as_deref(), Some("Nada"));
+
+        let dir = tempfile::tempdir().unwrap();
+        let queue = dir.path().join("fila.jsonl");
+        std::fs::write(&queue, format!("{row}\n")).unwrap();
+        let panel = super::queue_panel_entries(&queue, 0.0).unwrap();
+        assert_eq!(panel.entries[0]["text"], "Nada");
+    }
+
     #[test]
     fn english_attachment_marker_leaves_the_caption() {
         assert_eq!(super::strip_attach("look — 📎 image: /a.png 📎 file: /b.txt"), "look");

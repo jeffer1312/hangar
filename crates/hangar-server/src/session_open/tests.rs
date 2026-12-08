@@ -1733,16 +1733,24 @@ fn what_the_creation_changed_by_itself_is_in_the_log() {
     }
 }
 
-/// O auxiliar do Jev de antes da configuração única vem do `jev_texto_*` sem o `/chat/completions`.
+fn aux_proxy() -> hangar_jev_aux_usage::ProxyAccess {
+    hangar_jev_aux_usage::ProxyAccess::new(8765, "token-do-servidor").unwrap()
+}
+
+/// O auxiliar do Jev de antes da configuração única (`jev_texto_*`) também vai pelo proxy: a sessão
+/// recebe o endereço e a senha dele, nunca o endereço nem a chave do provedor.
 #[test]
 fn the_jev_auxiliary_model_falls_back_to_the_browser_one() {
     let runtime = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_texto_base_url": "https://h/v1/chat/completions?api-version=2",
-        "jev_texto_modelo": "m", "jev_texto_cmd": "texto"});
-    let pairs = claude::jev_pairs(true, &runtime);
+        "jev_texto_api_key": "chave-do-provedor", "jev_texto_modelo": "m", "jev_texto_cmd": "texto"});
+    let proxy = aux_proxy();
+    let pairs = claude::jev_pairs(true, &runtime, Some(&proxy));
     let keys: Vec<&str> = pairs.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_BASE_URL", "JEV_AUX_MODELO", "JEV_TEXTO_CMD"]);
-    assert_eq!(pairs[4].1, "https://h/v1?api-version=2");
-    assert_eq!(claude::jev_pairs(false, &runtime), [("HANGAR_JEV".to_owned(), "off".to_owned())]);
+    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_BASE_URL", "JEV_AUX_API_KEY", "JEV_AUX_MODELO", "JEV_TEXTO_CMD"]);
+    assert_eq!(pairs[4].1, "http://127.0.0.1:8765/api/jev/aux/proxy");
+    assert_eq!(pairs[5].1, proxy.token);
+    assert!(pairs.iter().all(|(_, v)| !v.contains("https://h") && !v.contains("chave-do-provedor")), "{pairs:?}");
+    assert_eq!(claude::jev_pairs(false, &runtime, Some(&proxy)), [("HANGAR_JEV".to_owned(), "off".to_owned())]);
 }
 
 /// Ajuda pela sessão: o auxiliar gravado não chega ao pane, e o marcador diz ao hangar-preview que a dúvida volta.
@@ -1750,16 +1758,20 @@ fn the_jev_auxiliary_model_falls_back_to_the_browser_one() {
 fn the_session_itself_helps_instead_of_the_auxiliary_model() {
     let runtime = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "session", "jev_aux_base_url": "https://api.anthropic.com/v1",
         "jev_aux_api_key": "sk-ant-x", "jev_aux_modelo": "claude-sonnet-5-5"});
-    let keys: Vec<String> = claude::jev_pairs(true, &runtime).into_iter().map(|(k, _)| k).collect();
+    let proxy = aux_proxy();
+    let keys: Vec<String> = claude::jev_pairs(true, &runtime, Some(&proxy)).into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"]);
     let unchosen = json!({"jev_api_key": "sk-or-x", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
-    let keys: Vec<String> = claude::jev_pairs(true, &unchosen).into_iter().map(|(k, _)| k).collect();
-    assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "sem escolha, o auxiliar gravado vem primeiro: {keys:?}");
-    let keys: Vec<String> = claude::jev_pairs(true, &json!({"jev_api_key": "sk-or-x"})).into_iter().map(|(k, _)| k).collect();
+    let pairs = claude::jev_pairs(true, &unchosen, Some(&proxy));
+    assert!(pairs.iter().any(|(k, v)| k == "JEV_AUX_API_KEY" && *v == proxy.token) && !pairs.iter().any(|(k, _)| k == "JEV_AUX_MODE"),
+        "sem escolha, o auxiliar gravado vem primeiro, pelo proxy: {pairs:?}");
+    let keys: Vec<String> = claude::jev_pairs(true, &json!({"jev_api_key": "sk-or-x"}), Some(&proxy)).into_iter().map(|(k, _)| k).collect();
     assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"], "sem auxiliar gravado, a sessão ajuda");
     let api = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
-    let keys: Vec<String> = claude::jev_pairs(true, &api).into_iter().map(|(k, _)| k).collect();
+    let keys: Vec<String> = claude::jev_pairs(true, &api, Some(&proxy)).into_iter().map(|(k, _)| k).collect();
     assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "{keys:?}");
+    let keys: Vec<String> = claude::jev_pairs(true, &api, None).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"], "sem o proxy a chave não vai à sessão: a dúvida volta");
 }
 
 /// O prompt inicial do Claude com terminal é entregue (o Python o perdia calado): vai como o
@@ -1842,27 +1854,44 @@ fn a_tilde_folder_is_absolute_everywhere_in_the_launch() {
     assert_eq!(trusted["projects"][&absolute]["hasTrustDialogAccepted"], true);
 }
 
-/// O Code Mode pedido na abertura chega ao pane do Claude como `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`;
-/// sem o pedido, ou em outro harness, a variável não aparece.
-#[test]
-fn code_mode_reaches_the_claude_pane_only_when_asked() {
+/// O argv do `new-session` de uma abertura Claude com terminal, com os campos extras do pedido.
+fn claude_terminal_argv(extra: Value, resume: bool) -> (SessionSpec, Vec<String>) {
     let runtime = test_runtime();
     let home = tempfile::tempdir().unwrap();
     let home = home.path().canonicalize().unwrap();
     std::fs::create_dir_all(home.join("work/proj")).unwrap();
     std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let mut body = json!({"name": "s1", "cwd": "~/work/proj", "provider": "claude", "headless": false, "permission_mode": "manual"});
+    body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let request = SessionOpenRequest::parse(body.to_string().as_bytes()).unwrap();
+    let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
+    let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
+        server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume, allow_bypass: false };
+    let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+    (spec, argv)
+}
+
+/// O Code Mode pedido na abertura chega ao pane do Claude como `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`;
+/// sem o pedido, ou em outro harness, a variável não aparece.
+#[test]
+fn code_mode_reaches_the_claude_pane_only_when_asked() {
     let launch = |extra: Value| {
-        let mut body = json!({"name": "s1", "cwd": "~/work/proj", "provider": "claude", "headless": false, "permission_mode": "manual"});
-        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        let request = SessionOpenRequest::parse(body.to_string().as_bytes()).unwrap();
-        let spec = resolve::resolve_open(&request, &OWNER, &local_facts(&home, &runtime)).unwrap().spec;
-        let ctx = claude::ClaudeContext { plugin_roots: &[], bridge: None, bridge_key: "k", runtime_config: &Value::Null,
-            server_env: &Default::default(), settings: None, settings_file: None, read_only: None, windows: false, initial_prompt: None, engine_route: None, resume: false, allow_bypass: false };
-        let argv = terminal::new_session_argv(&terminal::tests::machine_at(&home.join(".claude").to_string_lossy()), &claude::pane(&spec, "sid", &ctx));
+        let (spec, argv) = claude_terminal_argv(extra, false);
         (spec.code_mode, argv.iter().any(|a| *a == format!("{}=1", claude::CODE_MODE_ENV)))
     };
     assert_eq!(launch(json!({"code_mode": true})), (true, true));
     assert_eq!(launch(json!({})), (false, false));
+}
+
+/// Toda abertura do Claude com terminal leva `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`, conversa nova e retomada:
+/// sem ela, retomar a conversa de outra conta para na tela "belongs to another account".
+#[test]
+fn the_account_dialog_is_off_in_every_claude_pane() {
+    let expected = format!("{}=1", claude::ACCOUNT_DIALOG_ENV);
+    for resume in [false, true] {
+        let (_, argv) = claude_terminal_argv(json!({}), resume);
+        assert!(argv.windows(2).any(|w| w[0] == "-e" && w[1] == expected), "resume={resume}: {argv:?}");
+    }
 }
 
 /// O Code Mode marcado na tela Beta é padrão do servidor: toda abertura do Claude que não diz nada nasce

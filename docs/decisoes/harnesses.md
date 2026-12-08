@@ -67,9 +67,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   terminal; pedir terminal é 409 `erro_conta_antigravity_adicional`, e os Termos (tela do `agy` com terminal)
   ficam só na padrão. `agy models` e `/usage`, que não aceitam a pasta, rodam com o HOME de
   `Account::cli_home` (`~/.hangar/antigravity-home/<nome>`, com `.gemini` apontando para a conta, fora dela
-  para nada que a percorra entrar em laço). O login da conta adicional vai para arquivo pelo `SSH_CONNECTION`
-  falso de `env::process_env`
-  ([medição](#conta-adicional-do-antigravity-sem-terminal-04122026)). Login por `agy acp --login`,
+  para nada que a percorra entrar em laço). O login de toda conta, a padrão também, vai para o arquivo da pasta dela
+  pelo `SSH_CONNECTION` falso de `env::process_env`: o chaveiro é uma vaga só para todas as contas, e todo `agy` vivo
+  a regrava ao renovar o token ([medição](#conta-adicional-do-antigravity-sem-terminal-04122026),
+  [chaveiro trocando a conta](#login-da-conta-padrão-do-antigravity-no-arquivo-dela-04122026)). O e-mail da conta na
+  tela vem do log `cli-*` aberto por último na pasta, pela hora no nome (`probe::signed_email`), só com login; a data
+  de alteração não serve, porque uma sessão longa segue escrevendo no log dela. Login por `agy acp --login`,
   com o link aberto e o código colado pela pessoa. O Hangar nunca lê o token, nunca chama endpoint
   do Google, nunca troca de conta sozinho e nunca aceita os Termos pela pessoa; a atualização
   automática do `agy` fica desligada. Abrir em "manual" com terminal é 409
@@ -103,23 +106,25 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `invocationNum` 0 (cada mensagem) a dica do navegador. A guarda `agy-guard-tmux` (`run_command|view_file|
   grep_search`) sempre sai 0 com `decision`: `{}` ou saída diferente de zero barram a ferramenta. A
   confirmação da fila tira o `/plan ` que o modo plano põe na mensagem e aceita o carimbo em segundos
-  inteiros do mesmo segundo do despacho. A cota da conta padrão vem da statusline do `agy`
+  inteiros do mesmo segundo do despacho. Cada conta tem a cota dela, no `hangar-quota.json` da pasta da conta, e a lista
+  de cotas lê o de cada uma. A cota da conta padrão vem também da statusline do `agy`
   (`agy-statusline`, `hangar-antigravity/src/quota.rs`): o Hangar ocupa o `statusLine` vazio com
   `stack_with_default` (a barra padrão, de onde o pane lê modo e modelo, continua), o `agy` passa a `quota` a
-  cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada; a lista
+  cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada, só no `agy` com o
+  `SSH_CONNECTION` do Hangar (o de fora entra pelo chaveiro, talvez noutra conta Google); a lista
   de cotas lê esse arquivo a cada pedido, e janela com `reset_time` vencido volta zerada. Statusline da
   pessoa fica, e a conta fica sem cota. O `agy -p /usage --output-format json` (`hangar-antigravity/src/usage.rs`)
   grava no mesmo arquivo, só a pedido: o Atualizar das rotas `/api/cotas` e `/api/credenciais` (`forcar`; espera até
   3 s antes de responder; de novo só depois de 5 s), a troca por limite com a leitura guardada mais velha que 1 min e o
-  fim de turno do `agy acp` da conta padrão. A leitura comum dessas rotas só lê o arquivo: a pílula de conta do nativo
+  fim de turno do `agy acp` de qualquer conta. A leitura comum dessas rotas só lê o arquivo: a pílula de conta do nativo
   as relê a cada 5 min, e o `/usage` nelas virava consulta por relógio. A leitura interna de cotas (sonho, abertura,
   troca de conta) também só lê o arquivo. Toda consulta do `agy` em segundo plano (`--version`, `models`, `/usage`,
   logout) roda sem tela e com `BROWSER` mudo (`ProcessEnv::without_browser`): sem login guardado o `agy` abria o
-  login do Google no navegador da máquina sozinho; quem pede login é a pessoa, pela tela de contas. Uma chamada por vez no servidor (trava
-  em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min,
+  login do Google no navegador da máquina sozinho; quem pede login é a pessoa, pela tela de contas. Uma chamada por vez em cada conta (trava
+  em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min, só na conta que falhou,
   contado do fim dela; `agy` abaixo de `version::MIN` ou sem versão lida não recebe o `/usage`; nunca por relógio próprio. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
-  Hangar apaga a cota guardada. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
+  Hangar apaga a cota guardada, e o `/usage` que responde sem login também. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
   conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. O mesmo comando grava o retrato da conversa
   (`hangar-status/<conversa>.json`: janela de contexto, modelo, modo, estado, subagentes), de onde a linha da sessão
   com terminal tira a janela do contexto. Com terminal, orientar é o Alt+M da fila da TUI (`▸ <texto> (alt+m to send
@@ -187,9 +192,23 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Sessão sem terminal com a worktree apagada sobe na pasta de onde ela saiu.** A abertura grava
   essa pasta em `worktree.origin` do spec e em `worktree_origin` do sidecar, e a subida e a religação
   (`runtime/launch_cwd.rs`) a usam quando a pasta da sessão sumiu; o ator recebe a mesma pasta,
-  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Sem ela, a recusa é
+  porque o Codex e o Antigravity a mandam nos pedidos ao agente. Para a sessão aberta antes do campo, a
+  subida do servidor grava no spec a origem lida do git da worktree que ainda existe
+  (`record::fill_worktree_origins`). Com a worktree já apagada, a ordem é a origem do spec, o registro de
+  remoções do Hangar e o repositório que ainda lista a worktree (`main_of_missing`). Por último, só para a
+  pasta no formato `<pasta de worktrees>/<repo>/<nome>`, vale o único repositório de mesmo nome que as outras
+  sessões usam e que resolve a `base` gravada da worktree. Dois de mesmo nome, ou nenhum, dão
   `launch_cwd_missing`, definitiva. Ver
   [worktree apagada](#sessão-sem-terminal-com-a-worktree-apagada-04122026).
+- **O acordar não abre o Claude numa conta sem login, e a subida que não confirma guarda o que a tela dizia.**
+  O acordar (`ParkWake`) confere o login no disco (`LoginFacts::needs_login`): acabado, nada abre e a sessão
+  vai ao vigia de login (`wake_login_needed`). Na subida com terminal o pane fica com `remain-on-exit` até a
+  confirmação; o Claude que sai antes desiste na hora (`relaunch_exited`). As últimas linhas da tela, passadas
+  pelo `scrub`, vão ao log; ao `screen` do `sessao.acordada` só a mensagem conhecida da CLI (login ou política),
+  nunca texto de conversa. Tela de login recusado é `relaunch_login_refused`, também levada ao vigia; a de
+  política ilegível só com o login acabado no disco, porque sem isso pode ser a rede. Os dois códigos gastam a
+  conta como login recusado. Ver
+  [acordar com o login vencido](#acordar-com-o-login-vencido-07122026).
 - **Claude com terminal segue o transcript que mudou de pasta.** `EnterWorktree` e `ExitWorktree`
   movem o `.jsonl` sem trocar a conversa. Com o arquivo do alvo ausente, a reconciliação do ator
   acha o novo pela pasta de `sessions/<pid>.json` e avisa o ator vivo; só sem esse registro a busca
@@ -1420,6 +1439,27 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   não viu o despacho procura no arquivo, para trás. Chamada feita dentro do script grava `content`
   vazio: o resultado sai do `toolUseResult`. Os aparelhos não sabem de Code Mode, só chamam o `REPL`
   de "Script". Ver [Code Mode](#code-mode-do-claude-code-script-entrega-e-página-20112026).
+- **Todo Claude com terminal nasce com `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`.** O `claude::pane`
+  (`session_open/claude.rs`) põe a variável no `-e` do pane, e por ele passam a conversa nova, a
+  reabertura, a troca de conta, a restauração pelo spec e o `hangar-server open`; o relançamento por
+  receita (`claude_relaunch::Recipe::launch`) a acrescenta ao ambiente copiado do processo de antes. Ela
+  está em `NOT_INHERITED`: pane de outro agente não a herda do servidor tmux. Sem ela, retomar
+  conversa criada noutra conta para na tela "This session belongs to another account" e a troca
+  automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
+  [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
+
+## Tela de outra conta na retomada do Claude (08/12/2026)
+
+Desde o Claude Code 2.1.333, `--resume` de uma conversa criada noutra conta ou organização abre a tela
+"This session belongs to another account" (Exit / Change login / Copy to `<conta>` and continue) e aborta
+o turno. A troca de conta do Hangar (limite de uso, conta de mais folga) retoma justamente assim, e a
+sessão ficava parada nessa tela. O 2.1.339 trouxe `CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG=1`
+(anthropics/claude-code#113656).
+
+Medição com o 2.1.339: conversa criada numa conta e retomada no tmux com `CLAUDE_CONFIG_DIR` de outra
+conta, de outra organização. Sem a variável, a tela apareceu. Com ela, não houve tela: a conversa seguiu
+na conta nova e respondeu. Sem terminal (`claude -p --resume`) não houve tela nos dois casos. No 2.1.337
+a tela não se reproduziu. CLI anterior que não conhece a variável a ignora.
 
 ## Conversa levada para outra máquina (06/12/2026)
 
@@ -1466,6 +1506,24 @@ Pi 0.84.2, agy 1.5.24, git 2.55.0.
 - **Não medido:** omp e Kimi Code (não instalados nesta máquina), Antigravity (só uma conta aqui;
   segue resumo) e o git do Windows (sem acesso à VM nesta medição).
 
+## Acordar com o login vencido (07/12/2026)
+
+Uma sessão Claude com terminal e Code Mode ligado, na conta padrão, estava adormecida. O login OAuth da
+conta tinha vencido sem poder ser renovado ("this login reached its time limit and cannot be renewed"), e o
+CLI tinha apagado `accessToken` e `refreshToken` do `.credentials.json`. A mensagem seguinte acordou a
+sessão: o pane abriu, e o Claude saiu sozinho em cerca de 2 s, com código 1 e a tela "This session was
+started in Code Mode (experimental), which isn't available because Claude Code couldn't read your
+organization's settings or policy". Sem login, o CLI não lê a política e desliga o Code Mode.
+
+O Hangar esperou 5 min no laço de confirmação, devolveu `relaunch_confirmation` e pôs a sessão de volta a
+dormir. Isso se repetiu 3 vezes, uma a cada mensagem. Com `remain-on-exit` desligado e o `exec claude` como
+processo do pane, a sessão do tmux sumiu junto com o Claude, e o motivo mostrado na tela se perdeu. O diário
+só guardou o código. O vigia de login nunca foi acionado, porque só recebia a recusa da API durante um turno,
+e aqui o Claude morria antes de qualquer turno.
+
+O Claude que morre dentro da janela de nascimento do `spawn` (500 ms no Linux) continua saindo como
+`reopen_terminal_spawn`, sem a tela: o `remain-on-exit` só é ligado depois que o `new-session` volta.
+
 ## Sessão sem terminal com a worktree apagada (04/12/2026)
 
 Uma sessão Claude sem terminal aberta com `branch` nasce com a pasta da worktree como cwd. Depois do
@@ -1478,6 +1536,13 @@ Medido com o Claude Code 2.1.334: `claude -p --resume <id>` aberto noutra pasta 
 continua gravando no arquivo original, também com a pasta original apagada. Por isso a subida usa a
 pasta de origem e não recria a worktree. Sessão aberta antes do campo não tem a origem: recebe
 `launch_cwd_missing` com o caminho, em vez do erro do sistema, e a religação não insiste.
+
+Em 07/12, uma sessão aberta em 03/12 com worktree (`branch`, `base` e `path` em
+`~/.hangar/worktrees/<repo>/<branch>`, sem `origin`) ficou em `launch_cwd_missing` depois que o fluxo de
+finalização do ticket apagou a worktree pelo `git`, fora do Hangar. O registro de remoções do Hangar não tinha
+a pasta, e o repositório principal já não a listava. A origem só aparecia nas outras sessões: quatro specs com
+`cwd` no clone principal de mesmo nome, e nenhum outro repositório com esse nome. Daí a passada da subida,
+enquanto a worktree existe, e o candidato único de mesmo nome depois que ela some.
 
 ## Continuar sozinho depois de parada passageira (27/11/2026)
 
@@ -6600,7 +6665,7 @@ sessão.
   (com registro no diário); carga inválida no `PUT` devolve `422` (`erro_corpo_invalido` ou
   `limit_switch_config_invalid`).
 - **Cota do Antigravity sob demanda e marcas de esgotamento:** antes de decidir a troca ao bater o limite,
-  o coordenador chama `refresh_agy_on_request(false)` para atualizar a leitura do Antigravity sem furar o
+  o coordenador chama `refresh_agy_accounts` só na conta padrão para atualizar a leitura do Antigravity sem furar o
   intervalo mínimo nem consultar o Google fora do `/usage`. `limit-spent.json` normaliza chaves por
   credencial (`claude:<path>`, `codex:<path>`, `antigravity:<path>`, `kimi:<provider>`), preservando
   chaves legadas do Claude.
@@ -6645,3 +6710,20 @@ sessão.
   `<app-data-dir>/antigravity-oauth-token`; o Hangar usa o `app-data-dir` padrão (`antigravity-cli`), o mesmo que o
   `HOME` próprio enxerga.
 - **`AGY_ACCOUNT`** do binário escolhe a conta de plugin (`gh` etc.), não a conta Google.
+
+## Login da conta padrão do Antigravity no arquivo dela (04/12/2026)
+
+- **Caso real (agy 1.5.24, Linux):** a padrão foi logada às 10:29 numa conta Google; uma sessão sem terminal aberta na
+  véspera, logada na outra conta, seguiu viva por 27 h e renovou o token às 19:24 (`token refreshed` no log dela).
+  A partir daí o `agy models`, o `/usage` e a sessão nova das 19:44 na padrão entraram na conta da véspera, já sem
+  cota; às 19:50 outra sessão renovou e a padrão voltou para a conta certa. A conta da padrão era a do último
+  processo que renovou, não a do último login. A conta adicional, com login em arquivo, não mudou em nenhum momento.
+- **Decisão:** a padrão também usa `SSH_CONNECTION` falso e `AGY_ACP_FORCE_FILE_STORAGE=1`, e o login dela fica no
+  arquivo do `~/.gemini`. Quem tinha só o login do chaveiro entra de novo uma vez pela tela de contas. O `agy` aberto
+  fora do Hangar continua no chaveiro.
+- **Cota e renomear:** a lista de cotas lia o arquivo da padrão em toda linha do Antigravity, e o rename de uma sessão
+  sem terminal reabria pelo sidecar do Claude (`runtime_binding`, sessão parada no nome antigo); agora cada conta lê o
+  arquivo dela e o rename reabre pelo sidecar do Antigravity.
+- **Revisão:** o `agy` de fora do Hangar segue no chaveiro e a statusline dele gravava a cota de outra conta na
+  padrão, então só o `agy` com o `SSH_CONNECTION` do Hangar grava; a cota do login antigo sumia só no logout pelo
+  Hangar, então o `/usage` sem login também a apaga.

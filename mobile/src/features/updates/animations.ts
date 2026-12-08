@@ -5,6 +5,7 @@ import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import type { ComponentType } from 'react';
 import { AutoReportAnimation } from './AutoReportAnimation';
+import { CompanyPhotosAnimation } from './CompanyPhotosAnimation';
 import { ClaudeNoticesAnimation } from './ClaudeNoticesAnimation';
 import { ClaudeProvidersAnimation } from './ClaudeProvidersAnimation';
 import { CliproxyWizardAnimation } from './CliproxyWizardAnimation';
@@ -42,6 +43,7 @@ import { WorktreeFreshAnimation } from './WorktreeFreshAnimation';
 import { SessionSettingsAnimation } from './SessionSettingsAnimation';
 import { StatusAnimation } from './StatusAnimation';
 import { HealthIconAnimation } from './HealthIconAnimation';
+import { MachineRailAnimation } from './MachineRailAnimation';
 import { WorkReviewAnimation } from './WorkReviewAnimation';
 import { WhatsAppReadonlyAnimation } from './WhatsAppReadonlyAnimation';
 import { WhatsAppDraftAnimation } from './WhatsAppDraftAnimation';
@@ -52,6 +54,7 @@ import { AutoContinueAnimation } from './AutoContinueAnimation';
 import { ResourceCatalogAnimation } from './resource-catalog-animation';
 import { LinkedChildrenAnimation } from './LinkedChildrenAnimation';
 import { TourAnimation } from './TourAnimation';
+import { ToursByAreaAnimation } from './ToursByAreaAnimation';
 import { RowLayoutAnimation } from './RowLayoutAnimation';
 import { GroupTagsAnimation } from './GroupTagsAnimation';
 import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
@@ -66,6 +69,7 @@ import { CompanyInvitesBarAnimation } from './CompanyInvitesBarAnimation';
 import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
 import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
 import { MachineMoveAnimation } from './MachineMoveAnimation';
+import { AgentMcpsAnimation } from './AgentMcpsAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -113,6 +117,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'sugestao-de-nome': RenameSuggestionAnimation,
   'tela-de-status': StatusAnimation,
   'saude-do-hangar': HealthIconAnimation,
+  'saude-outras-maquinas': MachineRailAnimation,
   'worktree-atualizada': WorktreeFreshAnimation,
   'whatsapp-somente-leitura': WhatsAppReadonlyAnimation,
   'whatsapp-draft': WhatsAppDraftAnimation,
@@ -123,6 +128,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'skills-mcp': ResourceCatalogAnimation,
   'filhas-ligadas': LinkedChildrenAnimation,
   'tour-no-celular': TourAnimation,
+  'tours-por-area': ToursByAreaAnimation,
   'linhas-das-sessoes-celular': RowLayoutAnimation,
   'grupos-cores-etiquetas': GroupTagsAnimation,
   'descricao-da-sessao': SessionDescriptionAnimation,
@@ -133,9 +139,11 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'antes-e-depois-da-tela': VisualScreensAnimation,
   'dispensar-cartao-visual': VisualCardDismissAnimation,
   'company-invites-bar': CompanyInvitesBarAnimation,
+  'fotos-da-empresa': CompanyPhotosAnimation,
   'pair-access-level': PairAccessLevelAnimation,
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
+  'mcps-dos-agentes': AgentMcpsAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

@@ -252,7 +252,7 @@ describe('contas Codex', () => {
     calls.agy.mockResolvedValue({ instalado: true, contas: [
       { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: false, termos_aceitos: false, em_uso: false },
       { id: 'trabalho', padrao: false, pasta: '/h/.antigravity-trabalho', credencial: 'antigravity:/h/.antigravity-trabalho',
-        logado: true, termos_aceitos: true, em_uso: false },
+        logado: true, email: 'trabalho@example.com', termos_aceitos: true, em_uso: false },
     ] });
     const container = document.createElement('div');
     const root = createRoot(container);
@@ -263,6 +263,8 @@ describe('contas Codex', () => {
     expect(calls.agy).toHaveBeenCalledWith(server);
     expect(container.textContent).toContain(m.mobile_antigravity_default_account());
     expect(container.textContent).toContain('trabalho');
+    // O e-mail com que o agy entrou aparece na linha da conta.
+    expect(container.textContent).toContain('trabalho@example.com');
     expect(container.textContent).toContain(m.mobile_antigravity_terms_pending());
     expect(container.textContent).toContain(m.mobile_antigravity_no_quota());
     // Termos pendentes na padrão: a ação existe, e o texto diz que quem aceita é a pessoa.

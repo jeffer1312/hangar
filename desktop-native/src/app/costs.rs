@@ -129,13 +129,13 @@ pub(super) fn chart(slot: usize) -> Hsla {
     }
 }
 
-fn source_name(key: &str) -> String {
+pub(super) fn source_name(key: &str) -> String {
     match key { "claude" => web("custos_claude_code"), "codex" => "Codex".into(), "pi" => "Pi".into(), "omp" => "oh-my-pi".into(),
         "kimi" => "Kimi".into(), "antigravity" => "Antigravity".into(), other => other.to_owned() }
 }
 
 /// Cor por fonte, não por posição: um dia em que o Codex passasse o Claude não troca as duas cores.
-fn source_color(key: &str) -> Hsla {
+pub(super) fn source_color(key: &str) -> Hsla {
     match key { "claude" => chart(1), "codex" => chart(2), "pi" => chart(3), "kimi" => theme::muted(), _ => chart(4) }
 }
 
@@ -269,14 +269,14 @@ pub(super) struct Report {
     pub(super) totals: Bucket,
     pub(super) by_day: Vec<Bucket>,
     by_provider: Vec<Bucket>,
-    by_source: Vec<Bucket>,
-    by_project: Vec<Bucket>,
+    pub(super) by_source: Vec<Bucket>,
+    pub(super) by_project: Vec<Bucket>,
     pub(super) by_model: Vec<Bucket>,
     rates: Vec<Rate>,
     pub(super) sem_tarifa: Vec<String>,
     custo_sem_cache: f64,
     equivalente_cobrado: f64,
-    anterior: Option<Bucket>,
+    pub(super) anterior: Option<Bucket>,
     pub(super) usd_brl: Option<f64>,
     combos: Vec<Combo>,
     sessoes: Vec<Session>,

@@ -3,13 +3,19 @@
 mod account_tags;
 mod agy_account;
 mod agent_fix;
+mod agent_mcps;
 mod agy_terms;
 mod antigravity;
 mod auto_continue;
 mod auto_report;
 mod browser_downloads;
+mod browser_popout;
 mod browser_use;
 mod browser_tabs;
+mod central_beta;
+mod central_bento;
+mod central_composer;
+mod central_widgets;
 mod claude_notices;
 mod cliproxy_wizard;
 mod notice_actions;
@@ -17,6 +23,7 @@ mod codex_activity;
 mod code_comments;
 mod compact_idle;
 mod context_chips;
+mod expanded_top_actions;
 mod composer_history;
 mod connect_approval;
 mod connect_devices;
@@ -25,6 +32,7 @@ mod connect_remove_computer;
 mod connect_sign_in;
 mod company_connect;
 mod company_invites_bar;
+mod company_photos;
 mod pair_access_level;
 mod webhooks_connect;
 mod conversation_gallery;
@@ -51,6 +59,7 @@ mod scheduled_session;
 mod hide_from_list;
 mod group_tags;
 mod health_icon;
+mod health_machines;
 mod image_reveal;
 mod linked_children;
 mod lettered_answers;
@@ -70,6 +79,7 @@ mod speed_choice;
 mod session_vault;
 mod telemetry_consent;
 mod tour;
+mod tours_by_area;
 mod updates_manual;
 mod visual_card_dismiss;
 mod visual_screens;
@@ -117,6 +127,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "etiquetas-maquina-conta" => Some(account_tags::render),
         "sugestao-de-nome" => Some(rename_suggestion::render),
         "tour-nativo" => Some(tour::render),
+        "tours-por-area" => Some(tours_by_area::render),
         "cofre-de-senhas" => Some(password_vault::render),
         "relatorio-automatico" => Some(auto_report::render),
         "pedido-na-sessao" => Some(session_vault::render),
@@ -174,21 +185,30 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "grupos-cores-etiquetas" => Some(group_tags::render),
         "navegador-abas" => Some(browser_tabs::render),
         "navegador-downloads" => Some(browser_downloads::render),
+        "destacar-navegador" => Some(browser_popout::render),
         "descricao-da-sessao" => Some(session_description::render),
         "troca-automatica-agentes" => Some(limit_switch::render),
         "perguntas-no-painel" => Some(questions_panel::render),
         "letras-clicaveis" => Some(lettered_answers::render),
         "ordem-manual" => Some(session_order::render),
         "saude-do-hangar" => Some(health_icon::render),
+        "saude-outras-maquinas" => Some(health_machines::render),
         "empresa-connect" => Some(company_connect::render),
         "company-invites-bar" => Some(company_invites_bar::render),
+        "fotos-da-empresa" => Some(company_photos::render),
         "pair-access-level" => Some(pair_access_level::render),
         "antes-e-depois-da-tela" => Some(visual_screens::render),
         "dispensar-cartao-visual" => Some(visual_card_dismiss::render),
         "cartao-em-chips" => Some(context_chips::render),
+        "botoes-da-tela-grande" => Some(expanded_top_actions::render),
         "temas-prontos" => Some(ready_themes::render),
         "webhooks-connect" => Some(webhooks_connect::render),
+        "mcps-dos-agentes" => Some(agent_mcps::render),
         "continuar-em-outra-maquina" => Some(machine_move::render),
+        "central-beta" => Some(central_beta::render),
+        "central-bento" => Some(central_bento::render),
+        "central-caixa-de-conversa" => Some(central_composer::render),
+        "central-widgets" => Some(central_widgets::render),
         _ => None,
     }
 }

@@ -293,6 +293,19 @@ pub fn footer_focus(pane: &str) -> bool {
         .any(|l| P.agent_cursor.is_match(l) || l.contains("Enter to view") || l.contains("↑/↓ to select")))
 }
 
+fn is_agent_more(row: &str) -> bool {
+    let trimmed = trim(row);
+    let Some(rest) = trimmed.strip_prefix('↓').or_else(|| trimmed.strip_prefix('↑')) else { return false };
+    let rest_after_arrow = rest.trim_start();
+    if rest_after_arrow.len() == rest.len() { return false; }
+    let digits = rest_after_arrow.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 { return false; }
+    let after_digits = &rest_after_arrow[digits..];
+    let after_space = after_digits.trim_start();
+    if after_space.len() == after_digits.len() { return false; }
+    after_space.strip_prefix("more").is_some_and(|tail| tail.chars().next().is_none_or(|c| !c.is_alphanumeric() && c != '_'))
+}
+
 /// Painel de agentes do Claude Code abaixo da caixa (a linha `main` e uma por subagente vivo, marcadas com `●` ou
 /// `◯`), sem quadro da animação do turno acima dela: é o único sinal na tela de que só o subagente trabalha quando a
 /// CLI não mostra a linha "Waiting for …". O quadro é procurado desde o último prompt da pessoa, não só abaixo da
@@ -311,7 +324,7 @@ pub fn background_agents_listed(pane: &str) -> bool {
     let rows: Vec<&str> = lines[end + 1..].iter().map(|l| left(l).trim_start_matches('❯').trim_start()).collect();
     fn entry(row: &str) -> Option<&str> { row.strip_prefix("● ").or_else(|| row.strip_prefix("◯ ")).map(str::trim_start) }
     !lines[turn..top].iter().any(|l| frame(l))
-        && rows.iter().any(|row| entry(row).is_some_and(|name| name.split_whitespace().next() == Some("main")))
+        && rows.iter().any(|row| entry(row).is_some_and(|name| name.split_whitespace().next() == Some("main")) || is_agent_more(row))
         && rows.iter().any(|row| entry(row).is_some_and(|name| name.split_whitespace().next() != Some("main")))
 }
 
@@ -329,9 +342,9 @@ fn unnumbered_menu(lines: &[&str]) -> Option<TerminalQuestion> {
     while bottom < lines.len() && aligned(lines[bottom]) { bottom += 1; }
     let options: Vec<String> = lines[top..bottom].iter().map(|l| trim(&l.chars().skip(col).collect::<String>()).into()).collect();
     if options.len() < 2 { return None; }
-    // O painel de agentes ("← for agents": ● principal, ◯ subagente) com foco põe o `❯` num agente e
+    // O painel de agentes ("← for agents": ● principal, ◯ subagente, ↑/↓ N more) com foco põe o `❯` num agente e
     // parece um menu sem número; responder ao cartão dele navegava no painel.
-    if options.iter().all(|o| o.starts_with(['●', '◯'])) && composer_end(lines, top).is_some() { return None; }
+    if options.iter().all(|o| o.starts_with(['●', '◯']) || is_agent_more(o)) && composer_end(lines, top).is_some() { return None; }
     let start = lines[..top].iter().rposition(|l| P.rule.is_match(l)).map_or(0, |i| i + 1);
     let question = lines[start..top].iter().find(|l| !trim(l).is_empty()).map(|l| trim(l).into());
     Some(TerminalQuestion { question, options })
@@ -1709,6 +1722,36 @@ mod tests {
         for (case, pane, expected) in cases {
             assert_eq!(super::kimi_continuation(pane), expected, "{case}");
         }
+    }
+
+    #[test]
+    fn agent_panel_with_more_lines_is_not_a_menu_and_keeps_background_agents_listed() {
+        let focused = "\
+──────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────
+  statusline
+
+  ● main
+  ❯ ◯ general-purpose  Lote 1
+    ◯ general-purpose  Lote 2
+    ↓ 2 more
+";
+        let analysis = super::analyze(focused);
+        assert_ne!(analysis.state, "awaiting_input", "painel de agentes focado com ↓ N more não é pergunta: {analysis:?}");
+
+        let scrolled = "\
+──────────────────────────────────────────────────────────────────
+❯ 
+──────────────────────────────────────────────────────────────────
+  statusline
+
+  ↑ 2 more
+  ◯ general-purpose  Lote 4
+  ◯ general-purpose  Lote 5
+  ↓ 1 more
+";
+        assert!(super::background_agents_listed(scrolled), "painel rolado com ↑/↓ N more continua indicando agentes de fundo");
     }
 
 }

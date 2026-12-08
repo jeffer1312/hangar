@@ -373,9 +373,10 @@ export interface GlyphDims {
 /**
  * O desenho do ícone, sem o toque: brilho na cor do estado, memória no anel de fora e CPU no de dentro, a marca e o
  * número. Peças soltas, centradas pelo pai; `children` fica entre o brilho e os anéis (o choque do servidor fora).
+ * `mark={false}` tira a marca: os anéis em miniatura do trilho de máquinas.
  */
-export function HealthGlyph({ dims, glow, bands, badge, markColor, children }: {
-  dims: GlyphDims; glow: StatusGlow | null; bands: { mem: number[]; cpu: number[] } | null; badge: string | null; markColor?: string; children?: ReactNode;
+export function HealthGlyph({ dims, glow, bands, badge, markColor, mark = true, children }: {
+  dims: GlyphDims; glow: StatusGlow | null; bands: { mem: number[]; cpu: number[] } | null; badge: string | null; markColor?: string; mark?: boolean; children?: ReactNode;
 }) {
   const { theme } = useUnistyles();
   const colors = useBandColors();
@@ -390,7 +391,7 @@ export function HealthGlyph({ dims, glow, bands, badge, markColor, children }: {
         <RingArcs cx={size / 2} r={dims.inner} width={dims.stroke} parts={bandParts(bands?.cpu, colors)} />
       </Svg>
     </View>
-    <HangarMark size={dims.mark} color={markColor ?? theme.tokens.text.primary} />
+    {mark ? <HangarMark size={dims.mark} color={markColor ?? theme.tokens.text.primary} /> : null}
     {badge ? <View pointerEvents="none" style={{ position: 'absolute', top: dims.badge.top, right: dims.badge.right, minWidth: dims.badge.side,
       height: dims.badge.side, borderRadius: RADIUS.full, paddingHorizontal: SPACE[1], alignItems: 'center', justifyContent: 'center',
       backgroundColor: theme.tokens.status.error }}>

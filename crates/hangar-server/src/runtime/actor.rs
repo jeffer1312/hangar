@@ -1300,8 +1300,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 Effect::Policy { kind,request_id,payload } => {
                     // Fim de turno do `agy acp`: relê a cota da conta, fora do turno e sem resposta ao motor.
                     if kind == "agy_quota" {
-                        // Só a conta padrão: é a única que a lista de cotas lê.
-                        if let Ok(account) = super::antigravity_launch::account(&target.metadata) && account == hangar_antigravity::Account::default() {
+                        if let Ok(account) = super::antigravity_launch::account(&target.metadata) {
                             let env = engine.policy.as_ref().map_or_else(crate::accounts::environment::AccountEnvironment::capture,PolicyClient::codex_environment);
                             let diag = engine.policy.as_ref().map(PolicyClient::diag);
                             tokio::spawn(async move { crate::accounts::quotas::refresh_agy_quota(&env,account,false,diag.as_ref()).await; });

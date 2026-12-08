@@ -17,7 +17,11 @@ fn response(value: Value, status: u16) -> Response {
 }
 fn failure(e: WorkspaceError, route: &str) -> Response {
     let detail = if let Some(code) = &e.code {
-        let msg = if route.contains("search") || route.contains("resolver") {
+        let msg = if matches!(route, "/api/fs/read" | "/api/fs/list" | "/api/fs/status") {
+            e.detail
+                .as_str()
+                .unwrap_or("Não deu para acessar esse arquivo ou pasta.")
+        } else if route.contains("search") || route.contains("resolver") {
             "Não deu para completar a busca."
         } else {
             "Não deu para acessar esse arquivo ou pasta."
@@ -325,6 +329,13 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
             Ok(_) => response(json!({"detail":{"code":"file_page_owner_only","params":{},"msg":"só o dono abre arquivo como página"}}), 403),
         };
     }
+    // Leitura remota de arquivos/pastas/status entre peers do dono: nunca convidado nem par externo.
+    if !owner && matches!(tail.as_str(), "/api/fs/read" | "/api/fs/list" | "/api/fs/status") {
+        return match crate::routes::owner_gate(&st, peer, &auth_request).await {
+            Err(response) => response,
+            Ok(_) => response(json!({"detail":{"code":"erro_so_dono","params":{},"msg":"só o dono pode usar a leitura remota"}}), 403),
+        };
+    }
     if !owner && !login && !share {
         return match crate::routes::owner_gate(&st, peer, &auth_request).await {
             Err(response) => response,
@@ -336,6 +347,8 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
         .filter(|_| name.is_none()).map(|login| login.guest.clone());
     let resolved = if let Some(guest) = guest {
         guest_context(&st, guest, tail.starts_with("/api/fs/git")).await
+    } else if matches!(tail.as_str(), "/api/fs/read" | "/api/fs/list" | "/api/fs/status") {
+        Ok(json!({}))
     } else if name.is_none() && matches!(tail.as_str(), "/api/fs/roots" | "/api/fs/scan" | "/api/fs/mkdir") {
         roots_context(&st).await
     } else { context(&st, name.as_deref(), transfer_guarded_read(&parts.method, &tail)).await };
@@ -408,6 +421,10 @@ async fn run(
     ingress: Option<&Ingress>,
 ) -> hangar_workspace::Result<Response> {
     let method = parts.method.clone();
+    if matches!(tail, "/api/fs/read" | "/api/fs/list" | "/api/fs/status") {
+        let result = crate::remote_fs::handle(st, tail, &params).await?;
+        return Ok(response(result, 200));
+    }
     if tail == "file" && bool_param(params.get("root"), false) == Some(true) {
         let Some(path) = params.get("path") else {
             return Err(hangar_workspace::file_error(400, "erro_arq_caminho_invalido", "caminho ausente"));

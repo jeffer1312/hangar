@@ -1,15 +1,16 @@
-import { Suspense, lazy, useCallback, useContext, useEffect, useState } from 'react';
+import { Suspense, lazy, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import Animated, { cancelAnimation, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
 import { useUnistyles } from 'react-native-unistyles';
-import { healthOf } from '@hangar/core';
+import { healthOf, peerIds } from '@hangar/core';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { haptic } from '../../ui/haptics';
 import { useTourAnchor } from '../tour/TourAnchor';
 import { RADIUS, SPACE } from '../../theme/scale';
 import { HealthGlyph, type GlyphDims } from './StatusParts';
 import { bandsOf, healthTitle } from './format';
-import { useStatus } from './useStatus';
+import { usePeerStatus, useStatus } from './useStatus';
+import { mergedHealth, useRailItems } from './machines';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 // Carregado na primeira abertura: o painel (e o teclado do AnchoredPanel) só nasce quando alguém o pede.
@@ -43,7 +44,7 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const { theme } = useUnistyles();
   // Tela coberta (conversa por cima da inicial): o ícone solta a conexão.
   const covered = useContext(WorkingMarkPaused);
-  const { view, retry, serverId } = useStatus('icon', !covered);
+  const { view, retry, serverId, server, live } = useStatus('icon', !covered);
   const anchor = useTourAnchor(tour ? 'health-icon' : null);
   const [node, setNode] = useState<View | null>(null);
   // A mesma função em todo retrato: uma nova faria o React soltar e prender a peça a cada leitura.
@@ -55,10 +56,16 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
   const snap = view.kind === 'ok' ? view.snap : undefined;
   const health = snap ? healthOf(snap) : undefined;
   const down = view.kind === 'down';
+  // As outras máquinas: a cada 10 s com o painel aberto, a cada 25 s com ele fechado (abaixo dos 30 s em que a outra máquina para de produzir), só enquanto o ícone lê o daqui.
+  const machines = snap?.machines;
+  const ids = useMemo(() => peerIds(machines), [machines]);
+  const { peers, reload } = usePeerStatus(server, ids, { light: true, every: open ? 10_000 : 25_000, active: !covered && !!live && !!snap });
+  // Recalculado só com retrato novo, daqui ou de fora: o vencimento dos 90 s anda junto com as releituras.
+  const items = useRailItems(snap, peers);
   const bands = snap && !down ? bandsOf(snap) : null;
-  const glow = down ? 'bad' : health?.glow ?? null;
-  const badge = down ? '!' : health && health.bad > 0 ? String(health.bad) : null;
-  const state = down ? m.status_dot_down() : health ? healthTitle(health) : '';
+  // Com problema noutra máquina, o leitor de tela diz em qual.
+  const { badge, glow, where } = mergedHealth(health, items, down);
+  const state = down ? m.status_dot_down() : where || (health ? healthTitle(health) : '');
   return <>
     <Pressable
       ref={setRef}
@@ -77,7 +84,7 @@ export function HealthIcon({ tour = false, markColor, onNavigate }: { tour?: boo
       </HealthGlyph>
     </Pressable>
     {opened ? <Suspense fallback={null}>
-      <HealthPanel open={open} anchor={node} view={view} serverId={serverId} onRetry={retry} onClose={() => setOpen(false)} onNavigate={onNavigate} />
+      <HealthPanel open={open} anchor={node} view={view} serverId={serverId} items={items} onRetry={retry} onReload={reload} onClose={() => setOpen(false)} onNavigate={onNavigate} />
     </Suspense> : null}
   </>;
 }

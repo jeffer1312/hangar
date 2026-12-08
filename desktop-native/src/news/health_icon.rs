@@ -38,7 +38,7 @@ fn part(key: &str, count: u32, rss: f64, cpu: f64, phase: f64) -> Value {
 
 /// O retrato de amostra com a memória do PC em `pct`, lido pelo mesmo modelo do ícone e da página. O aviso segue os limiares
 /// do servidor (`host_memory_full`): aviso a partir de 85 %, sério a partir de 93 %.
-fn snapshot(pct: f64) -> Option<StatusSnapshot> {
+pub(super) fn snapshot(pct: f64) -> Option<StatusSnapshot> {
     let now = Utc::now();
     let used = TOTAL * pct / 100.;
     let rest = used - HANGAR - AGENTS;

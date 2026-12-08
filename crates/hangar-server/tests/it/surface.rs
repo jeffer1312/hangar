@@ -47,6 +47,7 @@ mod guest_loops;
 mod guest_push;
 mod install_root;
 mod integrations;
+mod jev_aux_proxy;
 mod jev_page;
 mod jev_startup;
 mod lifecycle_agents;

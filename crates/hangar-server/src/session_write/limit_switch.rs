@@ -15,6 +15,12 @@ use crate::runtime::gateway::{AuthHit,LimitHit,RuntimeRegistry};
 use crate::runtime::protocol::UsageLimit;
 use crate::session_open::{Account,AccountSource,AgentProvider,ChangeReason,SessionChange,SessionSpec};
 
+/// A recusa é do login da conta (refazer o login a resolve), não da conta suspensa ou fora da organização.
+pub(crate) fn login_refusal(code:&str) -> bool {
+    use crate::runtime::{claude_reopen::RELAUNCH_LOGIN_REFUSED,gateway::WAKE_LOGIN_NEEDED};
+    matches!(code,"authentication_failed" | "api_401" | WAKE_LOGIN_NEEDED | RELAUNCH_LOGIN_REFUSED)
+}
+
 /// O que fazer com a sessão que bateu o limite.
 #[derive(Debug,PartialEq)]
 pub enum Decision { Switch { path:String, label:String }, Stay(&'static str) }
@@ -764,7 +770,7 @@ impl Switcher {
         // Reabrir no Claude levaria a fila que a troca de agente segurou para outro destino. A conta fica gasta para as outras
         // sessões, salvo token velho na memória com login bom no disco, que a reabertura resolveria.
         if host.handoff_held(&hit.name) {
-            let recoverable = matches!(hit.code.as_str(),"authentication_failed" | "api_401") && host.logged_in(&current)
+            let recoverable = login_refusal(&hit.code) && host.logged_in(&current)
                 && self.retry_open(&hit.name,&current,now);
             if !recoverable { self.mark_refused(hit,&current_id,now); }
             return Some(Outcome::Stayed("limit_switch_handoff"));
@@ -785,7 +791,7 @@ impl Switcher {
 
     fn mark_refused(&self,hit:&AuthHit,current:&str,now:f64) {
         // Conta suspensa ou fora da organização não volta com login refeito nem com token renovado.
-        if matches!(hit.code.as_str(),"authentication_failed" | "api_401") {
+        if login_refusal(&hit.code) {
             self.spent.mark_login(current,now + LOGIN_SPENT_S,now);
         } else {
             self.spent.mark(current,now + LOGIN_SPENT_S,now);
@@ -1315,11 +1321,10 @@ impl Host for Native {
     }
     fn refresh_antigravity_quota_if_stale(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
-            let path = hangar_antigravity::Account::default()
-                .data_dir(&self.st.accounts.env.home)
-                .join(hangar_antigravity::quota::FILE);
-            if hangar_antigravity::usage::stale(&path, self.now()) {
-                self.st.accounts.refresh_agy_on_request(false).await;
+            // Só a conta padrão entra na troca: as outras não precisam de leitura nova.
+            let account = hangar_antigravity::Account::default();
+            if hangar_antigravity::usage::stale(&account.quota_path(&self.st.accounts.env.home), self.now()) {
+                self.st.accounts.refresh_agy_accounts(false, vec![account]).await;
             }
         })
     }
@@ -2214,6 +2219,22 @@ mod tests {
             assert_eq!(switcher.spent.is_spent("/a",1500.0),spent,"{code} login no disco={disk_login} recarga usada={retry_used}");
             assert_eq!(fake.log(),vec!["release"],"{code}: nada reabre");
             assert_eq!(fake.diary(),vec!["limit_switch_handoff"],"{code}");
+        }
+    }
+
+    /// O login acabado no acordar ou recusado na subida gasta a conta como login recusado: refeito o login, ela volta.
+    #[tokio::test]
+    async fn a_login_refused_at_wake_or_start_frees_the_account_with_the_next_login() {
+        for code in [crate::runtime::gateway::WAKE_LOGIN_NEEDED,crate::runtime::claude_reopen::RELAUNCH_LOGIN_REFUSED] {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().to_string_lossy().into_owned();
+            let fake = Fake::new(&dir,vec![quota(&dir,10.0)]);
+            fake.no_login.lock().unwrap().push(dir.clone());
+            let switcher = Switcher::default();
+            switcher.handle_auth(&fake,AuthHit { code:code.into(),..refused(&dir) }).await;
+            assert!(switcher.spent.is_spent(&dir,fake.now()),"{code}: gasta enquanto o login não volta");
+            std::fs::write(home.path().join(".credentials.json"),r#"{"claudeAiOauth":{"accessToken":"novo","refreshToken":"novo"}}"#).unwrap();
+            assert!(!switcher.spent.is_spent(&dir,fake.now()),"{code}: o login refeito libera a conta");
         }
     }
 

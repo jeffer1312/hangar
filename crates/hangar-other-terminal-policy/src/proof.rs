@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::composer::compact;
+use crate::composer::{compact, strip_agent_panel};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Proof { Present, Absent, Unreadable }
@@ -13,7 +13,6 @@ pub struct ComposerSnapshot { pub content: String, pub placeholders: BTreeSet<St
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[(Pasted text|Image) #(\d+)").unwrap());
 static PASTE_LINES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[Pasted text #\d+(?: \+(\d+) lines)?\]").unwrap());
 static LINE_BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\r\n|\r|\n").unwrap());
-static AGENT_ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?:❯\s+)?[●◯]\s+(\S+)").unwrap());
 // Dica de argumento que o Claude desenha depois de um comando com barra completo (`/clear │ [name]`,
 // `/compact <optional custom summarization instructions>`). Em alguns temas ela não vem esmaecida.
 // Sem `#`: anexo (`[Image #1]`) nunca passa por dica.
@@ -29,14 +28,8 @@ impl ComposerSnapshot {
     fn frame(screen: &str) -> Option<(Vec<&str>, usize, usize)> {
         let mut lines: Vec<_> = screen.split('\n').collect();
         while lines.last().is_some_and(|s| s.trim().is_empty()) { lines.pop(); }
-        // O painel de agentes ganha uma linha por subagente abaixo do rodapé: fora da conta da distância.
-        // Só corta com a linha `main` e um `◯`: bloco só de `●` é conversa, e opção `◯` sem `main` é diálogo.
-        let panel = lines.iter().rev().take_while(|s| AGENT_ROW.is_match(s)).count();
-        let rows = &lines[lines.len() - panel..];
-        if rows.iter().any(|s| s.contains('◯')) && rows.iter().any(|s| AGENT_ROW.captures(s).is_some_and(|c| &c[1] == "main")) {
-            lines.truncate(lines.len() - panel);
-            while lines.last().is_some_and(|s| s.trim().is_empty()) { lines.pop(); }
-        }
+        // O painel de agentes ganha uma linha por subagente (e `↓ N more` quando passa de 5) abaixo do rodapé.
+        strip_agent_panel(&mut lines);
         let rules: Vec<_> = lines.iter().enumerate().filter(|(_, s)| s.matches('─').count() >= 20).map(|(n, _)| n).collect();
         let bottom = *rules.last()?;
         let top = *rules.get(rules.len().checked_sub(2)?)?;

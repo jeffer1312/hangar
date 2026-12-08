@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as m from './paraglide/messages';
 import {
   RESERVED_HTTP_HEADERS,
+  agentMcpEditorDraft,
+  agentMcpSourcesSummary,
   answerIntegrationApproval,
+  canAddAgentMcpServer,
+  keepSameAgentMcpScan,
+  listAgentMcpServers,
   cancelIntegrationApproval,
   createIntegration,
   deleteIntegration,
@@ -24,6 +29,7 @@ import {
   startIntegrationOAuth,
   testIntegration,
   updateIntegration,
+  type AgentMcpServer,
   type IntegrationApprovalRequest,
   type IntegrationPreset,
   type IntegrationToolSummary,
@@ -447,5 +453,122 @@ describe('parsers e validadores compartilhados de integrações', () => {
     });
     expect(isValidIntegrationUrl('https://mcp.example.com/a b', { hasAuthOrHeaders: false })).toEqual({ valid: false });
     expect(isValidIntegrationUrl('https://mcp.example.com:0/mcp', { hasAuthOrHeaders: false })).toEqual({ valid: false });
+  });
+});
+
+const found = (extra: Partial<AgentMcpServer> = {}): AgentMcpServer => ({
+  name: 'rea',
+  suggested_id: 'rea',
+  transport: {
+    kind: 'local_stdio',
+    command: ['node', 'dist/server.js'],
+    cwd: '/opt/rea',
+    env: [
+      { name: 'REA_TOKEN', value: '', to_enter: true },
+      { name: 'HOME_DIR', value: '${HOME}', to_enter: false },
+    ],
+  },
+  dropped: [],
+  sources: [
+    { agent: 'codex', account: 'default', file: '~/.codex/config.toml' },
+    { agent: 'claude', account: 'default', file: '~/.claude.json' },
+    { agent: 'claude', account: 'default', file: '~/.claude.json', project: '/w/site' },
+    { agent: 'claude', account: 'jefferson', file: '~/.claude-jefferson/.claude.json' },
+  ],
+  ...extra,
+});
+
+const remote = (transport: Partial<Extract<NonNullable<AgentMcpServer['transport']>, { kind: 'remote_http' }>>) => found({
+  name: 'github',
+  suggested_id: 'github',
+  transport: { kind: 'remote_http', url: 'https://api.example.com/mcp', headers: [], oauth: false, ...transport },
+  sources: [{ agent: 'kimi', account: 'default', file: '~/.kimi-code/config.toml' }],
+});
+
+describe('MCPs achados nos agentes', () => {
+  it('listAgentMcpServers lê a rota dos agentes e não quebra com listas ausentes', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ servers: [found()], unreadable: [{ agent: 'pi', account: 'default', file: '~/.pi/agent/mcp.json', reason: 'invalid' }] })))
+      .mockResolvedValueOnce(new Response(JSON.stringify({})));
+    const scan = await listAgentMcpServers(server);
+    expect(fetchMock.mock.calls[0][0]).toBe('https://a.test/api/integrations/catalog/agents');
+    expect(fetchMock.mock.calls[0][1]?.method ?? 'GET').toBe('GET');
+    expect(scan.servers).toEqual([found()]);
+    expect(scan.unreadable).toHaveLength(1);
+    await expect(listAgentMcpServers(server)).resolves.toEqual({ servers: [], unreadable: [] });
+  });
+
+  it('origem resumida lista os agentes na ordem do produto e conta arquivos distintos', () => {
+    expect(agentMcpSourcesSummary(found())).toBe(`Claude, Codex · ${m.integrations_found_files({ n: 3 })}`);
+    expect(agentMcpSourcesSummary({ sources: [{ agent: 'omp', account: 'default', file: '~/.omp/mcp.json' }] })).toBe('OMP');
+  });
+
+  it('local: comando, pasta e variáveis; a chave a digitar de novo chega vazia', () => {
+    const draft = agentMcpEditorDraft(found({
+      dropped: ['timeout', 'startup_timeout_sec'],
+      transport: {
+        kind: 'local_stdio',
+        command: ['node', 'dist/server.js'],
+        env: [{ name: 'REA_TOKEN', value: 'vazou', to_enter: true }, { name: 'HOME_DIR', value: '${HOME}', to_enter: false }],
+      },
+    }));
+    expect(draft).toMatchObject({
+      id: 'rea',
+      name: 'rea',
+      transport: 'local_stdio',
+      command: ['node', 'dist/server.js'],
+      cwd: '',
+      auth: 'none',
+      bearer: null,
+      oauthAgain: false,
+      values: [{ name: 'REA_TOKEN', value: '', to_enter: true }, { name: 'HOME_DIR', value: '${HOME}', to_enter: false }],
+      from: m.integrations_found_from_note({ from: agentMcpSourcesSummary(found()) }),
+      dropped: m.integrations_found_dropped({ settings: 'timeout, startup_timeout_sec' }),
+    });
+    expect(agentMcpEditorDraft(found())?.cwd).toBe('/opt/rea');
+    expect(agentMcpEditorDraft(found())?.dropped).toBe('');
+  });
+
+  it('remota: token vence client ID, client ID vence OAuth automático, e sem nada fica sem autenticação', () => {
+    const bearer = agentMcpEditorDraft(remote({
+      bearer: { name: 'Authorization', value: '${GITHUB_TOKEN}', to_enter: false },
+      oauth_client_id: 'cid',
+      oauth: true,
+      headers: [{ name: 'X-Team', value: 'core', to_enter: false }, { name: 'X-Key', value: '', to_enter: true }],
+    }));
+    expect(bearer).toMatchObject({
+      transport: 'remote_http',
+      url: 'https://api.example.com/mcp',
+      auth: 'bearer',
+      bearer: { value: '${GITHUB_TOKEN}', to_enter: false },
+      oauthAgain: false,
+      values: [{ name: 'X-Team', value: 'core', to_enter: false }, { name: 'X-Key', value: '', to_enter: true }],
+    });
+    expect(agentMcpEditorDraft(remote({ bearer: { name: 'Authorization', value: '', to_enter: true } }))?.bearer)
+      .toEqual({ name: 'Authorization', value: '', to_enter: true });
+    expect(agentMcpEditorDraft(remote({ oauth_client_id: 'cid', oauth: true }))).toMatchObject({ auth: 'oauth_manual_client', clientId: 'cid', oauthAgain: false });
+    expect(agentMcpEditorDraft(remote({ oauth: true }))).toMatchObject({ auth: 'oauth_dcr', clientId: '', oauthAgain: true });
+    expect(agentMcpEditorDraft(remote({}))).toMatchObject({ auth: 'none', oauthAgain: false });
+  });
+
+  it('não suportado ou já adicionado não vai ao formulário', () => {
+    const sse = found({ transport: undefined, unsupported: 'sse' });
+    expect(agentMcpEditorDraft(sse)).toBeNull();
+    expect(canAddAgentMcpServer(sse)).toBe(false);
+    expect(canAddAgentMcpServer(found({ added_as: 'rea' }))).toBe(false);
+    expect(canAddAgentMcpServer(found())).toBe(true);
+  });
+
+  it('releitura igual devolve o mesmo objeto; só o servidor que mudou é trocado', () => {
+    const a = found();
+    const b = remote({});
+    const prev = { servers: [a, b], unreadable: [] };
+    expect(keepSameAgentMcpScan(prev, { servers: [found(), remote({})], unreadable: [] })).toBe(prev);
+    const next = keepSameAgentMcpScan(prev, { servers: [found(), { ...remote({}), added_as: 'github' }], unreadable: [] });
+    expect(next).not.toBe(prev);
+    expect(next.servers[0]).toBe(a);
+    expect(next.servers[1]).not.toBe(b);
+    expect(next.unreadable).toBe(prev.unreadable);
+    expect(keepSameAgentMcpScan(null, prev)).toBe(prev);
   });
 });

@@ -15,7 +15,6 @@ use hangar_server::routes::{AppState, router};
 use serde_json::{Value, json};
 
 const PYTHON_CATALOG: &str = include_str!("fixtures/mcp_catalog_python.json");
-const PYTHON_INSTRUCTIONS: &str = "Hangar: sessões vizinhas e o navegador embutido desta sessão. Mostrar algo que você montou ao usuário (desenho, mock de tela, comparação, gráfico, tabela, diagrama): html_render, sem esperar pedido; imagem por caminho só para print real de tela. Ver ou testar uma página: browser_open e depois browser (um verbo) ou browser_batch (vários já conhecidos); tela desconhecida com várias ações: browser_goal, quando a sessão tem o Jev. Falar com outra sessão: sessions, send, group, pair; abrir ou fechar: new_session, close_session.";
 
 struct Scene { addr: SocketAddr, home: PathBuf, sink: crate::sink::Sink, state: Arc<AppState>, _dir: tempfile::TempDir }
 
@@ -95,6 +94,7 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
     state.chromium = || None;
     state.mission = Arc::new(hangar_mission::Store::new(root.join("mission")));
     state.origins_home = home.clone();
+    state.hangar_dir = home.join(".hangar");
     // Sem isto o WhatsApp nasceria na pasta pessoal de quem roda o teste e falaria com o serviço de verdade.
     assert!(state.whatsapp.set(hangar_whatsapp::WhatsApp::new(&home)).is_ok());
     // Os convidados com login da cena, nunca o `guests.json` de quem roda o teste.
@@ -112,12 +112,15 @@ async fn scene_tuned(groups: bool, peers: Option<hangar_server::groups::peers::P
     } else {
         state.share = None;
     }
-    if let Some(peers) = peers { state.peers = Arc::new(peers); }
+    state.peers = Arc::new(peers.unwrap_or_else(|| hangar_server::groups::peers::PeerClient::new(
+        hangar_server::groups::peers::PeerBook::new(Some(root.join("peers.json")))
+    )));
     if groups {
         use hangar_server::groups::{orq::OrqVault, service::GroupService, store::PairDir};
         let pair = PairDir::new(home.join(".claude/.hangar-pair"), root.join("arquivo"));
         state.groups = Some(Arc::new(GroupService::new(pair, Arc::new(OrqVault::from_state(&state)), if server.is_empty() {"casa"} else {server}.into())));
     }
+    pinned_open(&mut state);
     tune(&mut state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -148,9 +151,9 @@ impl Mcp {
         };
         let init = mcp.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "teste", "version": "0"}})).await;
-        // Tools que nasceram depois do Python entram no fim do texto dele.
         let instructions = init["result"]["instructions"].as_str().unwrap_or_default().to_owned();
-        assert!(instructions.starts_with(PYTHON_INSTRUCTIONS.trim_end_matches('.')), "{init}");
+        assert!(instructions.starts_with("Hangar:"), "{init}");
+        assert!(instructions.contains("hangar_help"), "{init}");
         mcp.instructions = instructions;
         let accepted = mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
         assert_eq!(accepted.status(), 202);
@@ -244,24 +247,33 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
     let names = |tools: &[Value]| tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let known = names(&python);
     let all = names(listed.as_array().unwrap());
-    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission"] {
+    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "machines", "hangar_help"] {
         assert!(all.iter().any(|n| n == tool), "falta {tool} no catálogo");
     }
-    for tool in ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
-        assert!(!all.iter().any(|n| n == tool), "{tool} não deveria aparecer sem WhatsApp instalado");
+    for tool in [
+        "whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft",
+        "org_members", "org_pair_request", "webhooks",
+        "continue_on_machine", "remote_read", "remote_list", "remote_status",
+    ] {
+        assert!(!all.iter().any(|n| n == tool), "{tool} não deveria aparecer sem recurso habilitado");
     }
     let listed: Vec<Value> = listed.as_array().unwrap().iter()
         .filter(|t| t["name"].as_str().is_some_and(|n| known.iter().any(|k| k == n))).cloned().collect();
     assert_eq!(names(&listed), names(&python), "as 14 tools do Python, na mesma ordem");
     for (rust, python) in listed.iter().zip(&python) {
-        // O texto destas mudou depois do Python (grupo entre máquinas; alvos e esperas do navegador; filhas que
-        // ficam ao fechar o pai; pergunta sobre a página em outra chamada); os parâmetros continuam os do Python.
-        if matches!(python["name"].as_str(), Some("sessions" | "group" | "pair" | "close_session" | "browser" | "browser_open" | "html_render")) {
-            assert_eq!((&rust["inputSchema"], &rust["outputSchema"]), (&python["inputSchema"], &python["outputSchema"]), "{}", python["name"]);
+        let name = python["name"].as_str().unwrap();
+        let desc = rust["description"].as_str().unwrap_or_default();
+        assert!(!desc.is_empty() && desc.chars().count() <= 500, "{name}: descrição enxuta esperada, mas tem {} chars", desc.chars().count());
+        // `sessions` ganhou filtros opcionais `all_machines` e `machine` para listar a frota do dono.
+        if name == "sessions" {
+            assert_eq!(rust["outputSchema"], python["outputSchema"]);
+            assert_eq!(rust["inputSchema"]["required"], python["inputSchema"]["required"]);
+            assert!(rust["inputSchema"]["properties"]["all_machines"].is_object(), "falta all_machines em sessions");
+            assert!(rust["inputSchema"]["properties"]["machine"].is_object(), "falta machine em sessions");
             continue;
         }
-        // `permitir_risco` e a frase da trava de risco vieram depois do Python; os outros parâmetros são os dele.
-        if python["name"] == "browser_goal" {
+        // `permitir_risco` veio depois do Python; os outros parâmetros seguem o contrato original.
+        if name == "browser_goal" {
             assert_eq!(rust["outputSchema"], python["outputSchema"]);
             assert_eq!(rust["inputSchema"]["required"], python["inputSchema"]["required"]);
             for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
@@ -270,15 +282,10 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             assert!(rust["inputSchema"]["properties"]["permitir_risco"].is_object(), "falta permitir_risco no browser_goal");
             continue;
         }
-        if python["name"] != "new_session" {
-            assert_eq!(rust, python, "{} igual ao Python", python["name"]);
+        if name != "new_session" {
+            assert_eq!((&rust["inputSchema"], &rust["outputSchema"]), (&python["inputSchema"], &python["outputSchema"]), "{name} mantém schema do Python");
             continue;
         }
-        // A herança do modo mudou depois do Python (o padrão salvo vem antes): só a abertura do texto segue igual.
-        let (rust_text, python_text) = (rust["description"].as_str().unwrap(), python["description"].as_str().unwrap());
-        // "nesta máquina" saiu com o `servidor::nome`.
-        assert!(rust_text.starts_with(python_text.replacen(" nesta máquina", "", 1).split(" O que for omitido").next().unwrap()), "{rust_text}");
-        assert!(rust_text.contains("padrão salvo no servidor"), "{rust_text}");
         assert_eq!(rust["outputSchema"], python["outputSchema"]);
         assert_eq!(rust["inputSchema"]["required"], python["inputSchema"]["required"]);
         for (key, schema) in python["inputSchema"]["properties"].as_object().unwrap() {
@@ -288,6 +295,67 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
             assert!(rust["inputSchema"]["properties"][key].is_object(), "o pedido de abertura inteiro: falta {key}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn hangar_help_and_connect_and_peers_filters_work_end_to_end() {
+    let s = scene_tuned(false, None, false, "esta", Share::Absent, isolated_accounts).await;
+    std::fs::create_dir_all(s.home.join(".hangar/current/skills")).unwrap();
+    let mut off = Mcp::open(s.addr, &[]).await;
+    // Sem Connect nem peers: instruções e tools/list omitem os grupos inativos.
+    assert!(!off.instructions.contains("org_members") && !off.instructions.contains("webhooks"));
+    assert!(!off.instructions.contains("continue_on_machine") && !off.instructions.contains("remote_read"));
+
+    // `hangar_help` lista tópicos sem argumento e devolve o guia completo sob demanda (por tópico ou nome de tool).
+    let idx = first_text(&off.call("hangar_help", json!({})).await);
+    assert!(idx.contains("new_session") && idx.contains("html_render") && idx.contains("browser"), "{idx}");
+    let doc_new = first_text(&off.call("hangar_help", json!({"topic": "new_session"})).await);
+    assert!(doc_new.contains("95%") && doc_new.contains("placement_ask"), "{doc_new}");
+    let doc_html = first_text(&off.call("hangar_help", json!({"topic": "html_render"})).await);
+    assert!(doc_html.contains("--foreground") && doc_html.contains("own_theme"), "{doc_html}");
+    let doc_by_tool = first_text(&off.call("hangar_help", json!({"topic": "vault_file"})).await);
+    assert!(doc_by_tool.contains("0600"), "{doc_by_tool}");
+
+    let fetch_catalog = || async {
+        let resp = client().get(format!("http://{}/api/resource-catalog", s.addr))
+            .bearer_auth(OWNER).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        resp.json::<Value>().await.unwrap()
+    };
+    let cat_off = fetch_catalog().await;
+    let find_tool = |cat: &Value, name: &str| {
+        cat["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).cloned().unwrap()
+    };
+    assert_eq!(find_tool(&cat_off, "org_members")["inactive_reason"], "connect_not_linked");
+    assert_eq!(find_tool(&cat_off, "continue_on_machine")["inactive_reason"], "no_peers_configured");
+    assert!(find_tool(&cat_off, "new_session")["load"].as_u64().is_some_and(|n| n > 0));
+    assert!(find_tool(&cat_off, "hangar_help")["load"].is_null());
+
+    // `peers.json` contendo apenas o próprio `server_id` ("esta") continua sem peers remotos ativos.
+    let peers_path = s._dir.path().join("peers.json");
+    write_json(&peers_path, json!({"esta": {"base_url": "http://127.0.0.1:9998", "token": "tok"}}));
+    let cat_self_only = fetch_catalog().await;
+    assert_eq!(find_tool(&cat_self_only, "continue_on_machine")["inactive_reason"], "no_peers_configured");
+
+    // Ativando Connect (`connect.json`) e um peer remoto em `peers.json`, os respectivos grupos aparecem no `tools/list` e nas instruções.
+    write_json(&s.home.join(".hangar/connect/connect.json"), json!({"host": "teste.hangar.dev.br"}));
+    write_json(&peers_path, json!({
+        "esta": {"base_url": "http://127.0.0.1:9998", "token": "tok"},
+        "ws2": {"base_url": "http://127.0.0.1:9999", "token": "tok"}
+    }));
+
+    let mut on = Mcp::open(s.addr, &[]).await;
+    assert!(on.instructions.contains("org_members") && on.instructions.contains("webhooks"), "{}", on.instructions);
+    assert!(on.instructions.contains("continue_on_machine") && on.instructions.contains("remote_read"), "{}", on.instructions);
+    let listed_on = on.request("tools/list", json!({})).await["result"]["tools"].clone();
+    let names_on: Vec<&str> = listed_on.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in ["org_members", "org_pair_request", "webhooks", "continue_on_machine", "remote_read", "remote_list", "remote_status"] {
+        assert!(names_on.contains(&tool), "falta {tool} com Connect e peers ativos");
+    }
+
+    let cat_on = fetch_catalog().await;
+    assert!(find_tool(&cat_on, "org_members")["inactive_reason"].is_null());
+    assert!(find_tool(&cat_on, "continue_on_machine")["inactive_reason"].is_null());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -369,7 +437,7 @@ async fn sessions_marks_the_caller() {
     let rows = result["structuredContent"]["result"].as_array().unwrap().clone();
     let mine: Vec<_> = rows.iter().filter(|r| r["voce"] == true).map(|r| r["name"].clone()).collect();
     assert_eq!(mine, [json!("s0")]);
-    assert!(rows.iter().all(|r| r.as_object().unwrap().keys().eq(["name", "state", "cwd", "provider", "headless", "voce", "grupo",
+    assert!(rows.iter().all(|r| r.as_object().unwrap().keys().eq(["name", "target", "state", "cwd", "provider", "headless", "voce", "grupo",
         "membros", "dona", "linked_by", "question", "orphaned_from"])), "membros com `servidor::sessao`, a máquina dona do grupo, quem abriu a filha, a pergunta dela e o pai que ela perdeu");
     assert_eq!(result["content"].as_array().unwrap().len(), rows.len(), "um bloco de texto por sessão, como o SDK do Python");
     let mut nobody = Mcp::open(s.addr, &[]).await;
@@ -440,10 +508,12 @@ async fn a_login_guest_session_acts_as_the_guest() {
     assert!(failed(&inside) && first_text(&inside).contains("não existe"), "abre como ela, dentro da pasta: {inside}");
     for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "scheduled_tasks", "browser_open", "browser",
         "browser_batch", "browser_goal", "browser_check", "visual_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
-        "whatsapp_draft", "mission", "session_description", "theme", "continue_on_machine"] {
+        "whatsapp_draft", "mission", "session_description", "theme", "continue_on_machine", "machines"] {
         let result = mcp.call(tool, json!({})).await;
         assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{tool}: {result}");
     }
+    let remote_sessions = mcp.call("sessions", json!({"all_machines": true})).await;
+    assert!(failed(&remote_sessions) && first_text(&remote_sessions).starts_with("erro_fora_do_convidado"), "convidado não lista peers: {remote_sessions}");
     // `beta` não tem transcript nesta cena: a recusa que importa é não ser a do convidado.
     let page = mcp.call("html_render", json!({"title": "t", "html": "<p>oi</p>"})).await;
     assert!(!first_text(&page).starts_with("erro_fora_do_convidado"), "a página da própria conversa continua: {page}");
@@ -1878,7 +1948,29 @@ async fn placement_reserves_the_folder_only_after_the_other_machine_opens() {
 fn isolated_accounts(state: &mut AppState) {
     use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
     let home = state.origins_home.display().to_string();
+    state.hangar_dir = state.origins_home.join(".hangar");
     state.accounts = AccountService::new(AccountEnvironment::from_map([("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
+    state.search = hangar_server::search::Index::for_accounts(
+        state.accounts.clone(),
+        &state.hangar_dir.join("search"),
+        Arc::new(|_, _| {}),
+        Default::default(),
+    );
+}
+
+/// A abertura de sessão na pasta pessoal da cena e num multiplexador falso, nunca no tmux de quem roda o teste.
+fn pinned_open(state: &mut AppState) {
+    use hangar_server::accounts::environment::AccountEnvironment;
+    use hangar_server::session_open::{server::TerminalEnvCache, terminal::TerminalEnv};
+    let home = state.origins_home.clone();
+    let tmux = home.join("tmux-fake");
+    std::fs::create_dir_all(&home).unwrap();
+    crate::write_executable(&tmux, "#!/bin/sh\ncase \"$1\" in has-session|list-panes|list-sessions) echo \"no server running on /tmp/fake\" >&2; exit 1;; esac\nexit 0\n");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let env = AccountEnvironment::from_map([("HOME".into(), home.display().to_string()), ("USERPROFILE".into(), home.display().to_string()), ("PATH".into(), path)].into());
+    let terminal = TerminalEnv { windows: false, program: tmux.display().to_string(), display: Vec::new(), server_config_dir: None,
+        default_config_dir: home.join(".claude"), birth: Duration::ZERO };
+    state.terminal_env = Arc::new(TerminalEnvCache::pinned(env, terminal));
 }
 
 /// A sugestão da tela escolhe sem abrir: a pasta pessoal fica nesta máquina pela carga, e a pasta sem git, por
@@ -1906,4 +1998,1149 @@ async fn placement_suggest_chooses_without_opening() {
     assert_eq!(bad.status(), 422);
     let anonymous = client().post(&url).json(&json!({"cwd": "/tmp"})).send().await.unwrap();
     assert!(matches!(anonymous.status().as_u16(), 401 | 403), "só o dono: {}", anonymous.status());
+}
+
+/// Frota no MCP (#812): `machines` lista peers + repos + perfil, `sessions` agrega todas as máquinas
+/// online com `target`/`description`/`branch`, `who_am_i` devolve identidade/frota só ao dono, e apelidos
+/// humanos (`"workstation 2"`) resolvem para o peer em `sessions`, `send` e `new_session`.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_machines_sessions_and_alias_resolution() {
+    use axum::routing::{get, post};
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+
+    let received_inputs: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+    let received_opens: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let inputs_ref = received_inputs.clone();
+    let opens_ref = received_opens.clone();
+
+    let peer_app = axum::Router::new()
+        .route("/api/placement/facts", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                "server_id": "workstation-02",
+                "version": "1.0.0",
+                "capable": true,
+                "mem_total": 17179869184u64,
+                "mem_available": 8589934592u64,
+                "working": 1,
+                "open": 2,
+                "cpu_pct": 12.5,
+                "repos": [{"project": "git:github.com/acme/acme-api", "root": "C:\\Projects\\acme-api"}],
+                "clone_dir": "C:\\Projects",
+                "os": "windows",
+                "arch": "x86_64",
+                "profile": {"label": "Workstation 2", "aliases": ["pc trabalho"], "notes": "Windows build server com GPU"},
+                "services": [{"name": "api-svc", "cwd": "C:\\Projects\\api-svc", "port": 8116}],
+                "providers": ["claude", "codex"],
+                "capabilities": {"desktop": true, "whatsapp": false, "vault_owner": false}
+            }))
+        }))
+        .route("/api/sessions", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {
+                    "name": "task-101",
+                    "state": "idle",
+                    "cwd": "C:\\Projects\\acme-api",
+                    "branch": "feat/task-101",
+                    "description": "Ajuste tela api",
+                    "provider": "claude",
+                    "headless": true
+                }
+            ]))
+        }).post(move |raw: String| {
+            let opens_ref = opens_ref.clone();
+            async move {
+                let body: Value = serde_json::from_str(&raw).unwrap();
+                opens_ref.lock().unwrap().push(body.clone());
+                hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                    "name": body["name"],
+                    "cwd": body["cwd"],
+                    "provider": "claude",
+                    "headless": true
+                }))
+            }
+        }))
+        .route("/api/sessions/{name}/input", post(move |axum::extract::Path(name): axum::extract::Path<String>, raw: String| {
+            let inputs_ref = inputs_ref.clone();
+            async move {
+                let body: Value = serde_json::from_str(&raw).unwrap();
+                inputs_ref.lock().unwrap().push((name, body));
+                hangar_core::http::json_response(axum::http::StatusCode::OK, json!({"ok": true}))
+            }
+        }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let peers_file = dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-workstation"}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Absent, isolated_accounts).await;
+
+    // 1. Perfil local: GET vazio -> PUT -> GET persistido.
+    let profile_url = format!("http://{}/api/machine/profile", s.addr);
+    let initial = client().get(&profile_url).bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(initial.status(), 200);
+    let put = client().put(&profile_url).bearer_auth(OWNER)
+        .json(&json!({"label": "Notebook principal", "aliases": ["note"], "notes": "Linux dev"}))
+        .send().await.unwrap();
+    assert_eq!(put.status(), 200);
+    let saved: Value = put.json().await.unwrap();
+    assert_eq!(saved["label"], "Notebook principal");
+
+    // 2. GET /api/fleet retorna local + workstation-02 com perfil, repos e serviços.
+    let fleet_resp = client().get(format!("http://{}/api/fleet?refresh=1", s.addr))
+        .bearer_auth(OWNER).send().await.unwrap();
+    assert_eq!(fleet_resp.status(), 200);
+    let fleet_body: Value = fleet_resp.json().await.unwrap();
+    assert_eq!(fleet_body["machines"].as_array().unwrap().len(), 2, "{fleet_body}");
+
+    // 3. MCP `machines` + filtro por repo e apelido.
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    let all_machines = mcp.call("machines", json!({"refresh": true})).await;
+    assert!(!failed(&all_machines), "{all_machines}");
+    let sc = &all_machines["structuredContent"];
+    assert_eq!(sc["total"], 2, "{sc}");
+    let filtered = mcp.call("machines", json!({"query": "acme-api"})).await;
+    let found = filtered["structuredContent"]["machines"].as_array().unwrap();
+    assert_eq!(found.len(), 1, "{filtered}");
+    assert_eq!(found[0]["id"], "workstation-02");
+    assert_eq!(found[0]["os"], "windows");
+
+    // 4. MCP `who_am_i` traz server_id, os, label e resumo da frota para o dono.
+    let me = mcp.call("who_am_i", json!({})).await;
+    assert!(!failed(&me), "{me}");
+    let me_sc = &me["structuredContent"];
+    assert_eq!(me_sc["server_id"], "laptop-main");
+    assert_eq!(me_sc["label"], "Notebook principal");
+    assert!(me_sc["fleet"].as_str().unwrap_or_default().contains("workstation-02"), "{me_sc}");
+
+    // 5. MCP `sessions`: padrão traz local + remoto com target/server/description/branch; filtros funcionam.
+    let all_sessions = mcp.call("sessions", json!({})).await;
+    assert!(!failed(&all_sessions), "{all_sessions}");
+    let rows = all_sessions["structuredContent"]["result"].as_array().unwrap();
+    let remote = rows.iter().find(|r| r["target"] == "workstation-02::task-101").expect("sessão remota na lista");
+    assert_eq!(remote["server"], "workstation-02");
+    assert_eq!(remote["description"], "Ajuste tela api");
+    assert_eq!(remote["branch"], "feat/task-101");
+    assert!(rows.iter().any(|r| r["name"] == "s0" && r["voce"] == true), "{rows:?}");
+
+    let local_only = mcp.call("sessions", json!({"all_machines": false})).await;
+    let local_rows = local_only["structuredContent"]["result"].as_array().unwrap();
+    assert!(local_rows.iter().all(|r| r["server"] != "workstation-02"), "{local_rows:?}");
+
+    let by_alias = mcp.call("sessions", json!({"machine": "workstation 2"})).await;
+    assert!(!failed(&by_alias), "{by_alias}");
+    let alias_rows = by_alias["structuredContent"]["result"].as_array().unwrap();
+    assert_eq!(alias_rows.len(), 1);
+    assert_eq!(alias_rows[0]["target"], "workstation-02::task-101");
+
+    // 6. MCP `send` resolve apelido `"workstation 2::task-101"` -> `workstation-02`.
+    let sent = mcp.call("send", json!({"alvo": "workstation 2::task-101", "texto": "confere o build"})).await;
+    assert!(!failed(&sent), "{sent}");
+    let delivered = received_inputs.lock().unwrap().clone();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].0, "task-101");
+    assert!(delivered[0].1["text"].as_str().unwrap().contains("laptop-main::s0"));
+
+    // 7. MCP `new_session` com apelido `"workstation 2::nova"` e `cwd: "acme-api"` traduz para `C:\Projects\acme-api`.
+    let opened = mcp.call("new_session", json!({"nome": "workstation 2::nova", "cwd": "acme-api"})).await;
+    assert!(!failed(&opened), "{opened}");
+    let opens = received_opens.lock().unwrap().clone();
+    assert_eq!(opens.len(), 1, "{opens:?}");
+    assert_eq!(opens[0]["cwd"], "C:\\Projects\\acme-api");
+    assert_eq!(opens[0]["name"], "nova");
+
+    // 8. MCP `new_session` via `machine: "workstation 2"` + `cwd: "acme-api"` (caminho placement/suggest)
+    // resolve o repositório no destino sem corromper o caminho Windows no host Linux.
+    let placed = mcp.call("new_session", json!({"nome": "filha-win", "machine": "workstation 2", "cwd": "acme-api"})).await;
+    assert!(!failed(&placed), "{placed}");
+    let opens = received_opens.lock().unwrap().clone();
+    assert_eq!(opens.len(), 2, "{opens:?}");
+    assert_eq!(opens[1]["name"], "filha-win");
+    assert_eq!(opens[1]["cwd"], "C:\\Projects\\acme-api");
+    assert_eq!(opens[1]["machine"], "workstation-02");
+    assert_eq!(opens[1]["placed"], true);
+
+    // Repositório curto inexistente no destino recusa claramente com `placement_repo_not_found`.
+    let missing_repo = mcp.call("new_session", json!({"nome": "filha-sumida", "machine": "workstation 2", "cwd": "repo-que-nao-existe"})).await;
+    assert!(failed(&missing_repo), "{missing_repo}");
+    assert!(first_text(&missing_repo).contains("placement_repo_not_found"), "{missing_repo}");
+
+    // 9. Apelido local em `send` (`note::s0`) cai no roteamento local e aciona a recusa de self_target.
+    let self_alias = mcp.call("send", json!({"alvo": "note::s0", "texto": "oi"})).await;
+    assert!(failed(&self_alias), "{self_alias}");
+    assert!(first_text(&self_alias).contains("é esta sessão"), "{self_alias}");
+}
+
+/// Sessão compartilhada (convite ativo) nunca vê a frota do dono em `machines`, `who_am_i` ou `sessions`.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_mcp_tools_enforce_shared_session_guard() {
+    use axum::routing::get;
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+
+    let peer_app = axum::Router::new()
+        .route("/api/placement/facts", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                "server_id": "workstation-02",
+                "version": "1.0.0",
+                "capable": true,
+                "mem_total": 16_000_000_000u64,
+                "mem_available": 8_000_000_000u64,
+                "working": 0,
+                "open": 1,
+                "repos": [],
+                "os": "windows"
+            }))
+        }))
+        .route("/api/sessions", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {"name": "privada-remota", "state": "idle", "cwd": "C:\\Work", "provider": "claude", "headless": true}
+            ]))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let peers_file = dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-ws"}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, isolated_accounts).await;
+    let _ = s.state.fleet.refresh(&s.state).await;
+
+    // Compartilha `s0` com um convite ativo.
+    s.state.share.as_ref().unwrap().store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
+
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+
+    // 1. `machines` recusa com `fleet_shared_session`.
+    let m = mcp.call("machines", json!({})).await;
+    assert!(failed(&m) && first_text(&m).starts_with("fleet_shared_session:"), "{m}");
+
+    // 2. `who_am_i` omite `server_id`, `os`, `arch`, `label`, `notes` e `fleet`.
+    let w = mcp.call("who_am_i", json!({})).await;
+    assert!(!failed(&w), "{w}");
+    let wsc = &w["structuredContent"];
+    assert_eq!(wsc["name"], "s0");
+    assert!(wsc.get("server_id").is_none() && wsc.get("fleet").is_none() && wsc.get("os").is_none(), "{wsc}");
+
+    // 3. `sessions()` sem argumentos devolve só as sessões locais (sem `workstation-02`).
+    let def = mcp.call("sessions", json!({})).await;
+    assert!(!failed(&def), "{def}");
+    let rows = def["structuredContent"]["result"].as_array().unwrap();
+    assert!(rows.iter().all(|r| r["server"] != "workstation-02"), "sessão compartilhada não pode listar peers: {rows:?}");
+
+    // 4. `sessions(all_machines: true)` e `sessions(machine: "workstation-02")` recusam.
+    let all = mcp.call("sessions", json!({"all_machines": true})).await;
+    assert!(failed(&all) && first_text(&all).starts_with("fleet_shared_session:"), "{all}");
+    let rem = mcp.call("sessions", json!({"machine": "workstation-02"})).await;
+    assert!(failed(&rem) && first_text(&rem).starts_with("fleet_shared_session:"), "{rem}");
+}
+
+/// Com `CP_SERVER_ID` vazio, `new_session(machine: "local")` nunca degrada para `"auto"`.
+#[tokio::test(flavor = "multi_thread")]
+async fn new_session_machine_local_stays_local_when_server_id_is_empty() {
+    let s = scene_tuned(true, None, false, "", Share::Absent, isolated_accounts).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    // Sem `placement`, `POST /api/sessions` com `machine: "local"` passa direto pelo `choose_step` -> `Step::Here(None)`
+    // e não devolve bloco `placement` (o que ocorreria se tivesse degradado para `"auto"`).
+    let res = mcp.call("new_session", json!({"nome": "local-test", "machine": "local", "provider": "claude", "cwd": s.home.to_string_lossy()})).await;
+    assert!(!failed(&res), "a abertura precisa nascer para a resposta dizer onde: {res}");
+    let sc = &res["structuredContent"];
+    assert!(sc.get("placement").is_none(), "machine: local nunca deve virar auto: {res}");
+    let specs = std::fs::read_dir(s.home.join(".hangar/session-specs")).expect("o registro da abertura fica na pasta da cena");
+    assert!(specs.flatten().any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("\"local-test\""))), "{res}");
+}
+
+/// `fleet_search` agrega buscas entre máquinas online e frota, `session_read` lê sessões vivas
+/// (via `/peek`, sem acordar) e arquivadas (local e remota, com apelido), respeitando guarda de compartilhamento.
+#[tokio::test(flavor = "multi_thread")]
+async fn fleet_search_and_session_read_work_across_machines_and_enforce_guards() {
+    use axum::routing::get;
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+
+    let saw_peek_query = Arc::new(Mutex::new((None::<String>, None::<String>)));
+    let peek_query_ref = saw_peek_query.clone();
+    let history_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let history_called_ref = history_called.clone();
+
+    let peer_app = axum::Router::new()
+        .route("/api/placement/facts", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                "server_id": "workstation-02",
+                "version": "1.0.0",
+                "capable": true,
+                "mem_total": 16_000_000_000u64,
+                "mem_available": 8_000_000_000u64,
+                "working": 0,
+                "open": 1,
+                "repos": [{"project": "git:github.com/acme/acme-api", "root": "C:\\Projects\\acme-api"}],
+                "os": "windows",
+                "profile": {"label": "Workstation 2", "aliases": ["pc trabalho"], "notes": "Build server"}
+            }))
+        }))
+        .route("/api/search", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {
+                    "project": "p-win",
+                    "session_id": "sid-live-1",
+                    "session_name": "task-101",
+                    "cwd": "C:\\Projects\\acme-api",
+                    "line": "corrigido timeout do acme-api",
+                    "mtime": 2000.0,
+                    "live": true,
+                    "role": "assistant",
+                    "provider": "claude",
+                    "whole": true
+                },
+                {
+                    "project": "p-win",
+                    "session_id": "sid-old-1",
+                    "session_name": null,
+                    "name": "antiga-win",
+                    "cwd": "C:\\Projects\\acme-api",
+                    "line": "configuração antiga do acme-api",
+                    "mtime": 1500.0,
+                    "live": false,
+                    "role": "user",
+                    "provider": "claude",
+                    "whole": true
+                }
+            ]))
+        }))
+        .route("/api/sessions", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {
+                    "name": "task-101",
+                    "state": "idle",
+                    "cwd": "C:\\Projects\\acme-api",
+                    "branch": "feat/task-101",
+                    "description": "Ajuste API",
+                    "provider": "claude",
+                    "headless": true
+                }
+            ]))
+        }))
+        .route("/api/sessions/{name}/peek", get(move |axum::extract::Path(name): axum::extract::Path<String>, req: axum::extract::Request| {
+            let peek_query_ref = peek_query_ref.clone();
+            async move {
+                let pairs: Vec<(String, String)> = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                    .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                    .collect();
+                let tail = pairs.iter().find_map(|(k, v)| (k == "tail").then(|| v.clone()));
+                let max_chars = pairs.iter().find_map(|(k, v)| (k == "max_chars").then(|| v.clone()));
+                *peek_query_ref.lock().unwrap() = (tail, max_chars);
+                if name == "task-101" {
+                    hangar_core::http::json_response(axum::http::StatusCode::OK, json!({
+                        "events": [
+                            {"kind": "user_msg", "id": "u1", "text": "verifica o timeout", "ts": 100.0},
+                            {"kind": "assistant_msg", "id": "a1", "text": "timeout ajustado para 30s", "ts": 102.0}
+                        ],
+                        "total_messages": 5,
+                        "has_more": true,
+                        "truncated": true
+                    }))
+                } else {
+                    hangar_core::http::json_response(axum::http::StatusCode::NOT_FOUND, json!({"detail": {"code": "erro_sessao_inexistente", "msg": "not found"}}))
+                }
+            }
+        }))
+        .route("/api/sessions/{name}/history", get(move || {
+            let history_called_ref = history_called_ref.clone();
+            async move {
+                history_called_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                hangar_core::http::json_response(axum::http::StatusCode::INTERNAL_SERVER_ERROR, json!({"detail": "should not call history"}))
+            }
+        }))
+        .route("/api/archive/recent", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {
+                    "project": "p-win",
+                    "session_id": "sid-old-1",
+                    "name": "antiga-win",
+                    "cwd": "C:\\Projects\\acme-api",
+                    "provider": "claude",
+                    "mtime": 1500.0
+                }
+            ]))
+        }))
+        .route("/api/archive/p-win/sid-old-1/history", get(|req: axum::extract::Request| async move {
+            let tail = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                .find_map(|(k, v)| (k == "tail").then(|| v.parse::<usize>().ok()).flatten())
+                .unwrap_or(10);
+            let all = vec![
+                json!({"kind": "user_msg", "id": "u-1", "text": "primeira mensagem", "ts": 40.0}),
+                json!({"kind": "user_msg", "id": "u0", "text": "nota arquivada", "ts": 50.0}),
+                json!({"kind": "assistant_msg", "id": "a0", "text": "decisão salva no arquivo", "ts": 55.0}),
+            ];
+            let start = all.len().saturating_sub(tail);
+            hangar_core::http::json_response(axum::http::StatusCode::OK, Value::Array(all[start..].to_vec()))
+        }))
+        .route("/api/archive/-/codex-uuid-old/history", get(|req: axum::extract::Request| async move {
+            let provider = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+                .find_map(|(k, v)| (k == "provider").then(|| v.into_owned()));
+            if provider.as_deref() == Some("codex") {
+                hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                    {"kind": "assistant_msg", "id": "c1", "text": "sessão codex fora dos 100 recentes", "ts": 70.0}
+                ]))
+            } else {
+                hangar_core::http::json_response(axum::http::StatusCode::NOT_FOUND, json!({"detail": {"code": "erro_transcript_nao_encontrado", "msg": "not found"}}))
+            }
+        }));
+
+    // Peer antigo sem rota `/peek`: deve recusar leitura viva sem chamar `/history`.
+    let old_peer_history_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let old_hist_ref = old_peer_history_called.clone();
+    let old_peer_app = axum::Router::new()
+        .route("/api/sessions", get(|| async {
+            hangar_core::http::json_response(axum::http::StatusCode::OK, json!([
+                {"name": "legacy-live", "state": "idle", "cwd": "/tmp", "provider": "claude", "headless": true}
+            ]))
+        }))
+        .route("/api/sessions/{name}/history", get(move || {
+            let old_hist_ref = old_hist_ref.clone();
+            async move {
+                old_hist_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                hangar_core::http::json_response(axum::http::StatusCode::OK, json!([]))
+            }
+        }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let peer_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, peer_app).await.unwrap(); });
+
+    let old_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old_peer_addr = old_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(old_listener, old_peer_app).await.unwrap(); });
+
+    let dir = tempfile::tempdir().unwrap();
+    let peers_file = dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "workstation-02": {"base_url": format!("http://{peer_addr}"), "token": "tok-ws"},
+        "old-peer": {"base_url": format!("http://{old_peer_addr}"), "token": "tok-old"}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let s = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, isolated_accounts).await;
+    let _ = s.state.fleet.refresh(&s.state).await;
+
+    // Transcript local com 90 eventos de ferramenta após as 2 últimas mensagens de texto (prova corte por mensagem).
+    let w0 = s.home.parent().unwrap().join("w0");
+    let w0_proj = s.home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(w0.to_str().unwrap()));
+    let mut local_lines = vec![
+        json!({"type": "user", "uuid": "lu1", "timestamp": "2026-10-02T10:00:00.000Z", "message": {"role": "user", "content": "pergunta local"}}),
+        json!({"type": "assistant", "uuid": "la1", "timestamp": "2026-10-02T10:00:01.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "resposta antes de muitas tools"}]}}),
+    ];
+    for i in 0..90 {
+        local_lines.push(json!({
+            "type": "assistant",
+            "uuid": format!("lt-{i}"),
+            "timestamp": "2026-10-02T10:00:02.000Z",
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "\n\n"},
+                {"type": "tool_use", "id": format!("tu-{i}"), "name": "Read", "input": {"file_path": "/tmp/x"}}
+            ]}
+        }));
+    }
+    std::fs::write(
+        w0_proj.join("00000000-0000-0000-0000-000000000000.jsonl"),
+        local_lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
+    ).unwrap();
+
+    // Conversa Claude arquivada local para exercitar `/api/archive/-/{sid}/history` diretamente.
+    let local_arch_dir = s.home.join(".claude/projects/-home-user-demo");
+    std::fs::create_dir_all(&local_arch_dir).unwrap();
+    let local_sid = "11111111-1111-1111-1111-111111111111";
+    std::fs::write(
+        local_arch_dir.join(format!("{local_sid}.jsonl")),
+        [
+            json!({"type": "user", "uuid": "u0", "timestamp": "2026-10-02T09:59:00.000Z", "message": {"role": "user", "content": "mensagem antiga 0"}}),
+            json!({"type": "user", "uuid": "u1", "timestamp": "2026-10-02T10:00:00.000Z", "message": {"role": "user", "content": "oi arquivo local"}}),
+            json!({"type": "assistant", "uuid": "a-ws", "timestamp": "2026-10-02T10:00:03.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "   \n\n  "}]}}),
+            json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-10-02T10:00:05.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": "resposta arquivada local"}]}}),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<String>(),
+    ).unwrap();
+
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+
+    // 1. `fleet_search` agrega hits remotos com `target` pronto e encontra máquinas da frota.
+    let found = mcp.call("fleet_search", json!({"query": "acme-api"})).await;
+    assert!(!failed(&found), "{found}");
+    let sc = &found["structuredContent"];
+    let hits = sc["hits"].as_array().unwrap();
+    assert!(hits.iter().any(|h| h["target"] == "workstation-02::task-101" && h["live"] == true), "{sc}");
+    assert!(hits.iter().any(|h| h["target"] == "workstation-02::sid-old-1" && h["live"] == false), "{sc}");
+    assert!(sc["machines"].as_array().unwrap().iter().any(|m| m["id"] == "workstation-02"), "{sc}");
+
+    // 2. `fleet_search` com apelido de máquina (`"workstation 2"`).
+    let scoped = mcp.call("fleet_search", json!({"query": "acme-api", "machine": "workstation 2", "limit": 1})).await;
+    assert!(!failed(&scoped), "{scoped}");
+    assert_eq!(scoped["structuredContent"]["hits"].as_array().unwrap().len(), 1);
+
+    // 3. `session_read` remoto vivo usa `/peek?tail=2&max_chars=...`, não chama `/history` e respeita `max_chars` < 1000.
+    let live = mcp.call("session_read", json!({"alvo": "workstation 2::task-101", "limit": 2})).await;
+    assert!(!failed(&live), "{live}");
+    assert_eq!(saw_peek_query.lock().unwrap().clone(), (Some("2".into()), Some("12000".into())));
+    assert!(!history_called.load(std::sync::atomic::Ordering::SeqCst), "session_read nunca deve chamar /history");
+    let lsc = &live["structuredContent"];
+    assert_eq!((&lsc["live"], &lsc["server"], &lsc["branch"], &lsc["truncated"], &lsc["total_messages"]),
+        (&json!(true), &json!("workstation-02"), &json!("feat/task-101"), &json!(true), &json!(5)));
+    assert_eq!(lsc["messages"][1]["text"], "timeout ajustado para 30s");
+
+    let small_budget = mcp.call("session_read", json!({"alvo": "workstation 2::task-101", "max_chars": 10})).await;
+    assert!(!failed(&small_budget), "{small_budget}");
+    assert_eq!(saw_peek_query.lock().unwrap().1.as_deref(), Some("10"));
+    let sm = &small_budget["structuredContent"];
+    assert_eq!(sm["truncated"], true);
+    assert_eq!(sm["messages"].as_array().unwrap().len(), 1);
+    assert!(sm["messages"][0]["text"].as_str().unwrap().chars().count() <= 10, "{sm}");
+
+    // 4. `session_read` local vivo ignora 90 eventos de ferramenta e devolve as 2 mensagens de texto;
+    //    sessão viva sem transcript (`s1`) responde `live: true` vazio (nunca cai no Arquivo).
+    let local_live = mcp.call("session_read", json!({"alvo": "s0", "limit": 2})).await;
+    assert!(!failed(&local_live), "{local_live}");
+    let ll = &local_live["structuredContent"];
+    assert_eq!(ll["messages"].as_array().unwrap().len(), 2, "{ll}");
+    assert_eq!(ll["messages"][1]["text"], "resposta antes de muitas tools");
+
+    let no_transcript_dir = s.home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(s.home.parent().unwrap().join("w1").to_str().unwrap()));
+    let _ = std::fs::remove_dir_all(&no_transcript_dir);
+    let empty_live = mcp.call("session_read", json!({"alvo": "s1"})).await;
+    assert!(!failed(&empty_live), "{empty_live}");
+    assert_eq!((&empty_live["structuredContent"]["live"], &empty_live["structuredContent"]["messages"]), (&json!(true), &json!([])));
+
+    // 5. Peer antigo sem `/peek` recusa leitura viva com pedido de atualização e nunca chama `/history`.
+    let old_live = mcp.call("session_read", json!({"alvo": "old-peer::legacy-live"})).await;
+    assert!(failed(&old_live) && first_text(&old_live).contains("atualize o Hangar"), "{old_live}");
+    assert!(!old_peer_history_called.load(std::sync::atomic::Ordering::SeqCst));
+
+    // 6. `session_read` remoto arquivado pelo nome fechado (`antiga-win`) — inclusive com `provider` explícito —
+    //    detecta `truncated: true` via `tail = limit + 1`, e resolve UUID Codex fora dos 100 recentes.
+    let arch = mcp.call("session_read", json!({"alvo": "workstation 2::antiga-win", "limit": 2, "provider": "claude"})).await;
+    assert!(!failed(&arch), "{arch}");
+    let asc = &arch["structuredContent"];
+    assert_eq!((&asc["live"], &asc["session_id"], &asc["truncated"]), (&json!(false), &json!("sid-old-1"), &json!(true)));
+    assert!(asc.get("total_messages").is_none(), "não deve reportar contagem parcial como total: {asc}");
+    assert_eq!(asc["messages"][1]["text"], "decisão salva no arquivo");
+
+    let codex_arch = mcp.call("session_read", json!({"alvo": "workstation 2::codex-uuid-old"})).await;
+    assert!(!failed(&codex_arch), "{codex_arch}");
+    assert_eq!(codex_arch["structuredContent"]["provider"], "codex");
+    assert_eq!(codex_arch["structuredContent"]["messages"][0]["text"], "sessão codex fora dos 100 recentes");
+
+    // 7. Rota direta `/api/archive/-/{sid}/history` (project="-") resolve a conversa Claude sem depender de `/recent`,
+    //    e tanto a rota quanto `session_read` ignoram mensagens só de espaço sem mascarar `truncated: true`.
+    let direct_arch = client()
+        .get(format!("http://{}/api/archive/-/{local_sid}/history?tail=5", s.addr))
+        .bearer_auth(OWNER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(direct_arch.status(), 200);
+    let direct_events: Value = direct_arch.json().await.unwrap();
+    assert_eq!(direct_events.as_array().unwrap().len(), 3, "{direct_events}");
+    assert_eq!(direct_events.as_array().unwrap()[2]["text"], "resposta arquivada local");
+
+    let local_arch_read = mcp.call("session_read", json!({"alvo": local_sid, "limit": 2, "provider": "claude"})).await;
+    assert!(!failed(&local_arch_read), "{local_arch_read}");
+    let lar = &local_arch_read["structuredContent"];
+    assert_eq!((&lar["live"], &lar["truncated"]), (&json!(false), &json!(true)), "{lar}");
+    assert!(lar.get("total_messages").is_none(), "{lar}");
+    assert_eq!(lar["messages"].as_array().unwrap().len(), 2, "{lar}");
+    assert_eq!(lar["messages"][1]["text"], "resposta arquivada local");
+
+    // 7b. Arquivo com 3 mensagens de 400k chars (~1,2 MiB bruto): o corte por `max_chars` ocorre no destino
+    //     antes da resposta HTTP, sem transportar a sentinela inteira e preservando `truncated: true`.
+    let big_sid = "22222222-2222-2222-2222-222222222222";
+    let huge = "a".repeat(400_000);
+    std::fs::write(
+        local_arch_dir.join(format!("{big_sid}.jsonl")),
+        [
+            json!({"type": "user", "uuid": "b0", "timestamp": "2026-10-02T10:00:00.000Z", "message": {"role": "user", "content": huge}}),
+            json!({"type": "assistant", "uuid": "b1", "timestamp": "2026-10-02T10:00:01.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": huge}]}}),
+            json!({"type": "assistant", "uuid": "b2", "timestamp": "2026-10-02T10:00:02.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": huge}]}}),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<String>(),
+    ).unwrap();
+    let big_http = client()
+        .get(format!("http://{}/api/archive/-/{big_sid}/history?tail=3&max_messages=2&max_chars=1000", s.addr))
+        .bearer_auth(OWNER)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(big_http.status(), 200);
+    let big_bytes = big_http.bytes().await.unwrap();
+    assert!(big_bytes.len() < 4_096, "payload deve sair recortado do destino, não 1,2 MiB: {} bytes", big_bytes.len());
+    let big_json: Value = serde_json::from_slice(&big_bytes).unwrap();
+    assert_eq!((&big_json["has_more"], &big_json["truncated"]), (&json!(true), &json!(true)), "{big_json}");
+    assert!(big_json.get("total_messages").is_none(), "{big_json}");
+
+    let big_read = mcp.call("session_read", json!({"alvo": big_sid, "limit": 2, "max_chars": 1000, "provider": "claude"})).await;
+    assert!(!failed(&big_read), "{big_read}");
+    let br = &big_read["structuredContent"];
+    assert_eq!((&br["live"], &br["truncated"]), (&json!(false), &json!(true)), "{br}");
+    assert!(br.get("total_messages").is_none(), "{br}");
+    assert_eq!(br["messages"].as_array().unwrap().len(), 1, "{br}");
+    assert!(br["messages"][0]["text"].as_str().unwrap().chars().count() <= 1000, "{br}");
+
+    // 8. Sessão compartilhada (convite ativo) é recusada em ambas as tools.
+    s.state.share.as_ref().unwrap().store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
+    let denied_search = mcp.call("fleet_search", json!({"query": "acme"})).await;
+    assert!(failed(&denied_search) && first_text(&denied_search).starts_with("fleet_shared_session:"), "{denied_search}");
+    let denied_read = mcp.call("session_read", json!({"alvo": "workstation-02::task-101"})).await;
+    assert!(failed(&denied_read) && first_text(&denied_read).starts_with("fleet_shared_session:"), "{denied_read}");
+}
+
+/// `child_status`, `child_answer` e `hangar-send --responder` (`/child-answer`) alcançam
+/// filhas ligadas noutra máquina (`servidor::filha`), validando vínculo no destino e bloqueando convidados.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_child_status_child_answer_and_responder_validate_link_on_destination() {
+    use axum::routing::post;
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+    use hangar_server::interactions::{InteractionKind, native_target};
+
+    const REMOTE_ANSWER_LEN: usize = 9200;
+
+    // Servidor destino (`lab`) com rotas reais de grupos (`linked-child-status` e `linked-child-answer`)
+    // e uma filha `s0` ligada ao pai remoto `casa::beta`.
+    let lab = scene_owned().await;
+    let answer_text = format!("{}{}", "a".repeat(8000), "b".repeat(REMOTE_ANSWER_LEN - 8000));
+    let cwd = lab.home.parent().unwrap().join("w0");
+    let proj = lab.home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(cwd.to_str().unwrap()));
+    std::fs::write(
+        proj.join("00000000-0000-0000-0000-000000000000.jsonl"),
+        [
+            json!({"type": "user", "uuid": "u1", "timestamp": "2026-10-02T10:00:00.000Z", "message": {"role": "user", "content": "[de: casa::beta] executa"}}),
+            json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-10-02T10:00:05.000Z", "message": {"role": "assistant", "content": [{"type": "text", "text": answer_text}]}}),
+        ]
+        .iter()
+        .map(|l| format!("{l}\n"))
+        .collect::<String>(),
+    ).unwrap();
+    write_json(&lab.home.join(".claude/.hangar-pair/s0.json"), json!({"peers": ["casa::beta"], "task": "", "gid": "g1", "harness": {}, "linked_by": "casa::beta"}));
+
+    // Registra uma interação `Menu` em `lab::s0` para validar que `erro_permissao_do_dono` é preservado remotamente.
+    let binding = lab.state.state.runtime.get().unwrap().interaction_binding("s0").await.unwrap();
+    lab.state.interactions.bind(&binding).unwrap();
+    let menu_id = lab.state.interactions
+        .observe(&binding, &native_target(InteractionKind::Menu, &binding.conversation, &json!("menu")), Some(json!({"pedido": "menu"})))
+        .unwrap()
+        .unwrap();
+
+    // Peer que devolve recusa com `maybe_sent: true` + peer antigo sem a rota `linked-child-answer`.
+    let uncertain_app = axum::Router::new().route(
+        "/api/sessions/{name}/linked-child-answer",
+        post(|| async {
+            hangar_core::http::json_response(
+                axum::http::StatusCode::CONFLICT,
+                json!({"detail": {"code": "erro_terminal_ocupado", "msg": "terminal ocupado", "params": {"maybe_sent": true}}, "maybe_sent": true}),
+            )
+        }),
+    );
+    let unc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unc_addr = unc_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(unc_listener, uncertain_app).await.unwrap(); });
+
+    let old_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old_addr = old_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(old_listener, axum::Router::new()).await.unwrap(); });
+
+    // Servidor pai (`casa`) apontando para `lab`, `uncertain` e `legacy` no `peers.json`.
+    let dir = tempfile::tempdir().unwrap();
+    let peers_file = dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "lab": {"base_url": format!("http://{}", lab.addr), "token": OWNER},
+        "uncertain": {"base_url": format!("http://{unc_addr}"), "token": OWNER},
+        "legacy": {"base_url": format!("http://{old_addr}"), "token": OWNER}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let casa = scene_tuned(true, Some(peers), false, "casa", Share::Absent, isolated_accounts).await;
+
+    let mut mcp = Mcp::open(casa.addr, &[("x-hangar-pane", "%7")]).await;
+
+    // 1. `child_status` remoto pagina a resposta longa e valida o cursor `answer_key`.
+    let page1 = mcp.call("child_status", json!({"alvo": "lab::s0", "offset": 0})).await;
+    assert!(!failed(&page1), "{page1}");
+    let sc1 = &page1["structuredContent"];
+    assert_eq!((&sc1["answer"]["offset"], &sc1["answer"]["total_chars"], &sc1["answer"]["next_offset"]),
+        (&json!(0), &json!(REMOTE_ANSWER_LEN), &json!(8000)));
+    let key = sc1["answer"]["answer_key"].as_str().unwrap().to_owned();
+
+    let page2 = mcp.call("child_status", json!({"alvo": "lab::s0", "offset": 8000, "answer_key": key})).await;
+    assert!(!failed(&page2), "{page2}");
+    assert_eq!(page2["structuredContent"]["answer"]["text"], "b".repeat(REMOTE_ANSWER_LEN - 8000));
+    assert_eq!(page2["structuredContent"]["answer"]["next_offset"], Value::Null);
+
+    let expired = mcp.call("child_status", json!({"alvo": "lab::s0", "offset": 8000, "answer_key": "outra"})).await;
+    assert!(failed(&expired) && first_text(&expired).starts_with("child_status_cursor_expired"), "{expired}");
+
+    // 2. Sessão não ligada no destino recusa com `erro_nao_ligada`.
+    let not_linked = mcp.call("child_status", json!({"alvo": "lab::s1"})).await;
+    assert!(failed(&not_linked) && first_text(&not_linked).starts_with("erro_nao_ligada"), "{not_linked}");
+
+    // 3. `child_answer` remoto recusa menu (`erro_permissao_do_dono`), sessão não ligada (`erro_nao_ligada`)
+    //    e preserva o aviso de envio incerto quando o destino responde `maybe_sent: true`.
+    let answers = json!([{"kind": "option", "indices": [0], "multi": false, "labels": ["sim"]}]);
+    let menu_denied = mcp.call("child_answer", json!({"alvo": "lab::s0", "interaction_id": menu_id, "answers": answers})).await;
+    assert!(failed(&menu_denied) && first_text(&menu_denied).starts_with("erro_permissao_do_dono"), "{menu_denied}");
+    let unlinked_answer = mcp.call("child_answer", json!({"alvo": "lab::s1", "interaction_id": "q1", "answers": answers})).await;
+    assert!(failed(&unlinked_answer) && first_text(&unlinked_answer).starts_with("erro_nao_ligada"), "{unlinked_answer}");
+    let uncertain = mcp.call("child_answer", json!({"alvo": "uncertain::s0", "interaction_id": "q1", "answers": answers})).await;
+    assert!(failed(&uncertain) && first_text(&uncertain).contains("pode ter chegado"), "{uncertain}");
+
+    // 4. Rota `/api/sessions/lab%3A%3A.../child-answer` (`hangar-send --responder`):
+    //    - Sessão não ligada no destino devolve 403 `erro_nao_ligada` e `maybe_sent: false`.
+    let resp_unlinked = client()
+        .post(format!("http://{}/api/sessions/lab%3A%3As1/child-answer", casa.addr))
+        .bearer_auth(OWNER)
+        .header("x-hangar-pane", "%7")
+        .json(&json!({"interaction_id": "q1", "replies": ["1"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_unlinked.status(), 403);
+    let body_unlinked: Value = resp_unlinked.json().await.unwrap();
+    assert_eq!((body_unlinked["detail"]["code"].as_str(), &body_unlinked["maybe_sent"]), (Some("erro_nao_ligada"), &json!(false)), "{body_unlinked}");
+
+    //    - Peer antigo sem `linked-child-answer` devolve orientação de atualização e `maybe_sent: false`.
+    let resp_legacy = client()
+        .post(format!("http://{}/api/sessions/legacy%3A%3As0/child-answer", casa.addr))
+        .bearer_auth(OWNER)
+        .header("x-hangar-pane", "%7")
+        .json(&json!({"interaction_id": "q1", "replies": ["1"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_legacy.status(), 502);
+    let body_legacy: Value = resp_legacy.json().await.unwrap();
+    assert_eq!((body_legacy["detail"]["code"].as_str(), &body_legacy["maybe_sent"]), (Some("peer_old_version"), &json!(false)), "{body_legacy}");
+    assert!(body_legacy["detail"]["msg"].as_str().unwrap_or_default().contains("atualize o Hangar"), "{body_legacy}");
+
+    //    - Convidado com login tentando `--responder` remoto é recusado com 403 `erro_fora_do_convidado` e `maybe_sent: false`.
+    let guests = casa.state.login_guests.store.clone();
+    guests.create("Ana", &casa.home.to_string_lossy(), false, true, "ana".into(), "tok-ana".into()).unwrap();
+    guests.claim("beta", "ana", None).unwrap();
+    let resp_guest = client()
+        .post(format!("http://{}/api/sessions/lab%3A%3As0/child-answer", casa.addr))
+        .bearer_auth(OWNER)
+        .header("x-hangar-pane", "%7")
+        .json(&json!({"interaction_id": "q1", "replies": ["1"]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_guest.status(), 403);
+    let body_guest: Value = resp_guest.json().await.unwrap();
+    assert_eq!((body_guest["detail"]["code"].as_str(), &body_guest["maybe_sent"]), (Some("erro_fora_do_convidado"), &json!(false)), "{body_guest}");
+}
+
+/// `remote_read`, `remote_list` e `remote_status` leem arquivos, listam pastas/glob e inspecionam
+/// `git status`/branch/portas em outro PC próprio sem abrir sessão lá, bloqueando arquivos de segredo,
+/// escapes de raiz, binários, convidados e sessões compartilhadas.
+#[tokio::test(flavor = "multi_thread")]
+async fn remote_read_list_and_status_work_across_machines_and_enforce_security_guards() {
+    use hangar_core::project::ProjectId;
+    use hangar_placement::{KnownRepo, MachineProfile};
+    use hangar_server::fleet::{FleetMachine, FleetSnapshot};
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+
+    let remote_root_tmp = tempfile::tempdir().unwrap();
+    let remote_root = hangar_workspace::real(remote_root_tmp.path());
+    let repo_dir = remote_root.join("acme-api");
+    std::fs::create_dir_all(repo_dir.join("src")).unwrap();
+
+    // Inicializa um repositório git real no peer destino com commit + arquivo modificado + untracked.
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo_dir)
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    run_git(&["init", "-q"]);
+    std::fs::write(repo_dir.join("src/lib.rs"), "line1\nline2\nline3\nline4\n").unwrap();
+    std::fs::write(repo_dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    std::fs::write(repo_dir.join("Cargo.toml"), "[package]\nname = \"acme-api\"\n").unwrap();
+    run_git(&["add", "src/lib.rs", "src/main.rs", "Cargo.toml"]);
+    run_git(&["commit", "-qm", "initial"]);
+    // Modifica um rastreado e cria um novo para aparecerem no `git status`.
+    std::fs::write(repo_dir.join("src/main.rs"), "fn main() { println!(\"hi\"); }\n").unwrap();
+    std::fs::write(repo_dir.join("notes.txt"), "untracked\n").unwrap();
+    // Arquivo grande (> 200 KiB) para validar teto no destino (< 1 MiB).
+    let big_line = format!("{}\n", "x".repeat(100));
+    std::fs::write(repo_dir.join("big.log"), big_line.repeat(2500)).unwrap();
+    // Arquivo binário.
+    std::fs::write(repo_dir.join("bin.dat"), b"abc\0def").unwrap();
+    // Arquivos sensíveis que devem ser estritamente bloqueados e filtrados.
+    std::fs::write(repo_dir.join(".env"), "SECRET=123\n").unwrap();
+    std::fs::write(repo_dir.join(".env.local"), "TOKEN=abc\n").unwrap();
+    std::fs::write(repo_dir.join("server.key"), "PRIVATE KEY\n").unwrap();
+    std::fs::write(repo_dir.join("cert.pem"), "PEM\n").unwrap();
+    std::fs::write(repo_dir.join("vault.json"), "{\"k\":\"v\"}\n").unwrap();
+
+    #[cfg(unix)]
+    let outside_tmp = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        std::fs::write(outside_tmp.path().join("secret.txt"), "fora").unwrap();
+        std::os::unix::fs::symlink(outside_tmp.path().join("secret.txt"), repo_dir.join("escape.txt")).unwrap();
+        std::os::unix::fs::symlink(repo_dir.join(".env"), repo_dir.join("link-env.txt")).unwrap();
+    }
+
+    // Abre uma porta TCP local para validar a detecção de portas em `remote_status`.
+    let probe_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let probe_port = probe_listener.local_addr().unwrap().port();
+
+    // Sobe o servidor destino (`workstation-02`) com `scan_roots` apontando para `remote_root`.
+    let remote_root_str = remote_root.to_string_lossy().into_owned();
+    let remote = scene_tuned(true, None, false, "workstation-02", Share::Store, move |st| {
+        isolated_accounts(st);
+        let home = st.accounts.env.home.clone();
+        let hangar_dir = st.hangar_dir.clone();
+        std::fs::create_dir_all(&hangar_dir).unwrap();
+        write_json(&hangar_dir.join("peers.json"), json!({"secret_token": "tok"}));
+        let claude_dir = st.accounts.env.claude_base.clone();
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        write_json(&claude_dir.join("runtime-config.json"), json!({"scan_roots": remote_root_str}));
+        write_json(&claude_dir.join("settings.json"), json!({"private": true}));
+        write_json(&claude_dir.join(".credentials.json"), json!({"token": "tok"}));
+        std::fs::create_dir_all(hangar_dir.join("logs/diario")).unwrap();
+        std::fs::write(hangar_dir.join("logs/diario/hoje.jsonl"), "troca de conta\n").unwrap();
+        let _ = home;
+    })
+    .await;
+
+    // Sobe o servidor local (`laptop-main`) com `workstation-02` no `peers.json` e snapshot da frota.
+    let peers_dir = tempfile::tempdir().unwrap();
+    let peers_file = peers_dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "workstation-02": {"base_url": format!("http://{}", remote.addr), "token": OWNER}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let repo_dir_str = repo_dir.to_string_lossy().into_owned();
+    let local = scene_tuned(true, Some(peers), false, "laptop-main", Share::Store, move |st| {
+        isolated_accounts(st);
+        let snap = FleetSnapshot {
+            updated_at: i64::MAX / 2,
+            local_id: "laptop-main".into(),
+            machines: vec![
+                FleetMachine {
+                    id: "laptop-main".into(),
+                    server_id: Some("laptop-main".into()),
+                    this_machine: true,
+                    online: true,
+                    ..Default::default()
+                },
+                FleetMachine {
+                    id: "workstation-02".into(),
+                    server_id: Some("workstation-02".into()),
+                    this_machine: false,
+                    online: true,
+                    profile: Some(MachineProfile {
+                        label: Some("Workstation 2".into()),
+                        aliases: vec!["ws2".into()],
+                        notes: None,
+                    }),
+                    repos: vec![KnownRepo {
+                        project: ProjectId("git:github.com/acme/acme-api".into()),
+                        root: repo_dir_str.clone(),
+                    }],
+                    ..Default::default()
+                },
+            ],
+        };
+        std::fs::create_dir_all(&st.hangar_dir).unwrap();
+        write_json(&st.hangar_dir.join("fleet-snapshot.json"), json!(snap));
+    })
+    .await;
+
+    let mut mcp = Mcp::open(local.addr, &[("x-hangar-pane", "%0")]).await;
+
+    // 1. `remote_list` sem path lista as raízes autorizadas do peer (usando apelido `"ws2"`).
+    let roots_res = mcp.call("remote_list", json!({"machine": "ws2"})).await;
+    assert!(!failed(&roots_res), "{roots_res}");
+    let roots_sc = &roots_res["structuredContent"];
+    assert_eq!(roots_sc["server"], "workstation-02");
+    assert!(roots_sc["roots"].as_array().unwrap().iter().any(|r| r == &json!(remote_root.to_string_lossy())), "{roots_sc}");
+
+    // 2. `remote_list` por nome curto de repositório filtra arquivos sensíveis e não os expõe.
+    let dir_res = mcp.call("remote_list", json!({"machine": "workstation 2", "path": "acme-api", "include_hidden": true})).await;
+    assert!(!failed(&dir_res), "{dir_res}");
+    let dir_sc = &dir_res["structuredContent"];
+    let names: Vec<&str> = dir_sc["entries"].as_array().unwrap().iter().filter_map(|e| e["name"].as_str()).collect();
+    assert!(names.contains(&"Cargo.toml") && names.contains(&"src"), "{dir_sc}");
+    for forbidden in [".env", ".env.local", "server.key", "cert.pem", "vault.json", ".git", "escape.txt", "link-env.txt"] {
+        assert!(!names.contains(&forbidden), "não deveria listar {forbidden}: {dir_sc}");
+    }
+    assert!(dir_sc["sensitive_filtered"].as_u64().unwrap_or(0) >= 5, "{dir_sc}");
+
+    // 3. `remote_list` com `glob` encontra arquivos recursivamente.
+    let glob_res = mcp.call("remote_list", json!({"machine": "ws2", "path": "acme-api", "glob": "**/*.rs"})).await;
+    assert!(!failed(&glob_res), "{glob_res}");
+    let rels: Vec<&str> = glob_res["structuredContent"]["entries"].as_array().unwrap()
+        .iter().filter_map(|e| e["relative"].as_str()).collect();
+    assert_eq!(rels, vec!["src/lib.rs", "src/main.rs"]);
+
+    // 4. `remote_read` lê paginado via `<repo>/<arquivo>` e respeita teto no destino.
+    let p1 = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/src/lib.rs", "start_line": 1, "max_lines": 2})).await;
+    assert!(!failed(&p1), "{p1}");
+    let p1s = &p1["structuredContent"];
+    assert_eq!((&p1s["server"], &p1s["text"], &p1s["truncated"], &p1s["next_line"]),
+        (&json!("workstation-02"), &json!("line1\nline2\n"), &json!(true), &json!(3)));
+
+    let p2 = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/src/lib.rs", "start_line": 3, "max_lines": 10})).await;
+    assert!(!failed(&p2), "{p2}");
+    let p2s = &p2["structuredContent"];
+    assert_eq!((&p2s["text"], &p2s["truncated"], &p2s["next_line"]), (&json!("line3\nline4\n"), &json!(false), &Value::Null));
+
+    // Arquivo grande trunca bem abaixo de 1 MiB.
+    let big = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/big.log", "max_lines": 2000, "max_bytes": 163840})).await;
+    assert!(!failed(&big), "{big}");
+    let bigs = &big["structuredContent"];
+    assert_eq!(bigs["truncated"], true);
+    assert!(bigs["text"].as_str().unwrap().len() <= 163_840, "excedeu teto de bytes");
+
+    // Binário recusado.
+    let bin = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/bin.dat"})).await;
+    assert!(failed(&bin) && first_text(&bin).contains("erro_arq_binario"), "{bin}");
+
+    // 5. Bloqueio estrito de arquivos sensíveis, `.git`, fora da raiz e symlinks.
+    for sensitive_path in [
+        "acme-api/.env",
+        "acme-api/.env.local",
+        "acme-api/server.key",
+        "acme-api/cert.pem",
+        "acme-api/vault.json",
+    ] {
+        let res = mcp.call("remote_read", json!({"machine": "ws2", "path": sensitive_path})).await;
+        assert!(failed(&res) && first_text(&res).contains("erro_arq_sensivel"), "{sensitive_path}: {res}");
+    }
+    let git_cfg = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/.git/config"})).await;
+    assert!(failed(&git_cfg) && first_text(&git_cfg).contains("erro_arq_area_do_git"), "{git_cfg}");
+    let hangar_peers = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".hangar/peers.json").to_string_lossy()})).await;
+    assert!(failed(&hangar_peers), "peers.json não pode vazar: {hangar_peers}");
+    let claude_creds = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".claude/.credentials.json").to_string_lossy()})).await;
+    assert!(failed(&claude_creds) && first_text(&claude_creds).contains("erro_arq_sensivel"), "login não pode vazar: {claude_creds}");
+    // A máquina é do dono: o diário do Hangar se lê; a configuração do agente, que leva chaves, não.
+    let diary = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".hangar/logs/diario/hoje.jsonl").to_string_lossy()})).await;
+    assert_eq!(diary["structuredContent"]["text"], "troca de conta\n", "{diary}");
+    let claude_cfg = mcp.call("remote_read", json!({"machine": "ws2", "path": remote.home.join(".claude/settings.json").to_string_lossy()})).await;
+    assert!(failed(&claude_cfg) && first_text(&claude_cfg).contains("erro_arq_sensivel"), "settings.json não pode vazar: {claude_cfg}");
+    #[cfg(unix)]
+    {
+        let esc = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/escape.txt"})).await;
+        assert!(failed(&esc) && first_text(&esc).contains("erro_arq_fora_da_raiz"), "{esc}");
+        let link_env = mcp.call("remote_read", json!({"machine": "ws2", "path": "acme-api/link-env.txt"})).await;
+        assert!(failed(&link_env) && first_text(&link_env).contains("erro_arq_sensivel"), "{link_env}");
+    }
+
+    // 6. `remote_status` retorna `git status`/branch/arquivos alterados e portas abertas.
+    let status = mcp.call("remote_status", json!({"machine": "ws2", "path": "acme-api"})).await;
+    assert!(!failed(&status), "{status}");
+    let st_sc = &status["structuredContent"];
+    assert_eq!(st_sc["server"], "workstation-02");
+    assert_eq!(st_sc["git"]["repo"], true);
+    assert_eq!(st_sc["git"]["current"], "main");
+    assert!(st_sc["git"]["dirty"].as_u64().unwrap_or(0) >= 2, "{st_sc}");
+    assert!(st_sc["git"]["branches"]["local"].as_array().unwrap().iter().any(|b| b == "main"), "{st_sc}");
+    let changed_paths: Vec<&str> = st_sc["git"]["files"].as_array().unwrap().iter().filter_map(|f| f["path"].as_str()).collect();
+    assert!(changed_paths.contains(&"src/main.rs") && changed_paths.contains(&"notes.txt"), "{st_sc}");
+    for leaked in [".env", ".env.local", "server.key", "cert.pem", "vault.json"] {
+        assert!(!changed_paths.contains(&leaked), "arquivo sensível não pode aparecer em git.files: {st_sc}");
+    }
+    assert!(st_sc["git"]["sensitive_files_filtered"].as_u64().unwrap_or(0) >= 5, "{st_sc}");
+    assert!(st_sc["ports"].is_array(), "{st_sc}");
+    #[cfg(any(target_os = "linux", windows))]
+    assert!(
+        st_sc["ports"].as_array().unwrap().iter().any(|p| p["port"] == json!(probe_port)),
+        "porta aberta {probe_port} não apareceu em remote_status: {st_sc}"
+    );
+    drop(probe_listener);
+
+    // 7. Rota HTTP `/api/fs/{read,list,status}` recusa convidado com login (403 erro_so_dono).
+    let remote_guests = remote.state.login_guests.store.clone();
+    remote_guests.create("Ana", &remote_root.to_string_lossy(), false, true, "ana".into(), "tok-ana".into()).unwrap();
+    for path in ["/api/fs/list", "/api/fs/status", "/api/fs/read?path=Cargo.toml"] {
+        let resp = client()
+            .get(format!("http://{}{path}", remote.addr))
+            .bearer_auth("tok-ana")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 403, "{path} deve recusar convidado");
+        let body: Value = resp.json().await.unwrap();
+        assert_eq!(body["detail"]["code"], "erro_so_dono", "{path}: {body}");
+    }
+
+    // 8. Sessão compartilhada (convite ativo) é recusada nas três tools MCP.
+    local.state.share.as_ref().unwrap().store.create("s0", None, hangar_server::share::store::Kind::Share, false).unwrap();
+    for (tool, args) in [
+        ("remote_read", json!({"machine": "ws2", "path": "acme-api/Cargo.toml"})),
+        ("remote_list", json!({"machine": "ws2"})),
+        ("remote_status", json!({"machine": "ws2"})),
+    ] {
+        let denied = mcp.call(tool, args).await;
+        assert!(failed(&denied) && first_text(&denied).starts_with("fleet_shared_session:"), "{tool}: {denied}");
+    }
+
+    // 9. Sessão de convidado com login no MCP também é recusada com `erro_fora_do_convidado`.
+    local.state.login_guests.store.create("Bob", &local.home.to_string_lossy(), false, true, "bob".into(), "tok-bob".into()).unwrap();
+    local.state.login_guests.store.claim("beta", "bob", None).unwrap();
+    let mut guest_mcp = Mcp::open(local.addr, &[("x-hangar-pane", "%7")]).await;
+    let guest_denied = guest_mcp.call("remote_list", json!({"machine": "ws2"})).await;
+    assert!(failed(&guest_denied) && first_text(&guest_denied).starts_with("erro_fora_do_convidado:"), "{guest_denied}");
+}
+
+/// `shared_guard` permite grupos entre máquinas próprias (`peers.json`) quando a dona não tem `outside`
+/// e cada peer próprio confirma ausência de convidado/convite/par externo; bloqueia assim que um peer próprio
+/// compartilha o membro, quando há par externo ou quando um peer fica sem confirmação (fail-closed).
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_guard_allows_verified_own_peer_groups_and_blocks_shared_or_unverified_peers() {
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+
+    // Peer próprio (`lab`) rodando rotas reais (`/api/groups/{gid}/unshared-check`) com `casa` no `peers.json`.
+    let lab_peers_dir = tempfile::tempdir().unwrap();
+    let lab_peers_file = lab_peers_dir.path().join("peers.json");
+    write_json(&lab_peers_file, json!({
+        "casa": {"base_url": "http://127.0.0.1:9", "token": OWNER}
+    }));
+    let lab_peers = PeerClient::new(PeerBook::new(Some(lab_peers_file)));
+    let lab = scene_tuned(true, Some(lab_peers), false, "lab", Share::Store, isolated_accounts).await;
+    write_json(
+        &lab.home.join(".claude/.hangar-pair/s1.json"),
+        json!({"peers": ["casa::s0"], "task": "tarefa", "gid": "g-own", "harness": {}, "fed": {"owner": "casa", "version": 1, "local": false}}),
+    );
+
+    // Peer antigo sem `/api/groups/{gid}/unshared-check` (retorna 404 sem `code`).
+    let old_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let old_addr = old_listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(old_listener, axum::Router::new()).await.unwrap(); });
+
+    // Máquina local (`casa`, dona do grupo `g-own`) com `lab` e `legacy` no `peers.json`.
+    let peers_dir = tempfile::tempdir().unwrap();
+    let peers_file = peers_dir.path().join("peers.json");
+    write_json(&peers_file, json!({
+        "lab": {"base_url": format!("http://{}", lab.addr), "token": OWNER},
+        "legacy": {"base_url": format!("http://{old_addr}"), "token": OWNER}
+    }));
+    let peers = PeerClient::new(PeerBook::new(Some(peers_file)));
+    let casa = scene_tuned(true, Some(peers), false, "casa", Share::Store, isolated_accounts).await;
+
+    let group_record_path = casa.home.join(".claude/.hangar-pair/groups/g-own.json");
+    let sidecar_path = casa.home.join(".claude/.hangar-pair/s0.json");
+    write_json(
+        &group_record_path,
+        json!({
+            "protocol": 1,
+            "gid": "g-own",
+            "owner": "casa",
+            "version": 1,
+            "task": "tarefa",
+            "members": [{"server": "casa", "name": "s0"}, {"server": "lab", "name": "s1"}],
+            "outside": []
+        }),
+    );
+    write_json(
+        &sidecar_path,
+        json!({"peers": ["lab::s1"], "task": "tarefa", "gid": "g-own", "harness": {}, "fed": {"owner": "casa", "version": 1, "local": true}}),
+    );
+
+    let mut mcp = Mcp::open(casa.addr, &[("x-hangar-pane", "%0")]).await;
+
+    // 1. Grupo entre máquinas próprias limpo: `whatsapp_chats`, `machines` e HTTP `/api/webhooks` (`ensure_unshared_http`) PASSAM!
+    let wa_ok = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(failed(&wa_ok) && first_text(&wa_ok).starts_with("whatsapp_off:"), "peer próprio limpo deve passar na guarda: {wa_ok}");
+    let machines_ok = mcp.call("machines", json!({})).await;
+    assert!(!failed(&machines_ok), "peer próprio limpo deve ler a frota: {machines_ok}");
+    let hooks_ok = client()
+        .get(format!("http://{}/api/webhooks", casa.addr))
+        .bearer_auth(OWNER)
+        .header("x-hangar-session", "s0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hooks_ok.status(), 200, "ensure_unshared_http deve liberar peer próprio limpo");
+
+    // 2. Convite ativo criado na sessão remota `lab::s1`: bloqueia tudo em `casa::s0`.
+    let (lab_inv, _) = lab.state.share.as_ref().unwrap().store.create("s1", None, hangar_server::share::store::Kind::Share, false).unwrap();
+    let wa_blocked = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(failed(&wa_blocked) && first_text(&wa_blocked).starts_with("whatsapp_shared_session:"), "{wa_blocked}");
+    let machines_blocked = mcp.call("machines", json!({})).await;
+    assert!(failed(&machines_blocked) && first_text(&machines_blocked).starts_with("fleet_shared_session:"), "{machines_blocked}");
+    let hooks_blocked = client()
+        .get(format!("http://{}/api/webhooks", casa.addr))
+        .bearer_auth(OWNER)
+        .header("x-hangar-session", "s0")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hooks_blocked.status(), 403, "convite no peer próprio deve bloquear webhook");
+
+    // Revoga convite em `lab` e valida que um convidado com login em `lab` também bloqueia.
+    lab.state.share.as_ref().unwrap().store.revoke(&lab_inv.id).unwrap();
+    let lab_guests = lab.state.login_guests.store.clone();
+    lab_guests.create("Eva", &lab.home.to_string_lossy(), false, true, "eva".into(), "tok-eva".into()).unwrap();
+    lab_guests.claim("s1", "eva", None).unwrap();
+    let wa_guest = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(failed(&wa_guest) && first_text(&wa_guest).starts_with("whatsapp_shared_session:"), "convidado no peer próprio deve bloquear: {wa_guest}");
+    lab_guests.delete("eva").unwrap();
+    let wa_back = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(failed(&wa_back) && first_text(&wa_back).starts_with("whatsapp_off:"), "revogado convidado no peer, volta a passar: {wa_back}");
+
+    // 2b. Sessão remota em `lab` com `gid` divergente falha fechado (`check_failed_prefix`).
+    write_json(
+        &lab.home.join(".claude/.hangar-pair/s1.json"),
+        json!({"peers": ["casa::s0"], "task": "tarefa", "gid": "g-outro", "harness": {}, "fed": {"owner": "casa", "version": 1, "local": false}}),
+    );
+    let wa_mismatch = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(
+        failed(&wa_mismatch) && first_text(&wa_mismatch).starts_with("whatsapp_shared_check_failed:"),
+        "gid divergente no peer deve falhar fechado: {wa_mismatch}"
+    );
+    write_json(
+        &lab.home.join(".claude/.hangar-pair/s1.json"),
+        json!({"peers": ["casa::s0"], "task": "tarefa", "gid": "g-own", "harness": {}, "fed": {"owner": "casa", "version": 1, "local": false}}),
+    );
+
+    // 3. Par externo registrado em `outside` da dona: bloqueia.
+    write_json(
+        &group_record_path,
+        json!({
+            "protocol": 1,
+            "gid": "g-own",
+            "owner": "casa",
+            "version": 2,
+            "task": "tarefa",
+            "members": [{"server": "casa", "name": "s0"}, {"server": "lab", "name": "s1"}],
+            "outside": [{"server": "lab", "address": "ana::dela"}]
+        }),
+    );
+    let wa_outside = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(failed(&wa_outside) && first_text(&wa_outside).starts_with("whatsapp_shared_session:"), "outside na dona deve bloquear: {wa_outside}");
+
+    // 4. Par externo direto no sidecar (`ana::dela`, fora do `peers.json`): bloqueia imediatamente.
+    write_json(&sidecar_path, json!({"peers": ["ana::dela"], "task": "", "gid": "g-ext", "harness": {}}));
+    let wa_ext = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(failed(&wa_ext) && first_text(&wa_ext).starts_with("whatsapp_shared_session:"), "{wa_ext}");
+
+    // 5. Peer antigo sem `/unshared-check`: falha fechado (`check_failed_prefix`).
+    write_json(&sidecar_path, json!({"peers": ["legacy::s1"], "task": "", "gid": "g-old", "harness": {}}));
+    let wa_old = mcp.call("whatsapp_chats", json!({})).await;
+    assert!(failed(&wa_old) && first_text(&wa_old).starts_with("whatsapp_shared_check_failed:"), "peer antigo deve falhar fechado: {wa_old}");
+    let machines_old = mcp.call("machines", json!({})).await;
+    assert!(failed(&machines_old) && first_text(&machines_old).starts_with("fleet_shared_check_failed:"), "peer antigo deve falhar fechado: {machines_old}");
 }

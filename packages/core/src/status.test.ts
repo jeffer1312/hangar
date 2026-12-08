@@ -102,7 +102,7 @@ const snapshot = obj<StatusSnapshot>({
     disk_home: disk, disk_tmp: opt(disk), dir_hangar: dir, dir_build_cache: dir, cpu_pct: opt(num),
   })),
   outside: opt(obj<StatusOutsideBlock>({
-    connect: opt(obj<StatusConnectState>({ enabled: bool, running: bool })), funnel: opt(bool), keyring_locked: opt(bool),
+    connect: opt(obj<StatusConnectState>({ enabled: bool, running: bool, error: opt(str) })), funnel: opt(bool), keyring_locked: opt(bool),
   })),
   leftovers: opt(obj<StatusLeftoversBlock>({ tmux_orphans: opt(list(str)), cano_orphans: opt(num) })),
   pc: opt(obj<StatusPcBlock>({

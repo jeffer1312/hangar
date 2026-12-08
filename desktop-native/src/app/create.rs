@@ -7,6 +7,7 @@ mod prewarm;
 pub(super) mod recents;
 mod resume;
 mod scheduled_launch;
+mod shortcuts;
 #[cfg(test)]
 mod default_tests;
 
@@ -59,7 +60,7 @@ impl NewSession {
 }
 
 /// Os providers do web, na ordem dele, e o Antigravity no fim.
-const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "kimi", "omp", "antigravity"];
+pub(in crate::app) const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "kimi", "omp", "antigravity"];
 /// Os modos do `agy` com terminal: o `--mode` dele não abre no que pergunta antes de agir (`manual`).
 pub(super) const AGY_TERMINAL_PERMISSIONS: [&str; 4] = ["acceptEdits", "auto", "plan", "bypassPermissions"];
 /// Sem terminal o `agy` também abre no `manual`.
@@ -69,7 +70,7 @@ const STEP_POLL: Duration = Duration::from_millis(800);
 /// Topo do diálogo: mais alto que o padrão do kit (um décimo da janela), para as duas colunas caberem.
 const DIALOG_TOP: f32 = 40.;
 
-fn provider_name(p: &str) -> &'static str {
+pub(super) fn provider_name(p: &str) -> &'static str {
     match p { "codex" => "Codex", "pi" => "Pi", "kimi" => "Kimi", "omp" => "OMP", "antigravity" => "Antigravity", _ => "Claude" }
 }
 
@@ -783,7 +784,7 @@ pub(in crate::app) struct NewSession {
     /// Etiquetas por máquina, cópia do evento `tags` que o app guarda: a pílula e os menus mostram a mesma marca das abas.
     pub(in crate::app) tags: HashMap<String, super::tags::Event>,
     /// Pastas das sessões desta máquina, da mais recente, vindas da lista que a janela já recebe.
-    pub(in crate::app) recent: Vec<String>,
+    pub(in crate::app) recent: Vec<recents::RecentCwd>,
     /// Repositórios com worktrees desta máquina: as cópias no menu de pasta e as recentes dobradas no repositório.
     repos: Remote<Vec<super::worktrees::WorktreeRepo>>,
     /// Repositórios com as cópias abertas no menu de pasta, e com as já mescladas à mostra.
@@ -804,6 +805,8 @@ pub(in crate::app) struct NewSession {
     rule_seq: u64,
     /// A máquina onde a última criação nasceu, quando foi encaminhada pela regra: a conversa abre lá.
     born_on: Option<String>,
+    /// O atalho da Central aplicado e ainda à espera das listas da máquina (conta, catálogo).
+    wish: Option<shortcuts::Wish>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -887,7 +890,7 @@ impl NewSession {
             baton_preview: Remote::default(), suggested_name: String::new(), prewarm, tags: HashMap::new(),
             recent: Vec::new(), repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(),
             room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
-            rule_offer: None, rule_seq: 0, born_on: None,
+            rule_offer: None, rule_seq: 0, born_on: None, wish: None,
             _subscriptions: subscriptions,
         };
         dialog.start_prewarm(cx);
@@ -1046,6 +1049,8 @@ impl NewSession {
     /// Escolher outra máquina troca só o destino deste diálogo e relê o que é dela (raízes, pastas, contas, modelos); o app
     /// continua na máquina ativa até a sessão nascer, como o `targetServer` do web.
     fn pick_machine(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        // Troca à mão desfaz o atalho em espera; o próprio atalho troca a máquina antes de guardar o dele.
+        self.wish = None;
         self.machine_touched = true;
         self.menu.set(None);
         // Troca à mão descarta a oferta da regra; voltar à máquina desta tela depois do clique só a desfaz.
@@ -1336,9 +1341,21 @@ impl NewSession {
         self.scan_dir(path, cx);
     }
 
+    /// A raiz autorizada mais específica que contém `path`.
+    fn root_for(&self, path: &str) -> Option<Root> {
+        recents::root_containing(self.roots.ok()?, path).cloned()
+    }
+
     /// Escolher a pasta lê as sessões: o nome sugerido não pode repetir, e a pasta com sessão ganha o aviso.
     fn pick(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating { return; }
+        // Recentes, bastão ou seletor podem apontar para outra raiz: só troca quando a raiz atual não contém a pasta.
+        if path != NO_PROJECT_CWD
+            && self.root.as_ref().is_none_or(|r| !super::worktrees::inside(&path, &r.path))
+            && let Some(root) = self.root_for(&path)
+        {
+            self.open_root(root, false, window, cx);
+        }
         self.scheduled_touch(&["cwd"]);
         // A escolhida vira a realçada: um realce velho de antes da escolha não rouba o Enter seguinte.
         (self.folder_active, self.picked, self.error, self.same_folder) = (Some(path.clone()), Some(path), None, false);
@@ -1399,6 +1416,7 @@ impl NewSession {
         if self.is_transfer() || self.creating { return; }
         self.provider_touched = true;
         if provider == self.provider { return; }
+        self.wish = None;
         (self.provider, self.error, self.access_open) = (provider, None, false);
         self.model.clear();
         self.effort.clear();
@@ -1592,10 +1610,9 @@ impl NewSession {
     }
 
     fn apply_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(roots) = self.roots.ok() else { return };
+        if self.roots.ok().is_none() { return; }
         let Some((folder, existing)) = self.preset.take() else { return };
-        let inside = |root: &str| super::worktrees::inside(&folder, root);
-        let Some(root) = roots.iter().filter(|r| inside(&r.path)).max_by_key(|r| r.path.len()).cloned() else {
+        let Some(root) = self.root_for(&folder) else {
             self.error = Some(format!("{} {folder}", tr("create_roots_failed")));
             cx.notify();
             return;
@@ -1891,8 +1908,19 @@ impl NewSession {
                 }
                 let list = self.roots.ok().cloned().unwrap_or_default();
                 self.root_scans = list.iter().cloned().map(|root| RootScan { root, scan: Remote::default() }).collect();
-                // As raízes podem chegar depois do clique em "Sem projeto": a escolha da pessoa fica.
-                if let Some(root) = list.iter().find(|r| Some(&r.path) == last.as_ref()).or(list.first()).cloned() { self.open_root(root, !self.no_project(), window, cx); }
+                // As raízes podem chegar depois de "Sem projeto" ou de uma pasta já escolhida (bastão/clique): a escolha fica.
+                let already_picked = self.picked.as_deref().filter(|p| *p != NO_PROJECT_CWD).map(str::to_owned);
+                let matched = already_picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned();
+                let preferred = matched.clone()
+                    .or_else(|| list.iter().find(|r| Some(&r.path) == last.as_ref()).cloned())
+                    .or_else(|| list.first().cloned());
+                if let Some(root) = preferred {
+                    self.open_root(root, self.picked.is_none(), window, cx);
+                    if matched.is_some() {
+                        self.reset_git();
+                        self.load_branches(window, cx);
+                    }
+                }
                 self.apply_preset(window, cx);
                 self.refilter(cx);
             }
@@ -2002,6 +2030,8 @@ impl NewSession {
                         send(CreateReply::ConfigSuggestion(seq, models, api.server_read(&["cotas", "sugestao"], &[], 15).await)).await
                     }));
                 }
+                // Depois do pedido da sugestão: a conta do atalho relê o catálogo e a sugestão velha cai.
+                self.settle_wish(window, cx);
             }
             CreateReply::ConfigSuggestion(seq, models, result) => {
                 // Trocar conta, provider ou motor relê o catálogo e invalida a sugestão inicial.
@@ -2026,6 +2056,7 @@ impl NewSession {
                 self.codex_pick = Some(picker(choices, at, false, |this, id, window, cx| {
                     if this.creating { return; }
                     this.scheduled_touch(&["codex_account", "model", "effort", "service_tier", "subagent_model", "permission_mode"]);
+                    this.wish = None;
                     this.codex_account = id;
                     this.error = None;
                     this.load_models(window, cx);
@@ -2033,6 +2064,7 @@ impl NewSession {
                 }, window, cx));
                 self.load_models(window, cx);
                 if !self.is_transfer() { self.load_archive(window, cx); }
+                self.settle_wish(window, cx);
             }
             CreateReply::Antigravity(seq, result) => {
                 let list = result.map_err(|e| Hangar::fetch_failure(&e))
@@ -2054,7 +2086,8 @@ impl NewSession {
                     self.load_models(window, cx);
                 }
                 let choices = accounts.iter().map(|a| ModelChoice { id: a.id.clone(), label: a.label(), hint: a.hint() }).collect();
-                self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| this.choose_agy_account(id, window, cx), window, cx));
+                self.agy_pick = Some(picker(choices, at, false, |this, id, window, cx| { this.wish = None; this.choose_agy_account(id, window, cx) }, window, cx));
+                self.settle_wish(window, cx);
                 // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
                 // sessão quem envia é o app, que leva o texto do compositor.
                 if std::mem::take(&mut self.send_after_agy) {
@@ -2893,13 +2926,13 @@ fn quiet_pill(menu: Menu, open: bool, icon: IconName, text: String, aria: String
 /// A pílula quieta com a marca de etiqueta no lugar do ícone; `tip` diz por inteiro o que o texto curto resume.
 #[allow(clippy::too_many_arguments)]
 fn mark_pill(menu: Menu, open: bool, mark: AnyElement, text: String, alert: Option<String>, aria: String, tip: Option<String>, disabled: bool,
-    cx: &mut Context<NewSession>) -> Div {
+    quiet: bool, cx: &mut Context<NewSession>) -> Div {
     let label = match &alert { Some(alert) => format!("{aria}: {text} · {alert}"), None => format!("{aria}: {text}") };
     popup::anchor(div(), menu.anchor()).child(Button::new(menu.anchor())
-        .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted()).hover(theme::hover()).active(theme::hover()))
-        .h(px(26.)).px(px(8.)).rounded(px(6.)).selected(open).disabled(disabled).accessibility_label(label)
+        .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(if quiet { theme::faint() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
+        .h(px(if quiet { 24. } else { 26. })).px(px(if quiet { 6. } else { 8. })).rounded(px(6.)).selected(open).disabled(disabled).accessibility_label(label)
         .when_some(tip, |button, tip| button.tooltip(tip))
-        .child(div().flex().items_center().gap(px(6.)).text_size(px(12.5))
+        .child(div().flex().items_center().gap(px(if quiet { 5. } else { 6. })).text_size(px(if quiet { 12. } else { 12.5 }))
             .child(mark)
             .child(div().max_w(px(320.)).truncate().child(text))
             .children(alert.map(|alert| div().flex().gap(px(4.)).flex_shrink_0()
@@ -3062,12 +3095,36 @@ impl NewSession {
             .children(self.render_recents(cx))
     }
 
+    /// O nome da pasta escolhida, para o texto de exemplo do campo da Central; sem projeto, nenhum.
+    pub(in crate::app) fn folder_name(&self) -> Option<String> {
+        if self.no_project() { return None; }
+        self.picked.as_deref().map(basename).filter(|s| !s.is_empty()).map(str::to_owned)
+    }
+
+    /// A pasta numa pílula da linha de escolhas da Central, com o mesmo menu do título da tela sem sessão.
+    pub(super) fn render_folder_pill(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.menu.get() == Some(Menu::Folder);
+        let folders_ready = !self.roots.loading && self.roots.ok().is_some_and(|roots| !roots.is_empty());
+        let disabled = !folders_ready || self.creating;
+        let folder = if self.no_project() { tr("new_chat_choose_folder") } else { self.folder_name().unwrap_or_else(|| tr("new_chat_folder")) };
+        popup::anchor(div(), Menu::Folder.anchor()).child(Button::new(Menu::Folder.anchor())
+            .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+            .h(px(26.)).px(px(6.)).rounded(px(6.)).selected(open).disabled(disabled)
+            .accessibility_label(format!("{}: {folder}", tr("new_chat_folder")))
+            .child(div().flex().items_center().gap(px(5.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
+                .child(chrome::small_icon(IconName::Folder, 14., theme::muted()))
+                .child(div().max_w(px(220.)).truncate().child(folder))
+                .child(chrome::small_icon(IconName::ChevronDown, 12., theme::faint())))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Menu::Folder, window, cx)))).into_any_element()
+    }
+
     /// As últimas pastas usadas nesta máquina, entre o título e o compositor: um clique escolhe a pasta, como o menu dela.
     fn recent_folders(&self) -> Vec<String> {
         if self.baton.is_some() || self.scheduled { return Vec::new(); }
+        let Some(roots) = self.roots.ok() else { return Vec::new(); };
         let repos = self.repos.ok().map(Vec::as_slice).unwrap_or_default();
         let picked = self.picked.as_deref().filter(|p| *p != NO_PROJECT_CWD);
-        recents::recent_projects(&self.recent, repos, picked, 4)
+        recents::recent_projects(&self.recent, repos, Some(roots), picked, 4)
     }
 
     /// Há recentes a mostrar e elas cabem: o mesmo teste que decide se a linha é desenhada.
@@ -3171,7 +3228,8 @@ impl NewSession {
 
     /// Abaixo do compositor, à esquerda: onde roda (a máquina e, com pasta Git, onde o agente trabalha, num menu só, como o
     /// "Run on" do t3code) e a conta; máquina e conta com a marca da etiqueta delas.
-    pub(super) fn render_bottom_pills(&self, cx: &mut Context<Self>) -> Div {
+    /// `quiet`: a linha discreta da Central, com os itens separados por ponto e o aviso de cota num ponto vermelho.
+    pub(super) fn render_bottom_pills(&self, quiet: bool, cx: &mut Context<Self>) -> Div {
         let open = self.menu.get();
         let (account, credential) = match self.provider {
             "claude" if self.proxy_accounts().is_some() => (Some((self.proxy_account().map(|a|
@@ -3205,18 +3263,21 @@ impl NewSession {
         };
         let place = if self.no_project() { None } else { self.place_label() };
         let text = place.map_or_else(|| machine.clone(), |place| format!("{machine} · {place}"));
-        div().flex().items_center().gap(px(2.)).pt(px(2.)).pl(px(6.))
-            .child(mark_pill(Menu::Machine, open == Some(Menu::Machine), machine_mark(tag.as_ref(), &mark_id, 14.), text, None, tr("new_chat_where"),
-                self.machine_pill_tip(cx), false, cx))
+        let mark_size = if quiet { 12. } else { 14. };
+        let dot = || div().text_size(px(11.)).text_color(theme::faint()).opacity(0.6).child("·");
+        div().flex().items_center().gap(px(2.)).when(!quiet, |el| el.pt(px(2.)).pl(px(6.)))
+            .child(mark_pill(Menu::Machine, open == Some(Menu::Machine), machine_mark(tag.as_ref(), &mark_id, mark_size), text, None, tr("new_chat_where"),
+                self.machine_pill_tip(cx), false, quiet, cx))
             .children(self.render_rule_offer(cx))
             .children(account.map(|(label, aria)| {
                 let label = badge.as_ref().map(|b| b.name.trim()).filter(|n| !n.is_empty()).map_or(label, str::to_owned);
-                let pill = mark_pill(Menu::Account, open == Some(Menu::Account), account_mark(badge.as_ref(), self.provider, 14.), label, forced.clone(), aria, None,
-                    self.configs.loading || self.codex.loading || self.agy.loading, cx);
+                let pill = mark_pill(Menu::Account, open == Some(Menu::Account), account_mark(badge.as_ref(), self.provider, mark_size), label, forced.clone(), aria, None,
+                    self.configs.loading || self.codex.loading || self.agy.loading, quiet, cx);
                 // A pílula só aparece com a conta adicional: é ela que a dica aponta.
-                if self.provider == "antigravity" { popup::anchor(pill, crate::tour::anchors::CREATE_AGY_ACCOUNT) } else { pill }
+                let pill = if self.provider == "antigravity" { popup::anchor(pill, crate::tour::anchors::CREATE_AGY_ACCOUNT) } else { pill };
+                if quiet { div().flex().items_center().child(dot()).child(pill).children(self.render_account_dot(cx)) } else { pill }
             }))
-            .children(self.render_mode_pill(open == Some(Menu::Mode), cx))
+            .children(self.render_mode_pill(open == Some(Menu::Mode), cx).map(|pill| if quiet { div().flex().items_center().child(dot()).child(pill) } else { pill }))
     }
 
     /// O motivo do balanceamento na linha da máquina sugerida, também quando ela não foi marcada porque a pessoa já mexeu.
@@ -3490,6 +3551,7 @@ impl NewSession {
                         account.name.clone(), account.hint(), quota)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.menu.set(None);
+                            this.wish = None;
                             if this.codex_account != id { this.codex_account = id.clone(); this.load_models(window, cx); }
                             cx.notify();
                         }))
@@ -4026,6 +4088,26 @@ impl Hangar {
         self.new_chat.clone().map(|view| view.update(cx, |view, cx| view.render_model_pill(cx).into_any_element())).into_iter().collect()
     }
 
+    /// O campo de conversa da Central: as mesmas peças da nova conversa (compositor, pasta, máquina, conta e terminal),
+    /// numa coluna só e sem o título grande, para a Central criar a sessão igual à tela sem sessão.
+    pub(super) fn render_central_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(api) = self.api.clone() else { return div().into_any_element() };
+        let view = self.ensure_new_chat(api, window, cx);
+        let tags = &self.tags;
+        // A pasta e as escolhas discretas são desenhadas pelo próprio compositor, na faixa de baixo da caixa.
+        let note = view.update(cx, |view, _| {
+            if view.tags != *tags { view.tags = tags.clone(); }
+            view.note()
+        });
+        let note = self.action_feedback.get(&new_chat_key()).cloned().or(note);
+        let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
+        div().w_full().flex().flex_col().gap(px(4.))
+            .child(composer)
+            .children(note.map(|(text, warning)| div().id("central-new-chat-note").role(if warning { Role::Alert } else { Role::Status })
+                .px(px(6.)).text_sm().whitespace_normal().text_color(if warning { theme::warning() } else { theme::muted() }).child(text)))
+            .into_any_element()
+    }
+
     /// Nova conversa sem sessão, no desenho do Zeron: o fundo da janela, o compositor no meio, máquina e pasta acima dele,
     /// conta e branch abaixo. Enviar cria a sessão com essas escolhas e manda a mensagem (`NewSession::create`).
     pub(super) fn render_new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -4062,7 +4144,7 @@ impl Hangar {
             if view.tags != *tags { view.tags = tags.clone(); }
             if view.recent != recent { view.recent = recent; }
             view.recents_fit = fit;
-            (view.render_top_pills(hint, cx), view.render_bottom_pills(cx), view.render_account_note(cx), view.note())
+            (view.render_top_pills(hint, cx), view.render_bottom_pills(false, cx), view.render_account_note(cx), view.note())
         });
         // Anexo recusado (grande demais, ilegível) avisa aqui, onde a tela sem sessão mostra os avisos dela.
         let note = self.action_feedback.get(&new_chat_key()).cloned().or(note);

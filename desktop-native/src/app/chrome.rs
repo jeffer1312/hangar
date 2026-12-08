@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use crate::theme;
 use crate::appearance::{self, SurfaceMaterial};
 pub use crate::motion::ease_out;
-use std::{cell::Cell, marker::PhantomData, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc, sync::OnceLock, time::{Duration, Instant}};
 
 /// Batida das animações que se repetem: 15 por segundo, numa grade de tempo comum a todas. Cada batida redesenha a raiz,
 /// que pinta as marcas flutuantes, então a cadência é o custo da sessão trabalhando. Relógios próprios,
@@ -40,6 +40,34 @@ fn pulse_phase(period: Duration) -> f32 {
     (pulse_epoch().elapsed().as_secs_f64() % period.as_secs_f64() / period.as_secs_f64()) as f32
 }
 
+/// Redesenha a view em intervalos `period`, só quando a animação pode andar e `awake` confirma visibilidade.
+pub(super) fn pulse_every<V: 'static>(period: Duration, awake: fn(&V) -> bool, respect_motion: bool, cx: &mut Context<V>) {
+    cx.spawn(async move |view, cx| loop {
+        cx.background_executor().timer(period).await;
+        let Ok(moving) = view.update(cx, |view, cx| {
+            let allowed = if respect_motion { motion_allowed(cx) } else { WINDOW_ACTIVE.get() };
+            let moving = allowed && awake(view);
+            if moving { cx.notify(); }
+            moving
+        }) else { break };
+        if !moving { cx.background_executor().timer(PULSE_PAUSED_CHECK).await; }
+    }).detach();
+}
+
+/// Uma view que bate na grade: avisa a view e diz se ela anda (`None` quando a view saiu).
+type Beat = Box<dyn FnMut(&mut App) -> Option<bool>>;
+
+thread_local! {
+    /// As views que batem na grade, avisadas todas numa atualização só: assim a janela desenha um quadro por batida.
+    static BEATS: RefCell<Vec<Beat>> = RefCell::default();
+    /// A vez do relógio único de pé (0 = nenhum). Cada relógio novo leva um número novo, e o de vez trocada sai ao acordar.
+    static CLOCK: Cell<u64> = const { Cell::new(0) };
+    /// O último número dado a um relógio.
+    static CLOCKS: Cell<u64> = const { Cell::new(0) };
+    /// O relógio de pé está na espera longa, com todas as views paradas.
+    static PAUSED: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Redesenha a view a cada batida da grade, a partir de `delay`, até ela sair da tela. Com movimento reduzido, com a
 /// janela sem foco, com desenho por software, ou com `awake` dizendo que ela não está à vista, não redesenha.
 fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>) {
@@ -47,18 +75,49 @@ fn pulse<V: 'static>(delay: Duration, awake: fn(&V) -> bool, cx: &mut Context<V>
         cx.background_executor().timer(delay).await;
         // Um desenho no fim da espera mesmo com movimento reduzido: o esqueleto nasce vazio e, sem ele, ficava vazio.
         if view.update(cx, |_, cx| cx.notify()).is_err() { return; }
-        loop {
-            let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
-            cx.background_executor().timer(PULSE_TICK - into).await;
-            let Ok(moving) = view.update(cx, |view, cx| {
-                let moving = motion_allowed(cx) && awake(view);
-                if moving { cx.notify() }
-                moving
-            }) else { break };
-            // Parada, a marca só confere de novo de tempos em tempos: 15 acordadas por segundo à toa custam CPU.
-            if !moving { cx.background_executor().timer(PULSE_PAUSED_CHECK).await; }
+        cx.update(|cx| join_beats(Box::new(move |cx| view.update(cx, |view, cx| {
+            let moving = motion_allowed(cx) && awake(view);
+            if moving { cx.notify() }
+            moving
+        }).ok()), cx));
+    }).detach();
+}
+
+/// Entra no relógio único, que nasce com a primeira view e para quando a última sai. Com ele na espera longa, a view
+/// que entra põe um relógio novo no lugar: senão ela esperaria até meio segundo para começar a andar.
+fn join_beats(beat: Beat, cx: &mut App) {
+    BEATS.with(|beats| beats.borrow_mut().push(beat));
+    if CLOCK.get() != 0 && !PAUSED.get() { return; }
+    let me = CLOCKS.get() + 1;
+    (CLOCKS.set(me), CLOCK.set(me), PAUSED.set(false));
+    cx.spawn(async move |cx| loop {
+        let into = Duration::from_nanos((pulse_epoch().elapsed().as_nanos() % PULSE_TICK.as_nanos()) as u64);
+        cx.background_executor().timer(PULSE_TICK - into).await;
+        if CLOCK.get() != me { break; }
+        let (moving, left) = cx.update(beat_all);
+        if left == 0 { CLOCK.set(0); break; }
+        // Todas paradas, o relógio só confere de novo de tempos em tempos: acordar à toa custa CPU.
+        if !moving {
+            PAUSED.set(true);
+            cx.background_executor().timer(PULSE_PAUSED_CHECK).await;
+            if CLOCK.get() != me { break; }
+            PAUSED.set(false);
         }
     }).detach();
+}
+
+/// Uma batida: avisa todas as views juntas e tira as que saíram. Diz se alguma anda e quantas ficaram.
+fn beat_all(cx: &mut App) -> (bool, usize) {
+    // Fora do empréstimo: avisar uma view pode desenhar outra que entra no relógio agora.
+    let mut beats = BEATS.with(|beats| std::mem::take(&mut *beats.borrow_mut()));
+    let mut moving = false;
+    beats.retain_mut(|beat| beat(cx).inspect(|on| moving |= on).is_some());
+    BEATS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let joined = std::mem::replace(&mut *cell, beats);
+        cell.extend(joined);
+        (moving, cell.len())
+    })
 }
 
 /// Ciclo do balanço da antena do robô e a abertura dele para cada lado.
@@ -132,7 +191,7 @@ impl RenderOnce for PulseBar {
 
 /// A view da animação, guardada pela chave enquanto for desenhada em quadros seguidos. Sem o `use_keyed_state`, que
 /// avisaria a view de fora a cada batida: aqui só a view pequena é marcada para redesenhar.
-fn keyed_view<V: 'static>(key: ElementId, window: &mut Window, cx: &mut App, init: impl FnOnce(&mut Context<V>) -> V) -> Entity<V> {
+pub(super) fn keyed_view<V: 'static>(key: ElementId, window: &mut Window, cx: &mut App, init: impl FnOnce(&mut Context<V>) -> V) -> Entity<V> {
     window.with_global_id(key, |id, window| window.with_element_state(id, |previous: Option<Entity<V>>, _| {
         let view = previous.unwrap_or_else(|| cx.new(init));
         (view.clone(), view)
@@ -414,32 +473,59 @@ impl RenderOnce for Elapsed {
     }
 }
 
-/// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron), numa view própria
-/// no relógio comum; fora da área visível para de pedir quadro, e com movimento reduzido fica parado.
+/// Aparência do brilho que percorre um rótulo ao vivo (`Shimmer`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShimmerStyle {
+    /// Quando verdadeiro, a onda usa a cor de destaque do tema (`accent_text`) sobre texto cinza (`muted`),
+    /// como o status vivo do Antigravity CLI; quando falso, usa `text` sobre `muted`.
+    pub accent: bool,
+    pub size: f32,
+    pub weight: FontWeight,
+}
+
+impl Default for ShimmerStyle {
+    fn default() -> Self { Self { accent: false, size: 14., weight: FontWeight::NORMAL } }
+}
+
+impl ShimmerStyle {
+    pub fn accent(size: f32, weight: FontWeight) -> Self { Self { accent: true, size, weight } }
+}
+
+/// Texto apagado com uma faixa clara passando (o brilho do título do grupo que roda, como no Zeron, ou a onda de
+/// destaque sobre texto cinza do status vivo), numa view própria no relógio comum; fora da área visível para de pedir
+/// quadro, e com movimento reduzido fica parado.
 #[derive(IntoElement)]
-pub struct Shimmer { key: ElementId, text: SharedString }
+pub struct Shimmer { key: ElementId, text: SharedString, style: ShimmerStyle }
 
 impl Shimmer {
-    pub fn new(key: impl Into<ElementId>, text: SharedString) -> Self { Self { key: key.into(), text } }
+    pub fn new(key: impl Into<ElementId>, text: SharedString) -> Self {
+        Self { key: key.into(), text, style: ShimmerStyle::default() }
+    }
+
+    pub fn with_style(mut self, style: ShimmerStyle) -> Self {
+        self.style = style;
+        self
+    }
 }
 
 /// Rótulo animado no relógio comum, com o desenho dado por `K`: pede quadro só enquanto aparece na área visível, e o
 /// texto trocado o redesenha.
-struct LiveLabel<K> { text: SharedString, born: Instant, visible: Rc<Cell<bool>>, kind: PhantomData<K> }
+struct LiveLabel<K> { text: SharedString, style: ShimmerStyle, born: Instant, visible: Rc<Cell<bool>>, kind: PhantomData<K> }
 
-fn live_label<K: 'static>(key: ElementId, text: SharedString, window: &mut Window, cx: &mut App) -> impl IntoElement + use<K>
+fn live_label<K: 'static>(key: ElementId, text: SharedString, style: ShimmerStyle, window: &mut Window, cx: &mut App) -> impl IntoElement + use<K>
 where LiveLabel<K>: Render {
     let view = keyed_view(key, window, cx, |cx| {
         pulse(Duration::ZERO, |view: &LiveLabel<K>| view.visible.get(), cx);
-        LiveLabel { text: text.clone(), born: Instant::now(), visible: Rc::new(Cell::new(true)), kind: PhantomData }
+        LiveLabel { text: text.clone(), style, born: Instant::now(), visible: Rc::new(Cell::new(true)), kind: PhantomData }
     });
-    view.update(cx, |view, cx| if view.text != text { view.text = text; cx.notify(); });
+    view.update(cx, |view, cx| if view.text != text || view.style != style { view.text = text; view.style = style; cx.notify(); });
     view.cached(StyleRefinement::default().size_full())
 }
 
 impl Render for LiveLabel<Shimmer> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (base, lit) = (theme::muted(), theme::text());
+        let base = theme::muted();
+        let lit = if self.style.accent { theme::accent_text() } else { theme::text() };
         let chars = self.text.chars().count().max(1) as f32;
         // Cor por letra pela posição no título: sem medir glifo, e a faixa anda por fração da largura.
         let highlights: Vec<_> = if cx.reduce_motion() { Vec::new() } else {
@@ -450,7 +536,7 @@ impl Render for LiveLabel<Shimmer> {
             }).collect()
         };
         let visible = self.visible.clone();
-        div().size_full().min_w_0().flex().items_center().text_sm().text_color(base)
+        div().size_full().min_w_0().flex().items_center().text_size(px(self.style.size)).font_weight(self.style.weight).text_color(base)
             .child(div().min_w_0().truncate().child(StyledText::new(self.text.clone()).with_highlights(highlights)))
             .child(canvas(move |bounds, window, _| visible.set(window.content_mask().bounds.intersects(&bounds)), |_, _, _, _| {})
                 .absolute().inset_0())
@@ -458,7 +544,7 @@ impl Render for LiveLabel<Shimmer> {
 }
 
 impl RenderOnce for Shimmer {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<Shimmer>(self.key, self.text, window, cx) }
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<Shimmer>(self.key, self.text, self.style, window, cx) }
 }
 
 /// Medidas da linha "brain + Pensando" da pele Terminal: a linha apagada e a cópia acesa usam as mesmas.
@@ -534,7 +620,7 @@ impl Render for LiveLabel<ThinkingFocus> {
 }
 
 impl RenderOnce for ThinkingFocus {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<ThinkingFocus>(self.key, self.label, window, cx) }
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement { live_label::<ThinkingFocus>(self.key, self.label, ShimmerStyle::default(), window, cx) }
 }
 
 /// Período da animação "Pulso + Halo" do cérebro na cápsula ao vivo.

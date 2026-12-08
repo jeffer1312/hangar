@@ -1928,6 +1928,7 @@ dependencies = [
  "chrono",
  "form_urlencoded",
  "futures-util",
+ "hangar-api",
  "hangar-core",
  "hangar-mission",
  "hangar-ticket-actions",
@@ -1967,6 +1968,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-util",
+ "hangar-api",
  "hangar-auth",
  "hangar-local-server",
  "http-body-util",
@@ -2227,8 +2229,10 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "sse-stream",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "zeroize",
 ]
@@ -2253,6 +2257,18 @@ dependencies = [
  "ring",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "hangar-jev-aux-usage"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
 ]
 
 [[package]]
@@ -2884,6 +2900,7 @@ dependencies = [
  "hangar-integrations",
  "hangar-interaction-policy",
  "hangar-interactions",
+ "hangar-jev-aux-usage",
  "hangar-limit-switch",
  "hangar-local-server",
  "hangar-machine-move",

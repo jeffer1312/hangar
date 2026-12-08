@@ -9,6 +9,8 @@
 //! trás, só uma linha fina embaixo, e os painéis flutuam abaixo dela com a margem deles.
 use super::*;
 use super::costs::web;
+use crate::tour::steps::TourId;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 
 /// Colada, a altura e o respiro de cima da barra de título do Zeron.
 const TOPBAR_HEIGHT: f32 = 38.;
@@ -71,6 +73,48 @@ impl Hangar {
                 this.schedule_account_refresh(cx);
             });
         }).detach();
+    }
+
+    /// O "?" que abre o menu de tours: a visão geral, os tours por área (desabilitado com o motivo quando não cabe na tela
+    /// de agora) e o "Mostrar dicas".
+    fn render_tours_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.entity().downgrade();
+        let snapshot = self.tour_snapshot(cx);
+        let overview = (crate::tour::steps::plan(TourId::Overview, &snapshot).len(), self.tour.seen.tour.is_some());
+        let areas: Vec<_> = TourId::AREAS.iter()
+            .map(|&which| (which, crate::tour::steps::plan(which, &snapshot).len(), crate::tour::steps::unavailable(which, &snapshot)))
+            .collect();
+        let tips_on = !self.tour.seen.tips_off();
+        Button::new("topbar-tours").custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
+                .hover(theme::hover()).active(theme::hover()))
+            .icon(chrome::small_icon(IconName::CircleQuestionMark, 16., theme::muted())).size(px(28.)).rounded(px(6.))
+            .accessibility_label(tr("tours_button")).tooltip(tr("tours_button"))
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                // Abrir o menu é a ação do passo da visão geral que aponta este botão.
+                let opened = weak.clone();
+                cx.defer(move |cx| { let _ = opened.update(cx, |this, cx| this.tour_event(crate::tour::TourEvent::ToursOpened, cx)); });
+                let item = |which: TourId, sub: String, off: bool| {
+                    let weak = weak.clone();
+                    PopupMenuItem::element(move |_, _| div().flex().flex_col().py(px(4.))
+                            .child(div().text_color(if off { theme::faint() } else { theme::text() }).child(tr(which.title_key())))
+                            .child(div().text_size(px(11.5)).text_color(theme::faint()).child(sub.clone())))
+                        .disabled(off)
+                        .on_click(move |_, _, cx| { let _ = weak.update(cx, |this, cx| this.start_tour(which, cx)); })
+                };
+                let (count, seen) = overview;
+                let overview_sub = if seen { format!("{} · {}", crate::tour::steps::steps_label(count), tr("tours_seen")) }
+                    else { crate::tour::steps::steps_label(count) };
+                let menu = super::sidebar::menu_style(menu).min_w(px(290.)).label(tr("tours_menu_title"))
+                    .item(item(TourId::Overview, overview_sub, false));
+                let menu = areas.iter().fold(menu, |menu, (which, count, off)| {
+                    let sub = off.map_or_else(|| crate::tour::steps::steps_label(*count), tr);
+                    menu.item(item(*which, sub, off.is_some()))
+                });
+                let toggle = weak.clone();
+                menu.separator().item(PopupMenuItem::new(tr("tour_tips_show")).checked(tips_on)
+                    .on_click(move |_, _, cx| { let _ = toggle.update(cx, |this, cx| this.set_tips_shown(!tips_on, cx)); }))
+            })
+            .into_any_element()
     }
 
     /// `beside`: ao lado da barra lateral, com a largura do painel direito aberto (0 fechado); a busca fica no meio do chat.
@@ -151,6 +195,7 @@ impl Hangar {
                 if this.settings.is_some() && !this.settings_live() { this.close_settings(window, cx) }
                 else { this.open_settings(settings::Page::Appearance, window, cx) }
             }));
+        let tours = self.render_tours_button(cx);
         let voice = self.render_voice_pill(cx);
         let presence = self.render_presence_button(cx);
         let invites = self.render_company_invites_button(online, cx);
@@ -166,6 +211,22 @@ impl Hangar {
                     .child(tr("app_server_outdated")))
                 .accessibility_label(tip.clone()).tooltip(tip)
                 .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Servers, window, cx)))
+        });
+        let central_on = self.central_enabled();
+        let central_active = central_on && self.new_chat_screen() && self.reopen.is_none() && !self.page_open();
+        let central_btn = central_on.then(|| {
+            Button::new("topbar-central")
+                .custom(ButtonCustomVariant::new(cx)
+                    .color(if central_active { theme::accent_dim() } else { transparent_black() })
+                    .foreground(if central_active { theme::accent_text() } else { theme::muted() })
+                    .hover(theme::hover()).active(theme::hover()))
+                .h(px(26.)).px(px(8.)).rounded(px(6.)).disabled(!online)
+                .when(central_active, |el| el.bg(theme::accent_dim()).border_1().border_color(theme::accent().opacity(0.35)))
+                .accessibility_label(tr("central_open_tip")).tooltip(tr("central_open_tip"))
+                .child(div().flex().items_center().gap(px(5.)).text_size(px(12.))
+                    .child(svg().path(crate::HANGAR_MARK).size(px(13.)).text_color(if central_active { theme::accent_text() } else { theme::muted() }))
+                    .child(tr("central_title")))
+                .on_click(cx.listener(|this, _, window, cx| this.open_central(window, cx)))
         });
         // Colada, a barra continua a lateral que está embaixo dela: a de conversas tem superfície própria.
         let page_open = self.page_open();
@@ -200,6 +261,7 @@ impl Hangar {
             .when(appearance::get().navigation.tabs(), |el| el.child(div().flex_shrink_0().pl(px(4.)).flex().items_center().gap_2()
                 .child(control(self.render_health_icon(30., true, cx)))
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("brand")))))
+            .children(central_btn.map(|btn| popup::anchor(control(btn), crate::tour::anchors::TOPBAR_CENTRAL)))
             .map(|el| {
                 let controls = div().flex().justify_end().gap(px(6.))
                     .children(cleanup.map(control))
@@ -216,6 +278,7 @@ impl Hangar {
                     .children(outdated.map(control))
                     .children(updater.map(control))
                     .children(voice.map(control))
+                    .child(popup::anchor(control(tours), crate::tour::anchors::TOPBAR_TOURS))
                     .child(control(gear));
                 match beside {
                     // Com o painel direito aberto, a busca centra no chat e os controles ficam sobre o painel; mais largos que

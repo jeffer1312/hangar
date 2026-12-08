@@ -176,6 +176,7 @@ pub struct AppState {
     pub ticket_actions: std::sync::OnceLock<Arc<hangar_ticket_actions::Engine>>,
     /// WhatsApp: leitura e envio de rascunho aprovado (`hangar-whatsapp`); nasce com o roteador, pela pasta pessoal das contas.
     pub whatsapp: std::sync::OnceLock<Arc<hangar_whatsapp::WhatsApp>>,
+    pub central_widgets: std::sync::OnceLock<Arc<crate::central::CentralWidgetService>>,
     /// Continuar sozinho depois de parada passageira: a agenda e o registro, ligados na subida com o runtime.
     pub auto_continue: std::sync::OnceLock<Arc<crate::auto_continue::AutoContinue>>,
     /// Tela Status: hub do retrato e amostrador do processo; o teste troca a coleta.
@@ -190,6 +191,8 @@ pub struct AppState {
     pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,
     /// Pasta → máquina das aberturas balanceadas dos últimos 30 s.
     pub placement_reservations: Arc<crate::placement::context::Reservations>,
+    /// Cache em memória + disco da frota de máquinas do dono.
+    pub fleet: Arc<crate::fleet::Fleet>,
     /// Cache de `TerminalEnv::local` para evitar chamar `systemctl --user` a cada abertura de sessão.
     pub terminal_env: Arc<crate::session_open::server::TerminalEnvCache>,
 }
@@ -361,6 +364,7 @@ impl AppState {
             org_shares: Arc::new(crate::orgs::LocalShareStore::open(hangar_dir.join("org_local_shares.json"))),
             connect_devices,
             connect_supervisor,
+            fleet: Arc::default(),
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
             diag_report_base: crate::diag_report::WORKER_BASE.to_owned(),
             vault: Arc::new(crate::vault::Vault::system()),
@@ -373,6 +377,7 @@ impl AppState {
             mission_notify,
             ticket_actions: Default::default(),
             whatsapp: Default::default(),
+            central_widgets: Default::default(),
             auto_continue: Default::default(),
             status: Arc::default(),
             work_review,
@@ -495,6 +500,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.list.keyring.clone()));
     // A curva da última hora da tela Status existe com ou sem tela aberta.
     let _status_sampler = crate::AbortOnDrop(crate::status::spawn_sampler(&state));
+    let _fleet_refresh = crate::AbortOnDrop(crate::fleet::spawn(state.clone()));
     let _vault_backup = crate::AbortOnDrop(crate::vault::backup::spawn(state.clone()));
     let _vault_files = crate::AbortOnDrop(tokio::spawn(crate::vault::files::sweep_at_start()));
     let _auto_report = crate::AbortOnDrop(crate::diag_report::auto::spawn(state.clone()));
@@ -821,6 +827,7 @@ where H: axum::handler::Handler<T, Arc<AppState>>, T: 'static {
         .route("/api/sessions", get(crate::list::hub::list).post(crate::session_open::create).fallback(fallback.clone()))
         .route("/api/sessions/events", get(crate::list::hub::events).fallback(fallback.clone()))
         .route("/api/sessions/{name}/history", get(history).fallback(fallback.clone()))
+        .route("/api/sessions/{name}/peek", get(peek).fallback(fallback.clone()))
         .route("/api/sessions/{name}/events", get(events).fallback(fallback.clone()))
         .route("/api/sessions/{name}/shell", axum::routing::any(crate::session_tools::public))
         .route("/api/sessions/{name}/shell/", axum::routing::any(crate::session_tools::public))
@@ -1051,7 +1058,7 @@ fn masked_route(path: &str) -> String {
             for i in start + 2..parts.len() { named[i] |= SESSION_IDS.contains(&parts[i - 1]); }
         }
         if **family == ["api", "orgs"] {
-            if matches!(parts.as_slice(), ["api", "orgs", "profile" | "join" | "invites"]) {
+            if matches!(parts.as_slice(), ["api", "orgs", "profile" | "join" | "invites"] | ["api", "orgs", "profile", "avatar"]) {
                 named[2] = false;
             } else if parts.len() >= 4 && parts[2] == "invites" && !matches!(parts[3], "members" | "join-invites") {
                 named[2] = false;
@@ -1162,6 +1169,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/placement/facts", get(crate::placement::facts::facts))
         .route("/api/placement/suggest", axum::routing::post(crate::placement::suggest::suggest))
         .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))
+        .route("/api/fleet", get(crate::fleet::fleet_route))
+        .route("/api/machine/profile", axum::routing::get(crate::fleet::profile_route).put(crate::fleet::profile_route))
         // A sessão que chega de outra máquina do dono: só o dono, nunca na 8766 nem repassada.
         .route("/api/machine-moves/incoming", axum::routing::post(crate::machine_move::incoming::offer))
         .route("/api/machine-moves/incoming/{id}", get(crate::machine_move::incoming::state))
@@ -1220,6 +1229,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         // Tela Status: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/status", get(crate::status::snapshot))
         .route("/api/status/events", get(crate::status::events))
+        .route("/api/status/peer/{id}", get(crate::status::peer))
         .route("/api/config-sync/manifest", axum::routing::get(crate::config_sync::http::handle))
         .route("/api/config-sync/bundle", axum::routing::get(crate::config_sync::http::handle))
         .route("/api/config-sync/apply", axum::routing::any(crate::config_sync::apply_http::handle))
@@ -1238,6 +1248,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/presence/app", axum::routing::post(crate::presence::route).fallback(pass_registered))
         .route("/api/jev/aux/cliproxy", get(crate::jev_aux::cliproxy).fallback(pass_any))
         .route("/api/jev/aux/models", axum::routing::post(crate::jev_aux::models).fallback(pass_any))
+        .route("/api/jev/aux/uso", get(crate::jev_aux_proxy::usage_route).fallback(pass_any))
         .route("/api/voice", get(crate::voice::routes::ws).options(crate::voice::routes::preflight))
         .route("/api/voice/settings", get(crate::voice::routes::settings_route).options(crate::voice::routes::preflight))
         // Mesmo caminho: o axum junta o PUT à rota de cima (um repasse só, o dela).
@@ -1254,6 +1265,44 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(hangar_shortcut_transfer::router(state.edge(), state.shortcut_host()))
         // Conectores: só o dono, nunca repassados (o Python não tem as rotas).
         .merge(hangar_connectors::http::router(state.edge(), state.connectors.clone()))
+        // Widgets da Central (Beta): cache/TTL sob demanda, só o dono.
+        .merge(crate::central::router(
+            state.edge(),
+            state
+                .central_widgets
+                .get_or_init(|| {
+                    let weak = Arc::downgrade(&state);
+                    let repo_paths: crate::central::RepoPathsFn = Arc::new(move || {
+                        let weak = weak.clone();
+                        Box::pin(async move {
+                            let st = weak.upgrade()?;
+                            let ctx = crate::worktree_context::load(st).await.ok()?;
+                            let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+                            let mut push = |raw: &str| {
+                                if !raw.is_empty() {
+                                    dirs.push(std::path::PathBuf::from(raw));
+                                }
+                            };
+                            for s in &ctx.sessions {
+                                if let Some(p) = s.worktree_path.as_deref() { push(p); }
+                                if let Some(p) = s.git_cwd.as_deref() { push(p); }
+                                if let Some(p) = s.cwd.as_deref() { push(p); }
+                            }
+                            for cwd in &ctx.cwds {
+                                push(cwd);
+                            }
+                            Some(dirs)
+                        })
+                    });
+                    crate::central::CentralWidgetService::new_with_repo_paths(
+                        state.hangar_dir.clone(),
+                        state.accounts.env.home.clone(),
+                        state.connectors.clone(),
+                        Some(repo_paths),
+                    )
+                })
+                .clone(),
+        ))
         .merge(hangar_mission::http::router(state.edge(), state.mission.clone(), state.mission_notify.clone()))
         .merge(hangar_ticket_actions::http::router(state.edge(),
             state.ticket_actions.get_or_init(|| hangar_ticket_actions::Engine::new(hangar_ticket_actions::Ledger::new(state.hangar_dir.join("ticket-actions")),
@@ -1336,6 +1385,9 @@ fn plugin_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/api/plugin/focus-target", axum::routing::post(crate::mods::bridge::focus_target).fallback(pass_registered))
         .route("/api/plugin/focused", axum::routing::post(crate::mods::bridge::focused).fallback(pass_registered))
         .route("/api/plugin/scroll", axum::routing::post(crate::mods::bridge::scroll).fallback(pass_registered))
+        // O proxy do auxiliar do Jev: senha própria, nunca o token do dono. Mora aqui para valer também na
+        // ponte de 127.0.0.1 quando a porta pública escuta só num IP da rede.
+        .route("/api/jev/aux/proxy/chat/completions", axum::routing::post(crate::jev_aux_proxy::proxy))
         .merge(crate::plugin::routes::router(state.plugin_route_state()))
 }
 
@@ -1842,8 +1894,12 @@ fn native_history_limit(raw: &str) -> Result<Option<usize>, ()> {
 }
 
 fn invalid_history_limit(raw: String, headers: &axum::http::HeaderMap) -> Response {
+    invalid_query_param("limit", raw, headers)
+}
+
+fn invalid_query_param(param: &str, raw: String, headers: &axum::http::HeaderMap) -> Response {
     let mut response = crate::session_write::json_response(StatusCode::UNPROCESSABLE_ENTITY, serde_json::json!({"detail":[{
-        "type":"int_parsing","loc":["query","limit"],"msg":"Input should be a valid integer, unable to parse string as an integer","input":raw
+        "type":"int_parsing","loc":["query",param],"msg":"Input should be a valid integer, unable to parse string as an integer","input":raw
     }]}));
     cors(headers, response.headers_mut());
     response
@@ -1880,8 +1936,13 @@ pub(crate) async fn history(
         response
     };
     let Some(info) = info else { return missing(req.headers()) };
-    // Antes de qualquer repasse: sessão em erro ainda sem transcript também é reaberta.
-    st.request_reopen(&name);
+    // Antes de qualquer repasse: sessão em erro ainda sem transcript também é reaberta,
+    // salvo quando o chamador pede leitura silenciosa (`no_reopen=1`, ex.: MCP `session_read`).
+    let no_reopen = auth::query_param(req.uri().query(), "no_reopen")
+        .is_some_and(|v| matches!(v.as_str(), "1" | "true"));
+    if !no_reopen {
+        st.request_reopen(&name);
+    }
     if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
@@ -1965,6 +2026,179 @@ pub(crate) async fn history(
     }
     cors(req.headers(), resp.headers_mut());
     resp
+}
+
+/// `GET /api/sessions/{name}/peek[?tail=N&max_chars=M]`: leitura somente-leitura e silenciosa das
+/// últimas `tail` mensagens de texto (`user_msg`/`assistant_msg`) de uma sessão viva. Nunca chama
+/// `request_reopen`, lê incrementalmente a partir da cauda (`message_tail`) e aplica `max_chars`
+/// antes de serializar a resposta.
+pub(crate) async fn peek(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    path: Result<Path<String>, PathRejection>,
+    req: Request,
+) -> Response {
+    if let Err(response) = owner_gate(&st, peer, &req).await {
+        return response;
+    }
+    let name = match path {
+        Ok(Path(n)) if req.method() == Method::GET => n,
+        _ => return hangar_core::http::detail(StatusCode::BAD_REQUEST, "erro_corpo_invalido", "sessão inválida", serde_json::json!({})),
+    };
+    let tail = match auth::query_param(req.uri().query(), "tail") {
+        None => 12usize,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) if n > 0 => n.min(50),
+            _ => return invalid_query_param("tail", raw, req.headers()),
+        },
+    };
+    let max_chars = match auth::query_param(req.uri().query(), "max_chars") {
+        None => None,
+        Some(raw) => match raw.trim().parse::<usize>() {
+            Ok(n) if n > 0 => Some(n.min(40_000)),
+            _ => return invalid_query_param("max_chars", raw, req.headers()),
+        },
+    };
+    let Ok(info) = st.info(&name).await else {
+        return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
+    };
+    let missing = |headers: &HeaderMap| {
+        let mut response = hangar_core::http::detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente",
+            "session or transcript not found", serde_json::json!({}));
+        cors(headers, response.headers_mut());
+        response
+    };
+    // Sessão inexistente -> 404 (MCP pode fazer fallback para o Arquivo).
+    let Some(info) = info else { return missing(req.headers()) };
+    let empty_live = |headers: &HeaderMap| {
+        let mut response = crate::session_write::json_response(
+            StatusCode::OK,
+            serde_json::json!({"events": [], "total_messages": 0, "has_more": false, "truncated": false}),
+        );
+        cors(headers, response.headers_mut());
+        response
+    };
+    let want = tail.saturating_add(1);
+    let (raw_events, exact_count) = if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
+        let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
+        let log_name = name.clone();
+        match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, None)).await {
+            Ok(Ok(events)) => (events, true),
+            Ok(Err(e)) => {
+                tracing::warn!(session = %name, kind = ?e.kind(), "peek sem jsonl no Rust falhou");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
+            }
+            Err(e) => {
+                tracing::warn!(session = %name, panic = e.is_panic(), cancelled = e.is_cancelled(), "peek sem jsonl no Rust caiu");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
+            }
+        }
+    } else {
+        // Sessão viva recém-aberta ainda sem transcript: responde 200 vazio (nunca 404, senão o MCP cairia num homônimo arquivado).
+        if info.jsonl.as_ref().is_none_or(|p| p.as_os_str().is_empty()) {
+            return empty_live(req.headers());
+        }
+        let claude = || InternalInfo { provider: "claude".into(), ..info.clone() }.history_request(None);
+        let Some(mut hreq) = info.history_request(None).or_else(claude) else {
+            return empty_live(req.headers());
+        };
+        hreq.queue = None;
+        let fresh = Binding::from_info(&info);
+        if let Some(bound) = st.side.hubs.bound(&name).filter(|b| fresh.as_ref().is_some_and(|f| !b.changes_at_once(f))) {
+            hreq.jsonl = bound.jsonl;
+        }
+        let log_name = name.clone();
+        let handoff_home = history_handoff_home(
+            hreq.provider,
+            st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
+        );
+        match tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<hangar_api::chat::ChatEvent>, bool)> {
+            let mut composed_info = info.clone();
+            composed_info.jsonl = Some(hreq.jsonl.clone());
+            let composed = handoff_home
+                .as_ref()
+                .map(|home| crate::speech::history::transfer_history::published_history(home, &log_name, &composed_info, usize::MAX))
+                .transpose()?
+                .flatten();
+            match composed {
+                Some(events) => Ok((events, true)),
+                // Leitura incremental a partir da cauda: nunca carrega o transcript inteiro para ler poucas mensagens.
+                None => Ok((crate::transcript::history::message_tail(&hreq, want)?, false)),
+            }
+        })
+        .await
+        {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(e)) => {
+                tracing::warn!(session = %name, kind = ?e.kind(), "peek no Rust falhou");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
+            }
+            Err(e) => {
+                tracing::warn!(session = %name, panic = e.is_panic(), cancelled = e.is_cancelled(), "peek no Rust caiu");
+                return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
+            }
+        }
+    };
+    let text_events: Vec<hangar_api::chat::ChatEvent> = raw_events
+        .into_iter()
+        .filter(|e| {
+            crate::mcp::tools::transcript_only(e)
+                && matches!(e.kind, hangar_api::chat::ChatKind::UserMsg | hangar_api::chat::ChatKind::AssistantMsg)
+                && e.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+        })
+        .collect();
+    let count = text_events.len();
+    let has_more = count > tail;
+    let total_messages = if exact_count || !has_more { Some(count) } else { None };
+    let window: Vec<hangar_api::chat::ChatEvent> = text_events
+        .into_iter()
+        .skip(count.saturating_sub(tail))
+        .collect();
+    let (events, char_truncated) = match max_chars {
+        Some(budget) => clip_peek_events(window, budget),
+        None => (window, false),
+    };
+    let mut payload = serde_json::json!({
+        "events": events,
+        "has_more": has_more,
+        "truncated": has_more || char_truncated,
+    });
+    if let Some(total) = total_messages {
+        payload["total_messages"] = serde_json::json!(total);
+    }
+    let mut response = crate::session_write::json_response(StatusCode::OK, payload);
+    cors(req.headers(), response.headers_mut());
+    response
+}
+
+pub(crate) fn clip_peek_events(
+    events: Vec<hangar_api::chat::ChatEvent>,
+    max_chars: usize,
+) -> (Vec<hangar_api::chat::ChatEvent>, bool) {
+    let mut kept_rev: Vec<hangar_api::chat::ChatEvent> = Vec::with_capacity(events.len());
+    let mut used = 0usize;
+    let mut truncated = false;
+    for mut ev in events.into_iter().rev() {
+        let trimmed = ev.text.as_deref().unwrap_or_default().trim().to_owned();
+        let len = trimmed.chars().count();
+        if used + len <= max_chars {
+            used += len;
+            ev.text = Some(trimmed);
+            kept_rev.push(ev);
+        } else if kept_rev.is_empty() {
+            let mut clipped: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+            clipped.push('…');
+            ev.text = Some(clipped);
+            kept_rev.push(ev);
+            truncated = true;
+            break;
+        } else {
+            truncated = true;
+            break;
+        }
+    }
+    kept_rev.reverse();
+    (kept_rev, truncated)
 }
 
 fn history_handoff_home(
@@ -2198,6 +2432,7 @@ mod tests {
         assert!(waits_on_purpose(&Method::POST, "/api/plugin/pull") && waits_on_purpose(&Method::POST, "/mcp/"));
         assert!(!waits_on_purpose(&Method::GET, "/api/plugin/pull") && !waits_on_purpose(&Method::POST, "/api/plugin/pullx"));
         assert!(!waits_on_purpose(&Method::POST, "/api/sessions"));
+        assert!(waits_on_purpose(&Method::POST, "/api/jev/aux/proxy/chat/completions"), "o provedor do auxiliar leva segundos de propósito");
         assert_eq!(masked_route("/mcp/"), "/mcp/", "a rota do diário é a mesma que o filtro casa");
     }
 
@@ -2222,6 +2457,8 @@ mod tests {
             ("/api/connect/devices/celular/approve", "/api/connect/devices/*/approve"),
             ("/api/scheduled-tasks/backup/run", "/api/scheduled-tasks/*/run"),
             ("/api/orgs/profile", "/api/orgs/profile"),
+            ("/api/orgs/profile/avatar", "/api/orgs/profile/avatar"),
+            ("/api/orgs/acme/members/ana/avatar", "/api/orgs/*/members/*/avatar"),
             ("/api/orgs/join", "/api/orgs/join"),
             ("/api/orgs/invites", "/api/orgs/invites"),
             ("/api/orgs/invites/convite-abc/link", "/api/orgs/invites/*/link"),
@@ -2234,6 +2471,35 @@ mod tests {
             ("/api/nada/12345/xyz", "/api/nada/*/xyz"),
         ] {
             assert_eq!(masked_route(path), expected, "{path}");
+        }
+    }
+
+    /// A foto da empresa é rota do dono: quem não é recebe a recusa antes do handler; o dono chega a ele
+    /// (409 da máquina sem Connect, numa pasta temporária, nunca a ligação real).
+    #[tokio::test]
+    async fn org_photo_routes_are_owner_only() {
+        use tower::ServiceExt;
+        let home = tempfile::tempdir().unwrap();
+        let mut app = AppState::new(Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: auth::TrustedHosts::parse("127.0.0.1") });
+        let connect_dir = home.path().join("connect");
+        let devices = Arc::new(crate::connect::devices::Store::new(connect_dir.clone(), None));
+        app.connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(connect_dir, home.path().join("logs"), devices, 0));
+        let state = Arc::new(app);
+        let router = owner_share_router(&state, None);
+        let peer: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let routes = [(Method::PUT, "/api/orgs/profile/avatar"), (Method::DELETE, "/api/orgs/profile/avatar"),
+            (Method::GET, "/api/orgs/acme/members/ana/avatar")];
+        for (method, path) in routes {
+            for (token, expected) in [("errado", StatusCode::UNAUTHORIZED), ("dono", StatusCode::CONFLICT)] {
+                let mut req = request(path, "198.51.100.77", false, token);
+                *req.method_mut() = method.clone();
+                req.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+                *req.body_mut() = axum::body::Body::from(r#"{"content_type":"image/png","data_base64":"iVBORw0KGgo="}"#);
+                req.extensions_mut().insert(ConnectInfo(peer));
+                let response = router.clone().oneshot(req).await.unwrap();
+                assert_eq!(response.status(), expected, "{method} {path} com {token}");
+            }
         }
     }
 

@@ -13,6 +13,8 @@ pub(super) struct AgyAccount {
     #[serde(rename = "credencial", default)] pub(super) credential: String,
     /// `None`: o agy não respondeu a tempo; não é "sem login".
     #[serde(rename = "logado")] pub(super) signed_in: Option<bool>,
+    /// O e-mail com que o agy da conta entrou, lido pelo servidor no log do próprio agy; só com login.
+    #[serde(default)] pub(super) email: Option<String>,
     #[serde(rename = "termos_aceitos", default)] pub(super) terms: bool,
 }
 

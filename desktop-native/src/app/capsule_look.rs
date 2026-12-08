@@ -4,10 +4,40 @@ use super::*;
 use crate::conversation::Family;
 use std::collections::HashSet;
 
-/// Teto da lista de passos quando todos os itens estão fechados.
-const LIST_BASE_MAX: f32 = 288. + 48.;
-/// Teto da lista quando algum passo interno (pensamento ou ferramenta) está aberto.
-const LIST_EXPANDED_MAX: f32 = 540.;
+/// Estado persistido de um container rolável da cápsula (bloco de raciocínio).
+pub(super) struct CapsuleScroll {
+    pub handle: ScrollHandle,
+    pub sig: u64,
+    pub row: String,
+    /// `true` apenas se este container foi montado na última renderização da `row`; handles de abas trocadas ou
+    /// blocos recolhidos ficam inativos para não roubar a roda do mouse.
+    pub active: bool,
+}
+
+/// Decide se o container rolável está perto o suficiente do fim para acompanhar novo conteúdo automaticamente.
+pub(super) fn should_follow_bottom(max_y: f32, offset_y: f32) -> bool {
+    max_y <= 1. || max_y + offset_y <= 48.
+}
+
+/// Impede que a rolagem (roda ou trackpad) vaze para o container pai ou para a conversa enquanto este container
+/// interno ainda tem folga na direção pedida. Ao chegar no topo ou no fim, deixa seguir para o pai.
+fn stop_wheel_when_scrollable(el: Stateful<Div>, handle: ScrollHandle) -> Stateful<Div> {
+    el.on_scroll(move |event, window, cx| {
+        let dy = f32::from(event.delta.pixel_delta(window.line_height()).y);
+        // Em gesto puramente horizontal (`dy == 0`), deixa passar para descendentes com rolagem horizontal.
+        // Nos demais casos, como o container usa só `overflow_y_scroll()`, `paint_scroll_listener` já somou `dy`
+        // ao `offset.y` (mesmo em gestos diagonais) antes do clamp no layout.
+        if dy == 0. { return; }
+        let prev_y = f32::from(handle.offset().y) - dy;
+        if super::follow::inner_can_scroll(f32::from(handle.max_offset().y), prev_y, dy) {
+            cx.stop_propagation();
+        }
+    })
+}
+
+/// Quantos passos mais recentes ficam visíveis por padrão na lista da cápsula (sem barra de rolagem interna);
+/// o restante expande e recolhe no clique.
+const RECENT_RUNS: usize = 5;
 /// Teto aproximado de 10 linhas para um bloco de raciocínio aberto em 100% (escala com `text_size`).
 pub(super) const THOUGHT_MAX_H: f32 = 216.;
 /// Tetos fixos de antes dos temas: o pensamento aberto e o ao vivo na timeline mista.
@@ -392,26 +422,60 @@ fn tool_node(family: Family, failed: bool) -> Div {
 }
 
 impl Hangar {
+    /// Marca todas as entradas de `row` como inativas antes de renderizar a cápsula; cada container efetivamente
+    /// montado neste quadro volta a ficar ativo em `capsule_scroll_handle`.
+    fn deactivate_capsule_scrolls(&mut self, row: &str) {
+        for entry in self.capsule_scrolls.values_mut() {
+            if entry.row == row {
+                entry.active = false;
+            }
+        }
+    }
+
     /// Devolve o `ScrollHandle` persistido de um bloco rolável da cápsula. Quando `follow_bottom` é verdadeiro,
     /// nasce nas últimas linhas e acompanha o crescimento enquanto a pessoa estiver perto do fim (se ela rolar
     /// para cima, respeita a posição dela).
-    fn capsule_scroll_handle(&mut self, key: &str, content_len: usize, follow_bottom: bool) -> ScrollHandle {
-        if let Some((handle, prev_len)) = self.capsule_scrolls.get_mut(key) {
-            if follow_bottom && content_len != *prev_len {
-                let near_bottom = handle.max_offset().y <= px(1.) || handle.max_offset().y + handle.offset().y <= px(48.);
+    fn capsule_scroll_handle(&mut self, key: &str, row: &str, content_sig: u64, follow_bottom: bool) -> ScrollHandle {
+        if let Some(entry) = self.capsule_scrolls.get_mut(key) {
+            if entry.row != row { entry.row = row.to_owned(); }
+            entry.active = true;
+            if follow_bottom && content_sig != entry.sig {
+                let near_bottom = should_follow_bottom(f32::from(entry.handle.max_offset().y), f32::from(entry.handle.offset().y));
                 if near_bottom {
-                    handle.scroll_to_bottom();
+                    entry.handle.scroll_to_bottom();
                 }
-                *prev_len = content_len;
+                entry.sig = content_sig;
             }
-            return handle.clone();
+            return entry.handle.clone();
         }
         let handle = ScrollHandle::new();
         if follow_bottom {
             handle.scroll_to_bottom();
         }
-        self.capsule_scrolls.insert(key.to_owned(), (handle.clone(), content_len));
+        self.capsule_scrolls.insert(key.to_owned(), CapsuleScroll {
+            handle: handle.clone(),
+            sig: content_sig,
+            row: row.to_owned(),
+            active: true,
+        });
         handle
+    }
+
+    /// Quando o cursor está sobre uma caixa rolável interna da cápsula (bloco de raciocínio) atualmente visível na
+    /// conversa e que ainda tem folga na direção da roda, deixa o evento seguir para ela em vez de rolar a conversa.
+    pub(super) fn capsule_scroll_handles_wheel(&self, pos: Point<Pixels>, lines_y: f32) -> bool {
+        let viewport = self.list_state.viewport_bounds();
+        if !viewport.contains(&pos) { return false; }
+        self.capsule_scrolls.values().any(|entry| {
+            if !entry.active { return false; }
+            let Some(ix) = self.row_of(&entry.row) else { return false };
+            let Some(item_bounds) = self.list_state.bounds_for_item(ix) else { return false };
+            let rect = entry.handle.bounds().intersect(&item_bounds).intersect(&viewport);
+            rect.size.height > px(0.)
+                && rect.size.width > px(0.)
+                && rect.contains(&pos)
+                && super::follow::inner_can_scroll(f32::from(entry.handle.max_offset().y), f32::from(entry.handle.offset().y), lines_y)
+        })
     }
 
     /// Atualiza o filtro interno de um bloco aberto (despachando para a prévia de busca/aba se for dela).
@@ -451,6 +515,7 @@ impl Hangar {
     /// Bloco plano ao vivo isolado (`LIVE_THINKING` antes de existir grupo no turno): clicável para alternar entre
     /// prévia recolhida e texto completo rolável (`THOUGHT_MAX_H`).
     pub(super) fn render_live_capsule(&mut self, live_slice: &str, cx: &mut Context<Self>) -> AnyElement {
+        self.deactivate_capsule_scrolls(LIVE_THINKING);
         let open = capsule_is_open(self.expanded.contains(LIVE_THINKING));
         let working = self.chat.state.state == "working";
         let pulse_slot = (working && !self.in_tab_preview)
@@ -471,13 +536,16 @@ impl Hangar {
         let body: Option<AnyElement> = if open {
             let view = self.text_view(LIVE_THINKING, LIVE_THINKING, safe_markdown(live_slice), cx);
             // O tamanho do pensamento inteiro, não o do recorte: passado o recorte, ele cresce sem mudar de tamanho.
-            let live_len = self.chat.live_thinking.len();
-            let handle = self.capsule_scroll_handle("live-only", live_len, true);
+            let live_len = self.chat.live_thinking.len() as u64;
+            let handle = self.capsule_scroll_handle("live-only", LIVE_THINKING, live_len, true);
             Some(div().relative().pl(px(37.)).pr(px(4.))
-                .child(div().id("capsule-live-only-scroll").pr(scroll_gutter()).pt(px(2.)).pb(px(6.))
-                    .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
-                    .child(chat_text(&view, cx).text_size(thought_text_size(13.)).text_color(theme::text())))
-                .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Scrolling)))
+                .child(stop_wheel_when_scrollable(
+                    div().id("capsule-live-only-scroll").pr(scroll_gutter()).pt(px(2.)).pb(px(6.))
+                        .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
+                        .child(chat_text(&view, cx).text_size(thought_text_size(13.)).text_color(theme::text())),
+                    handle.clone(),
+                ))
+                .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).id("capsule-live-only-sb").mode(ScrollbarMode::Scrolling)))
                 .into_any_element())
         } else {
             let (headline, preview) = live_preview(live_slice);
@@ -497,6 +565,7 @@ impl Hangar {
     /// Bloco plano de turno: uma linha fechada com cérebro de alto contraste, prévia recolhida ao vivo, abertura
     /// direta quando só tem pensamentos, ou lista com teto de altura quando há ferramentas.
     pub(super) fn render_capsule_group(&mut self, row: &str, parts: &[Tool], cx: &mut Context<Self>) -> AnyElement {
+        self.deactivate_capsule_scrolls(row);
         let summary = summarize_capsule(&self.chat.events, parts, |call| self.agent_failed(call));
         let open = capsule_is_open(self.expanded.contains(row));
         let live = parts.first().is_some_and(|t| self.running(t.call));
@@ -600,7 +669,8 @@ impl Hangar {
         // Só o pensamento gravado abre as abas (`has_both`): contar o ao vivo esconderia as ações sem aba para voltar.
         let filter = self.capsule_filters.get(row).copied()
             .unwrap_or_else(|| default_capsule_filter(appearance::get().thinking_collapsed, summary.thoughts));
-        // Corpo expandido: abertura direta quando só tem pensamentos, ou lista rolável no turno misto.
+        // Corpo expandido: abertura direta quando só tem pensamentos, ou lista plana sem rolagem interna no turno misto.
+        let mut shown_sent_calls: HashSet<usize> = HashSet::new();
         let body: Option<Div> = open.then(|| {
             if summary.actions == 0 {
                 return self.render_thoughts_only_body(row, parts, absorbed_live, cx);
@@ -657,31 +727,68 @@ impl Hangar {
             }
 
             let show_live_step = absorbed_live && matches!(filter, CapsuleFilter::All | CapsuleFilter::Thoughts);
-            let any_inner_open = show_live_step || visible.iter().any(|t| {
-                let ev = &self.chat.events[t.call];
-                if ev.kind == "thinking" {
-                    capsule_is_open(self.expanded.contains(&format!("{row}#thought-{}", ev.id)))
-                } else {
-                    self.expanded.contains(&ev.id)
+            // Quando o agente trabalha ao vivo sem stream de `live_thinking` (ex.: Antigravity CLI no terminal, que só
+            // grava o pensamento ao concluir), mostra no pé da lista o status atual com brilho passando.
+            let live_activity: Option<String> = (live && is_last_group && !show_live_step).then(|| {
+                let spinner = super::live_activity_label(self.chat.state.label.as_deref());
+                match filter {
+                    CapsuleFilter::All | CapsuleFilter::Thoughts => spinner.or_else(|| Some(tr("capsule_thinking_live"))),
+                    CapsuleFilter::Actions => spinner,
                 }
-            });
-            let list_max = if any_inner_open { LIST_EXPANDED_MAX } else { LIST_BASE_MAX };
-
-            let list_handle = self.capsule_scroll_handle(&format!("list:{row}"), visible.len(), false);
-            let mut steps = div().id(SharedString::from(format!("capsule-list-{row}")))
-                .pl(px(5.)).pr(px(if theme::before_themes() { 4. } else { 12. })).pt(px(2.)).pb(px(4.))
-                .max_h(px(list_max)).overflow_y_scroll().track_scroll(&list_handle)
-                .flex().flex_col().gap(px(8.));
+            }).flatten();
             // Ações seguidas do mesmo tipo numa linha só: a que chega depois só muda a contagem e o alvo da linha.
+            // Sem caixa com barra de rolagem na lista: exibe os passos mais recentes e expande/recolhe todos no clique.
             let kinds: Vec<Option<ActionKind>> = visible.iter().map(|t| action_kind(&self.chat.events[t.call])).collect();
             let runs = action_runs(&kinds);
-            let runs_len = runs.len();
-            for (idx, run) in runs.into_iter().enumerate() {
-                let last = !show_live_step && idx + 1 == runs_len;
-                let step = if run.len() == 1 {
-                    self.render_capsule_step(visible[run.start], row, summary.first_ts, last, cx)
+            let hidden = runs.len().saturating_sub(RECENT_RUNS);
+            let expand_all_key = format!("{row}#all-steps-{filter:?}");
+            let show_all = self.expanded.contains(&expand_all_key);
+            let shown_runs = if hidden > 0 && !show_all { &runs[hidden..] } else { &runs[..] };
+            let shown_len = shown_runs.len();
+            let has_tail_live = show_live_step || live_activity.is_some();
+
+            let mut steps = div().id(SharedString::from(format!("capsule-list-{row}-{filter:?}")))
+                .pl(px(5.)).pr(px(4.)).pt(px(2.)).pb(px(4.))
+                .flex().flex_col().gap(px(8.));
+
+            if hidden > 0 {
+                let toggle_label = if show_all {
+                    tr("capsule_hide_older")
+                } else if hidden == 1 {
+                    tr("capsule_show_older_1")
                 } else {
-                    self.render_capsule_run(&visible[run], row, summary.first_ts, last, cx)
+                    tr("capsule_show_older").replace("{n}", &hidden.to_string())
+                };
+                let toggle_key = expand_all_key.clone();
+                let more_btn = Button::new(SharedString::from(format!("capsule-more-{row}-{filter:?}")))
+                    .custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
+                        .hover(theme::hover()).active(theme::hover()))
+                    .w_full().h(px(24.)).px(px(6.)).rounded(px(6.)).justify_start().toggled(show_all)
+                    .child(div().flex().items_center().gap(px(6.)).text_size(px(12.))
+                        .child(chrome::small_icon(if show_all { IconName::ChevronUp } else { IconName::ChevronDown }, 12., theme::muted()))
+                        .child(toggle_label))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(toggle_key.clone(), cx)));
+                steps = steps.child(div().pl(px(29.)).child(more_btn));
+            }
+
+            for (idx, run) in shown_runs.iter().enumerate() {
+                let last = !has_tail_live && idx + 1 == shown_len;
+                let step = if run.len() == 1 {
+                    let t = visible[run.start];
+                    if sends_files(&self.chat.events[t.call]) {
+                        shown_sent_calls.insert(t.call);
+                    }
+                    self.render_capsule_step(t, row, summary.first_ts, last, cx)
+                } else {
+                    let first_id = &self.chat.events[visible[run.start].call].id;
+                    if self.expanded.contains(&format!("{row}#run-{first_id}")) {
+                        for t in &visible[run.clone()] {
+                            if sends_files(&self.chat.events[t.call]) {
+                                shown_sent_calls.insert(t.call);
+                            }
+                        }
+                    }
+                    self.render_capsule_run(&visible[run.clone()], row, summary.first_ts, last, cx)
                 };
                 steps = steps.child(step);
             }
@@ -692,42 +799,65 @@ impl Hangar {
                     text[start..].to_owned()
                 };
                 let view = self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx);
-                let live_len = self.chat.live_thinking.len();
-                let live_handle = self.capsule_scroll_handle(&format!("live-step:{row}"), live_len, true);
+                let live_len = self.chat.live_thinking.len() as u64;
+                let live_handle = self.capsule_scroll_handle(&format!("live-step:{row}"), row, live_len, true);
+                let live_title = if self.in_tab_preview {
+                    div().min_w_0().truncate().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
+                        .child(tr("capsule_thinking_live")).into_any_element()
+                } else {
+                    self.accent_shimmer_slot(
+                        panes::Area::Conversation,
+                        format!("capsule-live-title-{row}"),
+                        tr("capsule_thinking_live"),
+                        12.8,
+                        FontWeight::MEDIUM,
+                    )
+                };
                 let content = div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
-                    .child(div().text_size(px(12.8)).font_weight(FontWeight::MEDIUM)
-                        .text_color(theme::accent_text()).child(tr("capsule_thinking_live")))
+                    .child(live_title)
                     .child(div().relative()
-                        .child(div().id(SharedString::from(format!("capsule-live-step-{row}")))
-                            .pr(scroll_gutter()).max_h(px(thought_max_height(BEFORE_THEMES_LIVE_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&live_handle)
-                            .child(chat_text(&view, cx).text_size(thought_text_size(12.8)).text_color(theme::text())))
-                        .child(div().absolute().inset_0().child(Scrollbar::vertical(&live_handle).mode(ScrollbarMode::Scrolling))));
+                        .child(stop_wheel_when_scrollable(
+                            div().id(SharedString::from(format!("capsule-live-step-{row}")))
+                                .pr(scroll_gutter()).max_h(px(thought_max_height(BEFORE_THEMES_LIVE_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&live_handle)
+                                .child(chat_text(&view, cx).text_size(thought_text_size(12.8)).text_color(theme::text())),
+                            live_handle.clone(),
+                        ))
+                        .child(div().absolute().inset_0().child(Scrollbar::vertical(&live_handle)
+                            .id(SharedString::from(format!("capsule-live-step-sb-{row}"))).mode(ScrollbarMode::Scrolling))));
+                steps = steps.child(timeline_step(true, thought_node(), content));
+            } else if let Some(label) = live_activity {
+                let label_el = if self.in_tab_preview {
+                    div().min_w_0().truncate().text_size(px(12.8)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(label).into_any_element()
+                } else {
+                    self.accent_shimmer_slot(
+                        panes::Area::Conversation,
+                        format!("capsule-live-act-{row}"),
+                        label,
+                        12.8,
+                        FontWeight::MEDIUM,
+                    )
+                };
+                let content = div().flex_1().min_w_0().pt(px(2.)).child(label_el);
                 steps = steps.child(timeline_step(true, thought_node(), content));
             }
 
-            let steps_box = div().relative()
-                .child(steps)
-                .child(div().absolute().inset_0().child(Scrollbar::vertical(&list_handle).mode(ScrollbarMode::Scrolling)));
-
             div().pt(px(4.)).pb(px(4.)).flex().flex_col().gap(px(8.))
                 .when(has_both || thought_count > 0, |el| el.child(toolbar))
-                .child(steps_box)
+                .child(steps)
         });
 
-        // Arquivos enviados ao usuário (`SendUserFile`) seguem à vista sempre que o passo de ação não está visível.
-        let actions_visible = open && summary.actions > 0 && matches!(filter, CapsuleFilter::All | CapsuleFilter::Actions);
+        // Arquivos enviados ao usuário (`SendUserFile`) seguem à vista sempre que o passo correspondente não está visível.
         let mut sent_outside: Vec<AnyElement> = Vec::new();
-        if !actions_visible {
-            for t in parts {
-                let call = &self.chat.events[t.call];
-                if !sends_files(call) { continue; }
-                let refs = tool_file_refs(call);
-                if refs.is_empty() { continue; }
-                let key = call.id.clone();
-                let ts = t.result.and_then(|i| self.chat.events[i].ts).or(call.ts);
-                sent_outside.push(div().pl(px(37.)).pt(px(4.))
-                    .child(self.render_refs(&format!("{row}-{key}-sent"), refs, ts, cx)).into_any_element());
-            }
+        for t in parts {
+            if shown_sent_calls.contains(&t.call) { continue; }
+            let call = &self.chat.events[t.call];
+            if !sends_files(call) { continue; }
+            let refs = tool_file_refs(call);
+            if refs.is_empty() { continue; }
+            let key = call.id.clone();
+            let ts = t.result.and_then(|i| self.chat.events[i].ts).or(call.ts);
+            sent_outside.push(div().pl(px(37.)).pt(px(4.))
+                .child(self.render_refs(&format!("{row}-{key}-sent"), refs, ts, cx)).into_any_element());
         }
 
         div().w_full().flex().flex_col()
@@ -761,18 +891,22 @@ impl Hangar {
             views.push(self.text_view(&format!("{row}:live-thought"), row, safe_markdown(&live_slice), cx));
         }
         let has_any = !views.is_empty();
-        let handle = self.capsule_scroll_handle(&format!("trace:{row}"), total_len, true);
+        let handle = self.capsule_scroll_handle(&format!("trace:{row}"), row, total_len as u64, true);
         let text_size = thought_text_size(13.);
-        let mut trace = div().id(SharedString::from(format!("capsule-trace-{row}")))
-            .pr(scroll_gutter()).pt(px(2.)).pb(px(6.))
-            .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
-            .flex().flex_col().gap(px(10.));
+        let mut trace = stop_wheel_when_scrollable(
+            div().id(SharedString::from(format!("capsule-trace-{row}")))
+                .pr(scroll_gutter()).pt(px(2.)).pb(px(6.))
+                .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
+                .flex().flex_col().gap(px(10.)),
+            handle.clone(),
+        );
         for view in views {
             trace = trace.child(chat_text(&view, cx).text_size(text_size).text_color(theme::text()));
         }
         let trace_box = div().relative().pl(px(37.)).pr(px(4.))
             .child(trace)
-            .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Scrolling)));
+            .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle)
+                .id(SharedString::from(format!("capsule-trace-sb-{row}"))).mode(ScrollbarMode::Scrolling)));
         div().flex().flex_col().gap(px(4.))
             .child(trace_box)
             .when(has_any, |el| {
@@ -859,13 +993,17 @@ impl Hangar {
             // Renderiza o Markdown original intacto para preservar cercas de código ou títulos no início do bloco.
             let detail = expanded.then(|| {
                 let view = self.text_view(&format!("{id}:thought"), row, safe_markdown(&raw), cx);
-                let handle = self.capsule_scroll_handle(&format!("thought:{row}:{id}"), raw.len(), true);
+                let handle = self.capsule_scroll_handle(&format!("thought:{row}:{id}"), row, raw.len() as u64, true);
                 div().relative().pl(px(4.))
-                    .child(div().id(SharedString::from(format!("capsule-thought-scroll-{id}")))
-                        .pr(scroll_gutter()).pt(px(2.)).pb(px(4.))
-                        .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
-                        .child(chat_text(&view, cx).text_size(thought_text_size(12.8)).text_color(theme::text())))
-                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).mode(ScrollbarMode::Scrolling)))
+                    .child(stop_wheel_when_scrollable(
+                        div().id(SharedString::from(format!("capsule-thought-scroll-{id}")))
+                            .pr(scroll_gutter()).pt(px(2.)).pb(px(4.))
+                            .max_h(px(thought_max_height(BEFORE_THEMES_THOUGHT_MAX_H))).overflow_y_scroll().track_scroll(&handle)
+                            .child(chat_text(&view, cx).text_size(thought_text_size(12.8)).text_color(theme::text())),
+                        handle.clone(),
+                    ))
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle)
+                        .id(SharedString::from(format!("capsule-thought-sb-{row}-{id}"))).mode(ScrollbarMode::Scrolling)))
             });
 
             let content = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(line).children(detail);
@@ -1097,5 +1235,17 @@ mod tests {
             super::flat_preview("**Plano**\n\nConsultar `config.rs` e **validar** [o doc](https://x.dev)."),
             "Plano Consultar config.rs e validar o doc."
         );
+    }
+
+    #[test]
+    fn should_follow_bottom_tracks_overflow_and_respects_user_scrolling_up() {
+        // Sem overflow: acompanha para já nascer no fim quando estourar o limite.
+        assert!(super::should_follow_bottom(0., 0.));
+        // No fim ou perto dele: continua acompanhando.
+        assert!(super::should_follow_bottom(300., -300.));
+        assert!(super::should_follow_bottom(300., -260.));
+        // Pessoa rolou para cima para ler os primeiros pensamentos: respeita a posição dela.
+        assert!(!super::should_follow_bottom(300., -200.));
+        assert!(!super::should_follow_bottom(300., 0.));
     }
 }

@@ -3,38 +3,11 @@ import { hkdf } from '@noble/hashes/hkdf.js';
 import { pbkdf2Async } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import type { SyncCrypto } from '@hangar/core';
+import { fromBase64, toBase64 } from '../../ui/base64';
 
 // Par do `deriveKeys` de frontend/src/lib/sync.ts: as duas contas têm de dar o mesmo resultado, ou o
-// login recusa a senha certa. O Hermes não tem `crypto.subtle`, e base64 e UTF-8 ficam aqui porque
-// `atob`, `btoa` e `TextDecoder` não são garantidos em todo motor.
-const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-
-export function fromBase64(text: string): Uint8Array {
-  const bytes: number[] = [];
-  let buffer = 0;
-  let bits = 0;
-  for (const char of text.replace(/=+$/, '')) {
-    buffer = (buffer << 6) | ALPHABET.indexOf(char);
-    bits += 6;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push((buffer >> bits) & 255);
-      buffer &= (1 << bits) - 1;
-    }
-  }
-  return Uint8Array.from(bytes);
-}
-
-export function toBase64(bytes: Uint8Array): string {
-  let text = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const left = bytes.length - i;
-    const chunk = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-    text += ALPHABET[chunk >> 18] + ALPHABET[(chunk >> 12) & 63]
-      + (left > 1 ? ALPHABET[(chunk >> 6) & 63] : '=') + (left > 2 ? ALPHABET[chunk & 63] : '=');
-  }
-  return text;
-}
+// login recusa a senha certa. O Hermes não tem `crypto.subtle`, e UTF-8 fica aqui porque
+// `TextDecoder` não é garantido em todo motor.
 
 // `encodeURIComponent` recusa surrogate sozinho; o `TextEncoder` da web o troca por U+FFFD.
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;

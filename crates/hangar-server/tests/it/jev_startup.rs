@@ -19,6 +19,16 @@ const MARKER: &str = ".hangar/jev-migrated";
 const OLD_KEYS: &str = ".hangar/jev-chave-antiga-computer-use.json";
 const OLD_LLM: &str = ".hangar/computer-use-llm-antigo.json";
 
+const TOKEN: &str = "token-do-servidor";
+
+/// O auxiliar que o MCP recebe: endereço e senha do proxy do servidor, com o modelo e o esforço gravados.
+fn proxied(model: &str, effort: Option<&str>) -> Value {
+    let proxy = hangar_jev_aux_usage::ProxyAccess::new(8765, TOKEN).expect("proxy");
+    let mut env = json!({"LLM_PROXY_URL": proxy.chat_completions_url(), "LLM_MODEL": model, "LLM_PROXY_KEY": proxy.token});
+    if let Some(effort) = effort { env["LLM_EFFORT"] = json!(effort); }
+    env
+}
+
 struct Home(tempfile::TempDir);
 
 impl Home {
@@ -85,6 +95,7 @@ impl Home {
             ("HOME", home.clone()),
             ("USERPROFILE", home),
             ("PATH", String::new()),
+            ("CP_AUTH_TOKEN", TOKEN.to_owned()),
         ])
     }
     fn config(&self) -> RuntimeConfig {
@@ -160,7 +171,7 @@ fn jev_20_old_aux_becomes_jev_aux_and_the_replaced_model_is_kept() {
         json!({"jev_texto_base_url": "https://a/v1", "jev_texto_api_key": "ka", "jev_texto_modelo": "ma",
             "jev_aux_base_url": "https://a/v1", "jev_aux_api_key": "ka", "jev_aux_modelo": "ma"})
     );
-    let new = json!({"LLM_PROXY_URL": "https://a/v1/chat/completions", "LLM_MODEL": "ma", "LLM_PROXY_KEY": "ka"});
+    let new = proxied("ma", None);
     assert_eq!(home.json(MAIN), home.main_doc(new.clone()));
     assert_eq!(home.json(ACCOUNT), home.account_doc(new));
     let mut kept = Map::new();
@@ -184,7 +195,7 @@ fn jev_20_written_aux_is_left_alone() {
     assert_eq!(home.bytes(RUNTIME), runtime);
     assert_eq!(
         home.json(MAIN),
-        home.main_doc(json!({"LLM_PROXY_URL": "https://n/v1/chat/completions", "LLM_MODEL": "novo"}))
+        home.main_doc(proxied("novo", None))
     );
     let mut kept = Map::new();
     kept.insert(home.source(MAIN), old);
@@ -210,8 +221,8 @@ fn jev_20_publishing_the_old_aux_keeps_the_mcp_only_key() {
         home.json(RUNTIME),
         json!({"jev_aux_base_url": "https://b/v1", "jev_aux_modelo": "mb", "jev_api_key": "chave-mcp"})
     );
-    assert_eq!(home.json(MAIN), home.main_doc(with_jev(llm.clone(), "chave-mcp")));
-    assert_eq!(home.json(ACCOUNT), home.account_doc(with_jev(llm, "chave-mcp")));
+    assert_eq!(home.json(MAIN), home.main_doc(with_jev(proxied("mb", None), "chave-mcp")));
+    assert_eq!(home.json(ACCOUNT), home.account_doc(with_jev(proxied("mb", None), "chave-mcp")));
     let mut kept = Map::new();
     kept.insert(home.account_source(), json!(["B-conta"]));
     assert_eq!(home.json(OLD_KEYS), Value::Object(kept));
@@ -223,28 +234,35 @@ fn jev_20_publishing_the_old_aux_keeps_the_mcp_only_key() {
 #[test]
 fn his_41_browser_with_only_an_address_keeps_the_whole_computer_use_model() {
     let home = Home::new();
-    home.main(json!({"HCC_AGENT_CONFIG": "a", "LLM_PROXY_URL": "http://127.0.0.1:8317/v1/chat/completions",
-        "LLM_MODEL": "gpt-5", "LLM_EFFORT": "high", "LLM_PROXY_KEY": "proxy-key"}));
+    let old = json!({"LLM_PROXY_URL": "http://127.0.0.1:8317/v1/chat/completions",
+        "LLM_MODEL": "gpt-5", "LLM_EFFORT": "high", "LLM_PROXY_KEY": "proxy-key"});
+    let mut main = old.clone();
+    main["HCC_AGENT_CONFIG"] = json!("a");
+    home.main(main);
     home.put(RUNTIME, &json!({"jev_texto_base_url": "http://127.0.0.1:8317/v1"}));
-    let main = home.bytes(MAIN);
     home.start();
     assert_eq!(
         home.json(RUNTIME),
         json!({"jev_texto_base_url": "http://127.0.0.1:8317/v1", "jev_aux_base_url": "http://127.0.0.1:8317/v1",
             "jev_aux_api_key": "proxy-key", "jev_aux_modelo": "gpt-5", "jev_aux_esforco": "high"})
     );
-    assert_eq!(home.bytes(MAIN), main);
-    assert!(!home.exists(OLD_LLM));
+    // O MCP passa a chamar o proxy; o auxiliar de antes fica guardado.
+    let mut expected = proxied("gpt-5", Some("high"));
+    expected["HCC_AGENT_CONFIG"] = json!("a");
+    assert_eq!(home.json(MAIN), home.main_doc(expected));
+    let mut kept = Map::new();
+    kept.insert(home.source(MAIN), old);
+    assert_eq!(home.json(OLD_LLM), Value::Object(kept));
     assert!(home.exists(MARKER));
 }
 
 // HIS-52 (r5-aux-legado-mesma-escolha): o esforço que só o MCP tinha chega ao runtime-config antes de o
-// repasse reescrever o `LLM_*`; o MCP recebe a chave do navegador sem guardar modelo antigo.
+// repasse reescrever o `LLM_*`; o MCP passa a chamar o proxy, e o auxiliar de antes fica guardado.
 #[test]
 fn his_52_old_aux_is_read_before_the_sync_rewrites_llm() {
     let home = Home::new();
     let mcp = json!({"LLM_PROXY_URL": "https://api.anthropic.com/v1/chat/completions", "LLM_MODEL": "haiku", "LLM_EFFORT": "low"});
-    home.main(mcp);
+    home.main(mcp.clone());
     home.put(RUNTIME, &json!({"jev_texto_base_url": "https://api.anthropic.com/v1", "jev_texto_api_key": "k", "jev_texto_modelo": "haiku"}));
     home.start();
     assert_eq!(
@@ -255,10 +273,11 @@ fn his_52_old_aux_is_read_before_the_sync_rewrites_llm() {
     );
     assert_eq!(
         home.json(MAIN),
-        home.main_doc(json!({"LLM_PROXY_URL": "https://api.anthropic.com/v1/chat/completions", "LLM_MODEL": "haiku",
-            "LLM_EFFORT": "low", "LLM_PROXY_KEY": "k"}))
+        home.main_doc(proxied("haiku", Some("low")))
     );
-    assert!(!home.exists(OLD_LLM));
+    let mut kept = Map::new();
+    kept.insert(home.source(MAIN), mcp);
+    assert_eq!(home.json(OLD_LLM), Value::Object(kept), "o MCP passa a chamar o proxy: o auxiliar de antes fica guardado");
 }
 
 // JEV-17 (r5-chave-no-mcp-ativo): chave só no MCP ativo vira a do Jev e o MCP recebe o Jev.

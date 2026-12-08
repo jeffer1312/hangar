@@ -120,7 +120,8 @@ pub struct CurrentTool {
 
 /// Par de fora do grupo da sessão. `level` é o acesso DESTA sessão sob ele (`full`/`view`);
 /// `pending` = o par tem acesso completo e esta sessão ainda não (espera o "Liberar");
-/// `requested` = a outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu.
+/// `requested` = a outra pessoa pediu acesso completo a esta sessão e o dono ainda não respondeu;
+/// `person` = quem é, quando o par veio da empresa no Hangar Connect.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairExternal {
     pub alias: String,
@@ -131,7 +132,30 @@ pub struct PairExternal {
     pub pending: bool,
     #[serde(default)]
     pub requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<PairPerson>,
 }
+
+/// A pessoa da empresa do outro lado de um par ou convite. `display_name` vazio = nome desconhecido: o
+/// cliente mostra a conta. A foto não vem aqui: sai da lista de membros pela conta e pela empresa.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairPerson {
+    pub account: String,
+    #[serde(default)]
+    pub display_name: String,
+    pub org_slug: String,
+}
+
+impl PairPerson {
+    /// O nome de exibição, senão a conta.
+    pub fn shown_name(&self) -> &str { shown_name(Some(self.display_name.as_str()), &self.account) }
+}
+
+/// O nome de exibição sem espaços nas pontas; vazio conta como sem nome.
+pub fn display_name(name: Option<&str>) -> Option<&str> { name.map(str::trim).filter(|n| !n.is_empty()) }
+
+/// O nome que aparece de uma pessoa da empresa: o de exibição, senão a conta.
+pub fn shown_name<'a>(name: Option<&'a str>, account: &'a str) -> &'a str { display_name(name).unwrap_or(account) }
 
 /// Campos na ordem de models.py, para o JSON sair igual ao `model_dump_json`. `state` e `provider`
 /// ficam em texto como no `StateEvent`: valor novo do Python passa adiante igual. Só `name` é

@@ -202,7 +202,8 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
         env.insert("CLAUDE_CONFIG_DIR".into(), dir);
     }
     if let Some(model) = &spec.subagent_model { env.insert("CLAUDE_CODE_SUBAGENT_MODEL".into(), model.clone()); }
-    env.extend(crate::session_open::claude::jev_pairs(spec.jev, ctx.runtime_config));
+    let proxy = ctx.bridge.and_then(|bridge| hangar_jev_aux_usage::ProxyAccess::new(bridge.port, &bridge.secret));
+    env.extend(crate::session_open::claude::jev_pairs(spec.jev, ctx.runtime_config, proxy.as_ref()));
     if hooks { env.insert("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS".into(), "1".into()); }
     Ok(Launch { program, env })
 }

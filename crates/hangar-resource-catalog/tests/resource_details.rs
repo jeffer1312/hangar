@@ -84,4 +84,22 @@ fn inactive_resources_keep_their_estimates_and_explain_why_they_are_unavailable(
         .find(|item| item["name"] == "orquestrar")
         .unwrap();
     assert!(orchestration.get("inactive_reason").is_none());
+
+    let entries = [
+        hangar_resource_catalog::ToolEntry {
+            tool: json!({"name": "webhooks", "description": "Pontes públicas"}),
+            inactive_reason: Some(InactiveReason::ConnectNotLinked),
+            load: Some(180),
+        },
+        hangar_resource_catalog::ToolEntry {
+            tool: json!({"name": "remote_read", "description": "Lê arquivo remoto"}),
+            inactive_reason: Some(InactiveReason::NoPeersConfigured),
+            load: Some(320),
+        },
+    ];
+    let with_entries = hangar_resource_catalog::inventory_entries(home.path(), &entries).unwrap();
+    assert_eq!(with_entries["tools"][0]["inactive_reason"], "connect_not_linked");
+    assert_eq!(with_entries["tools"][0]["load"], 180);
+    assert_eq!(with_entries["tools"][1]["inactive_reason"], "no_peers_configured");
+    assert_eq!(with_entries["tools"][1]["load"], 320);
 }

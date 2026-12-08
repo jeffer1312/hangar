@@ -250,14 +250,14 @@ function ServerAccounts({ server }: { server: Server | null }) {
   };
   const agyFor = (credential: Credencial) => credential.tipo === 'antigravity'
     ? agy?.contas.find((account) => account.credencial === credential.id) : undefined;
-  // Sem cota nem e-mail: o Hangar não lê o login do Google, só pergunta ao agy se a conta entrou.
+  // O e-mail vem do log do próprio agy, e o servidor só o manda para a conta com login.
   const agyStatus = (account: AntigravityAccount | undefined, loggedIn?: boolean | null) => {
     const parts = [providerName('antigravity'), antigravityLoginText(account ? account.logado : loggedIn)];
     // Termos só existem na padrão; a adicional abre sem terminal e não os oferece.
     if (account?.padrao && !account.termos_aceitos) parts.push(m.mobile_antigravity_terms_pending());
     if (account?.em_uso) parts.push(m.mobile_antigravity_in_use());
     if (agy && !agy.instalado) parts.push(m.erro_agy_ausente());
-    return { email: '', plan: '', description: parts.join(' · ') };
+    return { email: account?.email ?? '', plan: '', description: parts.join(' · ') };
   };
   const agyCanSignIn = (account: AntigravityAccount | undefined) => !!account && !!agy?.instalado && account.logado !== true;
   const agyBusyKey = (account: AntigravityAccount) => `agy:${account.id}`;
@@ -362,10 +362,12 @@ function ServerAccounts({ server }: { server: Server | null }) {
       .filter((google) => !credentials.some((credential) => credential.id === google.credencial))
       .map((google): IdentityRow => {
         const title = antigravityAccountLabel(google);
+        const status = agyStatus(google);
         return {
-          key: `antigravity:${google.id}`, group: 'subscription', title, ...agyStatus(google),
+          key: `antigravity:${google.id}`, group: 'subscription', title, ...status,
           provider: 'antigravity', active: false, account: null, credential: null, antigravity: google, canSignIn: agyCanSignIn(google),
-          subject: { tipo: 'antigravity', nome: title, nome_natural: title, ativa: false, cota: null, login: null },
+          subject: { tipo: 'antigravity', nome: title, nome_natural: title, ativa: false, cota: null,
+            login: status.email ? { estado: 'ok', email: status.email } : null },
         };
       }),
     ...(engines.ready ? Object.entries(engines.data!.motores)

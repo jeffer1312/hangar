@@ -59,6 +59,27 @@ Spec: `docs/superpowers/specs/2026-12-06-continuar-em-outra-maquina-design.md`.
   aberta de qualquer máquina própria ou abertura de nova sessão local (`open_local_for_owner` recusa
   `machine` remota ou `"auto"`).
 
+## Pessoa da empresa no par e no convite (07/12/2026)
+
+- **Regra.** A pessoa da empresa (`account`, `display_name`, `org_slug`) é o campo opcional `person` do registro
+  `Share` (`hangar_core::guest`, gravado no `shares.json`), com `skip_serializing_if` como o `level`. Quem
+  convida grava no convite que cria; quem aceita, no registro do par que cria (`create_redeemed_with_person`).
+  Cada um nasce com a pessoa numa gravação só. A lista do dono leva a pessoa em `PairExternal.person`, lida do
+  registro da raiz do par na loja em memória, e o `GET /api/sessions/{name}/share` em `person` de cada convite;
+  sem pessoa, o campo não vai. A foto não entra: o cliente a tira da lista de membros.
+- **Por quê no `Share`.** A pessoa vive e morre com o registro: revogar, desfazer o par, encerrar a sessão e a
+  varredura já cuidam dele, sem segunda loja, poda nem trava entre arquivos. Registro revogado não mostra
+  pessoa (`ShareStore::person`) nem aceita outra (`set_person`).
+- **Volta de versão.** `Share` não tem `deny_unknown_fields`: a versão anterior lê o `shares.json` e ignora
+  `person`. O `external_pairs.json` fica intocado porque `ExternalPair` recusa campo desconhecido, e com a
+  pessoa dentro uma volta de versão deixaria o arquivo ilegível e o dono sem os pares.
+- **Envio.** O convite nasce com a conta e a empresa, nome vazio. A consulta de membros corre junto com a
+  criação (`tokio::join!`) e, quando traz o nome, o `set_person` o grava; consulta que falha deixa só a conta,
+  e o cliente a mostra no lugar do nome. O aceite já sabe o nome (`from_display_name` do convite) e o grava na
+  criação.
+- **Tipo.** `PairPerson` fica no `hangar-api` (crate folha que o nativo usa); o `hangar-core` depende dele para
+  o campo, sem ciclo, porque o `hangar-api` só depende de `serde`.
+
 ## Etiqueta do grupo (30/11/2026)
 
 - **Regra.** A etiqueta do grupo (`GroupTag { label, color }`: texto de até 12 caracteres Unicode, sem controle, e
@@ -3260,8 +3281,10 @@ snapshot depende de `bwrap` no Linux e não altera serviços ou configuração d
 
 O card de uso da tela inicial (web, app e nativo) lê só `totals`, `by_day`, `by_model`,
 `sem_tarifa`, `applied` e `usd_brl`; o relatório inteiro tinha ~1 MB, quase todo `combos`.
-`GET /api/costs?view=summary` monta só esses seis campos pelas mesmas funções e na mesma ordem
-de soma (`build_summary`; teste compara campo a campo com o inteiro), com chave de cache própria.
+O detalhamento por projeto da Central (nativo, API 39) lê também `by_source`, `by_project` e
+`anterior`, que são pequenos. `GET /api/costs?view=summary` monta só esses nove campos pelas
+mesmas funções e na mesma ordem de soma (`build_summary`; teste compara campo a campo com o
+inteiro), com chave de cache própria.
 Sem o parâmetro, ou com outro valor, sai o relatório inteiro: cliente antigo e servidor antigo
 (Python incluído, que ignora o parâmetro) continuam iguais. A tela de Custos segue pedindo o
 inteiro.
@@ -6469,7 +6492,13 @@ consumo sessão por sessão, no nativo e no Expo.
   "!" com o anel de choque; aviso leve só aparece dentro do popover. A regra é uma só no core
   (`healthOf`) e no nativo (`pulse::health`), presas aos mesmos casos (`statusHealth.fixtures.json`).
 - **"Corrigir com agente" só com o servidor caído.** Com ele de pé, o aviso traz "Ver no Status", que abre
-  a tela no bloco do problema.
+  a tela no bloco do problema. Exceção: `connect_failed` no desktop traz "Abrir Connect" e abre a página do Connect
+  das Configurações; no Expo vai ao bloco "Acesso de fora", porque a tela `/connect` dele é a da conta, não a do servidor.
+- **Erro do Connect só com a máquina ligada e o Connect parado (07/12/2026).** `ConnectState.error` (opcional) leva
+  o último erro do supervisor só quando `Supervisor::linked_hint` diz que a máquina está ligada (sem ler disco: o
+  retrato roda a cada 5 s); a 8768 ocupada numa máquina sem Connect não avisa. `connect_failed` é sério e só sai com
+  o Connect fora de pé; erro com os dois programas de pé (login que volta sozinho, quedas superadas) é passageiro e
+  fica no log, pela regra "Aviso na tela só para ação que falhou ou bloqueio real". O quadro do Connect segue a mesma regra.
 
 ## Revisão do trabalho (`work_review/v1`): capacidade do conector, releitura no fim do turno (18/11/2026)
 
@@ -6994,6 +7023,14 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   o agente do autor pode abrir o PR sem a seção, e aí a rodada do dono volta a revisar.
 - **Por que no CI (05/12/2026).** A trava só existia no hook do Claude Code: PR aberto pelo Codex, pelo
   Antigravity ou à mão passava sem a seção.
+- **As travas do diff antes do PR (07/12/2026).** `scripts/check-pr-locally` roda, na ordem do portão, o
+  `check-rules.py`, o passo de atualização, o `CLIENT_API` e a novidade contra a `origin/main` (ou `--base`), e
+  a descrição com `--body-file` ou `--pr`; junta as falhas num resumo e sai com 1. O job `regras` do `gate.yml`
+  chama o mesmo script, então a lista mora num lugar só; o job `description` segue no `check-local-review.py`, que o
+  script também chama. O hook do `gh pr create` recusa a abertura quando uma trava falha. O pre-push só avisa:
+  branch em andamento pode ainda não ter a novidade, o `CLIENT_API` ou a marca de escape que um commit seguinte
+  traz, e a descrição nem existe no push. **Por quê:** as travas só rodavam juntas no CI, e o autor descobria a
+  falha depois do PR aberto; no Codex, no Antigravity ou à mão nada as rodava antes.
 - **Seção acrescentada depois.** O `pr-description.yml` roda quando a descrição muda e reexecuta só o job
   `description` do último run do Portão no mesmo commit, só quando o resultado dele não bate mais com a descrição
   atual (o CodeRabbit regrava o resumo na descrição a cada revisão); o `merge-gate` reexecuta junto, por depender dele, e os
@@ -7082,3 +7119,69 @@ novo entre servidor e app: o laço já existia para o `appearance.json`.
 
 **Cor do sistema.** Linux: `org.freedesktop.appearance accent-color` do portal; sem ela, `AccentColor` do
 `kdeglobals` e o `accent-color` do GNOME. Windows: `AccentColor` do DWM, depois `ColorizationColor`. Relida a cada 30 s.
+### Status das outras máquinas: trilho no popover (07/12/2026)
+
+Mock escolhido pelo dono em 07/12/2026 (#793), entre quatro formas de trocar a máquina (abas, seletor, setas e
+trilho): o popover de saúde ganha um trilho na esquerda, um item por máquina do bloco `machines`, com os anéis e o
+número vermelho de cada uma; tocar troca o popover inteiro para aquela máquina, no mesmo formato. A tela de Status
+ganha a mesma escolha no topo.
+
+- **O servidor local repassa o retrato** (`GET /api/status/peer/{id}`, `?light=1` repassado, só do dono). Nem o
+  nativo nem o Expo sabem qual servidor deles é cada máquina: o id do bloco `machines` é a chave do `peers.json`,
+  e o `id` do servidor no cliente é local. Pelo servidor o pedido usa o `PeerClient` (rede local, Connect, endereço
+  salvo), e máquina que o cliente nunca cadastrou também aparece. 404 `status_peer_unknown` = fora do
+  `peers.json`; 502 `status_peer_unreachable`/`status_peer_refused` = fora do ar, recusou ou sem a tela.
+- **Quem puxa é o cliente, nunca o produtor.** O produtor de uma máquina buscando o das outras faria cada uma manter
+  a outra ligada para sempre (assinante cruzado), contra "produtor só com assinante". O cliente pede com o ícone
+  ativo: a cada 10 s com o popover aberto, 25 s fechado (para o número; abaixo dos 30 s em que o produtor de lá para sem
+  assinante, senão cada pedido o religaria do zero), 5 s com a tela aberta naquela máquina. O repasse espera até 25 s:
+  o primeiro retrato de uma máquina com o produtor parado leva até o FIRST_WAIT dela, e o prazo comum do `PeerClient` (8 s)
+  cortaria antes. Retrato que volta dizendo ser desta máquina (`peers.json` em loopback) é recusado com
+  `status_peer_identity`, para não somar os problemas daqui em dobro. Custo:
+  enquanto um app está aberto, o produtor de cada máquina ligada fica de pé, como o desta.
+- **O número do ícone soma os problemas sérios das outras máquinas**; os anéis seguem sendo desta. Retrato de outra
+  máquina com mais de 90 s não conta.
+- **Na outra máquina nada age**: sem reiniciar, atualizar, corrigir com agente nem limpar sobras, e as sessões que mais
+  gastam não abrem a conversa (o cliente pode não conhecer aquele servidor).
+
+## Modelo auxiliar pelo proxy do servidor (07/12/2026)
+
+Pedido da issue #741: ninguém sabia quanto cada chave de API do modelo auxiliar já tinha gastado,
+porque o `hangar-preview` (`JEV_AUX_*`) e o Computer Use (`LLM_PROXY_*`) chamavam o provedor direto.
+Uma ferramenta de fora lê o total periodicamente e soma por chave; o formato de
+`GET /api/jev/aux/uso` foi combinado com ela:
+`{"chave_mascara", "inicio_contagem", "modelos": {"<modelo>": {"entrada", "saida", "cache_escrita", "cache_leitura"}}}`.
+
+Decisões do dono:
+
+- `entrada` é o `prompt_tokens` como o provedor manda, que já inclui o cache lido. Quem precifica desconta.
+- A chave fica só no servidor. A sessão e o `.claude.json` do Computer Use recebem o endereço do proxy
+  (`http://127.0.0.1:<porta>/api/jev/aux/proxy`) e uma senha que é o HMAC do token do servidor, aceita
+  só nessa rota. O custo: com o servidor parado, o auxiliar não responde. A página do Computer Use
+  continua mostrando o endereço e o fim da chave gravados (`jev_shown`), não os do proxy.
+
+Campos do `usage` (documentação de cada provedor, conferida em 07/12/2026): cache lido em
+`usage.prompt_tokens_details.cached_tokens` e escrito em `usage.prompt_tokens_details.cache_write_tokens`
+(OpenAI e OpenRouter); a compatibilidade OpenAI da Anthropic não manda nenhum dos dois, e o cache vai 0.
+No streaming o `usage` vem num pedaço `data:` perto do fim (OpenAI só com
+`stream_options.include_usage`); stream cortado antes dele não entra na soma.
+
+A soma mora em `~/.hangar/jev-aux-usage.json` (crate `hangar-jev-aux-usage`), com a impressão SHA-256
+da chave e a máscara, nunca a chave. Chave diferente da gravada zera e começa um `inicio_contagem` novo,
+também na leitura, para o início não andar a cada `GET`. Falha ao gravar vai ao log
+(`jev_aux_usage_record_failed`) e não muda a resposta entregue.
+
+A rota mora nas rotas do plugin, montadas também na ponte de `127.0.0.1`: com a porta pública num IP da
+rede (`CP_LAN_BIND_IP`), é ela que atende o endereço que a sessão recebe. Recusas do proxy (ajuda pela
+sessão escolhida depois da abertura, endereço inválido, configuração ilegível) saem 403, que o
+`hangar-preview` lê como recusa da conta e devolve a dúvida à sessão. Configuração ilegível nunca vira
+chave vazia: nem a chamada nem o `GET` tocam a soma (o `GET` responde 409). O prazo de 300 s vale até os
+cabeçalhos do provedor, e a rota fica fora da contagem de pedidos lentos da tela Status.
+
+O `LLM_PROXY_URL` que aponta para o proxy nunca é lido como auxiliar antigo na migração
+(`legacy_aux_typed`): leria a senha como chave e faria o proxy chamar a si mesmo.
+
+O Codex sem terminal e o Antigravity recebem o mesmo auxiliar pelo proxy (`jev_aux::session_env`, usado
+por `jev_pairs` e `codex_launch::jev_env`); o `JEV_TEXTO_*`/`JEV_AUX_*` que o ambiente do servidor trouxer
+sai antes, porque o `JEV_TEXTO_*` posto venceria o do proxy no `hangar-preview`. As chamadas que caem para
+a sessão (#739) não entram na soma.

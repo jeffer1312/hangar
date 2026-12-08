@@ -4,6 +4,7 @@
 Uso: check-rules.py <base> <head>      (compara head com o ancestral comum)
 Saída 0 = ok; 1 = regra descumprida; 2 = intervalo ilegível.
 """
+import functools
 import re
 import subprocess
 import sys
@@ -168,6 +169,8 @@ def added_lines(base: str, head: str, *paths: str) -> list[tuple[str, str]]:
     return found
 
 
+# Só leitura: a mesma chamada (show, merge-base) se repete entre as regras.
+@functools.cache
 def git(*args: str) -> str:
     done = subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
     if done.returncode:
@@ -873,19 +876,19 @@ def raw_keyboard(base: str, head: str) -> list[str]:
     return [] if not found or authorized(base, head, "TECLADO") else found
 
 
-def server_dependents() -> list[str]:
-    """Nenhum crate depende do hangar-server: o que ele precisa desce para o hangar-core."""
-    root = Path(git("rev-parse", "--show-toplevel").strip())
+def server_dependents(head: str) -> list[str]:
+    """Nenhum crate depende do hangar-server: o que ele precisa desce para o hangar-core. Lê a ponta, não a árvore."""
     found = []
-    for manifest in [*sorted(root.glob("crates/*/Cargo.toml")), root / "desktop-native" / "Cargo.toml"]:
-        if not manifest.is_file() or manifest.parent.name == SERVER:
+    files = git("-c", "core.quotePath=false", "ls-tree", "-r", "--name-only", head, "--", "crates", "desktop-native/Cargo.toml")
+    for manifest in sorted(re.findall(r"(?m)^(?:crates/[^/\n]+|desktop-native)/Cargo\.toml$", files)):
+        if manifest == f"crates/{SERVER}/Cargo.toml":
             continue
-        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        data = tomllib.loads(show(head, manifest))
         for scope in [data, *data.get("target", {}).values()]:
             for kind in ("dependencies", "dev-dependencies", "build-dependencies"):
                 for name, spec in scope.get(kind, {}).items():
                     if name == SERVER or (isinstance(spec, dict) and spec.get("package") == SERVER):
-                        found.append(f"{manifest.relative_to(root).as_posix()} ({kind})")
+                        found.append(f"{manifest} ({kind})")
     return found
 
 
@@ -902,7 +905,7 @@ def main() -> int:
         ("Linha nova no backend Python",
          "Nada nasce no Python: o lugar é o crates/." + with_mark("PYTHON"), new_python(base, head)),
         ("Crate dependendo do hangar-server",
-         "O que o módulo precisa desce para o hangar-core, ou vira trait que o servidor implementa.", server_dependents()),
+         "O que o módulo precisa desce para o hangar-core, ou vira trait que o servidor implementa.", server_dependents(head)),
         ("Tela nova na web",
          "A web (frontend/) fica com o que já tem; recurso novo vai para desktop-native/ e mobile/." + with_mark("WEB"), new_web_screens(base, head)),
         ("KeyboardAvoidingView do react-native",

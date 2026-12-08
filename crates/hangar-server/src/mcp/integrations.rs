@@ -27,6 +27,7 @@ use crate::routes::AppState;
 
 const MAX_MCP_TOOL_NAME_BYTES: usize = 64;
 const LIST_TOOLS_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(3);
+const UPSTREAM_REASON_CHARS: usize = 500;
 
 /// Mapeamento em memória `(nome_mcp -> (integration_id, original_tool_name))` para rotear `int__*`.
 #[derive(Default)]
@@ -1283,16 +1284,18 @@ fn map_client_error(st: &AppState, id: &str, err: ClientError) -> String {
             st.integrations.record_error(id, reason.clone());
             format!("integration_timeout: {reason}")
         }
-        ClientError::Transport(_) => {
-            let msg = "falha de transporte ao comunicar com o servidor MCP";
-            st.integrations.record_error(id, msg);
-            format!("integration_upstream_error: {msg}")
-        }
-        ClientError::Protocol(_) => {
-            let msg = "falha de protocolo ao comunicar com o servidor MCP";
-            st.integrations.record_error(id, msg);
-            format!("integration_upstream_error: {msg}")
-        }
+        ClientError::Transport(reason) => upstream_failure(
+            st,
+            id,
+            "falha de transporte ao comunicar com o servidor MCP",
+            &reason,
+        ),
+        ClientError::Protocol(reason) => upstream_failure(
+            st,
+            id,
+            "falha de protocolo ao comunicar com o servidor MCP",
+            &reason,
+        ),
         ClientError::ToolNotFound(name) => {
             format!("integration_tool_not_found: ferramenta '{name}' não encontrada na integração '{id}'")
         }
@@ -1307,7 +1310,22 @@ fn map_client_error(st: &AppState, id: &str, err: ClientError) -> String {
         }
         ClientError::Registry(e) => map_registry_error(e),
         ClientError::Secrets(e) => map_secret_store_error(e),
+        error @ ClientError::MissingVariable(_) => {
+            let msg = error.to_string();
+            st.integrations.record_error(id, msg.clone());
+            format!("integration_missing_variable: {msg}")
+        }
     }
+}
+
+/// O motivo pode trazer o corpo da resposta externa: volta a quem chamou, curto e envelopado, e nunca
+/// ao `last_error`.
+fn upstream_failure(st: &AppState, id: &str, summary: &str, reason: &str) -> String {
+    st.integrations.record_error(id, summary);
+    format!(
+        "integration_upstream_error: {summary}:\n{}",
+        wrap_external_result(id, &truncate_preview_chars(reason, UPSTREAM_REASON_CHARS))
+    )
 }
 
 fn map_approval_error(err: ApprovalError) -> String {

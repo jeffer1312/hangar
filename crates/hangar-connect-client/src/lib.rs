@@ -27,8 +27,8 @@ pub use account::{
 pub use client::{CONNECT_SERVICE_URL, ConnectClient};
 pub use error::{Code, Error};
 pub use orgs::{
-    CreatedOrgSessionInvite, NewOrgSessionInvite, OrgInfo, OrgJoinInvite, OrgMember, OrgMembersResponse,
-    OrgProfile, OrgSessionInvite, OrgSessionInviteLink, OrgSessionInvitesResponse, OrgSummary,
+    CreatedOrgSessionInvite, NewOrgSessionInvite, OrgAvatar, OrgAvatarSaved, OrgInfo, OrgJoinInvite, OrgMember, OrgMembersResponse,
+    OrgProfile, OrgProfilePatch, OrgSessionInvite, OrgSessionInviteLink, OrgSessionInvitesResponse, OrgSummary,
 };
 pub use redeem::MachineEntry;
 pub use sync_login::VaultServer;

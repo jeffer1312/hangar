@@ -618,7 +618,7 @@ impl Executor {
                         if !self.starting.is_empty() {
                             if self.conversation_pending().await {continue;}
                             while let Some(Message::Command {id,kind,payload,response})=self.starting.pop_front() {
-                                let result=self.execute(&id,&kind,payload,None,false).await;
+                                let result=self.execute(&id,&kind,payload,None,false,false).await;
                                 let _=response.send(result);
                             }
                         }
@@ -678,7 +678,7 @@ impl Executor {
                         // Fora do `execute`: o Orientar entrega pela drenagem, que já chama o `execute`.
                         else if kind=="steer_entry" {self.steer_entry(&id,&payload).await}
                         else if kind=="steer_first" {self.steer_first(&id).await}
-                        else {self.execute(&id,&kind,payload,None,false).await};
+                        else {self.execute(&id,&kind,payload,None,false,false).await};
                     let _=response.send(result);},
                 Some(Message::Queue {id,action,response})=>{
                     let retry_batch=matches!(&action,Action::Append {delivered:false,..}|Action::Edit {..}|Action::Cancel {..}|Action::Remove {..});
@@ -1133,7 +1133,7 @@ impl Executor {
     }
 
     /// `steer`: o "Orientar" de uma entrada, que passa pelo turno em curso em vez de esperar o Claude parar.
-    async fn execute(&mut self,id:&str,kind:&str,mut payload:Value,entry:Option<String>,steer:bool)->Result<RuntimeReply,RuntimeError> {
+    async fn execute(&mut self,id:&str,kind:&str,mut payload:Value,entry:Option<String>,steer:bool,native_only:bool)->Result<RuntimeReply,RuntimeError> {
         if !valid_operation_id(id) {return Err(error("operation_id"));}
         // Texto colado no Windows chega com `\r\n`; o `\r` é controle e o Claude Code só entende `\n`. Outro controle
         // colado (um NUL invisível) sai do texto: recusar travava o envio sem a pessoa ver o que apagar.
@@ -1282,7 +1282,7 @@ impl Executor {
         }
         let mut result=if !current {reply(id,Disposition::Deferred,json!({"code":"terminal_facts","cleanup":"not_needed"}))}
             else if held {reply(id,Disposition::Deferred,json!({"code":"terminal_turn_hold","queued":true,"cleanup":"not_needed"}))}
-            else if prompt && !slash && !ok.is_some_and(|f|f.ready && !f.open_question || f.native.is_some()) {reply(id,Disposition::Deferred,json!({"queued":true,"cleanup":"not_needed"}))}
+            else if prompt && !slash && !ok.is_some_and(|f|(!native_only && f.ready && !f.open_question) || f.native.is_some() || (!native_only && input::plugin_user_deliverable(f,text))) {reply(id,Disposition::Deferred,json!({"queued":true,"cleanup":"not_needed"}))}
             else {
                 let mut dispatch_actions = Vec::with_capacity(2);
                 let bound = match row_id.is_some() {
@@ -1329,12 +1329,19 @@ impl Executor {
                         // e a guarda só custaria leituras e atraso.
                         "input"=>{
                             let plugin_live=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|f.plugin_live));
-                            let fast_no_keys=facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text)));
+                            let fast_no_keys=native_only || facts.as_ref().is_some_and(|f|f.as_ref().is_ok_and(|f|!input::presses_keys(f,text)));
                             let fast=if fast_no_keys && let Some(Ok(initial))=facts {
-                                driver.prompt_without_keys(text,&publication,initial).await
-                            }else{input::NoKeysOutcome::Fallback {allow_plugin:true,allow_native:true}};
+                                if native_only {driver.prompt_native_only(text,&publication,initial).await}
+                                else {driver.prompt_without_keys(text,&publication,initial).await}
+                            }else{input::NoKeysOutcome::Fallback {allow_plugin:!native_only,allow_native:true}};
                             match fast {
                                 input::NoKeysOutcome::Done(result)=>result,
+                                // Linha fora da cabeça FIFO só pode sair pelo socket nativo: nunca cai no `PluginMode::User` nem teclado.
+                                input::NoKeysOutcome::Fallback {..} if native_only => DeliveryResult {
+                                    disposition:input::Disposition::Deferred,stage:input::DeliveryStage::Native,
+                                    cleanup:input::Cleanup::NotNeeded,native:false,message_id:None,
+                                    code:"queue_ahead".into(),draft:None,consumed:false
+                                },
                                 // Se o caminho sem tecla caiu no fallback (ex.: plugin desconectou ou recusou),
                                 // confere o foco em mod antes de tocar no composer/teclado e relê fatos frescos.
                                 input::NoKeysOutcome::Fallback {allow_plugin,allow_native}=>match self.focus_guard(root,plugin_live).await {
@@ -1587,18 +1594,65 @@ impl Executor {
         };
         // O composer legível e sem pergunta é o que libera a escrita; o turno é conferido logo abaixo.
         self.deliverable=facts.binding==self.target.binding && facts.ready && !facts.open_question;
-        // Composer que não se lê (o desenho mudou): não digita às cegas, mas a série de espera aparece na vista.
-        if !self.deliverable && facts.binding==self.target.binding && facts.screen.as_deref().is_some_and(input::composer_unreadable) {
-            if let Some(row)=state.rows.iter().find(|r|r["delivered"]==false).and_then(|r|r["id"].as_str()).map(str::to_owned) {
-                let surfaced=|stall:&Option<Stall>|stall.as_ref().is_some_and(|s|s.surfaced);
-                let before=surfaced(&self.stall);
-                self.track_stall(&row,&reply("drain",Disposition::Deferred,json!({"code":"composer_unreadable","stage":"ready"})));
-                if !before && surfaced(&self.stall) {self.publish().await?;}
+        // Composer que não se lê (o desenho mudou): não digita às cegas, mas canais sem tecla (socket nativo
+        // e fast-lane `PluginMode::User` com a sessão parada) ainda podem entregar sem tocar no composer.
+        let mut composer_bypass=false;
+        let mut native_only=false;
+        let mut bypass_row:Option<String>=None;
+        if !self.deliverable && facts.binding==self.target.binding && !facts.open_question && facts.screen.as_deref().is_some_and(input::composer_unreadable) {
+            let waiting=super::queue::waiting_ids(&state,self.target.created);
+            let fifo_head=waiting.first().map(String::as_str);
+            let native_candidate=state.rows.iter().filter_map(|r|Some((r["id"].as_str()?,r["text"].as_str()?)))
+                .find(|(id,text)|waiting.iter().any(|w|w==id) && entry.as_deref().is_none_or(|e|e==*id) && input::message_prefix(text).is_some())
+                .map(|(id,text)|(id.to_owned(),text.to_owned()));
+            let native=match native_candidate {
+                Some((id,text))=>self.services(&id,&id,&text).facts(&self.target.binding).await.ok()
+                    .filter(|f|f.binding==self.target.binding && input::native_message(f,&text)).map(|_|id),
+                None=>None,
+            };
+            // Recado cujo socket recusou e ainda espera a vez não segura a cabeça elegível com a sessão parada.
+            let native_in_backoff=native.as_deref().is_some_and(|id|self.stall.as_ref().is_some_and(|s|s.row==id && tokio::time::Instant::now()<s.next));
+            // `PluginMode::User` só pela cabeça FIFO (sem pular mensagens anteriores do usuário). A fila comum sai
+            // em lote: o texto juntado tem de ser elegível, e o `ClaimBatch` reserva as mesmas linhas.
+            let plugin_head=if (native.is_none() || native_in_backoff) && !self.turn_busy(facts.foreground_idle()) {
+                entry.as_deref().or(fifo_head).and_then(|head| {
+                    let text=state.rows.iter().find(|r|r["id"]==head)?["text"].as_str()?;
+                    if entry.is_some() || input::message_prefix(text).is_some() {
+                        return input::plugin_user_deliverable(&facts,text).then(||(head.to_owned(),true));
+                    }
+                    let batch=state.rows.iter()
+                        .filter(|r|r["id"].as_str().is_some_and(|id|waiting.iter().any(|w|w==id)))
+                        .filter_map(|r|r["text"].as_str())
+                        .filter(|text|input::message_prefix(text).is_none())
+                        .collect::<Vec<_>>().join("\n");
+                    input::plugin_user_deliverable(&facts,&batch).then(||(head.to_owned(),false))
+                })
+            } else {None};
+            let selected=match native {
+                Some(id) if !(native_in_backoff && plugin_head.is_some())=>{
+                    // Fora da cabeça FIFO: permite apenas o socket nativo; se ele retornar `NotWritten`,
+                    // não pode cair em `PluginMode::User` nem teclado passando na frente da fila.
+                    native_only=fifo_head.is_some_and(|head|head!=id.as_str());
+                    Some((id,true))
+                },
+                _=>plugin_head,
+            };
+            if let Some((selected,pin))=selected {
+                if pin {entry=Some(selected.clone());}
+                bypass_row=Some(selected);
+                composer_bypass=true;
+            } else {
+                if let Some(row)=state.rows.iter().find(|r|r["delivered"]==false).and_then(|r|r["id"].as_str()).map(str::to_owned) {
+                    let surfaced=|stall:&Option<Stall>|stall.as_ref().is_some_and(|s|s.surfaced);
+                    let before=surfaced(&self.stall);
+                    self.track_stall(&row,&reply("drain",Disposition::Deferred,json!({"code":"composer_unreadable","stage":"ready"})));
+                    if !before && surfaced(&self.stall) {self.publish().await?;}
+                }
+                self.drain_poll_at=None;
+                return Ok(json!({"drained":0}));
             }
-            self.drain_poll_at=None;
-            return Ok(json!({"drained":0}));
         }
-        if !self.deliverable || facts.binding!=self.target.binding {
+        if (!self.deliverable && !composer_bypass) || facts.binding!=self.target.binding {
             // Caixa ilegível ou com pergunta é espera normal: o motivo antigo sai da tela.
             if self.stall.take().is_some_and(|s|s.surfaced) {self.publish().await?;}
             return Ok(json!({"drained":0}));
@@ -1606,7 +1660,7 @@ impl Executor {
         // A fila comum espera o turno e sai em lote. O "Orientar" (`steer`) passa por cima, o recado com socket
         // nativo também, porque esse canal o Claude Code atende no meio do turno, e a marcada "Na conversa", que o
         // Claude Code guarda e lê na pausa seguinte (a mais antiga delas primeiro).
-        if !steer && self.turn_busy(facts.foreground_idle()) {
+        if !composer_bypass && !steer && self.turn_busy(facts.foreground_idle()) {
             let waiting=super::queue::waiting_ids(&state,self.target.created);
             let marked=waiting.iter().find(|id|entry.as_deref().is_none_or(|e|e==id.as_str())
                 && state.rows.iter().any(|r|r["id"]==id.as_str() && r["conversation"]==true)).cloned();
@@ -1642,7 +1696,12 @@ impl Executor {
         }
         // A espera crescente só segura a escrita: os fatos (e o `deliverable`) seguem frescos, e o
         // composer que esvaziou (o dono enviou o rascunho) libera a tentativa na hora.
-        if self.stall.as_ref().is_some_and(|s|tokio::time::Instant::now()<s.next) {
+        // Quando o bypass escolheu outra linha (ex.: recado nativo fora de banda), o backoff de outra
+        // linha travada não a segura; já o backoff da própria linha é respeitado para evitar laço quente.
+        let stall_applies = !composer_bypass
+            || self.stall.as_ref().is_some_and(|s| bypass_row.as_deref() == Some(s.row.as_str()));
+        if stall_applies && self.stall.as_ref().is_some_and(|s|tokio::time::Instant::now()<s.next) {
+            if composer_bypass {return Ok(json!({"drained":0,"stalled":true}));}
             let driver=self.driver(services.clone());
             if !driver.composer_free().await {return Ok(json!({"drained":0,"stalled":true}));}
             if let Some(stall)=self.stall.as_mut() {stall.wait=Duration::ZERO;}
@@ -1672,7 +1731,7 @@ impl Executor {
         let mut payload=json!({"text":row["text"],"pre_transcript":row["pre_transcript"]==true});
         // Só a escolhida a dedo leva a marca; o lote é fila comum.
         if directed && row["conversation"]==true {payload["conversation"]=json!(true);}
-        let outcome=self.execute(&attempt,"input",payload,Some(row_id),steer).await?;
+        let outcome=self.execute(&attempt,"input",payload,Some(row_id),steer,native_only).await?;
         if directed && self.batch_blocked {self.batch_blocked=false;self.publish().await?;}
         Ok(json!({"drained":1,"reply":outcome}))
     }
@@ -1848,7 +1907,7 @@ impl Executor {
         }
         let state=self.queue.snapshot().await.map_err(|_|error("queue_io"))?;
         let Some(first)=super::queue::waiting_ids(&state,self.target.created).into_iter().next() else {
-            return self.execute(id,"steer",json!({}),None,false).await;
+            return self.execute(id,"steer",json!({}),None,false,false).await;
         };
         let mut answer=self.steer_entry(id,&json!({"entry_id":first})).await?;
         answer.payload["entry_id"]=json!(first);

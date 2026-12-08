@@ -18,6 +18,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::plugins::matches(path) || workflow || hangar_desktop_theme::owns_path(path)
         || crate::themes_routes::owns_path(path)
         || hangar_shortcut_transfer::owns_path(path)
+        || crate::central::owns_path(path)
         || matches!(path, "/api/config-sync/apply" | "/api/update-channel") { return true; }
     if *method == Method::GET && matches!(path, "/api/config-sync/manifest" | "/api/config-sync/bundle") { return true; }
     if crate::ui::matches(method, path) || crate::dictation::http::matches(method, path)
@@ -59,22 +60,23 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if *method == Method::POST && path == "/api/ask-history" { return true; }
     // Code Mode já ligado no settings.json principal (`claude_defaults::code_mode`).
     if *method == Method::GET && path == "/api/claude/code-mode" { return true; }
-    // Balanceamento de sessões (`placement`), troca automática por limite e o interromper da filha pedido pelo pai de outra máquina.
-    if (matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/placement/config" | "/api/limit-switch/config"))
-        || (*method == Method::GET && path == "/api/placement/facts")
+    // Balanceamento de sessões (`placement`), frota/perfil da máquina, troca automática por limite e o interromper da filha pedido pelo pai de outra máquina.
+    if (matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/placement/config" | "/api/limit-switch/config" | "/api/machine/profile"))
+        || (*method == Method::GET && matches!(path, "/api/placement/facts" | "/api/fleet"))
         || (*method == Method::POST && matches!(path, "/api/placement/suggest" | "/api/placement/clone")) { return true; }
-    if *method == Method::POST && path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).is_some_and(|(_, t)| matches!(t, "linked-interrupt" | "child-answer")) { return true; }
+    if *method == Method::POST && path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).is_some_and(|(_, t)| matches!(t, "linked-interrupt" | "linked-child-status" | "linked-child-answer" | "child-answer")) { return true; }
     // `peer-address` saiu: o Rust responde qualquer método com o 404 de rota inexistente.
     if path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).is_some_and(|(_, t)| t == "peer-address") { return true; }
     if *method == Method::GET {
         if matches!(path, "/api/sessions" | "/api/sessions/events" | "/api/sessions/creation-progress" | "/api/costs" | "/api/costs/week" | "/api/costs/week/local" | "/api/cotacao" | "/api/uso" | "/api/status" | "/api/status/events" | "/api/presence" | "/api/update/notes" | "/api/update/arrived" | "/api/news" | "/api/manual"
-            | "/api/voice" | "/api/voice/settings" | "/api/voice/memory" | "/api/jev/aux/cliproxy" | "/api/jev/delivery" | "/api/client-api"
+            | "/api/voice" | "/api/voice/settings" | "/api/voice/memory" | "/api/jev/aux/cliproxy" | "/api/jev/aux/uso" | "/api/jev/delivery" | "/api/client-api"
             | "/api/search" | "/api/search/context" | "/api/port-tunnel" | "/api/browser-host") {
             return true;
         }
+        if path.strip_prefix("/api/status/peer/").is_some_and(|id| !id.is_empty() && !id.contains('/')) { return true; }
         let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);
         // `term`: o painel e toda recusa do aperto de mão são do Rust, em todas as portas.
-        if matches!(tail, Some("history" | "events" | "artifacts" | "cost" | "term" | "nav-remoto" | "models" | "limits" | "commands" | "codex-permissions" | "conta" | "pane" | "permission-modes")) || tail.is_some_and(|t| t.starts_with("pages/")) {
+        if matches!(tail, Some("history" | "peek" | "events" | "artifacts" | "cost" | "term" | "nav-remoto" | "models" | "limits" | "commands" | "codex-permissions" | "conta" | "pane" | "permission-modes")) || tail.is_some_and(|t| t.starts_with("pages/")) {
             return true;
         }
         if tail.is_some_and(|t| t == "subagents" || t.strip_prefix("subagents/").is_some_and(|id| !id.is_empty() && !id.contains('/'))) {
@@ -92,7 +94,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     // Interface dos mods: o Rust atende as sessões dele e repassa as outras.
     if *method == Method::POST {
-        if matches!(path, "/api/sessions" | "/api/claude/defaults" | "/api/presence" | "/api/presence/heartbeat" | "/api/presence/app" | "/api/jev/aux/models" | "/api/mermaid") {
+        if matches!(path, "/api/sessions" | "/api/claude/defaults" | "/api/presence" | "/api/presence/heartbeat" | "/api/presence/app" | "/api/jev/aux/models" | "/api/jev/aux/proxy/chat/completions" | "/api/mermaid") {
             return true;
         }
         let tail = path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).map(|(_, t)| t);
@@ -217,7 +219,8 @@ mod tests {
         assert!(get("/api/sessions/a/git/log") && get("/api/worktrees"), "Git e worktrees vêm dos matches");
         assert!(get("/api/sessions/a/pages/p1") && get("/api/sessions/a/pages/p1/shot") && !get("/api/sessions/a/pages"));
         assert!(rust_route(&Method::POST, "/api/mermaid") && !get("/api/mermaid"));
-        assert!(get("/api/status") && get("/api/status/events"), "a tela Status é só do Rust");
+        assert!(get("/api/status") && get("/api/status/events") && get("/api/status/peer/notebook"), "a tela Status é só do Rust");
+        assert!(!get("/api/status/peer/") && !get("/api/status/peer/a/b"));
         assert!(rust_route(&Method::POST, "/api/sessions/a/input") && rust_route(&Method::DELETE, "/api/sessions/a/queue/e1")
             && !rust_route(&Method::POST, "/api/sessions/a/queue/e1") && rust_route(&Method::POST, "/api/sessions/a/queue/e1/steer")
             && rust_route(&Method::PATCH, "/api/sessions/a/queue/e1") && get("/api/cotas") && rust_route(&Method::POST, "/api/worktrees/create"));

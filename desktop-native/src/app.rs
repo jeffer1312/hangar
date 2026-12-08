@@ -71,6 +71,7 @@ mod orchestration;
 mod orq_roles;
 mod orq_panel;
 mod orq_history;
+mod central;
 mod home_usage;
 mod recent;
 mod resume_folder;
@@ -95,8 +96,12 @@ mod worktree_settings;
 mod limit_switch;
 mod company;
 mod company_inbox;
+mod org_photo;
 mod webhooks;
 pub(crate) use webhooks::{webhook_bridge_card_view, webhook_inspector_row_view};
+pub(crate) use integrations::{FoundServer, FoundSource, FoundTransport, FoundValue, form_field, format_command_for_input,
+    found_add_button, found_agents, found_filter_face, found_head, found_name_cell, found_note_view, found_row_view,
+    found_summary, found_table_view, found_value_row};
 mod chime;
 mod pair_access;
 mod new_look;
@@ -110,6 +115,7 @@ pub(crate) use servers::{ServerEntry, new_id as new_server_id};
 // Partes de vista que a miniatura das novidades (`crate::news`) também desenha.
 pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
+pub(crate) use org_photo::person_photo;
 pub(crate) use costs::week_news;
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
@@ -133,6 +139,7 @@ pub(crate) use placement::reason_text as placement_reason_text;
 pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thread as ReviewThread,
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
 pub(crate) use scheduled::{machine_filter_button as scheduled_machine_filter, machine_label as scheduled_machine_label, row_frame as scheduled_row_frame, row_text as scheduled_row_text};
+pub(crate) use central::parts as central_parts;
 pub(crate) use status::parts as status_parts;
 pub(crate) use company_inbox::company_invites_icon;
 pub(crate) use pair_access::{level_chip as pair_level_chip, level_popover as pair_level_popover, request_band as pair_request_band};
@@ -175,6 +182,8 @@ mod ports_panel;
 #[cfg(not(target_os = "macos"))]
 mod browser_host;
 mod browser_use_view;
+mod browser_window;
+pub(crate) use browser_window::detached_placeholder_view;
 mod terminal;
 mod sidebar;
 mod machines_tray;
@@ -1023,8 +1032,8 @@ pub struct Hangar {
     row_assets: Vec<row_patch::RowAssets>,
     expanded: HashSet<String>,
     capsule_filters: HashMap<String, capsule_look::CapsuleFilter>,
-    /// Rolagem persistida dos blocos roláveis da cápsula (lista e raciocínio) e o tamanho do conteúdo visto.
-    capsule_scrolls: HashMap<String, (ScrollHandle, usize)>,
+    /// Rolagem persistida dos blocos roláveis da cápsula (lista e raciocínio) e a assinatura do conteúdo visto.
+    capsule_scrolls: HashMap<String, capsule_look::CapsuleScroll>,
     // O `expanded`, os filtros de cápsula e as âncoras de grupos das conversas que saíram da tela: tudo volta igual.
     kept_expanded: HashMap<SessionKey, HashSet<String>>,
     kept_capsule_filters: HashMap<SessionKey, HashMap<String, capsule_look::CapsuleFilter>>,
@@ -1207,6 +1216,7 @@ pub struct Hangar {
     orchestration: orchestration::Orchestration,
     orq_history: Option<orq_history::History>,
     orq_history_serial: u64,
+    central: central::Central,
     home_usage: home_usage::HomeUsage,
     // Conversas fechadas do modo Conversas; `reopen` é a aberta na área principal, que só vira sessão no Enviar.
     recents: recent::Recents,
@@ -1383,7 +1393,10 @@ impl Hangar {
         let tray_owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(this) = tray_owner.upgrade() else { return true };
-            if !this.read(cx).closes_to_tray() { return true; }
+            if !this.read(cx).closes_to_tray() {
+                this.update(cx, |this, cx| this.close_all_detached_browsers(cx));
+                return true;
+            }
             this.update(cx, |this, cx| this.hide_to_tray(window, cx));
             false
         });
@@ -1524,6 +1537,7 @@ impl Hangar {
                         "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         "machine-move" => this.machine_move_preview(window, cx),
                         n if n.starts_with("status-page") || n.starts_with("health-popover") => this.status_preview(n, window, cx),
+                        "tour" | "tour-new" => this.tour_preview(&name, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
@@ -1600,7 +1614,7 @@ impl Hangar {
             appearance_note: appearance_error.map(|error| tr("settings_not_loaded").replace("{error}", &error)),
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
-            device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
+            device: device::Device::new(window, cx), status_feed: Default::default(), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, central: Default::default(), home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), company: Default::default(), company_inbox: Default::default(), webhooks: Default::default(), pair_access: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
@@ -2549,7 +2563,12 @@ impl Hangar {
                     }
                     self.remote_changed(&key, window, cx);
                     if changed {
-                        self.notify_areas(panes::AreaSet::NAV, cx);
+                        let areas = if self.new_chat_screen() && self.central_enabled() {
+                            panes::AreaSet::NAV | panes::AreaSet::BOTTOM
+                        } else {
+                            panes::AreaSet::NAV
+                        };
+                        self.notify_areas(areas, cx);
                     }
                     // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção.
                     self.forget_closed(&key, &gone, cx);
@@ -2612,7 +2631,12 @@ impl Hangar {
                 self.receive_mentions(seq, result, cx);
             }
             Payload::Sessions(Ok(sessions)) => {
-                notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::TOP);
+                // A Central (Beta) desenha a caixa de atenção na área de baixo com esta mesma lista.
+                notify_areas = Some(if self.new_chat_screen() && self.central_enabled() {
+                    panes::AreaSet::NAV | panes::AreaSet::TOP | panes::AreaSet::BOTTOM
+                } else {
+                    panes::AreaSet::NAV | panes::AreaSet::TOP
+                });
                 let selected_before = self.selected.clone();
                 self.list_error = None;
                 self.list_down_since = None;
@@ -2798,6 +2822,8 @@ impl Hangar {
                                 // Se a sessão aberta mudou (pré-thread, estado/problema, contadores Git, conta, rótulo), invalida todas as áreas.
                                 if self.selected != selected_before {
                                     notify_areas = None;
+                                } else if changed && self.new_chat_screen() && self.central_enabled() {
+                                    notify_areas = Some(panes::AreaSet::NAV | panes::AreaSet::BOTTOM);
                                 }
                                 true
                             }
@@ -6055,16 +6081,22 @@ impl Hangar {
         let mark = if preview { div().size(px(14.)).flex_shrink_0().flex().items_center().justify_center()
                 .child(div().size(px(7.)).rounded_full().bg(theme::accent())).into_any_element() }
             else { self.working_mark_slot(panes::Area::Conversation, "working-line", 14., theme::accent()) };
-        // Conversa nova: o que acontece agora vem primeiro, em português e na cor do texto; o verbo do terminal vai para a
-        // dica. Depois o tempo do turno ("· há 12 s") e os tokens ditos como do turno, com um filete separando da conversa.
+        // Conversa nova: o que acontece agora vem primeiro (com o status vivo do terminal quando houver, ex. `Reading file…`,
+        // ou "Trabalhando"/"Pensando"), em texto cinza com onda de destaque; o verbo completo fica na dica.
         let beta = appearance::conversation_beta() && !sending;
+        let live_label = (!sending).then(|| live_activity_label(self.chat.state.label.as_deref())).flatten();
         let row = if beta {
-            let act = if self.chat.live_thinking.is_empty() { tr("beta_working") } else { tr("beta_thinking") };
+            let act = live_label.unwrap_or_else(|| if self.chat.live_thinking.is_empty() { tr("beta_working") } else { tr("beta_thinking") });
             let mark = if preview { mark } else { self.working_mark_slot(panes::Area::Conversation, "working-line", 16., theme::accent()) };
             let tokens = tokens.map(|t| SharedString::from(turn_tokens_text(&t)));
+            let act_el = if preview {
+                div().min_w_0().truncate().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(act).into_any_element()
+            } else {
+                self.accent_shimmer_slot(panes::Area::Conversation, "working-beta-shimmer", act, 14.5, FontWeight::SEMIBOLD)
+            };
             let row = working_line_box().border_t_1().border_color(theme::border()).gap(px(10.)).child(mark)
-                .child(div().id("working-beta").flex_none().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text())
-                    .child(act).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(verb.clone()).build(window, cx)));
+                .child(div().id("working-beta").flex_none().min_w_0().max_w(px(320.))
+                    .child(act_el).tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(verb.clone()).build(window, cx)));
             // O tempo e os tokens no mesmo lugar pintado fora da conversa: o tempo cresce sem invadir os tokens.
             match since.filter(|_| !preview) {
                 Some(since) => row.child(self.ago_slot(panes::Area::Conversation, "working-ago", since, tokens,
@@ -6072,7 +6104,18 @@ impl Hangar {
                 None => row.when_some(tokens, |el, text| el.child(div().min_w_0().truncate().text_size(px(12.5)).text_color(theme::faint()).child(text))),
             }
         } else {
-            working_line(mark, verb).map(|el| match since.filter(|_| !preview) {
+            let line = if preview || sending {
+                working_line(mark, verb)
+            } else {
+                working_line_box().child(mark).child(self.accent_shimmer_slot(
+                    panes::Area::Conversation,
+                    "working-verb-shimmer",
+                    verb,
+                    12.,
+                    FontWeight::NORMAL,
+                ))
+            };
+            line.map(|el| match since.filter(|_| !preview) {
                 Some(since) => el.child(self.elapsed_slot(panes::Area::Conversation, "working-elapsed", since, tokens)),
                 // Sem começo conhecido não há segundos, mas os tokens do terminal valem sozinhos.
                 None => el.when_some(tokens, |el, tokens| el.child(div().min_w_0().truncate().pt(px(1.)).text_size(px(11.)).text_color(theme::faint()).child(tokens))),
@@ -7164,9 +7207,13 @@ impl Hangar {
             None => if new_chat { self.new_chat_provider(cx) } else { provider }.to_owned(),
         };
         let provider = provider.as_str();
+        // Na Central o mesmo compositor fica em duas faixas, com o logo do túnel antes do texto.
+        let central = self.new_chat_screen() && self.central_enabled();
         // A dica do terminal e o destinatário moram no placeholder, como no web.
         let placeholder = if readable && !self.terminal_suggestion.is_empty() {
             tr("terminal_suggestion").replace("{text}", &conversation::one_line(&self.terminal_suggestion, 120))
+        } else if let Some(folder) = central.then(|| self.new_chat.as_ref().and_then(|view| view.read(cx).folder_name())).flatten() {
+            tr("composer_in_folder").replace("{agent}", agent_name(provider)).replace("{folder}", &folder)
         } else { tr("composer").replace("{agent}", agent_name(provider)) };
         // Com a mensagem enviada ainda por cima do campo, o texto de exemplo apareceria por baixo dela.
         let placeholder = if self.send_over_field() { String::new() } else { placeholder };
@@ -7189,7 +7236,7 @@ impl Hangar {
         let textarea = Textarea::new(&self.composer).accessibility_id("composer-input").appearance(false).disabled(!editable || creating || resuming).on_paste(move |item, window, cx| {
             paste_target.update(cx, |this, cx| { if preview { this.enter_tab_preview_event(window, cx); } this.paste(item, cx) }).unwrap_or(false)
         });
-        let roomy = self.new_chat_screen();
+        let roomy = self.new_chat_screen() && !central;
         let field = div().id("composer-field").text_base()
             // Na tela inicial a caixa nasce com três linhas: o campo cresce de uma, e a área vazia abaixo dele também foca.
             .when(roomy, |el| el.min_h(px(78.)).text_size(px(15.)).cursor_text()
@@ -7212,7 +7259,7 @@ impl Hangar {
                 }))
             .child(textarea)
             // De onde o texto enviado sai em viagem até a conversa ou a fila.
-            .when(!preview && !roomy, |el| el.relative().child(send_flight::record(&self.flight_places, |p| &p.input)));
+            .when(!preview && !roomy && !central, |el| el.relative().child(send_flight::record(&self.flight_places, |p| &p.input)));
 
         // Aviso e sugestões seguem o que se digita: ficam presos à borda de cima, sem cortina. Os painéis abertos por
         // botão moram na camada da raiz (`popup.rs`), presos ao botão.
@@ -7370,25 +7417,58 @@ impl Hangar {
         let microphone = popup::anchor(div(), crate::tour::anchors::DICTATION_TOGGLE).child(microphone);
         let steer_pill = steer_text.then(|| chrome::pill_button("steer-text", cx).label(tr("steer_text")).disabled(blocked)
             .on_click(cx.listener(|this, _, window, cx| this.submit(true, false, window, cx))).into_any_element());
-        let control_row = composer_control_row(
-            [commands.into_any_element(), attach.into_any_element(), recent_btn.into_any_element(), microphone.into_any_element()].into_iter().chain(dictation_style),
-            steer_pill.into_iter().chain(pills).chain(mode), action);
+        let (body, controls) = if central {
+            // Central: a mesma caixa em duas faixas. Em cima o logo, o texto e as ações; embaixo, separadas por um fio, a
+            // pasta e a linha discreta de máquina, conta e terminal, com o ditado e o modelo à direita.
+            let choices = self.new_chat.clone().map(|view| view.update(cx, |view, cx| div().min_w_0().flex().flex_wrap().items_center().gap(px(2.))
+                .child(view.render_folder_pill(cx))
+                .child(div().w(px(1.)).h(px(14.)).mx(px(4.)).bg(theme::border()))
+                .child(view.render_bottom_pills(true, cx))));
+            let actions = div().flex_shrink_0().flex().items_center().gap(px(2.))
+                .child(commands).child(attach).child(recent_btn).child(microphone);
+            // Coluna estreita: os botões descem para a linha de baixo em vez de espremer o texto.
+            let top = div().flex().flex_wrap().items_center().gap(px(10.)).gap_y(px(4.))
+                .children(self.central_composer_logo())
+                .child(div().flex_1().min_w(px(160.)).child(field))
+                .child(actions)
+                .child(action);
+            let bottom = div().flex().flex_wrap().items_center().gap(px(6.)).gap_y(px(4.)).pt(px(6.)).border_t_1().border_color(theme::border())
+                .children(choices)
+                .child(div().flex_1())
+                .children(dictation_style)
+                .children(steer_pill)
+                .children(pills)
+                .children(mode);
+            (top.into_any_element(), bottom)
+        } else {
+            let control_row = composer_control_row(
+                [commands.into_any_element(), attach.into_any_element(), recent_btn.into_any_element(), microphone.into_any_element()].into_iter().chain(dictation_style),
+                steer_pill.into_iter().chain(pills).chain(mode), action);
+            (field.into_any_element(), control_row)
+        };
         let card = composer_card(focused)
             // Conversa nova: canto de 16 e o texto recuado como as caixas acima, com o filete da sugestão.
             .when(beta, |el| el.rounded(px(16.)).pl(px(19.)).pr(px(10.)))
+            .when(central, |el| el.gap(px(6.)).pt(px(8.)).pb(px(6.)))
             .children(refs_tray)
             .when_some(tray, |el, tray| el.child(tray))
             .when_some(uploading, |el, (done, total)| el.child(div().text_xs().text_color(theme::accent())
                 .child(tr("attach_progress").replace("{done}", &done.to_string()).replace("{total}", &total.to_string()))))
             .children(self.queue_editing_note())
-            .child(field)
+            .child(body)
             .children(draft_hint)
             .children(dictation_strip)
-            .child(control_row);
+            .child(controls);
         // Na conversa, a caixa e o recuo de 12 px do `.composer` do web; a tela sem sessão fica na largura dela.
         let landing = self.new_chat_screen();
-        let frame = if landing { div().w_full().max_w(px(column_width())) } else { column_box() };
-        div().id("composer").relative().flex_shrink_0().w_full().px(px(if landing { 36. } else { 12. })).pb(px(10.)).flex().justify_center()
+        let frame = if central { div().w_full() } else if landing { div().w_full().max_w(px(column_width())) } else { column_box() };
+        let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
+        // Na Central, os pontinhos da borda acendem a partir do logo conforme o texto cresce.
+        let panel = if central {
+            div().relative().child(panel).children(self.central_composer_glow(text.chars().take(121).count(), focused)).into_any_element()
+        } else { panel };
+        div().id("composer").relative().flex_shrink_0().w_full().px(px(if central { 0. } else if landing { 36. } else { 12. }))
+            .pb(px(if central { 0. } else { 10. })).flex().justify_center()
             .when(attachable, |el| el.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx))))
             .child(popup::anchor(frame.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
@@ -7396,7 +7476,7 @@ impl Hangar {
                     .occlude().children(floating)))
                 .children(queue_panel)
                 .children(queue_row)
-                .child(chrome::glass_panel(card, px(if beta { 16. } else { 18. })))
+                .child(panel)
                 .children(footer))
             .into_any_element()
     }
@@ -9842,9 +9922,18 @@ fn orphan_label(parent: &str) -> String { tr_shared("session_orphaned_from", &[(
 
 /// O verbo do spinner do terminal ("Sketching… (6s · esc to interrupt)" → "Sketching…"); rótulo sem ele, "Trabalhando…".
 /// Os segundos são contados por nós, então os do terminal saem junto com o resto dos parênteses.
+/// Extrai o rótulo vivo do spinner (aceita `…` do Claude/Codex e `...` do Antigravity CLI, normalizando para `…`).
+pub(super) fn live_activity_label(label: Option<&str>) -> Option<String> {
+    let head = label?.split(" (").next()?.trim();
+    if let Some(stem) = head.strip_suffix("...") {
+        let stem = stem.trim_end();
+        return (!stem.is_empty()).then(|| format!("{stem}…"));
+    }
+    (head.ends_with('…') && head.chars().count() > 1).then(|| head.to_owned())
+}
+
 fn working_verb(label: Option<&str>) -> String {
-    label.and_then(|label| label.split(" (").next()).map(str::trim).filter(|verb| verb.ends_with('…'))
-        .map(str::to_owned).unwrap_or_else(|| tr("working_line"))
+    live_activity_label(label).unwrap_or_else(|| tr("working_line"))
 }
 
 /// "↓ 28.9k tokens" do terminal como a conversa nova diz: "↓ 28,9k tokens neste turno", com a vírgula do português.
@@ -10516,6 +10605,8 @@ impl Hangar {
     fn render_bottom_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.new_chat_screen() { self.plugin_question_seen = None; }
         if self.new_chat_screen() && self.reopen.is_some() { return self.render_reopen(window, cx); }
+        if self.new_chat_screen() && self.central_enabled() { return self.render_central(window, cx); }
+        self.central_left();
         if self.new_chat_screen() { return self.render_new_chat(window, cx); }
         let content = self.render_bottom_content(window, cx);
         // A faixa fica com a coluna menos o cabeçalho, o piso da conversa, a faixa do cofre e o terminal inteiro; sem medida
@@ -10818,6 +10909,11 @@ impl Hangar {
         Some(seen)
     }
 
+    /// O painel suspenso vai fechar: a dica de dentro dele que já foi lida conta como vista.
+    pub(super) fn popup_tip_closed(&mut self) {
+        if self.tour.popup_closed(tour_clock()) { self.save_tour(); }
+    }
+
     fn save_tour(&mut self) {
         let Some(seen) = self.save_tour_local() else { return };
         // Na hora, não só na próxima conexão: outro computador do mesmo servidor aberto antes repetiria o tour.
@@ -10851,11 +10947,38 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::THEMES_GALLERY { self.open_settings(settings::Page::Appearance, window, cx); }
         if note.anchor == crate::tour::anchors::COMPANY { self.open_settings(settings::Page::Company, window, cx); }
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
+        if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
+        // O botão "Central" só aparece na barra do topo quando a Central (Beta) está ligada e fora de convite.
+        // Com ela desligada, abrir Configurações › Beta evita travar o tour numa âncora invisível.
+        if note.anchor == crate::tour::anchors::TOPBAR_CENTRAL && !self.central_enabled() {
+            self.open_settings(settings::Page::Beta, window, cx);
+            return;
+        }
+        // A caixa da Central só existe na tela da Central: desligada, o mesmo caminho do botão; ligada, abre a Central.
+        if note.anchor == crate::tour::anchors::CENTRAL_COMPOSER {
+            if !self.central_enabled() {
+                self.open_settings(settings::Page::Beta, window, cx);
+                return;
+            }
+            self.open_central(window, cx);
+        }
         // As Telas moram no Contexto da sessão aberta: o painel abre nele.
         if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {
             if !self.side.open { self.toggle_side(cx); }
             self.choose_side_tab(crate::appearance::SideTab::Context, window, cx);
+        }
+        // O destaque mora na barra do navegador (local no Linux, remoto em qualquer sistema). Sem sessão selecionada
+        // ou quando a aba não abre com o botão disponível, não registra a novidade invisível (evita travar o tour).
+        if note.anchor == crate::tour::anchors::BROWSER_POPOUT {
+            let Some(key) = self.side_key() else { return };
+            if !(cfg!(target_os = "linux") || self.session_is_remote()) { return; }
+            self.open_browser(window, cx);
+            let shown = self.side.open
+                && self.side_tab() == crate::appearance::SideTab::Browser
+                && (self.side.remote_browsers.contains_key(&key)
+                    || (cfg!(target_os = "linux") && self.side.browsers.contains_key(&key)));
+            if !shown { return; }
         }
         self.tour.show_news(note);
         cx.notify();
@@ -10863,9 +10986,7 @@ impl Hangar {
 
     /// "Ver o tour de novo": zera só o tour, as dicas ficam. Os passos saem da tela de agora.
     pub(super) fn restart_tour(&mut self, cx: &mut Context<Self>) {
-        if self.tour.restart() { self.save_tour(); }
-        // Quem planeja é o `plan_tour`: com contas ou ditado ainda em leitura ele espera, senão os passos deles virariam
-        // dica para quem os tem.
+        self.tour.restart();
         self.tour_planner.replan();
         self.tour_dirty = true;
         self.plan_tour(cx);
@@ -10886,24 +11007,34 @@ impl Hangar {
     /// Sessões na lista, de todas as máquinas.
     fn session_count(&self) -> usize { self.sessions.len() + self.remote.values().map(|list| list.sessions.len()).sum::<usize>() }
 
-    /// Com a primeira lista lida, só então se sabe se o tour começa pela primeira sessão; e passo que virou dica entra na
-    /// fila quando a condição dele chega. Só quando algo do retrato mudou (`tour_dirty`): a sessão de antes reabre
-    /// (`pending_open`) num desenho seguinte e marca de novo, para os passos da sessão aberta entrarem.
-    fn plan_tour(&mut self, cx: &App) {
-        if !std::mem::take(&mut self.tour_dirty) || !(self.tour_planner.due() || self.tour_planner.waiting()) { return; }
-        let snapshot = self.tour_snapshot(cx);
-        if self.tour_planner.due() {
-            // Contas e ditado ainda em leitura: planejar já faria dos passos deles dica para quem os tem.
-            if !snapshot.known() { return; }
-            let steps = self.tour_planner.plan(&snapshot, &self.tour.seen.tips);
-            self.tour.set_steps(steps);
-        }
-        for step in self.tour_planner.ready(&snapshot) {
-            self.tour.offer_tip(crate::tour::Note { id: crate::tour::steps::tip_id(&step), anchor: step.anchor.to_owned(),
-                title: tr(step.title_key), body: tr(step.body_key) });
-        }
+    /// `HANGAR_NATIVE_PREVIEW=tour` (build de debug): a visão geral desde o começo, sem servidor e sem gravar nada;
+    /// `=tour-new`, a de quem já viu a versão anterior (só o passo novo).
+    #[cfg(debug_assertions)]
+    fn tour_preview(&mut self, name: &str, cx: &mut Context<Self>) {
+        use crate::tour::{state::{Outcome, Seen}, steps};
+        let seen = if name == "tour-new" { Seen { tour: Some(Outcome::Skipped), ..Default::default() } } else { Seen::default() };
+        self.tour = crate::tour::Tour::new(seen);
+        // Como a leitura falha do `tour.json`: nada é gravado, nem no arquivo nem no servidor.
+        (self.tour.server_read, self.tour.read_failed) = (true, true);
+        self.tour.set_steps(steps::plan(steps::TourId::Overview, &self.tour_snapshot(cx)));
+        cx.notify();
     }
 
+    /// A visão geral entra quando a primeira lista é lida (o passo das abas depende de haver sessão), e de novo no "Ver o
+    /// tour de novo". Só quando algo do retrato mudou (`tour_dirty`).
+    fn plan_tour(&mut self, cx: &App) {
+        if !std::mem::take(&mut self.tour_dirty) || !self.tour_planner.due() { return; }
+        let steps = self.tour_planner.plan(&self.tour_snapshot(cx));
+        self.tour.set_steps(steps);
+    }
+
+    /// Um tour do menu de tours. A visão geral é o "Ver o tour de novo"; os de área mostram o que cabe na tela de agora.
+    pub(super) fn start_tour(&mut self, which: crate::tour::steps::TourId, cx: &mut Context<Self>) {
+        if which == crate::tour::steps::TourId::Overview { self.restart_tour(cx); return; }
+        let steps = crate::tour::steps::plan(which, &self.tour_snapshot(cx));
+        self.tour.start(which, steps);
+        cx.notify();
+    }
     /// Dica própria (`steps::TIPS`) na fila, chamada de onde a condição dela passa a valer. Diz se entrou.
     pub(super) fn offer_tip(&mut self, id: &str) -> bool {
         crate::tour::steps::tip(id).is_some_and(|tip| self.offer_step_tip(tip))
@@ -10973,7 +11104,10 @@ impl Hangar {
     fn tour_choice(&mut self, id: &str, choice: crate::tour::Choice, window: &mut Window, cx: &mut Context<Self>) {
         // O botão não toma o foco; sem foco nenhum, o atalho do próximo passo (Ctrl+K) não chegaria.
         if window.focused(cx).is_none() { self.root_focus.focus(window, cx); }
-        if self.tour.choose(id, choice) { self.save_tour(); }
+        if self.tour.choose(id, choice) {
+            if choice == crate::tour::Choice::TipOk { self.tour.rest_tips(tour_clock()); }
+            self.save_tour();
+        }
         cx.notify();
     }
 
@@ -10982,17 +11116,19 @@ impl Hangar {
     fn render_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.tour.shown = None;
         let gate = crate::tour::Gate {
-            // O painel do compositor fica abaixo do balão: com ele aberto, o balão o cobriria e roubaria o clique.
-            dialogs_open: self.connection_dialog || self.setup.is_some() || window.has_active_dialog(cx) || self.popup_open()
-                || self.search.open,
+            dialogs_open: self.connection_dialog || self.setup.is_some() || window.has_active_dialog(cx) || self.search.open,
+            // O painel do compositor fica abaixo do balão: com ele aberto, o balão o cobriria e roubaria o clique; só a dica de
+            // uma peça de dentro dele aparece.
+            popup: self.popup_tip_anchors(),
             window_visible: !self.window_tray.hidden,
             server_read: self.tour.server_read && self.api.is_some(),
+            now: tour_clock(),
         };
         self.plan_tour(cx);
         self.offer_root_tips();
         // Dica cuja peça não está na tela vai para o fim da fila: uma volta por quadro, no máximo.
         let mut tries = self.tour.queued_tips();
-        let (surface, target) = loop {
+        let (mut surface, target) = loop {
             let mut surface = self.tour.next_surface(&gate)?;
             let celebrating = surface.celebrating.is_some();
             let placed = self.tour_anchor(&surface.anchor, celebrating).and_then(|anchor| {
@@ -11001,13 +11137,36 @@ impl Hangar {
                 Some((anchor, bounds))
             });
             match placed {
-                Some((anchor, bounds)) => { surface.anchor = anchor; break (surface, bounds); }
-                None if surface.kind == crate::tour::Kind::Tip && tries > 1 => { self.tour.defer_tip(); tries -= 1; }
+                Some((anchor, bounds)) => {
+                    if surface.kind == crate::tour::Kind::Tour { self.tour.stalled(None, gate.now); }
+                    surface.anchor = anchor;
+                    break (surface, bounds);
+                }
+                // A peça do passo sumiu (outra sessão aberta, linha rolada para fora): depois de `STALL` o passo é pulado.
+                None if surface.kind == crate::tour::Kind::Tour && !celebrating => {
+                    let fresh = !self.tour.is_missing(&surface.id);
+                    if !self.tour.stalled(Some(&surface.id), gate.now) {
+                        // Ninguém redesenha a janela parada: um quadro no fim da espera confere de novo.
+                        if fresh { cx.spawn(async |this, cx| {
+                            cx.background_executor().timer(crate::tour::STALL).await;
+                            let _ = this.update(cx, |_, cx| cx.notify());
+                        }).detach(); }
+                        return None;
+                    }
+                    if self.tour.choose(&surface.id, crate::tour::Choice::Skip) { self.save_tour(); }
+                }
+                // Com o painel aberto só a dica de dentro dele concorre: adiar não traria outra.
+                None if surface.kind == crate::tour::Kind::Tip && tries > 1 && gate.popup.is_none() => {
+                    self.tour.defer_tip(&surface.id);
+                    tries -= 1;
+                }
                 None => return None,
             }
         };
+        let keys = |text: &str| self.keyboard.tour_keys(text, cx);
+        (surface.title, surface.body) = (keys(&surface.title), keys(&surface.body));
         self.tour.last_target = Some((surface.anchor.clone(), target));
-        self.tour.showing(surface.kind);
+        self.tour.showing(&surface, tour_clock());
         self.tour.shown = surface.celebrating.is_none().then(|| (surface.id.clone(), surface.kind));
         let id = surface.id.clone();
         let choose = cx.listener(move |this, choice: &crate::tour::Choice, window, cx| this.tour_choice(&id, *choice, window, cx));
@@ -11127,11 +11286,17 @@ impl Render for Hangar {
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
         let header_description = self.render_header_description(cx);
-        let pair_chips = self.render_pair_access_chips(cx);
+        let pair_chips = self.render_pair_access_chips(window, cx);
+        let hide_central_header = self.new_chat_screen()
+            && self.reopen.is_none()
+            && opening.is_none()
+            && self.central_enabled()
+            && header_state == "connected"
+            && pair_chips.is_empty();
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .when(!beside_sidebar, |el| chat_fill(el, self, window))
             .child(self.cap_measure(&self.panes.column_height))
-            .child(div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.)).when(floating, |el| el.mx(px(4.)))
+            .when(!hide_central_header, |el| el.child(div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.)).when(floating, |el| el.mx(px(4.)))
                 .relative().opacity(shown).top(px(rise))
                 .when_some(header_avatar, |el, avatar| el.child(avatar))
                 .when_some(opening.as_ref(), |el, o| el.child(chrome::session_avatar(&chrome::AvatarLook::new(&o.provider, None, "", false), 26., None)))
@@ -11169,7 +11334,7 @@ impl Render for Hangar {
                     .selected(self.side.open).on_click(cx.listener(|this, _, _, cx| this.toggle_side(cx)))))
                 .when(self.selected.as_ref().is_some_and(|s| terminal::terminal_offered(s, self.has_shortcut_terms())), |el| el.child(chrome::icon_button("terminal-show", IconName::SquareTerminal,
                         tr("term_toggle"), cx).selected(self.terminal.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx))))))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_terminal(window, cx)))))))
             // Cada área é uma view própria, guardada entre quadros quando pode (`panes.rs`).
             // Sem sessão, a faixa de baixo ocupa a área toda: o compositor fica no meio da tela.
             .when(!self.new_chat_screen(), |el| el.child(self.pane_element(panes::Area::Conversation,
@@ -11299,8 +11464,9 @@ impl Render for Hangar {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.plugin_expanded_key(event, window, cx) { cx.stop_propagation(); }
             }))
-            // Sessão solta fora da lista: nada acontece, só termina o arrasto.
+            // Sessão ou cartão da Central soltos fora da lista: nada acontece, só termina o arrasto.
             .on_drop(cx.listener(|this, _: &grouping::SessionDrag, _, cx| this.end_session_drag(cx)))
+            .on_drop(cx.listener(|this, _: &central::CentralCardDrag, _, cx| this.end_central_drag(cx)))
             .bg(if !chat_background { theme::window_fill() }
                 else if cutout { transparent_black().into() }
                 else { theme::background().alpha(1.).into() })
@@ -11409,6 +11575,18 @@ impl Render for Hangar {
             }))
             .on_action(cx.listener(|this, _: &CyclePermission, window, cx| {
                 if !this.connection_dialog && !window.has_active_dialog(cx) { this.cycle_permission(cx); }
+            }))
+            // ← e → passam os passos do tour só com o foco fora de campo de texto: no campo elas movem o cursor.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let choice = match event.keystroke.key.as_str() {
+                    "right" => crate::tour::Choice::Skip,
+                    "left" => crate::tour::Choice::Back,
+                    _ => return,
+                };
+                if event.keystroke.modifiers.modified() || window.focused(cx).is_some_and(|focus| focus != this.root_focus) { return; }
+                let Some((id, crate::tour::Kind::Tour)) = this.tour.shown.clone() else { return };
+                this.tour_choice(&id, choice, window, cx);
+                cx.stop_propagation();
             }))
             // Esc fora do campo fecha o painel aberto sobre o compositor (o clique no botão tira o foco do campo).
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -11544,6 +11722,12 @@ impl Render for Hangar {
                 .with_priority(gpui_kit::base::POPUP_PRIORITY + 1)))
             .into_any_element()
     }
+}
+
+/// O relógio do tour: o tempo desde a primeira leitura.
+fn tour_clock() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
 }
 
 /// Troca de agente em andamento (seletor, modal ou limite): mantém a conversa na tela até ela concluir.
@@ -12042,6 +12226,9 @@ mod tests {
     fn working_line_takes_the_terminal_verb_and_counts_its_own_seconds() {
         assert_eq!(working_verb(Some("Sketching… (6s · esc to interrupt)")), "Sketching…");
         assert_eq!(working_verb(Some("Writing tests…")), "Writing tests…");
+        assert_eq!(working_verb(Some("Reading file...")), "Reading file…");
+        assert_eq!(working_verb(Some("Running command...")), "Running command…");
+        assert_eq!(working_verb(Some("...")), tr("working_line"));
         // Rótulo sem verbo (outro harness) ou ausente: a palavra nossa.
         assert_eq!(working_verb(Some("Running")), tr("working_line"));
         assert_eq!(working_verb(None), tr("working_line"));

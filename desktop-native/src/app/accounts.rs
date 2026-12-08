@@ -468,6 +468,14 @@ fn build_row(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_copy: b
     build_row_with(c, engines, has_kimi_copy, None, now)
 }
 
+/// O login de uma linha do Antigravity: a saída confirmada aqui (estado "ok") vale até a lista do agy ser relida;
+/// depois, a resposta do agy.
+fn agy_signed(c: &Credential) -> Option<bool> {
+    c.login.as_ref().filter(|l| l.state == "ok").and_then(|l| l.logged_in)
+        .or_else(|| c.agy.as_ref().and_then(|a| a.signed_in))
+        .or_else(|| c.login.as_ref().and_then(|l| l.logged_in))
+}
+
 /// `proxy_version`: a do CLIProxyAPI que o Hangar instalou, mostrada na linha do modelo que ele serve.
 fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_copy: bool, proxy_version: Option<&str>, now: f64) -> Row {
     let engine = c.engine_name().and_then(|name| engines.get(name));
@@ -482,7 +490,9 @@ fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_co
     let mut sign_in = None;
     let mut agy_terms = None;
     let email = c.login.as_ref().filter(|_| logged == Some(true) && matches!(c.kind.as_str(), "claude" | "codex"))
-        .and_then(|l| l.email.clone()).filter(|e| !e.is_empty());
+        .and_then(|l| l.email.clone())
+        .or_else(|| c.agy.as_ref().filter(|_| agy_signed(c) == Some(true)).and_then(|a| a.email.clone()))
+        .filter(|e| !e.is_empty());
     let initial =c.name.chars().find(|ch| ch.is_alphanumeric()).map(|ch| ch.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     let glyph = match c.kind.as_str() {
         "claude" => ("claude", "C".into()),
@@ -529,10 +539,7 @@ fn build_row_with(c: &Credential, engines: &HashMap<String, Engine>, has_kimi_co
             });
         }
         "antigravity" => {
-            // A saída confirmada aqui (estado "ok") vale até a lista do agy ser relida; depois, a resposta do agy.
-            let signed = c.login.as_ref().filter(|l| l.state == "ok").and_then(|l| l.logged_in)
-                .or_else(|| c.agy.as_ref().and_then(|a| a.signed_in))
-                .or_else(|| c.login.as_ref().and_then(|l| l.logged_in));
+            let signed = agy_signed(c);
             subtitle.push(muted("Antigravity".to_owned()));
             match signed {
                 Some(true) => subtitle.push((tr("accounts_agy_signed_in"), Tone::Good)),
@@ -844,7 +851,95 @@ fn next_sort(current: Option<&(String, i8)>, key: &str) -> Option<(String, i8)> 
 /// Cor da barra pelo quanto já foi usado.
 fn level(pct: f64) -> Hsla { if pct > 90. { theme::danger() } else if pct > 80. { theme::warning() } else { theme::accent() } }
 
+/// Retrato enxuto de uma conta para o widget de Cotas multi-conta da Central.
+#[derive(Clone, Debug)]
+pub(super) struct CentralAccountQuota {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub active: bool,
+    pub window_label: String,
+    pub pct_7d: Option<f64>,
+    pub reset_days: Option<String>,
+    pub note: Option<String>,
+}
+
+impl CentralAccountQuota {
+    /// Uso semanal conhecido da conta (usado para destacar quem tem mais folga).
+    pub fn week_pct(&self) -> Option<f64> {
+        self.pct_7d
+    }
+}
+
+/// Estado lido das contas para a Central.
+pub(super) enum CentralQuotasState {
+    Loading,
+    Error(String),
+    Ready(Vec<CentralAccountQuota>),
+}
+
 impl Hangar {
+    /// Lê as contas Claude e Codex com janela semanal (7d) e dias até o reset para o widget da Central.
+    pub(super) fn central_account_quotas(&self) -> CentralQuotasState {
+        let remote = self.session_accounts();
+        if remote.loading && remote.value.is_none() {
+            return CentralQuotasState::Loading;
+        }
+        match &remote.value {
+            Some(Ok(list)) => {
+                let engines = HashMap::new();
+                let current_ts = now();
+                let active_tags = self.tags.get(&self.active_key());
+                let mut rows: Vec<CentralAccountQuota> = list
+                    .iter()
+                    .filter(|c| matches!(c.kind.as_str(), "claude" | "codex"))
+                    .map(|c| {
+                        let built = build_row(c, &engines, false, current_ts);
+                        let tag = active_tags.and_then(|t| t.accounts.get(&c.id)).map(|b| b.name.clone());
+                        let name = tag
+                            .or_else(|| c.alias.clone().filter(|a| !a.is_empty()))
+                            .or_else(|| c.login.as_ref().and_then(|l| l.email.clone()).filter(|e| !e.is_empty()))
+                            .unwrap_or_else(|| c.name.clone());
+                        let (mut window_label, mut pct_7d, mut reset_days, mut note) = ("7d".to_owned(), None, None, None);
+                        match built.quota {
+                            QuotaView::Bars { bars, .. } => {
+                                let main_bars: Vec<Bar> = bars.into_iter().filter(|b| !b.per_model).collect();
+                                let picked = main_bars
+                                    .iter()
+                                    .find(|b| {
+                                        let t = b.label.trim().to_lowercase();
+                                        t.contains("7d") || t.contains("semana") || t.contains("week")
+                                    })
+                                    .or_else(|| main_bars.last());
+                                if let Some(bar) = picked {
+                                    if !bar.label.trim().is_empty() {
+                                        window_label = bar.label.trim().to_owned();
+                                    }
+                                    pct_7d = Some(bar.pct);
+                                    if !bar.reset_days.is_empty() && bar.reset_days != "—" {
+                                        reset_days = Some(bar.reset_days.clone());
+                                    }
+                                }
+                            }
+                            QuotaView::Note(text) => { note = Some(text); }
+                            QuotaView::Nothing => {}
+                        }
+                        CentralAccountQuota { id: c.id.clone(), kind: c.kind.clone(), name, active: c.active, window_label, pct_7d, reset_days, note }
+                    })
+                    .collect();
+                // Conta ativa primeiro, depois as com mais folga na semana no topo.
+                rows.sort_by(|a, b| {
+                    b.active.cmp(&a.active)
+                        .then_with(|| a.week_pct().unwrap_or(101.).total_cmp(&b.week_pct().unwrap_or(101.)))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+                CentralQuotasState::Ready(rows)
+            }
+            Some(Err(error)) => CentralQuotasState::Error(error.clone()),
+            None => CentralQuotasState::Loading,
+        }
+    }
+
     /// Página aberta: lê do servidor (a lista anterior fica na tela enquanto chega) e liga o relógio do "há X".
     pub(super) fn accounts_opened(&mut self, cx: &mut Context<Self>) {
         self.accounts.outcome = None;
@@ -1943,7 +2038,7 @@ mod tests {
             "auth_method": "oauth", "path": path, "login": {"loggedIn": logged}, "gerenciada": true});
         let list = vec![credential(line("/h/.gemini", Value::Null)), credential(line("/h/.antigravity-trabalho", json!(true)))];
         let agy: Vec<super::antigravity::AgyAccount> = serde_json::from_value(json!([
-            {"id": "default", "padrao": true, "credencial": "antigravity:/h/.gemini", "logado": true, "termos_aceitos": true},
+            {"id": "default", "padrao": true, "credencial": "antigravity:/h/.gemini", "logado": true, "email": "padrao@example.com", "termos_aceitos": true},
             {"id": "trabalho", "padrao": false, "credencial": "antigravity:/h/.antigravity-trabalho", "logado": false, "termos_aceitos": false}]))
             .unwrap();
         let merged = super::antigravity::merge(&list, &agy);
@@ -1954,6 +2049,11 @@ mod tests {
         assert!(default.remove.is_none(), "a conta padrão do agy não se apaga pelo Hangar");
         assert!(matches!(&default.quota, QuotaView::Note(text) if *text == tr("accounts_agy_no_quota")));
         assert!(default.subtitle.1.iter().any(|(_, tone)| *tone == Tone::Good));
+        assert_eq!(default.email.as_deref(), Some("padrao@example.com"), "o e-mail com que o agy entrou aparece na linha");
+        // A saída confirmada aqui tira o e-mail antes de a lista do agy ser relida.
+        let mut signed_out = merged[0].clone();
+        signed_out.login = Some(super::Login { state: "ok".into(), logged_in: Some(false), email: None, plan: None, reason: None, refresh_expires_at: None });
+        assert_eq!(build_row(&signed_out, &HashMap::new(), false, 0.).email, None);
         // A lista do agy vence o login guardado na lista de contas.
         let extra = build_row(&merged[1], &HashMap::new(), false, 0.);
         assert_eq!(extra.agy, Some(("trabalho".to_owned(), false)));

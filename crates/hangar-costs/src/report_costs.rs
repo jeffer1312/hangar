@@ -403,20 +403,24 @@ pub fn build(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pric
     }
 }
 
-/// Visão da tela inicial (`?view=summary`): só o que os três clientes leem ali, com os mesmos
-/// valores do relatório inteiro (mesmas funções, mesma ordem de soma). Sem `combos`, que
-/// sozinho era quase todo o megabyte da resposta.
+/// Visão da tela inicial (`?view=summary`): só o que os clientes leem ali (cartão de uso e
+/// detalhamento por projeto da Central), com os mesmos valores do relatório inteiro (mesmas
+/// funções, mesma ordem de soma). Sem `combos`, que sozinho era quase todo o megabyte da resposta.
 #[derive(Clone, Debug, Serialize)]
 pub struct SummaryReport {
     pub totals: DimBucket,
     pub by_day: Vec<DimBucket>,
+    pub by_source: Vec<DimBucket>,
+    pub by_project: Vec<DimBucket>,
     pub by_model: Vec<DimBucket>,
     pub sem_tarifa: Vec<String>,
+    pub anterior: Option<DimBucket>,
     pub applied: Option<Applied>,
     pub usd_brl: Option<f64>,
 }
 
 pub fn build_summary(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricing: &Pricing) -> SummaryReport {
+    let previous = days(period).and_then(|n| previous_window(&rows, n, now, pricing));
     if let Some(n) = days(period) {
         let cutoff = earlier_day(now, n - 1);
         rows.retain(|row| row.ts.day() >= cutoff);
@@ -438,7 +442,10 @@ pub fn build_summary(mut rows: Vec<UsageRow>, period: &str, now: LocalTs, pricin
     missing_rates.sort();
     SummaryReport {
         totals: total.dim, by_day,
+        by_source: group(&rows, &costs, pricing, |row| row.source.clone(), None),
+        by_project: group(&rows, &costs, pricing, |row| row.project.clone(), None),
         by_model: group(&rows, &costs, pricing, |row| pricing.canonizar(&row.model), None),
-        sem_tarifa: missing_rates, applied: Some(Applied { period: period.into() }), usd_brl: None,
+        sem_tarifa: missing_rates, anterior: previous,
+        applied: Some(Applied { period: period.into() }), usd_brl: None,
     }
 }

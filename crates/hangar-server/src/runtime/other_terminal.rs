@@ -236,6 +236,77 @@ mod tests {
         assert!(!after.terminal_write_blocked(&target.binding.conversation), "barreira deve cair com composer vazio e agente parado");
         assert_eq!(after.rows[0]["desistiu"], json!(true));
         assert_eq!(after.rows[1]["delivered"], json!(false), "próxima mensagem segue pronta para drenar");
+
+        // Com o composer vazio e agente trabalhando numa mensagem mais nova do usuário no transcript,
+        // também desiste da incerta antiga após o prazo (a conversa já seguiu adiante no terminal).
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut t2 = target.clone();
+            t2.state_path = dir.path().join("q2.json");
+            t2.lease_path = dir.path().join("q2.lock");
+            t2.projection_dir = dir.path().to_path_buf();
+            t2.transcript = dir.path().join("transcript_full.jsonl");
+            std::fs::write(
+                &t2.transcript,
+                "{\"step_index\":0,\"type\":\"USER_INPUT\",\"content\":\"mensagem posterior no terminal\",\"created_at\":\"2099-01-01T00:00:00Z\"}\n",
+            ).unwrap();
+            let initial2 = super::super::queue::State::new(&t2.key, t2.generation, &t2.name, vec![json!({
+                "id": "old-q",
+                "text": "?",
+                "ts": now - 60.0,
+                "delivered": true,
+                "attempt_ts": now - 60.0,
+            })]);
+            let store2 = super::super::queue::Store::open(&t2.state_path, &t2.projection_dir, initial2).unwrap();
+            let queue2 = Arc::new(QueueActor::start(
+                store2,
+                super::super::queue::acquire_lease(&t2.lease_path).unwrap(),
+            ));
+            let op2 = "other-send:old-q";
+            let old_clock = super::super::protocol::ClockSample { monotonic_s: 0.0, epoch_s: now - 60.0 };
+            queue2.exec(t2.generation, "prep2", old_clock, Action::Prepare {
+                id: op2.into(),
+                entry_id: Some("old-q".into()),
+                payload: json!({"kind": "input", "payload": {"text": "?", "conversation": t2.binding.conversation, "_terminal_generation": t2.generation}}),
+            }).await.unwrap();
+            queue2.exec(t2.generation, "bind2", old_clock, Action::BindDispatch {
+                id: op2.into(),
+                cursor: json!({
+                    "conversation": t2.binding.conversation,
+                    "file_identity": null,
+                    "offset": 0,
+                    "anchor": "da39a3ee5e6b4b0d3255bfef95601890afd80709",
+                    "absent_since": now - 60.0,
+                }),
+            }).await.unwrap();
+            queue2.exec(t2.generation, "begin2", old_clock, Action::BeginDispatch {
+                id: op2.into(),
+                wire_id: "w2".into(),
+                staged: true,
+            }).await.unwrap();
+            queue2.exec(t2.generation, "write2", old_clock, Action::MarkWriting {
+                id: op2.into(),
+                wire_id: "w2".into(),
+            }).await.unwrap();
+            queue2.exec(t2.generation, "finish2", old_clock, Action::Finish {
+                id: op2.into(),
+                status: super::super::queue::Status::Unknown,
+                result: json!({"operation_id": op2, "disposition": "unknown", "payload": {"code": "submit_unproved", "stage": "submit_proof"}}),
+            }).await.unwrap();
+            let receipt2 = Arc::new(std::sync::Mutex::new(super::super::receipt::ReceiptIndex::new(
+                t2.provider.as_str(),
+                &t2.binding.conversation,
+            )));
+            let (snapshots2, _) = tokio::sync::watch::channel(json!({
+                "key": t2.key,
+                "generation": t2.generation,
+                "view": {"public_state": {"state": "working"}}
+            }));
+            confirm(&t2, &queue2, &receipt2, &snapshots2, Some(&empty_frame)).await.unwrap();
+            let after2 = queue2.snapshot().await.unwrap();
+            assert!(!after2.terminal_write_blocked(&t2.binding.conversation), "mensagem posterior no transcript + composer vazio devem soltar a barreira mesmo com state=working");
+            assert_eq!(after2.rows[0]["desistiu"], json!(true));
+        }
     }
 
     #[tokio::test]
@@ -1747,7 +1818,7 @@ async fn confirm(
 ) -> Result<Value, RuntimeError> {
     let state = queue.snapshot().await.map_err(|_| failed("queue_io"))?;
     receipt.lock().map_err(|_| failed("receipt_panic"))?.set_other_rows(state);
-    let (confirmed, legacy) = super::actor::prove_inputs(
+    let (mut confirmed, legacy) = super::actor::prove_inputs(
         queue.clone(),
         receipt.clone(),
         target.transcript.clone(),
@@ -1760,40 +1831,96 @@ async fn confirm(
     let state = queue.snapshot().await.map_err(|_| failed("queue_io"))?;
     let sample = clock();
     let blocked = state.terminal_write_blocked(&target.binding.conversation);
-    let composer_free = || public_state.as_deref() == Some("idle") && composer_free_for_give_up(target, frame);
-    // Entrega incerta que segue sem prova depois do prazo, com o agente parado e a caixa vazia, é
-    // desistida sozinha (sem reenviar), soltando a `terminal_write_barrier` para a fila voltar a andar.
-    if blocked && composer_free() {
+    let composer_empty = composer_free_for_give_up(target, frame);
+    let composer_free = || public_state.as_deref() == Some("idle") && composer_empty;
+    // Entrega incerta que segue sem prova depois do prazo, com a caixa vazia, é desistida sozinha
+    // (sem reenviar) quando o agente está parado ou quando o transcript já recebeu mensagem posterior
+    // do usuário (a conversa já seguiu adiante no terminal), soltando a `terminal_write_barrier`.
+    if blocked && composer_empty {
         let owner = state.runtime_state["terminal_write_barrier"]["operation_id"].as_str();
-        let entry = owner
-            .and_then(|id| state.operations.get(id))
-            .and_then(|op| op.entry_id.clone())
+        let op = owner
+            .and_then(|id| state.operations.get(id).map(|op| (id, op)))
             // Trava sem dona gravada: a incerta que segura a escrita, nunca outra linha à espera de prova.
             .or_else(|| {
                 state.operations.iter()
                     .find(|(key, op)| !key.starts_with("call::") && op.status == super::queue::Status::Unknown
                         && op.entry_id.is_some() && op.payload["kind"] == "input")
-                    .and_then(|(_, op)| op.entry_id.clone())
+                    .map(|(key, op)| (key.as_str(), op))
             });
-        if let Some(entry_id) = entry {
-            let dispatched = state.rows.iter()
-                .find(|row| row["id"].as_str() == Some(entry_id.as_str()))
+        if let Some((op_id, op)) = op && let Some(entry_id) = op.entry_id.clone() {
+            let row = state.rows.iter().find(|row| row["id"].as_str() == Some(entry_id.as_str())).cloned();
+            let dispatched = row.as_ref()
                 .and_then(|row| ["attempt_ts", "dispatched_ts", "claimed_ts", "ts"].iter().find_map(|key| row[*key].as_f64()));
             if dispatched.is_some_and(|ts| sample.epoch_s - ts >= UNPROVED_GIVE_UP_AFTER) {
-                let given = queue.exec(
-                    target.generation,
-                    &format!("other-give-up:{entry_id}:{}", state.next_seq),
-                    sample,
-                    Action::GiveUp { entry_id: entry_id.clone() },
-                ).await.map_err(|_| failed("queue_io"))?;
-                if given == json!(true) {
-                    tracing::warn!(
-                        key = %target.key,
-                        session = %target.name,
-                        code = "delivery_given_up",
-                        entry = %entry_id,
-                        "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
-                    );
+                let cursor = serde_json::from_value::<super::receipt::DispatchCursor>(op.dispatch_cursor.clone()).ok();
+                enum BarrierCheck {
+                    Confirmed(super::receipt::ReceiptProof),
+                    Advanced,
+                    Hold,
+                }
+                let check = if public_state.as_deref() == Some("idle") {
+                    BarrierCheck::Advanced
+                } else {
+                    let receipt = Arc::clone(receipt);
+                    let transcript = target.transcript.clone();
+                    let cursor_for_scan = cursor.clone();
+                    let row_for_match = row.clone();
+                    let used = state.used_occurrences.clone();
+                    let rows_now = Arc::clone(&state);
+                    tokio::task::spawn_blocking(move || {
+                        let mut guard = receipt.lock().map_err(|_| failed("receipt_panic"))?;
+                        // A seleção pelo maior prefixo precisa das confirmações feitas por `prove_inputs`.
+                        guard.set_other_rows(rows_now);
+                        // `prove_inputs` sai cedo sem ler o transcript quando não há cursor válido; garante leitura aqui.
+                        if guard.scan(&transcript).is_err() {
+                            return Ok(BarrierCheck::Hold);
+                        }
+                        // Se a própria entrada apareceu no transcript entre `prove_inputs` e este scan,
+                        // confirma a ocorrência em vez de gravar `GiveUp` falso.
+                        if let (Some(cur), Some(r)) = (cursor_for_scan.as_ref(), row_for_match.as_ref())
+                            && let Ok(Some(proof)) = guard.match_after(&transcript, cur, r, &used)
+                        {
+                            return Ok(BarrierCheck::Confirmed(proof));
+                        }
+                        if guard.has_user_after(&transcript, cursor_for_scan.as_ref(), dispatched) {
+                            Ok(BarrierCheck::Advanced)
+                        } else {
+                            Ok(BarrierCheck::Hold)
+                        }
+                    })
+                    .await
+                    .map_err(|_| failed("receipt_worker"))??
+                };
+                match check {
+                    BarrierCheck::Confirmed(proof) => {
+                        let accepted = queue.exec(
+                            target.generation,
+                            &format!("other-proof:{op_id}:{}", state.next_seq),
+                            sample,
+                            Action::ConfirmOccurrence { id: op_id.to_owned(), proof },
+                        ).await.map_err(|_| failed("queue_io"))?;
+                        if accepted == json!(true) {
+                            confirmed.push(op_id.to_owned());
+                        }
+                    }
+                    BarrierCheck::Advanced => {
+                        let given = queue.exec(
+                            target.generation,
+                            &format!("other-give-up:{entry_id}:{}", state.next_seq),
+                            sample,
+                            Action::GiveUp { entry_id: entry_id.clone() },
+                        ).await.map_err(|_| failed("queue_io"))?;
+                        if given == json!(true) {
+                            tracing::warn!(
+                                key = %target.key,
+                                session = %target.name,
+                                code = "delivery_given_up",
+                                entry = %entry_id,
+                                "entrega incerta sem prova no prazo: desistida, sem reenviar; a fila segue"
+                            );
+                        }
+                    }
+                    BarrierCheck::Hold => {}
                 }
             }
         }

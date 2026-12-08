@@ -143,7 +143,8 @@ pub fn pane(name: &str, key: &str, launch: &Launch, jev: bool, runtime_config: &
     if let Some(prefix) = read_only {
         command = super::terminal::sandboxed(prefix, &command, windows);
     }
-    let mut env = super::claude::jev_pairs(jev, runtime_config);
+    let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key| server_env.get(key).cloned());
+    let mut env = super::claude::jev_pairs(jev, runtime_config, proxy.as_ref());
     env.push(("HANGAR_CLAUDE_SETTINGS".into(), String::new()));
     Ok(PaneSpec { name: name.into(), cwd: launch.cwd.clone(), provider: AgentProvider::Codex, key: key.into(), env, config_dir: None, command })
 }

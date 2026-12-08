@@ -53,7 +53,7 @@ impl Hangar {
         let mut session = self.sessions_of(&key).iter().find(|s| s.name == pair.session)?.clone();
         session.pair_gid = Some(gid.to_owned());
         let own = remote.map(str::to_owned).unwrap_or_else(|| self.active_key());
-        session.outside = Some(api::dto::OutsideMark { own, alias: pair.alias.clone(), owner: pair.owner.clone() });
+        session.outside = Some(api::dto::OutsideMark { own, alias: pair.alias.clone(), owner: pair.shown_name().to_owned() });
         Some((session, (!self.is_active_key(&key)).then_some(key)))
     }
 
