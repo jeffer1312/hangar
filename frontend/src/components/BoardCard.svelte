@@ -437,7 +437,7 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
          já diz e o pill viraria ruído repetido. O desenho (vocabulário --pill-* do design system)
          mora no StateChip; este card era o precedente dele.
          O estado 'dead' nunca chega aqui: a lista não o traz (classify() só devolve dead no SSE
-         por-sessão do Chat; ver CLAUDE.md). -->
+         por-sessão do Chat; ver docs/decisoes/frontend.md). -->
     {#if fill}
       <StateChip state={session.state} />
     {/if}

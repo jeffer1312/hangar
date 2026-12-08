@@ -76,9 +76,9 @@ if (raizHangar && (!repoAlvo || /\/hangar$/.test(repoAlvo))) {
   // A mesma regra do título está em scripts/check-local-review.py, que o portão roda; aqui o texto é o comando cru.
   if (corpoVisto && !/(?:^|["']|\\n)[ \t]*##[ \t]+Revisão local\b/m.test(corpo)) {
     reasons.push(
-      '[revisão] A descrição não tem a seção "## Revisão local" (CLAUDE.md, "Revisão de código": ' +
+      '[revisão] A descrição não tem a seção "## Revisão local" (AGENTS.md, "Revisão de código": ' +
         'o PR nasce pronto para mesclar). Antes de abrir: mescle a origin/main, rode a skill simplify e depois ' +
-        'code-review high no diff, confira as regras do CLAUDE.md e de docs/decisoes/ que o diff toca e corrija o ' +
+        'code-review high no diff, confira as regras do AGENTS.md e de docs/decisoes/ que o diff toca e corrija o ' +
         'que achar. Depois abra o PR com --body ou --body-file contendo "## Revisão local" (o commit em que a ' +
         'revisão rodou e o que ela achou) e, se o PR muda uma regra, "## Regras alteradas" com o motivo. ' +
         '--fill e --web não levam essa seção.',

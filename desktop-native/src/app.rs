@@ -7472,8 +7472,12 @@ impl Hangar {
             .when(attachable, |el| el.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx))))
             .child(popup::anchor(frame.relative().flex().flex_col(), crate::tour::anchors::COMPOSER)
-                .when(!floating.is_empty(), |el| el.child(div().absolute().left_0().right_0().bottom(relative(1.)).pb_2().flex().flex_col().gap_2()
-                    .occlude().children(floating)))
+                .when(!floating.is_empty(), |el| {
+                    let layer = div().absolute().left_0().right_0().flex().flex_col().gap_2().occlude().children(floating);
+                    // Na Central a caixa fica no topo da tela: as sugestões descem, por cima das faixas de baixo.
+                    el.child(if central { deferred(layer.top(relative(1.)).pt_2()).into_any_element() }
+                        else { layer.bottom(relative(1.)).pb_2().into_any_element() })
+                })
                 .children(queue_panel)
                 .children(queue_row)
                 .child(panel)

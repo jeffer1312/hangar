@@ -291,7 +291,7 @@ impl Service {
                 Ok("tui = fullscreen no settings.json; vale nas sessões novas".into())
             }
             "fullscreen:omp" => Err(invalid(
-                "o omp não tem tela cheia: a rolagem dele é a do terminal (ver CLAUDE.md)",
+                "o omp não tem tela cheia: a rolagem dele é a do terminal (ver docs/decisoes/harnesses.md)",
             )),
             "fullscreen:pi" => {
                 let path = env.home.join(".pi/agent/fullscreen-tui.json");
