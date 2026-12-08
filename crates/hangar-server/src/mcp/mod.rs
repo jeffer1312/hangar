@@ -35,7 +35,7 @@ Mostrar algo que você montou ao usuário (desenho, mock de tela, comparação, 
 html_render, sem esperar pedido; imagem por caminho só para print real de tela. \
 Ver ou testar uma página: browser_open e depois browser (um verbo) ou browser_batch (vários já conhecidos); \
 tela desconhecida com várias ações: browser_goal, quando a sessão tem o Jev. \
-Falar com outra sessão: sessions, send, group, pair; abrir ou fechar: new_session, close_session (para só ler arquivo de outra máquina, use remote_read, sem abrir sessão); parar o turno de uma filha ligada: interrupt; \
+Falar com outra sessão: sessions, send, group, pair; abrir ou fechar: new_session, close_session (para só ler arquivo de outra máquina, fora de sessão compartilhada, use remote_read, sem abrir sessão); parar o turno de uma filha ligada: interrupt; \
 estado e resposta inteira dela: child_status; responder a pergunta dela: child_answer; \
 ler ou gravar o contrato do grupo: contract. \
 Antes de mudar front (comparação visual antes/depois com diff de pixels): visual_check com state=before antes de editar e state=after depois. \
