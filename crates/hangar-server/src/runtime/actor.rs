@@ -259,6 +259,28 @@ impl RuntimeEngine {
     /// isso copiava o catálogo de comandos todas as vezes.
     fn conversation(&self) -> &str { match &self.core { Core::Claude(core)=>core.conversation(),Core::Codex(core)=>core.conversation(),Core::Antigravity(core)=>core.conversation() } }
     fn deliverable(&self) -> bool { match &self.core { Core::Claude(core)=>core.deliverable(),Core::Codex(core)=>core.deliverable(),Core::Antigravity(core)=>core.deliverable() } }
+    /// Caminho do transcript sem clonar `engine.view()` (e o catálogo de comandos) no caminho quente do Claude.
+    fn transcript_of(&self, target: &RuntimeTarget) -> std::path::PathBuf {
+        match &self.core {
+            Core::Claude(_) => target.transcript.clone(),
+            Core::Codex(core) => core.control_view()["rollout_path"]
+                .as_str()
+                .filter(|path| !path.is_empty())
+                .map_or_else(|| target.transcript.clone(), Into::into),
+            Core::Antigravity(core) => core.control_view()["rollout_path"]
+                .as_str()
+                .filter(|path| !path.is_empty())
+                .map_or_else(|| target.transcript.clone(), Into::into),
+        }
+    }
+    /// Versão leve de `give_up_now`: evita clonar `engine.view()` nos dois estados comuns do Claude
+    /// (`deliverable()` → `Some(true)`, `turn_watch()` → `Some(false)`).
+    fn give_up_now(&self, target: &RuntimeTarget) -> Option<bool> {
+        if target.provider != "claude" { return None; }
+        if self.deliverable() { return Some(true); }
+        if self.turn_watch() { return Some(false); }
+        give_up_now(target, &self.view())
+    }
     fn refresh_write_sources(core:&Core,sources:&mut WriteSources,guards:&AsyncGuards) {
         for (expected,current,waker) in sources.values_mut() {
             let next = match core { Core::Claude(core)=>core.interaction_source(expected),Core::Codex(core)=>core.interaction_source(expected),Core::Antigravity(core)=>core.interaction_source(expected) };
@@ -668,6 +690,8 @@ struct Pending {
     from_queue:bool,
     defer_for_batch:bool,
     native_dispatched:bool,
+    /// `Input` promovido diretamente para `Steer` durante turno aberto, sem ida-e-volta de `SteerQueue`.
+    steered_inline:bool,
     command:RuntimeCommand,
     original:Value,
     responses:Vec<Response>,
@@ -683,7 +707,7 @@ struct Pending {
 
 impl Pending {
     fn stored(command:RuntimeCommand,reply:RuntimeReply) -> Self {
-        Self { from_queue:false,defer_for_batch:false,native_dispatched:false,original:serde_json::to_value(&command).unwrap(),command,responses:Vec::new(),result:Some(reply),preparing:false,
+        Self { from_queue:false,defer_for_batch:false,native_dispatched:false,steered_inline:false,original:serde_json::to_value(&command).unwrap(),command,responses:Vec::new(),result:Some(reply),preparing:false,
             cancelled:false,error:None,deadline:0.0,timed_out:false,ready_to_run:false,arrival:0 }
     }
     /// Desfecho dado a quem espera. O prompt preparado (imagem em base64) só servia para montar a escrita.
@@ -722,7 +746,8 @@ fn spawn_sid_commit(jobs:&mut JoinSet<Job>,registry:Option<std::sync::Weak<super
 
 #[derive(Clone)]
 /// `volatile`: escrita fora do diário (assinatura da TUI); preparo, recibo e desfecho não tocam a fila.
-struct Attempt { logical_id:String,phase_id:String,frame:Value,order:u64,epoch:u64,generation:u64,volatile:bool }
+/// `persisted`: o `exec_batch` de preparo+despacho concluiu no SQLite (só tentativas persistidas recebem `Finish`).
+struct Attempt { logical_id:String,phase_id:String,frame:Value,order:u64,epoch:u64,generation:u64,volatile:bool,persisted:bool }
 /// A próxima escrita preparada desta geração, na ordem em que foi pedida. Cada uma sai daqui uma vez só,
 /// e leva o quadro junto: guardado, ele (com a imagem em base64) ficava na memória até o ator fechar.
 fn next_current_write(ready:&mut BTreeMap<u64,(String,u64,Result<(),RuntimeError>)>,next:&mut u64,attempts:&mut BTreeMap<String,Attempt>,generation:u64)->Option<(Attempt,Result<(),RuntimeError>)> {
@@ -751,7 +776,11 @@ enum Job {
     Flushed { generation:u64,result:Result<(),RuntimeError> },
     Drained {generation:u64,result:Result<Vec<RuntimeCommand>,RuntimeError>},
     DrainFinished(Result<RuntimeReply,RuntimeError>),
-    Confirmed { response:Option<oneshot::Sender<Result<Value,RuntimeError>>>,result:Result<(Vec<String>,usize,Option<f64>),RuntimeError> },
+    Confirmed { epoch:u64,response:Option<oneshot::Sender<Result<Value,RuntimeError>>>,seen:Option<Option<u64>>,result:Result<ConfirmOutcome,RuntimeError> },
+    /// Resultado de um tick de `CONFIRM_POLL` quando não foi preciso chamar `confirm_inputs`.
+    ConfirmPoll { epoch:u64,pending_confirmation:bool },
+    /// Confirmação direta (eco `isReplay` ou comandos locais): carrega se ainda restam entradas pendentes.
+    InputConfirmed { epoch:u64,result:Result<bool,RuntimeError> },
     Steered { id:String,result:Result<Vec<String>,RuntimeError> },
     /// Conferência do fim do turno no transcript. `since`: a última saída do cano quando ela começou.
     TurnCheck { since:f64,result:Result<Option<(u64,Option<f64>)>,RuntimeError> },
@@ -894,7 +923,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     let mut attempts:BTreeMap<String,Attempt> = initial.operations.values().filter(|phase|recover_phase(&initial,phase))
         .filter_map(|phase|Some((phase.id.clone(),Attempt { logical_id:phase.payload["logical_id"].as_str()?.into(),
             // Fase recuperada nunca volta ao fio daqui: fica sem o quadro, só com o que o desfecho e a queda consultam.
-            phase_id:phase.id.clone(),frame:Value::Null,order:0,epoch:0,generation:phase.payload["generation"].as_u64().unwrap_or(target.generation),volatile:false }))).collect();
+            phase_id:phase.id.clone(),frame:Value::Null,order:0,epoch:0,generation:phase.payload["generation"].as_u64().unwrap_or(target.generation),volatile:false,persisted:true }))).collect();
     // Época local do transporte adotado: sobe na queda e na reconexão, e escrita preparada em outra época
     // não sai no socket novo.
     let mut transport_epoch = 0u64;
@@ -922,7 +951,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     // Operações cujo quadro foi entregue ao transporte desta época: na queda, só estas podem ter saído.
     let mut handed:BTreeSet<String> = BTreeSet::new();
     // Escritas cujo preparo ainda não voltou; a trava decide, entre o prazo e o despacho, quem chegou primeiro.
-    let mut preparing:BTreeMap<String,Arc<std::sync::Mutex<WriteGate>>> = BTreeMap::new();
+    let mut preparing:BTreeMap<String,InflightWrite> = BTreeMap::new();
     let mut effects:VecDeque<Effect> = VecDeque::new();
     let mut revision = Revision { value:engine.revision.load(Ordering::Acquire),counter:engine.revision.clone() };
     let mut state_version = 0u64;
@@ -936,16 +965,18 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     let mut confirming = false;
     // Codex: o ocioso chegou com uma conferência em voo, que pode ter lido o rollout antes da linha da entrada.
     let mut confirm_again = false;
-    // Entrada enviada: a confirmação segue o crescimento do transcript (só `stat`) em vez de esperar o idle;
-    // a prova é a mesma do `confirm_inputs`. Prazo para não vigiar uma entrada que nunca chega.
-    let mut confirm_until: Option<Instant> = None;
+    // Entrada enviada: a confirmação segue o crescimento do transcript (só `stat` em `spawn_blocking`) em vez
+    // de esperar o idle; deadline estável (`confirm_next`) evita starvation sob streaming rápido (< 50 ms/token)
+    // e desliga assim que não restarem entradas despachadas sem confirmação.
+    let mut confirm_until: Option<tokio::time::Instant> = None;
+    let mut confirm_next: Option<tokio::time::Instant> = None;
     let mut confirm_seen: Option<u64> = None;
-    let prompt_check = Arc::new(AtomicBool::new(false));
+    let mut confirm_epoch: u64 = 0;
     let prompt_last = Arc::new(std::sync::Mutex::new(0.0_f64));
     let prompt_env = crate::accounts::environment::AccountEnvironment::capture();
     // Claude sem terminal: próxima conferência da fila enquanto houver entrada entregue sem prova. Nasce
     // vencida para a subida acertar o que ficou da vida anterior.
-    let mut confirm_recheck: Option<Instant> = (target.provider == "claude").then(Instant::now);
+    let mut confirm_recheck: Option<tokio::time::Instant> = (target.provider == "claude").then(tokio::time::Instant::now);
     let mut channels:BTreeMap<String,Value> = ["preview","thinking","tool","output"].into_iter().map(|channel|
         (channel.into(),json!({"session":target.name,"text":"","md":true,"full":true,"vivo":true}))).collect();
     let mut live = LiveOut { sender:engine.live.clone(),state:LiveState {
@@ -1091,7 +1122,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
             // A troca de conta ou de agente segurou a fila (talvez depois de o lote sair dela): a mensagem espera
             // nela e vai ao destino novo, inclusive a "Na conversa".
             if queue_held && pending.command.kind == OperationKind::Input && !rowless(&target.provider,&pending.command) {
-                effects.push_back(Effect::Reply { operation_id:id,disposition:Disposition::Deferred,payload:json!({"code":"queue_held"}) });
+                let mut payload = json!({"code":"queue_held"});
+                if !pending.from_queue && pending.command.payload["steer"] == true { payload["steer_attempted"] = json!(true); }
+                effects.push_back(Effect::Reply { operation_id:id,disposition:Disposition::Deferred,payload });
                 continue;
             }
             if matches!(pending.command.kind,OperationKind::SteerQueue | OperationKind::Steer)
@@ -1158,9 +1191,50 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 });
                 continue;
             }
+            let wants_inline_steer = !pending.from_queue
+                && pending.command.kind == OperationKind::Input
+                && pending.command.payload["steer"] == true
+                && !rowless(&target.provider,&pending.command);
             // Mesma resposta do motor sem `deliverable`: a entrada fica na fila e o drain a leva depois.
-            if pending.defer_for_batch || turn_hold.is_some() && matches!(pending.command.kind,OperationKind::Input | OperationKind::DispatchAsyncAnswer) {
-                if pending.defer_for_batch {drain_requested=true;}
+            if turn_hold.is_some() && matches!(pending.command.kind,OperationKind::Input | OperationKind::DispatchAsyncAnswer) {
+                let mut payload = json!({});
+                if wants_inline_steer { payload["steer_attempted"] = json!(true); }
+                effects.push_back(Effect::Reply { operation_id:id,disposition:Disposition::Deferred,payload });
+                continue;
+            }
+            // Caminho enxuto para `"delivery":"conversation"` e `steer:true` durante turno aberto: orienta
+            // direto na mesma operação, evitando o ciclo `Deferred -> SteerQueue -> Claim -> Steer`.
+            if wants_inline_steer && (!engine.deliverable() || pending.defer_for_batch) {
+                let view = engine.view();
+                let expected_ok = pending.command.payload.get("expected_turn")
+                    .is_none_or(|expected| turn_marker(&view).as_ref() == Some(expected));
+                if expected_ok && steer_refusal(&view,&target.provider).is_none() {
+                    let mut steer_cmd = pending.command.clone();
+                    steer_cmd.kind = OperationKind::Steer;
+                    steer_cmd.payload["entry_id"] = json!(id);
+                    if let Some(turn_id) = steer_cmd.payload.get("expected_turn")
+                        .and_then(|expected| expected.get("turn_id"))
+                        .filter(|value| value.is_string())
+                        .cloned()
+                    {
+                        steer_cmd.payload["turn_id"] = turn_id;
+                    }
+                    pending.steered_inline = true;
+                    match engine.command(steer_cmd,clock(start)) {
+                        Ok(next) => effects.extend(next),
+                        Err(error) => defer_unwritten(&target.provider,&mut roots,&attempts,&native,&preparing,&id,error,&mut effects),
+                    }
+                    continue;
+                }
+                if pending.defer_for_batch { drain_requested = true; }
+                if !pending.defer_for_batch && target.provider == "claude" && view["alive"] == false {
+                    publish(&events,&target,&mut revision,"claude_wake",json!({"conversation":view["conversation"]}));
+                }
+                effects.push_back(Effect::Reply { operation_id:id,disposition:Disposition::Deferred,payload:json!({"steer_attempted":true}) });
+                continue;
+            }
+            if pending.defer_for_batch {
+                drain_requested = true;
                 effects.push_back(Effect::Reply { operation_id:id,disposition:Disposition::Deferred,payload:json!({}) });
                 continue;
             }
@@ -1189,29 +1263,36 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     let logical_id = operation_id.unwrap_or_else(||format!("system:{}:{sequence}",target.generation));
                     let wire = format!("wire:{logical_id}:{sequence}");
                     let volatile = engine.volatile_write(&logical_id);
-                    let attempt = Attempt { logical_id:logical_id.clone(),phase_id:wire.clone(),frame:frame.clone(),order:write_order,epoch:transport_epoch,generation:target.generation,volatile };
+                    let attempt = Attempt { logical_id:logical_id.clone(),phase_id:wire.clone(),frame:frame.clone(),order:write_order,epoch:transport_epoch,generation:target.generation,volatile,persisted:false };
                     attempts.insert(wire.clone(),attempt);
                     // Sem preparo nem vista forçada: os IDs dela nunca entram no diário, então o contador salvo
                     // continua cobrindo todos os que entram. Mantém a ordem das escritas.
                     if volatile { prepared_writes.insert(write_order,(wire,target.generation,Ok(()))); continue; }
-                    let gate = Arc::new(std::sync::Mutex::new(WriteGate::Preparing));
-                    preparing.insert(wire.clone(),gate.clone());
+                    let inflight = InflightWrite::new(WriteGate::Preparing);
+                    preparing.insert(wire.clone(),inflight.clone());
                     let queue = queue.clone(); let target = target.clone(); let view = engine.view(); let sample = clock(start);
                     let state_gate = state_gate.clone(); let state_version = state_version;
                     jobs.spawn(async move {
                         let result = async {
                             let authoritative = queue.snapshot().await.map_err(io_failure)?;
                             let entry_id = authoritative.operations.get(&logical_id).and_then(|op|op.entry_id.clone());
-                            let mut prep = Vec::with_capacity(3);
+                            let cursor = capture_cursor(&target,&view).await?;
+                            if !gate_dispatch(&inflight.gate) { return Err(RuntimeError::new(WRITE_CANCELLED,"prazo venceu no preparo; a entrada voltou para a fila")); }
+                            let mut batch = Vec::with_capacity(7);
                             if !authoritative.operations.contains_key(&logical_id) {
-                                prep.push((format!("prepare-logical:{wire}"), Action::Prepare { id:logical_id.clone(),
+                                batch.push((format!("prepare-logical:{wire}"), Action::Prepare { id:logical_id.clone(),
                                     payload:json!({"kind":"phase","frame":frame}),entry_id:None }));
                             }
-                            prep.push((format!("prepare:{wire}"), Action::Prepare {
+                            batch.push((format!("prepare:{wire}"), Action::Prepare {
                                 id:wire.clone(),payload:json!({"logical_id":logical_id,"frame":frame,"request_id":frame.get("id").or_else(||frame.get("request_id")),
                                     "generation":target.generation,"conversation":view["conversation"],
                                     "state_revision":view["state_revision"],"settings_revision":view["settings_revision"]}),entry_id }));
-                            // Antes de cada escrita no fio a vista vai inteira no mesmo persist do preparo: o contador dos IDs fica salvo.
+                            batch.push((format!("cursor:{wire}"), Action::BindDispatch { id:wire.clone(),cursor:cursor.clone() }));
+                            batch.push((format!("logical-cursor:{wire}"), Action::BindDispatchIfPrepared { id:logical_id.clone(),cursor }));
+                            batch.push((format!("dispatch:{wire}"), Action::BeginDispatch { id:wire.clone(),wire_id:wire.clone(),staged:false }));
+                            batch.push((format!("logical-dispatch:{wire}"), Action::BeginDispatch { id:logical_id.clone(),wire_id:wire.clone(),staged:false }));
+                            // Preparo, vista (contador dos IDs), cursor e despacho saem numa única transação SQLite
+                            // antes de qualquer byte ir ao fio.
                             {
                                 let mut saved = state_gate.lock().await;
                                 if state_version >= saved.version {
@@ -1219,24 +1300,17 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                     saved.latest = view.clone();
                                 }
                                 let latest = saved.latest.clone();
-                                prep.push((format!("state:{}", unique()), Action::AdvanceLifecycle {
+                                batch.push((format!("state:{}", unique()), Action::AdvanceLifecycle {
                                     generation: target.generation,
                                     state: json!({"view": latest}),
                                 }));
-                                queue.exec_batch(target.generation, sample, prep).await.map_err(io_failure)?;
+                                queue.exec_batch(target.generation, sample, batch).await.map_err(io_failure)?;
                                 saved.durable = Some(saved.latest.clone());
                                 saved.written_at = sample.monotonic_s;
                             }
-                            let cursor = capture_cursor(&target,&view).await?;
-                            if !gate_dispatch(&gate) { return Err(RuntimeError::new(WRITE_CANCELLED,"prazo venceu no preparo; a entrada voltou para a fila")); }
-                            queue.exec_batch(target.generation, sample, vec![
-                                (format!("cursor:{wire}"), Action::BindDispatch { id:wire.clone(),cursor:cursor.clone() }),
-                                (format!("logical-cursor:{wire}"), Action::BindDispatchIfPrepared { id:logical_id.clone(),cursor }),
-                                (format!("dispatch:{wire}"), Action::BeginDispatch { id:wire.clone(),wire_id:wire.clone(),staged:false }),
-                                (format!("logical-dispatch:{wire}"), Action::BeginDispatch { id:logical_id.clone(),wire_id:wire.clone(),staged:false }),
-                            ]).await.map_err(io_failure)?;
                             Ok(())
                         }.await;
+                        inflight.finish(result.is_ok());
                         Job::Write { wire,generation:target.generation,result }
                     });
                 }
@@ -1274,43 +1348,69 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     if let Some(failed)=mode_failures.get(&operation_id) {disposition=Disposition::Unknown;payload=json!({"error_code":failed.code,"persistence_confirmed":false});}
                     // Operação com desfecho deixa de contar como "pode ter saído" numa queda futura.
                     handed.remove(&operation_id);
+                    let all_related:Vec<_> = attempts.values().filter(|attempt|attempt.logical_id == operation_id).cloned().collect();
+                    let volatile = !all_related.is_empty() && all_related.iter().all(|attempt|attempt.volatile);
+                    let mut persisted_phases = Vec::new();
+                    let mut inflight_phases = Vec::new();
+                    for attempt in &all_related {
+                        if attempt.persisted {
+                            persisted_phases.push(attempt.phase_id.clone());
+                        } else if let Some(inflight) = preparing.get(&attempt.phase_id) {
+                            // Cancela preparo ainda antes de `gate_dispatch` e espera qualquer `Dispatching`
+                            // concluir no SQLite antes de gravar `Finish` (evita corrida com `BeginDispatch`).
+                            inflight.cancel_if_preparing();
+                            inflight_phases.push((attempt.phase_id.clone(), inflight.clone()));
+                        }
+                    }
+                    let root = roots.get(&operation_id);
+                    let steered_inline = root.is_some_and(|pending| pending.steered_inline);
+                    let mark_steered = normalize_inline_steer_reply(steered_inline, &mut disposition, &mut payload);
                     let reply = RuntimeReply { operation_id:operation_id.clone(),disposition,payload };
                     let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
-                    let related:Vec<_> = attempts.values().filter(|attempt|attempt.logical_id == operation_id).cloned().collect();
-                    let volatile = !related.is_empty() && related.iter().all(|attempt|attempt.volatile);
-                    let root = roots.get(&operation_id);
-                    let recovered = root.is_none()
-                        .then(|| initial.operations.get(&operation_id).and_then(|op| serde_json::from_value::<RuntimeCommand>(op.payload.clone()).ok()))
-                        .flatten();
-                    let command = root.map(|pending| &pending.command).or(recovered.as_ref());
+                    let provider = target.provider.clone();
+                    let command = root.map(|pending| pending.command.clone()).or_else(|| {
+                        initial.operations.get(&operation_id).and_then(|op| serde_json::from_value::<RuntimeCommand>(op.payload.clone()).ok())
+                    });
                     let from_queue_or_unknown = root.is_none_or(|pending| pending.from_queue);
-                    let had_dispatch = !related.is_empty() || root.is_some_and(|pending| pending.native_dispatched);
-                    let needs_unclaim = should_unclaim_on_defer(&target.provider, disposition, command, from_queue_or_unknown, had_dispatch);
-                    let wake_unclaimed = needs_unclaim && command.is_some_and(|cmd| cmd.kind == OperationKind::DispatchAsyncAnswer);
-                    let unclaim_entry_id = command
+                    let native_dispatched = root.is_some_and(|pending| pending.native_dispatched);
+                    let entry_id = command.as_ref()
                         .and_then(|cmd| cmd.payload["entry_id"].as_str())
                         .unwrap_or(&operation_id)
                         .to_owned();
                     jobs.spawn(async move {
+                        for (phase_id, inflight) in inflight_phases {
+                            if inflight.wait_done().await {
+                                persisted_phases.push(phase_id);
+                            }
+                        }
+                        let had_dispatch = !persisted_phases.is_empty() || native_dispatched;
+                        let needs_unclaim = should_unclaim_on_defer(&provider, disposition, command.as_ref(), from_queue_or_unknown, had_dispatch);
+                        let wake_unclaimed = needs_unclaim && (steered_inline || command.as_ref().is_some_and(|cmd| cmd.kind == OperationKind::DispatchAsyncAnswer));
                         let result = async {
-                            let mut actions = Vec::with_capacity(related.len() + 1 + usize::from(needs_unclaim));
+                            let mut actions = Vec::with_capacity(persisted_phases.len() + 1 + usize::from(needs_unclaim || mark_steered));
                             if !volatile {
                                 let reply_json = serde_json::to_value(&reply).unwrap();
                                 let reply_status = status(disposition);
-                                for attempt in related {
-                                    actions.push((format!("finish:{}:{}", attempt.phase_id, unique()), Action::Finish {
-                                        id: attempt.phase_id, status: reply_status, result: reply_json.clone(),
+                                for phase_id in persisted_phases {
+                                    actions.push((format!("finish:{phase_id}:{}", unique()), Action::Finish {
+                                        id: phase_id, status: reply_status, result: reply_json.clone(),
                                     }));
                                 }
                                 actions.push((format!("finish:{operation_id}:{}", unique()), Action::Finish {
                                     id: operation_id.clone(), status: reply_status, result: reply_json,
                                 }));
                             }
+                            // No caminho enxuto de `steer` inline, `steered: true` entra no mesmo lote atômico do `Finish`.
+                            if mark_steered {
+                                actions.push((format!("steered:{}", unique()), Action::SetDelivered {
+                                    entry_id: entry_id.clone(), value: true, steered: true,
+                                }));
+                            }
                             // O `unclaim` roda no mesmo lote atômico do `Finish`, antes de `Job::Finished` chamar
                             // `pending.settle(reply)`: evita corrida com `SteerQueue` disparado logo após `Deferred`.
                             if needs_unclaim {
                                 actions.push((format!("unclaim:{}", unique()), Action::SetDelivered {
-                                    entry_id: unclaim_entry_id, value: false, steered: false,
+                                    entry_id, value: false, steered: false,
                                 }));
                             }
                             if !actions.is_empty() {
@@ -1447,17 +1547,27 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     }
                 },
                 Effect::WakeQueue => { drain_requested = true; },
-                Effect::RecheckInputs => { confirm_until = Some(Instant::now() + CONFIRM_WINDOW); confirm_seen = None; },
+                Effect::RecheckInputs => { arm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen, &mut confirm_epoch, tokio::time::Instant::now()); },
                 Effect::InputEchoed { operation_id } => {
                     // Prova direta da CLI: confirma a entrada da operação sem esperar o transcript (que fica de reserva).
                     let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
-                    jobs.spawn(async move { Job::Saved(async {
-                        let state = queue.snapshot().await.map_err(io_failure)?;
-                        let Some(entry) = state.operations.get(&operation_id).and_then(|op|op.entry_id.clone()) else { return Ok(()) };
-                        // A "Na conversa" guardada na CLI não chega aqui: o motor deixa o recibo do transcript confirmá-la.
-                        if !state.rows.iter().any(|row|row["id"] == entry.as_str() && row["confirmed"] != true) { return Ok(()); }
-                        queue.exec(generation,&format!("echo-confirm:{}",unique()),sample,Action::Confirm { entry_ids:vec![entry] }).await.map(|_|()).map_err(io_failure)
-                    }.await) });
+                    let epoch = confirm_epoch;
+                    jobs.spawn(async move {
+                        let result = async {
+                            let state = queue.snapshot().await.map_err(io_failure)?;
+                            let Some(entry) = state.operations.get(&operation_id).and_then(|op| op.entry_id.clone()) else {
+                                return Ok(has_pending_confirmation(&state));
+                            };
+                            // A "Na conversa" guardada na CLI não chega aqui: o motor deixa o recibo do transcript confirmá-la.
+                            if !state.rows.iter().any(|row| row["id"] == entry.as_str() && row["confirmed"] != true) {
+                                return Ok(has_pending_confirmation(&state));
+                            }
+                            queue.exec(generation, &format!("echo-confirm:{}", unique()), sample, Action::Confirm { entry_ids: vec![entry] }).await.map_err(io_failure)?;
+                            let after = queue.snapshot().await.map_err(io_failure)?;
+                            Ok(has_pending_confirmation(&after))
+                        }.await;
+                        Job::InputConfirmed { epoch, result }
+                    });
                 },
                 Effect::InputConsumed { operation_id } => {
                     // Aceite antecipado pelo protocolo (Codex/Antigravity): limpa o aviso de espera antes do transcript.
@@ -1473,17 +1583,23 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     // Mesma regra do adapter Python: comando local não aparece no transcript, então o
                     // reconcile nunca o confirmaria; a CLI já o consumiu. Só as entradas de barra.
                     let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
-                    jobs.spawn(async move { Job::Saved(async {
-                        let state = queue.snapshot().await.map_err(io_failure)?;
-                        // Só a que já foi ao fio: a próxima barra, reivindicada pelo drain ao mesmo tempo e ainda
-                        // não escrita, confirmada aqui nunca seria enviada.
-                        let entry_ids:Vec<String> = state.rows.iter().filter(|row|row["delivered"] == true && row["confirmed"] != true
-                            && row["text"].as_str().is_some_and(|text|text.trim_start().starts_with('/'))
-                            && row["id"].as_str().and_then(|id|state.operations.get(id)).is_some_and(|op|matches!(op.status,Status::Dispatching | Status::Accepted)))
-                            .filter_map(|row|row["id"].as_str().map(str::to_owned)).collect();
-                        if entry_ids.is_empty() { return Ok(()); }
-                        queue.exec(generation,&format!("local-confirm:{}",unique()),sample,Action::Confirm { entry_ids }).await.map(|_|()).map_err(io_failure)
-                    }.await) });
+                    let epoch = confirm_epoch;
+                    jobs.spawn(async move {
+                        let result = async {
+                            let state = queue.snapshot().await.map_err(io_failure)?;
+                            // Só a que já foi ao fio: a próxima barra, reivindicada pelo drain ao mesmo tempo e ainda
+                            // não escrita, confirmada aqui nunca seria enviada.
+                            let entry_ids: Vec<String> = state.rows.iter().filter(|row| row["delivered"] == true && row["confirmed"] != true
+                                && row["text"].as_str().is_some_and(|text| text.trim_start().starts_with('/'))
+                                && row["id"].as_str().and_then(|id| state.operations.get(id)).is_some_and(|op| matches!(op.status, Status::Dispatching | Status::Accepted)))
+                                .filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
+                            if entry_ids.is_empty() { return Ok(has_pending_confirmation(&state)); }
+                            queue.exec(generation, &format!("local-confirm:{}", unique()), sample, Action::Confirm { entry_ids }).await.map_err(io_failure)?;
+                            let after = queue.snapshot().await.map_err(io_failure)?;
+                            Ok(has_pending_confirmation(&after))
+                        }.await;
+                        Job::InputConfirmed { epoch, result }
+                    });
                 },
                 Effect::Surface { effect } => match effect {
                     SurfaceEffect::Write { frame,until } => {
@@ -1598,6 +1714,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
             let interaction_error = engine.interaction_write_error(&attempt.logical_id);
             let stale_transport = attempt.epoch != transport_epoch;
             let stale_work = roots.iter().any(|(id, root)|(attempt.logical_id == *id || attempt.logical_id.starts_with(&format!("{id}:")))
+                && (root.command.kind == OperationKind::Steer || root.steered_inline)
                 && root.command.payload.get("expected_turn").is_some_and(|expected|turn_marker(&engine.view()).as_ref()!=Some(expected)));
             if result.is_err() || ended || stale_transport || stale_work || interaction_error.is_some() || !engine.write_is_current(&attempt.logical_id) {
                 let mut acknowledgements = engine.apply(EngineInput::WriteAck { operation_id:attempt.logical_id.clone(),outcome:WriteOutcome::NotWritten },clock(start))?;
@@ -1627,7 +1744,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
         let deliverable = (if target.provider=="claude" {claude_delivery_allowed(&target,engine.deliverable(),error.is_some())} else {engine.deliverable()}) && !limit_held();
         let reserved = if target.metadata["lifecycle_pending"]==true { None } else { engine.ready_async_answer_entry() };
         if drain_requested && !drain_active && turn_hold.is_none() && !closed.load(Ordering::Acquire) && (deliverable || reserved.is_some())
-            && !roots.values().any(|root|(root.preparing || root.defer_for_batch && root.result.is_none() && root.error.is_none()) && matches!(root.command.kind,OperationKind::Input | OperationKind::Steer)) {
+            && !drain_blocked_by_roots(&roots) {
             drain_requested = false; drain_active = true;
             let validate=reserved.is_none().then(||engine.batch_validator());
             let claim_id=format!("claim:{}",unique());drain_claim=Some(format!("call::{claim_id}"));
@@ -1695,7 +1812,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             let _ = response.send(Err(RuntimeError::new("operation_internal","operação interna do runtime")));
                             continue;
                         }
-                        if matches!(command.kind,OperationKind::Input | OperationKind::Steer) { confirm_until = Some(Instant::now() + CONFIRM_WINDOW); confirm_seen = None; }
+                        if matches!(command.kind,OperationKind::Input | OperationKind::Steer) { arm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen, &mut confirm_epoch, tokio::time::Instant::now()); }
                         if from_queue && roots.get(&id).is_some_and(|pending|pending.result.as_ref().is_some_and(|reply|reply.disposition == Disposition::Deferred)) {
                             roots.remove(&id);
                         }
@@ -1709,7 +1826,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             .and_then(|op|op.result.as_array()).is_some_and(|rows|!rows.is_empty());
                         let waiting=super::queue::waiting_ids(&authoritative,target.created).iter().any(|id|id!=&command.operation_id);
                         let defer_for_batch=(claimed || waiting) && !from_queue && command.kind==OperationKind::Input && !rowless(&target.provider,&command);
-                        roots.insert(id.clone(),Pending { from_queue,defer_for_batch,native_dispatched:false,original:serde_json::to_value(&command).unwrap(),command:command.clone(),responses:vec![response],
+                        roots.insert(id.clone(),Pending { from_queue,defer_for_batch,native_dispatched:false,steered_inline:false,original:serde_json::to_value(&command).unwrap(),command:command.clone(),responses:vec![response],
                             result:None,preparing:true,cancelled:false,error:None,deadline:clock(start).monotonic_s+30.0,timed_out:false,ready_to_run:false,arrival });
                         let queue = queue.clone(); let target = target.clone(); let sample = clock(start);
                         let preparation = preparation.clone();
@@ -1824,9 +1941,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         }
                     }
                     Message::Confirm(response) => {
-                        let view = engine.view();
-                        let job = confirm_inputs(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),target.generation,clock(start),give_up_now(&target,&view));
-                        jobs.spawn(async move { Job::Confirmed { response:Some(response),result:job.await } });
+                        let epoch = confirm_epoch;
+                        let job = confirm_inputs(queue.clone(),receipt.clone(),engine.transcript_of(&target),receipt_conversation_str(&target,engine.conversation()),target.generation,clock(start),engine.give_up_now(&target));
+                        jobs.spawn(async move { Job::Confirmed { epoch,response:Some(response),seen:None,result:job.await } });
                     }
                     Message::Stop { response,kill } => {
                         closed.store(true,Ordering::Release);
@@ -1862,6 +1979,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     transport_epoch += 1;
                     reconnect.cancel();
                     tracing::warn!(key=%target.key,session=%target.name,"conexão de controle do Codex com terminal caiu; reconectando ao mesmo app-server");
+                    cancel_preparing_writes(&preparing);
                     effects.extend(engine.transport_lost("a conexão de controle caiu; reconectando ao mesmo app-server",&std::mem::take(&mut handed))?);
                     reconnect.schedule(clock(start).monotonic_s,false);
                     continue;
@@ -1951,12 +2069,14 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         tracing::info!(key=%target.key,session=%target.name,provider=%target.provider,"socket do cano caiu; religando ao mesmo processo");
                         // Codex: o motor da volta (religado ou subido de novo) parte do turno que rodava.
                         if respawn.next_at.is_none() && !respawn.kill { respawn.was_working = engine.view()["in_progress"] == true; }
+                        cancel_preparing_writes(&preparing);
                         effects.extend(engine.transport_lost("",&std::mem::take(&mut handed))?);
                         reconnect.schedule(sample.monotonic_s,false);
                     },
                     Some(IoEvent::End { code }) => {
                         if respawn.next_at.is_none() { respawn.was_working = engine.view()["in_progress"] == true; }
                         let asked = closed.load(Ordering::Acquire);
+                        cancel_preparing_writes(&preparing);
                         effects.extend(engine.apply(EngineInput::Line(json!({"type":"cano_saiu","rc":code,"asked":asked})),clock(start))?);
                         if target.provider=="claude" {publish(&events,&target,&mut revision,"claude_exit",json!({"conversation":engine.view()["conversation"]}));}
                         respawn.kill = true;
@@ -1966,6 +2086,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         io_open = false; enter_error(&mut error,&target,failure("cano_closed"));
                         if respawn.next_at.is_none() && !respawn.kill { respawn.was_working = engine.view()["in_progress"] == true; }
                         let asked = closed.load(Ordering::Acquire);
+                        cancel_preparing_writes(&preparing);
                         effects.extend(engine.apply(EngineInput::Line(json!({"type":"cano_saiu","rc":null,"asked":asked})),clock(start))?);
                         if target.provider=="claude" {publish(&events,&target,&mut revision,"claude_exit",json!({"conversation":engine.view()["conversation"]}));}
                         effects.extend(after_exit(&mut respawn,&mut engine,&target,clock(start).monotonic_s,closed.load(Ordering::Acquire)));
@@ -2085,9 +2206,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         // A fila e os recibos se acertam com o transcript antes de qualquer entrega nova.
                         if !confirming {
                             confirming = true;
-                            let view = engine.view();
-                            let job = confirm_inputs(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),target.generation,clock(start),give_up_now(&target,&view));
-                            jobs.spawn(async move { Job::Confirmed { response:None,result:job.await } });
+                            let epoch = confirm_epoch;
+                            let job = confirm_inputs(queue.clone(),receipt.clone(),engine.transcript_of(&target),receipt_conversation_str(&target,engine.conversation()),target.generation,clock(start),engine.give_up_now(&target));
+                            jobs.spawn(async move { Job::Confirmed { epoch,response:None,seen:None,result:job.await } });
                         }
                         drain_requested = true;
                     }
@@ -2130,9 +2251,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         // O que pode ter saído antes da queda se acerta com o transcript antes da entrega nova.
                         if !confirming {
                             confirming = true;
-                            let view = engine.view();
-                            let job = confirm_inputs(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),target.generation,clock(start),give_up_now(&target,&view));
-                            jobs.spawn(async move { Job::Confirmed { response:None,result:job.await } });
+                            let epoch = confirm_epoch;
+                            let job = confirm_inputs(queue.clone(),receipt.clone(),engine.transcript_of(&target),receipt_conversation_str(&target,engine.conversation()),target.generation,clock(start),engine.give_up_now(&target));
+                            jobs.spawn(async move { Job::Confirmed { epoch,response:None,seen:None,result:job.await } });
                         }
                         drain_requested = true;
                     }
@@ -2260,6 +2381,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     }
                     Job::Write { wire,generation,result } => {
                         preparing.remove(&wire);
+                        if result.is_ok() && let Some(attempt) = attempts.get_mut(&wire) { attempt.persisted = true; }
                         let attempt = attempts.get(&wire).unwrap();
                         prepared_writes.insert(attempt.order,(wire,generation,result));
                     }
@@ -2400,8 +2522,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                                 if matches!(target.provider.as_str(),"codex" | "antigravity") && state == "idle" && last_state != "idle" && confirming { confirm_again = true; }
                                 if state == "idle" && last_state != "idle" && !confirming {
                                     confirming = true;
+                                    let epoch = confirm_epoch;
                                     let job = confirm_inputs(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),target.generation,clock(start),give_up_now(&target,&view));
-                                    jobs.spawn(async move { Job::Confirmed { response:None,result:job.await } });
+                                    jobs.spawn(async move { Job::Confirmed { epoch,response:None,seen:None,result:job.await } });
                                 }
                                 last_state = state;
                                 // Vista igual à publicada não sai: cada aparelho redesenharia a tela à toa.
@@ -2500,34 +2623,69 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         }
                         if let Err(failure) = result { enter_error(&mut error,&target,failure); }
                     }
-                    Job::Confirmed { response,result } => {
+                    Job::InputConfirmed { epoch,result } => {
+                        stall_dirty |= cano_lost;
+                        match result {
+                            Ok(pending_confirmation) => {
+                                if !pending_confirmation && epoch == confirm_epoch && !has_inflight_dispatch(&roots, drain_active, confirm_again) {
+                                    disarm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen);
+                                }
+                            }
+                            Err(failure) => {
+                                publish(&events,&target,&mut revision,"problem",json!({"error_code":failure.code,"message":failure.message}));
+                                enter_error(&mut error,&target,failure);
+                            }
+                        }
+                    }
+                    Job::ConfirmPoll { epoch,pending_confirmation } => {
+                        confirming = false;
+                        if !pending_confirmation && epoch == confirm_epoch && !has_inflight_dispatch(&roots, drain_active, confirm_again) {
+                            disarm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen);
+                        } else {
+                            advance_confirm_next(&mut confirm_until, &mut confirm_next, &mut confirm_seen, tokio::time::Instant::now());
+                        }
+                        if !confirming && std::mem::take(&mut confirm_again) {
+                            confirming = true;
+                            let epoch = confirm_epoch;
+                            let job = confirm_inputs(queue.clone(),receipt.clone(),engine.transcript_of(&target),receipt_conversation_str(&target,engine.conversation()),target.generation,clock(start),engine.give_up_now(&target));
+                            jobs.spawn(async move { Job::Confirmed { epoch,response:None,seen:None,result:job.await } });
+                        }
+                    }
+                    Job::Confirmed { epoch,response,seen,result } => {
                         if response.is_none() { confirming = false; }
+                        if let Some(len) = seen && epoch == confirm_epoch { confirm_seen = len; }
                         // Sem terminal a conferência volta sozinha até cada entrada confirmar ou desistir; falha tenta de novo.
                         if target.provider == "claude" || result.is_err() {
                             confirm_recheck = match &result {
-                                Ok((_,_,due)) => due.map(|due|Instant::now() + Duration::from_secs_f64((due - clock(start).epoch_s).max(0.0) + 0.5)),
-                                Err(_) => Some(Instant::now() + CONFIRM_RETRY),
+                                Ok(outcome) => outcome.next_due.map(|due|tokio::time::Instant::now() + Duration::from_secs_f64((due - clock(start).epoch_s).max(0.0) + 0.5)),
+                                Err(_) => Some(tokio::time::Instant::now() + CONFIRM_RETRY),
                             };
                         }
                         match result {
-                            Ok((ids,legacy,_))=>{
-                                // Sem desligar ao confirmar: outra entrada da janela pode esperar a vez dela; o
-                                // prazo encerra a vigília, que só custa um `stat` por volta.
-                                for id in &ids { effects.extend(engine.confirm_input(id)); }
-                                if let Some(response) = response { let _ = response.send(Ok(json!({"confirmed":ids.len() + legacy}))); }
+                            Ok(outcome)=>{
+                                for id in &outcome.confirmed { effects.extend(engine.confirm_input(id)); }
+                                if !outcome.pending_confirmation && epoch == confirm_epoch && !has_inflight_dispatch(&roots, drain_active, confirm_again) {
+                                    disarm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen);
+                                } else if response.is_none() {
+                                    advance_confirm_next(&mut confirm_until, &mut confirm_next, &mut confirm_seen, tokio::time::Instant::now());
+                                }
+                                if let Some(response) = response { let _ = response.send(Ok(json!({"confirmed":outcome.confirmed.len() + outcome.legacy}))); }
                             }
                             Err(error)=>{
                                 if crate::warn_limit::allow(Some(&target.key),&error.code) {
                                     tracing::warn!(key=%target.key,session=%target.name,code=%error.code,"confirmação da fila falhou");
+                                }
+                                if response.is_none() {
+                                    advance_confirm_next(&mut confirm_until, &mut confirm_next, &mut confirm_seen, tokio::time::Instant::now());
                                 }
                                 if let Some(response) = response { let _ = response.send(Err(error)); }
                             }
                         }
                         if !confirming && std::mem::take(&mut confirm_again) {
                             confirming = true;
-                            let view = engine.view();
-                            let job = confirm_inputs(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),target.generation,clock(start),give_up_now(&target,&view));
-                            jobs.spawn(async move { Job::Confirmed { response:None,result:job.await } });
+                            let epoch = confirm_epoch;
+                            let job = confirm_inputs(queue.clone(),receipt.clone(),engine.transcript_of(&target),receipt_conversation_str(&target,engine.conversation()),target.generation,clock(start),engine.give_up_now(&target));
+                            jobs.spawn(async move { Job::Confirmed { epoch,response:None,seen:None,result:job.await } });
                         }
                     }
                     Job::TurnCheck { since,result } => {
@@ -2630,30 +2788,36 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 plugins_due = None;
                 effects.extend(engine.plugins_changed());
             }
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(confirm_recheck.unwrap_or_else(Instant::now))), if confirm_recheck.is_some() && !confirming => {
+            _ = tokio::time::sleep_until(confirm_recheck.unwrap_or_else(tokio::time::Instant::now)), if confirm_recheck.is_some() && !confirming => {
                 confirm_recheck = None;
                 confirming = true;
-                let view = engine.view();
-                let job = confirm_inputs(queue.clone(),receipt.clone(),transcript_of(&target,&view),receipt_conversation(&target,&view),target.generation,clock(start),give_up_now(&target,&view));
-                jobs.spawn(async move { Job::Confirmed { response:None,result:job.await } });
+                let epoch = confirm_epoch;
+                let job = confirm_inputs(queue.clone(),receipt.clone(),engine.transcript_of(&target),receipt_conversation_str(&target,engine.conversation()),target.generation,clock(start),engine.give_up_now(&target));
+                jobs.spawn(async move { Job::Confirmed { epoch,response:None,seen:None,result:job.await } });
             }
-            _ = tokio::time::sleep(CONFIRM_POLL), if confirm_until.is_some() && !confirming => {
-                if confirm_until.is_some_and(|until|Instant::now() >= until) { confirm_until = None; continue; }
-                // O transcript da conversa vigente: a TUI do Codex com terminal pode ter trocado de conversa.
-                let view = engine.view();
-                if target.provider == "claude" && !prompt_check.swap(true,Ordering::AcqRel) {
-                    let base = account_base(&target,&prompt_env);
-                    let conversation = view["conversation"].as_str().unwrap_or("").to_owned();
-                    jobs.spawn(mark_prompt_started(queue.clone(),base,conversation,target.generation,clock(start),prompt_last.clone(),prompt_check.clone()));
+            _ = tokio::time::sleep_until(confirm_next.unwrap_or_else(tokio::time::Instant::now)), if confirm_next.is_some() && !confirming => {
+                let now = tokio::time::Instant::now();
+                if confirm_until.is_none_or(|until| now >= until) {
+                    disarm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen);
+                    continue;
                 }
-                let transcript = transcript_of(&target,&view);
-                let len = std::fs::metadata(&transcript).ok().map(|m|m.len());
-                if len != confirm_seen {
-                    confirm_seen = len;
-                    confirming = true;
-                    let job = confirm_inputs(queue.clone(),receipt.clone(),transcript,receipt_conversation(&target,&view),target.generation,clock(start),give_up_now(&target,&view));
-                    jobs.spawn(async move { Job::Confirmed { response:None,result:job.await } });
-                }
+                confirm_next = confirm_until.map(|until| (now + CONFIRM_POLL).min(until));
+                confirming = true;
+                let epoch = confirm_epoch;
+                let transcript = engine.transcript_of(&target);
+                let conversation = engine.conversation().to_owned();
+                let receipt_conv = receipt_conversation_str(&target, &conversation);
+                let give_up = engine.give_up_now(&target);
+                let prompt_probe = (target.provider == "claude" && !conversation.is_empty())
+                    .then(|| (account_base(&target, &prompt_env), conversation, prompt_last.clone()));
+                let queue = queue.clone();
+                let receipt = receipt.clone();
+                let generation = target.generation;
+                let sample = clock(start);
+                let seen = confirm_seen;
+                jobs.spawn(async move {
+                    confirm_poll_job(queue, receipt, transcript, receipt_conv, generation, sample, give_up, seen, prompt_probe, epoch).await
+                });
             }
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
                 let sample = clock(start);
@@ -2837,26 +3001,225 @@ async fn kill_process(engine:&RuntimeEngine,target:&RuntimeTarget) -> Result<(),
         .map_err(|error|RuntimeError::new(error.code(),"o processo da sessão não encerrou; arquivo e fila conservados"))
 }
 
+struct ConfirmOutcome {
+    confirmed: Vec<String>,
+    legacy: usize,
+    next_due: Option<f64>,
+    pending_confirmation: bool,
+}
+
+/// Há alguma entrada despachada/entregue (não confirmada, não desistida, não nota do assistente)
+/// ou operação incerta aguardando prova no transcript?
+fn has_pending_confirmation(state: &super::queue::State) -> bool {
+    state.rows.iter().any(|row| {
+        row["delivered"] == true
+            && row["confirmed"] != true
+            && row["desistiu"] != true
+            && row["papel"] != "assistant"
+    }) || state.operations.values().any(|op| {
+        op.status == Status::Unknown
+            && matches!(op.payload["kind"].as_str(), Some("input" | "steer" | "dispatch_async_answer"))
+            && op.entry_id.as_deref().is_some_and(|entry| {
+                state.rows.iter().any(|row| {
+                    row["id"] == entry && row["confirmed"] != true && row["desistiu"] != true
+                })
+            })
+    })
+}
+
+/// Enquanto houver despacho de entrada/steer/drain em voo (não cancelado nem expirado), o poll de
+/// confirmação não pode ser desligado só porque a linha ainda não atingiu `delivered: true` no disco.
+fn has_inflight_dispatch(
+    roots: &BTreeMap<String, Pending>,
+    drain_active: bool,
+    confirm_again: bool,
+) -> bool {
+    drain_active
+        || confirm_again
+        || roots.values().any(|root| {
+            !root.cancelled
+                && !root.timed_out
+                && root.result.is_none()
+                && root.error.is_none()
+                && matches!(
+                    root.command.kind,
+                    OperationKind::Input
+                        | OperationKind::Steer
+                        | OperationKind::SteerQueue
+                        | OperationKind::DispatchAsyncAnswer
+                )
+        })
+}
+
+/// Raízes vivas de `Input`/`Steer` que ainda seguram o `drain` (preparo, adiamento de lote ou
+/// orientação inline em voo). Raízes canceladas (`sid_transition`/`Interrupt`) ou expiradas não bloqueiam.
+fn drain_blocked_by_roots(roots: &BTreeMap<String, Pending>) -> bool {
+    roots.values().any(|root| {
+        !root.cancelled
+            && !root.timed_out
+            && (root.preparing || (root.defer_for_batch || root.steered_inline) && root.result.is_none() && root.error.is_none())
+            && matches!(root.command.kind, OperationKind::Input | OperationKind::Steer)
+    })
+}
+
+fn arm_confirm(
+    until: &mut Option<tokio::time::Instant>,
+    next: &mut Option<tokio::time::Instant>,
+    seen: &mut Option<u64>,
+    epoch: &mut u64,
+    now: tokio::time::Instant,
+) {
+    *until = Some(now + CONFIRM_WINDOW);
+    // Preserva o prazo mais próximo já agendado para não empurrar o poll para frente sob rajadas.
+    *next = Some(next.map_or(now + CONFIRM_POLL, |existing| existing.min(now + CONFIRM_POLL)));
+    *seen = None;
+    *epoch = epoch.wrapping_add(1);
+}
+
+fn disarm_confirm(
+    until: &mut Option<tokio::time::Instant>,
+    next: &mut Option<tokio::time::Instant>,
+    seen: &mut Option<u64>,
+) {
+    *until = None;
+    *next = None;
+    *seen = None;
+}
+
+fn advance_confirm_next(
+    until: &mut Option<tokio::time::Instant>,
+    next: &mut Option<tokio::time::Instant>,
+    seen: &mut Option<u64>,
+    now: tokio::time::Instant,
+) {
+    let Some(limit) = *until else {
+        *next = None;
+        return;
+    };
+    if now >= limit {
+        disarm_confirm(until, next, seen);
+        return;
+    }
+    if next.is_none_or(|scheduled| scheduled <= now) {
+        *next = Some((now + CONFIRM_POLL).min(limit));
+    }
+}
+
 /// Prova cada entrada despachada e ainda não confirmada contra o transcript, a partir do cursor do
 /// despacho. Uma leitura do transcript por rodada; o estado só é relido depois de uma confirmação.
-/// Devolve as operações confirmadas, quantas entradas legadas saíram junto e, no Claude sem terminal, quando
-/// a próxima entrada ainda sem prova vence o prazo (a conferência volta nessa hora).
+/// Devolve as operações confirmadas, quantas entradas legadas saíram junto, o próximo prazo de
+/// desistência (no Claude sem terminal) e se ainda resta alguma entrada aguardando confirmação.
 async fn confirm_inputs(queue:Arc<QueueActor>,receipt:Arc<std::sync::Mutex<ReceiptIndex>>,path:std::path::PathBuf,conversation:Option<String>,
-    generation:u64,sample:ClockSample,give_up:Option<bool>) -> Result<(Vec<String>,usize,Option<f64>),RuntimeError> {
+    generation:u64,sample:ClockSample,give_up:Option<bool>) -> Result<ConfirmOutcome,RuntimeError> {
     let (confirmed,legacy) = prove_inputs(queue.clone(),receipt,path,conversation,generation,sample).await?;
-    match give_up {
-        None => return Ok((confirmed,legacy,None)),
+    let (next_due, pending_confirmation) = match give_up {
+        None => {
+            let state = queue.snapshot().await.map_err(io_failure)?;
+            (None, has_pending_confirmation(&state))
+        }
         // Turno em curso, pedido em aberto ou processo morto: a CLI ainda pode consumir a mensagem; desistir
-        // agora poria "não chegou" (e o Descartar) numa entrada que ainda vai rodar. Volta depois.
-        Some(false) => return Ok((confirmed,legacy,Some(sample.epoch_s + CONFIRM_RETRY.as_secs_f64()))),
-        Some(true) => {},
+        // agora poria "não chegou" (e o Descartar) numa entrada que ainda vai rodar. Volta depois só se houver pendência.
+        Some(false) => {
+            let state = queue.snapshot().await.map_err(io_failure)?;
+            let pending = has_pending_confirmation(&state);
+            (pending.then_some(sample.epoch_s + CONFIRM_RETRY.as_secs_f64()), pending)
+        }
+        Some(true) => {
+            let outcome = queue.exec(generation,&format!("give-up:{}",unique()),sample,
+                Action::GiveUpUnproved { now:sample.epoch_s,grace:HEADLESS_PROOF_GRACE_S }).await.map_err(io_failure)?;
+            if let Some(given) = outcome["given_up"].as_array().filter(|given|!given.is_empty()) {
+                tracing::info!(entries=?given,"entrega sem prova no prazo: entrada marcada como não chegou");
+            }
+            let state = queue.snapshot().await.map_err(io_failure)?;
+            (outcome["next_due"].as_f64(), has_pending_confirmation(&state))
+        }
+    };
+    Ok(ConfirmOutcome { confirmed,legacy,next_due,pending_confirmation })
+}
+
+/// Um tick do `CONFIRM_POLL` fora do loop async do ator: evita `std::fs::metadata` bloqueante na
+/// thread do Tokio, encerra cedo se nada aguarda confirmação e reutiliza o mesmo `spawn_blocking`
+/// para o aceite antecipado do hook `UserPromptSubmit` no Claude.
+#[allow(clippy::too_many_arguments)]
+async fn confirm_poll_job(
+    queue: Arc<QueueActor>,
+    receipt: Arc<std::sync::Mutex<ReceiptIndex>>,
+    path: std::path::PathBuf,
+    conversation: Option<String>,
+    generation: u64,
+    sample: ClockSample,
+    give_up: Option<bool>,
+    seen: Option<u64>,
+    prompt_probe: Option<(std::path::PathBuf, String, Arc<std::sync::Mutex<f64>>)>,
+    epoch: u64,
+) -> Job {
+    let state = match queue.snapshot().await {
+        Ok(state) => state,
+        Err(error) => {
+            return Job::Confirmed { epoch, response: None, seen: None, result: Err(io_failure(error)) };
+        }
+    };
+    if !has_pending_confirmation(&state) {
+        return Job::ConfirmPoll { epoch, pending_confirmation: false };
     }
-    let outcome = queue.exec(generation,&format!("give-up:{}",unique()),sample,
-        Action::GiveUpUnproved { now:sample.epoch_s,grace:HEADLESS_PROOF_GRACE_S }).await.map_err(io_failure)?;
-    if let Some(given) = outcome["given_up"].as_array().filter(|given|!given.is_empty()) {
-        tracing::info!(entries=?given,"entrega sem prova no prazo: entrada marcada como não chegou");
+    let needs_prompt_mark = prompt_probe.is_some()
+        && state.rows.iter().any(|row| {
+            row["delivered"] == true && row["confirmed"] != true && row["consumed"] != true
+        });
+    let stat_path = path.clone();
+    let probe_args = needs_prompt_mark
+        .then(|| prompt_probe.as_ref().map(|(base, conv, _)| (base.clone(), conv.clone())))
+        .flatten();
+    let (len, mark) = tokio::task::spawn_blocking(move || {
+        let len = std::fs::metadata(&stat_path).ok().map(|m| m.len());
+        let mark = probe_args.and_then(|(base, conv)| crate::terminal_input::prompt_mark(&base, &conv));
+        (len, mark)
+    })
+    .await
+    .unwrap_or((seen, None));
+
+    if let (Some((sha1, ts)), Some((_, _, last))) = (mark, prompt_probe) {
+        let is_newer = last.lock().map(|guard| ts > *guard).unwrap_or(false);
+        if is_newer {
+            if let Some(entry) = state
+                .rows
+                .iter()
+                .filter(|row| row["delivered"] == true && row["confirmed"] != true && row["consumed"] != true)
+                .filter(|row| {
+                    row["dispatched_ts"].as_f64().is_some_and(|since| since <= ts)
+                        && row["text"].as_str().is_some_and(|text| crate::terminal_input::prompt_sha1(text) == sha1)
+                })
+                .min_by(|a, b| {
+                    a["dispatched_ts"]
+                        .as_f64()
+                        .partial_cmp(&b["dispatched_ts"].as_f64())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .and_then(|row| row["id"].as_str().map(str::to_owned))
+            {
+                match queue
+                    .exec(generation, &format!("prompt-started:{}", unique()), sample, Action::MarkConsumed { entry_ids: vec![entry] })
+                    .await
+                    .map_err(io_failure)
+                {
+                    Ok(_) => {
+                        if let Ok(mut guard) = last.lock() { *guard = ts; }
+                    }
+                    Err(error) => {
+                        if crate::warn_limit::allow(None, "prompt_mark") {
+                            tracing::warn!(code = %error.code, "aceite antecipado pelo hook não gravado; a entrada segue esperando o eco");
+                        }
+                    }
+                }
+            }
+        }
     }
-    Ok((confirmed,legacy,outcome["next_due"].as_f64()))
+
+    if len == seen {
+        return Job::ConfirmPoll { epoch, pending_confirmation: true };
+    }
+    let result = confirm_inputs(queue, receipt, path, conversation, generation, sample, give_up).await;
+    Job::Confirmed { epoch, response: None, seen: Some(len), result }
 }
 
 /// Com a saída do cano perdida, o transcript é relido neste intervalo enquanto houver turno aberto.
@@ -2929,31 +3292,6 @@ fn write_state_marker_in(target:&RuntimeTarget,view:&Value,state:&str,env:&crate
 fn account_base(target:&RuntimeTarget,env:&crate::accounts::environment::AccountEnvironment) -> std::path::PathBuf {
     target.metadata["config_dir"].as_str().filter(|dir|!dir.is_empty()).map(std::path::PathBuf::from)
         .unwrap_or_else(||env.claude_base.clone())
-}
-
-/// Claude sem terminal: a entrada entregue cujos hooks `UserPromptSubmit` já começaram passa a aceita
-/// (`consumed`) antes de a CLI ecoá-la, o que só acontece depois de todos os hooks. Cada marcador aceita uma
-/// entrada só, a mais antiga com o texto: duas iguais entregues juntas precisam de dois começos de hook.
-/// É só uma antecipação: falhar aqui fica no diário e a prova normal segue.
-async fn mark_prompt_started(queue:Arc<QueueActor>,base:std::path::PathBuf,conversation:String,generation:u64,sample:ClockSample,last:Arc<std::sync::Mutex<f64>>,busy:Arc<AtomicBool>) -> Job {
-    let result:Result<(),RuntimeError> = async {
-        if conversation.is_empty() { return Ok(()); }
-        let Some((sha1,ts)) = tokio::task::spawn_blocking(move ||crate::terminal_input::prompt_mark(&base,&conversation)).await.map_err(|_|failure("prompt_mark_panic"))? else { return Ok(()) };
-        if ts <= *last.lock().map_err(|_|failure("prompt_mark_panic"))? { return Ok(()); }
-        let state = queue.snapshot().await.map_err(io_failure)?;
-        let Some(entry) = state.rows.iter().filter(|row|row["delivered"] == true && row["confirmed"] != true && row["consumed"] != true)
-            .filter(|row|row["dispatched_ts"].as_f64().is_some_and(|since|since <= ts) && row["text"].as_str().is_some_and(|text|crate::terminal_input::prompt_sha1(text) == sha1))
-            .min_by(|a,b|a["dispatched_ts"].as_f64().partial_cmp(&b["dispatched_ts"].as_f64()).unwrap_or(std::cmp::Ordering::Equal))
-            .and_then(|row|row["id"].as_str().map(str::to_owned)) else { return Ok(()) };
-        queue.exec(generation,&format!("prompt-started:{}",unique()),sample,Action::MarkConsumed { entry_ids:vec![entry] }).await.map_err(io_failure)?;
-        *last.lock().map_err(|_|failure("prompt_mark_panic"))? = ts;
-        Ok(())
-    }.await;
-    busy.store(false,Ordering::Release);
-    if let Err(failure) = result && crate::warn_limit::allow(None,"prompt_mark") {
-        tracing::warn!(code=%failure.code,"aceite antecipado pelo hook não gravado; a entrada segue esperando o eco");
-    }
-    Job::Saved(Ok(()))
 }
 
 /// O processo não sobe mais: o que esperava na fila vira "não chegou" (descartável), em vez de sair horas
@@ -3032,7 +3370,11 @@ fn transcript_of(target:&RuntimeTarget,view:&Value) -> std::path::PathBuf {
 /// Claude sem terminal (`/clear`, `system/init` com outro sid) trocam de conversa sob o mesmo ator: o recibo
 /// segue a conversa da vista, como os cursores novos.
 fn receipt_conversation(target:&RuntimeTarget,view:&Value) -> Option<String> {
-    matches!(target.provider.as_str(),"claude" | "codex" | "antigravity").then(||view["conversation"].as_str().unwrap_or("").to_owned())
+    receipt_conversation_str(target, view["conversation"].as_str().unwrap_or(""))
+}
+
+fn receipt_conversation_str(target:&RuntimeTarget,conversation:&str) -> Option<String> {
+    matches!(target.provider.as_str(),"claude" | "codex" | "antigravity").then(|| conversation.to_owned())
 }
 
 async fn capture_cursor(target:&RuntimeTarget,view:&Value) -> Result<Value,RuntimeError> {
@@ -3183,6 +3525,57 @@ const WRITE_CANCELLED:&str = "write_cancelled_before_dispatch";
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 enum WriteGate { Preparing, Cancelled, Dispatching }
 
+#[derive(Clone)]
+struct InflightWrite {
+    gate: Arc<std::sync::Mutex<WriteGate>>,
+    done: Arc<tokio::sync::Notify>,
+    finished: Arc<AtomicBool>,
+    persisted: Arc<AtomicBool>,
+}
+
+impl InflightWrite {
+    fn new(initial: WriteGate) -> Self {
+        Self {
+            gate: Arc::new(std::sync::Mutex::new(initial)),
+            done: Arc::new(tokio::sync::Notify::new()),
+            finished: Arc::new(AtomicBool::new(false)),
+            persisted: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    fn cancel_if_preparing(&self) -> bool {
+        let mut state = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *state == WriteGate::Preparing {
+            *state = WriteGate::Cancelled;
+            return true;
+        }
+        false
+    }
+    fn finish(&self, persisted: bool) {
+        if persisted {
+            self.persisted.store(true, Ordering::Release);
+        }
+        self.finished.store(true, Ordering::Release);
+        self.done.notify_waiters();
+    }
+    async fn wait_done(&self) -> bool {
+        loop {
+            let notified = self.done.notified();
+            if self.finished.load(Ordering::Acquire) {
+                return self.persisted.load(Ordering::Acquire);
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Cancela toda escrita ainda em `Preparing` antes de queda de transporte/saída do cano, impedindo
+/// `exec_batch` tardio após o `Effect::Reply`.
+fn cancel_preparing_writes(preparing: &BTreeMap<String, InflightWrite>) {
+    for inflight in preparing.values() {
+        inflight.cancel_if_preparing();
+    }
+}
+
 /// O preparo pede a vez de despachar; recusa se o prazo já cancelou a escrita.
 fn gate_dispatch(gate:&std::sync::Mutex<WriteGate>)->bool {
     let mut state = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3192,13 +3585,13 @@ fn gate_dispatch(gate:&std::sync::Mutex<WriteGate>)->bool {
 }
 
 /// Escrita ainda no preparo é cancelada aqui e não conta: a entrada pode voltar para a fila sem sair em dobro.
-fn began_writing(native:&BTreeSet<String>,attempts:&BTreeMap<String,Attempt>,preparing:&BTreeMap<String,Arc<std::sync::Mutex<WriteGate>>>,id:&str)->bool {
+fn began_writing(native:&BTreeSet<String>,attempts:&BTreeMap<String,Attempt>,preparing:&BTreeMap<String,InflightWrite>,id:&str)->bool {
     let prefix = format!("{id}:");
     let mut written = native.contains(id);
     for (wire,attempt) in attempts {
         if attempt.logical_id != id && !attempt.logical_id.starts_with(&prefix) { continue; }
-        let Some(gate) = preparing.get(wire) else { written = true; continue };
-        let mut state = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(inflight) = preparing.get(wire) else { written = true; continue };
+        let mut state = inflight.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match *state {
             WriteGate::Preparing => *state = WriteGate::Cancelled,
             WriteGate::Dispatching => written = true,
@@ -3208,7 +3601,7 @@ fn began_writing(native:&BTreeSet<String>,attempts:&BTreeMap<String,Attempt>,pre
     written
 }
 
-fn defer_unwritten(provider:&str,roots:&mut BTreeMap<String,Pending>,attempts:&BTreeMap<String,Attempt>,native:&BTreeSet<String>,preparing:&BTreeMap<String,Arc<std::sync::Mutex<WriteGate>>>,id:&str,error:RuntimeError,effects:&mut VecDeque<Effect>) {
+fn defer_unwritten(provider:&str,roots:&mut BTreeMap<String,Pending>,attempts:&BTreeMap<String,Attempt>,native:&BTreeSet<String>,preparing:&BTreeMap<String,InflightWrite>,id:&str,error:RuntimeError,effects:&mut VecDeque<Effect>) {
     let written = began_writing(native,attempts,preparing,id);
     let input = roots.get(id).is_some_and(|pending|matches!(pending.command.kind,OperationKind::Input | OperationKind::Steer | OperationKind::DispatchAsyncAnswer)
         && !rowless(provider,&pending.command));
@@ -3221,6 +3614,49 @@ fn defer_unwritten(provider:&str,roots:&mut BTreeMap<String,Pending>,attempts:&B
     // Adiada não é erro: `Effect::Reply` grava `Finish` + `unclaim` no disco e `Job::Finished` libera quem espera.
     let payload = json!({"error_code":error.code});
     effects.push_back(Effect::Reply { operation_id:id.into(),disposition:Disposition::Deferred,payload });
+}
+
+/// Normaliza o desfecho de um `Input` orientado inline (`steered_inline == true`):
+/// - `Accepted` → marca `"steered": true` no payload e retorna `true` para gravar `SetDelivered(true, steered: true)` no mesmo lote.
+/// - `Rejected` (ex.: `not_written` ou turno encerrado durante `turn/steer`) → converte em `Deferred` com `"steer_attempted": true`,
+///   mantendo a entrada na fila com `unclaim` atômico em vez de devolver 400.
+/// - `Deferred` → marca `"steer_attempted": true` para o chamador não repetir `SteerQueue`.
+/// - `Unknown` → preserva incerto (sem `steered: true` e sem `unclaim`).
+fn normalize_inline_steer_reply(
+    steered_inline: bool,
+    disposition: &mut Disposition,
+    payload: &mut Value,
+) -> bool {
+    if !steered_inline {
+        return false;
+    }
+    let set_flag = |payload: &mut Value, key: &str| {
+        if !payload.is_object() {
+            *payload = json!({});
+        }
+        payload[key] = json!(true);
+    };
+    match *disposition {
+        Disposition::Accepted => {
+            set_flag(payload, "steered");
+            true
+        }
+        Disposition::Rejected => {
+            *disposition = Disposition::Deferred;
+            set_flag(payload, "steer_attempted");
+            false
+        }
+        Disposition::Deferred => {
+            set_flag(payload, "steer_attempted");
+            false
+        }
+        Disposition::Unknown => {
+            // A mensagem já está gravada na fila: marca `steer_attempted` para `classify` devolver 200
+            // incerto sem 400 espúrio e sem disparar `SteerQueue`, preservando `Status::Unknown` sem `unclaim`.
+            set_flag(payload, "steer_attempted");
+            false
+        }
+    }
 }
 
 /// Decide se um `Effect::Reply(Deferred)` precisa devolver a linha da fila para `delivered: false`
@@ -3377,12 +3813,14 @@ mod tests {
         queue.exec(5,"append",clock,Action::Append {text:"Olá".into(),delivered:true,ts:None,pre_transcript:false,entry_id:Some("msg".into())}).await.unwrap();
         queue.exec(5,"prepare",clock,Action::Prepare {id:"msg".into(),payload:json!({"kind":"input"}),entry_id:Some("msg".into())}).await.unwrap();
         let cursor=capture_cursor(&target,&view).await.unwrap();
+        let after_cursor=cursor["absent_since"].as_f64().unwrap() as i64 + 1;
         queue.exec(5,"cursor",clock,Action::BindDispatch {id:"msg".into(),cursor}).await.unwrap();
-        let now=chrono::Utc::now().to_rfc3339();
+        let now=chrono::DateTime::from_timestamp(after_cursor,0).unwrap().to_rfc3339();
         std::fs::write(&rollout,format!("{}\n{}\n",json!({"timestamp":now,"type":"session_meta","payload":{"id":"thread-1"}}),
             json!({"timestamp":now,"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Olá"}]}}))).unwrap();
-        let (confirmed,_,_)=confirm_inputs(queue.clone(),receipt,transcript_of(&target,&view),receipt_conversation(&target,&view),5,clock,None).await.unwrap();
-        assert_eq!(confirmed,vec!["msg".to_owned()],"a fala no rollout da thread não confirmou a entrada");
+        let outcome=confirm_inputs(queue.clone(),receipt,transcript_of(&target,&view),receipt_conversation(&target,&view),5,clock,None).await.unwrap();
+        assert_eq!(outcome.confirmed,vec!["msg".to_owned()],"a fala no rollout da thread não confirmou a entrada");
+        assert!(!outcome.pending_confirmation);
         Arc::try_unwrap(queue).ok().unwrap().shutdown().await.unwrap();
     }
     #[test]
@@ -3459,23 +3897,24 @@ mod tests {
         let cursor=capture_cursor(&target,&view).await.unwrap();
         queue.exec(5,"cursor",clock,Action::BindDispatch {id:"msg".into(),cursor}).await.unwrap();
         std::fs::write(&transcript,format!("{}\n",json!({"type":"user","uuid":"u-1","sessionId":"b","message":{"role":"user","content":"Olá"}}))).unwrap();
-        let (confirmed,_,_)=confirm_inputs(queue.clone(),receipt,transcript_of(&target,&view),receipt_conversation(&target,&view),5,clock,None).await.unwrap();
-        assert_eq!(confirmed,vec!["msg".to_owned()],"a linha da conversa nova não confirmou a entrada");
+        let outcome=confirm_inputs(queue.clone(),receipt,transcript_of(&target,&view),receipt_conversation(&target,&view),5,clock,None).await.unwrap();
+        assert_eq!(outcome.confirmed,vec!["msg".to_owned()],"a linha da conversa nova não confirmou a entrada");
+        assert!(!outcome.pending_confirmation);
         Arc::try_unwrap(queue).ok().unwrap().shutdown().await.unwrap();
     }
     #[test]
     fn deadline_and_dispatch_race_on_the_write_gate() {
-        let attempt=|logical:&str|Attempt {logical_id:logical.into(),phase_id:format!("wire:{logical}"),frame:json!({}),order:1,epoch:0,generation:4,volatile:false};
+        let attempt=|logical:&str|Attempt {logical_id:logical.into(),phase_id:format!("wire:{logical}"),frame:json!({}),order:1,epoch:0,generation:4,volatile:false,persisted:true};
         let attempts=BTreeMap::from([("wire:steer:5b4c".to_owned(),attempt("steer:5b4c"))]);
         let native=BTreeSet::new();
-        let gates=|state|BTreeMap::from([("wire:steer:5b4c".to_owned(),Arc::new(std::sync::Mutex::new(state)))]);
+        let gates=|state|BTreeMap::from([("wire:steer:5b4c".to_owned(),InflightWrite::new(state))]);
         // Prazo primeiro: a escrita no preparo não conta, e o preparo não despacha mais.
         let preparing=gates(WriteGate::Preparing);
         assert!(!began_writing(&native,&attempts,&preparing,"steer"),"tentativa ainda no preparo contou como escrita");
-        assert!(!gate_dispatch(&preparing["wire:steer:5b4c"]),"preparo despachou depois que o prazo devolveu a entrada");
+        assert!(!gate_dispatch(&preparing["wire:steer:5b4c"].gate),"preparo despachou depois que o prazo devolveu a entrada");
         // Despacho primeiro: a escrita pode ter ido ao fio.
         let dispatching=gates(WriteGate::Preparing);
-        assert!(gate_dispatch(&dispatching["wire:steer:5b4c"]));
+        assert!(gate_dispatch(&dispatching["wire:steer:5b4c"].gate));
         assert!(began_writing(&native,&attempts,&dispatching,"steer"),"escrita já despachando não contou");
         assert!(began_writing(&native,&attempts,&BTreeMap::new(),"steer"),"preparo concluído pode ter ido ao fio");
         assert!(began_writing(&BTreeSet::from(["steer".to_owned()]),&BTreeMap::new(),&preparing,"steer"));
@@ -3499,8 +3938,8 @@ mod tests {
         let (release,wait)=oneshot::channel();let old_queue=queue.clone();
         let old=tokio::spawn(async move {wait.await.unwrap();Job::Write {wire:"wire-a".into(),generation:4,result:old_queue.exec(4,"late-cursor-a",clock,Action::BindDispatch {id:"wire-a".into(),cursor:json!({})}).await.map(|_|()).map_err(io_failure)}});
         queue.exec(4,"sid-b",clock,Action::AdvanceLifecycle {generation:5,state:json!({"conversation_reset":{"previous":"a","next":"b"},"metadata":{"key":"key","session_id":"b"}})}).await.unwrap();
-        let mut attempts=BTreeMap::from([("wire-a".into(),Attempt {logical_id:"a".into(),phase_id:"wire-a".into(),frame:json!({"message":"a"}),order:1,epoch:0,generation:4,volatile:false}),
-            ("wire-b".into(),Attempt {logical_id:"b".into(),phase_id:"wire-b".into(),frame:json!({"message":"b"}),order:2,epoch:0,generation:5,volatile:false})]);
+        let mut attempts=BTreeMap::from([("wire-a".into(),Attempt {logical_id:"a".into(),phase_id:"wire-a".into(),frame:json!({"message":"a"}),order:1,epoch:0,generation:4,volatile:false,persisted:true}),
+            ("wire-b".into(),Attempt {logical_id:"b".into(),phase_id:"wire-b".into(),frame:json!({"message":"b"}),order:2,epoch:0,generation:5,volatile:false,persisted:true})]);
         let mut ready=BTreeMap::from([(2,("wire-b".into(),5,Ok(())))]);let mut next=1;
         assert!(next_current_write(&mut ready,&mut next,&mut attempts,5).is_none());
         release.send(()).unwrap();let Job::Write {wire,generation,result}=old.await.unwrap() else {panic!("resultado de escrita")};assert!(result.is_err());
@@ -3878,5 +4317,251 @@ mod tests {
         assert!(!should_unclaim_on_defer("claude", Disposition::Accepted, Some(&input), true, true));
         assert!(!should_unclaim_on_defer("claude", Disposition::Unknown, Some(&input), true, true));
         assert!(!should_unclaim_on_defer("claude", Disposition::Deferred, None, true, true));
+    }
+
+    #[test]
+    fn has_pending_confirmation_ignores_confirmed_abandoned_waiting_and_assistant_rows() {
+        let mut state = super::super::queue::State::new("key", 1, "s", vec![
+            json!({"id": "waiting", "text": "espera", "delivered": false}),
+            json!({"id": "done", "text": "ok", "delivered": true, "confirmed": true}),
+            json!({"id": "abandoned", "text": "desistiu", "delivered": true, "desistiu": true}),
+            json!({"id": "note", "text": "aviso", "delivered": true, "papel": "assistant"}),
+        ]);
+        assert!(!has_pending_confirmation(&state));
+
+        // Linha entregue aguardando confirmação mantém o poll ativo.
+        state.rows.push(json!({"id": "inflight", "text": "oi", "delivered": true}));
+        assert!(has_pending_confirmation(&state));
+
+        // Confirmou: volta a `false` imediatamente.
+        state.rows.last_mut().unwrap()["confirmed"] = json!(true);
+        assert!(!has_pending_confirmation(&state));
+
+        // Operação `Unknown` em linha ainda não confirmada nem desistida mantém o poll ativo.
+        state.rows.push(json!({"id": "unc", "text": "talvez", "delivered": false}));
+        let op = super::super::queue::Operation {
+            id: "unc".into(),
+            payload: json!({"kind": "input"}),
+            entry_id: Some("unc".into()),
+            status: Status::Unknown,
+            result: Value::Null,
+            dispatch_cursor: Value::Null,
+            wire_attempts: BTreeMap::new(),
+            terminal_finalized: false,
+            entry_materialized: false,
+            seq: 0,
+        };
+        state.operations.insert("unc".into(), op);
+        assert!(has_pending_confirmation(&state));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn arm_and_disarm_confirm_preserve_stable_deadline_and_advance_after_tick() {
+        let mut until = None;
+        let mut next = None;
+        let mut seen = Some(123);
+        let mut epoch = 0;
+
+        let t0 = tokio::time::Instant::now();
+        arm_confirm(&mut until, &mut next, &mut seen, &mut epoch, t0);
+        assert_eq!(until, Some(t0 + CONFIRM_WINDOW));
+        assert_eq!(next, Some(t0 + CONFIRM_POLL));
+        assert_eq!(seen, None);
+        assert_eq!(epoch, 1);
+
+        // Re-armar 20 ms depois NÃO empurra `next` para frente (evita starvation por rajada de inputs).
+        tokio::time::advance(Duration::from_millis(20)).await;
+        let t1 = tokio::time::Instant::now();
+        arm_confirm(&mut until, &mut next, &mut seen, &mut epoch, t1);
+        assert_eq!(next, Some(t0 + CONFIRM_POLL));
+        assert_eq!(until, Some(t1 + CONFIRM_WINDOW));
+        assert_eq!(epoch, 2);
+
+        // Depois de o deadline vencer, `advance_confirm_next` agenda o próximo tick a partir de agora.
+        tokio::time::advance(Duration::from_millis(40)).await;
+        let t2 = tokio::time::Instant::now();
+        advance_confirm_next(&mut until, &mut next, &mut seen, t2);
+        assert_eq!(next, Some(t2 + CONFIRM_POLL));
+
+        // Desarmar limpa tudo.
+        disarm_confirm(&mut until, &mut next, &mut seen);
+        assert!(until.is_none() && next.is_none() && seen.is_none());
+    }
+
+    #[test]
+    fn engine_give_up_now_fast_path_matches_view_across_claude_states() {
+        let clock = ClockSample { monotonic_s: 0.0, epoch_s: 1.0 };
+        let target = commit_target();
+        let mut engine = RuntimeEngine::new("claude", json!({"name": "s", "session_id": "a", "initialized": true}), 4, clock).unwrap();
+        // Ocioso e pronto (`deliverable() == true`) → `Some(true)`.
+        assert_eq!(engine.give_up_now(&target), give_up_now(&target, &engine.view()));
+        assert_eq!(engine.give_up_now(&target), Some(true));
+
+        // Turno aberto (`turn_watch() == true`) → `Some(false)`.
+        engine.command(RuntimeCommand { operation_id: "t1".into(), kind: OperationKind::Input, payload: json!({"text": "oi"}) }, clock).unwrap();
+        assert_eq!(engine.give_up_now(&target), give_up_now(&target, &engine.view()));
+        assert_eq!(engine.give_up_now(&target), Some(false));
+
+        // Outro provedor → `None`.
+        let mut codex_target = target.clone();
+        codex_target.provider = "codex".into();
+        assert_eq!(engine.give_up_now(&codex_target), None);
+    }
+
+    #[test]
+    fn normalize_inline_steer_reply_handles_all_dispositions() {
+        // Não inline: nada muda.
+        let mut d = Disposition::Accepted;
+        let mut p = json!({});
+        assert!(!normalize_inline_steer_reply(false, &mut d, &mut p));
+        assert_eq!((d, p), (Disposition::Accepted, json!({})));
+
+        // Inline aceito: marca `steered: true` e pede `SetDelivered(true, steered: true)`.
+        let mut d = Disposition::Accepted;
+        let mut p = json!({"write_outcome": "written"});
+        assert!(normalize_inline_steer_reply(true, &mut d, &mut p));
+        assert_eq!(d, Disposition::Accepted);
+        assert_eq!(p["steered"], true);
+
+        // Inline recusado (`not_written` ou turno encerrado): vira `Deferred` com `steer_attempted: true`.
+        let mut d = Disposition::Rejected;
+        let mut p = json!({"write_outcome": "not_written"});
+        assert!(!normalize_inline_steer_reply(true, &mut d, &mut p));
+        assert_eq!(d, Disposition::Deferred);
+        assert_eq!(p["steer_attempted"], true);
+
+        // Inline incerto (com ou sem `write_outcome`/`transport_lost`): fica `Unknown` sem `steered: true`
+        // e marca `steer_attempted: true` para `classify` devolver 200 incerto sem 400.
+        let mut d = Disposition::Unknown;
+        let mut p = json!({"error": "operação sem resposta"});
+        assert!(!normalize_inline_steer_reply(true, &mut d, &mut p));
+        assert_eq!(d, Disposition::Unknown);
+        assert_eq!(p["steer_attempted"], true);
+        assert!(p.get("steered").is_none());
+    }
+
+    #[tokio::test]
+    async fn inflight_write_serializes_reply_until_write_finishes_and_cancels_preparing_gates() {
+        // `cancel_preparing_writes` cancela apenas quem está em `Preparing`, nunca `Dispatching`.
+        let prep = InflightWrite::new(WriteGate::Preparing);
+        let disp = InflightWrite::new(WriteGate::Preparing);
+        assert!(gate_dispatch(&disp.gate));
+        let map = BTreeMap::from([("w-prep".to_owned(), prep.clone()), ("w-disp".to_owned(), disp.clone())]);
+        cancel_preparing_writes(&map);
+        assert!(!gate_dispatch(&prep.gate), "Preparing precisa ter sido cancelado");
+
+        // Um waiter de `Reply` só acorda depois de `finish(true)` e recebe `persisted == true`.
+        let waiter_disp = disp.clone();
+        let handle = tokio::spawn(async move { waiter_disp.wait_done().await });
+        tokio::task::yield_now().await;
+        assert!(!handle.is_finished(), "wait_done não pode retornar antes de Write concluir");
+        disp.finish(true);
+        assert!(handle.await.unwrap(), "wait_done deve propagar persisted=true");
+
+        // Cancelado finaliza com `persisted == false`.
+        prep.finish(false);
+        assert!(!prep.wait_done().await);
+    }
+
+    #[test]
+    fn cancelled_and_timed_out_roots_do_not_block_drain_or_hold_confirm_poll() {
+        let make = |kind: OperationKind, preparing: bool, steered_inline: bool, cancelled: bool, timed_out: bool| Pending {
+            from_queue: false,
+            defer_for_batch: false,
+            native_dispatched: false,
+            steered_inline,
+            command: RuntimeCommand { operation_id: "op".into(), kind, payload: json!({}) },
+            original: json!({}),
+            responses: Vec::new(),
+            result: None,
+            preparing,
+            cancelled,
+            error: None,
+            deadline: 0.0,
+            timed_out,
+            ready_to_run: false,
+            arrival: 1,
+        };
+
+        // Raiz ativa de `steered_inline` segura drain e poll de confirmação.
+        let active = BTreeMap::from([("a".into(), make(OperationKind::Input, false, true, false, false))]);
+        assert!(drain_blocked_by_roots(&active));
+        assert!(has_inflight_dispatch(&active, false, false));
+
+        // Raiz cancelada (`sid_transition`/`Interrupt`) ou expirada (30 s) NÃO segura drain nem poll.
+        let cancelled = BTreeMap::from([
+            ("c1".into(), make(OperationKind::Input, false, true, true, false)),
+            ("c2".into(), make(OperationKind::Input, true, false, true, false)),
+            ("t1".into(), make(OperationKind::Steer, false, true, false, true)),
+        ]);
+        assert!(!drain_blocked_by_roots(&cancelled));
+        assert!(!has_inflight_dispatch(&cancelled, false, false));
+    }
+
+    #[tokio::test]
+    async fn confirm_poll_job_short_circuits_without_pending_and_disarms_when_last_entry_confirms() {
+        let dir = tempfile::tempdir().unwrap();
+        let transcript = dir.path().join("chat.jsonl");
+        std::fs::write(&transcript, "").unwrap();
+        let mut target = commit_target();
+        target.generation = 1;
+        target.transcript = transcript.clone();
+        let store = super::super::queue::Store::open(
+            &dir.path().join("state"),
+            dir.path(),
+            super::super::queue::State::new("key", 1, "s", vec![]),
+        )
+        .unwrap();
+        let queue = Arc::new(QueueActor::start(
+            store,
+            super::super::queue::acquire_lease(&dir.path().join("lease")).unwrap(),
+        ));
+        let clock = ClockSample { monotonic_s: 0.0, epoch_s: 1.0 };
+        let receipt = Arc::new(std::sync::Mutex::new(ReceiptIndex::new("claude", "sid-1")));
+
+        // Sem entrada pendente: sai imediatamente com `ConfirmPoll { pending_confirmation: false }`.
+        let job = confirm_poll_job(
+            queue.clone(), receipt.clone(), transcript.clone(), Some("sid-1".into()),
+            1, clock, Some(true), None, None, 7,
+        )
+        .await;
+        assert!(matches!(job, Job::ConfirmPoll { epoch: 7, pending_confirmation: false }));
+
+        // Com uma entrada despachada: primeiro tick com `seen == Some(0)` mantém ativo sem reler transcript.
+        queue.exec(1, "append", clock, Action::Append { text: "oi".into(), delivered: true, ts: None, pre_transcript: false, entry_id: Some("m1".into()) }).await.unwrap();
+        queue.exec(1, "prepare", clock, Action::Prepare { id: "m1".into(), payload: json!({"kind": "input"}), entry_id: Some("m1".into()) }).await.unwrap();
+        let cursor = capture_cursor(&target, &json!({"conversation": "sid-1"})).await.unwrap();
+        queue.exec(1, "cursor", clock, Action::BindDispatch { id: "m1".into(), cursor }).await.unwrap();
+
+        let job = confirm_poll_job(
+            queue.clone(), receipt.clone(), transcript.clone(), Some("sid-1".into()),
+            1, clock, Some(false), Some(0), None, 8,
+        )
+        .await;
+        assert!(matches!(job, Job::ConfirmPoll { epoch: 8, pending_confirmation: true }));
+
+        // Escreve o eco no transcript: `confirm_poll_job` detecta crescimento em `spawn_blocking`,
+        // confirma `m1` e sinaliza `pending_confirmation: false` para desligar o poll imediatamente.
+        std::fs::write(
+            &transcript,
+            format!("{}\n", json!({"type": "user", "uuid": "u1", "sessionId": "sid-1", "message": {"role": "user", "content": [{"type": "text", "text": "oi"}]}})),
+        )
+        .unwrap();
+        let job = confirm_poll_job(
+            queue.clone(), receipt.clone(), transcript.clone(), Some("sid-1".into()),
+            1, clock, Some(false), Some(0), None, 8,
+        )
+        .await;
+        match job {
+            Job::Confirmed { epoch, seen: Some(Some(len)), result: Ok(outcome), .. } => {
+                assert_eq!(epoch, 8);
+                assert!(len > 0);
+                assert_eq!(outcome.confirmed, vec!["m1".to_owned()]);
+                assert!(!outcome.pending_confirmation);
+            }
+            other => panic!("esperava Job::Confirmed desarmando o poll, veio outra variante: {}", std::any::type_name_of_val(&other)),
+        }
+
+        Arc::try_unwrap(queue).ok().unwrap().shutdown().await.unwrap();
     }
 }
