@@ -951,7 +951,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     // Operações cujo quadro foi entregue ao transporte desta época: na queda, só estas podem ter saído.
     let mut handed:BTreeSet<String> = BTreeSet::new();
     // Escritas cujo preparo ainda não voltou; a trava decide, entre o prazo e o despacho, quem chegou primeiro.
-    let mut preparing:BTreeMap<String,Arc<std::sync::Mutex<WriteGate>>> = BTreeMap::new();
+    let mut preparing:BTreeMap<String,InflightWrite> = BTreeMap::new();
     let mut effects:VecDeque<Effect> = VecDeque::new();
     let mut revision = Revision { value:engine.revision.load(Ordering::Acquire),counter:engine.revision.clone() };
     let mut state_version = 0u64;
@@ -1268,8 +1268,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     // Sem preparo nem vista forçada: os IDs dela nunca entram no diário, então o contador salvo
                     // continua cobrindo todos os que entram. Mantém a ordem das escritas.
                     if volatile { prepared_writes.insert(write_order,(wire,target.generation,Ok(()))); continue; }
-                    let gate = Arc::new(std::sync::Mutex::new(WriteGate::Preparing));
-                    preparing.insert(wire.clone(),gate.clone());
+                    let inflight = InflightWrite::new(WriteGate::Preparing);
+                    preparing.insert(wire.clone(),inflight.clone());
                     let queue = queue.clone(); let target = target.clone(); let view = engine.view(); let sample = clock(start);
                     let state_gate = state_gate.clone(); let state_version = state_version;
                     jobs.spawn(async move {
@@ -1277,7 +1277,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             let authoritative = queue.snapshot().await.map_err(io_failure)?;
                             let entry_id = authoritative.operations.get(&logical_id).and_then(|op|op.entry_id.clone());
                             let cursor = capture_cursor(&target,&view).await?;
-                            if !gate_dispatch(&gate) { return Err(RuntimeError::new(WRITE_CANCELLED,"prazo venceu no preparo; a entrada voltou para a fila")); }
+                            if !gate_dispatch(&inflight.gate) { return Err(RuntimeError::new(WRITE_CANCELLED,"prazo venceu no preparo; a entrada voltou para a fila")); }
                             let mut batch = Vec::with_capacity(7);
                             if !authoritative.operations.contains_key(&logical_id) {
                                 batch.push((format!("prepare-logical:{wire}"), Action::Prepare { id:logical_id.clone(),
@@ -1310,6 +1310,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             }
                             Ok(())
                         }.await;
+                        inflight.finish(result.is_ok());
                         Job::Write { wire,generation:target.generation,result }
                     });
                 }
@@ -1349,33 +1350,50 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     handed.remove(&operation_id);
                     let all_related:Vec<_> = attempts.values().filter(|attempt|attempt.logical_id == operation_id).cloned().collect();
                     let volatile = !all_related.is_empty() && all_related.iter().all(|attempt|attempt.volatile);
-                    let related:Vec<_> = all_related.into_iter().filter(|attempt|attempt.persisted).collect();
+                    let mut persisted_phases = Vec::new();
+                    let mut inflight_phases = Vec::new();
+                    for attempt in &all_related {
+                        if attempt.persisted {
+                            persisted_phases.push(attempt.phase_id.clone());
+                        } else if let Some(inflight) = preparing.get(&attempt.phase_id) {
+                            // Cancela preparo ainda antes de `gate_dispatch` e espera qualquer `Dispatching`
+                            // concluir no SQLite antes de gravar `Finish` (evita corrida com `BeginDispatch`).
+                            inflight.cancel_if_preparing();
+                            inflight_phases.push((attempt.phase_id.clone(), inflight.clone()));
+                        }
+                    }
                     let root = roots.get(&operation_id);
                     let steered_inline = root.is_some_and(|pending| pending.steered_inline);
                     let mark_steered = normalize_inline_steer_reply(steered_inline, &mut disposition, &mut payload);
                     let reply = RuntimeReply { operation_id:operation_id.clone(),disposition,payload };
                     let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
-                    let recovered = root.is_none()
-                        .then(|| initial.operations.get(&operation_id).and_then(|op| serde_json::from_value::<RuntimeCommand>(op.payload.clone()).ok()))
-                        .flatten();
-                    let command = root.map(|pending| &pending.command).or(recovered.as_ref());
+                    let provider = target.provider.clone();
+                    let command = root.map(|pending| pending.command.clone()).or_else(|| {
+                        initial.operations.get(&operation_id).and_then(|op| serde_json::from_value::<RuntimeCommand>(op.payload.clone()).ok())
+                    });
                     let from_queue_or_unknown = root.is_none_or(|pending| pending.from_queue);
-                    let had_dispatch = !related.is_empty() || root.is_some_and(|pending| pending.native_dispatched);
-                    let needs_unclaim = should_unclaim_on_defer(&target.provider, disposition, command, from_queue_or_unknown, had_dispatch);
-                    let wake_unclaimed = needs_unclaim && (steered_inline || command.is_some_and(|cmd| cmd.kind == OperationKind::DispatchAsyncAnswer));
-                    let entry_id = command
+                    let native_dispatched = root.is_some_and(|pending| pending.native_dispatched);
+                    let entry_id = command.as_ref()
                         .and_then(|cmd| cmd.payload["entry_id"].as_str())
                         .unwrap_or(&operation_id)
                         .to_owned();
                     jobs.spawn(async move {
+                        for (phase_id, inflight) in inflight_phases {
+                            if inflight.wait_done().await {
+                                persisted_phases.push(phase_id);
+                            }
+                        }
+                        let had_dispatch = !persisted_phases.is_empty() || native_dispatched;
+                        let needs_unclaim = should_unclaim_on_defer(&provider, disposition, command.as_ref(), from_queue_or_unknown, had_dispatch);
+                        let wake_unclaimed = needs_unclaim && (steered_inline || command.as_ref().is_some_and(|cmd| cmd.kind == OperationKind::DispatchAsyncAnswer));
                         let result = async {
-                            let mut actions = Vec::with_capacity(related.len() + 1 + usize::from(needs_unclaim || mark_steered));
+                            let mut actions = Vec::with_capacity(persisted_phases.len() + 1 + usize::from(needs_unclaim || mark_steered));
                             if !volatile {
                                 let reply_json = serde_json::to_value(&reply).unwrap();
                                 let reply_status = status(disposition);
-                                for attempt in related {
-                                    actions.push((format!("finish:{}:{}", attempt.phase_id, unique()), Action::Finish {
-                                        id: attempt.phase_id, status: reply_status, result: reply_json.clone(),
+                                for phase_id in persisted_phases {
+                                    actions.push((format!("finish:{phase_id}:{}", unique()), Action::Finish {
+                                        id: phase_id, status: reply_status, result: reply_json.clone(),
                                     }));
                                 }
                                 actions.push((format!("finish:{operation_id}:{}", unique()), Action::Finish {
@@ -1726,7 +1744,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
         let deliverable = (if target.provider=="claude" {claude_delivery_allowed(&target,engine.deliverable(),error.is_some())} else {engine.deliverable()}) && !limit_held();
         let reserved = if target.metadata["lifecycle_pending"]==true { None } else { engine.ready_async_answer_entry() };
         if drain_requested && !drain_active && turn_hold.is_none() && !closed.load(Ordering::Acquire) && (deliverable || reserved.is_some())
-            && !roots.values().any(|root|(root.preparing || (root.defer_for_batch || root.steered_inline) && root.result.is_none() && root.error.is_none()) && matches!(root.command.kind,OperationKind::Input | OperationKind::Steer)) {
+            && !drain_blocked_by_roots(&roots) {
             drain_requested = false; drain_active = true;
             let validate=reserved.is_none().then(||engine.batch_validator());
             let claim_id=format!("claim:{}",unique());drain_claim=Some(format!("call::{claim_id}"));
@@ -1961,6 +1979,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     transport_epoch += 1;
                     reconnect.cancel();
                     tracing::warn!(key=%target.key,session=%target.name,"conexão de controle do Codex com terminal caiu; reconectando ao mesmo app-server");
+                    cancel_preparing_writes(&preparing);
                     effects.extend(engine.transport_lost("a conexão de controle caiu; reconectando ao mesmo app-server",&std::mem::take(&mut handed))?);
                     reconnect.schedule(clock(start).monotonic_s,false);
                     continue;
@@ -2050,12 +2069,14 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         tracing::info!(key=%target.key,session=%target.name,provider=%target.provider,"socket do cano caiu; religando ao mesmo processo");
                         // Codex: o motor da volta (religado ou subido de novo) parte do turno que rodava.
                         if respawn.next_at.is_none() && !respawn.kill { respawn.was_working = engine.view()["in_progress"] == true; }
+                        cancel_preparing_writes(&preparing);
                         effects.extend(engine.transport_lost("",&std::mem::take(&mut handed))?);
                         reconnect.schedule(sample.monotonic_s,false);
                     },
                     Some(IoEvent::End { code }) => {
                         if respawn.next_at.is_none() { respawn.was_working = engine.view()["in_progress"] == true; }
                         let asked = closed.load(Ordering::Acquire);
+                        cancel_preparing_writes(&preparing);
                         effects.extend(engine.apply(EngineInput::Line(json!({"type":"cano_saiu","rc":code,"asked":asked})),clock(start))?);
                         if target.provider=="claude" {publish(&events,&target,&mut revision,"claude_exit",json!({"conversation":engine.view()["conversation"]}));}
                         respawn.kill = true;
@@ -2065,6 +2086,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         io_open = false; enter_error(&mut error,&target,failure("cano_closed"));
                         if respawn.next_at.is_none() && !respawn.kill { respawn.was_working = engine.view()["in_progress"] == true; }
                         let asked = closed.load(Ordering::Acquire);
+                        cancel_preparing_writes(&preparing);
                         effects.extend(engine.apply(EngineInput::Line(json!({"type":"cano_saiu","rc":null,"asked":asked})),clock(start))?);
                         if target.provider=="claude" {publish(&events,&target,&mut revision,"claude_exit",json!({"conversation":engine.view()["conversation"]}));}
                         effects.extend(after_exit(&mut respawn,&mut engine,&target,clock(start).monotonic_s,closed.load(Ordering::Acquire)));
@@ -2622,6 +2644,12 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         } else {
                             advance_confirm_next(&mut confirm_until, &mut confirm_next, &mut confirm_seen, tokio::time::Instant::now());
                         }
+                        if !confirming && std::mem::take(&mut confirm_again) {
+                            confirming = true;
+                            let epoch = confirm_epoch;
+                            let job = confirm_inputs(queue.clone(),receipt.clone(),engine.transcript_of(&target),receipt_conversation_str(&target,engine.conversation()),target.generation,clock(start),engine.give_up_now(&target));
+                            jobs.spawn(async move { Job::Confirmed { epoch,response:None,seen:None,result:job.await } });
+                        }
                     }
                     Job::Confirmed { epoch,response,seen,result } => {
                         if response.is_none() { confirming = false; }
@@ -2999,8 +3027,8 @@ fn has_pending_confirmation(state: &super::queue::State) -> bool {
     })
 }
 
-/// Enquanto houver despacho de entrada/steer/drain em voo, o poll de confirmação não pode ser desligado
-/// só porque a linha ainda não atingiu `delivered: true` no disco.
+/// Enquanto houver despacho de entrada/steer/drain em voo (não cancelado nem expirado), o poll de
+/// confirmação não pode ser desligado só porque a linha ainda não atingiu `delivered: true` no disco.
 fn has_inflight_dispatch(
     roots: &BTreeMap<String, Pending>,
     drain_active: bool,
@@ -3009,7 +3037,9 @@ fn has_inflight_dispatch(
     drain_active
         || confirm_again
         || roots.values().any(|root| {
-            root.result.is_none()
+            !root.cancelled
+                && !root.timed_out
+                && root.result.is_none()
                 && root.error.is_none()
                 && matches!(
                     root.command.kind,
@@ -3019,6 +3049,17 @@ fn has_inflight_dispatch(
                         | OperationKind::DispatchAsyncAnswer
                 )
         })
+}
+
+/// Raízes vivas de `Input`/`Steer` que ainda seguram o `drain` (preparo, adiamento de lote ou
+/// orientação inline em voo). Raízes canceladas (`sid_transition`/`Interrupt`) ou expiradas não bloqueiam.
+fn drain_blocked_by_roots(roots: &BTreeMap<String, Pending>) -> bool {
+    roots.values().any(|root| {
+        !root.cancelled
+            && !root.timed_out
+            && (root.preparing || (root.defer_for_batch || root.steered_inline) && root.result.is_none() && root.error.is_none())
+            && matches!(root.command.kind, OperationKind::Input | OperationKind::Steer)
+    })
 }
 
 fn arm_confirm(
@@ -3484,6 +3525,57 @@ const WRITE_CANCELLED:&str = "write_cancelled_before_dispatch";
 #[derive(Clone,Copy,PartialEq,Eq,Debug)]
 enum WriteGate { Preparing, Cancelled, Dispatching }
 
+#[derive(Clone)]
+struct InflightWrite {
+    gate: Arc<std::sync::Mutex<WriteGate>>,
+    done: Arc<tokio::sync::Notify>,
+    finished: Arc<AtomicBool>,
+    persisted: Arc<AtomicBool>,
+}
+
+impl InflightWrite {
+    fn new(initial: WriteGate) -> Self {
+        Self {
+            gate: Arc::new(std::sync::Mutex::new(initial)),
+            done: Arc::new(tokio::sync::Notify::new()),
+            finished: Arc::new(AtomicBool::new(false)),
+            persisted: Arc::new(AtomicBool::new(false)),
+        }
+    }
+    fn cancel_if_preparing(&self) -> bool {
+        let mut state = self.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *state == WriteGate::Preparing {
+            *state = WriteGate::Cancelled;
+            return true;
+        }
+        false
+    }
+    fn finish(&self, persisted: bool) {
+        if persisted {
+            self.persisted.store(true, Ordering::Release);
+        }
+        self.finished.store(true, Ordering::Release);
+        self.done.notify_waiters();
+    }
+    async fn wait_done(&self) -> bool {
+        loop {
+            let notified = self.done.notified();
+            if self.finished.load(Ordering::Acquire) {
+                return self.persisted.load(Ordering::Acquire);
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Cancela toda escrita ainda em `Preparing` antes de queda de transporte/saída do cano, impedindo
+/// `exec_batch` tardio após o `Effect::Reply`.
+fn cancel_preparing_writes(preparing: &BTreeMap<String, InflightWrite>) {
+    for inflight in preparing.values() {
+        inflight.cancel_if_preparing();
+    }
+}
+
 /// O preparo pede a vez de despachar; recusa se o prazo já cancelou a escrita.
 fn gate_dispatch(gate:&std::sync::Mutex<WriteGate>)->bool {
     let mut state = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3493,13 +3585,13 @@ fn gate_dispatch(gate:&std::sync::Mutex<WriteGate>)->bool {
 }
 
 /// Escrita ainda no preparo é cancelada aqui e não conta: a entrada pode voltar para a fila sem sair em dobro.
-fn began_writing(native:&BTreeSet<String>,attempts:&BTreeMap<String,Attempt>,preparing:&BTreeMap<String,Arc<std::sync::Mutex<WriteGate>>>,id:&str)->bool {
+fn began_writing(native:&BTreeSet<String>,attempts:&BTreeMap<String,Attempt>,preparing:&BTreeMap<String,InflightWrite>,id:&str)->bool {
     let prefix = format!("{id}:");
     let mut written = native.contains(id);
     for (wire,attempt) in attempts {
         if attempt.logical_id != id && !attempt.logical_id.starts_with(&prefix) { continue; }
-        let Some(gate) = preparing.get(wire) else { written = true; continue };
-        let mut state = gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(inflight) = preparing.get(wire) else { written = true; continue };
+        let mut state = inflight.gate.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         match *state {
             WriteGate::Preparing => *state = WriteGate::Cancelled,
             WriteGate::Dispatching => written = true,
@@ -3509,7 +3601,7 @@ fn began_writing(native:&BTreeSet<String>,attempts:&BTreeMap<String,Attempt>,pre
     written
 }
 
-fn defer_unwritten(provider:&str,roots:&mut BTreeMap<String,Pending>,attempts:&BTreeMap<String,Attempt>,native:&BTreeSet<String>,preparing:&BTreeMap<String,Arc<std::sync::Mutex<WriteGate>>>,id:&str,error:RuntimeError,effects:&mut VecDeque<Effect>) {
+fn defer_unwritten(provider:&str,roots:&mut BTreeMap<String,Pending>,attempts:&BTreeMap<String,Attempt>,native:&BTreeSet<String>,preparing:&BTreeMap<String,InflightWrite>,id:&str,error:RuntimeError,effects:&mut VecDeque<Effect>) {
     let written = began_writing(native,attempts,preparing,id);
     let input = roots.get(id).is_some_and(|pending|matches!(pending.command.kind,OperationKind::Input | OperationKind::Steer | OperationKind::DispatchAsyncAnswer)
         && !rowless(provider,&pending.command));
@@ -3558,7 +3650,12 @@ fn normalize_inline_steer_reply(
             set_flag(payload, "steer_attempted");
             false
         }
-        Disposition::Unknown => false,
+        Disposition::Unknown => {
+            // A mensagem já está gravada na fila: marca `steer_attempted` para `classify` devolver 200
+            // incerto sem 400 espúrio e sem disparar `SteerQueue`, preservando `Status::Unknown` sem `unclaim`.
+            set_flag(payload, "steer_attempted");
+            false
+        }
     }
 }
 
@@ -3810,14 +3907,14 @@ mod tests {
         let attempt=|logical:&str|Attempt {logical_id:logical.into(),phase_id:format!("wire:{logical}"),frame:json!({}),order:1,epoch:0,generation:4,volatile:false,persisted:true};
         let attempts=BTreeMap::from([("wire:steer:5b4c".to_owned(),attempt("steer:5b4c"))]);
         let native=BTreeSet::new();
-        let gates=|state|BTreeMap::from([("wire:steer:5b4c".to_owned(),Arc::new(std::sync::Mutex::new(state)))]);
+        let gates=|state|BTreeMap::from([("wire:steer:5b4c".to_owned(),InflightWrite::new(state))]);
         // Prazo primeiro: a escrita no preparo não conta, e o preparo não despacha mais.
         let preparing=gates(WriteGate::Preparing);
         assert!(!began_writing(&native,&attempts,&preparing,"steer"),"tentativa ainda no preparo contou como escrita");
-        assert!(!gate_dispatch(&preparing["wire:steer:5b4c"]),"preparo despachou depois que o prazo devolveu a entrada");
+        assert!(!gate_dispatch(&preparing["wire:steer:5b4c"].gate),"preparo despachou depois que o prazo devolveu a entrada");
         // Despacho primeiro: a escrita pode ter ido ao fio.
         let dispatching=gates(WriteGate::Preparing);
-        assert!(gate_dispatch(&dispatching["wire:steer:5b4c"]));
+        assert!(gate_dispatch(&dispatching["wire:steer:5b4c"].gate));
         assert!(began_writing(&native,&attempts,&dispatching,"steer"),"escrita já despachando não contou");
         assert!(began_writing(&native,&attempts,&BTreeMap::new(),"steer"),"preparo concluído pode ter ido ao fio");
         assert!(began_writing(&BTreeSet::from(["steer".to_owned()]),&BTreeMap::new(),&preparing,"steer"));
@@ -4333,12 +4430,72 @@ mod tests {
         assert_eq!(d, Disposition::Deferred);
         assert_eq!(p["steer_attempted"], true);
 
-        // Inline incerto: fica `Unknown` sem `steered: true`.
+        // Inline incerto (com ou sem `write_outcome`/`transport_lost`): fica `Unknown` sem `steered: true`
+        // e marca `steer_attempted: true` para `classify` devolver 200 incerto sem 400.
         let mut d = Disposition::Unknown;
-        let mut p = json!({"write_outcome": "unknown"});
+        let mut p = json!({"error": "operação sem resposta"});
         assert!(!normalize_inline_steer_reply(true, &mut d, &mut p));
         assert_eq!(d, Disposition::Unknown);
+        assert_eq!(p["steer_attempted"], true);
         assert!(p.get("steered").is_none());
+    }
+
+    #[tokio::test]
+    async fn inflight_write_serializes_reply_until_write_finishes_and_cancels_preparing_gates() {
+        // `cancel_preparing_writes` cancela apenas quem está em `Preparing`, nunca `Dispatching`.
+        let prep = InflightWrite::new(WriteGate::Preparing);
+        let disp = InflightWrite::new(WriteGate::Preparing);
+        assert!(gate_dispatch(&disp.gate));
+        let map = BTreeMap::from([("w-prep".to_owned(), prep.clone()), ("w-disp".to_owned(), disp.clone())]);
+        cancel_preparing_writes(&map);
+        assert!(!gate_dispatch(&prep.gate), "Preparing precisa ter sido cancelado");
+
+        // Um waiter de `Reply` só acorda depois de `finish(true)` e recebe `persisted == true`.
+        let waiter_disp = disp.clone();
+        let handle = tokio::spawn(async move { waiter_disp.wait_done().await });
+        tokio::task::yield_now().await;
+        assert!(!handle.is_finished(), "wait_done não pode retornar antes de Write concluir");
+        disp.finish(true);
+        assert!(handle.await.unwrap(), "wait_done deve propagar persisted=true");
+
+        // Cancelado finaliza com `persisted == false`.
+        prep.finish(false);
+        assert!(!prep.wait_done().await);
+    }
+
+    #[test]
+    fn cancelled_and_timed_out_roots_do_not_block_drain_or_hold_confirm_poll() {
+        let make = |kind: OperationKind, preparing: bool, steered_inline: bool, cancelled: bool, timed_out: bool| Pending {
+            from_queue: false,
+            defer_for_batch: false,
+            native_dispatched: false,
+            steered_inline,
+            command: RuntimeCommand { operation_id: "op".into(), kind, payload: json!({}) },
+            original: json!({}),
+            responses: Vec::new(),
+            result: None,
+            preparing,
+            cancelled,
+            error: None,
+            deadline: 0.0,
+            timed_out,
+            ready_to_run: false,
+            arrival: 1,
+        };
+
+        // Raiz ativa de `steered_inline` segura drain e poll de confirmação.
+        let active = BTreeMap::from([("a".into(), make(OperationKind::Input, false, true, false, false))]);
+        assert!(drain_blocked_by_roots(&active));
+        assert!(has_inflight_dispatch(&active, false, false));
+
+        // Raiz cancelada (`sid_transition`/`Interrupt`) ou expirada (30 s) NÃO segura drain nem poll.
+        let cancelled = BTreeMap::from([
+            ("c1".into(), make(OperationKind::Input, false, true, true, false)),
+            ("c2".into(), make(OperationKind::Input, true, false, true, false)),
+            ("t1".into(), make(OperationKind::Steer, false, true, false, true)),
+        ]);
+        assert!(!drain_blocked_by_roots(&cancelled));
+        assert!(!has_inflight_dispatch(&cancelled, false, false));
     }
 
     #[tokio::test]

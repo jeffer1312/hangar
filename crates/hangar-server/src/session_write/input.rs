@@ -72,7 +72,10 @@ pub fn classify(p: &Params, sent: &Result<RuntimeReply, RuntimeError>) -> (Sent,
     let proved_later = unknown && queued && p.terminal;
     let transport_lost = unknown && queued && reply.payload["transport_lost"] == true;
     let write_unknown = unknown && queued && reply.payload["write_outcome"] == "unknown";
-    if proved_later || transport_lost || write_unknown {
+    // Orientação inline (`steer_attempted`) já gravou a entrada na fila: `Unknown` sem `transport_lost`
+    // (ex.: timeout de 30 s ou queda RPC no Codex) reconcilia sem devolver 400 nem disparar `SteerQueue`.
+    let steer_unknown = unknown && queued && reply.payload["steer_attempted"] == true;
+    if proved_later || transport_lost || write_unknown || steer_unknown {
         let fallback = if proved_later {
             "terminal_delivery_unknown"
         } else if transport_lost {
@@ -1634,6 +1637,15 @@ mod broadcast_tests {
             assert_eq!((status, body), (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
             assert_eq!(diary, Some(("runtime.send_uncertain", "headless_delivery_unknown".into())));
         }
+
+        // `steer_attempted: true` com `Unknown` sem `transport_lost`/`write_outcome` (ex.: prazo 30 s ou
+        // queda RPC no Codex durante inline steer) mantém 200 incerto sem 400 e sem `SteerQueue`.
+        let p = params("oi", true);
+        let (sent, diary) = classify(&p, &reply(json!({"error": "operação sem resposta", "steer_attempted": true})));
+        assert!(!wants_steer_queue(&p, &sent), "inline steer Unknown não pode disparar SteerQueue");
+        let (status, body) = input_answer(&sent, false);
+        assert_eq!((status, body), (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
+        assert_eq!(diary, Some(("runtime.send_uncertain", "headless_delivery_unknown".into())));
 
         // Comando de barra (sem linha na fila) com write_outcome=unknown ou transport_lost continua sendo falha 400.
         for payload in [json!({"write_outcome": "unknown"}), json!({"transport_lost": true})] {

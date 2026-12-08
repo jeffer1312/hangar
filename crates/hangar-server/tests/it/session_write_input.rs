@@ -151,12 +151,13 @@ pub(crate) async fn open_sick_terminal(registry: &RuntimeRegistry, dir: &Path, n
         mux_argv: vec!["/does-not-exist/hangar-test-tmux".into()], windows: false, clipboard_lock_path: None };
     let transcript = dir.join(format!("{name}.jsonl"));
     std::fs::write(&transcript, "").unwrap();
+    let mut events = registry.subscribe();
     registry.open_terminal(TerminalTarget { key: format!("k-{name}"), generation: 1, name: name.into(), binding,
         lease_path: dir.join(format!("{name}.lease")), state_path, projection_dir, transcript, created: 0.0, plugin_key: None,
         metadata: hangar_server::terminal_facts::TerminalMetadata { config_dir:dir.into(),agent_pid:std::process::id(),agent_birth:hangar_server::terminal_facts::agent_birth(std::process::id()).unwrap(),legacy_import_after:None,fingerprint:"fixture".into(),origin:"uds:fixture".into() } }).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while registry.writable(name).await.unwrap().healthy {
-            tokio::task::yield_now().await;
+            let _ = events.recv().await;
         }
     }).await.expect("a entrada de terminal não ficou doente");
 }
@@ -223,6 +224,7 @@ async fn headless_native_message_goes_to_the_claude_socket_without_python() {
         binding: CanoBinding { pid: 42, escuta: cano("not_written").await, token: "secret-test".into(), versao: 2 },
         lease_path: dir.path().join("s.lock"), state_path: dir.path().join("s.queue-state.json"),
         projection_dir: dir.path().join("s-projection"), transcript: dir.path().join("s.jsonl"), created: 0.0 }).await.unwrap();
+    let handle = registry.handle("k-s", 1).await.unwrap();
     let (python, server) = serve(registry, Duration::from_secs(5)).await;
     let (status, body) = post(server, "s", "input", r#"{"text":"[de: par] oi"}"#).await;
     assert_eq!((status, body["native"].as_bool()), (200, Some(true)), "{body}");
@@ -240,11 +242,13 @@ async fn headless_native_message_goes_to_the_claude_socket_without_python() {
     stream.shutdown().await.unwrap();
     let state = dir.path().join("s.queue-state.json");
     let settled = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut sync_n = 0u64;
         loop {
             let loaded = hangar_server::runtime::queue::load_state(&state).ok().flatten();
             if loaded.as_ref().is_some_and(|state| state.operations.values()
                 .any(|op| op.status == hangar_server::runtime::queue::Status::Rejected && op.result["payload"]["native_status"] == "refused")) { return; }
-            tokio::task::yield_now().await;
+            sync_n += 1;
+            let _ = handle.queue(format!("native-receipt-sync-{sync_n}"), Action::Load).await;
         }
     }).await;
     if settled.is_err() {
@@ -468,11 +472,14 @@ async fn controllable_claude_cano(
     String,
     Arc<std::sync::Mutex<Vec<Value>>>,
     tokio::sync::mpsc::UnboundedSender<Value>,
+    Arc<tokio::sync::Notify>,
 ) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let frames = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let captured = frames.clone();
+    let frame_notify = Arc::new(tokio::sync::Notify::new());
+    let notify_tx = frame_notify.clone();
     let (push_tx, mut push_rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
     tokio::spawn(async move {
         let Ok((stream, _)) = listener.accept().await else { return };
@@ -494,6 +501,7 @@ async fn controllable_claude_cano(
                     captured.lock().unwrap().push(frame);
                     let ack = json!({"type":"cano_input_ack","operation_id":envelope["operation_id"],"outcome":outcome});
                     if write.write_all(format!("{ack}\n").as_bytes()).await.is_err() { return; }
+                    notify_tx.notify_waiters();
                 }
                 Some(extra) = push_rx.recv() => {
                     let out = json!({"type":"cano_output","frame":extra.to_string()});
@@ -502,7 +510,7 @@ async fn controllable_claude_cano(
             }
         }
     });
-    (format!("tcp:{address}"), frames, push_tx)
+    (format!("tcp:{address}"), frames, push_tx, frame_notify)
 }
 
 fn sqlite_revision(dir: &Path) -> u64 {
@@ -523,7 +531,7 @@ async fn conversation_and_steer_during_turn_preserve_order_and_cut_sqlite_commit
     let dir = tempfile::tempdir().unwrap();
     let registry = registry().await;
     let outcomes = Arc::new(std::sync::Mutex::new(VecDeque::new()));
-    let (escuta, frames, push_tx) = controllable_claude_cano(outcomes).await;
+    let (escuta, frames, push_tx, _frame_notify) = controllable_claude_cano(outcomes).await;
     let state_path = dir.path().join("s.queue-state.json");
     registry.open(RuntimeTarget {
         key: "k-s".into(), generation: 1, name: "s".into(), provider: "claude".into(),
@@ -641,7 +649,7 @@ async fn conversation_not_written_during_turn_unclaims_atomically_and_drains_aft
     let registry = registry().await;
     // 1º envio ("turno-1") = written; 2º envio ("na-conversa" no turno) = not_written; 3º (drain) = written.
     let outcomes = Arc::new(std::sync::Mutex::new(VecDeque::from(["written", "not_written", "written"])));
-    let (escuta, frames, push_tx) = controllable_claude_cano(outcomes).await;
+    let (escuta, frames, push_tx, frame_notify) = controllable_claude_cano(outcomes).await;
     let state_path = dir.path().join("s.queue-state.json");
     registry.open(RuntimeTarget {
         key: "k-s".into(), generation: 1, name: "s".into(), provider: "claude".into(),
@@ -653,6 +661,7 @@ async fn conversation_not_written_during_turn_unclaims_atomically_and_drains_aft
         transcript: dir.path().join("s.jsonl"),
         created: 0.0,
     }).await.unwrap();
+    let handle = registry.handle("k-s", 1).await.unwrap();
     let (_, server) = serve(registry.clone(), Duration::from_secs(5)).await;
 
     assert_eq!(post(server, "s", "input", r#"{"text":"turno-1"}"#).await.1["delivered"], true);
@@ -666,25 +675,45 @@ async fn conversation_not_written_during_turn_unclaims_atomically_and_drains_aft
 
     let state = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap();
     let row = state.rows.iter().find(|r| r["text"] == "na-conversa").unwrap();
+    let entry_id = row["id"].as_str().unwrap().to_owned();
     assert_eq!(row["delivered"], false, "unclaim atômico precisa devolver delivered=false: {row}");
     assert!(row.get("steered").is_none_or(|v| *v != true), "não pode ficar marcada como steered: {row}");
 
+    // `NotWritten` limpou `self.gentle`: `SteerWritten` direto no motor recusa com `steer_not_pending`
+    // (sem emitir `interrupt` fantasma no cano).
+    use hangar_server::runtime::protocol::{Disposition, OperationKind, RuntimeCommand};
+    let cut = handle.command(RuntimeCommand {
+        operation_id: "cut-ghost".into(),
+        kind: OperationKind::SteerWritten,
+        payload: json!({"entry_id": entry_id}),
+    }).await.unwrap();
+    assert_eq!(cut.disposition, Disposition::Rejected);
+    assert_eq!(cut.payload["code"], "steer_not_pending");
+    assert!(
+        !frames.lock().unwrap().iter().any(|f| f["type"] == "control_request" && f["request"]["subtype"] == "interrupt"),
+        "não pode emitir interrupt fantasma para entrada not_written"
+    );
+
     // Encerra o turno 1: o drain entrega `"na-conversa"` uma única vez e escreve no cano.
+    let notified = frame_notify.notified();
     push_tx.send(json!({"type": "result", "subtype": "success", "is_error": false})).unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::pin!(notified);
         loop {
-            let state = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap();
-            let delivered = state.rows.iter().any(|r| r["text"] == "na-conversa" && r["delivered"] == true);
             let sent_count = frames.lock().unwrap().iter()
                 .filter(|f| f["type"] == "user" && f["message"]["content"][0]["text"] == "na-conversa")
                 .count();
-            if delivered && sent_count == 2 {
+            if sent_count == 2 {
                 break;
             }
-            tokio::task::yield_now().await;
+            notified.as_mut().await;
+            notified.set(frame_notify.notified());
         }
     }).await.expect("drain deve entregar a mensagem devolvida à fila ao fim do turno");
 
+    let _ = handle.queue("sync-after-drain".into(), Action::Load).await.unwrap();
+    let state = hangar_server::runtime::queue::load_state(&state_path).unwrap().unwrap();
+    assert!(state.rows.iter().any(|r| r["text"] == "na-conversa" && r["delivered"] == true));
     let sent_count = frames.lock().unwrap().iter()
         .filter(|f| f["type"] == "user" && f["message"]["content"][0]["text"] == "na-conversa")
         .count();
@@ -700,7 +729,7 @@ async fn conversation_with_open_permission_stays_queued_without_second_roundtrip
     let dir = tempfile::tempdir().unwrap();
     let registry = registry().await;
     let outcomes = Arc::new(std::sync::Mutex::new(VecDeque::from(["written"])));
-    let (escuta, frames, push_tx) = controllable_claude_cano(outcomes).await;
+    let (escuta, frames, push_tx, _frame_notify) = controllable_claude_cano(outcomes).await;
     let state_path = dir.path().join("s.queue-state.json");
     registry.open(RuntimeTarget {
         key: "k-s".into(), generation: 1, name: "s".into(), provider: "claude".into(),
@@ -715,18 +744,16 @@ async fn conversation_with_open_permission_stays_queued_without_second_roundtrip
     let (_, server) = serve(registry.clone(), Duration::from_secs(5)).await;
 
     assert_eq!(post(server, "s", "input", r#"{"text":"turno-1"}"#).await.1["delivered"], true);
+    let handle = registry.handle("k-s", 1).await.unwrap();
+    let mut events = handle.subscribe();
     push_tx.send(json!({
         "type": "control_request",
         "request_id": "perm-1",
         "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "ls"}}
     })).unwrap();
-    let handle = registry.handle("k-s", 1).await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if !handle.view().await.unwrap()["pending"].as_array().is_none_or(Vec::is_empty) {
-                break;
-            }
-            tokio::task::yield_now().await;
+        while handle.view().await.unwrap()["pending"].as_array().is_none_or(Vec::is_empty) {
+            let _ = events.recv().await;
         }
     }).await.expect("permissão deve ficar aberta na vista");
 
