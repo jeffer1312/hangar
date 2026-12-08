@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::stop_intent::RestartIntent;
-use super::{Restarter, StepRunner};
+use super::{Restarter, StepRun, StepRunner};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Topology {
@@ -73,9 +73,7 @@ impl SystemRestarter {
             // aconteceu): derruba os processos das tarefas e as sobe de novo, sem o instalador. O
             // checkout pode trazer um script anterior ao servidor de pé, que não o reconheceria.
             Topology::Windows => {
-                let current = crate::install_root::current(&self.home);
-                let root = std::fs::canonicalize(&current).map(crate::list::links::without_verbatim)
-                    .map_err(|e| format!("{} ilegível: {e}", current.display()))?;
+                let root = self.current_root()?;
                 let helper = scripts.unwrap_or(root.as_path()).join("scripts").join("windows-tasks.ps1");
                 // O PowerShell fecha a string em qualquer aspa simples tipográfica também.
                 let quote = |p: &Path| p.display().to_string().chars()
@@ -84,6 +82,13 @@ impl SystemRestarter {
                     quote(&helper), quote(&root), self.port, front_port(&self.home, &root)?)))
             }
         }))
+    }
+
+    /// A pasta para onde o `current` aponta, sem o prefixo `\\?\`.
+    fn current_root(&self) -> Result<PathBuf, String> {
+        let current = crate::install_root::current(&self.home);
+        std::fs::canonicalize(&current).map(crate::list::links::without_verbatim)
+            .map_err(|e| format!("{} ilegível: {e}", current.display()))
     }
 }
 
@@ -128,13 +133,25 @@ impl SystemRestarter {
         let mut attempts = task_attempts(&run.output);
         // Preso depois de o backend subir (o resto do script, o PowerShell saindo): desfazer derrubaria
         // uma versão de pé. Quem decide é a espera da saúde da versão nova.
-        let stuck_up = run.code.is_none() && run.output.lines().any(backend_up);
+        let stuck_up = run.code.is_none()
+            && run.output.lines().any(|line| line.trim().strip_prefix("hangar-tarefa: hangar-backend ").is_some_and(backend_up));
         if stuck_up {
             attempts.push(serde_json::json!({
                 "evento": "rust.update_restart_stuck",
                 "nivel": "aviso",
                 "detalhe": format!("o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide: {}", tail(&run.output)),
             }));
+            // O script pode ter morrido entre parar e subir o front; com ele de pé, o IgnoreNew descarta.
+            if self.current_root().and_then(|root| front_port(&self.home, &root)).is_ok_and(|port| port > 0) {
+                let (runner, home) = (self.runner.clone(), self.home.clone());
+                let front = tokio::task::spawn_blocking(move || runner.run("schtasks /Run /TN hangar-frontend", &home)).await
+                    .unwrap_or_else(|e| StepRun { code: None, output: e.to_string() });
+                attempts.push(serde_json::json!({
+                    "evento": "rust.update_restart_front",
+                    "nivel": if front.code == Some(0) { "ok" } else { "aviso" },
+                    "detalhe": format!("hangar-frontend religada: {:?} {}", front.code, tail(&front.output)),
+                }));
+            }
         }
         if !attempts.is_empty() {
             let _ = crate::diag::record(self.diary_dir.clone(), attempts, "início da tarefa").await;
@@ -304,23 +321,36 @@ mod tests {
     }
 
     /// O script ficou preso depois de o backend subir: o prazo estourado não desfaz a versão nova, a saúde
-    /// dela decide. Sem o backend de pé, o prazo estourado continua falha.
+    /// dela decide, e a tarefa do front, que o script pode ter deixado parada, é religada. Sem o backend de
+    /// pé, o prazo estourado continua falha.
     #[tokio::test]
     async fn update_windows_restart_past_the_deadline_with_the_backend_up_leaves_it_to_the_health() {
         let (dir, _root) = windows_home("0.1.0.11");
         let diary = dir.path().join("diario");
         let up = "hangar-tarefa: hangar-backend tentativa=1 porta=sim estado=Running ms=1754\n";
-        let mut stuck = restarter(Topology::Windows, script(move |_| StepRun { code: None, output: up.into() }), dir.path());
-        stuck.diary_dir = Some(diary.clone());
-        stuck.restart(why()).await.unwrap();
+        let stuck = move |c: &str| if c.starts_with("schtasks") { code(0, "") } else { StepRun { code: None, output: up.into() } };
+        let runner = script(stuck);
+        let mut restarter = restarter(Topology::Windows, runner.clone(), dir.path());
+        restarter.diary_dir = Some(diary.clone());
+        restarter.restart(why()).await.unwrap();
         let lines: String = std::fs::read_dir(&diary).unwrap().flatten().map(|e| std::fs::read_to_string(e.path()).unwrap()).collect();
         assert!(lines.contains("rust.update_restart_stuck"), "{lines}");
+        assert_eq!(runner.ran.lock().unwrap().last().map(String::as_str), Some("schtasks /Run /TN hangar-frontend"));
 
-        let down = "hangar-tarefa: hangar-backend tentativa=3 porta=nao estado=Ready ms=20000\n";
-        let error = restarter(Topology::Windows, script(move |_| StepRun { code: None, output: down.into() }), dir.path())
-            .restart(why()).await.unwrap_err();
-        assert!(error.contains("saiu com None"), "{error}");
+        std::fs::write(dir.path().join(".hangar/config/.env"), "CP_AUTH_TOKEN=x\n").unwrap();
+        let runner = script(stuck);
+        restarter_for(dir.path(), runner.clone()).restart(why()).await.unwrap();
+        assert_eq!(runner.ran.lock().unwrap().len(), 1, "sem a tarefa do front nada mais roda");
+
+        for output in ["hangar-tarefa: hangar-backend tentativa=3 porta=nao estado=Ready ms=20000\n",
+                       "hangar-tarefa: hangar-frontend tentativa=1 porta=sim estado=Running ms=900\n"] {
+            let error = restarter_for(dir.path(), script(move |_| StepRun { code: None, output: output.into() }))
+                .restart(why()).await.unwrap_err();
+            assert!(error.contains("saiu com None"), "{output}: {error}");
+        }
     }
+
+    fn restarter_for(home: &Path, runner: Arc<Script>) -> SystemRestarter { restarter(Topology::Windows, runner, home) }
 
     #[tokio::test]
     async fn update_windows_restart_reads_the_front_port_like_the_env_and_refuses_a_bad_one() {

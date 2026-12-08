@@ -403,7 +403,9 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   O `windows-tasks.ps1` pode não terminar mesmo com a linha `hangar-tarefa: hangar-backend … porta=sim`
   (WMI lento no resto do script ou na saída do PowerShell). Estourado o `STEP_TIMEOUT` com essa linha, o
   reinício conta como feito, o diário ganha `rust.update_restart_stuck` e a prova de vida decide;
-  sem ela, segue falha. O `taskkill /T` do prazo estourado tem 30 s, pelo mesmo WMI. Origem: relatório
+  sem ela, segue falha; com a tarefa do front, ela é religada (`schtasks /Run`), porque o script pode ter
+  morrido entre parar e subir o front. O `taskkill /T` do prazo estourado continua sem prazo: com ele
+  cortado, o PowerShell preso seguiria dono do mutex e a volta seria recusada. Origem: relatório
   `hfzeswsq` (08/12/2026), servidor novo de pé por 16 min e desfeito pela volta.
 - **A atualização automática espera a máquina parar** (`update/periodic.rs`, `busy_now`): sessão
   trabalhando, fila com mensagem esperando ou entrega sem prova adiam o tique, que reconfere a cada
