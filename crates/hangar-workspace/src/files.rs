@@ -274,7 +274,7 @@ pub fn directory_state(cwd: &Path) -> Result<DirectoryState> {
     let mut nums = HashMap::new();
     let (in_repo, prefix) = repo_prefix(cwd)?;
     if in_repo {
-        for item in git::changed(cwd)
+        for item in git::changed_strict(cwd)
             .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?
             .as_array()
             .unwrap()

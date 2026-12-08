@@ -1065,10 +1065,20 @@ fn status_porcelain(cwd: &Path) -> Result<Vec<(String, String, Option<String>)>>
 }
 
 pub fn changed(cwd: &Path) -> Result<Value> {
+    changed_with(cwd, false)
+}
+
+/// Como `changed`, mas a falha do `diff --numstat` vira erro em vez de lista sem contagem; repositório
+/// ainda sem commit não tem HEAD para comparar e segue sem contagem.
+pub fn changed_strict(cwd: &Path) -> Result<Value> {
+    changed_with(cwd, true)
+}
+
+fn changed_with(cwd: &Path, strict: bool) -> Result<Value> {
     let entries = status_porcelain(cwd)?;
     let has_tracked = entries.iter().any(|(code, _, _)| code != "??");
     let nums = if has_tracked {
-        command(
+        let out = command(
             cwd,
             &[
                 "-c",
@@ -1080,11 +1090,19 @@ pub fn changed(cwd: &Path) -> Result<Value> {
                 "--no-renames",
                 "HEAD",
             ],
-        )
-        .ok()
-        .filter(|o| o.code == 0)
-        .map(|o| numstat(&o.stdout))
-        .unwrap_or_default()
+        );
+        match out {
+            Ok(o) if o.code == 0 => numstat(&o.stdout),
+            _ if !strict => HashMap::new(),
+            Err(e) => return Err(e),
+            Ok(o) => {
+                let head = command(cwd, &["rev-parse", "--verify", "-q", "HEAD"])?;
+                if head.code != 1 || !head.stderr.trim().is_empty() {
+                    return Err(error(500, scrub(&o.reason("git diff falhou"))));
+                }
+                HashMap::new()
+            }
+        }
     } else {
         HashMap::new()
     };
