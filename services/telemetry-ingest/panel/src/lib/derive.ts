@@ -201,7 +201,8 @@ export function derive(data: Summary) {
     // A mesma conta no cartão da Visão geral, no título de Problemas e na aba: as falhas com detalhe; receptor antigo fica com os contadores.
     // Receptor antigo sem o total: com a lista cortada, a soma dela ficaria abaixo do real, então vale a conta dos contadores.
     failCount: !data.records.length ? failTotal : data.records_count_total ?? (cut ? failTotal : data.records.reduce((s, r) => s + r.count, 0)),
-    failCountDaily: data.records.length && (data.records_count_total != null || !cut) ? recordsDaily : perDay(isFailure),
+    // A série das falhas da lista só vale inteira; cortada, a minilinha segue os contadores, que contam tudo.
+    failCountDaily: data.records.length && !cut ? recordsDaily : perDay(isFailure),
     failKinds: data.records.length ? (data.records_total ?? data.records.length) : failures.length,
     turnModels: turnModels(data.by_dims), outcomes: outcomes(data.by_dims), tokens: tokens(data.by_dims),
   };

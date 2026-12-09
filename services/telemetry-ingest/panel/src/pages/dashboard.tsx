@@ -231,11 +231,12 @@ export function Dashboard({ email }: { email: string }) {
   useEffect(() => { if (shown !== tab) setTab(shown); }, [shown, tab]);
   // Setas, Home e End andam entre as abas, como num grupo de abas do sistema.
   const arrows = (e: ReactKeyboardEvent<HTMLElement>) => {
-    const keys = ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"];
-    if (!keys.includes(e.key)) return;
+    const vertical = e.currentTarget.getAttribute("aria-orientation") === "vertical";
+    const [prev, nextKey] = vertical ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+    if (![prev, nextKey, "Home", "End"].includes(e.key)) return;
     e.preventDefault();
     const i = nav.findIndex(t => t.id === shown), n = nav.length;
-    const next = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + n) % n;
+    const next = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (i + (e.key === nextKey ? 1 : -1) + n) % n;
     const list = e.currentTarget;
     pick(nav[next].id);
     requestAnimationFrame(() => list.querySelector<HTMLElement>('[data-tab="' + nav[next].id + '"]')?.focus());
