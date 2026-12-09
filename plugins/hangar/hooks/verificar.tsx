@@ -160,10 +160,15 @@ function runVerdict(run: VerificarRun): { text: string; tone: "ok" | "bad" | "di
   return run.rc === 0 ? { text: "ok", tone: "ok" } : { text: "FALHOU", tone: "bad" };
 }
 
+function stepTime(s: VerificarStep, now: number): string {
+  if (s.state === "rodando") return formatDuration(now - (s.startedAt ?? now));
+  if (s.state === "ok" || s.state === "falhou") return formatDuration((s.seconds ?? 0) * 1000);
+  return "";
+}
+
 function stepLabel(s: VerificarStep, now: number): string {
-  if (s.state === "rodando") return `${s.name} ${formatDuration(now - (s.startedAt ?? now))}`;
-  if (s.state === "ok" || s.state === "falhou") return `${s.name} ${formatDuration((s.seconds ?? 0) * 1000)}`;
-  return s.name;
+  const time = stepTime(s, now);
+  return time ? `${s.name} ${time}` : s.name;
 }
 
 /** Marcador oculto do contrato de listas de passos: o app troca o bloco que o contém pelos cartões nativos. */
@@ -176,20 +181,20 @@ const STEP_STATUS: Record<VerificarStep["state"], string> = {
   falhou: "failed",
 };
 
-/** Uma lista por rodada do verificar-local, com as etapas como passos; o terminal não muda. */
-function tasksContract(runs: readonly VerificarRun[], now: number): string {
-  const lists = runs.map((run) => {
-    const verdict = runVerdict(run);
-    const status = run.isAlive ? (run.isQueued ? "waiting" : "in_progress") : verdict.tone === "ok" ? "completed" : "error";
+/** Uma lista por rodada viva do verificar-local, com as etapas como passos; o terminal não muda. */
+function tasksContract(alive: readonly VerificarRun[], now: number): string {
+  const lists = alive.map((run) => {
+    const steps = run.steps.map((s) => {
+      const time = stepTime(s, now);
+      return { id: `${s.so}-${s.name}`, title: `${s.so}/${s.name}`, status: STEP_STATUS[s.state], ...(time ? { description: time } : {}) };
+    });
     return {
       id: `verificar-${run.id}`,
       title: `verificar ${run.sha}`,
-      status,
-      note: run.isAlive ? `${verdict.text} · ${formatDuration(now - run.startedAt)}` : verdict.text,
-      steps: run.steps.map((s) => {
-        const time = stepLabel(s, now).slice(s.name.length).trim();
-        return { id: `${s.so}-${s.name}`, title: `${s.so}/${s.name}`, status: STEP_STATUS[s.state], ...(time ? { description: time } : {}) };
-      }),
+      status: run.isQueued ? "waiting" : "in_progress",
+      note: `${runVerdict(run).text} · ${formatDuration(now - run.startedAt)}`,
+      // Lista sem passo o app descarta, e a rodada sumiria junto com o bloco trocado.
+      steps: steps.length ? steps : [{ id: "espera", title: "aguardando as etapas", status: "pending" }],
     };
   });
   return JSON.stringify({ lists });
@@ -296,7 +301,7 @@ export function registerVerificar(on: On) {
     // A faixa é dividida com os outros mods: responder sem `next` os esconde.
     const below = await next(e).catch(() => null);
 
-    const rows = runs.map((run) => {
+    const row = (run: VerificarRun) => {
       const verdict = runVerdict(run);
       const byOs = ["linux", "windows"]
         .map((so) => {
@@ -329,15 +334,20 @@ export function registerVerificar(on: On) {
           </Text>
         </Box>
       );
-    });
+    };
 
-    // O `below` (os outros mods) fica fora do bloco com o marcador: o app troca o bloco inteiro pelos cartões.
+    // O app troca o bloco do marcador pelos cartões, mas só desenha cartão do que ainda anda: a rodada terminada e o
+    // `below` (os outros mods) ficam fora do bloco.
+    const alive = runs.filter((run) => run.isAlive);
     return (
       <Box flexDirection="column">
-        <Box key="verificar" flexDirection="column">
-          <Box key={`${TASKS_PREFIX}${tasksContract(runs, now)}`} display="none" />
-          {rows}
-        </Box>
+        {alive.length > 0 && (
+          <Box key="verificar" flexDirection="column">
+            <Box key={`${TASKS_PREFIX}${tasksContract(alive, now)}`} display="none" />
+            {alive.map(row)}
+          </Box>
+        )}
+        {runs.filter((run) => !run.isAlive).map(row)}
         {below}
       </Box>
     );

@@ -286,19 +286,7 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
       </Box>
     </Box>
   )
-  // Só os workflows ficam no bloco com o marcador: o app troca esse bloco pelos cartões, e o cabeçalho, o aviso e os
-  // commits anteriores seguem fora dele.
-  const marcador = atual.length
-    ? <Box key={`${PREFIXO_CONTRATO_TAREFAS}${contratoTarefas(atual, o.agora)}`} display="none" />
-    : null
-  if (o.recolhida) {
-    return (
-      <Box flexDirection="column">
-        {cabecalho}
-        {marcador ? <Box key="wfs">{marcador}</Box> : null}
-      </Box>
-    )
-  }
+  if (o.recolhida) return <Box flexDirection="column">{cabecalho}</Box>
 
   const largura = Math.max(o.colunas - 2, 1)
   const corpo: JSX.Element[] = []
@@ -314,8 +302,13 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
   // A barra fica sozinha na linha: no app a coluna é mais estreita que `colunas` e ela encolhe para caber,
   // o que empurrava para baixo o que viesse ao lado.
   const colunasBarra = Math.max(8, largura - 2)
-  const linhas: JSX.Element[] = []
+  // O app troca o bloco do marcador pelos cartões, mas só desenha cartão de lista que ainda anda: o workflow
+  // terminado fica fora do bloco, em texto, para a falha e o botão de abrir continuarem à vista.
+  const rodando = atual.filter(w => emAndamento(w.situacao))
+  const linhasRodando: JSX.Element[] = []
+  const linhasTerminados: JSX.Element[] = []
   for (const w of atual) {
+    const linhas = emAndamento(w.situacao) ? linhasRodando : linhasTerminados
     const chaveWf = chaveDe('wf', w.nome)
     const wfAberto = o.abertos.includes(chaveWf)
     linhas.push(
@@ -390,7 +383,25 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
       )
     })
   }
-  if (linhas.length) corpo.push(<Box key="wfs" flexDirection="column">{marcador}{linhas}</Box>)
+  if (rodando.length) {
+    corpo.push(
+      <Box key="wfs" flexDirection="column">
+        <Box key={`${PREFIXO_CONTRATO_TAREFAS}${contratoTarefas(rodando, o.agora)}`} display="none" />
+        {linhasRodando}
+      </Box>,
+    )
+    // O cartão não leva link: fora do terminal, os botões de abrir os runs em andamento ficam fora do bloco trocado.
+    if (o.superficie !== 'terminal') {
+      corpo.push(
+        <Box key="abrir-rodando" flexDirection="row" flexWrap="wrap" columnGap={1} width={largura}>
+          {rodando.map(w => (
+            <Button key={`abrir-cartao-${w.id}`} label={`abrir ${w.nome}`} dimColor onPress={() => acoes.abrir(w.url)} />
+          ))}
+        </Box>,
+      )
+    }
+  }
+  corpo.push(...linhasTerminados)
   if (anteriores.length) {
     const r = rotulosAnteriores(anteriores)
     corpo.push(

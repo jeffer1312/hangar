@@ -74,6 +74,8 @@ test("a faixa publica a rodada no hangar:tasks:v1, um passo por etapa", async ($
 test("fim 0 com passo que nem começou é rodada interrompida, não ok", async ($, on) => {
   const text = await band($, on, "100 plano abc123 linux=rust windows= vm=\n101 fim 0", false);
   expect(text).toContain("interrompida");
+  // O app só desenha cartão do que anda: a rodada terminada fica em texto, sem o marcador que a tiraria da faixa.
+  expect(text).not.toContain("hangar:tasks:v1:");
 });
 
 test("a rodada só aparece na sessão que chamou", async ($, on) => {

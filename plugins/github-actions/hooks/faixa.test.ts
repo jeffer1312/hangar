@@ -138,13 +138,18 @@ test('a faixa publica o marcador de tarefas num bloco só dos workflows, fora o 
   visitar(await ui.drawn())
   expect(anfitrioes).toHaveLength(1)
   const bloco = textos(anfitrioes[0]).join('|')
-  // O app troca o bloco inteiro pelos cartões: o PR e o "abrir PR" ficam de fora dele.
-  expect(bloco).toContain('CI')
+  // O app troca o bloco inteiro pelos cartões e só desenha cartão do que ainda roda: o PR, o workflow que já falhou
+  // e o botão de abrir o run em andamento ficam de fora dele.
+  expect(bloco).toContain('Native')
   expect(bloco).not.toContain('PR #103')
+  expect(bloco).not.toContain('✕ passos')
+  const fora = textos(await ui.drawn()).join('|').replace(bloco, '')
+  expect(fora).toContain('✕ passos')
+  expect(fora).toContain('abrir Native')
   const marcador = (anfitrioes[0]?.children ?? []).find(f => (f as No)?.props?.key?.startsWith(PREFIXO_CONTRATO_TAREFAS)) as No
   expect(marcador.props?.display).toBe('none')
   const { lists } = JSON.parse(marcador.props!.key!.slice(PREFIXO_CONTRATO_TAREFAS.length))
-  expect(lists.map((l: { title: string }) => l.title)).toEqual(['CI ccccccc', 'Native ccccccc'])
+  expect(lists.map((l: { title: string }) => l.title)).toEqual(['Native ccccccc'])
 })
 
 test('gh pr merge feito pela sessão passa a mostrar o build do commit de merge na base', async ($, on) => {
