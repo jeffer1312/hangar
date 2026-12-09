@@ -2436,6 +2436,22 @@ export async function getHistory(name: string, limit?: number, signal?: AbortSig
   return res.json() as Promise<ChatEvent[]>;
 }
 
+/** Os `limit` eventos logo antes do evento `before`. `null`: servidor antigo, que ignora o cursor e
+ *  devolveria a cauda (o chamador cai no histórico inteiro). `'sem-ponto'`: o evento saiu do transcript. */
+export async function getHistoryPage(
+  name: string, before: string, limit: number, signal?: AbortSignal, server?: Server,
+): Promise<ChatEvent[] | null | 'sem-ponto'> {
+  const cap = AbortSignal.timeout(45_000);
+  const q = new URLSearchParams({ before, limit: String(limit) });
+  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history?${q}`, {
+    signal: signal ? AbortSignal.any([signal, cap]) : cap,
+  }, server);
+  if (res.status === 409) return 'sem-ponto';
+  if (server) { if (!res.ok) await throwForServer(res, server); } else await ensureOk(res);
+  if (res.headers.get('x-hangar-history-page') !== 'before') return null;
+  return res.json() as Promise<ChatEvent[]>;
+}
+
 /** A cauda do histórico, mas SÓ se mudou desde a última vez.
  *
  *  `etag` é o validador que veio no `ETag` da resposta anterior (guardado junto com os eventos).

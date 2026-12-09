@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
@@ -80,6 +80,7 @@ interface Props {
   previewFull?: boolean;
   session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers'> | null;
   olderFailed: '' | 'failed' | 'unjoinable';
+  olderLoading?: boolean;
   onLoadOlder: () => void;
   pending?: PendingMsg[];
   optionsSlot?: ReactNode;
@@ -126,6 +127,7 @@ export function MessageList({
   previewFull = false,
   session,
   olderFailed,
+  olderLoading,
   onLoadOlder,
   pending = [],
   optionsSlot,
@@ -563,7 +565,12 @@ export function MessageList({
       contentContainerStyle={[styles.content, recuo > 0 && { paddingHorizontal: theme.base.space[4] + recuo }]}
       // O histórico antigo carrega pelo topo: o aviso da falha fica lá, não perto do composer.
       ListHeaderComponent={
-        olderFailed === 'failed' ? (
+        olderLoading ? (
+          <View style={styles.olderLoading}>
+            <ActivityIndicator size="small" />
+            <Text style={styles.notice}>{m.chat_carregando_historico()}</Text>
+          </View>
+        ) : olderFailed === 'failed' ? (
           <Text style={styles.gap} onPress={onLoadOlder} accessibilityRole="button">
             {m.chat_historico_antigo()}
           </Text>
@@ -695,6 +702,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.tokens.text.muted,
     textAlign: 'center',
     paddingVertical: theme.base.space[1],
+  },
+  olderLoading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.base.space[2],
+    minHeight: 44,
   },
   handoff: {
     gap: theme.base.space[1],

@@ -3,6 +3,8 @@ import type { StoreApi, UseBoundStore } from 'zustand';
 import {
   getHistory,
   getHistoryDesde,
+  getHistoryPage,
+  prependPage,
   openEventStreamForServer,
   baseOf,
   routeLabel,
@@ -124,6 +126,8 @@ export interface ChatState {
   // Carga do histórico antigo falhou ('failed' = rede/backend, tocar tenta de novo) ou veio
   // de outro transcript ('unjoinable' = sem costura, conversa truncada).
   olderFailed: '' | 'failed' | 'unjoinable';
+  // Página da parte antiga em voo: o topo da lista mostra que está carregando.
+  olderLoading: boolean;
   // O servidor recusou o stream de vez (401/404): insistir não muda a resposta, então paramos de
   // reconectar e a tela oferece tentar de novo. Sem isto o retry seguia para sempre, calado.
   sseRecusado: boolean;
@@ -213,6 +217,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     loading: true,
     error: '',
     olderFailed: '',
+    olderLoading: false,
     sseRecusado: false,
     pending: [],
     queuePanel: null,
@@ -264,6 +269,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Uma geração por carga: resposta velha nunca cai na sessão nova (padrão do Chat.svelte).
   let histGen = 0;
   let histAbort: AbortController | null = null;
+  let olderInFlight = false;
+  // Já chegou ao começo da conversa: o topo da lista não pede mais nada.
+  let olderDone = false;
+  // Leitura cortada por uma sincronia: a lista só pede de novo quando o conteúdo muda, então a sincronia retoma.
+  let olderRetry = false;
   // Índice id->posição: o SSE re-emite o transcript inteiro a cada reconexão; Map = dedup O(1)
   // em vez de findIndex O(n) por evento (O(n²) por reconexão congelava a PWA em conversa longa).
   const idIndex = new Map<string, number>();
@@ -429,6 +439,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       for (const id of merged.retired) retiredQueuedIds.add(id);
       aplicarEvents(tail.length ? merged.events : base.filter((event) => replacing || !cachedEvents.has(event)));
       baseLoaded = true;
+      olderDone = false;
       useChatStore.setState({ error: '', olderFailed: '' });
       // Histórico antigo NÃO vem automático (diferente da PWA): entra sob demanda no
       // loadOlder(), chamado pelo onStartReached da lista — menos banda em link móvel.
@@ -473,6 +484,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         // Lista trocada pela cauda: o cursor antigo reenviaria o buraco DEPOIS dela, fora de ordem.
         lastEventId = null;
         applied = null;
+        olderDone = false;
         const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
           { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
         for (const id of merged.retired) retiredQueuedIds.add(id);
@@ -495,39 +507,59 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const g = histGen;
     void load.then(() => {
       if (alive && foreground && g === histGen && !es && !replaceOnHistory && !useChatStore.getState().sseRecusado) connectSSE();
+      if (olderRetry && alive && foreground && g === histGen) { olderRetry = false; loadOlder(); }
     });
   }
 
-  let olderInFlight = false;
+  // A parte antiga sobe em páginas, como no desktop: o transcript inteiro de uma conversa longa travava o celular.
+  const OLDER_PAGE = 400;
   function loadOlder(): void {
-    if (olderInFlight || !alive || !foreground) return;
+    if (olderInFlight || olderDone || !alive || !foreground) return;
     if (useChatStore.getState().olderFailed === 'unjoinable') return;
     const target = destino();
-    if (!target) return;
+    const cursor = useChatStore.getState().events[0]?.id;
+    if (!target || !cursor) return;
     olderInFlight = true;
+    useChatStore.setState({ olderLoading: true });
     const g = histGen;
-    getHistory(name, undefined, histAbort?.signal, undefined, target)
-      .then((full) => {
-        olderInFlight = false;
+    getHistoryPage(name, cursor, OLDER_PAGE, histAbort?.signal, target)
+      .then((page) => {
         if (!alive || g !== histGen) return;
+        if (page === null || page === 'sem-ponto') return loadWholeOlder(g, target);
+        if (page.length < OLDER_PAGE) olderDone = true;
         const events = useChatStore.getState().events;
-        const merged = prependOlder(full, events);
-        if (!merged) {
-          // null tem dois motivos: "já temos desde o começo" (feliz, calado) ou sem costura
-          // (transcript trocado no meio do voo -> avisa).
-          useChatStore.setState({
-            olderFailed: hasSeam(full, events) ? '' : 'unjoinable',
-          });
-          return;
-        }
-        aplicarEvents(merged, false);
+        const merged = prependPage(page, events);
+        if (merged !== events) aplicarEvents(merged, false);
         useChatStore.setState({ olderFailed: '' });
       })
       .catch((err) => {
-        olderInFlight = false;
-        if (isAbortError(err) || !alive || g !== histGen) return;
+        if (isAbortError(err)) { if (alive) olderRetry = true; return; }
+        if (!alive || g !== histGen) return;
         useChatStore.setState({ olderFailed: 'failed' });
+      })
+      .finally(() => {
+        olderInFlight = false;
+        useChatStore.setState({ olderLoading: false });
       });
+  }
+
+  // Servidor sem o cursor (versão anterior) ou evento que saiu do transcript: o histórico inteiro, costurado pela tela.
+  function loadWholeOlder(g: number, target: Server): Promise<void> {
+    return getHistory(name, undefined, histAbort?.signal, undefined, target).then((full) => {
+      if (!alive || g !== histGen) return;
+      const events = useChatStore.getState().events;
+      const merged = prependOlder(full, events);
+      if (!merged) {
+        // null tem dois motivos: "já temos desde o começo" (feliz, calado) ou sem costura
+        // (transcript trocado no meio do voo -> avisa).
+        if (hasSeam(full, events)) olderDone = true;
+        else useChatStore.setState({ olderFailed: 'unjoinable' });
+        return;
+      }
+      olderDone = true;
+      aplicarEvents(merged, false);
+      useChatStore.setState({ olderFailed: '' });
+    });
   }
 
   function wirePosition(id: string | undefined): { stem: string; offset: number } | null {
