@@ -64,6 +64,8 @@ struct Acc {
     codex_total: Option<u64>,
     /// A conversa dona do rollout (o primeiro `session_meta`): uso de outra `thread_id` não é deste turno.
     codex_thread: Option<String>,
+    /// O `claude --resume` regrava respostas antigas no fim do arquivo: elas não são deste turno.
+    rewrite: crate::claude::RewriteFilter,
 }
 
 impl TurnTokens {
@@ -83,7 +85,7 @@ impl Acc {
     fn new(provider: Provider) -> Acc {
         Acc { provider, needles: needles(provider).iter().map(|needle| memmem::Finder::new(needle.as_bytes())).collect(),
             facts: TurnFacts::default(), by_message: HashMap::new(), codex_responses: HashMap::new(),
-            codex_counts: TurnTokens::default(), codex_total: None, codex_thread: None }
+            codex_counts: TurnTokens::default(), codex_total: None, codex_thread: None, rewrite: crate::claude::RewriteFilter::default() }
     }
 
     fn line(&mut self, value: &Value, turn: bool) {
@@ -107,6 +109,7 @@ impl Acc {
 
     fn claude(&mut self, value: &Value, turn: bool) {
         if value["isSidechain"] == true { return; }
+        if let Some(object) = value.as_object() && !self.rewrite.keep(object) { return; }
         match value["type"].as_str() {
             Some("user") => {
                 if let Some(mode) = value["permissionMode"].as_str() {
@@ -198,7 +201,8 @@ impl Acc {
                 let thread = payload["thread_id"].as_str().filter(|t| !t.is_empty());
                 if thread.is_some_and(|t| self.codex_thread.as_deref().is_some_and(|own| own != t)) { return; }
                 if let Some(usage) = payload["turn_token_usage"].as_object() {
-                    let key = payload["turn_id"].as_str().unwrap_or_default().to_owned();
+                    let key = payload["turn_id"].as_str().filter(|id| !id.is_empty()).map_or_else(
+                        || format!("sem-id:{}", self.by_message.len()), str::to_owned);
                     self.by_message.insert(key, codex_usage(usage));
                 } else if let Some(usage) = payload["usage"].as_object() {
                     // Versão do Codex sem o total do turno grava só o uso de cada resposta.
@@ -217,8 +221,13 @@ impl Acc {
         match value["type"].as_str() {
             Some("permission.set_mode") => self.facts.permission = value["mode"].as_str().map(str::to_owned),
             Some("profile.bind" | "config.update") => {
-                self.set_model(value["modelAlias"].as_str());
-                if value.get("thinkingEffort").is_some() { self.facts.effort = value["thinkingEffort"].as_str().filter(|e| !e.is_empty()).map(str::to_owned); }
+                let alias = value["modelAlias"].as_str().filter(|a| !a.is_empty());
+                // Como na barra da sessão: modelo trocado sem o campo não herda o esforço do anterior.
+                let switched = alias.is_some_and(|alias| self.facts.model.as_deref() != Some(alias));
+                if value.get("thinkingEffort").is_some() || switched {
+                    self.facts.effort = value["thinkingEffort"].as_str().filter(|e| !e.is_empty()).map(str::to_owned);
+                }
+                self.set_model(alias);
                 if let Some(profile) = value["profileName"].as_str() { self.facts.plan = Some(profile == "plan"); }
             }
             Some("usage.record") if turn => {
@@ -573,6 +582,22 @@ mod tests {
         let path = dir.path().join("t.jsonl");
         std::fs::write(&path, b"{}\n").unwrap();
         assert!(read_turn(Provider::Claude, &path, 10, None).is_err(), "arquivo trocado no meio do turno");
+    }
+
+    #[test]
+    fn claude_resume_rewrite_of_old_answers_is_not_this_turn() {
+        let at = |ts: &str, id: &str, out: u64| json!({"type": "assistant", "timestamp": ts, "message": {"id": id, "model": "claude-opus-5-5",
+            "stop_reason": "end_turn", "usage": {"input_tokens": 1, "output_tokens": out}}});
+        let before = [at("2026-12-09T12:00:00.000Z", "m-recente", 1)];
+        let during = [at("2026-12-01T08:00:00.000Z", "m-antiga", 50_000), at("2026-12-09T12:00:30.000Z", "m-nova", 7)];
+        assert_eq!(turn(Provider::Claude, &before, &during).tokens.output, Some(7));
+    }
+
+    #[test]
+    fn kimi_model_switch_without_effort_drops_the_old_effort() {
+        let before = [json!({"type": "profile.bind", "modelAlias": "kimi-code/k3", "thinkingEffort": "max"}),
+            json!({"type": "config.update", "modelAlias": "kimi-code/kimi-for-coding"})];
+        assert_eq!(turn(Provider::Kimi, &before, &[json!({"type": "turn.ended", "reason": "completed"})]).effort, None);
     }
 
     #[test]

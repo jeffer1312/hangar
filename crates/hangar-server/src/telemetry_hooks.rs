@@ -88,6 +88,8 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
         let end = if counting { transcript_len(&list, &event.sid) } else { None };
         let Some(period) = telemetry.collection() else { continue };
         let Some(mut row) = session_of_conversation(&list, &event.sid) else { continue };
+        // A lista ainda não conhecia a conversa nova no começo do turno: o arquivo nascido nele é todo do turno.
+        let offset = turn.offset.or_else(|| row.jsonl.as_deref().filter(|_| counting).and_then(|jsonl| born_after(jsonl, turn.started)));
         let life = epoch_now() - uptime().as_secs_f64();
         if !turn_counts(turn.started, turn.ended, epoch_now(), period.since.timestamp() as f64, life) || !speed_knows(&row.name) { continue; }
         let Ok(took) = Duration::try_from_secs_f64(turn.ended - turn.started) else { continue };
@@ -101,7 +103,9 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
             static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
             let _permit = READS.acquire().await.ok();
             // Sem o fim medido, a leitura poderia somar a mensagem seguinte da fila ao turno que acabou.
-            let facts = match (turn.offset, end, row.jsonl.take(), row.transcript) {
+            let facts = match (offset, end, row.jsonl.take(), row.transcript) {
+                // Arquivo ainda vazio ou inexistente: o agente não gravou nada neste turno, e não é falha.
+                (Some(_), Some(0), _, _) => None,
                 (Some(offset), Some(end), Some(path), Some(provider)) => match tokio::task::spawn_blocking(move ||
                     hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset, Some(end))).await {
                     Ok(Ok(facts)) => Some(facts),
@@ -116,6 +120,13 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
             for dims in tokens { telemetry.count_in(epoch, Event::TurnTokens, dims, 1); }
         });
     }
+}
+
+/// O transcript nasceu depois de `started` (hora de parede): o turno começa no byte zero. Sistema de arquivos sem
+/// data de criação fica sem resposta.
+fn born_after(jsonl: &str, started: f64) -> Option<u64> {
+    let born = std::fs::metadata(jsonl).ok()?.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    (born >= started - 1.0).then_some(0)
 }
 
 /// Onde o transcript da conversa termina agora: o turno que começa é o que vier depois.

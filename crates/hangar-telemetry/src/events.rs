@@ -377,7 +377,8 @@ pub fn model(value: &str, engine: bool) -> Code {
     let version = |part: &str| part.len() <= 4 && part.bytes().all(|b| b.is_ascii_digit() || b == b'.') && part.bytes().any(|b| b.is_ascii_digit());
     if let Some(at) = parts.iter().position(|p| CLAUDE_FAMILIES.contains(p)) {
         let family = parts[at];
-        let numbers: Vec<&str> = parts[at + 1..].iter().take_while(|p| version(p)).take(2).copied().collect();
+        // O OpenRouter escreve `claude-sonnet-4.5` onde a Anthropic escreve `claude-sonnet-4-5`.
+        let numbers: Vec<&str> = parts[at + 1..].iter().take_while(|p| version(p)).flat_map(|p| p.split('.')).filter(|n| !n.is_empty()).take(2).collect();
         if numbers.is_empty() { Code::known(family, MODELS) } else { version_or(format!("{family}-{}", numbers.join("-")), family) }
     } else if let Some(rest) = id.strip_prefix("gpt-") {
         if rest.starts_with("oss") {
@@ -1316,6 +1317,7 @@ mod tests {
         assert_eq!(name("claude-opus-9-9"), "opus", "versão nova sai pela família");
         assert_eq!(name("claude-opus-4-8"), "opus", "versão fora do catálogo não vira a vizinha opus-4");
         assert_eq!(name("claude-opus-5"), "opus-5");
+        assert_eq!(name("anthropic/claude-sonnet-4.5"), "sonnet-4-5", "formato do OpenRouter");
         assert_eq!(name("gpt-5.5"), "gpt-5.5");
         assert_eq!(name("gpt-5.5-codex"), "gpt-5.5", "variante nova fica com a versão");
         assert_eq!(name("gpt-6.3-sol"), "gpt", "versão nova sai pela família");
