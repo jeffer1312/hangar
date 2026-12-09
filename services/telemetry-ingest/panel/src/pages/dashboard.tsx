@@ -186,8 +186,8 @@ export function Dashboard({ email }: { email: string }) {
       const id = location.hash.slice(1);
       // Seção já na tela (mesma aba): rola agora; senão, depois que a aba dela desenhar.
       const here = id ? document.getElementById(id) : null;
+      pending.current = here ? null : id || null;
       if (here) requestAnimationFrame(() => here.scrollIntoView());
-      else if (id) pending.current = id;
       setTab(t);
     };
     window.addEventListener("hashchange", go);
