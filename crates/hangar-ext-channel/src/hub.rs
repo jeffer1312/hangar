@@ -671,6 +671,9 @@ mod tests {
     use crate::floats::ABSENCE_GRACE;
     use serde_json::json;
 
+    // O programa de reinício precisa ser absoluto na plataforma que roda o teste.
+    const PPC: &str = if cfg!(windows) { r"C:\ppc\ppc.exe" } else { "/usr/bin/ppc" };
+
     #[test]
     fn targeted_event_nobody_took_is_refused_and_not_replayed() {
         let inner = Mutex::new(HubInner::default());
@@ -1003,7 +1006,7 @@ mod tests {
             title: "PPC parado".into(),
             detail: None,
             label: Some("PPC".into()),
-            restart: vec!["/usr/bin/ppc".into(), "daemon".into(), "start".into()],
+            restart: vec![PPC.into(), "daemon".into(), "start".into()],
             restart_label: None,
         };
 
@@ -1071,7 +1074,7 @@ mod tests {
         assert_eq!(view["absent"][0]["plugin"], "ppc");
         assert_eq!(view["absent"][0]["title"], "PPC parado");
         assert_eq!(view["absent"][0]["restart"], true);
-        assert_eq!(board.begin_restart("ppc").unwrap().0, ["/usr/bin/ppc", "daemon", "start"]);
+        assert_eq!(board.begin_restart("ppc").unwrap().0, [PPC, "daemon", "start"]);
 
         // Ele volta: o aviso sai.
         let (mut ppc, ppc_task) = connect(&hub);

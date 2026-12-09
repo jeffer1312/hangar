@@ -129,6 +129,7 @@ struct Absent {
 struct Client {
     declared: Option<AbsenceNotice>,
     generation: u64,
+    online: bool,
 }
 
 #[derive(Default)]
@@ -187,16 +188,18 @@ impl FloatBoard {
         spec.auto_close_ms = spec.auto_close_ms.map(|ms| ms.clamp(MIN_AUTO_CLOSE_MS, MAX_AUTO_CLOSE_MS));
         let key = (plugin.to_owned(), spec.id.clone());
         let mut state = self.lock();
-        if state.dismissed.get(&key).is_some_and(|d| !d.still_covers(&spec)) {
-            state.dismissed.remove(&key);
-        }
+        let covered = state.dismissed.get(&key).is_some_and(|d| d.still_covers(&spec));
         // A janela que sai ao ser dispensada e volta igual fica fora: invisível, só ocuparia uma vaga do cliente. O
         // alerta recolhido que vira "tudo certo" entra, para a marca dele sair.
-        if leaves_on_dismiss(&spec) && state.dismissed.contains_key(&key) && !state.floats.contains_key(&key) {
+        if leaves_on_dismiss(&spec) && covered && !state.floats.contains_key(&key) {
             return Ok(());
         }
         if !state.floats.contains_key(&key) && state.floats.keys().filter(|(p, _)| p == plugin).count() >= MAX_FLOATS_PER_PLUGIN {
             return Err(FloatError::Invalid(format!("no máximo {MAX_FLOATS_PER_PLUGIN} janelas por cliente")));
+        }
+        // Só depois do limite: a publicação recusada não apaga o que a pessoa dispensou.
+        if !covered {
+            state.dismissed.remove(&key);
         }
         let generation = state.next_generation();
         let auto_close = spec.auto_close_ms;
@@ -234,6 +237,7 @@ impl FloatBoard {
         let client = state.clients.entry(plugin.to_owned()).or_default();
         client.declared = absence;
         client.generation = generation;
+        client.online = true;
         if state.absent.remove(plugin).is_some() {
             self.publish_view(&state);
         }
@@ -261,6 +265,7 @@ impl FloatBoard {
         let generation = state.next_generation();
         let Some(client) = state.clients.get_mut(plugin) else { return };
         client.generation = generation;
+        client.online = false;
         let declared = client.declared.is_some();
         let before = state.floats.len();
         state.floats.retain(|(p, _), _| p != plugin);
@@ -408,9 +413,9 @@ impl FloatBoard {
         self.publish_view(&state);
     }
 
-    /// `plugin` está com o aviso de ausência: não voltou ao canal.
-    pub fn is_absent(&self, plugin: &str) -> bool {
-        self.lock().absent.contains_key(plugin)
+    /// `plugin` tem ao menos uma conexão no canal agora.
+    pub fn is_connected(&self, plugin: &str) -> bool {
+        self.lock().clients.get(plugin).is_some_and(|client| client.online)
     }
 
     fn deliver(&self, plugin: &str, event: &str, payload: Value) -> bool {
@@ -585,6 +590,9 @@ pub(crate) fn validate_absence(notice: &AbsenceNotice) -> Result<(), FloatError>
 mod tests {
     use super::*;
     use crate::protocol::FloatItem;
+
+    // O programa de reinício precisa ser absoluto na plataforma que roda o teste.
+    const PPC: &str = if cfg!(windows) { r"C:\ppc\ppc.exe" } else { "/usr/bin/ppc" };
 
     fn view(board: &FloatBoard) -> Value {
         serde_json::from_str(&board.subscribe().borrow()).unwrap()
@@ -810,9 +818,35 @@ mod tests {
 
     #[test]
     fn absence_needs_an_absolute_program() {
-        assert!(validate_absence(&notice(&["/usr/bin/ppc"])).is_ok());
+        assert!(validate_absence(&notice(&[PPC])).is_ok());
         assert!(validate_absence(&notice(&[])).is_ok());
         assert!(matches!(validate_absence(&notice(&["ppc", "start"])), Err(FloatError::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn publish_refused_by_the_limit_keeps_the_dismissal() {
+        let board = FloatBoard::default();
+        let news = |body: &str| FloatSpec { id: "news".into(), kind: FloatKind::News, body: Some(body.into()), ..alert(Vec::new()) };
+        board.publish("ppc", news("a")).unwrap();
+        board.dismiss("ppc", "news").unwrap();
+        for n in 0..MAX_FLOATS_PER_PLUGIN {
+            board.publish("ppc", FloatSpec { id: format!("f{n}"), ..alert(Vec::new()) }).unwrap();
+        }
+        assert!(matches!(board.publish("ppc", news("b")), Err(FloatError::Invalid(_))));
+        board.clear("ppc", "f0");
+        board.publish("ppc", news("a")).unwrap();
+        let floats = view(&board)["floats"].clone();
+        assert!(floats.as_array().unwrap().iter().all(|f| f["id"] != "news"), "a novidade dispensada voltou: {floats}");
+    }
+
+    #[tokio::test]
+    async fn connection_state_follows_the_channel() {
+        let board = FloatBoard::default();
+        assert!(!board.is_connected("ppc"));
+        board.connected("ppc", None);
+        assert!(board.is_connected("ppc"));
+        board.disconnected("ppc");
+        assert!(!board.is_connected("ppc"));
     }
 
     #[tokio::test]

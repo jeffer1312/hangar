@@ -123,9 +123,16 @@ fn restart(board: FloatBoard, diag: DiagClient, plugin: String, argv: Vec<String
                     Ok(_) => failed("restart_command_failed", &board, &diag, &plugin),
                     // Preso com o cliente ainda fora: sai antes da próxima tentativa. Com o cliente de volta, o comando
                     // pode ser o próprio cliente, e fica (o tokio colhe a saída dele).
-                    Err(_) if board.is_absent(&plugin) => {
-                        // O comando roda no grupo próprio: o que ele abriu sai junto.
-                        if let Some(pid) = child.id() { let _ = crate::runtime::process::signal_group(pid); }
+                    Err(_) if !board.is_connected(&plugin) => {
+                        // O comando roda no grupo próprio: o que ele abriu sai junto, à força se ignorar o SIGTERM.
+                        if let Some(pid) = child.id() {
+                            let _ = crate::runtime::process::signal_group(pid);
+                            #[cfg(unix)]
+                            {
+                                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                crate::runtime::process::kill_group(pid);
+                            }
+                        }
                         let _ = child.kill().await;
                     }
                     Err(_) => {}

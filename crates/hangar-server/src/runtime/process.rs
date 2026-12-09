@@ -508,6 +508,13 @@ fn terminate_one(pid: u32) -> Result<(), ProcessError> {
 #[cfg(windows)]
 fn terminate_one(pid: u32) -> Result<(), ProcessError> { signal_group(pid) }
 
+/// SIGKILL ao grupo `group` (o pid de quem o criou), para o que ignorou o [`signal_group`].
+#[cfg(unix)]
+pub(crate) fn kill_group(group: u32) {
+    // SAFETY: sinal num grupo dado por quem chama; o grupo que já saiu só devolve ESRCH.
+    unsafe { libc::killpg(group as i32, libc::SIGKILL) };
+}
+
 /// Sinal de término ao grupo do processo (no Windows, à árvore dele).
 #[cfg(unix)]
 pub(crate) fn signal_group(pid: u32) -> Result<(), ProcessError> {
