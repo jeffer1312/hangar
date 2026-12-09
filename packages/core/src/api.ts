@@ -2453,7 +2453,12 @@ export async function getHistoryPage(
 ): Promise<ChatEvent[] | null | 'cursor-missing'> {
   const q = new URLSearchParams({ before, limit: String(limit) });
   const res = await fetchHistory(name, `?${q}`, signal, 45_000, server, { pass: 409 });
-  if (res.status === 409) return 'cursor-missing';
+  if (res.status === 409) {
+    // Só o 409 do cursor é queda para o histórico inteiro; outro conflito é erro de verdade.
+    const body = await res.clone().json().catch(() => null) as { detail?: { code?: string } } | null;
+    if (body?.detail?.code === 'history_cursor_missing') return 'cursor-missing';
+    if (server) await throwForServer(res, server); else await ensureOk(res);
+  }
   if (res.headers.get('x-hangar-history-page') !== 'before') return null;
   return res.json() as Promise<ChatEvent[]>;
 }

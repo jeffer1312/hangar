@@ -1282,7 +1282,9 @@ test('evento que saiu do transcript (409) cai no histórico inteiro', async () =
   chat.retain();
   await tick();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-    if (new URL(historyUrl(input)).searchParams.has('before')) return new Response('{}', { status: 409 });
+    if (new URL(historyUrl(input)).searchParams.has('before')) {
+      return new Response(JSON.stringify({ detail: { code: 'history_cursor_missing', params: {}, msg: 'x' } }), { status: 409 });
+    }
     return new Response(JSON.stringify([ev({ id: 't:1' }), ev({ id: 't:5' })]), { status: 200 });
   }));
 

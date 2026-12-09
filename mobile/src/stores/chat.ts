@@ -525,7 +525,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     olderAbort = abort;
     useChatStore.setState({ olderLoading: true });
     void readOlder(target, cursor, abort.signal).then((again) => {
-      if (olderAbort === abort) olderAbort = null;
+      // Cortada por `stopOlder`, que já desligou o indicador: a página nova, se houver, é dona dele.
+      if (olderAbort !== abort) return;
+      olderAbort = null;
       useChatStore.setState({ olderLoading: false });
       if (again) loadOlder();
     });
@@ -533,9 +535,17 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   // Conversa nova: a página em voo era da anterior.
   function dropOlder(): void {
-    olderAbort?.abort();
-    olderAbort = null;
+    stopOlder(false);
     olderResume = false;
+  }
+
+  // `resume`: cortada pelo fundo, a volta pede de novo.
+  function stopOlder(resume: boolean): void {
+    if (!olderAbort) return;
+    olderAbort.abort();
+    olderAbort = null;
+    olderResume = resume;
+    useChatStore.setState({ olderLoading: false });
   }
 
   // `true` = o começo da tela mudou enquanto a página vinha: pedir de novo pelo primeiro evento de agora.
@@ -1383,11 +1393,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         sseAttempt++;
         histAbort?.abort();
         histAbort = null;
-        if (olderAbort) {
-          olderAbort.abort();
-          olderAbort = null;
-          olderResume = true;
-        }
+        stopOlder(true);
         clearTimeout(retryTimer);
         es?.close();
         es = null;
