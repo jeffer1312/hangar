@@ -507,7 +507,9 @@ pub struct Engine {
     background: BackgroundExecutor,
     surface: Arc<Surface>,
     placed: Cell<Option<(Size<Pixels>, f32)>>,
-    /// Instante do último resize: distingue mudança discreta (ex.: aba alterando altura) de arrasto contínuo da janela.
+    /// Tamanho novo ainda aguardando `settle` (arrasto interrompido antes de aplicar).
+    bounds_pending: Rc<Cell<bool>>,
+    /// Instante do último resize: distingue mudança discreta de arrasto contínuo.
     last_resize: Cell<Option<std::time::Instant>>,
     /// Último `mouseMoved` coalescido e flag de envio agendado (máximo ~60 Hz no pipe CDP).
     pending_move: Rc<RefCell<Option<(f64, f64, &'static str, i32, u8)>>>,
@@ -708,7 +710,7 @@ impl Starter {
                 Engine {
                 session, publish, state, announced, target: target.to_owned(), window, decoration, executor: self.executor.clone(), background: self.background.clone(),
                 surface, dead, asleep: Rc::new(Cell::new(false)), sleep_gen: Rc::new(Cell::new(0)), waking: Rc::default(), nav_gen: Rc::new(Cell::new(0)),
-                page_scale: (!panel).then(|| browser.scale()), context, placed: Cell::new(None), last_resize: Cell::new(None),
+                page_scale: (!panel).then(|| browser.scale()), context, placed: Cell::new(None), bounds_pending: Rc::default(), last_resize: Cell::new(None),
                 pending_move: Rc::default(), move_scheduled: Rc::default(), resizes: Rc::default(), visible: Rc::default(),
                 pressed: Cell::new(false), zoom: Cell::new(1.), exceptions, downloads,
             }}),
@@ -1284,6 +1286,7 @@ impl Engine {
         let Some((size, scale)) = self.placed.get() else { return };
         let fit = self.fit(size, scale);
         fit.apply(true);
+        self.bounds_pending.set(false);
         self.settle(turn, fit, false, None);
     }
 
@@ -1291,7 +1294,8 @@ impl Engine {
     /// tamanho ou zoom anterior. Depois de assentar, se nada mudou e a página segue à vista: aplica o tamanho (`apply`,
     /// durante arrasto contínuo) e só reinicia o screencast se nenhum quadro no tamanho pedido tiver chegado.
     fn settle(&self, turn: u64, fit: Fit, apply: bool, wake: Option<Wake>) {
-        let (resizes, visible, background, surface) = (self.resizes.clone(), self.visible.clone(), self.background.clone(), self.surface.clone());
+        let (resizes, visible, background, surface, bounds_pending) =
+            (self.resizes.clone(), self.visible.clone(), self.background.clone(), self.surface.clone(), self.bounds_pending.clone());
         let current = move || resizes.get() == turn && visible.get();
         let wait = move || background.timer(Duration::from_millis(RESIZE_SETTLE_MS));
         self.executor.spawn(async move {
@@ -1299,6 +1303,7 @@ impl Engine {
                 wait().await;
                 if !current() { return; }
                 fit.apply(true);
+                bounds_pending.set(false);
             }
             wait().await;
             if let Some(wake) = wake { wake.await; }
@@ -1326,19 +1331,21 @@ impl Engine {
             let dragging = resized && !first
                 && self.last_resize.replace(Some(now)).is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(RESIZE_SETTLE_MS));
             if first {
-                // Voltou ao scroll no mesmo tamanho: só religa o screencast sem refazer bounds/metrics nem atrasar.
-                // Se voltou de `hide()` (sem textura guardada), mantém o `settle` como rede de segurança para página estática.
-                let needs_bounds = resized || prev.is_none();
+                // Só pula `bounds/metrics` se o tamanho atual já foi aplicado; volta de `hide()` mantém `settle`.
+                let needs_bounds = resized || prev.is_none() || self.bounds_pending.get();
                 fit.apply(needs_bounds);
+                if needs_bounds { self.bounds_pending.set(false); }
                 if needs_bounds || wake.is_some() || self.surface.shown_page_size().is_none() {
                     self.settle(turn, fit, false, wake);
                 }
             } else if !dragging {
                 // Mudança discreta (ex.: aba alterando a altura): aplica na hora; `settle` só reinicia se o quadro não vier.
                 fit.apply(true);
+                self.bounds_pending.set(false);
                 self.settle(turn, fit, false, wake);
             } else {
                 // Durante um arrasto contínuo o Chromium só recebe o tamanho em que ele parou.
+                self.bounds_pending.set(true);
                 self.settle(turn, fit, true, wake);
             }
         }
@@ -1366,8 +1373,7 @@ impl Engine {
     /// A textura mudou desde a última pergunta: um desenho guardado ainda mostraria a antiga.
     pub fn texture_replaced(&self) -> bool { self.surface.replaced.swap(false, Ordering::SeqCst) }
 
-    /// Página saiu da área visível ao rolar a conversa: para o screencast, mas mantém a última textura na GPU para a
-    /// volta não piscar vazio.
+    /// Para o screencast mantendo a textura na GPU para a volta não piscar vazio.
     pub fn pause(&self) {
         if self.visible.replace(false) { self.send("Page.stopScreencast", json!({})); }
         self.surface.pause();
@@ -1386,7 +1392,7 @@ impl Engine {
     /// `at` relativo à origem da página, em px lógicos. Botão esquerdo, com os modificadores do clique.
     pub fn pointer(&self, kind: Pointer, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) { self.mouse(kind, MouseButton::Left, at, clicks, modifiers) }
 
-    /// Envia imediatamente um `mouseMoved` coalescido antes de clique/soltura/roda, garantindo alvo exato.
+    /// Envia imediatamente um `mouseMoved` coalescido antes de clique, roda ou teclado.
     fn flush_move(&self) {
         if let Some((x, y, button, buttons, mods)) = self.pending_move.borrow_mut().take() {
             self.send("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y, "button": button, "buttons": buttons,
@@ -1442,10 +1448,14 @@ impl Engine {
     }
 
     pub fn key(&self, down: bool, keystroke: &Keystroke) {
+        self.flush_move();
         if let Some(event) = key_event(down, keystroke) { self.send("Input.dispatchKeyEvent", event); }
     }
 
-    pub fn insert_text(&self, text: &str) { self.send("Input.insertText", json!({"text": text})); }
+    pub fn insert_text(&self, text: &str) {
+        self.flush_move();
+        self.send("Input.insertText", json!({"text": text}));
+    }
 
     /// A página finge estar sempre focada (`setFocusEmulationEnabled`): o foco do painel não precisa ir a ela.
     pub fn focus(&self, _focused: bool) {}
@@ -2081,6 +2091,7 @@ mod tests {
             background: cx.background_executor.clone(),
             surface,
             placed: Cell::new(None),
+            bounds_pending: Rc::default(),
             last_resize: Cell::new(None),
             pending_move: Rc::default(),
             move_scheduled: Rc::default(),

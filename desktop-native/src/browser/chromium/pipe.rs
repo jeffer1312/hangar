@@ -265,8 +265,7 @@ fn settle(dest: &Path, name: &str, from: &Path, diary: fn(&str)) -> model::Downl
     }
 }
 
-/// Mantém o Chromium das páginas vivo por um intervalo curto após a última página sair, evitando cold start ao
-/// alternar entre conversas sem reter memória ociosa indefinidamente.
+/// Segura o Chromium das páginas após a última sair, evitando cold start ao trocar de conversa.
 const PAGES_IDLE_HOLD: Duration = Duration::from_secs(45);
 
 thread_local! {

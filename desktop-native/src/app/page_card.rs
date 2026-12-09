@@ -14,8 +14,7 @@ pub const LIVE_MAX: usize = 4;
 const MIN: u32 = 80;
 const MAX: u32 = 2000;
 const FALLBACK: f32 = 240.;
-/// Teto de altura do cartão na conversa: fração da coluna visível, quantizada em passos de 16 px para não
-/// redimensionar a cada variação mínima. Evita rasterizar milhares de pixels fora da tela em páginas altas.
+/// Fração da coluna visível que limita cartões vivos para não rasterizar pixels fora da tela.
 const VIEWPORT_RATIO: f32 = 0.75;
 const VIEWPORT_MIN: f32 = 360.;
 /// Moldura do site (modo URL) sem altura pedida; o servidor já manda esta, o app repete para resultado antigo.
@@ -123,11 +122,11 @@ fn natural(page: &PageRef, width: f32, reported: Option<f32>) -> f32 {
 pub fn viewport_cap(column_height: f32) -> f32 {
     if !column_height.is_finite() || column_height <= 0. { return SITE_HEIGHT as f32; }
     let raw = (column_height * VIEWPORT_RATIO).clamp(VIEWPORT_MIN, MAX as f32);
+    // Passos de 16 px evitam redimensionar o cartão a cada variação mínima da janela.
     (raw / 16.).round() * 16.
 }
 
-/// Teto de altura do cartão na conversa: páginas vivas acompanham a altura visível da coluna (com rolagem interna);
-/// cartões de imagem estática não rolam por dentro e preservam a altura natural até `MAX`.
+/// Cartões estáticos não rolam por dentro e preservam a altura natural até `MAX`.
 fn card_height_cap(live: bool, column_height: f32) -> f32 {
     if live { viewport_cap(column_height) } else { MAX as f32 }
 }
