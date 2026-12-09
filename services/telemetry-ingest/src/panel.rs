@@ -1,5 +1,5 @@
 //! Painel do dono: `/panel` é o app React (`panel/`, montado pelo Vite e embutido no executável), que
-//! pergunta a sessão em `/panel/api/me`; `/panel/data` é o resumo em JSON e `/panel/events` avisa de pacote novo.
+//! pergunta a sessão em `/panel/api/me`; `/panel/data` é o resumo em JSON, guardado pronto, e `/panel/events` avisa quando um pacote novo já está nele.
 //! `/panel/connect` repassa o retrato do Hangar Connect, à parte dos dados anônimos.
 //! Contas por convite (`accounts`); sessão num cookie `__Host-` que o JavaScript não lê.
 use std::collections::HashMap;
@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -19,7 +20,7 @@ use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::json;
 use sqlx::PgPool;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, broadcast};
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{Live, accounts, connect, store};
@@ -47,6 +48,12 @@ const ARGON_WAIT: Duration = Duration::from_secs(5);
 /// Erros seguidos que travam um e-mail, e por quanto tempo.
 const MAX_FAILURES: u32 = 10;
 const LOCK_SECS: u64 = 15 * 60;
+/// Pacotes seguidos refazem o resumo no máximo uma vez neste intervalo.
+const SUMMARY_MIN_GAP: Duration = Duration::from_secs(60);
+/// Sem pacote novo o resumo ainda envelhece: a janela do período, as "últimas 48 h" e as versões publicadas andam com o relógio.
+const SUMMARY_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+/// Os períodos do seletor do painel; outro `days` pedido à mão é montado na hora, sem ocupar memória.
+const CACHED_DAYS: [i32; 3] = [7, 30, 90];
 
 /// Freio da força bruta: poucos argon2 de cada vez e trava por e-mail depois de erros seguidos.
 /// Por IP não serve: a origem é alcançável sem a Cloudflare, e o cabeçalho de IP seria de quem manda.
@@ -76,11 +83,119 @@ impl Limiter {
     fn succeeded(&self, email: &str) { self.failures.lock().unwrap().remove(email); }
 }
 
+struct Slot {
+    body: Bytes,
+    built: tokio::time::Instant,
+    dirty: bool,
+    refreshing: bool,
+}
+
+/// O resumo pronto de cada período: montá-lo leva segundos no banco, e quem abre o painel recebe a última
+/// cópia na hora. Pacote novo marca as cópias e o refazer roda em segundo plano; o painel aberto só é avisado
+/// (`ready`) quando a cópia nova fica pronta, e então relê sem esperar.
+struct Summaries {
+    slots: Mutex<HashMap<i32, Slot>>,
+    /// Um resumo por vez: cada um ocupa uma conexão do pool por segundos, e o pool é dividido com a ingestão.
+    building: tokio::sync::Mutex<()>,
+    ready: broadcast::Sender<()>,
+}
+
+impl Summaries {
+    fn new() -> Summaries { Summaries { slots: Mutex::default(), building: tokio::sync::Mutex::new(()), ready: broadcast::channel(16).0 } }
+
+    /// A cópia guardada e se ela precisa ser refeita.
+    fn cached(&self, days: i32) -> Option<(Bytes, bool)> {
+        let slots = self.slots.lock().unwrap();
+        slots.get(&days).map(|slot| (slot.body.clone(), slot.dirty || slot.built.elapsed() >= SUMMARY_MAX_AGE))
+    }
+
+    fn mark_dirty(&self) -> Vec<i32> {
+        let mut slots = self.slots.lock().unwrap();
+        slots.values_mut().for_each(|slot| slot.dirty = true);
+        slots.keys().copied().collect()
+    }
+
+    async fn build(&self, pool: &PgPool, live: &Live, days: i32) -> Result<Bytes, sqlx::Error> {
+        let _turn = self.building.lock().await;
+        // Começa limpo: pacote que chega durante a montagem marca de novo e pede outra rodada.
+        if let Some(slot) = self.slots.lock().unwrap().get_mut(&days) {
+            slot.dirty = false;
+        }
+        let mut summary = store::summary(pool, days).await?;
+        summary["published"] = live.releases.snapshot();
+        let body = Bytes::from(serde_json::to_vec(&summary).expect("JSON montado em memória"));
+        if CACHED_DAYS.contains(&days) {
+            let mut slots = self.slots.lock().unwrap();
+            let dirty = slots.get(&days).is_some_and(|slot| slot.dirty);
+            slots.insert(days, Slot { body: body.clone(), built: tokio::time::Instant::now(), dirty, refreshing: false });
+        }
+        Ok(body)
+    }
+
+    /// Refaz em segundo plano, uma rodada por período de cada vez, respeitando o intervalo mínimo.
+    fn refresh(self: &Arc<Self>, pool: &PgPool, live: &Arc<Live>, days: i32) {
+        let wait = {
+            let mut slots = self.slots.lock().unwrap();
+            let Some(slot) = slots.get_mut(&days) else { return };
+            if slot.refreshing {
+                return;
+            }
+            slot.refreshing = true;
+            SUMMARY_MIN_GAP.saturating_sub(slot.built.elapsed())
+        };
+        let (summaries, pool, live) = (self.clone(), pool.clone(), live.clone());
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            match summaries.build(&pool, &live, days).await {
+                Ok(_) => {
+                    // Sem painel aberto não há quem ouça.
+                    let _ = summaries.ready.send(());
+                    // Pacote que chegou durante a montagem achou a rodada em curso e não pediu outra.
+                    let again = summaries.slots.lock().unwrap().get(&days).is_some_and(|slot| slot.dirty);
+                    if again {
+                        summaries.refresh(&pool, &live, days);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("telemetry-ingest: panel summary refresh: {e}");
+                    if let Some(slot) = summaries.slots.lock().unwrap().get_mut(&days) {
+                        slot.refreshing = false;
+                        slot.dirty = true;
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// Cada pacote gravado marca as cópias e pede o refazer; acaba quando o receptor fecha o canal.
+fn watch_batches(summaries: Arc<Summaries>, pool: PgPool, live: Arc<Live>) {
+    let mut batches = live.notify.subscribe();
+    tokio::spawn(async move {
+        loop {
+            match batches.recv().await {
+                Ok(()) | Err(RecvError::Lagged(_)) => {
+                    let cached = summaries.mark_dirty();
+                    // Nada guardado: a releitura já monta do banco, então o painel aberto pode reler agora.
+                    if cached.is_empty() {
+                        let _ = summaries.ready.send(());
+                    }
+                    for days in cached {
+                        summaries.refresh(&pool, &live, days);
+                    }
+                }
+                Err(RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 #[derive(Clone)]
 struct Panel {
     pool: PgPool,
     limiter: Arc<Limiter>,
     live: Arc<Live>,
+    summaries: Arc<Summaries>,
 }
 
 /// Só roda script servido por esta origem, nunca inline. O estilo inline fica: o gráfico escreve as
@@ -115,7 +230,9 @@ struct Join {
 
 pub fn router(pool: PgPool, live: Arc<Live>) -> Router {
     accounts::warm();
-    let state = Panel { pool, limiter: Arc::new(Limiter::new()), live };
+    let summaries = Arc::new(Summaries::new());
+    watch_batches(summaries.clone(), pool.clone(), live.clone());
+    let state = Panel { pool, limiter: Arc::new(Limiter::new()), live, summaries };
     let mut router = Router::new()
         .route("/", get(page))
         .route("/join", get(page))
@@ -199,10 +316,10 @@ fn root_file(name: &'static str) -> Response {
     response
 }
 
-/// Um aviso `batch` por pacote gravado; sem dado nenhum, o painel relê `/panel/data`. Acaba no desligamento ou
-/// depois de `max_life`, e o navegador reconecta conferindo a sessão de novo.
-fn batch_events(live: &Live, max_life: Duration) -> impl Stream<Item = Result<Event, Infallible>> + use<> {
-    let state = (live.notify.subscribe(), live.stop.subscribe(), tokio::time::Instant::now() + max_life);
+/// Um aviso `batch` por resumo refeito depois de pacote novo; sem dado nenhum, o painel relê `/panel/data`. Acaba no
+/// desligamento ou depois de `max_life`, e o navegador reconecta conferindo a sessão de novo.
+fn batch_events(ready: &broadcast::Sender<()>, live: &Live, max_life: Duration) -> impl Stream<Item = Result<Event, Infallible>> + use<> {
+    let state = (ready.subscribe(), live.stop.subscribe(), tokio::time::Instant::now() + max_life);
     futures_util::stream::unfold(state, |(mut batches, mut stop, end)| async move {
         let arrived = tokio::select! {
             // Atrasado também é "chegou coisa nova": um aviso basta para reler.
@@ -220,7 +337,7 @@ async fn events(State(panel): State<Panel>, headers: HeaderMap) -> Response {
         Ok(None) => return error(StatusCode::UNAUTHORIZED, "session"),
         Err(response) => return response,
     }
-    let stream = batch_events(&panel.live, EVENTS_MAX_LIFE);
+    let stream = batch_events(&panel.summaries.ready, &panel.live, EVENTS_MAX_LIFE);
     // Proxy no meio (Cloudflare, Traefik) não pode juntar os avisos esperando o corpo encher.
     let mut response = Sse::new(stream).keep_alive(KeepAlive::new().interval(EVENTS_KEEP_ALIVE).event(Event::default().event("ping"))).into_response();
     let headers = response.headers_mut();
@@ -286,13 +403,19 @@ async fn data(State(panel): State<Panel>, headers: HeaderMap, period: Result<Que
     }
     let Ok(Query(period)) = period else { return error(StatusCode::BAD_REQUEST, "query") };
     let days = period.days.unwrap_or(DEFAULT_DAYS).clamp(1, 400);
-    match store::summary(pool, days).await {
-        Ok(mut summary) => {
-            summary["published"] = panel.live.releases.snapshot();
-            ([(header::CACHE_CONTROL, "no-store")], axum::Json(summary)).into_response()
+    let body = match panel.summaries.cached(days) {
+        Some((body, stale)) => {
+            if stale {
+                panel.summaries.refresh(pool, &panel.live, days);
+            }
+            body
         }
-        Err(e) => unavailable("summary", &e),
-    }
+        None => match panel.summaries.build(pool, &panel.live, days).await {
+            Ok(body) => body,
+            Err(e) => return unavailable("summary", &e),
+        },
+    };
+    ([(header::CONTENT_TYPE, "application/json"), (header::CACHE_CONTROL, "no-store")], body).into_response()
 }
 
 async fn trail(State(panel): State<Panel>, headers: HeaderMap, query: Result<Query<TrailQuery>, QueryRejection>) -> Response {
@@ -492,16 +615,35 @@ mod tests {
     async fn each_batch_is_one_event_and_the_stream_ends_on_shutdown() {
         use futures_util::StreamExt;
         let live = Live::new();
-        let mut stream = std::pin::pin!(batch_events(&live, Duration::from_secs(60)));
-        live.notify.send(()).unwrap();
+        let summaries = Summaries::new();
+        let mut stream = std::pin::pin!(batch_events(&summaries.ready, &live, Duration::from_secs(60)));
+        summaries.ready.send(()).unwrap();
         let event = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap();
         assert!(matches!(event, Some(Ok(_))), "pacote novo vira um aviso");
         live.stop.send(true).unwrap();
         assert!(tokio::time::timeout(Duration::from_secs(5), stream.next()).await.unwrap().is_none(), "desligar encerra o canal");
 
         let fresh = Live::new();
-        let mut short = std::pin::pin!(batch_events(&fresh, Duration::ZERO));
+        let mut short = std::pin::pin!(batch_events(&summaries.ready, &fresh, Duration::ZERO));
         assert!(tokio::time::timeout(Duration::from_secs(5), short.next()).await.unwrap().is_none(), "o canal tem prazo");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_cached_summary_goes_stale_on_a_new_batch_or_with_age() {
+        let summaries = Summaries::new();
+        assert!(summaries.cached(30).is_none(), "sem cópia, o pedido monta na hora");
+        let slot = |body: &'static [u8]| Slot { body: Bytes::from_static(body), built: tokio::time::Instant::now(), dirty: false, refreshing: false };
+        summaries.slots.lock().unwrap().insert(30, slot(b"{\"days\":30}"));
+        assert_eq!(summaries.cached(30), Some((Bytes::from_static(b"{\"days\":30}"), false)));
+
+        assert_eq!(summaries.mark_dirty(), vec![30]);
+        assert_eq!(summaries.cached(30).map(|(_, stale)| stale), Some(true), "pacote novo pede refazer");
+
+        summaries.slots.lock().unwrap().insert(7, slot(b"{}"));
+        tokio::time::advance(SUMMARY_MAX_AGE - Duration::from_secs(1)).await;
+        assert_eq!(summaries.cached(7).map(|(_, stale)| stale), Some(false));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(summaries.cached(7).map(|(_, stale)| stale), Some(true), "a cópia envelhece mesmo sem pacote");
     }
 
     #[test]
