@@ -16,7 +16,7 @@ const FLOAT_BAR: f32 = 30.;
 
 pub(super) use hangar_api::ext_float::Board;
 
-/// Recuo do texto sob o título: o ícone do alerta (24) e o vão até o título.
+/// Recuo do texto sob o título: o ícone do alerta e o vão até o título.
 const ALERT_ICON: f32 = 24.;
 const ICON_GAP: f32 = 9.;
 
