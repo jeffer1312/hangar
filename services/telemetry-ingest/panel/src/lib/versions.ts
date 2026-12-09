@@ -34,6 +34,13 @@ export function standing(m: MachineLast, published: Published): Standing {
   return { kind: "behind", behind, orMore: behind === releases.length };
 }
 
+// Linha de log vista em dezenas de versões: a lista inteira espremia a mensagem até uma letra por linha.
+export function versionSpan(versions: string[]) {
+  if (versions.length <= 3) return versions.join(", ");
+  const sorted = [...versions].sort(compareVersions);
+  return versions.length + " versões, de " + sorted[0] + " a " + sorted[sorted.length - 1];
+}
+
 export type Tier = "ok" | "near" | "far" | "none";
 export const tierOf = (s: Standing): Tier => s.kind === "current" ? "ok" : s.kind === "behind" ? (s.behind <= 2 ? "near" : "far") : "none";
 
