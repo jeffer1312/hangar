@@ -79,18 +79,29 @@ fn is_shell(bin: &Path) -> bool {
     bin.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("headless-shell") || n.contains("headless_shell"))
 }
 
+/// Escala válida para `--force-device-scale-factor`, quantizada em centésimos para evitar ruído de ponto flutuante.
+pub fn valid_scale(scale: f32) -> f32 {
+    if scale.is_finite() && scale > 0. { (scale.clamp(0.5, 4.0) * 100.).round() / 100. } else { 1. }
+}
+
+fn scale_arg(scale: f32) -> String {
+    let s = valid_scale(scale);
+    if (s - s.round()).abs() < 0.005 { format!("{}", s.round() as u32) }
+    else { format!("{s:.2}").trim_end_matches('0').trim_end_matches('.').to_owned() }
+}
+
 /// `scale`: a escala de todo quadro do processo. A densidade emulada por alvo (`setDeviceMetricsOverride`) muda o
 /// `devicePixelRatio` da página, mas o screencast continua saindo nesta.
 /// `keep_background_active`: mantém timers e renderers acordados em segundo plano (necessário para o painel que o agente
 /// dirige fora da tela; dispensável nos cartões `html_render`).
-pub fn args(bin: &Path, profile: &Path, scale: u32, keep_background_active: bool) -> Vec<String> {
+pub fn args(bin: &Path, profile: &Path, scale: f32, keep_background_active: bool) -> Vec<String> {
     let mut args = vec![
         "--remote-debugging-pipe".into(),
         format!("--user-data-dir={}", profile.display()),
         "--no-first-run".into(),
         "--no-default-browser-check".into(),
-        // Escala fixa, não a do monitor: o processo nasce às vezes com a janela escondida, que ainda não sabe a escala.
-        format!("--force-device-scale-factor={scale}"),
+        // Escala fixa do processo: páginas usam a escala da janela (1:1 sem bilinear); painel fica em 1.
+        format!("--force-device-scale-factor={}", scale_arg(scale)),
         // Desativa serviços de fundo do Chrome que consomem RAM sem afetar cookies, login ou sites.
         "--disable-component-update".into(),
         "--disable-background-networking".into(),
@@ -125,7 +136,7 @@ pub struct Launched {
     pub writer: PipeWriter,
 }
 
-pub fn spawn(bin: &Path, profile: &Path, scale: u32, keep_background_active: bool) -> io::Result<Launched> {
+pub fn spawn(bin: &Path, profile: &Path, scale: f32, keep_background_active: bool) -> io::Result<Launched> {
     // O perfil guarda cookies e sessões logadas: só o dono entra.
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -198,8 +209,8 @@ mod tests {
     #[test]
     fn only_the_full_chrome_asks_for_headless() {
         let profile = Path::new("/p");
-        assert_eq!(args(Path::new("/usr/bin/google-chrome-stable"), profile, 1, true)[0], "--headless");
-        let panel = args(Path::new("/x/chrome-headless-shell"), profile, 1, true);
+        assert_eq!(args(Path::new("/usr/bin/google-chrome-stable"), profile, 1.0, true)[0], "--headless");
+        let panel = args(Path::new("/x/chrome-headless-shell"), profile, 1.0, true);
         assert!(!panel.contains(&"--headless".to_string()));
         assert!(panel.contains(&"--force-device-scale-factor=1".to_string()));
         assert!(panel.contains(&"--password-store=basic".to_string()));
@@ -213,8 +224,11 @@ mod tests {
         for flag in ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] {
             assert!(panel.iter().any(|a| a == flag), "painel mantém segundo plano ativo: {flag}");
         }
-        let pages = args(Path::new("/x/chrome-headless-shell"), profile, 2, false);
-        assert!(pages.contains(&"--force-device-scale-factor=2".to_string()));
+        let pages = args(Path::new("/x/chrome-headless-shell"), profile, 1.25, false);
+        assert!(pages.contains(&"--force-device-scale-factor=1.25".to_string()));
+        assert!(args(Path::new("/x/chrome-headless-shell"), profile, 1.5, false).contains(&"--force-device-scale-factor=1.5".to_string()));
+        assert!(args(Path::new("/x/chrome-headless-shell"), profile, f32::NAN, false).contains(&"--force-device-scale-factor=1".to_string()));
+        assert!(args(Path::new("/x/chrome-headless-shell"), profile, 8.0, false).contains(&"--force-device-scale-factor=4".to_string()));
         for flag in ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] {
             assert!(!pages.iter().any(|a| a == flag), "páginas não mantêm segundo plano ativo: {flag}");
         }
