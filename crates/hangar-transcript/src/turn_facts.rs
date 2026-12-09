@@ -63,16 +63,18 @@ pub struct TurnFacts {
     pub tokens: TurnTokens,
 }
 
-/// Lê o turno que começou no byte `start` do transcript `path` e foi até o fim do arquivo.
+/// Lê o turno que começou no byte `start` do transcript `path` e terminou em `end` (sem ele, no fim do arquivo):
+/// a mensagem seguinte da fila pode já ter começado a gravar quando a leitura roda.
 ///
 /// # Errors
 /// Arquivo ilegível, provedor sem leitor, `start` além do fim (arquivo trocado) ou turno acima de `MAX_TURN`.
-pub fn read_turn(provider: Provider, path: &Path, start: u64) -> io::Result<TurnFacts> {
+pub fn read_turn(provider: Provider, path: &Path, start: u64, end: Option<u64>) -> io::Result<TurnFacts> {
     if provider == Provider::Orq {
         return Err(io::Error::new(io::ErrorKind::Unsupported, "turn_facts_provider"));
     }
     let mut file = File::open(path)?;
     let len = file.metadata()?.len();
+    let len = end.map_or(len, |end| end.min(len));
     if start > len || len - start > MAX_TURN {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "turn_facts_range"));
     }
@@ -388,7 +390,7 @@ mod tests {
         let start = file.metadata().unwrap().len();
         for line in during { writeln!(file, "{line}").unwrap(); }
         drop(file);
-        read_turn(provider, &path, start).unwrap()
+        read_turn(provider, &path, start, None).unwrap()
     }
 
     fn claude_reply(id: &str, model: &str, usage: Value, stop: &str) -> Value {
@@ -547,6 +549,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
         std::fs::write(&path, b"{}\n").unwrap();
-        assert!(read_turn(Provider::Claude, &path, 10).is_err(), "arquivo trocado no meio do turno");
+        assert!(read_turn(Provider::Claude, &path, 10, None).is_err(), "arquivo trocado no meio do turno");
+    }
+
+    #[test]
+    fn the_next_turn_written_before_the_read_stays_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let reply = |id: &str, out: u64| json!({"type": "assistant", "message": {"id": id, "model": "claude-opus-5-5", "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": out}}}).to_string() + "\n";
+        let this = reply("m1", 5);
+        std::fs::write(&path, this.clone() + &reply("m2", 700)).unwrap();
+        let facts = read_turn(Provider::Claude, &path, 0, Some(this.len() as u64)).unwrap();
+        assert_eq!(facts.tokens.output, Some(5));
     }
 }

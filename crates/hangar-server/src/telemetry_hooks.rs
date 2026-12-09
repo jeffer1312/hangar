@@ -85,6 +85,7 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
         };
         let counting = telemetry.collection().is_some();
         let Some(turn) = clock.on(&event, || if counting { transcript_len(&list, &event.sid) } else { None }) else { continue };
+        let end = if counting { transcript_len(&list, &event.sid) } else { None };
         let Some(period) = telemetry.collection() else { continue };
         let Some(mut row) = session_of_conversation(&list, &event.sid) else { continue };
         let life = epoch_now() - uptime().as_secs_f64();
@@ -98,7 +99,7 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
         tokio::spawn(async move {
             let facts = match (turn.offset, row.jsonl.take(), row.transcript) {
                 (Some(offset), Some(path), Some(provider)) => match tokio::task::spawn_blocking(move ||
-                    hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset)).await {
+                    hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset, end)).await {
                     Ok(Ok(facts)) => Some(facts),
                     // Sem isto, a leitura quebrada sairia igual ao agente que não informa o campo.
                     Ok(Err(e)) => { tracing::warn!(code = "telemetry_turn_facts_failed", kind = ?e.kind(), "fatos do turno não lidos"); None }
@@ -181,7 +182,8 @@ fn session_of_conversation(list: &ListBridge, sid: &str) -> Option<TurnRow> {
     let (provider, surface) = crate::session_write::input::wire_session(&row.provider, !row.headless);
     Some(TurnRow { name: row.name.clone(), provider, surface, engine: row.engine.as_deref().is_some_and(|e| !e.is_empty()),
         model: row.model.clone(), effort: row.effort.clone(), tier: row.codex_service_tier.clone(), jsonl: row.jsonl.clone(),
-        transcript: hangar_transcript::Provider::parse(&row.provider) })
+        // O orquestrador não tem transcript de agente para ler.
+        transcript: hangar_transcript::Provider::parse(&row.provider).filter(|p| *p != hangar_transcript::Provider::Orq) })
 }
 
 /// O relógio e a época de consentimento em que ele começou: aceite novo zera o que ficou pendente.
