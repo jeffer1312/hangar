@@ -276,6 +276,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let olderAbort: AbortController | null = null;
   // Cortada pelo fundo: a volta retoma, porque a lista só pede o topo de novo quando o conteúdo muda.
   let olderResume = false;
+  // Eventos que vieram por página: na troca da lista pela cauda eles são passado, nunca "ao vivo".
+  const olderEvents = new Set<ChatEvent>();
   // Índice id->posição: o SSE re-emite o transcript inteiro a cada reconexão; Map = dedup O(1)
   // em vez de findIndex O(n) por evento (O(n²) por reconexão congelava a PWA em conversa longa).
   const idIndex = new Map<string, number>();
@@ -432,6 +434,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       const tail = await getHistory(name, TAIL_FIRST, signal, undefined, target);
       if (g !== histGen) return;
       replaceOnHistory = false;
+      for (const event of olderEvents) cachedEvents.add(event);
+      olderEvents.clear();
       // O SSE continua chegando durante o GET, inclusive logo após /clear ou troca de harness.
       const base = replacing
         ? useChatStore.getState().events.filter((event) => !cachedEvents.has(event))
@@ -475,9 +479,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (g !== histGen || !alive || r === 'igual') return;
       etag = r.etag;
       const atual = useChatStore.getState().events;
+      for (const event of olderEvents) cachedEvents.add(event);
       if (!r.eventos.length) {
         lastEventId = null;
         applied = null;
+        olderDone = false;
+        olderEvents.clear();
         aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
         useChatStore.setState({ olderFailed: '' });
         return;
@@ -487,6 +494,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         lastEventId = null;
         applied = null;
         olderDone = false;
+        olderEvents.clear();
         const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
           { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
         for (const id of merged.retired) retiredQueuedIds.add(id);
@@ -537,6 +545,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   function dropOlder(): void {
     stopOlder(false);
     olderResume = false;
+    olderEvents.clear();
   }
 
   // `resume`: cortada pelo fundo, a volta pede de novo.
@@ -556,11 +565,16 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (page === null || page === 'cursor-missing') { await loadWholeOlder(target, signal); return false; }
       const events = useChatStore.getState().events;
       if (events[0]?.id !== cursor) return true;
-      if (!page.length) { olderDone = true; return false; }
+      if (!page.length) {
+        olderDone = true;
+        useChatStore.setState({ olderFailed: '' });
+        return false;
+      }
       const merged = prependPage(page, events);
       // Página só com o que a tela já tem: a ordem dela diverge da do servidor, e só o histórico inteiro costura.
       if (merged === events) { await loadWholeOlder(target, signal); return false; }
       if (page.length < OLDER_PAGE) olderDone = true;
+      for (const event of merged.slice(0, merged.length - events.length)) olderEvents.add(event);
       aplicarEvents(merged, false);
       useChatStore.setState({ olderFailed: '' });
     } catch {
@@ -583,9 +597,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         return;
       }
       olderDone = true;
-      if (!merged) return;
-      aplicarEvents(merged, false);
       useChatStore.setState({ olderFailed: '' });
+      if (!merged) return;
+      for (const event of merged.slice(0, merged.length - events.length)) olderEvents.add(event);
+      aplicarEvents(merged, false);
     });
   }
 

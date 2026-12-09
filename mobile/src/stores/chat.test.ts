@@ -1341,6 +1341,54 @@ test('página que estoura o teto vira "tocar pra tentar", não espera a volta do
   expect(chat.use.getState().olderLoading).toBe(false);
 });
 
+test('página vazia depois de uma falha tira o "tocar pra tentar"', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  let fail = true;
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    if (fail) {
+      fail = false;
+      return new Response('{}', { status: 500 });
+    }
+    return pageResponse([]);
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().olderFailed).toBe('failed');
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().olderFailed).toBe('');
+});
+
+test('página que chega com a cauda em voo não fica depois dela quando a cauda troca a lista', async () => {
+  historyResponses = [[ev({ id: 'e5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  let soltarCauda: (r: Response) => void = () => {};
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    if (new URL(historyUrl(input)).searchParams.has('before')) return Promise.resolve(pageResponse([ev({ id: 'e1' })]));
+    return new Promise<Response>((resolve) => { soltarCauda = resolve; });
+  }));
+
+  chat.retry();
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['e1', 'e5']);
+
+  // A cauda nova não emenda com a tela: ela vira a lista, e a página antiga não sobra no fim.
+  soltarCauda(new Response(JSON.stringify([ev({ id: 'e9' })]), { status: 200 }));
+  await tick();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['e9']);
+});
+
 test('página só com o que a tela já tem cai no histórico inteiro', async () => {
   historyResponses = [[ev({ id: 't:5' }), ev({ id: 't:6' })]];
   const chat = chatStore('srv1', 'sess');
