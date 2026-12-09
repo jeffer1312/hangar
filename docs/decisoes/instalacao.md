@@ -382,6 +382,13 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   sistema verdes** (`server.yml` no Linux, `server-windows.yml` no Windows). O `package.yml` publica em `package-latest` (main) ou `package-<branch>`, com o
   índice `package-<canal>.json` por último; sistema não pronto fica com a entrada anterior.
   Dependência sem wheel vira wheel no CI, a partir do sdist conferido por hash.
+- **A "Mais recente" da página do repositório é a vitrine `v<versao>` do pacote.** As releases fixas
+  (`package-latest`, `native-latest`, `server-latest`, `dist-latest`) são reescritas a cada push e o
+  GitHub mostra a data da primeira publicação delas, então a página parecia parada havia meses. O job
+  `vitrine` do `package.yml`, só na main, cria a release `v<versao>` quando Linux e Windows estão na mesma
+  versão no `package-latest.json`, marcada como mais recente e com o "O que mudou" desde a vitrine anterior,
+  e apaga a anterior com a tag dela. As fixas nascem com `--latest=false`; atualização e instaladores
+  continuam lendo só elas.
 - **Extração conferida.** O extrator (`crates/hangar-package`) extrai em `versions/<versao>.tmp/`,
   confere o sha256 de cada arquivo e só então renomeia para o nome final, com novas tentativas
   enquanto o sistema diz "em uso"; pasta incompleta nunca tem o nome de versão. Manifesto acima de
