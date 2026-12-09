@@ -77,7 +77,7 @@ export function TerminalMirror({ serverId, name, aviso }: Props) {
   const press = useCallback(
     async (key: NavKey | 'C-c') => {
       if (busy) return;
-      // ↑ e Enter reenviam o histórico do terminal; Esc e Ctrl-C só interrompem e ficam livres.
+      // As teclas que mexem no que vai ao agente (↑ traz o histórico, Enter envia) passam pelo aviso; Esc e Ctrl-C só interrompem.
       if (key !== 'C-c' && key !== 'Escape' && !hasAiConsent() && !(await ensureAiConsent())) return;
       if (!server) { setLocalErr(m.servidor_nao_existe()); return; }
       setBusy(true);
