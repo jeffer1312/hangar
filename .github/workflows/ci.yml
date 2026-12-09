@@ -204,7 +204,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view dist-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create dist-latest --repo "$GITHUB_REPOSITORY" \
+            || gh release create dist-latest --repo "$GITHUB_REPOSITORY" --latest=false \
                  --title 'frontend compilado (topo da main)' \
                  --notes 'Reescrita a cada push na main. O instalador baixa daqui em vez de compilar na maquina.'
           gh release upload dist-latest frontend-dist.tar.gz frontend-dist.sha \
