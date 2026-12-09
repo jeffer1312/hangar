@@ -65,17 +65,16 @@ async fn serve(st:Arc<AppState>,peer:SocketAddr,req:Request,set:bool)->Response 
     let Some(name)=session_name(req.uri().path()).filter(|n|caller.as_ref().is_some_and(|c|c.can(n,req.method()))) else {
         return super::stranger(&st,peer,req,caller.as_ref()).await;
     };
-    // O convidado nunca põe a sessão num modo que age sem perguntar; o corpo volta intacto para o resto.
-    let req=if set && matches!(caller,Some(crate::share::caller::Caller::Guest(_))) {
-        let (parts,body)=req.into_parts();
-        let Ok(bytes)=to_bytes(body,BODY_LIMIT).await else {return super::too_large(&parts.headers)};
-        let asked=mode_body(&bytes).ok().and_then(|mode|crate::session_open::PermissionMode::claude(&mode).or_else(||crate::session_open::PermissionMode::kimi(&mode)));
-        if let Some(refused)=super::guest_mode_refusal(caller.as_ref(),asked,&parts.headers) {return refused;}
-        Request::from_parts(parts,axum::body::Body::from(bytes))
-    } else {req};
-    let Some(runtime)=st.state.runtime.get().cloned() else {return super::no_runtime(req.headers())};
+    let (parts,body)=req.into_parts();
+    // Lido uma vez; o erro dele só responde lá embaixo, na ordem de sempre.
+    let body=if set {Some(to_bytes(body,BODY_LIMIT).await.map(|bytes|mode_body(&bytes)))} else {None};
+    // O convidado nunca põe a sessão num modo que age sem perguntar.
+    let asked=body.as_ref().and_then(|read|read.as_ref().ok()?.as_deref().ok())
+        .and_then(|mode|crate::session_open::PermissionMode::claude(mode).or_else(||crate::session_open::PermissionMode::kimi(mode)));
+    if let Some(refused)=super::guest_mode_refusal(caller.as_ref(),asked,&parts.headers) {return refused;}
+    let Some(runtime)=st.state.runtime.get().cloned() else {return super::no_runtime(&parts.headers)};
     // Cópia dos cabeçalhos: o pedido não atravessa os `await` emprestado, e o futuro segue `Send`.
-    let headers=req.headers().clone();
+    let headers=parts.headers.clone();
     let reply=|status:StatusCode,body:Value|{let mut response=json_response(status,body);cors(&headers,response.headers_mut());response};
     // Ler não acorda a adormecida (o app pergunta ao passar o mouse na aba): o modo vem do spec dela.
     if !set && runtime.asleep(&name).await.is_some() {return reply_spec(&runtime,&name,reply).await;}
@@ -110,14 +109,15 @@ async fn serve(st:Arc<AppState>,peer:SocketAddr,req:Request,set:bool)->Response 
     };
     let (held,target)=target;
     let id=headers.get("x-hangar-operation-id").and_then(|v|v.to_str().ok()).filter(|id|!id.is_empty() && id.len()<=200 && id.bytes().all(|b|b.is_ascii_alphanumeric() || b"._:-".contains(&b))).map(str::to_owned).unwrap_or_else(||crate::mods::state::random_hex(16));
-    let query=req.uri().query().unwrap_or("");
+    let query=parts.uri.query().unwrap_or("");
     let probe=form_urlencoded::parse(query.as_bytes()).find(|(key,_)|key=="sondar").is_some_and(|(_,value)|matches!(value.to_ascii_lowercase().as_str(),"1"|"true"|"on"|"yes"));
-    let mode=if set {
-        match to_bytes(req.into_body(),BODY_LIMIT).await {
-            Ok(bytes)=>match mode_body(&bytes) {Ok(mode)=>Some(mode),Err(("erro_corpo_invalido",_))=>return super::invalid_body(&headers),Err((code,status))=>{let mut response=json_response(status,detail_body(code,"modo de permissão inválido",json!({})));cors(&headers,response.headers_mut());return response}},
-            Err(_)=>return super::too_large(&headers),
-        }
-    } else {None};
+    let mode=match body {
+        None=>None,
+        Some(Ok(Ok(mode)))=>Some(mode),
+        Some(Ok(Err(("erro_corpo_invalido",_))))=>return super::invalid_body(&headers),
+        Some(Ok(Err((code,status))))=>{let mut response=json_response(status,detail_body(code,"modo de permissão inválido",json!({})));cors(&headers,response.headers_mut());return response},
+        Some(Err(_))=>return super::too_large(&headers),
+    };
     // A tarefa carrega o passe só pelo comando; o freeze nunca espera o próprio pedido.
     if let Some(mode)=mode.as_deref() {
         let valid=if target.provider=="kimi" {["manual","yolo","auto"].contains(&mode)} else {mode!="yolo"};

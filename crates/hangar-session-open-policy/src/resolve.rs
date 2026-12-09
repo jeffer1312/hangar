@@ -437,25 +437,28 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     // As telas mandam o nome da pasta que elas mesmas calculam: vale o formato, não quem mandou.
     let name_auto = folder_pattern(&name, &request.cwd);
 
+    let surface = if headless { Surface::Headless } else { Surface::Terminal };
+    // O padrão da conta é do dono e costuma ser o bypass: o convidado fica no que pergunta.
+    let guest_mode = if guest { PermissionMode::guest_default(provider, surface) } else { None };
     let permission_mode = match provider {
-        AgentProvider::Claude => Some(match permission.as_deref() {
+        AgentProvider::Claude => Some(match (permission.as_deref(), guest_mode) {
             // `validate` já recusou o modo fora da lista.
-            Some(mode) => PermissionMode::claude(mode).unwrap_or(PermissionMode::BypassPermissions),
-            // O padrão da conta é do dono e costuma ser o bypass: o convidado fica no que pergunta.
-            None if guest => PermissionMode::Manual,
+            (Some(mode), _) => PermissionMode::claude(mode).unwrap_or(PermissionMode::BypassPermissions),
+            (None, Some(mode)) => mode,
             // Sem escolha nem criadora vale o modo da conta.
-            None => account_mode(config_dir.as_deref(), facts)?,
+            (None, None) => account_mode(config_dir.as_deref(), facts)?,
         }),
         // O lançador do Codex sem modo abre em Full Access (`sem_terminal.MODO_PADRAO`).
-        AgentProvider::Codex => Some(permission.as_deref().and_then(PermissionMode::codex).or(inherited_codex_mode)
-            .unwrap_or(if guest { PermissionMode::AskForApproval } else { PermissionMode::FullAccess })),
+        AgentProvider::Codex => Some(permission.as_deref().and_then(PermissionMode::codex).or(inherited_codex_mode).or(guest_mode)
+            .unwrap_or(PermissionMode::FullAccess)),
         // Sem escolha, o `agy` abre no modo padrão dele. Com terminal não há como abrir no modo que pergunta
         // (`--mode` só aceita accept-edits, auto e plan): um `manual` salvo como padrão não vale ali.
         AgentProvider::Kimi => permission.as_deref().and_then(PermissionMode::kimi),
         // O `manual` salvo que não vale com terminal cai no mesmo padrão que a tela mostra (`account_permission`).
         AgentProvider::Antigravity => permission.as_deref().and_then(PermissionMode::antigravity)
             .filter(|mode| headless || *mode != PermissionMode::Manual)
-            .or_else(|| if guest { PermissionMode::guest_default(provider, if headless { Surface::Headless } else { Surface::Terminal }) } else {
+            .or(guest_mode)
+            .or_else(|| {
                 let claude = facts.account_mode(None);
                 if let Err(reason) = &claude {
                     warnings.push(format!("não consegui ler o modo padrão do Claude ({reason}); o Antigravity abre no padrão dele"));
@@ -500,7 +503,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     let branch = request.branch.clone().or_else(|| (request.branch_from_name && request.new_branch).then(|| name.clone()));
     let spec = SessionSpec {
         version: SPEC_VERSION, key: facts.new_key(), name, cwd, provider,
-        surface: if headless { Surface::Headless } else { Surface::Terminal },
+        surface,
         account, account_source: source, model, effort: request.effort.clone(), service_tier,
         permission_mode, subagent_model: request.subagent_model.clone(), customizations: request.claude_customizations.clone(),
         jev: request.jev.unwrap_or_else(|| facts.defaults().jev),
@@ -515,7 +518,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     // Nascer já no plano sem terminal deixaria a sessão sem modo de base. O ilegível vale bypass, como o
     // `modo_da_conta` do Python: o modo pedido já está escolhido, só a volta do plano depende dele.
     let previous_non_plan = (spec.surface == Surface::Headless && spec.permission_mode == Some(PermissionMode::Plan))
-        .then(|| if guest { PermissionMode::Manual } else { account_mode(spec.account.config_dir(), facts).unwrap_or(PermissionMode::BypassPermissions) });
+        .then(|| guest_mode.unwrap_or_else(|| account_mode(spec.account.config_dir(), facts).unwrap_or(PermissionMode::BypassPermissions)));
     // Só a abertura do dono muda o provedor lembrado.
     Ok(Resolved { spec, warnings, provider_source, initial_prompt: request.initial_prompt.clone(), remember_provider: request.remember_provider && !guest,
         previous_non_plan, resume: None, fork: None, restore: false })

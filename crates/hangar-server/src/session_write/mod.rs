@@ -61,6 +61,7 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub(crate) fn headers(&self) -> &axum::http::HeaderMap { &self.parts.headers }
+    pub(crate) fn caller(&self) -> Option<&Caller> { self.parts.extensions.get() }
 }
 
 

@@ -603,7 +603,7 @@ pub async fn set_permission(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
     let (ctx, bytes) = match admit_codex_as(&st, peer, req, WriteRoute::CodexPermission).await { Ok(admitted) => admitted, Err(response) => return response };
     let Some(body) = object(&bytes, ctx.headers()).and_then(|f| strings(&f, "mode", None)) else { return invalid_body(ctx.headers()) };
     let asked = body["mode"].as_str().and_then(crate::session_open::PermissionMode::codex);
-    if let Some(refused) = super::guest_mode_refusal(ctx.parts.extensions.get::<crate::share::caller::Caller>(), asked, ctx.headers()) { return refused; }
+    if let Some(refused) = super::guest_mode_refusal(ctx.caller(), asked, ctx.headers()) { return refused; }
     if matches!(ctx.target.handle, EntryHandle::CodexTerminal { .. }) {
         let mode = body["mode"].as_str().unwrap_or_default().to_owned();
         let result = terminal_permission(&ctx, PermissionAction::Set { mode }).await;

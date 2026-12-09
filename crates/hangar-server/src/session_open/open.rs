@@ -447,10 +447,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
     -> Result<Opened, OpenError> {
     let Resolved { mut spec, mut warnings, provider_source, initial_prompt, remember_provider, previous_non_plan, resume, fork, restore } = resolved;
     // A do convidado nunca volta num modo que age sozinho, nem pelo spec gravado antes desta regra.
-    let previous_non_plan = if matches!(caller, OpenCaller::Guest { .. }) {
-        spec.keep_guest_mode();
-        previous_non_plan.map(|mode| if mode.acts_alone() { PermissionMode::Manual } else { mode })
-    } else { previous_non_plan };
+    if matches!(caller, OpenCaller::Guest { .. }) { spec.keep_guest_mode(); }
     let _claim = match adopting.as_deref_mut().and_then(|a| a.claim_for(&spec.name)) {
         Some(claim) => claim,
         None => claim_name(host, &spec.name).await?,
