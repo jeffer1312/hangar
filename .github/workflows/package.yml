@@ -293,3 +293,64 @@ jobs:
           subprocess.run(["gh", "api", "-X", "PATCH", f"repos/{repo}/git/refs/tags/{tag}", "-f",
                           f"sha={mine['commit']}", "-F", "force=true"], check=True, stdout=subprocess.DEVNULL)
           EOF
+
+  # A release que a página do repositório mostra como "Mais recente". As releases fixas são reescritas e o GitHub
+  # mostra a data da primeira publicação delas; esta nasce de novo a cada versão do pacote, com a data do dia.
+  vitrine:
+    needs: publicar
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_repository.full_name == github.repository) && (github.event.workflow_run.head_branch || github.ref_name) == 'main' }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: package-vitrine
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Criar a release da versão e apagar a anterior
+        run: |
+          set -euo pipefail
+          # O publicar regrava o índice (apaga e sobe) em outro run do mesmo commit: leitura vazia tenta de novo.
+          for try in 1 2 3 4 5; do
+            gh release download package-latest --repo "$GITHUB_REPOSITORY" -p package-latest.json -O index.json --clobber && break
+            [ "$try" -lt 5 ] || exit 1
+            sleep 5
+          done
+          # Só a versão publicada nos dois sistemas: um sistema atrasado segura a vitrine na anterior.
+          pair=$(jq -r '[.platforms."linux-x86_64", .platforms."windows-x86_64"]
+            | if all(. != null) and (map(.commit) | unique | length) == 1 then "\(.[0].version) \(.[0].commit)" else "" end' index.json)
+          if [ -z "$pair" ]; then
+            echo "::notice::Linux e Windows não estão na mesma versão em package-latest.json; a vitrine fica como está"
+            exit 0
+          fi
+          version=${pair% *}; commit=${pair#* }; tag="v$version"
+          # Só tags de quatro números: as v0.1.x antigas não são vitrine. Em variável, não `< <(...)`: erro da API
+          # derruba o passo em vez de virar "nenhuma vitrine".
+          listed=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName \
+            --jq '.[].tagName | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$"))')
+          mapfile -t shown < <(sed '/^$/d' <<<"$listed" | sort -V)
+          newest=$(printf '%s\n' "${shown[@]}" | tail -n1)
+          keep=$(printf '%s\n%s\n' "$newest" "$tag" | sed '/^$/d' | sort -V | tail -n1)
+          if [ "$keep" = "$tag" ] && [ "$newest" != "$tag" ]; then
+            notes="Pacote do Hangar $version para Linux e Windows (commit $commit)."
+            notes+=$'\n\n'"Instalação a partir do checkout: \`./install.sh\` no Linux ou \`.\\install.ps1\` no Windows (veja o README). Quem já tem o Hangar recebe esta versão pelo botão Atualizar."
+            notes+=$'\n\n'"Os arquivos ficam na release [package-latest]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/package-latest)."
+            if [ -n "$newest" ]; then
+              # A tag anterior é apagada logo abaixo: o "Full Changelog" compara pelos commits, que ficam.
+              since=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$newest" --jq .object.sha)
+              changes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" \
+                -f target_commitish="$commit" -f previous_tag_name="$newest" --jq .body)
+              notes+=$'\n\n'"${changes//compare\/$newest...$tag/compare/$since...$commit}"
+            fi
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$commit" --latest \
+              --title "Hangar v$version" --notes "$notes"
+          else
+            echo "::notice::a vitrine já mostra $keep; nada a criar"
+          fi
+          for old in "${shown[@]}"; do
+            [ "$old" = "$keep" ] || gh release delete "$old" --repo "$GITHUB_REPOSITORY" --cleanup-tag -y
+          done

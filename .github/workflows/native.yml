@@ -109,7 +109,8 @@ jobs:
           if [ "$GITHUB_REF_NAME" = main ]; then
             tag=native-latest
             title="Hangar desktop v$version"
-            kind=(--latest)
+            # A "Mais recente" do repositório é a vitrine do package.yml.
+            kind=(--latest=false)
           else
             tag="native-${GITHUB_REF_NAME//[^A-Za-z0-9._-]/-}"
             if [ "$tag" = native-latest ]; then
