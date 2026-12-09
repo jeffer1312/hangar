@@ -168,7 +168,8 @@ export function LoginScreen() {
       {/* `scrollable` é o que faz a sheet dar a altura do detent ao conteúdo; sem ele o flex:1 da câmera colapsa numa faixa. */}
       <Sheet open={scanning} sizes={['large']} scrollable onDismiss={() => setScanning(false)}>
         {/* Montado só com a folha aberta: ao montar, o leitor já pede a câmera ao sistema. */}
-        {scanning ? <QrScanner onScan={handleScan} onClose={() => setScanning(false)} /> : null}
+        {scanning ? <QrScanner onScan={handleScan} onClose={() => setScanning(false)}
+          onTypeCode={() => { setScanning(false); setManual({ base: '', token: '' }); }} /> : null}
       </Sheet>
       <Sheet open={inviteOpen} sizes={['auto', 'large']} scrollable onDismiss={() => setInviteOpen(false)}>
         {inviteOpen ? <View style={styles.inviteForm}>

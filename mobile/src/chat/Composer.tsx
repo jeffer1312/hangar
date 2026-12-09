@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as Haptics from 'expo-haptics';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
@@ -44,7 +44,7 @@ import { AttachmentPreview } from '../ui/AttachmentPreview';
 import { ContextRefTray } from '../ui/ContextRefTray';
 import { CiteReplyModal } from './CiteReplyModal';
 import { useComposerSend } from './composerSend';
-import { ensureAiConsent, hasAiConsent } from '../features/aiConsent/aiConsent';
+import { ensureAiConsent, hasAiConsent, subscribeAiConsent } from '../features/aiConsent/aiConsent';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
 import { contextRefsKey, contextRefsSnapshot, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
@@ -517,9 +517,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
   }, [transcript, life, origin, setPendingAttachments]);
 
+  // Aceito o aviso com anexo já no campo, o efeito abaixo roda de novo e sobe o que esperava.
+  const aiConsented = useSyncExternalStore(subscribeAiConsent, hasAiConsent);
   useEffect(() => {
     // Sem o aceite do aviso da IA nada sobe; o Enviar pergunta de novo.
-    if (!hasAiConsent()) return;
+    if (!aiConsented) return;
     const target = { serverId: origin.serverId, name: origin.name, transcript: transcriptRef.current };
     for (const a of pendingAttachments) {
       // A falha fica para o Enviar, que tenta de novo e mostra o motivo; aqui não sobe o mesmo arquivo de novo.
@@ -528,7 +530,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         startUpload(a).catch((e: unknown) => { if (!isAbortError(e)) failedUploadsRef.current.add(a.uri); });
       }
     }
-  }, [pendingAttachments, origin, startUpload]);
+  }, [pendingAttachments, origin, startUpload, aiConsented]);
 
   const handleRecoverDraft = useCallback(() => {
     if (!recoverable) return;
@@ -785,7 +787,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
     // Em edição o botão é o Atualizar: troca o texto da mensagem na fila, sem enviar nada.
     if (queueEdit) {
-      if (canUpdateQueueEdit(text, queueEdit.refs)) await chat.submitQueueEdit(text);
+      if (!canUpdateQueueEdit(text, queueEdit.refs)) return;
+      // O texto editado é o que o agente recebe quando a fila andar.
+      if (!hasAiConsent() && !(await ensureAiConsent())) return;
+      await chat.submitQueueEdit(text);
       return;
     }
     if (!voiceReady && deferVoiceSendRef.current('send')) return;
@@ -1709,11 +1714,12 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setPendingAttachments(next);
   }, [persistDraft, setPendingAttachments]);
 
-  // O anexo sobe assim que entra no campo, então o aviso da IA vem antes; recusado, ele fica no campo
-  // e o efeito de upload não o sobe sem o aceite.
+  // A cópia do anexo é na hora: o original pode sumir do cache do picker. O aviso da IA vem já na
+  // escolha, e o efeito de upload só sobe o anexo depois do aceite.
   const handlePicked = useCallback((picked: PickedAttachment) => {
     setError('');
-    void ensureAiConsent().then(() => adoptPicked(picked));
+    void adoptPicked(picked);
+    if (!hasAiConsent()) void ensureAiConsent();
   }, [adoptPicked]);
 
   // Colar imagens ou arquivos no campo os acrescenta aos anexos, como o paste do PWA.

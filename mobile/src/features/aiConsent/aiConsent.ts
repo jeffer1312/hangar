@@ -11,7 +11,7 @@ export type AiConsentRequest = object;
 
 // `undefined`: ainda não lido do aparelho. Só este módulo grava a chave, então a leitura vale até o fim.
 let accepted: boolean | undefined;
-let current: { promise: Promise<boolean>; resolve: (ok: boolean) => void } | null = null;
+let current: { resolve: (ok: boolean) => void } | null = null;
 const listeners = new Set<() => void>();
 const publish = () => listeners.forEach((listener) => listener());
 
@@ -22,16 +22,21 @@ export function hasAiConsent(): boolean {
 }
 
 /** Portão único de todo envio de conteúdo à sessão: `true` segue, `false` cancela sem mexer no que foi digitado.
- *  Pedidos ao mesmo tempo dividem a mesma folha. Quem chama testa `hasAiConsent()` antes do `await`:
- *  aceito, o envio segue sem ceder a vez e a trava de envio duplo logo abaixo continua colada no teste. */
+ *  Quem chama testa `hasAiConsent()` antes do `await`: aceito, o envio segue sem ceder a vez e a trava de
+ *  envio duplo logo abaixo continua colada no teste. */
 export function ensureAiConsent(): Promise<boolean> {
   if (hasAiConsent()) return Promise.resolve(true);
-  if (current) return current.promise;
-  let resolve!: (ok: boolean) => void;
-  const promise = new Promise<boolean>((done) => { resolve = done; });
-  current = { promise, resolve };
-  publish();
-  return promise;
+  // Com a folha aberta, outro pedido é o toque repetido do mesmo envio: só o primeiro segue com a resposta.
+  if (current) return Promise.resolve(false);
+  // Sem a folha montada ninguém responderia, e o envio ficaria preso até o app fechar.
+  if (!listeners.size) {
+    registrarDiag({ evento: 'ai_consent.host_missing', nivel: 'aviso', codigo: 'ai_consent_host_missing' });
+    return Promise.resolve(false);
+  }
+  return new Promise<boolean>((resolve) => {
+    current = { resolve };
+    publish();
+  });
 }
 
 /** Resposta da folha; a de um pedido que já foi respondido é ignorada. */

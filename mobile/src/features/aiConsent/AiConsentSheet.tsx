@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -15,19 +15,36 @@ const ITEMS: [IconName, () => string][] = [
   ['Sparkles', m.ai_consent_where],
 ];
 
+const declinePending = () => {
+  const pending = currentAiConsentRequest();
+  if (pending) answerAiConsent(pending, false);
+};
+
 /** Na raiz do app: quem abre é o `ensureAiConsent` do primeiro envio. Fechar pelo gesto é "Agora não". */
 export function AiConsentHost() {
   const request = useSyncExternalStore(subscribeAiConsent, currentAiConsentRequest);
   // A folha nasce no primeiro pedido e continua montada para a animação de saída.
-  const [shown, setShown] = useState<AiConsentRequest | null>(null);
-  useEffect(() => { if (request) setShown(request); }, [request]);
+  const [shown, setShown] = useState(false);
+  // Nova montagem da folha: o `present` de um pedido que chega enquanto a anterior fecha é ignorado.
+  const [round, setRound] = useState(0);
+  // Só o pedido que estava na tela é recusado ao fechar; o fechamento pelos botões já respondeu.
+  const presented = useRef<AiConsentRequest | null>(null);
+  useEffect(() => { if (request) setShown(true); }, [request]);
+  // Desmontada, ninguém responderia: o envio que espera segue como recusado.
+  useEffect(() => declinePending, []);
   if (!shown) return null;
-  return <Sheet open={!!request} sizes={['auto', 'large']} scrollable onDismiss={() => {
-    answerAiConsent(shown, false);
-    // Respondida e sem outro pedido, a folha sai da árvore: o aceite é uma vez por aparelho.
-    if (!currentAiConsentRequest()) setShown(null);
-  }}>
-    <AiConsentContent onAnswer={(ok) => { haptic.selection(); answerAiConsent(shown, ok); }} />
+  return <Sheet key={round} open={!!request} sizes={['auto', 'large']} scrollable
+    onDidPresent={() => { presented.current = currentAiConsentRequest(); }}
+    onPresentError={declinePending}
+    onDismiss={() => {
+      const closed = presented.current;
+      presented.current = null;
+      if (closed) answerAiConsent(closed, false);
+      if (currentAiConsentRequest()) setRound((n) => n + 1);
+      // Respondida e sem outro pedido, a folha sai da árvore: o aceite é uma vez por aparelho.
+      else setShown(false);
+    }}>
+    <AiConsentContent onAnswer={(ok) => { haptic.selection(); if (request) answerAiConsent(request, ok); }} />
   </Sheet>;
 }
 

@@ -6,7 +6,9 @@ import { registrarDiag } from '@hangar/core';
 import { toast } from '../../ui/Toast';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-export function QrScanner({ onScan, onClose }: { onScan: (texto: string) => void; onClose: () => void }) {
+export function QrScanner({ onScan, onClose, onTypeCode }: {
+  onScan: (texto: string) => void; onClose: () => void; onTypeCode: () => void;
+}) {
   const { theme } = useUnistyles();
   const [perm, request, refresh] = useCameraPermissions();
   // 'idle': o sistema ainda não perguntou nesta abertura; 'asking': aviso do sistema aberto; 'done': respondido.
@@ -46,7 +48,7 @@ export function QrScanner({ onScan, onClose }: { onScan: (texto: string) => void
         <Pressable style={styles.btn} onPress={openSettings} accessibilityRole="button">
           <Text style={styles.btnText}>{ios ? m.login_open_settings() : m.login_open_settings_android()}</Text>
         </Pressable>
-        <Pressable style={styles.btnGhost} onPress={onClose} accessibilityRole="button">
+        <Pressable style={styles.btnGhost} onPress={onTypeCode} accessibilityRole="button">
           <Text style={styles.btnGhostText}>{m.login_type_code()}</Text>
         </Pressable>
       </View>

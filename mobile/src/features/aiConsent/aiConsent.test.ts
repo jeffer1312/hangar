@@ -14,6 +14,8 @@ vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
 beforeEach(() => {
   disk.values.clear();
   _resetAiConsentForTests();
+  // A folha montada na raiz, como no app.
+  subscribeAiConsent(() => {});
 });
 
 // Um envio como os do app: só sai depois do portão.
@@ -55,14 +57,22 @@ test('Agora não cancela o envio, não grava nada e o próximo envio pergunta de
   expect(sent).toEqual([]);
 });
 
-test('envios ao mesmo tempo esperam a mesma folha', async () => {
+test('toque repetido com a folha aberta não envia de novo: só o primeiro segue', async () => {
   const shown = vi.fn();
   subscribeAiConsent(shown);
-  const a = ensureAiConsent();
-  const b = ensureAiConsent();
+  const sent: string[] = [];
+  const first = send(sent, 'oi');
+  const second = send(sent, 'oi');
   expect(shown).toHaveBeenCalledTimes(1);
   answerAiConsent(currentAiConsentRequest()!, true);
-  await expect(Promise.all([a, b])).resolves.toEqual([true, true]);
+  await Promise.all([first, second]);
+  expect(sent).toEqual(['oi']);
+});
+
+test('sem a folha montada o envio volta recusado na hora, em vez de esperar para sempre', async () => {
+  _resetAiConsentForTests();
+  await expect(ensureAiConsent()).resolves.toBe(false);
+  expect(currentAiConsentRequest()).toBeNull();
 });
 
 test('resposta de uma folha já respondida não vale para a seguinte', async () => {

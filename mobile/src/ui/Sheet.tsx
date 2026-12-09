@@ -18,6 +18,8 @@ type Props = {
   open?: boolean;
   onDismiss?: () => void;
   onDidPresent?: () => void;
+  /** O `present()` nativo falhou: a folha não apareceu. */
+  onPresentError?: () => void;
   scrollable?: boolean;
   /** `false`: nem arrastar nem o voltar fecham; quem fecha é o botão da própria folha. */
   dismissible?: boolean;
@@ -31,7 +33,7 @@ type Props = {
 const alphaFolha = (theme: Parameters<typeof alphaDoVidro>[0]) =>
   Platform.OS === 'android' ? 1 : alphaDoVidro(theme, 'modal');
 
-export const Sheet = forwardRef<TrueSheet, Props>(function Sheet({ sizes = ['auto'], open, children, onDismiss, onDidPresent, scrollable, dismissible }, ref) {
+export const Sheet = forwardRef<TrueSheet, Props>(function Sheet({ sizes = ['auto'], open, children, onDismiss, onDidPresent, onPresentError, scrollable, dismissible }, ref) {
   const { theme, rt } = useUnistyles();
   const reduzir = useReduceTransparency();
   const innerRef = useRef<TrueSheet>(null);
@@ -50,6 +52,7 @@ export const Sheet = forwardRef<TrueSheet, Props>(function Sheet({ sizes = ['aut
         .catch((e: unknown) => {
           console.error('Sheet: present() falhou', e);
           toast.erro(m.erro_desconhecido());
+          onPresentError?.();
         });
     } else if (apresentada.current) {
       innerRef.current?.dismiss().catch((e: unknown) => console.error('Sheet: dismiss() falhou', e));
