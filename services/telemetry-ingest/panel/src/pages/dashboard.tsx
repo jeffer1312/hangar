@@ -183,7 +183,11 @@ export function Dashboard({ email }: { email: string }) {
       const asked = new URLSearchParams(location.search).get("tab");
       const t = tabOfHash(location.hash) ?? TABS.find(x => x.id === asked)?.id;
       if (!t) return;
-      if (location.hash) pending.current = location.hash.slice(1);
+      const id = location.hash.slice(1);
+      // Seção já na tela (mesma aba): rola agora; senão, depois que a aba dela desenhar.
+      const here = id ? document.getElementById(id) : null;
+      if (here) requestAnimationFrame(() => here.scrollIntoView());
+      else if (id) pending.current = id;
       setTab(t);
     };
     window.addEventListener("hashchange", go);
