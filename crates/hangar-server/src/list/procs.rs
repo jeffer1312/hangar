@@ -251,7 +251,7 @@ mod linux {
             let recipe=ProcessRecipe {pid,birth,executable:std::fs::read_link(self.path(pid,"exe"))?,
                 cwd:std::fs::read_link(self.path(pid,"cwd"))?,argv:split(argv),environ:split(environ),
                 cgroup:Some(std::fs::read(self.path(pid,"cgroup"))?)};
-            if !self.start_time(pid).is_some_and(|now| crate::terminal_facts::same_birth(now, birth)) { return Err(io::Error::other("identidade do processo mudou")); }
+            if self.start_time(pid) != Some(birth) { return Err(io::Error::other("identidade do processo mudou")); }
             Ok(recipe)
         }
 

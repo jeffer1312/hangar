@@ -195,18 +195,31 @@ fn plan_interaction_accepts_both_terminal_plugin_and_headless_exit_plan_mode() {
         semantic,
         source_revision: None,
     };
-    assert!(plan_interaction(&make(
-        plugin_target(InteractionKind::Approval, "plan:toolu_1"),
-        json!({}),
-    )));
-    assert!(plan_interaction(&make(
-        hangar_interactions::native_target(InteractionKind::Approval, "sid", &json!("req-1")),
-        json!({"tool_name": "ExitPlanMode"}),
-    )));
-    assert!(!plan_interaction(&make(
-        hangar_interactions::native_target(InteractionKind::Approval, "sid", &json!("req-2")),
-        json!({"tool_name": "Bash"}),
-    )));
+    assert!(plan_interaction(
+        &make(plugin_target(InteractionKind::Approval, "plan:toolu_1"), json!({})),
+        false,
+    ));
+    assert!(plan_interaction(
+        &make(
+            hangar_interactions::native_target(InteractionKind::Approval, "sid", &json!("req-1")),
+            json!({"tool_name": "ExitPlanMode"}),
+        ),
+        true,
+    ));
+    assert!(!plan_interaction(
+        &make(
+            hangar_interactions::native_target(InteractionKind::Approval, "sid", &json!("req-1")),
+            json!({"tool_name": "ExitPlanMode"}),
+        ),
+        false,
+    ));
+    assert!(!plan_interaction(
+        &make(
+            hangar_interactions::native_target(InteractionKind::Approval, "sid", &json!("req-2")),
+            json!({"tool_name": "Bash"}),
+        ),
+        true,
+    ));
 
     let b = |s: &'static str| bytes::Bytes::from_static(s.as_bytes());
     assert_eq!(

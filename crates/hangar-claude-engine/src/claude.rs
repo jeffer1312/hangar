@@ -135,9 +135,16 @@ pub struct ClaudeEngine {
     /// Comando local em voo (`/compact`, `/effort`), que precisa do `result` para `ConfirmLocalCommands`.
     local_command_active: bool,
     /// O turno anterior encerrou via `system/session_state_changed: idle` antes de chegar `result`: um
-    /// `result` tardio antes de a CLI comprovar atividade no turno seguinte não fecha turno nem duplica efeitos.
-    idle_closed_awaiting_result: bool,
+    /// `result` tardio antes de a CLI comprovar atividade no turno seguinte registra diagnóstico/usage
+    /// sem encerrar turno nem duplicar `TurnStopped`/`WakeQueue`/`AuthFailed`/`UsageLimit`.
+    idle_closed: Option<IdleClosed>,
     idle_compact: IdleCompact,
+}
+
+#[derive(Clone, Copy)]
+struct IdleClosed {
+    auth_failed: bool,
+    usage_limit: bool,
 }
 
 /// O que a compactação da sessão parada precisa saber do último turno visto nesta vida do processo.
@@ -215,7 +222,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed_awaiting_result:false,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -305,7 +312,7 @@ impl ClaudeEngine {
         // A nota ficou na conversa anterior: a nova avisa de novo.
         self.hook_fails.clear();
         self.effort_deadline = None; self.active_input = None; self.steer_now = None; self.gentle.clear(); self.restore_plan = None;
-        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed_awaiting_result = false; self.turn_start = None; self.label_deadline = None;
+        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed = None; self.turn_start = None; self.label_deadline = None;
         self.clear_streams(effects);
     }
 
@@ -509,7 +516,7 @@ impl ClaudeEngine {
         for operation_id in open { self.on_ack(operation_id,WriteOutcome::NotWritten,&mut effects); }
         self.waiters.clear();
         self.transport_up = true;
-        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed_awaiting_result = false; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
+        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed = None; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
         self.gentle.clear();
         self.drop_turn_notices();
         self.pending.clear(); self.question = None; self.clear_streams(&mut effects);
@@ -929,6 +936,16 @@ impl ClaudeEngine {
             && !self.reload_plugins_rejected
     }
 
+    /// Ao encerrar `reload_plugins`, retoma um `/effort` legado preparado antes de soltar a fila,
+    /// mas só quando a sessão voltou a ficar entregável.
+    fn wake_after_reload_plugins(&mut self, effects: &mut Vec<Effect>) {
+        if self.effort_intent.as_ref().is_some_and(|intent| intent["status"] == "prepared") && self.deliverable() {
+            self.dispatch_effort(effects);
+        } else {
+            effects.push(Effect::WakeQueue);
+        }
+    }
+
     fn request_effort(&mut self,operation_id:String,payload:&Value,effects:&mut Vec<Effect>) -> Result<(),RuntimeError> {
         let effort = payload["effort"].as_str().filter(|s|!s.is_empty()).ok_or_else(||error("esforço não informado"))?;
         if self.effort.as_deref() == Some(effort) {
@@ -1013,11 +1030,12 @@ impl ClaudeEngine {
         let proven = wire.consumed;
         if matches!(kind.as_str(),"interrupt" | "stop_task" | "steer_written") && let Some(id) = &request_id { self.waiters.remove(id); }
         // Controle que nem saiu ao cano não pode deixar `deliverable()` travado esperando resposta.
+        let mut wake_reload = false;
         if kind == "control" && outcome != WriteOutcome::Written && let Some(id) = &request_id
             && self.waiters.get(id).is_some_and(|w| w.subtype == "reload_plugins")
         {
             self.waiters.remove(id);
-            effects.push(Effect::WakeQueue);
+            wake_reload = true;
         }
         // O corte não saiu: nenhum `result` vai ser de corte.
         if kind == "steer_written" && outcome != WriteOutcome::Written { self.steer_now = None; }
@@ -1025,6 +1043,7 @@ impl ClaudeEngine {
             WriteOutcome::NotWritten => Disposition::Rejected,WriteOutcome::Unknown => Disposition::Unknown };
         wire.final_result = outcome != WriteOutcome::Unknown;
         let interaction = wire.interaction.clone();
+        if wake_reload { self.wake_after_reload_plugins(effects); }
         if kind == "answer" && outcome == WriteOutcome::Written {
             self.pending.retain(|(id,request)|Some(id) != request_id.as_ref()
                 || interaction.as_ref().is_some_and(|expected|expected.target.kind != InteractionKind::Approval || expected.semantic != *request));
@@ -1070,8 +1089,8 @@ impl ClaudeEngine {
         // Turno que a CLI já tocava quando o motor abriu (Rust reiniciado, turno emendado pela própria
         // CLI) não passou por `start_turn`: sem isto a sessão fica livre e a fila entrega no meio dele.
         let active_line = turn_activity(kind,&event);
-        if !self.in_progress && active_line { self.start_turn(); self.turn_cli_active = true; self.idle_closed_awaiting_result = false; self.changed(effects,true); }
-        else if self.in_progress && active_line { self.turn_cli_active = true; self.idle_closed_awaiting_result = false; }
+        if !self.in_progress && active_line { self.start_turn(); self.turn_cli_active = true; self.idle_closed = None; self.changed(effects,true); }
+        else if self.in_progress && active_line { self.turn_cli_active = true; self.idle_closed = None; }
         match kind {
             "control_response" => {
                 let response = &event["response"];
@@ -1142,7 +1161,7 @@ impl ClaudeEngine {
                                 if waiter.payload["from_slash"] == true {
                                     self.policy("local_output", json!({"text": reload_plugins_summary(&result), "source": "/reload-plugins"}), effects);
                                 }
-                                effects.push(Effect::WakeQueue);
+                                self.wake_after_reload_plugins(effects);
                             }
                             _ => {},
                         }
@@ -1156,7 +1175,7 @@ impl ClaudeEngine {
                         }
                     } else {
                         if waiter.subtype == "reload_plugins" {
-                            effects.push(Effect::WakeQueue);
+                            self.wake_after_reload_plugins(effects);
                             let err = response["error"].as_str().unwrap_or("");
                             if is_unsupported_control_error(err) {
                                 self.reload_plugins_rejected = true;
@@ -1260,7 +1279,7 @@ impl ClaudeEngine {
                         }
                         if !self.in_progress { self.start_turn(); self.changed(effects,true); }
                         self.turn_cli_active = true;
-                        self.idle_closed_awaiting_result = false;
+                        self.idle_closed = None;
                     }
                     Some("cancelled") if steer.is_some() => {
                         self.steer_now = None;
@@ -1397,16 +1416,41 @@ impl ClaudeEngine {
             "result" => {
                 // Se o turno anterior fechou em `system/session_state_changed: idle` e a CLI ainda não
                 // comprovou entrada noutro turno, este `result` é o fechamento tardio do turno já encerrado:
-                // aplica usage/custo sem encerrar um turno recém-aberto nem duplicar `TurnStopped`/`WakeQueue`.
-                if self.idle_closed_awaiting_result && !self.turn_cli_active {
-                    self.idle_closed_awaiting_result = false;
+                // aplica diagnóstico (erro/auth/limite) e usage/custo sem encerrar um turno recém-aberto
+                // nem duplicar `TurnStopped`/`WakeQueue`.
+                if !self.turn_cli_active && let Some(idle_closed) = self.idle_closed.take() {
                     let local = !event["local_command"].is_null() && event["local_command"] != false;
+                    let subtype = event["subtype"].as_str().unwrap_or("");
+                    if !idle_closed.auth_failed
+                        && let Some(code) = auth_error(None, event["api_error_status"].as_u64())
+                    {
+                        effects.push(Effect::AuthFailed { code });
+                    }
+                    let mut stop_reason = event["terminal_reason"].as_str().and_then(|reason| terminal_reason_text(reason, &event));
+                    let failed = subtype != "error_during_execution" && (event["is_error"] == true || subtype.starts_with("error"));
+                    if failed {
+                        let logged_out = event["result"].as_str().unwrap_or("").to_lowercase().contains("not logged in");
+                        self.state.problema = Some(if logged_out { "headless_sem_login" } else { "headless_turno_erro" }.into());
+                        let limit = (!idle_closed.usage_limit)
+                            .then(|| usage_limit(&event, &self.rate_limit_info, self.clock.epoch_s))
+                            .flatten();
+                        if logged_out || limit.is_some() || idle_closed.usage_limit { stop_reason = None; }
+                        let reason = stop_reason.as_ref().map(|reason| format!("{reason} — ")).unwrap_or_default();
+                        self.state.problema_detalhe = Some(format!("{reason}{subtype}: {}", clip(event["result"].as_str().unwrap_or(""), 300)));
+                        if let Some(limit) = limit { effects.push(Effect::UsageLimit { limit }); }
+                    } else if subtype == "success" && !local && !self.in_progress {
+                        self.state.problema = None;
+                        self.state.problema_detalhe = None;
+                        if std::mem::take(&mut self.problem_persisted) {
+                            effects.push(Effect::PersistClaude { operation_id: None, patch: json!({"problema": null}) });
+                        }
+                    }
                     if local { effects.push(Effect::ConfirmLocalCommands); }
                     self.apply_usage(&event,effects);
                     self.changed(effects,true);
                     return Ok(());
                 }
-                self.idle_closed_awaiting_result = false;
+                self.idle_closed = None;
                 self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None; self.current_tool = None;
                 self.end_turn_notices(effects);
                 // O agente de fundo ainda vivo segue no rótulo; o resto acabou com o turno.
@@ -1488,7 +1532,7 @@ impl ClaudeEngine {
                 if let Some(report) = self.crash_reporter {
                     report("headless_processo_caiu", &self.state.session, &event, working);
                 }
-                self.alive = false; self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed_awaiting_result = false; self.initializing = false;
+                self.alive = false; self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed = None; self.initializing = false;
                 self.turn_start = None; self.label_deadline = None; self.init_warning = None; self.effort_deadline = None;
                 self.pending.clear(); self.question = None; self.steer_now = None; self.gentle.clear(); self.clear_streams(effects);
                 // O trabalho de fundo morre com o processo.
@@ -1683,7 +1727,7 @@ impl ClaudeEngine {
                 let state = event["state"].as_str();
                 if state == Some("running") && self.in_progress {
                     self.turn_cli_active = true;
-                    self.idle_closed_awaiting_result = false;
+                    self.idle_closed = None;
                 }
                 if state == Some("idle")
                     && self.in_progress
@@ -1697,7 +1741,6 @@ impl ClaudeEngine {
                 {
                     self.in_progress = false;
                     self.turn_cli_active = false;
-                    self.idle_closed_awaiting_result = true;
                     self.turn_start = None;
                     self.label_deadline = None;
                     self.current_tool = None;
@@ -1713,11 +1756,18 @@ impl ClaudeEngine {
                     }
                     // Sem `result`, o erro e o limite do turno saem aqui; senão o próximo `result` os herdaria.
                     let turn_error = self.turn_error.take();
+                    let mut auth_failed = false;
                     if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),
                         turn_error.as_ref().and_then(|line|line["api_error_status"].as_u64())) {
+                        auth_failed = true;
                         effects.push(Effect::AuthFailed { code });
                     }
-                    if let Some(limit) = self.turn_limit.take() { effects.push(Effect::UsageLimit { limit }); }
+                    let mut usage_limit_emitted = false;
+                    if let Some(limit) = self.turn_limit.take() {
+                        usage_limit_emitted = true;
+                        effects.push(Effect::UsageLimit { limit });
+                    }
+                    self.idle_closed = Some(IdleClosed { auth_failed, usage_limit: usage_limit_emitted });
                     self.clear_streams(effects);
                     self.gentle.clear();
                     if !self.replaying {
@@ -1793,7 +1843,7 @@ impl ClaudeEngine {
                     && let Some(op) = self.active_input.clone()
                 {
                     self.turn_cli_active = true;
-                    self.idle_closed_awaiting_result = false;
+                    self.idle_closed = None;
                     self.mark_input_consumed(&op, effects);
                 }
                 return;
@@ -2100,7 +2150,7 @@ impl ClaudeEngine {
                 expired.push((waiter.operation_id.clone(),waiter.payload.clone()));
             }
         }
-        if wake_queue { effects.push(Effect::WakeQueue); }
+        if wake_queue { self.wake_after_reload_plugins(effects); }
         for (operation_id,payload) in expired {
             if self.restore_failed_for(&operation_id,&payload,"sem resposta da CLI") { self.changed(effects,true); }
         }
@@ -2696,6 +2746,21 @@ mod tests {
         assert!(err_busy.iter().any(|e| matches!(e, Effect::WakeQueue)));
         assert!(modern.deliverable());
 
+        // `SetEffort` em fallback (`prepared`) enquanto `reload_plugins` está em voo é despachado ao liberar.
+        let sent_eff = modern.command(RuntimeCommand { operation_id:"rp-eff".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(11.82)).unwrap();
+        let req_eff = sent_eff.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        let eff_deferred = modern.command(RuntimeCommand { operation_id:"eff-1".into(), kind:OperationKind::SetEffort, payload:json!({"effort":"high"}) }, clock(11.83)).unwrap();
+        assert!(eff_deferred.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Deferred, .. } if operation_id == "eff-1")));
+        let done_eff = line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":req_eff,
+            "response":{"commands":[],"plugins":[],"error_count":0}}}), 11.84);
+        assert!(done_eff.iter().any(|e| matches!(e, Effect::Write { frame, .. } if frame["message"]["content"][0]["text"] == "/effort high")),
+            "esforço preparado deve ser despachado ao encerrar reload_plugins: {done_eff:?}");
+        // Conclui o comando local `/effort` para manter `modern` ocioso nos cenários seguintes.
+        line(&mut modern, json!({"type":"result","subtype":"success","local_command":"effort","result":"Effort set to high"}), 11.85);
+
         // `hydrate()` com `system/init.capabilities` restaura `reload_plugins_supported` após restart/reattach.
         let mut hydrated = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
         let snap = CanoSnapshot {
@@ -2796,11 +2861,15 @@ mod tests {
         assert!(closed.iter().any(|e| matches!(e, Effect::WakeQueue)));
 
         let late = line(&mut engine, json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error",
-            "total_cost_usd":0.42,"result":"API Error: Connection error.","uuid":"res-1"}), 11.6);
+            "api_error_status":401,"total_cost_usd":0.42,"result":"API Error: 401 unauthorized","uuid":"res-1"}), 11.6);
         assert!(stops(&late).is_empty(), "result tardio não pode duplicar TurnStopped: {late:?}");
         assert!(!late.iter().any(|e| matches!(e, Effect::WakeQueue)), "result tardio não pode duplicar WakeQueue: {late:?}");
         assert!(!late.iter().any(|e| matches!(e, Effect::Policy { kind, .. } if kind == "local_output")),
             "result tardio sem turn_error não pode emitir nota falsa de erro da API: {late:?}");
+        assert!(late.iter().any(|e| matches!(e, Effect::AuthFailed { .. })),
+            "result tardio com api_error_status 401 deve emitir AuthFailed: {late:?}");
+        assert_eq!(engine.public_state().problema.as_deref(), Some("headless_turno_erro"), "result tardio com is_error deve registrar problema");
+        assert!(engine.public_state().problema_detalhe.as_deref().is_some_and(|d| d.contains("401 unauthorized")));
         assert_eq!(engine.view()["cost"], json!(0.42), "result tardio ainda atualiza custo/usage");
 
         // Cenário B: `idle` fecha turno 1, fila abre turno 2, e o `result` tardio do turno 1 chega ANTES do turno 2 rodar na CLI.

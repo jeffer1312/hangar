@@ -797,14 +797,28 @@ impl RuntimeRegistry {
             Err(error) => return LivePluginReload::Busy(error),
         };
         if let Some(error) = transfer_busy() { return LivePluginReload::Busy(error); }
-        let handle = {
-            let entries = self.entries.lock().await;
-            let mut matched = entries.values().filter(|entry| entry.name == name);
-            let Some(entry) = matched.next() else { return LivePluginReload::Fallback };
-            if matched.next().is_some() || entry.provider != "claude" { return LivePluginReload::Fallback; }
-            let EntryHandle::Headless(handle) = &entry.handle else { return LivePluginReload::Fallback };
-            handle.clone()
+        let lookup = |entries: &BTreeMap<String, Entry>| -> Option<(String, u64, RuntimeHandle)> {
+            let mut matched = entries.iter().filter(|(_, entry)| entry.name == name);
+            let (key, entry) = matched.next()?;
+            if matched.next().is_some() || entry.provider != "claude" { return None; }
+            let EntryHandle::Headless(handle) = &entry.handle else { return None };
+            Some((key.clone(), entry.generation, handle.clone()))
         };
+        let Some((key, generation, _)) = lookup(&*self.entries.lock().await) else {
+            return LivePluginReload::Fallback;
+        };
+        // Serializa com reaberturas na mesma chave: se outra reabertura já segura a barreira, recusa em vez de
+        // cair no fallback e reiniciar a sessão uma segunda vez.
+        let barrier = self.barrier(&key).await;
+        let Ok(_barrier_guard) = barrier.try_lock() else {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já está sendo reaberta"));
+        };
+        let Some((_, current_gen, handle)) = lookup(&*self.entries.lock().await) else {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão foi substituída durante a recarga"));
+        };
+        if current_gen != generation {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já foi reaberta"));
+        }
         let command = RuntimeCommand {
             operation_id: crate::mods::state::random_hex(16),
             kind: OperationKind::ReloadPlugins,
@@ -822,6 +836,9 @@ impl RuntimeRegistry {
                 ))
             }
             Err(error) if error.code == super::actor::TURN_HOLD_BUSY => LivePluginReload::Busy(error),
+            Err(_) if self.entries.lock().await.get(&key).is_none_or(|entry| entry.generation != generation) => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já foi reaberta"))
+            }
             _ => LivePluginReload::Fallback,
         }
     }

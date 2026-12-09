@@ -183,11 +183,12 @@ pub fn parse_option(bytes: &Bytes) -> Option<(u64, Option<String>, Option<String
     Some((option, supplied, text))
 }
 
-/// Diálogo do `ExitPlanMode`: no terminal vem do aviso do plugin (`plugin:plan:`); sem terminal vem do
-/// pedido nativo `can_use_tool` com `tool_name == "ExitPlanMode"`.
-pub fn plan_interaction(expected: &ExpectedInteraction) -> bool {
+/// Diálogo do `ExitPlanMode` que aceita texto de feedback: no terminal vem do aviso do plugin
+/// (`plugin:plan:`); no Claude sem terminal vem do pedido nativo `can_use_tool` (`ExitPlanMode`).
+/// Outros provedores (`OtherTerminal`, como o Kimi) não encaminham texto no `select`.
+pub fn plan_interaction(expected: &ExpectedInteraction, headless_claude: bool) -> bool {
     expected.target.request_key.starts_with("plugin:plan:")
-        || expected.semantic["tool_name"] == "ExitPlanMode"
+        || (headless_claude && expected.semantic["tool_name"] == "ExitPlanMode")
 }
 
 pub fn parse_submit(bytes: &Bytes) -> Option<Option<String>> {
