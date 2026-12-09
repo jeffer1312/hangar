@@ -104,29 +104,33 @@ impl HubInner {
     }
 
     /// Grava e entrega o evento: com `target`, só às conexões desse plugin (fora do filtro `subscribe`); sem ele, a quem
-    /// assina o evento. `try_send` sob a mesma trava garante entrega ao vivo na ordem estrita de `seq`.
-    fn emit(&mut self, event: &str, payload: Value, target: Option<&str>) {
+    /// assina o evento. `try_send` sob a mesma trava garante entrega ao vivo na ordem estrita de `seq`. Devolve se
+    /// alguma conexão o recebeu.
+    fn emit(&mut self, event: &str, payload: Value, target: Option<&str>) -> bool {
         let frame = self.record(event, payload, target);
         let wants = |sub: &&Subscriber| match target {
             Some(plugin_id) => sub.plugin_id == plugin_id,
             None => sub.subscribe.is_empty() || sub.subscribe.contains(event),
         };
+        let mut delivered = false;
         for sub in self.subscribers.values().filter(wants) {
-            if sub.tx.try_send(frame.clone()).is_err() {
+            if sub.tx.try_send(frame.clone()).is_ok() {
+                delivered = true;
+            } else {
                 sub.cancel.notify_one();
             }
         }
+        delivered
     }
 }
 
-/// Evento só para as conexões de `plugin_id`; `false` sem nenhuma conectada.
+/// Evento só para as conexões de `plugin_id`; `false` quando nenhuma o recebeu (sem conexão ou fila cheia).
 fn send_targeted(inner: &Mutex<HubInner>, plugin_id: &str, event: &str, payload: Value) -> bool {
     let mut inner = inner.lock().unwrap_or_else(PoisonError::into_inner);
     if !inner.subscribers.values().any(|sub| sub.plugin_id == plugin_id) {
         return false;
     }
-    inner.emit(event, payload, Some(plugin_id));
-    true
+    inner.emit(event, payload, Some(plugin_id))
 }
 
 /// Estado compartilhado do canal IPC para emitir eventos em tempo real e consultar assinantes ativos.

@@ -89,7 +89,11 @@ impl Dismissal {
     fn of(spec: &FloatSpec) -> Self {
         Self {
             severity: spec.severity,
-            items: spec.items.iter().map(|item| (item.title.clone(), item.severity)).collect(),
+            // Títulos repetidos guardam a maior gravidade: a republicação idêntica continua coberta.
+            items: spec.items.iter().fold(BTreeMap::new(), |mut items, item| {
+                items.entry(item.title.clone()).and_modify(|seen: &mut FloatSeverity| *seen = (*seen).max(item.severity)).or_insert(item.severity);
+                items
+            }),
             headline: (spec.title.clone(), spec.body.clone()),
         }
     }
@@ -98,11 +102,17 @@ impl Dismissal {
         if spec.severity > self.severity {
             return false;
         }
+        // Sem itens, vale o texto do alerta: itens que sumiram não são problema novo.
         if spec.items.is_empty() {
-            return self.items.is_empty() && self.headline.0 == spec.title && self.headline.1 == spec.body;
+            return self.headline.0 == spec.title && self.headline.1 == spec.body;
         }
         spec.items.iter().all(|item| self.items.get(&item.title).is_some_and(|seen| item.severity <= *seen))
     }
+}
+
+/// Novidade e aviso de tudo certo saem ao ser dispensados; só o alerta de problema recolhe para a marca.
+fn leaves_on_dismiss(spec: &FloatSpec) -> bool {
+    spec.kind == FloatKind::News || spec.severity == FloatSeverity::Ok
 }
 
 struct Absent {
@@ -177,11 +187,15 @@ impl FloatBoard {
         spec.auto_close_ms = spec.auto_close_ms.map(|ms| ms.clamp(MIN_AUTO_CLOSE_MS, MAX_AUTO_CLOSE_MS));
         let key = (plugin.to_owned(), spec.id.clone());
         let mut state = self.lock();
-        if !state.floats.contains_key(&key) && state.floats.keys().filter(|(p, _)| p == plugin).count() >= MAX_FLOATS_PER_PLUGIN {
-            return Err(FloatError::Invalid(format!("no máximo {MAX_FLOATS_PER_PLUGIN} janelas por cliente")));
-        }
         if state.dismissed.get(&key).is_some_and(|d| !d.still_covers(&spec)) {
             state.dismissed.remove(&key);
+        }
+        // A janela que sai ao ser dispensada e volta igual fica fora: invisível, só ocuparia uma vaga do cliente.
+        if leaves_on_dismiss(&spec) && state.dismissed.contains_key(&key) {
+            return Ok(());
+        }
+        if !state.floats.contains_key(&key) && state.floats.keys().filter(|(p, _)| p == plugin).count() >= MAX_FLOATS_PER_PLUGIN {
+            return Err(FloatError::Invalid(format!("no máximo {MAX_FLOATS_PER_PLUGIN} janelas por cliente")));
         }
         let generation = state.next_generation();
         let auto_close = spec.auto_close_ms;
@@ -302,8 +316,7 @@ impl FloatBoard {
             if !entry.spec.dismissible {
                 return Err(FloatError::NotDismissible);
             }
-            // Novidade e aviso de tudo certo saem; só o alerta de problema recolhe para a marca.
-            let leaves = entry.spec.kind == FloatKind::News || entry.spec.severity == FloatSeverity::Ok;
+            let leaves = leaves_on_dismiss(&entry.spec);
             let dismissal = Dismissal::of(&entry.spec);
             if leaves {
                 state.floats.remove(&key);
@@ -392,6 +405,11 @@ impl FloatBoard {
         let Some(absent) = state.absent.get_mut(plugin) else { return };
         absent.help_session = Some(session.to_owned());
         self.publish_view(&state);
+    }
+
+    /// `plugin` está com o aviso de ausência: não voltou ao canal.
+    pub fn is_absent(&self, plugin: &str) -> bool {
+        self.lock().absent.contains_key(plugin)
     }
 
     fn deliver(&self, plugin: &str, event: &str, payload: Value) -> bool {
@@ -641,6 +659,34 @@ mod tests {
         board.reopen("ppc", "health").unwrap();
         assert_eq!(view(&board)["floats"][0]["dismissed"], false);
         assert_eq!(board.reopen("ppc", "nada"), Err(FloatError::NotFound));
+    }
+
+    #[tokio::test]
+    async fn repeated_titles_keep_the_worst_and_vanished_items_keep_the_dismissal() {
+        let board = FloatBoard::default();
+        let repeated = vec![item("GitLab", FloatSeverity::Err), item("GitLab", FloatSeverity::Warn)];
+        board.publish("ppc", alert(repeated.clone())).unwrap();
+        board.dismiss("ppc", "health").unwrap();
+        board.publish("ppc", alert(repeated.clone())).unwrap();
+        assert_eq!(view(&board)["floats"][0]["dismissed"], true, "a mesma lista não é problema novo");
+
+        // Os itens somem e o texto fica: nada novo para mostrar.
+        board.publish("ppc", FloatSpec { items: Vec::new(), ..alert(repeated) }).unwrap();
+        assert_eq!(view(&board)["floats"][0]["dismissed"], true);
+    }
+
+    #[tokio::test]
+    async fn dismissed_news_published_again_takes_no_slot() {
+        let board = FloatBoard::default();
+        let news = |id: usize| FloatSpec { id: format!("news-{id}"), kind: FloatKind::News, ..alert(Vec::new()) };
+        for id in 0..MAX_FLOATS_PER_PLUGIN {
+            board.publish("ppc", news(id)).unwrap();
+            board.dismiss("ppc", &format!("news-{id}")).unwrap();
+            board.publish("ppc", news(id)).unwrap();
+        }
+        assert_eq!(view(&board)["floats"], json!([]));
+        board.publish("ppc", alert(Vec::new())).unwrap();
+        assert_eq!(view(&board)["floats"][0]["id"], "health");
     }
 
     #[tokio::test]

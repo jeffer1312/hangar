@@ -4,7 +4,7 @@
 use std::{net::SocketAddr, process::Stdio, sync::Arc};
 
 use axum::{extract::{ConnectInfo, Request, State}, http::{Method, StatusCode}, response::Response};
-use hangar_ext_channel::{FloatBoard, FloatError};
+use hangar_ext_channel::{FloatBoard, FloatError, RESTART_WINDOW};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -13,12 +13,11 @@ use crate::{diag::DiagClient, routes::AppState, session_open::{SessionOpenReques
 
 const MAX_BODY: usize = 4 * 1024;
 const OWNER_ONLY: (&str, &str) = ("ext_floats_owner_only", "só o dono age nas janelas dos plugins");
-/// As operações de `POST /api/ext-floats/{op}`, traduzidas por `run` e, a que abre sessão, por `help`.
-const OPS: [&str; 5] = ["action", "dismiss", "reopen", "restart", "help"];
 
-/// As rotas do `routes::router` daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`).
+/// As rotas do `routes::router` daqui, para a tabela das rotas do Rust (`owned_routes::rust_route`): o `{op}` do
+/// roteador casa qualquer segmento, e a operação desconhecida recebe 404 aqui mesmo, sem repasse.
 pub fn matches(method: &Method, path: &str) -> bool {
-    *method == Method::POST && path.strip_prefix("/api/ext-floats/").is_some_and(|op| OPS.contains(&op))
+    *method == Method::POST && path.strip_prefix("/api/ext-floats/").is_some_and(|op| !op.is_empty() && !op.contains('/'))
 }
 
 #[derive(Deserialize)]
@@ -119,9 +118,13 @@ fn restart(board: FloatBoard, diag: DiagClient, plugin: String, argv: Vec<String
         Err(_) => failed("restart_spawn_failed", &board, &diag, &plugin),
         Ok(mut child) => {
             tokio::spawn(async move {
-                match child.wait().await {
-                    Ok(status) if status.success() => {}
-                    _ => failed("restart_command_failed", &board, &diag, &plugin),
+                match tokio::time::timeout(RESTART_WINDOW, child.wait()).await {
+                    Ok(Ok(status)) if status.success() => {}
+                    Ok(_) => failed("restart_command_failed", &board, &diag, &plugin),
+                    // Preso com o cliente ainda fora: sai antes da próxima tentativa. Com o cliente de volta, o comando
+                    // pode ser o próprio cliente, e fica (o tokio colhe a saída dele).
+                    Err(_) if board.is_absent(&plugin) => { let _ = child.kill().await; }
+                    Err(_) => {}
                 }
             });
         }
@@ -139,6 +142,8 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
+    // O comando de teste é o `/bin/sh`.
+    #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn restart_runs_the_declared_command_and_a_failing_one_gives_the_button_back() {
         let board = FloatBoard::default();
@@ -170,11 +175,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_five_operations_are_rust_routes() {
-        for op in OPS {
+    fn the_operations_are_rust_routes() {
+        for op in ["action", "dismiss", "reopen", "restart", "help"] {
             assert!(matches(&Method::POST, &format!("/api/ext-floats/{op}")));
         }
         assert!(!matches(&Method::GET, "/api/ext-floats/action"));
-        assert!(!matches(&Method::POST, "/api/ext-floats/other"));
+        assert!(!matches(&Method::POST, "/api/ext-floats/a/b"));
     }
 }

@@ -2553,6 +2553,7 @@ impl Hangar {
                     // Janelas flutuantes dela; o stream caído as tira (voltam reenviadas na reconexão).
                     let floats = match &update {
                         servers::RemoteUpdate::Stream(Update::Offline(_)) => Some(None),
+                        servers::RemoteUpdate::Sessions(Err(error)) if matches!(error.status, Some(401 | 403 | 410)) => Some(None),
                         servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "floats" => Some(Some(&frame.data)),
                         _ => None,
                     };
@@ -2698,6 +2699,7 @@ impl Hangar {
                     if self.set_integration_requests(&key, None, cx) {
                         self.redraw(panes::Area::Nav, cx);
                     }
+                    self.set_ext_floats(&key, None, cx);
                     self.open_connection(window, cx);
                     self.error = Some(Self::failure(&error));
                 }

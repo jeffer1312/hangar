@@ -12,6 +12,7 @@ use super::*;
 const ALERT_WIDTH: f32 = 430.;
 const NEWS_WIDTH: f32 = 300.;
 const MARGIN: f32 = 16.;
+const FLOAT_BAR: f32 = 30.;
 
 pub(super) use hangar_api::ext_float::Board;
 
@@ -103,6 +104,8 @@ impl Hangar {
         };
         self.ext_float_ui.sending = Some(op.to_owned());
         self.ext_float_ui.error = None;
+        // A falha é da janela do clique: se outra tomou o lugar enquanto o pedido ia, ela não herda o erro.
+        let origin = (self.ext_float_ui.shown.clone(), self.ext_float_ui.version);
         let (done, result) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
             let _ = done.send(api.server_send(reqwest::Method::POST, &["ext-floats", op], Some(body), 20).await);
@@ -110,10 +113,13 @@ impl Hangar {
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
             let _ = this.update(cx, |this, cx| {
-                this.ext_float_ui.sending = None;
+                let ui = &mut this.ext_float_ui;
+                ui.sending = None;
                 // Janela que já saiu (cliente caiu, outro aparelho dispensou) não é erro para mostrar.
-                this.ext_float_ui.error = result.err().filter(|e| e.code.as_deref() != Some("float_not_found"))
-                    .map(|e| tr("ext_float_failed").replace("{error}", &Hangar::setting_failure(&e)));
+                if (ui.shown.clone(), ui.version) == origin {
+                    ui.error = result.err().filter(|e| e.code.as_deref() != Some("float_not_found"))
+                        .map(|e| tr("ext_float_failed").replace("{error}", &Hangar::setting_failure(&e)));
+                }
                 cx.notify();
             });
         }).detach();
@@ -169,6 +175,8 @@ impl Hangar {
         let max_dx = (f32::from(viewport.width) - width - 2. * MARGIN).max(0.);
         let max_dy = (f32::from(viewport.height) - top_base - 60.).max(0.);
         let (dx, dy) = (dx.clamp(-max_dx, 0.), dy.clamp(-top_base + 4., max_dy));
+        // O corpo longo rola dentro do que sobra abaixo da barra; o curto fica do tamanho dele.
+        let body_max = (f32::from(viewport.height) - (top_base + dy) - FLOAT_BAR - MARGIN).max(60.);
         // Os ouvintes do arrasto só existem enquanto se arrasta: fora disso o mouse no app não passa por aqui.
         let view = cx.entity().downgrade();
         let drag_watch = self.ext_float_ui.drag.is_some().then(|| canvas(|_, _, _| (), move |_, _, window, _| {
@@ -191,7 +199,7 @@ impl Hangar {
         Some(div().absolute().top(px(top_base + dy)).right(px(MARGIN - dx)).occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .children(drag_watch)
-            .child(float_window(width, label, bar, body, self.ext_float_ui.error.clone()))
+            .child(float_window(width, label, bar, body, self.ext_float_ui.error.clone(), Some(body_max)))
             .into_any_element())
     }
 
@@ -295,7 +303,7 @@ pub(crate) fn bar_title(news: bool, label: &str, machine: Option<&str>) -> Strin
 /// Barra da janela: a inicial e o nome do plugin, e os controles que quem desenha liga.
 pub(crate) fn float_bar(label: &str, title: String, controls: Vec<AnyElement>) -> Stateful<Div> {
     let initial: String = label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
-    div().id("ext-float-bar").h(px(30.)).flex_shrink_0().flex().items_center().gap(px(8.)).pl(px(12.)).pr(px(6.))
+    div().id("ext-float-bar").h(px(FLOAT_BAR)).flex_shrink_0().flex().items_center().gap(px(8.)).pl(px(12.)).pr(px(6.))
         .bg(theme::inset()).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::muted())
         .cursor_move()
         .child(div().size(px(16.)).flex_shrink_0().rounded(px(4.)).bg(theme::accent()).flex().items_center().justify_center()
@@ -305,8 +313,9 @@ pub(crate) fn float_bar(label: &str, title: String, controls: Vec<AnyElement>) -
 }
 
 /// A moldura da janela: barra, corpo (fora quando minimizada) e a falha do último clique.
-pub(crate) fn float_window(width: f32, label: String, bar: Stateful<Div>, body: Option<AnyElement>, error: Option<String>) -> AnyElement {
+pub(crate) fn float_window(width: f32, label: String, bar: Stateful<Div>, body: Option<AnyElement>, error: Option<String>, body_max: Option<f32>) -> AnyElement {
     let error = error.map(|text| div().px(px(14.)).pb(px(10.)).text_xs().text_color(theme::danger()).whitespace_normal().child(text));
+    let body = body.map(|body| div().id("ext-float-body").when_some(body_max, |el, max| el.max_h(px(max)).overflow_y_scroll()).child(body));
     let surface = div().id("ext-float").w(px(width)).flex().flex_col().overflow_hidden()
         .role(Role::Dialog).aria_label(label)
         .child(bar).children(body).children(error);
@@ -391,12 +400,13 @@ pub(crate) fn mark_pill(id: SharedString, float: &Float) -> Stateful<Div> {
     let label = float.spec.label.clone().unwrap_or_else(|| float.plugin.clone());
     let count = float.spec.items.len().max(1);
     let text = tr(if count == 1 { "ext_float_mark_one" } else { "ext_float_mark_many" })
-        .replace("{label}", &label).replace("{n}", &count.to_string());
+        .replace("{n}", &count.to_string()).replace("{label}", &label);
     let color = severity_color(float.spec.severity);
     div().id(id).flex().items_center().gap(px(6.)).h(px(24.)).px(px(10.)).rounded_full()
         .border_1().border_color(color.opacity(0.35)).bg(color.opacity(0.12)).text_color(color)
         .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).cursor_pointer()
-        .role(Role::Button).aria_label(text.clone())
+        .focusable().tab_stop(true).role(Role::Button).aria_label(text.clone())
+        .focus_visible(|el| el.border_color(theme::accent_focus()))
         .child(div().size(px(7.)).rounded_full().bg(color))
         .child(text)
 }

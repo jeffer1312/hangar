@@ -59,7 +59,7 @@ fn window_of(float: &ExtFloat, pressing: bool, width: f32, cx: &App) -> AnyEleme
     let FloatControls { minimize, close } = ext_float::float_controls(news, float.spec.dismissible, false, cx);
     let controls = minimize.into_iter().chain(close).map(IntoElement::into_any_element).collect();
     let bar = ext_float::float_bar(&label, ext_float::bar_title(news, &label, None), controls);
-    ext_float::float_window(width, label, bar, Some(ext_float::float_body(float, buttons)), None)
+    ext_float::float_window(width, label, bar, Some(ext_float::float_body(float, buttons)), None, None)
 }
 
 fn page_bar(width: f32) -> Div { div().w(relative(width)).h(px(8.)).rounded(px(4.)).bg(theme::faint().opacity(0.3)) }
