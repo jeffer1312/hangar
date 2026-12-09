@@ -141,10 +141,15 @@ pub struct ClaudeEngine {
     idle_compact: IdleCompact,
 }
 
+const IDLE_RESULT_WINDOW_S: f64 = 10.0;
+
 #[derive(Clone, Copy)]
 struct IdleClosed {
+    closed_at: f64,
     auth_failed: bool,
     usage_limit: bool,
+    had_error_reply: bool,
+    had_turn_error: bool,
 }
 
 /// O que a compactação da sessão parada precisa saber do último turno visto nesta vida do processo.
@@ -1297,6 +1302,7 @@ impl ClaudeEngine {
                     self.turn_error = Some(event.clone());
                 }
                 if !event["local_command_source"].is_null() {
+                    if self.in_progress { self.turn_cli_active = true; self.idle_closed = None; }
                     let text = text_blocks(&event["message"]["content"]);
                     // A CLI de hoje põe a saída no `local_command_source`, sem o comando: a resposta do `/effort` é
                     // reconhecida pelo texto dela; o nome do comando no campo fica para a CLI que o mandava.
@@ -1414,12 +1420,20 @@ impl ClaudeEngine {
                 if let Some(text) = note { self.cli_note(None,text,effects); }
             }
             "result" => {
+                // A CLI manda o nome do comando ("cost", "clear"), não um booleano.
+                let local = !event["local_command"].is_null() && event["local_command"] != false;
                 // Se o turno anterior fechou em `system/session_state_changed: idle` e a CLI ainda não
-                // comprovou entrada noutro turno, este `result` é o fechamento tardio do turno já encerrado:
-                // aplica diagnóstico (erro/auth/limite) e usage/custo sem encerrar um turno recém-aberto
-                // nem duplicar `TurnStopped`/`WakeQueue`.
-                if !self.turn_cli_active && let Some(idle_closed) = self.idle_closed.take() {
-                    let local = !event["local_command"].is_null() && event["local_command"] != false;
+                // comprovou entrada noutro turno (nem há comando local em curso), este `result` dentro
+                // da janela curta é o fechamento tardio do turno já encerrado: aplica diagnóstico
+                // (erro/auth/limite/motivo/Normal) e usage/custo sem encerrar um turno recém-aberto
+                // nem duplicar `WakeQueue`.
+                if !self.turn_cli_active
+                    && !local
+                    && !self.local_command_active
+                    && self.slash_input.is_none()
+                    && let Some(idle_closed) = self.idle_closed.take()
+                        .filter(|closed| self.clock.monotonic_s - closed.closed_at <= IDLE_RESULT_WINDOW_S)
+                {
                     let subtype = event["subtype"].as_str().unwrap_or("");
                     if !idle_closed.auth_failed
                         && let Some(code) = auth_error(None, event["api_error_status"].as_u64())
@@ -1427,29 +1441,44 @@ impl ClaudeEngine {
                         effects.push(Effect::AuthFailed { code });
                     }
                     let mut stop_reason = event["terminal_reason"].as_str().and_then(|reason| terminal_reason_text(reason, &event));
+                    if stop_reason.is_none() && event["terminal_reason"].as_str().is_some_and(|reason| !NORMAL_TERMINAL.contains(&reason)) {
+                        self.diary("claude_terminal_reason", || json!({"terminal_reason": event["terminal_reason"]}), effects);
+                    }
                     let failed = subtype != "error_during_execution" && (event["is_error"] == true || subtype.starts_with("error"));
                     if failed {
                         let logged_out = event["result"].as_str().unwrap_or("").to_lowercase().contains("not logged in");
                         let limit = (!idle_closed.usage_limit)
                             .then(|| usage_limit(&event, &self.rate_limit_info, self.clock.epoch_s))
                             .flatten();
+                        if logged_out || limit.is_some() || idle_closed.usage_limit { stop_reason = None; }
                         if !self.in_progress {
                             self.state.problema = Some(if logged_out { "headless_sem_login" } else { "headless_turno_erro" }.into());
-                            if logged_out || limit.is_some() || idle_closed.usage_limit { stop_reason = None; }
                             let reason = stop_reason.as_ref().map(|reason| format!("{reason} — ")).unwrap_or_default();
                             self.state.problema_detalhe = Some(format!("{reason}{subtype}: {}", clip(event["result"].as_str().unwrap_or(""), 300)));
                         }
                         if let Some(limit) = limit { effects.push(Effect::UsageLimit { limit }); }
-                    } else if subtype == "success" && !local && !self.in_progress {
+                    }
+                    if matches!(event["terminal_reason"].as_str(), Some("stop_hook_prevented" | "hook_stopped")) {
+                        if !self.in_progress { self.stop_label = Some(self.clock.monotonic_s + STOP_LABEL_S); }
+                    } else if let Some(reason) = &stop_reason {
+                        let error_reply = idle_closed.had_error_reply && event["terminal_reason"] == "api_error";
+                        if !error_reply { self.cli_note(None, format!("⚙️ Turno parado: {reason}"), effects); }
+                    }
+                    if !failed && subtype == "success" && !self.in_progress {
                         self.state.problema = None;
                         self.state.problema_detalhe = None;
                         if std::mem::take(&mut self.problem_persisted) {
                             effects.push(Effect::PersistClaude { operation_id: None, patch: json!({"problema": null}) });
                         }
                     }
-                    if local { effects.push(Effect::ConfirmLocalCommands); }
-                    self.apply_usage(&event,effects);
-                    self.changed(effects,true);
+                    if !failed && !self.replaying && !idle_closed.had_turn_error {
+                        let (kind, line_id) = turn_stop(&event, false, None);
+                        if kind == hangar_auto_continue::StopKind::Normal {
+                            effects.push(Effect::TurnStopped { kind, line_id, at: self.clock.epoch_s });
+                        }
+                    }
+                    self.apply_usage(&event, effects);
+                    self.changed(effects, true);
                     return Ok(());
                 }
                 self.idle_closed = None;
@@ -1474,7 +1503,6 @@ impl ClaudeEngine {
                     self.diary("claude_terminal_reason",||json!({"terminal_reason":event["terminal_reason"]}),effects);
                 }
                 // A CLI manda o nome do comando ("cost", "clear"), não um booleano.
-                let local = !event["local_command"].is_null() && event["local_command"] != false;
                 let failed = subtype != "error_during_execution" && (event["is_error"] == true || subtype.starts_with("error"));
                 if failed {
                     let logged_out = event["result"].as_str().unwrap_or("").to_lowercase().contains("not logged in");
@@ -1715,7 +1743,7 @@ impl ClaudeEngine {
                 if let Some(ver) = event["claude_code_version"].as_str().and_then(parse_cli_version) {
                     self.cli_version = Some(ver);
                 }
-                // No 2.1.339 `capabilities` também chega em `system/init`, o único evento reprocessado no `hydrate()`.
+                // `capabilities` também chega em `system/init`, o único evento reprocessado no `hydrate()`.
                 if has_reload_plugins_capability(event) {
                     self.reload_plugins_supported = true;
                 }
@@ -1769,7 +1797,13 @@ impl ClaudeEngine {
                         usage_limit_emitted = true;
                         effects.push(Effect::UsageLimit { limit });
                     }
-                    self.idle_closed = Some(IdleClosed { auth_failed, usage_limit: usage_limit_emitted });
+                    self.idle_closed = Some(IdleClosed {
+                        closed_at: self.clock.monotonic_s,
+                        auth_failed,
+                        usage_limit: usage_limit_emitted,
+                        had_error_reply: turn_error.as_ref().is_some_and(|line| line["error"].is_string()),
+                        had_turn_error: turn_error.is_some(),
+                    });
                     self.clear_streams(effects);
                     self.gentle.clear();
                     if !self.replaying {
@@ -1784,12 +1818,16 @@ impl ClaudeEngine {
                 }
             }
             "status" => {
-                if event["status"] == "compacting" { self.compacting = true; self.label = Some("Compactando…".into()); }
+                if event["status"] == "compacting" {
+                    if self.in_progress { self.turn_cli_active = true; self.idle_closed = None; }
+                    self.compacting = true; self.label = Some("Compactando…".into());
+                }
                 else if event["status"].is_null() && event.get("permissionMode").is_none() && self.compacting { self.compacting = false; self.label = None; }
                 else if event["status"] == "requesting" && self.in_progress && !self.compacting { self.label = Some("Pensando…".into()); }
             }
             "thinking_tokens" if self.in_progress && !self.compacting => self.label = Some("Pensando…".into()),
             "compact_boundary" => {
+                if self.in_progress { self.turn_cli_active = true; self.idle_closed = None; }
                 self.idle_compact.done = true;
                 if std::mem::take(&mut self.compacting) { self.label = None; }
             }
@@ -2898,5 +2936,29 @@ mod tests {
         assert!(!engine2.in_progress);
         assert_eq!(engine2.active_input(), None);
         assert_eq!(stops(&done_t2), vec![(StopKind::Normal, Some("res-t2".into()), 1_800_000_013.0)]);
+
+        // Cenário C: `idle` fecha turno 1 sem nunca receber `result` e logo depois roda um comando local (`/compact`):
+        // o `result` do comando local não pode ser engolido por `idle_closed` nem travar `in_progress`.
+        let mut engine3 = turn();
+        line(&mut engine3, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 11.1);
+        line(&mut engine3, json!({"type":"system","subtype":"session_state_changed","state":"idle"}), 11.5);
+        assert!(!engine3.in_progress);
+        engine3.command(RuntimeCommand { operation_id:"cmp-1".into(), kind:OperationKind::Compact, payload:json!({}) }, clock(11.6)).unwrap();
+        assert!(engine3.in_progress);
+        let done_cmp = line(&mut engine3, json!({"type":"result","subtype":"success","local_command":"compact","uuid":"res-cmp"}), 11.8);
+        assert!(!engine3.in_progress, "comando local após idle sem result deve encerrar normalmente");
+        assert!(done_cmp.iter().any(|e| matches!(e, Effect::ConfirmLocalCommands)));
+        assert!(engine3.deliverable());
+
+        // Cenário D: após a janela de `result` tardio expirar (> 10 s), falha imediata de um turno novo
+        // sem `running` prévio fecha normalmente o turno novo.
+        let mut engine4 = turn();
+        line(&mut engine4, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 11.1);
+        line(&mut engine4, json!({"type":"system","subtype":"session_state_changed","state":"idle"}), 11.5);
+        engine4.command(RuntimeCommand { operation_id:"op-late".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(30.0)).unwrap();
+        assert!(engine4.in_progress);
+        let failed_new = line(&mut engine4, json!({"type":"result","subtype":"error_during_execution","is_error":true,"result":"not logged in","uuid":"res-fail"}), 30.2);
+        assert!(!engine4.in_progress, "result após janela expirada deve fechar o turno novo");
+        assert!(failed_new.iter().any(|e| matches!(e, Effect::WakeQueue)));
     }
 }

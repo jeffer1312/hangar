@@ -835,7 +835,13 @@ impl RuntimeRegistry {
                     "a sessão está trabalhando — espere ela terminar",
                 ))
             }
+            Ok(reply) if reply.payload["reason"] == "conversation_changed" => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão está trocando de conversa"))
+            }
             Err(error) if error.code == super::actor::TURN_HOLD_BUSY => LivePluginReload::Busy(error),
+            Err(error) if error.code == "runtime_sid_transition" => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão está trocando de conversa"))
+            }
             Err(_) if self.entries.lock().await.get(&key).is_none_or(|entry| entry.generation != generation) => {
                 LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já foi reaberta"))
             }
