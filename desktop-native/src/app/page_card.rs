@@ -126,6 +126,12 @@ pub fn viewport_cap(column_height: f32) -> f32 {
     (raw / 16.).round() * 16.
 }
 
+/// Teto de altura do cartão na conversa: páginas vivas acompanham a altura visível da coluna (com rolagem interna);
+/// cartões de imagem estática não rolam por dentro e preservam a altura natural até `MAX`.
+fn card_height_cap(live: bool, column_height: f32) -> f32 {
+    if live { viewport_cap(column_height) } else { MAX as f32 }
+}
+
 pub fn frame_height_capped(page: &PageRef, width: f32, reported: Option<f32>, max_height: f32) -> f32 {
     let cap = max_height.clamp(MIN as f32, MAX as f32);
     if page.url.is_some() { return (page.height.unwrap_or(SITE_HEIGHT) as f32).clamp(MIN as f32, cap); }
@@ -444,17 +450,13 @@ impl Pages {
     }
 
     /// Sobe o Chromium das páginas sob demanda, na escala nativa da janela, enquanto um cartão `html_render` visível busca seu HTML.
+    #[cfg(target_os = "linux")]
     fn warm_on_demand(&mut self, scale: f32, cx: &App) {
-        #[cfg(target_os = "linux")]
-        {
-            if !self.live || self.warm.is_some() { return; }
-            match Engine::warm_pages(scale, cx) {
-                Ok(warm) => self.warm = Some(warm),
-                Err(error) => eprintln!("[pagina] Chromium não subiu antes da página: {error}"),
-            }
+        if !self.live || self.warm.is_some() { return; }
+        match Engine::warm_pages(scale, cx) {
+            Ok(warm) => self.warm = Some(warm),
+            Err(error) => eprintln!("[pagina] Chromium não subiu antes da página: {error}"),
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (scale, cx);
     }
 
     /// Solta a alça pré-aquecida quando não há cartão `html_render` carregando: os motores ativos seguram o próprio
@@ -502,6 +504,10 @@ impl Pages {
 
     /// Conversa refeita: sai quem não tem mais linha.
     pub fn retain_rows(&mut self, keep: impl Fn(&String) -> bool, cx: &mut App) {
+        #[cfg(target_os = "linux")]
+        if self.views.values().any(|v| !keep(&v.row) && v.running.is_some()) {
+            Engine::hold_pages_idle(cx);
+        }
         let mut gone = Vec::new();
         self.views.retain(|_, view| keep(&view.row) || { gone.extend(view.images()); false });
         release(gone, cx);
@@ -666,6 +672,22 @@ impl Hangar {
         if let Some(i) = self.row_ids.iter().position(|r| *r == row) { self.list_state.remeasure_items(i..i + 1); }
     }
 
+    /// Teto da coluna mudou: remede só as linhas com página viva aberta e redesenha a conversa quando houver alguma.
+    pub(super) fn remeasure_live_pages(&mut self, cx: &mut Context<Self>) {
+        let rows: Vec<String> = self.pages.views.values()
+            .filter(|v| v.live && !v.collapsed)
+            .map(|v| v.row.clone())
+            .collect();
+        let mut changed = false;
+        for row in rows {
+            if let Some(i) = self.row_ids.iter().position(|r| *r == row) {
+                self.list_state.remeasure_items(i..i + 1);
+                changed = true;
+            }
+        }
+        if changed { self.redraw(panes::Area::Conversation, cx); }
+    }
+
     fn page_failed(&mut self, id: &str, error: &Failure) {
         let Some(view) = self.pages.views.get_mut(id) else { return };
         view.busy = false;
@@ -687,6 +709,7 @@ impl Hangar {
         if view.live {
             if view.html.is_none() && view.page.url.is_none() {
                 view.busy = true;
+                #[cfg(target_os = "linux")]
                 self.pages.warm_on_demand(self.display_scale, cx);
                 let (page_id, name) = (id.to_owned(), key.name.clone());
                 let task = self.runtime.spawn(async move { api.page(&name, &page_id, &[], &[("raw", "1")]).await });
@@ -899,6 +922,8 @@ impl Hangar {
         let Some(view) = self.pages.views.get_mut(id) else { return };
         view.collapsed = !view.collapsed;
         if view.collapsed {
+            #[cfg(target_os = "linux")]
+            if view.running.is_some() { Engine::hold_pages_idle(cx); }
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             if let Some(running) = view.running.take() && view.page.url.is_some() && let Some(at) = running.at {
                 view.page.url = Some(at);
@@ -1015,8 +1040,9 @@ impl Hangar {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if self.pages.views.get(&id).is_some_and(|v| v.running.is_some()) { self.pages.budget.touch(&id); }
         let width = self.pages.width.get();
-        let cap = viewport_cap(self.panes.column_height.get());
+        let column_height = self.panes.column_height.get();
         let Some(view) = self.pages.views.get_mut(&id) else { return div().into_any_element() };
+        let cap = card_height_cap(view.live, column_height);
         let full = expandable(view.state, view.live, view.page.url.is_some(), view.no_image);
         let title = view.page.title.clone();
         let height = px(frame_height_capped(&view.page, width, view.reported, cap));
@@ -1186,8 +1212,8 @@ fn toggle_button(id: &str, collapsed: bool, cx: &mut Context<Hangar>) -> Button 
 #[cfg(test)]
 mod tests {
     // Sem `super::*`: o glob da gpui_kit traz um `test` próprio que sombreia o `#[test]` da std.
-    use super::{Budget, HostMsg, Miss, PageRef, ViewState, exceptions_line, expandable, frame_height, frame_height_capped, miss, page_failure, page_from_event, page_from_result,
-        parse_host, scrolls_inside, viewport_cap, wheel_latched};
+    use super::{Budget, HostMsg, MAX, Miss, PageRef, ViewState, card_height_cap, exceptions_line, expandable, frame_height, frame_height_capped, miss, page_failure, page_from_event, page_from_result,
+        parse_host, scrolls_inside, wheel_latched};
 
     #[test]
     fn a_wheel_gesture_started_on_the_conversation_stays_with_it() {
@@ -1317,10 +1343,12 @@ mod tests {
         assert_eq!(frame_height(&free, 700., Some(5000.)), 2000.);
         assert!(scrolls_inside(&free, 700., Some(5000.), 2000.));
         assert!(!scrolls_inside(&free, 700., None, 2000.));
-        // Teto pela coluna visível limita páginas altas e ativa rolagem interna.
-        let cap = viewport_cap(800.);
+        // Teto pela coluna visível limita páginas vivas altas e ativa rolagem interna; estática preserva altura natural.
+        let cap = card_height_cap(true, 800.);
         assert_eq!(cap, 608.);
+        assert_eq!(card_height_cap(false, 800.), MAX as f32);
         assert_eq!(frame_height_capped(&free, 700., Some(1600.), cap), 608.);
+        assert_eq!(frame_height_capped(&free, 700., Some(1600.), card_height_cap(false, 800.)), 1600.);
         assert!(scrolls_inside(&free, 700., Some(1600.), cap));
         assert_eq!(frame_height_capped(&free, 700., Some(320.), cap), 320.);
         assert!(!scrolls_inside(&free, 700., Some(320.), cap));

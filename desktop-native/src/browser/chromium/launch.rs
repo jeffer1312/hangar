@@ -75,7 +75,7 @@ fn usable(bin: &Path) -> bool {
 }
 
 /// O `chrome-headless-shell` já é sem janela; o Chrome completo precisa pedir.
-fn is_shell(bin: &Path) -> bool {
+pub(super) fn is_shell(bin: &Path) -> bool {
     bin.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("headless-shell") || n.contains("headless_shell"))
 }
 

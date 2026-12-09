@@ -117,6 +117,8 @@ pub struct Browser {
     wire: Arc<Wire>,
     /// Escala do processo (`--force-device-scale-factor`): a de todo quadro do screencast.
     scale: f32,
+    /// `true` quando o binário é `chrome-headless-shell` (sem barra de janela, `decoration = 0`).
+    is_shell: bool,
     /// (sessão, evento) → ouvintes.
     handlers: RefCell<HashMap<(String, String), Vec<Handler>>>,
     /// Evento do navegador (`Target.*`, `CLOSED`) → (sessão dona, ouvinte); sai junto com a sessão dona.
@@ -417,7 +419,7 @@ impl Browser {
             .spawn(move || read(launched.reader, &reading, &events))
             .map_err(|e| e.to_string())?;
         let browser = Rc::new(Browser {
-            wire, scale, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire, scale, is_shell: launch::is_shell(bin), handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
             version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
             downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
@@ -436,6 +438,8 @@ impl Browser {
     pub fn alive(&self) -> bool { self.wire.alive() }
 
     pub fn scale(&self) -> f32 { self.scale }
+
+    pub fn is_shell(&self) -> bool { self.is_shell }
 
     pub fn version(&self) -> Value { self.version.borrow().clone() }
 
@@ -980,7 +984,7 @@ impl Session {
     pub(crate) fn contract_peer(id: &str) -> (Rc<Self>, std::io::PipeReader) {
         let (wire, reader) = tests::wire();
         let browser = Rc::new(Browser {
-            wire, scale: 1.0, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
             proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
@@ -1486,7 +1490,7 @@ mod tests {
     fn auto_attached_popup_gets_hangar_user_agent_before_resuming_and_detaches_on_release() {
         let (wire, reader) = wire();
         let browser = Browser {
-            wire: wire.clone(), scale: 1.0, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire: wire.clone(), scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(),
             version: RefCell::new(json!({

@@ -2,6 +2,7 @@
 titulo: Páginas na conversa mais nítidas e fluidas
 tipo: melhoria
 onde: desktop
+sistema: linux, windows
 ---
 
 As páginas interativas dentro da conversa ficaram mais rápidas de abrir e responder a cliques, rolagens e trocas de aba, com texto mais nítido na tela do computador.

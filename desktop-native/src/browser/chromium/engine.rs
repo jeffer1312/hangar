@@ -767,17 +767,24 @@ impl Starter {
 
         let (width, height) = document.as_ref().map_or((1280, 800), |(_, width, _)| (width.round() as i64, 600));
         let bounds_call = browser.call(None, "Browser.setWindowBounds", json!({"windowId": window, "bounds": {"width": width, "height": height}}));
-        if let Some((html, _, _)) = &document {
-            // As páginas usam sempre o headless-shell, que não tem barra de janela (decoration = 0).
-            let set_doc = session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html}));
+        if browser.is_shell() {
+            // O `chrome-headless-shell` não tem barra de janela (`decoration = 0`): pula a medição e envia o HTML junto.
+            let set_doc = document.as_ref().map(|(html, _, _)| session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html})));
             answer(&self.background, "Browser.setWindowBounds", bounds_call).await?;
-            answer(&self.background, "Page.setDocumentContent", set_doc).await?;
+            if let Some(set_doc) = set_doc {
+                answer(&self.background, "Page.setDocumentContent", set_doc).await?;
+            }
             return Ok((window, 0.));
         }
-        let measured_call = session.call("Runtime.evaluate", json!({"expression": "outerHeight-innerHeight", "returnByValue": true}));
+        // Chrome completo pode ter barra de janela mesmo em headless: aplica bounds antes de medir `outerHeight-innerHeight`.
         answer(&self.background, "Browser.setWindowBounds", bounds_call).await?;
-        let measured = answer(&self.background, "Runtime.evaluate", measured_call).await?;
+        let measured = answer(&self.background, "Runtime.evaluate",
+            session.call("Runtime.evaluate", json!({"expression": "outerHeight-innerHeight", "returnByValue": true}))).await?;
         let decoration = measured["result"]["value"].as_f64().unwrap_or(0.).max(0.) as f32;
+        if let Some((html, _, _)) = &document {
+            let set_doc = session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html}));
+            answer(&self.background, "Page.setDocumentContent", set_doc).await?;
+        }
         Ok((window, decoration))
     }
 }
@@ -1269,8 +1276,11 @@ impl Engine {
         // Avança a contagem: um ajuste de arrasto ainda esperando levaria o zoom antigo e desfaria este.
         let turn = self.resizes.get() + 1;
         self.resizes.set(turn);
-        // Escondida, o próximo `place` já aplica o zoom novo; aqui o screencast voltaria sem ninguém olhando.
-        if !self.visible.get() { return; }
+        // Escondida, invalida `placed` para o próximo `place` reaplicar bounds/metrics com o zoom novo sem ligar o screencast agora.
+        if !self.visible.get() {
+            self.placed.set(None);
+            return;
+        }
         let Some((size, scale)) = self.placed.get() else { return };
         let fit = self.fit(size, scale);
         fit.apply(true);
@@ -1317,9 +1327,12 @@ impl Engine {
                 && self.last_resize.replace(Some(now)).is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(RESIZE_SETTLE_MS));
             if first {
                 // Voltou ao scroll no mesmo tamanho: só religa o screencast sem refazer bounds/metrics nem atrasar.
+                // Se voltou de `hide()` (sem textura guardada), mantém o `settle` como rede de segurança para página estática.
                 let needs_bounds = resized || prev.is_none();
                 fit.apply(needs_bounds);
-                if needs_bounds || wake.is_some() { self.settle(turn, fit, false, wake); }
+                if needs_bounds || wake.is_some() || self.surface.shown_page_size().is_none() {
+                    self.settle(turn, fit, false, wake);
+                }
             } else if !dragging {
                 // Mudança discreta (ex.: aba alterando a altura): aplica na hora; `settle` só reinicia se o quadro não vier.
                 fit.apply(true);
