@@ -4,6 +4,7 @@
 //! Contas por convite (`accounts`); sessão num cookie `__Host-` que o JavaScript não lê.
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,8 @@ const LOCK_SECS: u64 = 15 * 60;
 const SUMMARY_MIN_GAP: Duration = Duration::from_secs(60);
 /// Sem pacote novo o resumo ainda envelhece: a janela do período, as "últimas 48 h" e as versões publicadas andam com o relógio.
 const SUMMARY_MAX_AGE: Duration = Duration::from_secs(5 * 60);
+/// Pacote novo só refaz em segundo plano a cópia que alguém olhou neste intervalo; as outras esperam o próximo pedido.
+const SUMMARY_WATCHED: Duration = Duration::from_secs(10 * 60);
 /// Os períodos do seletor do painel; outro `days` pedido à mão é montado na hora, sem ocupar memória.
 const CACHED_DAYS: [i32; 3] = [7, 30, 90];
 
@@ -86,101 +89,152 @@ impl Limiter {
 struct Slot {
     body: Bytes,
     built: tokio::time::Instant,
-    dirty: bool,
-    refreshing: bool,
+    /// Pacotes contados quando a consulta começou: um que chegue durante a montagem deixa a cópia velha.
+    generation: u64,
+    read: tokio::time::Instant,
 }
 
 /// O resumo pronto de cada período: montá-lo leva segundos no banco, e quem abre o painel recebe a última
-/// cópia na hora. Pacote novo marca as cópias e o refazer roda em segundo plano; o painel aberto só é avisado
-/// (`ready`) quando a cópia nova fica pronta, e então relê sem esperar.
+/// cópia na hora. Pacote novo deixa as cópias velhas e as que alguém olhou há pouco são refeitas em segundo
+/// plano; o painel aberto só é avisado (`ready`) quando a cópia nova fica pronta, e então relê sem esperar.
 struct Summaries {
     slots: Mutex<HashMap<i32, Slot>>,
+    generation: AtomicU64,
+    refreshing: Mutex<HashMap<i32, Refresh>>,
     /// Um resumo por vez: cada um ocupa uma conexão do pool por segundos, e o pool é dividido com a ingestão.
     building: tokio::sync::Mutex<()>,
     ready: broadcast::Sender<()>,
 }
 
-impl Summaries {
-    fn new() -> Summaries { Summaries { slots: Mutex::default(), building: tokio::sync::Mutex::new(()), ready: broadcast::channel(16).0 } }
+#[derive(Default)]
+struct Refresh {
+    running: bool,
+    last_try: Option<tokio::time::Instant>,
+}
 
-    /// A cópia guardada e se ela precisa ser refeita.
-    fn cached(&self, days: i32) -> Option<(Bytes, bool)> {
-        let slots = self.slots.lock().unwrap();
-        slots.get(&days).map(|slot| (slot.body.clone(), slot.dirty || slot.built.elapsed() >= SUMMARY_MAX_AGE))
+/// Solta o período ao fim da tentativa, também se a tarefa entrar em pânico: preso, ele nunca mais seria refeito.
+struct Attempt<'a>(&'a Summaries, i32);
+
+impl Drop for Attempt<'_> {
+    fn drop(&mut self) {
+        let mut refreshing = self.0.refreshing.lock().unwrap();
+        let state = refreshing.entry(self.1).or_default();
+        state.running = false;
+        // A próxima tentativa respeita o intervalo, também depois de uma falha do banco.
+        state.last_try = Some(tokio::time::Instant::now());
+    }
+}
+
+impl Summaries {
+    fn new() -> Summaries {
+        Summaries {
+            slots: Mutex::default(),
+            generation: AtomicU64::new(0),
+            refreshing: Mutex::default(),
+            building: tokio::sync::Mutex::new(()),
+            ready: broadcast::channel(16).0,
+        }
     }
 
-    fn mark_dirty(&self) -> Vec<i32> {
+    fn stale(&self, slot: &Slot) -> bool {
+        slot.generation != self.generation.load(Ordering::Acquire) || slot.built.elapsed() >= SUMMARY_MAX_AGE
+    }
+
+    /// A cópia guardada e se ela precisa ser refeita; conta como olhada para o refazer em segundo plano.
+    fn cached(&self, days: i32) -> Option<(Bytes, bool)> {
         let mut slots = self.slots.lock().unwrap();
-        slots.values_mut().for_each(|slot| slot.dirty = true);
-        slots.keys().copied().collect()
+        let slot = slots.get_mut(&days)?;
+        slot.read = tokio::time::Instant::now();
+        let stale = self.stale(slot);
+        Some((slot.body.clone(), stale))
+    }
+
+    /// Pacote novo: as cópias ficam velhas, e devolve as que alguém olhou há pouco.
+    fn batch_arrived(&self) -> Vec<i32> {
+        self.generation.fetch_add(1, Ordering::AcqRel);
+        let slots = self.slots.lock().unwrap();
+        slots.iter().filter(|(_, slot)| slot.read.elapsed() < SUMMARY_WATCHED).map(|(days, _)| *days).collect()
+    }
+
+    fn store(&self, days: i32, body: Bytes, generation: u64) {
+        let now = tokio::time::Instant::now();
+        let mut slots = self.slots.lock().unwrap();
+        let read = slots.get(&days).map_or(now, |slot| slot.read);
+        slots.insert(days, Slot { body, built: now, generation, read });
     }
 
     async fn build(&self, pool: &PgPool, live: &Live, days: i32) -> Result<Bytes, sqlx::Error> {
-        let _turn = self.building.lock().await;
-        // Começa limpo: pacote que chega durante a montagem marca de novo e pede outra rodada.
-        if let Some(slot) = self.slots.lock().unwrap().get_mut(&days) {
-            slot.dirty = false;
+        let cached = CACHED_DAYS.contains(&days);
+        // Período fora do seletor não espera a fila dos guardados nem a atrasa.
+        let _turn = if cached { Some(self.building.lock().await) } else { None };
+        if cached {
+            // Quem chegou junto e esperou a vez recebe a cópia que a anterior acabou de montar.
+            let slots = self.slots.lock().unwrap();
+            if let Some(slot) = slots.get(&days).filter(|slot| !self.stale(slot)) {
+                return Ok(slot.body.clone());
+            }
         }
+        let generation = self.generation.load(Ordering::Acquire);
         let mut summary = store::summary(pool, days).await?;
         summary["published"] = live.releases.snapshot();
         let body = Bytes::from(serde_json::to_vec(&summary).expect("JSON montado em memória"));
-        if CACHED_DAYS.contains(&days) {
-            let mut slots = self.slots.lock().unwrap();
-            let dirty = slots.get(&days).is_some_and(|slot| slot.dirty);
-            slots.insert(days, Slot { body: body.clone(), built: tokio::time::Instant::now(), dirty, refreshing: false });
+        if cached {
+            self.store(days, body.clone(), generation);
         }
         Ok(body)
     }
 
-    /// Refaz em segundo plano, uma rodada por período de cada vez, respeitando o intervalo mínimo.
+    /// Refaz em segundo plano, uma tentativa por período de cada vez, respeitando o intervalo mínimo.
     fn refresh(self: &Arc<Self>, pool: &PgPool, live: &Arc<Live>, days: i32) {
         let wait = {
-            let mut slots = self.slots.lock().unwrap();
-            let Some(slot) = slots.get_mut(&days) else { return };
-            if slot.refreshing {
+            let mut refreshing = self.refreshing.lock().unwrap();
+            let state = refreshing.entry(days).or_default();
+            if state.running {
                 return;
             }
-            slot.refreshing = true;
-            SUMMARY_MIN_GAP.saturating_sub(slot.built.elapsed())
+            state.running = true;
+            state.last_try.map_or(Duration::ZERO, |last| SUMMARY_MIN_GAP.saturating_sub(last.elapsed()))
         };
         let (summaries, pool, live) = (self.clone(), pool.clone(), live.clone());
         tokio::spawn(async move {
             tokio::time::sleep(wait).await;
-            match summaries.build(&pool, &live, days).await {
+            let built = {
+                let _attempt = Attempt(&summaries, days);
+                summaries.build(&pool, &live, days).await
+            };
+            match built {
+                // Sem painel aberto não há quem ouça.
                 Ok(_) => {
-                    // Sem painel aberto não há quem ouça.
                     let _ = summaries.ready.send(());
-                    // Pacote que chegou durante a montagem achou a rodada em curso e não pediu outra.
-                    let again = summaries.slots.lock().unwrap().get(&days).is_some_and(|slot| slot.dirty);
-                    if again {
-                        summaries.refresh(&pool, &live, days);
-                    }
                 }
-                Err(e) => {
-                    eprintln!("telemetry-ingest: panel summary refresh: {e}");
-                    if let Some(slot) = summaries.slots.lock().unwrap().get_mut(&days) {
-                        slot.refreshing = false;
-                        slot.dirty = true;
-                    }
-                }
+                Err(e) => eprintln!("telemetry-ingest: panel summary refresh: {e}"),
+            }
+            // Pacote que chegou durante a montagem, ou a falha dela, achou a tentativa em curso e não pediu outra.
+            if summaries.needs_refresh(days) {
+                summaries.refresh(&pool, &live, days);
             }
         });
     }
+
+    fn needs_refresh(&self, days: i32) -> bool {
+        let slots = self.slots.lock().unwrap();
+        slots.get(&days).is_some_and(|slot| self.stale(slot) && slot.read.elapsed() < SUMMARY_WATCHED)
+    }
 }
 
-/// Cada pacote gravado marca as cópias e pede o refazer; acaba quando o receptor fecha o canal.
+/// Cada pacote gravado deixa as cópias velhas e pede o refazer das olhadas há pouco; acaba quando o receptor fecha o canal.
 fn watch_batches(summaries: Arc<Summaries>, pool: PgPool, live: Arc<Live>) {
     let mut batches = live.notify.subscribe();
     tokio::spawn(async move {
         loop {
             match batches.recv().await {
                 Ok(()) | Err(RecvError::Lagged(_)) => {
-                    let cached = summaries.mark_dirty();
-                    // Nada guardado: a releitura já monta do banco, então o painel aberto pode reler agora.
-                    if cached.is_empty() {
+                    let watched = summaries.batch_arrived();
+                    // Nada a refazer: quem reler já monta do banco, então o painel aberto pode reler agora.
+                    if watched.is_empty() {
                         let _ = summaries.ready.send(());
                     }
-                    for days in cached {
+                    for days in watched {
                         summaries.refresh(&pool, &live, days);
                     }
                 }
@@ -629,21 +683,35 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_cached_summary_goes_stale_on_a_new_batch_or_with_age() {
+    async fn a_cached_summary_goes_stale_on_a_batch_even_one_during_its_build_or_with_age() {
         let summaries = Summaries::new();
         assert!(summaries.cached(30).is_none(), "sem cópia, o pedido monta na hora");
-        let slot = |body: &'static [u8]| Slot { body: Bytes::from_static(body), built: tokio::time::Instant::now(), dirty: false, refreshing: false };
-        summaries.slots.lock().unwrap().insert(30, slot(b"{\"days\":30}"));
-        assert_eq!(summaries.cached(30), Some((Bytes::from_static(b"{\"days\":30}"), false)));
+        summaries.store(30, Bytes::from_static(b"{}"), summaries.generation.load(Ordering::Acquire));
+        assert_eq!(summaries.cached(30), Some((Bytes::from_static(b"{}"), false)));
+        assert_eq!(summaries.batch_arrived(), vec![30], "a cópia olhada agora é refeita");
+        assert_eq!(summaries.cached(30).map(|(_, stale)| stale), Some(true));
 
-        assert_eq!(summaries.mark_dirty(), vec![30]);
-        assert_eq!(summaries.cached(30).map(|(_, stale)| stale), Some(true), "pacote novo pede refazer");
+        let query_started = summaries.generation.load(Ordering::Acquire);
+        summaries.batch_arrived();
+        summaries.store(7, Bytes::new(), query_started);
+        assert_eq!(summaries.cached(7).map(|(_, stale)| stale), Some(true), "pacote durante a montagem não se perde");
 
-        summaries.slots.lock().unwrap().insert(7, slot(b"{}"));
+        summaries.store(90, Bytes::new(), summaries.generation.load(Ordering::Acquire));
         tokio::time::advance(SUMMARY_MAX_AGE - Duration::from_secs(1)).await;
-        assert_eq!(summaries.cached(7).map(|(_, stale)| stale), Some(false));
+        assert_eq!(summaries.cached(90).map(|(_, stale)| stale), Some(false));
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(summaries.cached(7).map(|(_, stale)| stale), Some(true), "a cópia envelhece mesmo sem pacote");
+        assert_eq!(summaries.cached(90).map(|(_, stale)| stale), Some(true), "a cópia envelhece mesmo sem pacote");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_batch_rebuilds_only_the_summaries_looked_at_recently() {
+        let summaries = Summaries::new();
+        summaries.store(7, Bytes::new(), 0);
+        tokio::time::advance(SUMMARY_WATCHED).await;
+        summaries.store(30, Bytes::new(), 0);
+        assert_eq!(summaries.batch_arrived(), vec![30]);
+        assert!(!summaries.needs_refresh(7), "a cópia esquecida espera o próximo pedido");
+        assert!(summaries.needs_refresh(30));
     }
 
     #[test]

@@ -100,7 +100,7 @@ async fn post_declined(State(ingest): State<Ingest>, body: Bytes) -> Response {
     }
     match store::count_refusal(&ingest.pool, &refusal).await {
         Ok(()) => {
-            // O cartão de aceite do painel aberto relê na hora.
+            // O cartão de aceite do painel aberto relê quando o resumo guardado for refeito.
             let _ = ingest.live.notify.send(());
             reply(StatusCode::OK, r#"{"ok":true}"#.to_owned())
         }
