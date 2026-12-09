@@ -2426,28 +2426,34 @@ export async function getHistory(name: string, limit?: number, signal?: AbortSig
   // `timeoutMs` existe porque a PRIMEIRA carga do Chat quer um teto curto: 45s de skeleton parado
   // (medido no iPhone, 17/08/2026 — o pedido nem chegou no servidor) e a espera inteira sem nada na
   // tela. Ela pede 10s e tenta de novo; o resto do histórico, em segundo plano, mantém os 45s.
-  const cap = AbortSignal.timeout(timeoutMs);
   // `!== undefined` e não truthy: limit=0 é um pedido explícito de zero, não um pedido do arquivo inteiro.
   const q = limit !== undefined ? `?limit=${limit}` : '';
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history${q}`, {
+  return (await fetchHistory(name, q, signal, timeoutMs, server)).json() as Promise<ChatEvent[]>;
+}
+
+// As leituras do /history: mesmo teto, mesmo cancelamento e o erro do servidor de destino; `pass` volta sem conferir.
+async function fetchHistory(
+  name: string, query: string, signal: AbortSignal | undefined, timeoutMs: number, server?: Server,
+  opts: { headers?: Record<string, string>; pass?: number } = {},
+): Promise<Response> {
+  const cap = AbortSignal.timeout(timeoutMs);
+  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history${query}`, {
     signal: signal ? AbortSignal.any([signal, cap]) : cap,
+    headers: opts.headers ?? {},
   }, server);
+  if (res.status === opts.pass) return res;
   if (server) { if (!res.ok) await throwForServer(res, server); } else await ensureOk(res);
-  return res.json() as Promise<ChatEvent[]>;
+  return res;
 }
 
 /** Os `limit` eventos logo antes do evento `before`. `null`: servidor antigo, que ignora o cursor e
- *  devolveria a cauda (o chamador cai no histórico inteiro). `'sem-ponto'`: o evento saiu do transcript. */
+ *  devolveria a cauda (o chamador cai no histórico inteiro). `'cursor-missing'`: o evento saiu do transcript. */
 export async function getHistoryPage(
   name: string, before: string, limit: number, signal?: AbortSignal, server?: Server,
-): Promise<ChatEvent[] | null | 'sem-ponto'> {
-  const cap = AbortSignal.timeout(45_000);
+): Promise<ChatEvent[] | null | 'cursor-missing'> {
   const q = new URLSearchParams({ before, limit: String(limit) });
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history?${q}`, {
-    signal: signal ? AbortSignal.any([signal, cap]) : cap,
-  }, server);
-  if (res.status === 409) return 'sem-ponto';
-  if (server) { if (!res.ok) await throwForServer(res, server); } else await ensureOk(res);
+  const res = await fetchHistory(name, `?${q}`, signal, 45_000, server, { pass: 409 });
+  if (res.status === 409) return 'cursor-missing';
   if (res.headers.get('x-hangar-history-page') !== 'before') return null;
   return res.json() as Promise<ChatEvent[]>;
 }
@@ -2465,13 +2471,9 @@ export async function getHistoryDesde(
   name: string, limit: number, etag: string | null, signal?: AbortSignal, timeoutMs = 45_000,
   server?: Server,
 ): Promise<{ eventos: ChatEvent[]; etag: string | null } | 'igual'> {
-  const cap = AbortSignal.timeout(timeoutMs);
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history?limit=${limit}`, {
-    signal: signal ? AbortSignal.any([signal, cap]) : cap,
-    headers: etag ? { 'If-None-Match': etag } : {},
-  }, server);
+  const res = await fetchHistory(name, `?limit=${limit}`, signal, timeoutMs, server,
+    { headers: etag ? { 'If-None-Match': etag } : {}, pass: 304 });
   if (res.status === 304) return 'igual';
-  if (server) { if (!res.ok) await throwForServer(res, server); } else await ensureOk(res);
   return { eventos: (await res.json()) as ChatEvent[], etag: res.headers.get('ETag') };
 }
 

@@ -1258,8 +1258,7 @@ test('loadOlder pede a página antes do primeiro evento e para no começo da con
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(historyUrl(input));
     pages.push(url);
-    const body = pages.length === 1 ? [ev({ id: 't:3' }), ev({ id: 't:4' })] : [];
-    return new Response(JSON.stringify(body), { status: 200, headers: { 'x-hangar-history-page': 'before' } });
+    return pageResponse(pages.length === 1 ? [ev({ id: 't:3' }), ev({ id: 't:4' })] : []);
   }));
 
   chat.loadOlder();
@@ -1294,32 +1293,66 @@ test('evento que saiu do transcript (409) cai no histórico inteiro', async () =
   expect(chat.use.getState().olderFailed).toBe('');
 });
 
-test('página cortada por uma sincronia é pedida de novo quando a sincronia termina', async () => {
+const abortError = () => Object.assign(new Error('abort'), { name: 'AbortError' });
+const pageResponse = (events: ChatEvent[]) =>
+  new Response(JSON.stringify(events), { status: 200, headers: { 'x-hangar-history-page': 'before' } });
+
+test('página cortada pelo fundo é pedida de novo quando o app volta', async () => {
   historyResponses = [[ev({ id: 't:5' })]];
   const chat = chatStore('srv1', 'sess');
   chat.retain();
   await tick();
-  let cortar = true;
-  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
-    if (!new URL(historyUrl(input)).searchParams.has('before')) return new Response(null, { status: 304 });
-    if (cortar) {
-      cortar = false;
-      throw Object.assign(new Error('abort'), { name: 'AbortError' });
-    }
-    return new Response(JSON.stringify([ev({ id: 't:1' })]), { status: 200, headers: { 'x-hangar-history-page': 'before' } });
+  let first = true;
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    if (!new URL(historyUrl(input)).searchParams.has('before')) return Promise.resolve(new Response(null, { status: 304 }));
+    if (!first) return Promise.resolve(pageResponse([ev({ id: 't:1' })]));
+    first = false;
+    // Página que só termina quando alguém a cancela, como um fetch em voo.
+    return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(abortError())));
   }));
 
   chat.loadOlder();
   await tick();
-  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:5']);
-  expect(chat.use.getState().olderFailed).toBe('');
-
   chat.setForeground(false);
+  await tick();
+  expect(chat.use.getState().olderFailed).toBe('');
+  expect(chat.use.getState().olderLoading).toBe(false);
+
   chat.setForeground(true);
   await tick();
   await tick();
   await tick();
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:1', 't:5']);
+});
+
+test('página que estoura o teto vira "tocar pra tentar", não espera a volta do fundo', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  // O fetch do React Native rejeita o teto do AbortSignal.timeout como AbortError.
+  vi.stubGlobal('fetch', vi.fn(async () => { throw abortError(); }));
+
+  chat.loadOlder();
+  await tick();
+  expect(chat.use.getState().olderFailed).toBe('failed');
+  expect(chat.use.getState().olderLoading).toBe(false);
+});
+
+test('página só com o que a tela já tem cai no histórico inteiro', async () => {
+  historyResponses = [[ev({ id: 't:5' }), ev({ id: 't:6' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (new URL(historyUrl(input)).searchParams.has('before')) return pageResponse([ev({ id: 't:6' })]);
+    return new Response(JSON.stringify([ev({ id: 't:1' }), ev({ id: 't:5' }), ev({ id: 't:6' })]), { status: 200 });
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:1', 't:5', 't:6']);
 });
 
 test('(e) user_msg da fila (queued-) sai quando o real chega com o mesmo texto', async () => {

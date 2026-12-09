@@ -36,7 +36,6 @@ it('sem terminal, a bolha já entregue ao processo não espera na fila; com term
 
 describe('prependPage', () => {
   it('põe a página antes da tela e ignora o que a tela já tem', () => {
-    const ids = (es: ChatEvent[]) => es.map((e) => e.id);
     const cur = ['c', 'd'].map(ev);
     expect(ids(prependPage(['a', 'b'].map(ev), cur))).toEqual(['a', 'b', 'c', 'd']);
     expect(ids(prependPage(['b', 'c'].map(ev), cur))).toEqual(['b', 'c', 'd']);

@@ -1964,13 +1964,10 @@ pub(crate) async fn history(
                 return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
             }
         };
-        let events = match before.as_deref() {
-            None => events,
-            Some(id) => match page_before(events, id, limit) { Some(page) => page, None => return history_cursor_missing(req.headers()) },
-        };
+        let Some(events) = page_before(events, before.as_deref(), limit) else { return history_cursor_missing(req.headers()) };
         let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(events));
-        if before.is_some() { response.headers_mut().insert(HISTORY_PAGE_HEADER, HeaderValue::from_static("before")); }
         cors(req.headers(), response.headers_mut());
+        if before.is_some() { mark_history_page(req.headers(), response.headers_mut()); }
         return response;
     }
     if info.jsonl.as_ref().is_none_or(|path| path.as_os_str().is_empty()) { return missing(req.headers()) }
@@ -2011,10 +2008,7 @@ pub(crate) async fn history(
             etag = None;
         }
         tail::log_skipped(&log_name, skipped);
-        let evs = match before.as_deref() {
-            None => evs,
-            Some(id) => match page_before(evs, id, limit) { Some(page) => page, None => return Ok(None) },
-        };
+        let Some(evs) = page_before(evs, before.as_deref(), limit) else { return Ok(None) };
         Ok(Some((etag, Some(serde_json::to_vec(&evs)?))))
     })
     .await;
@@ -2044,8 +2038,8 @@ pub(crate) async fn history(
     if let Some(v) = etag.and_then(|e| HeaderValue::from_str(&e).ok()) {
         resp.headers_mut().insert(header::ETAG, v);
     }
-    if paged { resp.headers_mut().insert(HISTORY_PAGE_HEADER, HeaderValue::from_static("before")); }
     cors(req.headers(), resp.headers_mut());
+    if paged { mark_history_page(req.headers(), resp.headers_mut()); }
     resp
 }
 
@@ -2232,8 +2226,10 @@ fn history_handoff_home(
 /// Diz ao cliente que a página veio pelo cursor: servidor antigo ignora `before` e devolveria a cauda.
 const HISTORY_PAGE_HEADER: &str = "x-hangar-history-page";
 
-/// Os `limit` eventos logo antes do de id `before`; `None` quando ele não está no histórico.
-fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: &str, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+/// Os `limit` eventos logo antes do de id `before`; sem cursor, os eventos como vieram (o corte da cauda já foi
+/// feito na leitura). `None` quando o evento não está no histórico.
+fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: Option<&str>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+    let Some(before) = before else { return Some(events) };
     let end = events.iter().position(|event| event.id == before)?;
     events.truncate(end);
     if let Some(limit) = limit {
@@ -2242,8 +2238,16 @@ fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: &str, limit
     Some(events)
 }
 
+/// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
+fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap) {
+    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static("before"));
+    if req.contains_key(header::ORIGIN) {
+        resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("ETag, X-Hangar-History-Page"));
+    }
+}
+
 fn history_cursor_missing(headers: &HeaderMap) -> Response {
-    let mut response = hangar_core::http::detail(StatusCode::CONFLICT, "erro_historico_sem_ponto",
+    let mut response = hangar_core::http::detail(StatusCode::CONFLICT, "history_cursor_missing",
         "history cursor not found", serde_json::json!({}));
     cors(headers, response.headers_mut());
     response
@@ -2431,11 +2435,12 @@ mod tests {
     fn page_before_takes_the_events_just_before_the_cursor() {
         let events: Vec<_> = (0..6).map(|i| hangar_api::chat::ChatEvent { id: format!("e{i}"), ..Default::default() }).collect();
         let ids = |page: Option<Vec<hangar_api::chat::ChatEvent>>| page.map(|p| p.into_iter().map(|e| e.id).collect::<Vec<_>>());
-        assert_eq!(ids(page_before(events.clone(), "e4", Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), "e1", Some(5))), Some(vec!["e0".to_owned()]));
-        assert_eq!(ids(page_before(events.clone(), "e0", Some(5))), Some(vec![]));
-        assert_eq!(ids(page_before(events.clone(), "e3", None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
-        assert_eq!(ids(page_before(events, "sumiu", Some(5))), None);
+        assert_eq!(ids(page_before(events.clone(), Some("e4"), Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("e1"), Some(5))), Some(vec!["e0".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("e0"), Some(5))), Some(vec![]));
+        assert_eq!(ids(page_before(events.clone(), Some("e3"), None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("sumiu"), Some(5))), None);
+        assert_eq!(ids(page_before(events, None, Some(2))).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
     }
 
     /// B-08: a porta do convidado (e as do Connect) abre com `SO_REUSEADDR` só fora do Windows; lá a

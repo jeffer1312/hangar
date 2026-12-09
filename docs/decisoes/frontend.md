@@ -1996,15 +1996,17 @@ Medido numa conversa Claude com Code Mode em que um pedido rodou cerca de 1.400 
 inteiro tinha 3.345 itens e 37 MB (36 MB de resultado de Read e Bash; 6,7 MB em gzip). O servidor
 entregava em cerca de 1 s, mas o iPhone, ao chegar no topo, pedia o arquivo inteiro e ficava uns 20 s
 travado montando a lista, sem aviso. O toque seguinte só foi atendido 22 s depois, e a pessoa via o
-topo parado. O desktop não trava porque sobe de 400 em 400.
+topo parado. O desktop não trava: ele pede um `limit` 400 maior a cada vez que chega no topo.
 
 Decisão:
 
 - `/history` aceita `before=<id>`: devolve os `limit` itens logo antes desse evento, sem ETag (o cursor
-  não entra na marca), com `x-hangar-history-page: before`; evento ausente responde 409
-  `erro_historico_sem_ponto`. A página relê o transcript inteiro no servidor, como o histórico completo.
+  não entra na marca), com `x-hangar-history-page: before` (exposto ao navegador); evento ausente responde
+  409 `history_cursor_missing`. A página relê o transcript inteiro no servidor, como o histórico completo.
 - O Expo pede uma página por vez pelo primeiro evento da tela, mostra "Carregando histórico" no topo e
-  para quando a página vem menor que a pedida. Leitura cortada por uma sincronia é pedida de novo
-  quando ela termina: a lista só dispara o topo de novo quando o conteúdo muda.
+  para quando a página vem menor que a pedida. A página tem cancelamento próprio: a sincronia da cauda
+  não a corta; o fundo corta, e a volta pede de novo, porque a lista só dispara o topo quando o
+  conteúdo muda. Começo da tela que mudou no caminho pede de novo pelo primeiro evento de agora; página
+  só com o que a tela já tem cai no histórico inteiro; o teto de 45 s vira "tocar pra tentar".
 - Cortar o resultado dos comandos foi descartado: o app lê o resultado inteiro para a contagem de
   linhas, o cartão de página HTML e o id do subagente no fim do retorno do Agent.

@@ -335,13 +335,15 @@ async fn history_before_pages_back_from_an_event_without_etag() {
     let expected = serde_json::to_value(merged_history(&info.history_request(None).unwrap()).unwrap()).unwrap();
     let all = expected.as_array().unwrap();
     let page = |before: &str| {
-        let encoded: String = before.bytes().map(|b| if b.is_ascii_alphanumeric() || b == b'-' { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-        client().get(format!("http://{srv}/api/sessions/s/history?limit=5&before={encoded}")).bearer_auth(OWNER).send()
+        let encoded: String = form_urlencoded::byte_serialize(before.as_bytes()).collect();
+        client().get(format!("http://{srv}/api/sessions/s/history?limit=5&before={encoded}")).bearer_auth(OWNER)
+            .header("origin", "http://outra").send()
     };
 
     let r = page(all[20]["id"].as_str().unwrap()).await.unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["x-hangar-history-page"], "before");
+    assert_eq!(r.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Page");
     assert!(r.headers().get("etag").is_none(), "a página depende do cursor, que o ETag não cobre");
     let got: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
     assert_eq!(got.as_array().unwrap().as_slice(), &all[15..20]);
@@ -352,7 +354,7 @@ async fn history_before_pages_back_from_an_event_without_etag() {
 
     let r = page("evento-que-nao-existe").await.unwrap();
     assert_eq!(r.status(), 409);
-    assert_eq!(r.json::<Value>().await.unwrap()["detail"]["code"], "erro_historico_sem_ponto");
+    assert_eq!(r.json::<Value>().await.unwrap()["detail"]["code"], "history_cursor_missing");
 }
 
 #[tokio::test]

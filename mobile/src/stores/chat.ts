@@ -257,6 +257,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     histGen++;
     sseAttempt++;
     histAbort?.abort();
+    dropOlder();
     es?.close();
     es = null;
     clearTimeout(retryTimer);
@@ -269,11 +270,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   // Uma geração por carga: resposta velha nunca cai na sessão nova (padrão do Chat.svelte).
   let histGen = 0;
   let histAbort: AbortController | null = null;
-  let olderInFlight = false;
   // Já chegou ao começo da conversa: o topo da lista não pede mais nada.
   let olderDone = false;
-  // Leitura cortada por uma sincronia: a lista só pede de novo quando o conteúdo muda, então a sincronia retoma.
-  let olderRetry = false;
+  // A página antiga tem cancelamento próprio: a sincronia da cauda não a corta; o fundo e o fechamento cortam.
+  let olderAbort: AbortController | null = null;
+  // Cortada pelo fundo: a volta retoma, porque a lista só pede o topo de novo quando o conteúdo muda.
+  let olderResume = false;
   // Índice id->posição: o SSE re-emite o transcript inteiro a cada reconexão; Map = dedup O(1)
   // em vez de findIndex O(n) por evento (O(n²) por reconexão congelava a PWA em conversa longa).
   const idIndex = new Map<string, number>();
@@ -507,56 +509,71 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const g = histGen;
     void load.then(() => {
       if (alive && foreground && g === histGen && !es && !replaceOnHistory && !useChatStore.getState().sseRecusado) connectSSE();
-      if (olderRetry && alive && foreground && g === histGen) { olderRetry = false; loadOlder(); }
+      if (olderResume && alive && foreground && g === histGen) { olderResume = false; loadOlder(); }
     });
   }
 
   // A parte antiga sobe em páginas, como no desktop: o transcript inteiro de uma conversa longa travava o celular.
   const OLDER_PAGE = 400;
   function loadOlder(): void {
-    if (olderInFlight || olderDone || !alive || !foreground) return;
-    if (useChatStore.getState().olderFailed === 'unjoinable') return;
+    const { olderLoading, olderFailed } = useChatStore.getState();
+    if (olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
     const target = destino();
     const cursor = useChatStore.getState().events[0]?.id;
     if (!target || !cursor) return;
-    olderInFlight = true;
+    const abort = new AbortController();
+    olderAbort = abort;
     useChatStore.setState({ olderLoading: true });
-    const g = histGen;
-    getHistoryPage(name, cursor, OLDER_PAGE, histAbort?.signal, target)
-      .then((page) => {
-        if (!alive || g !== histGen) return;
-        if (page === null || page === 'sem-ponto') return loadWholeOlder(g, target);
-        if (page.length < OLDER_PAGE) olderDone = true;
-        const events = useChatStore.getState().events;
-        const merged = prependPage(page, events);
-        if (merged !== events) aplicarEvents(merged, false);
-        useChatStore.setState({ olderFailed: '' });
-      })
-      .catch((err) => {
-        if (isAbortError(err)) { if (alive) olderRetry = true; return; }
-        if (!alive || g !== histGen) return;
-        useChatStore.setState({ olderFailed: 'failed' });
-      })
-      .finally(() => {
-        olderInFlight = false;
-        useChatStore.setState({ olderLoading: false });
-      });
+    void readOlder(target, cursor, abort.signal).then((again) => {
+      if (olderAbort === abort) olderAbort = null;
+      useChatStore.setState({ olderLoading: false });
+      if (again) loadOlder();
+    });
+  }
+
+  // Conversa nova: a página em voo era da anterior.
+  function dropOlder(): void {
+    olderAbort?.abort();
+    olderAbort = null;
+    olderResume = false;
+  }
+
+  // `true` = o começo da tela mudou enquanto a página vinha: pedir de novo pelo primeiro evento de agora.
+  async function readOlder(target: Server, cursor: string, signal: AbortSignal): Promise<boolean> {
+    try {
+      const page = await getHistoryPage(name, cursor, OLDER_PAGE, signal, target);
+      if (!alive || signal.aborted) return false;
+      if (page === null || page === 'cursor-missing') { await loadWholeOlder(target, signal); return false; }
+      const events = useChatStore.getState().events;
+      if (events[0]?.id !== cursor) return true;
+      if (!page.length) { olderDone = true; return false; }
+      const merged = prependPage(page, events);
+      // Página só com o que a tela já tem: a ordem dela diverge da do servidor, e só o histórico inteiro costura.
+      if (merged === events) { await loadWholeOlder(target, signal); return false; }
+      if (page.length < OLDER_PAGE) olderDone = true;
+      aplicarEvents(merged, false);
+      useChatStore.setState({ olderFailed: '' });
+    } catch {
+      // O fundo e o fechamento cortam pelo `signal`; o teto de 45 s também chega como abort, e esse é falha.
+      if (alive && !signal.aborted) useChatStore.setState({ olderFailed: 'failed' });
+    }
+    return false;
   }
 
   // Servidor sem o cursor (versão anterior) ou evento que saiu do transcript: o histórico inteiro, costurado pela tela.
-  function loadWholeOlder(g: number, target: Server): Promise<void> {
-    return getHistory(name, undefined, histAbort?.signal, undefined, target).then((full) => {
-      if (!alive || g !== histGen) return;
+  function loadWholeOlder(target: Server, signal: AbortSignal): Promise<void> {
+    return getHistory(name, undefined, signal, undefined, target).then((full) => {
+      if (!alive || signal.aborted) return;
       const events = useChatStore.getState().events;
       const merged = prependOlder(full, events);
-      if (!merged) {
-        // null tem dois motivos: "já temos desde o começo" (feliz, calado) ou sem costura
-        // (transcript trocado no meio do voo -> avisa).
-        if (hasSeam(full, events)) olderDone = true;
-        else useChatStore.setState({ olderFailed: 'unjoinable' });
+      // null tem dois motivos: "já temos desde o começo" (feliz, calado) ou sem costura
+      // (transcript trocado no meio do voo -> avisa).
+      if (!merged && !hasSeam(full, events)) {
+        useChatStore.setState({ olderFailed: 'unjoinable' });
         return;
       }
       olderDone = true;
+      if (!merged) return;
       aplicarEvents(merged, false);
       useChatStore.setState({ olderFailed: '' });
     });
@@ -1014,6 +1031,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       replaceOnHistory = false;
       resetAt = Date.now();
       retiredQueuedIds.clear();
+      dropOlder();
       prevState = null;
       previewMd = false;
       previewFull = false;
@@ -1176,6 +1194,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     replaceOnHistory = false;
     resetAt = Date.now();
     retiredQueuedIds.clear();
+    dropOlder();
     prevState = null;
     previewMd = false;
     previewFull = false;
@@ -1206,6 +1225,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     replaceOnHistory = true;
     resetAt = Date.now();
     retiredQueuedIds.clear();
+    dropOlder();
     prevState = null;
     previewMd = false;
     previewFull = false;
@@ -1363,6 +1383,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         sseAttempt++;
         histAbort?.abort();
         histAbort = null;
+        if (olderAbort) {
+          olderAbort.abort();
+          olderAbort = null;
+          olderResume = true;
+        }
         clearTimeout(retryTimer);
         es?.close();
         es = null;
