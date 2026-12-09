@@ -3,7 +3,8 @@ import { Bug, Check, Cloud, Globe, Key, Link, List, MessageCircle, Monitor, Penc
 import { useState } from "react";
 import { BarList, Block, Empty, Group, Num, Section, useQ, matches } from "@/components/kit";
 import { DailyArea, StackedDays } from "@/components/charts";
-import { AGENT_COLOR, AgentLogo, agentName, type AgentKey } from "@/lib/agents";
+import { AGENT_COLOR, AgentLogo, agentKey, agentName, type AgentKey } from "@/lib/agents";
+import { TOKEN_BAND_LABEL, TOKEN_BANDS, TOKEN_KIND_LABEL, TOKEN_KINDS } from "@/lib/responses";
 import { effortColor, effortLabel, effortRank, type Derived } from "@/lib/derive";
 import { fmt, pct, pct0, quantity, upper } from "@/lib/format";
 import { AGENTS, EVENTS, FEATURE_ICON, MODEL_LABEL, TOOLS, VALUES, type IconName } from "@/lib/labels";
@@ -100,12 +101,28 @@ export function Top({ d }: { d: Derived }) {
 }
 
 const TOP_MODELS = 8;
+const PENDING = "Ainda sem dado: chega quando as máquinas atualizarem para a versão que mede cada resposta.";
+
+// Linha de cartão com logo, barra na cor do agente, número e nota, no mesmo desenho de "Quem leva o uso".
+function ShareRow({ provider, name, width, value, note }: { provider: string; name: string; width: number; value: string; note: string }) {
+  return (
+    <li className="grid min-h-10 grid-cols-[22px_minmax(0,1fr)_auto_auto] items-center gap-x-3 gap-y-1.5 px-2 py-1 text-[13px] sm:grid-cols-[22px_minmax(0,140px)_minmax(0,1fr)_auto_auto] sm:py-0">
+      <AgentLogo provider={provider} size={18} />
+      <span className="truncate font-medium">{name}</span>
+      <span className="col-span-3 col-start-2 row-start-2 h-1.5 overflow-hidden rounded-full bg-muted sm:col-span-1 sm:col-start-3 sm:row-start-1"><i className="grow-x block h-full rounded-full" style={{ width: Math.max(2, width * 100) + "%", background: AGENT_COLOR[agentKey(provider)] }} /></span>
+      <b className="text-right font-medium tabular">{value}</b>
+      <span className="min-w-[72px] whitespace-nowrap text-right text-[12px] text-muted-foreground">{note}</span>
+    </li>
+  );
+}
+
 export function Effort({ d }: { d: Derived }) {
   const s = section("effort");
   const rows = d.models.map(m => ({ ...m, name: MODEL_LABEL[m.model] ?? m.model,
     efforts: [...m.efforts].sort((x, y) => effortRank(x[0]) - effortRank(y[0])),
     most: [...m.efforts].sort((x, y) => y[1] - x[1])[0][0] }));
   const text = (m: (typeof rows)[number]) => [m.name, m.model, m.provider, ...m.efforts.map(([e]) => effortLabel(e))].join(" ");
+  const turns = d.turnModels, turnTotal = turns.reduce((n, m) => n + m.total, 0);
   return (
     <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}>
       <Block title="Sessões abertas por modelo" explain="Cada faixa da barra é um nível de esforço, do mais leve ao maior." items={rows} text={text}>
@@ -141,6 +158,48 @@ export function Effort({ d }: { d: Derived }) {
           );
         }}
       </Block>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Block title="Modelo em cada resposta" explain="Modelo com versão de cada resposta do agente, inclusive quando a pessoa troca no meio da sessão. Ao lado, o esforço mais usado."
+          items={turns} text={m => [m.model, MODEL_LABEL[m.model] ?? "", m.provider, AGENTS[m.provider] ?? "", ...[...m.efforts.keys()].map(effortLabel)].join(" ")}>
+          {shown => shown.length ? (
+            <ul className="space-y-0.5">
+              {shown.slice(0, TOP_MODELS).map(m => {
+                const [effort, n] = [...m.efforts].sort((x, y) => y[1] - x[1])[0];
+                return <ShareRow key={m.provider + m.model} provider={m.provider} name={MODEL_LABEL[m.model] ?? m.model} width={m.total / shown[0].total}
+                  value={pct0.format(m.total / turnTotal)} note={effortLabel(effort) + " " + pct0.format(n / m.total)} />;
+              })}
+            </ul>
+          ) : <Empty>{PENDING}</Empty>}
+        </Block>
+        <Block title="Como as respostas terminaram" explain="Respostas que o agente concluiu; o resto foi interrompido pela pessoa ou falhou."
+          items={d.outcomes} text={r => [AGENTS[r.provider] ?? "", r.provider, "concluiu parou falhou"].join(" ")}>
+          {shown => shown.length ? (
+            <ul className="space-y-0.5">
+              {shown.map(r => {
+                const done = r.counts.completed / r.total;
+                const rest = [r.counts.interrupted ? pct0.format(r.counts.interrupted / r.total) + " parou" : "", r.counts.failed ? pct0.format(r.counts.failed / r.total) + " falhou" : ""].filter(Boolean);
+                return <ShareRow key={r.provider} provider={r.provider} name={AGENTS[r.provider] ?? r.provider} width={done} value={pct0.format(done)}
+                  note={rest.length ? rest.join(" · ") : "concluiu"} />;
+              })}
+            </ul>
+          ) : <Empty>{PENDING}</Empty>}
+        </Block>
+        <Block title="Tokens por resposta" explain="Quanto cada modelo gasta normalmente numa resposta: a faixa em que fica metade das respostas, no tipo de token que mais pesa."
+          items={d.tokens} text={r => [r.model, MODEL_LABEL[r.model] ?? "", r.provider, AGENTS[r.provider] ?? "",
+            ...TOKEN_KINDS.filter(k => r.typical[k]).flatMap(k => [TOKEN_KIND_LABEL[k], TOKEN_BAND_LABEL[r.typical[k]!]])].join(" ")}>
+          {shown => shown.length ? (
+            <ul className="space-y-0.5">
+              {shown.slice(0, TOP_MODELS).map(r => {
+                const kinds = TOKEN_KINDS.filter(k => r.typical[k]);
+                const heaviest = kinds.sort((x, y) => TOKEN_BANDS.indexOf(r.typical[y]!) - TOKEN_BANDS.indexOf(r.typical[x]!))[0];
+                const band = r.typical[heaviest]!;
+                return <ShareRow key={r.provider + r.model} provider={r.provider} name={MODEL_LABEL[r.model] ?? r.model}
+                  width={(TOKEN_BANDS.indexOf(band) + 1) / TOKEN_BANDS.length} value={TOKEN_BAND_LABEL[band]} note={TOKEN_KIND_LABEL[heaviest]} />;
+              })}
+            </ul>
+          ) : <Empty>{PENDING}</Empty>}
+        </Block>
+      </div>
     </Section>
   );
 }

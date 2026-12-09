@@ -4,6 +4,7 @@ import { BAD, BUCKET_LABEL, BUCKETS, EFFORTS, EVENTS, FIELD_LABEL, FLAGS, KEYS, 
 import { fmt, quantity } from "./format";
 import { afterText, happened, has, stateRows, stepText } from "./failure";
 import { SPEED_EVENTS } from "./speed";
+import { modelFamily, outcomes, tokens, turnModels } from "./responses";
 import type { Dims, FailureRecord, Summary } from "./types";
 
 
@@ -65,7 +66,8 @@ export const isFailure = (event: string, dims: Dims) => BAD.has(event)
   || (event !== "update_step" && event !== "update_finished" && (dims.error === "true" || dims.ok === "false"));
 
 export type Bar = { key: string; label: string; value: number; machines?: number };
-export const effortLabel = (e: string) => (e === "" ? "sem esforço" : has(SETTING_VALUES, e) ? SETTING_VALUES[e] : e);
+const EFFORT_SAID: Record<string, string> = { "": "sem esforço", default: "padrão", unavailable: "não medido" };
+export const effortLabel = (e: string) => (has(EFFORT_SAID, e) ? EFFORT_SAID[e] : has(SETTING_VALUES, e) ? SETTING_VALUES[e] : e);
 export const effortRank = (e: string) => { const i = EFFORTS.findIndex(([k]) => k === e); return i < 0 ? EFFORTS.length : i; };
 export const effortColor = (e: string) => EFFORTS.find(([k]) => k === e)?.[1] ?? "#5d555b";
 
@@ -125,7 +127,7 @@ export function derive(data: Summary) {
   for (const c of data.by_dims) {
     if (c.event !== "session_opened") continue;
     const d = c.dims ?? {};
-    const provider = typeof d.provider === "string" ? d.provider : "other", model = typeof d.model === "string" ? d.model : "";
+    const provider = typeof d.provider === "string" ? d.provider : "other", model = typeof d.model === "string" ? modelFamily(d.model) : "";
     const effort = typeof d.effort === "string" ? d.effort : "";
     const key = provider + "|" + model;
     const m = modelMap.get(key) ?? modelMap.set(key, { provider, model, total: 0, efforts: new Map() }).get(key)!;
@@ -182,6 +184,10 @@ export function derive(data: Summary) {
   }
 
   const droppedOf = (part: string) => data.by_dims.filter(c => c.event === "diary_dropped" && c.dims?.part === part).reduce((s, c) => s + c.count, 0);
+  const cut = (data.records_total ?? data.records.length) > data.records.length;
+  const recordDay = new Map<string, number>();
+  for (const r of data.records) for (const x of r.daily ?? []) recordDay.set(x.day, (recordDay.get(x.day) ?? 0) + x.count);
+  const recordsDaily = series(data.days, day => recordDay.get(day) ?? 0, skipToday);
   return {
     skipToday, failures, failTotal, failuresDaily: perDay(isFailure), machinesDaily, turnsDaily: perDay(e => e === "turn_finished"),
     messages: total("message_sent"), turns: total("turn_finished"),
@@ -192,6 +198,13 @@ export function derive(data: Summary) {
     settingGroups: [...settingGroups].filter(([, cards]) => cards.length), settingCount: bySetting.size,
     droppedRecords: droppedOf("records"), droppedSteps: droppedOf("trail"),
     hasErrors: failTotal > 0 || data.records.some(r => r.level === "error"),
+    // A mesma conta no cartão da Visão geral, no título de Problemas e na aba: as falhas com detalhe; receptor antigo fica com os contadores.
+    // Receptor antigo sem o total: com a lista cortada, a soma dela ficaria abaixo do real, então vale a conta dos contadores.
+    failCount: !data.records.length ? failTotal : data.records_count_total ?? (cut ? failTotal : data.records.reduce((s, r) => s + r.count, 0)),
+    // A série das falhas da lista só vale inteira; cortada, a minilinha segue os contadores, que contam tudo.
+    failCountDaily: data.records.length && !cut ? recordsDaily : perDay(isFailure),
+    failKinds: data.records.length ? (data.records_total ?? data.records.length) : failures.length,
+    turnModels: turnModels(data.by_dims), outcomes: outcomes(data.by_dims), tokens: tokens(data.by_dims),
   };
 }
 export type Derived = ReturnType<typeof derive>;

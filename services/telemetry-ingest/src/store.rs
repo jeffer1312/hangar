@@ -394,7 +394,9 @@ async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Va
                     LEAST(sum(count), 9223372036854775807)::bigint AS count, count(DISTINCT machine_id) AS machines,
                     array_agg(DISTINCT version ORDER BY version) AS versions, array_agg(DISTINCT os ORDER BY os) AS os,
                     min(first_ts) AS first_ts, max(last_ts) AS last_ts, action, causa, count(*) OVER () AS total, bool_or(capped) AS capped,
-                    (array_agg(version ORDER BY last_ts DESC, version DESC))[1] AS last_version
+                    (array_agg(version ORDER BY last_ts DESC, version DESC))[1] AS last_version,
+                    -- Antes do corte em 300: o painel mostra o total de vezes de todas as falhas, não só das que couberam.
+                    LEAST(sum(sum(count)) OVER (), 9223372036854775807)::bigint AS count_total
              FROM r GROUP BY event, codigo, etapa, erro_tipo, action, causa
              -- O corte guarda primeiro o que apareceu nas últimas 48 h: o painel abre em Ativos agora.
              ORDER BY max(last_ts) >= (now() AT TIME ZONE 'utc') - interval '48 hours' DESC, machines DESC, count DESC, event, action, causa
@@ -411,7 +413,7 @@ async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Va
                 to_char(g.first_ts, 'YYYY-MM-DD HH24:MI:SS'), to_char(g.last_ts, 'YYYY-MM-DD HH24:MI:SS'),
                 jsonb_build_object('at', to_char(s.first_ts, 'YYYY-MM-DD HH24:MI:SS'), 'fields', s.fields, 'trail', s.trail,
                     'trail_last', s.trail_last, 'ctx_first', coalesce(s.ctx_first, '{}'), 'ctx_last', coalesce(s.ctx_last, '{}'),
-                    'after', s.after, 'batch', jsonb_build_object('version', s.version, 'commit', s.\"commit\", 'install', s.install,
+                    'after', s.after, 'count_total', g.count_total, 'batch', jsonb_build_object('version', s.version, 'commit', s.\"commit\", 'install', s.install,
                         'os', s.os, 'clock_skew_s', s.clock_skew_s, 'machine', s.machine), 'last_version', g.last_version),
                 g.action, g.total, g.capped, g.causa
          FROM g JOIN s ON s.event = g.event AND s.codigo IS NOT DISTINCT FROM g.codigo AND s.etapa IS NOT DISTINCT FROM g.etapa
@@ -423,6 +425,7 @@ async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Va
     .fetch_all(&mut *pool)
     .await?;
     let records_total = records.first().map_or(0, |r| r.13);
+    let records_count_total = records.first().map_or(0, |r| r.11.0["count_total"].as_i64().unwrap_or(0));
     // Vezes por dia no período de cada assinatura devolvida acima (só as do corte), para a minibarra da lista de problemas.
     let record_days: Vec<(String, Option<String>, Option<String>, Option<String>, Option<String>, Option<String>, String, i64)> = sqlx::query_as(concat!(
         "WITH s AS (SELECT * FROM UNNEST($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
@@ -495,6 +498,7 @@ async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Va
             })
         }).collect::<Vec<_>>(),
         "records_total": records_total,
+        "records_count_total": records_count_total,
         "transitions": transitions.into_iter().map(|(from, to, count, machines, _)|
             json!({"from": from, "to": to, "count": count, "machines": machines})).collect::<Vec<_>>(),
         "transitions_total": transitions_total,
