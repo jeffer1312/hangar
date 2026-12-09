@@ -335,6 +335,13 @@ jobs:
           mapfile -t shown < <(sed '/^$/d' <<<"$listed" | sort -V)
           newest=$(printf '%s\n' "${shown[@]}" | tail -n1)
           keep=$(printf '%s\n%s\n' "$newest" "$tag" | sed '/^$/d' | sort -V | tail -n1)
+          # O token do job não cria release em commit cujo .github/workflows difere da main (404): o pacote do
+          # commit seguinte, já com os workflows da main, faz a vitrine.
+          wf() { gh api "repos/$GITHUB_REPOSITORY/contents/.github?ref=$1" --jq '.[] | select(.name == "workflows") | .sha'; }
+          if [ "$keep" = "$tag" ] && [ "$newest" != "$tag" ] && [ "$(wf "$commit")" != "$(wf main)" ]; then
+            echo "::notice::os workflows de $commit diferem da main; a vitrine espera o pacote de um commit mais novo"
+            exit 0
+          fi
           if [ "$keep" = "$tag" ] && [ "$newest" != "$tag" ]; then
             notes="Pacote do Hangar $version para Linux e Windows (commit $commit)."
             notes+=$'\n\n'"Instalação a partir do checkout: \`./install.sh\` no Linux ou \`.\\install.ps1\` no Windows (veja o README). Quem já tem o Hangar recebe esta versão pelo botão Atualizar."
