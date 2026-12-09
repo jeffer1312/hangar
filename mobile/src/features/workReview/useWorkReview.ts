@@ -6,6 +6,7 @@ import { haptic } from '../../ui/haptics';
 import { fetchWorkReview, isStaleReview, saveWorkReviewDraft, sendWorkReviewDecisions } from './api';
 import { useWorkReviewSummary } from './summaries';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
 export type WorkReviewLoad =
   | { status: 'loading' }
@@ -183,13 +184,16 @@ export function useWorkReview(serverId: string, name: string, enabled = true) {
     if (prev[decisionId]) update({ ...prev, [decisionId]: { ...prev[decisionId], reason } }, decisionId);
   }, [update]);
 
-  const send = useCallback(() => {
+  const send = useCallback(async () => {
     const target = serverRef.current;
     const body = review && decisionsPayload(review, choices);
     if (!target || !body || sending) return;
     // Resposta que chega com outra sessão no painel é descartada: load e reload aqui são os da que enviou.
+    // Capturada antes do aviso: a troca de sessão com ele aberto também cancela o envio.
     const sentIn = visit.current;
     const current = () => visit.current === sentIn;
+    // Os motivos escritos vão para o agente.
+    if (!hasAiConsent() && (!(await ensureAiConsent()) || !current())) return;
     setSending(true);
     setSendError(null);
     sendWorkReviewDecisions(target, name, body).then((res) => {

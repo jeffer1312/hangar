@@ -60,6 +60,7 @@ import { openingChat } from '../net/chatOpen';
 import { clearDraft, deliveredDraft, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
 import { forgetLetteredPicks, parkLetteredPicks, restoreLetteredPicks } from './letteredPicks';
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
+import { hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
 import { reloadVisual } from '../features/visual/store';
 
 // Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
@@ -1370,6 +1371,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     async send(text: string, draftRevision?: number, mode?: QueueSendMode) {
       const trimmed = mode === 'steer' ? text : text.trim();
       if (!trimmed.trim()) return;
+      if (!hasAiConsent()) await requireAiConsent();
       // Destino desta conversa, nunca o servidor ativo: trocar de servidor no meio não desvia o envio.
       const target = useServers.getState().servers.find((s) => s.id === serverId);
       if (!target) throw new Error(m.chat_servidor_removido());

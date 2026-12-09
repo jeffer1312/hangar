@@ -929,12 +929,13 @@ pub const CLIENT_CODES: &[&str] = &[
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
     "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception", "company_inbox_poll_failed",
+    "ai_consent_host_missing", "ai_consent_present_timeout", "ai_consent_save_failed", "camera_permission_request_failed",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
 /// app troca o nome novo por `other`, mas a família do prefixo ainda diz de onde veio.
 pub const FAMILIES: &[&str] = &[
-    "acao", "leitura", "activity", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
+    "acao", "leitura", "activity", "ai_consent", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
     "lista", "login", "machines", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",

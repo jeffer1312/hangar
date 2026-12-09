@@ -28,6 +28,7 @@ import { askAutoReport, askTelemetry } from '../src/features/machines/startupQue
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 import { trackStateSince } from '../src/features/sessions/rowParts';
+import { AiConsentHost } from '../src/features/aiConsent/AiConsentSheet';
 
 const DeferredOverlays = lazy(() => import('../src/features/layout/DeferredOverlays'));
 
@@ -279,6 +280,10 @@ export default function Layout() {
         </Stack>
         </ThemeProvider>
         </TabletShell>
+        {/* Fora dos overlays adiados: o primeiro envio pode sair antes deles montarem, e sem a folha ele é recusado. */}
+        <OverlayBoundary>
+          <AiConsentHost />
+        </OverlayBoundary>
         {overlaysReady ? (
           <OverlayBoundary>
             <Suspense fallback={null}>

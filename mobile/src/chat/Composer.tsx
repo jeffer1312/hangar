@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import * as Haptics from 'expo-haptics';
 import { AccessibilityInfo, ActivityIndicator, Alert, AppState, Keyboard, Platform, Pressable, ScrollView, Text, View, type NativeSyntheticEvent, type TextInput, type TextInputKeyPressEventData } from 'react-native';
 import type { NativeStackNavigationProp } from 'expo-router';
@@ -44,6 +44,7 @@ import { AttachmentPreview } from '../ui/AttachmentPreview';
 import { ContextRefTray } from '../ui/ContextRefTray';
 import { CiteReplyModal } from './CiteReplyModal';
 import { useComposerSend } from './composerSend';
+import { ensureAiConsent, hasAiConsent, subscribeAiConsent } from '../features/aiConsent/aiConsent';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
 import { contextRefsKey, contextRefsSnapshot, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
@@ -516,7 +517,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
   }, [transcript, life, origin, setPendingAttachments]);
 
+  // Aceito o aviso com anexo já no campo, o efeito abaixo roda de novo e sobe o que esperava.
+  const aiConsented = useSyncExternalStore(subscribeAiConsent, hasAiConsent);
   useEffect(() => {
+    // Sem o aceite do aviso da IA nada sobe; o Enviar pergunta de novo.
+    if (!aiConsented) return;
     const target = { serverId: origin.serverId, name: origin.name, transcript: transcriptRef.current };
     for (const a of pendingAttachments) {
       // A falha fica para o Enviar, que tenta de novo e mostra o motivo; aqui não sobe o mesmo arquivo de novo.
@@ -525,7 +530,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
         startUpload(a).catch((e: unknown) => { if (!isAbortError(e)) failedUploadsRef.current.add(a.uri); });
       }
     }
-  }, [pendingAttachments, origin, startUpload]);
+  }, [pendingAttachments, origin, startUpload, aiConsented]);
 
   const handleRecoverDraft = useCallback(() => {
     if (!recoverable) return;
@@ -782,16 +787,28 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     }
     // Em edição o botão é o Atualizar: troca o texto da mensagem na fila, sem enviar nada.
     if (queueEdit) {
-      if (canUpdateQueueEdit(text, queueEdit.refs)) await chat.submitQueueEdit(text);
+      if (!canUpdateQueueEdit(text, queueEdit.refs)) return;
+      // O texto editado é o que o agente recebe quando a fila andar.
+      if (!hasAiConsent() && !(await ensureAiConsent())) return;
+      await chat.submitQueueEdit(text);
       return;
     }
     if (!voiceReady && deferVoiceSendRef.current('send')) return;
-    const trimmed = textRef.current.trim();
-    const hasAttach = pendingAttachments.length > 0;
-    const sentRefs = refsForMessage(refs, trimmed);
+    let trimmed = textRef.current.trim();
+    let hasAttach = pendingAttachments.length > 0;
+    let sentRefs = refsForMessage(refs, trimmed);
     if (!trimmed && !hasAttach && !sentRefs.length) return;
     if (submissionBlocksSend) return;
     if (sendingRef.current || sending || uploading) return;
+    if (!hasAiConsent()) {
+      if (!(await ensureAiConsent()) || !mountedRef.current || !activeRef.current) return;
+      // Com a folha aberta o campo pode ter mudado: vai o que está na tela no toque em Continuar.
+      trimmed = textRef.current.trim();
+      hasAttach = attachmentsRef.current.length > 0;
+      sentRefs = refsForMessage(contextRefsSnapshot(refsKey), trimmed);
+      if (!trimmed && !hasAttach && !sentRefs.length) return;
+      if (sendingRef.current || blockedRef.current) return;
+    }
     // `/btw` não é mensagem nem entra na fila: abre a pergunta lateral. Só o Claude tem o comando.
     const btw = !hasAttach && !sentRefs.length && isClaude ? sideQuestionOf(trimmed) : null;
     if (btw !== null) {
@@ -1166,6 +1183,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return;
     }
     if (dictation || !mountedRef.current || !activeRef.current) return;
+    // Depois da folha, a tela pode ter saído.
+    if (!hasAiConsent() && (!(await ensureAiConsent()) || !mountedRef.current || !activeRef.current)) return;
     // Outra montagem pode ter começado a transcrever depois do último render desta.
     try {
       if (readDictation(origin.serverId, origin.name)?.status === 'pending') {
@@ -1233,6 +1252,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     let next = current.versions[version];
     let applied = version;
     if (next === undefined) {
+      if (!hasAiConsent() && !(await ensureAiConsent())) return;
       const server = useServers.getState().servers.find((s) => s.id === origin.serverId);
       if (!server) { setError(m.chat_servidor_removido()); return; }
       setRevising(version);
@@ -1264,6 +1284,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   const handleRetry = useCallback(async () => {
     if (transcribingRef.current) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     cancelVoiceSend();
     if (failed) { await handleTranscribe(failed.file, failed.motivo, failed.uri, undefined, null, false); return; }
     if (!dictation || dictation.status !== 'failed') return;
@@ -1475,6 +1496,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       if (voiceReady) setError((current) => current || m.composer_voice_send_cancelled());
       return;
     }
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     const value = textRef.current;
     if (!value.trim() || value.trimStart().startsWith('/') || blockedRef.current || !persistText(value)) {
       if (voiceReady) setError((current) => current || m.composer_voice_send_cancelled());
@@ -1623,6 +1645,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   // Comando sem argumento sai na hora, como o PWA: sem eco na conversa nem rascunho.
   const runCommand = useCallback(async (cmd: string) => {
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     if (soComando(textRef.current)) replaceText('');
     const btw = isClaude ? sideQuestionOf(cmd) : null;
     if (btw !== null) { setSideQuestion(btw); return; }
@@ -1699,9 +1722,12 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setPendingAttachments(next);
   }, [persistDraft, setPendingAttachments]);
 
+  // A cópia do anexo é na hora: o original pode sumir do cache do picker. O aviso da IA vem já na
+  // escolha, e o efeito de upload só sobe o anexo depois do aceite.
   const handlePicked = useCallback((picked: PickedAttachment) => {
     setError('');
     void adoptPicked(picked);
+    if (!hasAiConsent()) void ensureAiConsent();
   }, [adoptPicked]);
 
   // Colar imagens ou arquivos no campo os acrescenta aos anexos, como o paste do PWA.

@@ -6,6 +6,7 @@ import { failureCode, recordTiming, stageClock } from '../ditado/clientTiming';
 import { dictationStyleStore } from '../ditado/ditadoEstiloStore';
 import { useHandsFree } from '../../stores/handsFree';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
 // Ditado antes de a sessão existir: o servidor só transcreve e limpa (rota sem sessão), e o texto
 // entra no campo. Falhou, o áudio fica na memória para "transcrever de novo".
@@ -76,6 +77,7 @@ export function useHomeDictation(server: Server, onText: (text: string) => void)
   const toggle = useCallback(async () => {
     if (busy.current) return;
     if (gravando) { void parar('botao'); return; }
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     setError('');
     setFailed(null);
     discard.current = false;

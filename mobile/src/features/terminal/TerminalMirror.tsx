@@ -8,6 +8,7 @@ import type { NavKey } from '@hangar/core';
 import { usePanePoll } from './usePanePoll';
 import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 import { superficie } from '../../theme/superficie';
 
 interface Props {
@@ -76,6 +77,8 @@ export function TerminalMirror({ serverId, name, aviso }: Props) {
   const press = useCallback(
     async (key: NavKey | 'C-c') => {
       if (busy) return;
+      // As teclas que mexem no que vai ao agente (↑ traz o histórico, Enter envia) passam pelo aviso; Esc e Ctrl-C só interrompem.
+      if (key !== 'C-c' && key !== 'Escape' && !hasAiConsent() && !(await ensureAiConsent())) return;
       if (!server) { setLocalErr(m.servidor_nao_existe()); return; }
       setBusy(true);
       setLocalErr('');
@@ -100,6 +103,7 @@ export function TerminalMirror({ serverId, name, aviso }: Props) {
     async (withEnter: boolean) => {
       const value = draft;
       if (!value || busy) return;
+      if (!hasAiConsent() && !(await ensureAiConsent())) return;
       if (!server) { setLocalErr(m.servidor_nao_existe()); return; }
       setBusy(true);
       setLocalErr('');

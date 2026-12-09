@@ -37,6 +37,7 @@ import { SessionProblem, showsSessionProblem } from './SessionProblem';
 import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
+import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
 import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
@@ -404,6 +405,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Cada ação copia o servidor da rota no toque: removido vira aviso, nunca cai no ativo.
   const destino = () => useServers.getState().servers.find((s) => s.id === serverId);
   const handleSelectOption = async (n: number, interactionId: string | null | undefined, text?: string) => {
+    // A resposta escrita à mão vai para o agente; só o número da opção não leva conteúdo.
+    if (text && !hasAiConsent() && !(await ensureAiConsent())) return;
     if (!optionCurrent()) return;
     const target = destino();
     if (!target) return mostrarAviso(m.chat_servidor_removido());
@@ -526,9 +529,18 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     }
     return null;
   }, [provider, headless, proposedPlan, replyPlan, stateEvent?.claude_permission_mode, stateEvent?.state]);
+  // O plano atual depois do aviso: outro cliente pode ter trocado o plano enquanto ele estava aberto.
+  const decidablePlanRef = useRef(decidablePlan);
+  decidablePlanRef.current = decidablePlan;
   const implementPlan = async (plan: string) => {
+    const chosen = decidablePlan;
+    // Antes de tirar do modo plano: recusar o aviso não pode deixar a sessão fora dele sem nada enviado.
+    if (!hasAiConsent()) await requireAiConsent();
     const live = chat.use.getState();
-    if (live.stateEvent?.state !== 'idle' || plan !== decidablePlan?.plan) throw new Error(m.chat_plan_indisponivel());
+    const current = decidablePlanRef.current;
+    if (live.stateEvent?.state !== 'idle' || !chosen || plan !== chosen.plan || !current || current.id !== chosen.id || current.plan !== plan) {
+      throw new Error(m.chat_plan_indisponivel());
+    }
     const target = destino();
     if (!target) throw new Error(m.chat_servidor_removido());
     if (provider === 'codex') {

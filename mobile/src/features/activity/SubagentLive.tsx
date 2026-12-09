@@ -7,6 +7,7 @@ import type { CodexSubagents, Server, SubagentRun } from '@hangar/core';
 import { MessageList } from '../../chat/MessageList';
 import { WorkingLine } from '../../chat/LiveWork';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 import { superficie } from '../../theme/superficie';
 import { Icon } from '../../ui/Icon';
 import { ActivityTimeout, useActivityRequest } from './useActivityRequest';
@@ -124,6 +125,7 @@ function SubagentConversation({ server, sessionName, agentId, paiRodando = null,
 
   async function send() {
     if (!detail?.canMessage || !text.trim() || sendPending.current) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     sendPending.current = true;
     setSending(true);
     setSendError('');

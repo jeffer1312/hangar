@@ -9,6 +9,7 @@ import { openTerminalSocket } from './terminalSocket';
 import { useServers } from '../../stores/servers';
 import { Icon, type IconName } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
 export function TerminalScreen({ serverId, name, focused, aviso }: {
   serverId: string; name: string; focused: boolean; aviso?: string;
@@ -112,6 +113,10 @@ function TerminalConnection({ server, name, retry, initialFailure, onFailure }: 
         onReady={async (cols, rows) => {
           if (!alive.current || initiallyBlocked || socket.current) return;
           clearTimeout(loadTimer.current);
+          // O que se digita no terminal vai para o agente da sessão: o aviso da IA vem antes de conectar,
+          // e não no onData, que também leva as respostas automáticas do terminal ao tmux.
+          if (!hasAiConsent() && !(await ensureAiConsent())) { fail(m.ai_consent_declined()); return; }
+          if (!alive.current || socket.current) return;
           socket.current = openTerminalSocket(server, name, { cols, rows }, {
             output: bytes => { if (alive.current) dom.current?.write(bytes); },
             status: next => {

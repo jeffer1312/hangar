@@ -14,7 +14,8 @@ use crate::wire::{MAX_COUNT, MAX_RECORD_FIELDS, MAX_RECORD_TRAIL, MAX_RECORDS, M
 
 /// Nomes fixos que os apps gravam (`registrarDiag`, `telemetry_batch`); nome novo sai `other` até entrar aqui.
 const SCREEN_EVENTS: &[&str] = &[
-    "acao", "activity.subagents_failed", "anexos.cache_falhou", "anexos.entrega_falhou", "anexos.miniatura_falhou",
+    "acao", "activity.subagents_failed", "ai_consent.host_missing", "ai_consent.present_timeout", "ai_consent.save_failed",
+    "anexos.cache_falhou", "anexos.entrega_falhou", "anexos.miniatura_falhou",
     "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.oculto", "app.pronto",
     "app.visivel", "atualizacao.pronto", "atualizacao.sw_timeout", "atualizacao.tique", "atualizacao.tique.erro",
     "atualizar.reabrir_falhou", "auto_report.read_failed", "busca.arquivo_conta", "chat.opened", "chat.replay_dropped", "chat.reset", "chat.sincronia_falhou",
@@ -28,7 +29,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "esfriamento.sem_armazem", "gallery.meta_failed", "guests.legacy_unreadable", "integrations.oauth_browser_opened",
     "integrations.tools_refresh_failed", "js.erro", "js.fatal", "js.promessa", "leitura", "lista.abrir",
     "lista.falhou", "lista.identificador_falhou", "lista.par_ligar_falhou", "lista.pares_falhou", "lista.reconectar",
-    "lista.retentativa", "lista.voltou", "login.concluido", "login.falhou", "login.iniciado", "login.restaurado",
+    "lista.retentativa", "lista.voltou", "login.camera_request_failed", "login.concluido", "login.falhou", "login.iniciado", "login.restaurado",
     "login.validacao", "machines.request_failed", "machines.warning_unreadable", "rede.offline", "rede.voltou",
     "rota.descoberta_falhou", "rota.escolhida", "rota.falhou", "rota.ouvinte_falhou", "servidor.checagem_falhou",
     "servidor.parado", "servidor.voltou", "servidores.cofre_falhou", "sse.abrir", "sse.caiu", "sse.conectou",
