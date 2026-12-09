@@ -197,6 +197,39 @@ export function chaveDe(tipo: 'wf' | 'job', nome: string): string {
   return `${tipo}-${h.toString(36)}-${nome.length}`
 }
 
+/** Marcador oculto do contrato de listas de passos: o app troca o bloco que o contém pelos cartões nativos. */
+export const PREFIXO_CONTRATO_TAREFAS = 'hangar:tasks:v1:'
+
+const LISTA_CONTRATO: Record<Situacao, string> = {
+  ok: 'completed', pulado: 'completed', falhou: 'error', cancelado: 'error', rodando: 'in_progress', esperando: 'waiting',
+}
+const PASSO_CONTRATO: Record<Situacao, string> = {
+  ok: 'completed', pulado: 'skipped', falhou: 'failed', cancelado: 'failed', rodando: 'in_progress', esperando: 'pending',
+}
+
+/** Um cartão por workflow, com os jobs como passos, no contrato `hangar:tasks:v1:`; o terminal não muda. */
+export function contratoTarefas(ws: readonly Workflow[], agora: number): string {
+  const lists = ws.map(w => {
+    const nomes = nomesJobs(w.jobs)
+    const steps = w.jobs.map((j, i) => {
+      const description = j.situacao === 'cancelado' ? 'cancelado'
+        : j.situacao === 'falhou' ? (j.passo ? `falhou em “${passoCurto(j.passo)}”` : 'falhou')
+          : j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
+      return { id: String(i), title: nomes[i] ?? j.nome, status: PASSO_CONTRATO[j.situacao], ...(description ? { description } : {}) }
+    })
+    const nota = progresso([w], agora)
+    return {
+      id: chaveDe('wf', w.nome),
+      title: `${w.nome} ${w.sha.slice(0, 7)}`,
+      status: LISTA_CONTRATO[w.situacao],
+      ...(nota ? { note: nota } : {}),
+      // Lista sem passo o app descarta, e o workflow sumiria até o primeiro job aparecer.
+      steps: steps.length ? steps : [{ id: '0', title: 'aguardando os jobs', status: 'pending' }],
+    }
+  })
+  return JSON.stringify({ lists })
+}
+
 type Acoes = { abrir: (url: string) => void; alternar: () => void; alternarItem: (chave: string) => void }
 type Opcoes = { superficie: RenderSurface; colunas: number; recolhida: boolean; agora: number; abertos: readonly string[] }
 
@@ -269,10 +302,19 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
   // A barra fica sozinha na linha: no app a coluna é mais estreita que `colunas` e ela encolhe para caber,
   // o que empurrava para baixo o que viesse ao lado.
   const colunasBarra = Math.max(8, largura - 2)
+  // O app troca o bloco do marcador pelos cartões, mas só desenha cartão de lista que ainda anda: o workflow
+  // terminado fica fora do bloco, em texto, para a falha e o botão de abrir continuarem à vista.
+  // O critério é o do app: lista que não é erro e tem passo pendente ou rodando (o run segue "rodando" um pouco depois
+  // do último job, e um run já falhado pode trazer job ainda "rodando").
+  const anda = (w: Workflow) => emAndamento(w.situacao) && (w.jobs.length === 0 || w.jobs.some(j => emAndamento(j.situacao)))
+  const rodando = atual.filter(anda)
+  const linhasRodando: JSX.Element[] = []
+  const linhasTerminados: JSX.Element[] = []
   for (const w of atual) {
+    const linhas = anda(w) ? linhasRodando : linhasTerminados
     const chaveWf = chaveDe('wf', w.nome)
     const wfAberto = o.abertos.includes(chaveWf)
-    corpo.push(
+    linhas.push(
       <Box key={`wf-${w.id}`} flexDirection="row" justifyContent="space-between" width={largura} columnGap={1} marginTop={1}>
         <Box flexDirection="row" flexShrink={1} columnGap={1}>
           {pinta(w.situacao, ICONE[w.situacao], true)}
@@ -288,7 +330,7 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
       </Box>,
     )
     if (w.jobs.length) {
-      corpo.push(
+      linhas.push(
         <Box key={`br-${w.id}`} flexDirection="row" paddingLeft={2}>
           {desenhaBarra(w.jobs, colunasBarra, `${w.nome}: ${progresso([w], o.agora)}`)}
         </Box>,
@@ -306,7 +348,7 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
         const falhou = j.situacao === 'falhou' || j.situacao === 'cancelado'
         const detalhe = falhou && j.passo ? `falhou em “${passoCurto(j.passo)}”`
           : j.situacao === 'rodando' && j.passo ? passoCurto(j.passo) : ''
-        corpo.push(
+        linhas.push(
           <Box key={`j-${w.id}-${i}`} flexDirection="row" paddingLeft={2} width={largura} columnGap={1}>
             {pinta(j.situacao, ICONE[j.situacao])}
             {passos.length ? alterna(chaveJob, `${jobAberto ? '▾' : '▸'} ${nome}`) : <Text>{nome}</Text>}
@@ -315,7 +357,7 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
           </Box>,
         )
         if (!jobAberto) return
-        passos.forEach((p, k) => corpo.push(
+        passos.forEach((p, k) => linhas.push(
           <Box key={`p-${w.id}-${i}-${k}`} flexDirection="row" paddingLeft={6} width={largura} columnGap={1}>
             {pinta(p.situacao, ICONE[p.situacao])}
             <Box flexShrink={1}>
@@ -336,7 +378,7 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
       const detalhe = j.situacao === 'cancelado' ? ' cancelado'
         : falhou ? (j.passo ? ` falhou em “${passoCurto(j.passo)}”` : ' falhou')
           : j.passo ? ` · ${passoCurto(j.passo)}` : ''
-      corpo.push(
+      linhas.push(
         <Box key={`j-${w.id}-${i}`} flexDirection="row" paddingLeft={2} width={largura}>
           {pinta(j.situacao, `${ICONE[j.situacao]} ${nomes[i] ?? j.nome}`)}
           <Box flexShrink={1}><Text dimColor wrap="truncate-end">{detalhe}</Text></Box>
@@ -344,6 +386,25 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
       )
     })
   }
+  if (rodando.length) {
+    corpo.push(
+      <Box key="wfs" flexDirection="column">
+        <Box key={`${PREFIXO_CONTRATO_TAREFAS}${contratoTarefas(rodando, o.agora)}`} display="none" />
+        {linhasRodando}
+      </Box>,
+    )
+    // O cartão não leva link: fora do terminal, os botões de abrir os runs em andamento ficam fora do bloco trocado.
+    if (o.superficie !== 'terminal') {
+      corpo.push(
+        <Box key="abrir-rodando" flexDirection="row" flexWrap="wrap" columnGap={1} width={largura}>
+          {rodando.map(w => (
+            <Button key={`abrir-cartao-${w.id}`} label={`abrir ${w.nome}`} dimColor onPress={() => acoes.abrir(w.url)} />
+          ))}
+        </Box>,
+      )
+    }
+  }
+  corpo.push(...linhasTerminados)
   if (anteriores.length) {
     const r = rotulosAnteriores(anteriores)
     corpo.push(

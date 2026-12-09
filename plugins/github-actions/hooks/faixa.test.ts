@@ -1,5 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { chaveDe } from './faixa'
+import { chaveDe, contratoTarefas, PREFIXO_CONTRATO_TAREFAS } from './faixa'
+import type { Workflow } from './gh'
 
 const LONGO = 'build (ubuntu-latest, linux-x86_64, x86_64-unknown-linux-gnu, true, target/x86_64-unknown-linux-gnu/release)'
 
@@ -84,6 +85,71 @@ test('faixa aberta detalha o run mais novo de cada workflow; ▾ recolhe numa li
   expect(recolhida).toContain('▸')
   expect(recolhida.join('|')).not.toContain('passos')
   expect(recolhida).toContain('✕1')
+})
+
+test('cada workflow vira uma lista do hangar:tasks:v1, com os jobs como passos', () => {
+  const job = (nome: string, situacao: Workflow['situacao'], passo: string | null = null) =>
+    ({ nome, situacao, passo, feitos: 0, total: 0, passos: [] })
+  const ws: Workflow[] = [
+    { id: 1, nome: 'Native macOS', sha: 'd33d9330aa', situacao: 'falhou', url: 'u1', inicio: 0, fim: 60_000, jobs: [
+      job('build (macos-latest, aarch64)', 'cancelado'), job('lint', 'ok'), job('testes', 'falhou', 'Run cargo test')] },
+    { id: 2, nome: 'Package', sha: 'd33d9330aa', situacao: 'rodando', url: 'u2', inicio: 0, fim: null, jobs: [
+      job('pack', 'rodando', 'Run npm pack'), job('sign', 'esperando'), job('docs', 'pulado')] },
+    { id: 3, nome: 'Novo', sha: 'd33d9330aa', situacao: 'esperando', url: 'u3', inicio: null, fim: null, jobs: [] },
+  ]
+  const { lists } = JSON.parse(contratoTarefas(ws, 30_000))
+  expect(lists.map((l: { title: string; status: string }) => [l.title, l.status])).toEqual([
+    ['Native macOS d33d933', 'error'], ['Package d33d933', 'in_progress'], ['Novo d33d933', 'waiting'],
+  ])
+  expect(lists[0].steps).toEqual([
+    { id: '0', title: 'build macos', status: 'failed', description: 'cancelado' },
+    { id: '1', title: 'lint', status: 'completed' },
+    { id: '2', title: 'testes', status: 'failed', description: 'falhou em “cargo test”' },
+  ])
+  expect(lists[1].steps.map((s: { status: string }) => s.status)).toEqual(['in_progress', 'pending', 'skipped'])
+  expect(lists[1].steps[0].description).toBe('npm pack')
+  // Sem job ainda o app descartaria a lista: um passo de espera a mantém.
+  expect(lists[2].steps).toEqual([{ id: '0', title: 'aguardando os jobs', status: 'pending' }])
+  expect(lists[0].id).not.toBe(lists[1].id)
+})
+
+test('a faixa publica o marcador de tarefas num bloco só dos workflows, fora o cabeçalho', async ($, on) => {
+  mock.clock(on, { now: 1_000 })
+  mock.store(on, { 'commits:sid': { em: 1, commits: [{ sha: 'cccccccc', branch: 'feat/x' }] } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'sid' }) as never)
+  on('ui.render', () => ({ type: 'Box', props: {}, children: [] }) as never)
+  on('process.run', (_, e) => {
+    const out = gh(e.argv)
+    return { value: { exitCode: out === null ? 1 : 0, stdout: out ?? '', stderr: '' } } as never
+  })
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'github-actions', surface: 'desktop', component: 'AbovePrompt', props: ABOVE })
+  for (let i = 0; i < 50 && !textos(await ui.drawn()).join('|').includes('passos'); i++) await ui.redraw()
+
+  type No = { props?: { key?: string; display?: string }; children?: unknown[] }
+  const anfitrioes: No[] = []
+  const visitar = (n: unknown) => {
+    if (!n || typeof n !== 'object') return
+    const no = n as No
+    if ((no.children ?? []).some(f => (f as No)?.props?.key?.startsWith(PREFIXO_CONTRATO_TAREFAS))) anfitrioes.push(no)
+    for (const f of no.children ?? []) visitar(f)
+  }
+  visitar(await ui.drawn())
+  expect(anfitrioes).toHaveLength(1)
+  const bloco = textos(anfitrioes[0]).join('|')
+  // O app troca o bloco inteiro pelos cartões e só desenha cartão do que ainda roda: o PR, o workflow que já falhou
+  // e o botão de abrir o run em andamento ficam de fora dele.
+  expect(bloco).toContain('Native')
+  expect(bloco).not.toContain('PR #103')
+  expect(bloco).not.toContain('✕ passos')
+  const fora = textos(await ui.drawn()).join('|').replace(bloco, '')
+  expect(fora).toContain('✕ passos')
+  expect(fora).toContain('abrir Native')
+  const marcador = (anfitrioes[0]?.children ?? []).find(f => (f as No)?.props?.key?.startsWith(PREFIXO_CONTRATO_TAREFAS)) as No
+  expect(marcador.props?.display).toBe('none')
+  const { lists } = JSON.parse(marcador.props!.key!.slice(PREFIXO_CONTRATO_TAREFAS.length))
+  expect(lists.map((l: { title: string }) => l.title)).toEqual(['Native ccccccc'])
 })
 
 test('gh pr merge feito pela sessão passa a mostrar o build do commit de merge na base', async ($, on) => {

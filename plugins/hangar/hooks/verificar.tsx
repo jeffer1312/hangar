@@ -160,10 +160,44 @@ function runVerdict(run: VerificarRun): { text: string; tone: "ok" | "bad" | "di
   return run.rc === 0 ? { text: "ok", tone: "ok" } : { text: "FALHOU", tone: "bad" };
 }
 
+function stepTime(s: VerificarStep, now: number): string {
+  if (s.state === "rodando") return formatDuration(now - (s.startedAt ?? now));
+  if (s.state === "ok" || s.state === "falhou") return formatDuration((s.seconds ?? 0) * 1000);
+  return "";
+}
+
 function stepLabel(s: VerificarStep, now: number): string {
-  if (s.state === "rodando") return `${s.name} ${formatDuration(now - (s.startedAt ?? now))}`;
-  if (s.state === "ok" || s.state === "falhou") return `${s.name} ${formatDuration((s.seconds ?? 0) * 1000)}`;
-  return s.name;
+  const time = stepTime(s, now);
+  return time ? `${s.name} ${time}` : s.name;
+}
+
+/** Marcador oculto do contrato de listas de passos: o app troca o bloco que o contém pelos cartões nativos. */
+const TASKS_PREFIX = "hangar:tasks:v1:";
+
+const STEP_STATUS: Record<VerificarStep["state"], string> = {
+  pendente: "pending",
+  rodando: "in_progress",
+  ok: "completed",
+  falhou: "failed",
+};
+
+/** Uma lista por rodada viva do verificar-local, com as etapas como passos; o terminal não muda. */
+function tasksContract(alive: readonly VerificarRun[], now: number): string {
+  const lists = alive.map((run) => {
+    const steps = run.steps.map((s) => {
+      const time = stepTime(s, now);
+      return { id: `${s.so}-${s.name}`, title: `${s.so}/${s.name}`, status: STEP_STATUS[s.state], ...(time ? { description: time } : {}) };
+    });
+    return {
+      id: `verificar-${run.id}`,
+      title: `verificar ${run.sha}`,
+      status: run.isQueued ? "waiting" : "in_progress",
+      note: `${runVerdict(run).text} · ${formatDuration(now - run.startedAt)}`,
+      // Lista sem passo o app descarta, e a rodada sumiria junto com o bloco trocado.
+      steps: steps.length ? steps : [{ id: "espera", title: "aguardando as etapas", status: "pending" }],
+    };
+  });
+  return JSON.stringify({ lists });
 }
 
 let isBusy = false;
@@ -267,42 +301,56 @@ export function registerVerificar(on: On) {
     // A faixa é dividida com os outros mods: responder sem `next` os esconde.
     const below = await next(e).catch(() => null);
 
+    const row = (run: VerificarRun) => {
+      const verdict = runVerdict(run);
+      const byOs = ["linux", "windows"]
+        .map((so) => {
+          const steps = run.steps.filter((s) => s.so === so);
+          if (steps.length === 0) return "";
+          const done = steps.filter((s) => s.state === "ok").length;
+          const busy = steps.filter((s) => s.state === "rodando").map((s) => stepLabel(s, now));
+          const failed = steps.filter((s) => s.state === "falhou").map((s) => s.name);
+          return [
+            `${so} ${done}/${steps.length}`,
+            busy.length ? `rodando ${busy.join(", ")}` : "",
+            failed.length ? `✗ ${failed.join(", ")}` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+        })
+        .filter(Boolean);
+      return (
+        <Box key={run.id}>
+          <Text>
+            verificar {run.sha}{" "}
+            <Text color={verdict.tone === "ok" ? "green" : verdict.tone === "bad" ? "red" : undefined} dimColor={verdict.tone === "dim"}>
+              {verdict.text}
+            </Text>
+            <Text dimColor>
+              {" · "}
+              {byOs.join(" · ")}
+              {run.isAlive ? ` · ${formatDuration(now - run.startedAt)}` : ""}
+            </Text>
+          </Text>
+        </Box>
+      );
+    };
+
+    // O app troca o bloco do marcador pelos cartões, mas só desenha cartão do que ainda anda: a rodada terminada e o
+    // `below` (os outros mods) ficam fora do bloco.
+    // O critério é o do app: algum passo ainda pendente ou rodando (a rodada segue viva um pouco depois da última etapa).
+    const alive = runs.filter(
+      (run) => run.isAlive && (run.steps.length === 0 || run.steps.some((s) => s.state === "pendente" || s.state === "rodando")),
+    );
     return (
       <Box flexDirection="column">
-        {runs.map((run) => {
-          const verdict = runVerdict(run);
-          const byOs = ["linux", "windows"]
-            .map((so) => {
-              const steps = run.steps.filter((s) => s.so === so);
-              if (steps.length === 0) return "";
-              const done = steps.filter((s) => s.state === "ok").length;
-              const busy = steps.filter((s) => s.state === "rodando").map((s) => stepLabel(s, now));
-              const failed = steps.filter((s) => s.state === "falhou").map((s) => s.name);
-              return [
-                `${so} ${done}/${steps.length}`,
-                busy.length ? `rodando ${busy.join(", ")}` : "",
-                failed.length ? `✗ ${failed.join(", ")}` : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
-            })
-            .filter(Boolean);
-          return (
-            <Box key={run.id}>
-              <Text>
-                verificar {run.sha}{" "}
-                <Text color={verdict.tone === "ok" ? "green" : verdict.tone === "bad" ? "red" : undefined} dimColor={verdict.tone === "dim"}>
-                  {verdict.text}
-                </Text>
-                <Text dimColor>
-                  {" · "}
-                  {byOs.join(" · ")}
-                  {run.isAlive ? ` · ${formatDuration(now - run.startedAt)}` : ""}
-                </Text>
-              </Text>
-            </Box>
-          );
-        })}
+        {alive.length > 0 && (
+          <Box key="verificar" flexDirection="column">
+            <Box key={`${TASKS_PREFIX}${tasksContract(alive, now)}`} display="none" />
+            {alive.map(row)}
+          </Box>
+        )}
+        {runs.filter((run) => !alive.includes(run)).map(row)}
         {below}
       </Box>
     );
