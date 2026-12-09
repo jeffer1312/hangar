@@ -91,6 +91,8 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
         if !turn_counts(turn.started, turn.ended, epoch_now(), period.since.timestamp() as f64, life) || !speed_knows(&row.name) { continue; }
         let Ok(took) = Duration::try_from_secs_f64(turn.ended - turn.started) else { continue };
         let epoch = telemetry.consent_epoch();
+        // A carga é a do fim do turno, antes de a leitura do transcript somar a dela.
+        let pressure = crate::telemetry_ctx::with_pressure(Dims::new());
         let telemetry = telemetry.clone();
         // A leitura do transcript fica fora do laço: ele não pode atrasar os fins de turno seguintes.
         tokio::spawn(async move {
@@ -99,8 +101,8 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
                     hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset)).await.ok().and_then(Result::ok),
                 _ => None,
             };
-            let (dims, tokens) = turn_dims(&row, facts.as_ref(), took);
-            telemetry.duration_in(epoch, Event::TurnFinished, crate::telemetry_ctx::with_pressure(dims), took);
+            let (dims, tokens) = turn_dims(pressure, &row, facts.as_ref(), took);
+            telemetry.duration_in(epoch, Event::TurnFinished, dims, took);
             for dims in tokens { telemetry.count_in(epoch, Event::TurnTokens, dims, 1); }
         });
     }
@@ -110,7 +112,12 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
 fn transcript_len(list: &ListBridge, sid: &str) -> Option<u64> {
     let rows = list.last_rows()?;
     let jsonl = rows.iter().filter_map(|row| row.jsonl.as_deref()).find(|jsonl| crate::locate::session_key(jsonl) == sid)?;
-    std::fs::metadata(jsonl).ok().map(|meta| meta.len())
+    match std::fs::metadata(jsonl) {
+        Ok(meta) => Some(meta.len()),
+        // Conversa nova: o agente cria o arquivo na primeira resposta, e o turno começa do zero.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+    }
 }
 
 /// A sessão do turno, pelo que a lista já sabe; o transcript diz o resto.
@@ -128,7 +135,7 @@ struct TurnRow {
 
 /// As dimensões do `turn_finished` e um `turn_tokens` por tipo. Sem transcript lido, cada campo que só ele diz sai
 /// `unavailable`; modelo, esforço e nível de serviço caem no que a lista mostra.
-fn turn_dims(row: &TurnRow, facts: Option<&hangar_transcript::turn_facts::TurnFacts>, took: Duration) -> (Dims, Vec<Dims>) {
+fn turn_dims(base: Dims, row: &TurnRow, facts: Option<&hangar_transcript::turn_facts::TurnFacts>, took: Duration) -> (Dims, Vec<Dims>) {
     use hangar_telemetry::events::{TurnOutcome, flag, model_read, permission, tier, token_band, turn_effort, turn_length};
     use hangar_transcript::turn_facts::TurnOutcome as Read;
     let model = model_read(facts.and_then(|f| f.model.as_deref()).or(row.model.as_deref()), row.engine);
@@ -138,7 +145,7 @@ fn turn_dims(row: &TurnRow, facts: Option<&hangar_transcript::turn_facts::TurnFa
         Some(Read::Interrupted) => TurnOutcome::Interrupted,
         Some(Read::Unknown) | None => TurnOutcome::Unavailable,
     };
-    let dims = Dims::new().with("provider", row.provider).with("surface", row.surface).with("model", model)
+    let dims = base.with("provider", row.provider).with("surface", row.surface).with("model", model)
         .with("effort", turn_effort(facts.and_then(|f| f.effort.as_deref()).or(row.effort.as_deref())))
         .with("tier", tier(facts.and_then(|f| f.tier.as_deref()).or(row.tier.as_deref())))
         .with("permission", permission(facts.and_then(|f| f.permission.as_deref())))
@@ -1033,7 +1040,7 @@ mod tests {
         let facts = TurnFacts { model: Some("claude-sonnet-5-5".into()), effort: Some("max".into()), tier: Some("fast".into()),
             permission: Some("bypassPermissions".into()), plan: Some(false), outcome: TurnOutcome::Interrupted, subagents: true,
             tokens: TurnTokens { input: Some(12), cache_read: Some(2_000_000), cache_write: None, output: Some(0), reasoning: None } };
-        let (dims, tokens) = turn_dims(&turn_row(false), Some(&facts), Duration::from_secs(95));
+        let (dims, tokens) = turn_dims(Dims::new(), &turn_row(false), Some(&facts), Duration::from_secs(95));
         let want = [("provider", "claude"), ("surface", "terminal"), ("model", "sonnet-5-5"), ("effort", "max"), ("tier", "fast"),
             ("permission", "bypass_permissions"), ("plan", "false"), ("outcome", "interrupted"), ("subagents", "true"), ("length", "lt2m")];
         for (key, value) in want { assert_eq!(dim(&dims, key), value, "{key}"); }
@@ -1045,12 +1052,12 @@ mod tests {
 
     #[test]
     fn telemetry_turn_without_transcript_says_unavailable_and_engine_never_names_itself() {
-        let (dims, tokens) = turn_dims(&turn_row(false), None, Duration::from_secs(5));
+        let (dims, tokens) = turn_dims(Dims::new(), &turn_row(false), None, Duration::from_secs(5));
         assert_eq!((dim(&dims, "model"), dim(&dims, "effort")), ("opus".to_owned(), "high".to_owned()), "a lista ainda diz modelo e esforço");
         for key in ["tier", "permission", "plan", "outcome", "subagents"] { assert_eq!(dim(&dims, key), "unavailable", "{key}"); }
         assert!(tokens.iter().all(|d| dim(d, "band") == "unavailable"));
         let facts = hangar_transcript::turn_facts::TurnFacts { model: Some("claude-opus-5-5/gpt-6.2-sol".into()), ..Default::default() };
-        let (dims, tokens) = turn_dims(&turn_row(true), Some(&facts), Duration::from_secs(5));
+        let (dims, tokens) = turn_dims(Dims::new(), &turn_row(true), Some(&facts), Duration::from_secs(5));
         assert_eq!(dim(&dims, "model"), "engine");
         assert!(tokens.iter().all(|d| dim(d, "model") == "engine"));
     }

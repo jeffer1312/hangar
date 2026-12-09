@@ -92,7 +92,7 @@ pub fn read_turn(provider: Provider, path: &Path, start: u64) -> io::Result<Turn
 fn needles(provider: Provider) -> &'static [&'static str] {
     match provider {
         Provider::Claude | Provider::ClaudeHeadless => &["\"assistant\"", "permissionMode", "[Request interrupted", "turn_duration"],
-        Provider::Codex => &["turn_context", "thread_settings_applied", "token_count", "token_usage_record", "task_complete",
+        Provider::Codex => &["session_meta", "turn_context", "thread_settings_applied", "token_count", "token_usage_record", "task_complete",
             "turn_aborted", "spawn_agent", "item_completed"],
         Provider::Kimi => &["permission.set_mode", "profile.bind", "config.update", "usage.record", "turn.ended", "tool.call"],
         Provider::Pi | Provider::Omp => &["model_change", "thinking_level_change", "mode_change", "\"assistant\""],
@@ -129,12 +129,15 @@ struct Acc {
     codex_counts: TurnTokens,
     /// O Codex repete o `token_count` sem uso novo; só conta quando o total da sessão muda.
     codex_total: Option<u64>,
+    /// A conversa dona do rollout (o primeiro `session_meta`): uso de outra `thread_id` não é deste turno.
+    codex_thread: Option<String>,
 }
 
 impl Acc {
     fn new(provider: Provider) -> Acc {
         Acc { provider, needles: needles(provider).iter().map(|needle| memmem::Finder::new(needle.as_bytes())).collect(),
-            facts: TurnFacts::default(), by_message: HashMap::new(), codex_counts: TurnTokens::default(), codex_total: None }
+            facts: TurnFacts::default(), by_message: HashMap::new(), codex_counts: TurnTokens::default(), codex_total: None,
+            codex_thread: None }
     }
 
     fn line(&mut self, value: &Value, turn: bool) {
@@ -184,10 +187,10 @@ impl Acc {
                 if let Some(speed) = usage["speed"].as_str() { self.facts.tier = Some(speed.to_owned()); }
                 if usage.is_object() {
                     let tokens = TurnTokens {
-                        input: Some(number(&usage["input_tokens"])),
-                        cache_read: Some(number(&usage["cache_read_input_tokens"])),
-                        cache_write: Some(number(&usage["cache_creation_input_tokens"])),
-                        output: Some(number(&usage["output_tokens"])),
+                        input: usage["input_tokens"].as_u64(),
+                        cache_read: usage["cache_read_input_tokens"].as_u64(),
+                        cache_write: usage["cache_creation_input_tokens"].as_u64(),
+                        output: usage["output_tokens"].as_u64(),
                         reasoning: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
                     };
                     match message["id"].as_str().or_else(|| value["requestId"].as_str()) {
@@ -207,6 +210,9 @@ impl Acc {
     fn codex(&mut self, value: &Value, turn: bool) {
         let payload = &value["payload"];
         match value["type"].as_str() {
+            Some("session_meta") if self.codex_thread.is_none() => {
+                self.codex_thread = payload["id"].as_str().or_else(|| payload["session_id"].as_str()).map(str::to_owned);
+            }
             Some("turn_context") => {
                 self.set_model(payload["model"].as_str());
                 self.set_effort(payload["effort"].as_str());
@@ -242,6 +248,8 @@ impl Acc {
                 self.facts.subagents = true;
             }
             Some("token_usage_record") if turn => {
+                let thread = payload["thread_id"].as_str().filter(|t| !t.is_empty());
+                if thread.is_some_and(|t| self.codex_thread.as_deref().is_some_and(|own| own != t)) { return; }
                 if let Some(usage) = payload["turn_token_usage"].as_object() {
                     let key = payload["turn_id"].as_str().unwrap_or_default().to_owned();
                     self.by_message.insert(key, codex_usage(usage));
@@ -263,8 +271,8 @@ impl Acc {
             Some("usage.record") if turn => {
                 self.set_model(value["model"].as_str());
                 let usage = &value["usage"];
-                self.facts.tokens.add(TurnTokens { input: Some(number(&usage["inputOther"])), cache_read: Some(number(&usage["inputCacheRead"])),
-                    cache_write: Some(number(&usage["inputCacheCreation"])), output: Some(number(&usage["output"])), reasoning: None });
+                self.facts.tokens.add(TurnTokens { input: usage["inputOther"].as_u64(), cache_read: usage["inputCacheRead"].as_u64(),
+                    cache_write: usage["inputCacheCreation"].as_u64(), output: usage["output"].as_u64(), reasoning: None });
             }
             Some("turn.ended") if turn => {
                 self.facts.outcome = match value["reason"].as_str() {
@@ -301,8 +309,8 @@ impl Acc {
                 let usage = &message["usage"];
                 if usage.is_object() {
                     let reasoning = usage["reasoning"].as_u64().or_else(|| usage["reasoningTokens"].as_u64());
-                    self.facts.tokens.add(TurnTokens { input: Some(number(&usage["input"])), cache_read: Some(number(&usage["cacheRead"])),
-                        cache_write: Some(number(&usage["cacheWrite"])), output: Some(number(&usage["output"])), reasoning });
+                    self.facts.tokens.add(TurnTokens { input: usage["input"].as_u64(), cache_read: usage["cacheRead"].as_u64(),
+                        cache_write: usage["cacheWrite"].as_u64(), output: usage["output"].as_u64(), reasoning });
                 }
                 self.facts.outcome = match message["stopReason"].as_str() {
                     Some("stop" | "length") => TurnOutcome::Completed,
@@ -326,11 +334,8 @@ impl Acc {
                 if value["tool_calls"].as_array().into_iter().flatten().any(|call| call["name"] == "invoke_subagent") {
                     self.facts.subagents = true;
                 }
-                if ["input_tokens", "cache_read_tokens", "output_tokens"].iter().any(|key| value[*key].is_number()) {
-                    self.facts.tokens.add(TurnTokens { input: Some(number(&value["input_tokens"])),
-                        cache_read: Some(number(&value["cache_read_tokens"])), output: Some(number(&value["output_tokens"])),
-                        ..TurnTokens::default() });
-                }
+                self.facts.tokens.add(TurnTokens { input: value["input_tokens"].as_u64(), cache_read: value["cache_read_tokens"].as_u64(),
+                    output: value["output_tokens"].as_u64(), ..TurnTokens::default() });
                 self.facts.outcome = match value["status"].as_str() {
                     Some("DONE") => TurnOutcome::Completed,
                     Some("ERROR") => TurnOutcome::Failed,
@@ -349,15 +354,12 @@ impl Acc {
     }
 }
 
-fn number(value: &Value) -> u64 { value.as_u64().unwrap_or(0) }
-
-/// O `input_tokens` do Codex já inclui o cache lido; a entrada fica só com a parte nova, como nos outros agentes.
+/// O `input_tokens` do Codex já inclui o cache lido e o gravado; a entrada fica só com a parte nova, como nos outros agentes.
 fn codex_usage(usage: &serde_json::Map<String, Value>) -> TurnTokens {
-    let field = |key: &str| usage.get(key).map(number);
-    let cache_read = field("cached_input_tokens").unwrap_or(0);
-    TurnTokens { input: Some(field("input_tokens").unwrap_or(0).saturating_sub(cache_read)), cache_read: Some(cache_read),
-        cache_write: field("cache_write_input_tokens"), output: Some(field("output_tokens").unwrap_or(0)),
-        reasoning: usage.get("reasoning_output_tokens").and_then(Value::as_u64) }
+    let field = |key: &str| usage.get(key).and_then(Value::as_u64);
+    let (cache_read, cache_write) = (field("cached_input_tokens"), field("cache_write_input_tokens"));
+    let input = field("input_tokens").map(|all| all.saturating_sub(cache_read.unwrap_or(0) + cache_write.unwrap_or(0)));
+    TurnTokens { input, cache_read, cache_write, output: field("output_tokens"), reasoning: field("reasoning_output_tokens") }
 }
 
 fn kimi_subagent(call: &Value) -> bool { matches!(call["name"].as_str(), Some("Agent" | "AgentSwarm")) }
@@ -456,7 +458,17 @@ mod tests {
         assert_eq!((facts.permission.as_deref(), facts.plan), (Some("danger-full-access"), Some(true)));
         assert_eq!(facts.outcome, TurnOutcome::Interrupted);
         assert!(facts.subagents);
-        assert_eq!(facts.tokens, TurnTokens { input: Some(20), cache_read: Some(80), cache_write: Some(5), output: Some(30), reasoning: Some(12) });
+        assert_eq!(facts.tokens, TurnTokens { input: Some(15), cache_read: Some(80), cache_write: Some(5), output: Some(30), reasoning: Some(12) },
+            "a entrada do Codex desconta o cache lido e o gravado");
+    }
+
+    #[test]
+    fn codex_usage_of_another_thread_is_not_this_turn() {
+        let before = [json!({"type": "session_meta", "payload": {"id": "dono"}})];
+        let record = |thread: &str, turn: &str| json!({"type": "token_usage_record", "payload": {"thread_id": thread, "turn_id": turn,
+            "turn_token_usage": {"input_tokens": 10, "output_tokens": 3}}});
+        let facts = turn(Provider::Codex, &before, &[record("dono", "t1"), record("subagente", "t9")]);
+        assert_eq!(facts.tokens.output, Some(3));
     }
 
     #[test]
@@ -525,6 +537,8 @@ mod tests {
         assert_eq!(facts.outcome, TurnOutcome::Completed);
         assert!(facts.subagents);
         assert_eq!(facts.tokens, TurnTokens { input: Some(3), cache_read: Some(7), cache_write: None, output: Some(2), reasoning: None });
+        let partial = turn(Provider::Antigravity, &[], &[json!({"type": "PLANNER_RESPONSE", "status": "DONE", "cache_read_tokens": 12})]);
+        assert_eq!(partial.tokens, TurnTokens { cache_read: Some(12), ..TurnTokens::default() }, "campo ausente não vira zero");
     }
 
     #[test]
