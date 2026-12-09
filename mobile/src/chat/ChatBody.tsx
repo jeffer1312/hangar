@@ -37,6 +37,7 @@ import { SessionProblem, showsSessionProblem } from './SessionProblem';
 import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
+import { hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
 import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
@@ -527,6 +528,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     return null;
   }, [provider, headless, proposedPlan, replyPlan, stateEvent?.claude_permission_mode, stateEvent?.state]);
   const implementPlan = async (plan: string) => {
+    // Antes de tirar do modo plano: recusar o aviso não pode deixar a sessão fora dele sem nada enviado.
+    if (!hasAiConsent()) await requireAiConsent();
     const live = chat.use.getState();
     if (live.stateEvent?.state !== 'idle' || plan !== decidablePlan?.plan) throw new Error(m.chat_plan_indisponivel());
     const target = destino();

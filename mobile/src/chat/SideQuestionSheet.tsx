@@ -9,6 +9,7 @@ import { mkMarkdownStyle } from './AssistantBubble';
 import { superficie } from '../theme/superficie';
 import { useServers } from '../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../features/aiConsent/aiConsent';
 
 // Pergunta lateral (`/btw`): responde com o contexto da conversa sem entrar nela nem interromper.
 // `question` vem do composer e dispara sozinha ao abrir; vazia, só abre o campo.
@@ -34,6 +35,7 @@ export function SideQuestionSheet({ open, serverId, name, question, onClose }: {
   const ask = async (raw: string) => {
     const q = raw.trim();
     if (!q) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     if (!server) { setError(m.chat_servidor_removido()); setText(q); return; }
     if (inFlightRef.current) {
       setError(m.btw_em_andamento());

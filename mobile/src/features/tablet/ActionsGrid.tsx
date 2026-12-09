@@ -12,6 +12,7 @@ import { useSettingsColors } from '../config/colors';
 import { panelShortcuts } from '../shortcuts/panelShortcuts';
 import { ShortcutIcon, NATIVE_ICON, NATIVE_LABEL } from '../shortcuts/ShortcutIcon';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
 export function ActionsGrid({ serverId, name }: { serverId: string; name: string }) {
   const router = useRouter();
@@ -88,6 +89,7 @@ export function ActionsGrid({ serverId, name }: { serverId: string; name: string
     }
     if (shortcut.type !== 'send_text') return;
     const direct = sendsDirect(shortcut);
+    if (direct && !hasAiConsent() && !(await ensureAiConsent())) return;
     if (direct) {
       if (inFlight.current.has(key)) return;
       inFlight.current.add(key);

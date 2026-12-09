@@ -16,6 +16,7 @@ import { LoopForm } from '../../../../src/features/loop/LoopForm';
 import { LoopStatus } from '../../../../src/features/loop/LoopStatus';
 import { cleanErr, isForm, isPolling } from '../../../../src/features/loop/loopSheet';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../../../../src/features/aiConsent/aiConsent';
 
 const screenOptions = { headerShown: false, headerTransparent: true, sheetAllowedDetents: [0.76], contentStyle: { backgroundColor: 'transparent' } };
 
@@ -115,6 +116,7 @@ export default function LoopSheet() {
     const server = serverForRoute();
     const trimmedGoal = goal.trim();
     if (!server || !trimmedGoal || refining) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     setRefining(true);
     setRefineErr('');
     try {
@@ -132,6 +134,7 @@ export default function LoopSheet() {
     const server = serverForRoute();
     const trimmedGoal = goal.trim();
     if (!server || !trimmedGoal || creating) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     setCreating(true);
     setCreateErr('');
     generation.current += 1;

@@ -12,6 +12,7 @@ import { clearDraft, pendingMediaUpload, readDraft, withoutUpload, writeDraft, t
 import { resetCreatedChat, submitConversationDraft } from './chat';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { uploadAttachment } from './attachmentUpload';
+import { ensureAiConsent, hasAiConsent } from '../features/aiConsent/aiConsent';
 
 // O servidor expande na abertura: o app não sabe a pasta do usuário e ela costuma estar fora das raízes.
 export const NO_PROJECT_CWD = '~';
@@ -264,12 +265,15 @@ function exclusive(serverId: string, work: () => Promise<void>): Promise<void> {
 }
 
 // Único caminho que cria. Só sai POST quando não há tentativa ou ela ainda é rascunho.
+// O aviso da IA vem antes de criar: recusado, nada nasce e o texto fica no campo.
 export function beginAttempt(serverId: string, input: NewConversationInput): Promise<void> {
+  if (!hasAiConsent()) return ensureAiConsent().then((ok) => (ok ? beginAttempt(serverId, input) : undefined));
   return exclusive(serverId, () => runCreate(serverId, input));
 }
 
 // A criação e o input são ações separadas; só a sessão já gravada recebe este snapshot.
 export function sendFirstInput(serverId: string, attemptId: string): Promise<void> {
+  if (!hasAiConsent()) return ensureAiConsent().then((ok) => (ok ? sendFirstInput(serverId, attemptId) : undefined));
   return exclusive(serverId, async () => {
     const attempt = useNewConversation.getState().attempts[serverId] ?? restoreAttempt(serverId);
     if (!attempt || attempt.id !== attemptId || attempt.phase !== 'created' || !attempt.sessionName) return;

@@ -40,6 +40,7 @@ import { CwdPicker } from '../../../../src/features/create/CwdPicker';
 import { QuietPill } from '../../../../src/features/create/QuietPill';
 import { superficie } from '../../../../src/theme/superficie';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../../../../src/features/aiConsent/aiConsent';
 
 const one = (v: string | string[] | undefined) => (Array.isArray(v) ? v[0] : v) ?? '';
 const noop = () => {};
@@ -213,6 +214,7 @@ export default function ArchivedConversation() {
   const sendAndResume = async () => {
     const text = draft.trim();
     if (!entry || !server || !canSend) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     const e = entry;
     const srv = server;
     const g = gen.current;

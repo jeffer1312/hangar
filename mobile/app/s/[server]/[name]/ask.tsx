@@ -11,6 +11,7 @@ import { answerQuestions, skipQuestion } from '@hangar/core';
 import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { answerWithDelivery } from '../../../../src/chat/queueDelivery';
+import { ensureAiConsent, hasAiConsent } from '../../../../src/features/aiConsent/aiConsent';
 import { useDeliveryMode, useQueueDelivery } from '../../../../src/chat/useQueueDelivery';
 
 const askKey = (payload: AskQuestionPayload) => JSON.stringify([
@@ -133,6 +134,7 @@ export default function AskSheet() {
   }
 
   const handleSubmit = async (answers: AnswerItem[], displayed: AskQuestionPayload) => {
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     if (!current() || askKey(displayed) !== request.key || inFlight.current === request) return;
     const target = useServers.getState().servers.find((s) => s.id === serverId);
     if (!target) { setRouteError(m.chat_servidor_removido()); return; }

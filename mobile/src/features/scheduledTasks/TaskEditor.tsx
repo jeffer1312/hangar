@@ -19,6 +19,7 @@ import { useSettingsColors } from '../config/colors';
 import { taskWeekdays } from './TaskRow';
 import { scheduledError } from './errors';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
 const validations: Record<TaskValidation, () => string> = { name: m.scheduled_invalid_name, prompt: m.scheduled_invalid_prompt,
   days: m.scheduled_invalid_days, time: m.scheduled_invalid_time, interval: m.scheduled_invalid_interval,
@@ -113,6 +114,8 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
       target: target.kind === 'new' ? { kind: 'new', launch, worktree, ...(base.trim() && worktree ? { base: base.trim() } : {}) } : target };
     const invalid = validateScheduledTask(input, Date.now() + clockOffset, task);
     if (invalid) { setError(validations[invalid]()); return; }
+    // O pedido da tarefa vai para o agente quando ela rodar.
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     lock.current = true; setBusy(true); setError('');
     try { await onSave(input); }
     catch (e) { setError(scheduledError(e)); setConflict((e as { status?: number; code?: string }).status === 409 && !!(e as { code?: string }).code?.includes('revision')); }

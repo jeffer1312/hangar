@@ -9,6 +9,7 @@ import { openTerminalSocket } from './terminalSocket';
 import { useServers } from '../../stores/servers';
 import { Icon, type IconName } from '../../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 
 export function TerminalScreen({ serverId, name, focused, aviso }: {
   serverId: string; name: string; focused: boolean; aviso?: string;
@@ -122,7 +123,11 @@ function TerminalConnection({ server, name, retry, initialFailure, onFailure }: 
           });
         }}
         onResize={async (cols, rows) => { if (alive.current) socket.current?.resize(cols, rows); }}
-        onData={async (data, binary) => { if (alive.current) socket.current?.send(data, binary); }}
+        onData={async (data, binary) => {
+          // O que se digita aqui vai para o agente da sessão: o aviso da IA vem antes.
+          if (!hasAiConsent() && !(await ensureAiConsent())) return;
+          if (alive.current) socket.current?.send(data, binary);
+        }}
         onError={async message => fail(message)}
         webView={{
           style: styles.webview,

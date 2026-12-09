@@ -23,6 +23,7 @@ import { useSessions } from '../../../../src/stores/sessions';
 import { toast } from '../../../../src/ui/Toast';
 import { haptic } from '../../../../src/ui/haptics';
 import { useRouteBase } from '../../../../src/net/routeBase';
+import { ensureAiConsent, hasAiConsent } from '../../../../src/features/aiConsent/aiConsent';
 
 type Tab = 'media' | 'files' | 'audio';
 const NO_EVENTS: never[] = [];
@@ -184,7 +185,8 @@ export default function AttachmentsSheet() {
   }, [serverId, sessionName, router]);
 
   // Volta para a conversa: o Composer mostra "transcrevendo" e recebe o texto ou o motivo da falha.
-  const retranscribe = useCallback((f: MediaFileItem) => {
+  const retranscribe = useCallback(async (f: MediaFileItem) => {
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     const target = useServers.getState().servers.find((s) => s.id === serverId);
     if (!target) { toast.erro(m.chat_servidor_removido()); return; }
     const sessions = useSessions.getState();

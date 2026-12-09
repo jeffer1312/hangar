@@ -4980,7 +4980,6 @@
   "lista_nenhum_servidor": "Nenhum servidor",
   "lista_pareie_qr": "Pareie com o QR do hangar para listar as sessões.",
   "login_fechar": "Fechar",
-  "login_permitir_camera": "Permitir acesso à câmera",
   "login_qr": "Escanear QR",
   "login_titulo": "Conectar a um servidor",
   "loop_titulo": "Loop",
@@ -14533,5 +14532,18 @@
   "native_tour_tip_central_home_body": "Clique em Central para voltar à tela inicial com seus widgets sem fechar a conversa aberta.",
   "native_tour_tip_central_composer_title": "Comece a conversa pela Central",
   "native_tour_tip_central_composer_body": "Escolha pasta, máquina, conta e agente aqui mesmo e comece a conversa; os atalhos do perfil preenchem tudo com um clique.",
-  "native_news_central_composer_sample": "revisa a tela de login, alinha os botões do rodapé e roda os testes do front antes de abrir o PR com um print novo da tela"
+  "native_news_central_composer_sample": "revisa a tela de login, alinha os botões do rodapé e roda os testes do front antes de abrir o PR com um print novo da tela",
+  "ai_consent_title": "Antes de enviar",
+  "ai_consent_body": "O que você mandar nesta conversa vai para o seu computador, onde o Hangar está instalado, e de lá para o serviço de IA que roda nessa sessão:",
+  "ai_consent_what": "Texto, anexos (fotos e arquivos) e o áudio do ditado e da voz",
+  "ai_consent_where": "Para: Anthropic (Claude), OpenAI (Codex), Google (Gemini) ou o serviço que você configurou",
+  "ai_consent_not_stored": "O Hangar não guarda nem lê esse conteúdo nos servidores dele.",
+  "ai_consent_continue": "Continuar",
+  "ai_consent_not_now": "Agora não",
+  "login_camera_denied": "Sem acesso à câmera. Para ler o código QR, libere a câmera nos Ajustes do iPhone.",
+  "login_camera_denied_android": "Sem acesso à câmera. Para ler o código QR, libere a câmera nas Configurações do aparelho.",
+  "login_open_settings": "Abrir Ajustes",
+  "login_open_settings_android": "Abrir Configurações",
+  "login_type_code": "Digitar o código à mão",
+  "ai_consent_declined": "Nada foi enviado: o aviso sobre o envio à IA não foi aceito."
 }

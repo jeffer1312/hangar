@@ -6,6 +6,7 @@ import {
 import type { LiveVoiceAction, LiveVoiceHandlers, LiveVoiceScreen, LiveVoiceSettings, Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
+import { ensureAiConsent, hasAiConsent } from '../aiConsent/aiConsent';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { setLiveVoiceAudioActive, useVoiceAudioState } from './audioSession';
@@ -339,6 +340,8 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
     },
     async start() {
       if (inCall(get().view)) { set({ open: true }); return; }
+      // A fala vai para o serviço de IA da chamada: o aviso vem antes de abrir o microfone.
+      if (!hasAiConsent() && !(await ensureAiConsent())) return;
       const server = currentServer();
       if (!server) { updateView({ error: { code: 'server_removed', detail: m.chat_servidor_removido() } }); return; }
       if (!get().foreground) { updateView({ error: { code: 'foreground_required' } }); return; }

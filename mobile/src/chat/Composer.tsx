@@ -44,6 +44,7 @@ import { AttachmentPreview } from '../ui/AttachmentPreview';
 import { ContextRefTray } from '../ui/ContextRefTray';
 import { CiteReplyModal } from './CiteReplyModal';
 import { useComposerSend } from './composerSend';
+import { ensureAiConsent, hasAiConsent } from '../features/aiConsent/aiConsent';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
 import { contextRefsKey, contextRefsSnapshot, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
@@ -517,6 +518,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [transcript, life, origin, setPendingAttachments]);
 
   useEffect(() => {
+    // Sem o aceite do aviso da IA nada sobe; o Enviar pergunta de novo.
+    if (!hasAiConsent()) return;
     const target = { serverId: origin.serverId, name: origin.name, transcript: transcriptRef.current };
     for (const a of pendingAttachments) {
       // A falha fica para o Enviar, que tenta de novo e mostra o motivo; aqui não sobe o mesmo arquivo de novo.
@@ -792,6 +795,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     if (!trimmed && !hasAttach && !sentRefs.length) return;
     if (submissionBlocksSend) return;
     if (sendingRef.current || sending || uploading) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     // `/btw` não é mensagem nem entra na fila: abre a pergunta lateral. Só o Claude tem o comando.
     const btw = !hasAttach && !sentRefs.length && isClaude ? sideQuestionOf(trimmed) : null;
     if (btw !== null) {
@@ -1166,6 +1170,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return;
     }
     if (dictation || !mountedRef.current || !activeRef.current) return;
+    if ((!hasAiConsent() && !(await ensureAiConsent())) || !mountedRef.current || !activeRef.current) return;
     // Outra montagem pode ter começado a transcrever depois do último render desta.
     try {
       if (readDictation(origin.serverId, origin.name)?.status === 'pending') {
@@ -1233,6 +1238,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     let next = current.versions[version];
     let applied = version;
     if (next === undefined) {
+      if (!hasAiConsent() && !(await ensureAiConsent())) return;
       const server = useServers.getState().servers.find((s) => s.id === origin.serverId);
       if (!server) { setError(m.chat_servidor_removido()); return; }
       setRevising(version);
@@ -1264,6 +1270,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   const handleRetry = useCallback(async () => {
     if (transcribingRef.current) return;
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     cancelVoiceSend();
     if (failed) { await handleTranscribe(failed.file, failed.motivo, failed.uri, undefined, null, false); return; }
     if (!dictation || dictation.status !== 'failed') return;
@@ -1475,6 +1482,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       if (voiceReady) setError((current) => current || m.composer_voice_send_cancelled());
       return;
     }
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     const value = textRef.current;
     if (!value.trim() || value.trimStart().startsWith('/') || blockedRef.current || !persistText(value)) {
       if (voiceReady) setError((current) => current || m.composer_voice_send_cancelled());
@@ -1623,6 +1631,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   // Comando sem argumento sai na hora, como o PWA: sem eco na conversa nem rascunho.
   const runCommand = useCallback(async (cmd: string) => {
+    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     if (soComando(textRef.current)) replaceText('');
     const btw = isClaude ? sideQuestionOf(cmd) : null;
     if (btw !== null) { setSideQuestion(btw); return; }
@@ -1699,9 +1708,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setPendingAttachments(next);
   }, [persistDraft, setPendingAttachments]);
 
+  // O anexo sobe assim que entra no campo, então o aviso da IA vem antes; recusado, ele fica no campo sem subir.
   const handlePicked = useCallback((picked: PickedAttachment) => {
     setError('');
-    void adoptPicked(picked);
+    if (hasAiConsent()) void adoptPicked(picked);
+    else void ensureAiConsent().then(() => adoptPicked(picked));
   }, [adoptPicked]);
 
   // Colar imagens ou arquivos no campo os acrescenta aos anexos, como o paste do PWA.

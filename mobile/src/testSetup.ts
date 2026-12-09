@@ -1,0 +1,13 @@
+import { vi } from 'vitest';
+
+// O aviso da IA abre uma folha e espera o toque. Fora do teste do próprio portão (aiConsent.test.ts,
+// que o desfaz com vi.unmock), o aparelho já aceitou: os envios seguem como antes.
+vi.mock('./features/aiConsent/aiConsent', () => ({
+  hasAiConsent: () => true,
+  ensureAiConsent: async () => true,
+  requireAiConsent: async () => {},
+  answerAiConsent: () => {},
+  currentAiConsentRequest: () => null,
+  subscribeAiConsent: () => () => {},
+  _resetAiConsentForTests: () => {},
+}));
