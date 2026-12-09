@@ -38,6 +38,34 @@ pub struct TurnTokens {
     pub reasoning: Option<u64>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnFacts {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub tier: Option<String>,
+    pub permission: Option<String>,
+    pub plan: Option<bool>,
+    pub outcome: TurnOutcome,
+    pub subagents: bool,
+    pub tokens: TurnTokens,
+}
+
+struct Acc {
+    provider: Provider,
+    needles: Vec<memmem::Finder<'static>>,
+    facts: TurnFacts,
+    /// Claude grava o mesmo uso em várias linhas da mesma mensagem; o Codex, o total de cada turno dele.
+    by_message: HashMap<String, TurnTokens>,
+    /// Uso por resposta do Codex (`payload.usage` pelo `response_id`): só vale sem o total do turno.
+    codex_responses: HashMap<String, TurnTokens>,
+    /// Contagem por chamada do Codex: só vale sem o total do turno nem o uso por resposta, que a repetem.
+    codex_counts: TurnTokens,
+    /// O Codex repete o `token_count` sem uso novo; só conta quando o total da sessão muda.
+    codex_total: Option<u64>,
+    /// A conversa dona do rollout (o primeiro `session_meta`): uso de outra `thread_id` não é deste turno.
+    codex_thread: Option<String>,
+}
+
 impl TurnTokens {
     fn add(&mut self, other: TurnTokens) {
         fn sum(total: &mut Option<u64>, part: Option<u64>) {
@@ -51,95 +79,11 @@ impl TurnTokens {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TurnFacts {
-    pub model: Option<String>,
-    pub effort: Option<String>,
-    pub tier: Option<String>,
-    pub permission: Option<String>,
-    pub plan: Option<bool>,
-    pub outcome: TurnOutcome,
-    pub subagents: bool,
-    pub tokens: TurnTokens,
-}
-
-/// Lê o turno que começou no byte `start` do transcript `path` e terminou em `end` (sem ele, no fim do arquivo):
-/// a mensagem seguinte da fila pode já ter começado a gravar quando a leitura roda.
-///
-/// # Errors
-/// Arquivo ilegível, provedor sem leitor, `start` além do fim (arquivo trocado) ou turno acima de `MAX_TURN`.
-pub fn read_turn(provider: Provider, path: &Path, start: u64, end: Option<u64>) -> io::Result<TurnFacts> {
-    if provider == Provider::Orq {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "turn_facts_provider"));
-    }
-    let mut file = File::open(path)?;
-    let len = file.metadata()?.len();
-    let len = end.map_or(len, |end| end.min(len));
-    if start > len || len - start > MAX_TURN {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "turn_facts_range"));
-    }
-    let back = start.saturating_sub(BACK);
-    let mut acc = Acc::new(provider);
-    // O Kimi começa em manual; a escolha grava `permission.set_mode`, que só se descarta lendo tudo antes do turno.
-    if provider == Provider::Kimi && back == 0 { acc.facts.permission = Some("manual".to_owned()); }
-    if back > 0 && matches!(provider, Provider::Codex | Provider::Kimi | Provider::Pi | Provider::Omp) {
-        feed(&mut file, 0, HEAD.min(back), false, false, &mut acc)?;
-    }
-    feed(&mut file, back, start, back > 0, false, &mut acc)?;
-    feed(&mut file, start, len, false, true, &mut acc)?;
-    Ok(acc.finish())
-}
-
-/// Linhas que o leitor de cada agente usa; as outras (saída de ferramenta, texto) nem viram JSON.
-fn needles(provider: Provider) -> &'static [&'static str] {
-    match provider {
-        Provider::Claude | Provider::ClaudeHeadless => &["\"assistant\"", "permissionMode", "[Request interrupted", "turn_duration"],
-        Provider::Codex => &["session_meta", "turn_context", "thread_settings_applied", "token_count", "token_usage_record", "task_complete",
-            "turn_aborted", "spawn_agent", "item_completed"],
-        Provider::Kimi => &["permission.set_mode", "profile.bind", "config.update", "usage.record", "turn.ended", "tool.call"],
-        Provider::Pi | Provider::Omp => &["model_change", "thinking_level_change", "mode_change", "\"assistant\""],
-        Provider::Antigravity => &["PLANNER_RESPONSE", "ERROR_MESSAGE"],
-        Provider::Orq => &[],
-    }
-}
-
-/// `skip_first`: o trecho começa no meio de uma linha. A linha cortada no fim não vira JSON e fica de fora.
-fn feed(file: &mut File, from: u64, to: u64, skip_first: bool, turn: bool, acc: &mut Acc) -> io::Result<()> {
-    if to <= from { return Ok(()); }
-    file.seek(SeekFrom::Start(from))?;
-    let mut reader = BufReader::new((&mut *file).take(to - from));
-    let mut line = Vec::new();
-    let mut first = true;
-    loop {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 { return Ok(()); }
-        if std::mem::take(&mut first) && skip_first { continue; }
-        if !acc.needles.iter().any(|needle| needle.find(&line).is_some()) { continue; }
-        if let Ok(value) = serde_json::from_slice::<Value>(&line) && value.is_object() {
-            acc.line(&value, turn);
-        }
-    }
-}
-
-struct Acc {
-    provider: Provider,
-    needles: Vec<memmem::Finder<'static>>,
-    facts: TurnFacts,
-    /// Claude grava o mesmo uso em várias linhas da mesma mensagem; o Codex, o total de cada turno dele.
-    by_message: HashMap<String, TurnTokens>,
-    /// Contagem por chamada do Codex: só vale sem o total do turno, que a repete.
-    codex_counts: TurnTokens,
-    /// O Codex repete o `token_count` sem uso novo; só conta quando o total da sessão muda.
-    codex_total: Option<u64>,
-    /// A conversa dona do rollout (o primeiro `session_meta`): uso de outra `thread_id` não é deste turno.
-    codex_thread: Option<String>,
-}
-
 impl Acc {
     fn new(provider: Provider) -> Acc {
         Acc { provider, needles: needles(provider).iter().map(|needle| memmem::Finder::new(needle.as_bytes())).collect(),
-            facts: TurnFacts::default(), by_message: HashMap::new(), codex_counts: TurnTokens::default(), codex_total: None,
-            codex_thread: None }
+            facts: TurnFacts::default(), by_message: HashMap::new(), codex_responses: HashMap::new(),
+            codex_counts: TurnTokens::default(), codex_total: None, codex_thread: None }
     }
 
     fn line(&mut self, value: &Value, turn: bool) {
@@ -256,6 +200,10 @@ impl Acc {
                 if let Some(usage) = payload["turn_token_usage"].as_object() {
                     let key = payload["turn_id"].as_str().unwrap_or_default().to_owned();
                     self.by_message.insert(key, codex_usage(usage));
+                } else if let Some(usage) = payload["usage"].as_object() {
+                    // Versão do Codex sem o total do turno grava só o uso de cada resposta.
+                    let key = payload["response_id"].as_str().unwrap_or_default().to_owned();
+                    self.codex_responses.insert(key, codex_usage(usage));
                 }
             }
             _ => {}
@@ -351,9 +299,81 @@ impl Acc {
     }
 
     fn finish(mut self) -> TurnFacts {
-        if self.by_message.is_empty() { self.facts.tokens.add(self.codex_counts); }
-        for tokens in self.by_message.into_values() { self.facts.tokens.add(tokens); }
+        let parts = if !self.by_message.is_empty() { self.by_message } else { self.codex_responses };
+        if parts.is_empty() { self.facts.tokens.add(self.codex_counts); }
+        for tokens in parts.into_values() { self.facts.tokens.add(tokens); }
         self.facts
+    }
+}
+
+/// Lê o turno que começou no byte `start` do transcript `path` e terminou em `end` (sem ele, no fim do arquivo):
+/// a mensagem seguinte da fila pode já ter começado a gravar quando a leitura roda.
+///
+/// # Errors
+/// Arquivo ilegível, provedor sem leitor, `start` além do fim (arquivo trocado) ou turno acima de `MAX_TURN`.
+pub fn read_turn(provider: Provider, path: &Path, start: u64, end: Option<u64>) -> io::Result<TurnFacts> {
+    if provider == Provider::Orq {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "turn_facts_provider"));
+    }
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    // Arquivo menor que o fim medido foi trocado ou cortado: o recorte não seria o turno.
+    if end.is_some_and(|end| end > len) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "turn_facts_range"));
+    }
+    let len = end.unwrap_or(len);
+    if start > len || len - start > MAX_TURN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "turn_facts_range"));
+    }
+    let back = start.saturating_sub(BACK);
+    let mut acc = Acc::new(provider);
+    // O Kimi começa em manual; a escolha grava `permission.set_mode`, que só se descarta lendo tudo antes do turno.
+    if provider == Provider::Kimi && back == 0 { acc.facts.permission = Some("manual".to_owned()); }
+    // Com um trecho sem ler no meio, o começo do arquivo só dá a conversa dona do rollout do Codex: modelo, esforço e
+    // modo dali podem ter mudado no trecho pulado.
+    if back > 0 && provider == Provider::Codex {
+        feed(&mut file, 0, HEAD.min(back), false, false, &mut acc)?;
+        acc.facts = TurnFacts::default();
+    }
+    let mid_line = back > 0 && {
+        file.seek(SeekFrom::Start(back - 1))?;
+        let mut before = [0u8; 1];
+        file.read_exact(&mut before)?;
+        before[0] != b'\n'
+    };
+    feed(&mut file, back, start, mid_line, false, &mut acc)?;
+    feed(&mut file, start, len, false, true, &mut acc)?;
+    Ok(acc.finish())
+}
+
+/// Linhas que o leitor de cada agente usa; as outras (saída de ferramenta, texto) nem viram JSON.
+fn needles(provider: Provider) -> &'static [&'static str] {
+    match provider {
+        Provider::Claude | Provider::ClaudeHeadless => &["\"assistant\"", "permissionMode", "[Request interrupted", "turn_duration"],
+        Provider::Codex => &["session_meta", "turn_context", "thread_settings_applied", "token_count", "token_usage_record", "task_complete",
+            "turn_aborted", "spawn_agent", "item_completed"],
+        Provider::Kimi => &["permission.set_mode", "profile.bind", "config.update", "usage.record", "turn.ended", "tool.call"],
+        Provider::Pi | Provider::Omp => &["model_change", "thinking_level_change", "mode_change", "\"assistant\""],
+        Provider::Antigravity => &["PLANNER_RESPONSE", "ERROR_MESSAGE"],
+        Provider::Orq => &[],
+    }
+}
+
+/// `skip_first`: o trecho começa no meio de uma linha. A linha cortada no fim não vira JSON e fica de fora.
+fn feed(file: &mut File, from: u64, to: u64, skip_first: bool, turn: bool, acc: &mut Acc) -> io::Result<()> {
+    if to <= from { return Ok(()); }
+    file.seek(SeekFrom::Start(from))?;
+    let mut reader = BufReader::new((&mut *file).take(to - from));
+    let mut line = Vec::new();
+    let mut first = true;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 { return Ok(()); }
+        if std::mem::take(&mut first) && skip_first { continue; }
+        if !acc.needles.iter().any(|needle| needle.find(&line).is_some()) { continue; }
+        if let Ok(value) = serde_json::from_slice::<Value>(&line) && value.is_object() {
+            acc.line(&value, turn);
+        }
     }
 }
 
@@ -511,11 +531,12 @@ mod tests {
     #[test]
     fn kimi_long_session_does_not_presume_manual() {
         let pad = json!({"type": "context.append_message", "pad": "a".repeat(1024)});
-        let mut before: Vec<Value> = std::iter::repeat_n(pad.clone(), 300).collect();
+        let mut before = vec![json!({"type": "permission.set_mode", "mode": "auto"})];
+        before.extend(std::iter::repeat_n(pad.clone(), 300));
         before.push(json!({"type": "permission.set_mode", "mode": "yolo"}));
         before.extend(std::iter::repeat_n(pad, 1200));
         let facts = turn(Provider::Kimi, &before, &[json!({"type": "turn.ended", "reason": "completed"})]);
-        assert_eq!(facts.permission, None, "a escolha ficou antes do trecho lido: sai unavailable, não manual");
+        assert_eq!(facts.permission, None, "a troca ficou no trecho pulado: nem manual nem o auto do começo");
     }
 
     #[test]
@@ -553,6 +574,30 @@ mod tests {
     }
 
     #[test]
+    fn codex_without_turn_totals_sums_each_response_once() {
+        let before = [json!({"type": "session_meta", "payload": {"id": "dono"}})];
+        let record = |response: &str, out: u64| json!({"type": "token_usage_record", "payload": {"thread_id": "dono", "turn_id": "t1",
+            "response_id": response, "usage": {"input_tokens": 10, "output_tokens": out}}});
+        let facts = turn(Provider::Codex, &before, &[record("r1", 10), record("r1", 10), record("r2", 30)]);
+        assert_eq!(facts.tokens.output, Some(40));
+    }
+
+    #[test]
+    fn a_line_that_starts_exactly_at_the_context_window_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let filler = format!("{{\"pad\":\"{}\"}}\n", "a".repeat(2000));
+        let mode = json!({"type": "user", "permissionMode": "plan", "message": {"content": "x"}}).to_string() + "\n";
+        let mut body = filler.clone();
+        let mode_at = body.len() as u64;
+        body.push_str(&mode);
+        while (body.len() as u64) < mode_at + BACK + 1 { body.push_str(&filler); }
+        std::fs::write(&path, &body).unwrap();
+        let facts = read_turn(Provider::Claude, &path, mode_at + BACK, None).unwrap();
+        assert_eq!(facts.plan, Some(true), "a janela começa no início da linha do pedido: ela não é um pedaço cortado");
+    }
+
+    #[test]
     fn the_next_turn_written_before_the_read_stays_out() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.jsonl");
@@ -562,5 +607,6 @@ mod tests {
         std::fs::write(&path, this.clone() + &reply("m2", 700)).unwrap();
         let facts = read_turn(Provider::Claude, &path, 0, Some(this.len() as u64)).unwrap();
         assert_eq!(facts.tokens.output, Some(5));
+        assert!(read_turn(Provider::Claude, &path, 0, Some(10_000)).is_err(), "arquivo menor que o fim medido foi trocado");
     }
 }

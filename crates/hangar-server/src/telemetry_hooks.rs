@@ -100,9 +100,10 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
             // Várias sessões terminam juntas (volta da rede, orquestração): a leitura não pode tomar o disco da máquina.
             static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
             let _permit = READS.acquire().await.ok();
-            let facts = match (turn.offset, row.jsonl.take(), row.transcript) {
-                (Some(offset), Some(path), Some(provider)) => match tokio::task::spawn_blocking(move ||
-                    hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset, end)).await {
+            // Sem o fim medido, a leitura poderia somar a mensagem seguinte da fila ao turno que acabou.
+            let facts = match (turn.offset, end, row.jsonl.take(), row.transcript) {
+                (Some(offset), Some(end), Some(path), Some(provider)) => match tokio::task::spawn_blocking(move ||
+                    hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset, Some(end))).await {
                     Ok(Ok(facts)) => Some(facts),
                     // Sem isto, a leitura quebrada sairia igual ao agente que não informa o campo.
                     Ok(Err(e)) => { tracing::warn!(code = "telemetry_turn_facts_failed", kind = ?e.kind(), error = %e, "fatos do turno não lidos"); None }

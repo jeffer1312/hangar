@@ -367,45 +367,52 @@ pub fn model(value: &str, engine: bool) -> Code {
     if listed != Code::OTHER {
         return listed;
     }
-    let known = |candidate: &str| Some(Code::known(candidate, MODELS)).filter(|code| *code != Code::OTHER);
+    // Versão fora do catálogo sai pela família, nunca por uma versão parecida (`opus-4-8` não vira `opus-4`).
+    let version_or = |candidate: String, family: &str| match Code::known(&candidate, MODELS) {
+        Code::OTHER => Code::known(family, MODELS),
+        known => known,
+    };
     let parts: Vec<&str> = id.split(|c: char| !c.is_ascii_alphanumeric() && c != '.').filter(|p| !p.is_empty()).collect();
     // Versão curta (`5`, `5.5`); a data do fim (`20250805`) não é versão.
     let version = |part: &str| part.len() <= 4 && part.bytes().all(|b| b.is_ascii_digit() || b == b'.') && part.bytes().any(|b| b.is_ascii_digit());
     if let Some(at) = parts.iter().position(|p| CLAUDE_FAMILIES.contains(p)) {
         let family = parts[at];
         let numbers: Vec<&str> = parts[at + 1..].iter().take_while(|p| version(p)).take(2).copied().collect();
-        return (1..=numbers.len()).rev().find_map(|n| known(&format!("{family}-{}", numbers[..n].join("-"))))
-            .unwrap_or_else(|| Code::known(family, MODELS));
-    }
-    if let Some(rest) = id.strip_prefix("gpt-") {
-        if rest.starts_with("oss") { return Code::fixed("gpt-oss"); }
-        let mut pieces = rest.split('-');
-        let number = pieces.next().unwrap_or_default();
-        let variant = pieces.next().unwrap_or_default();
-        return known(&format!("gpt-{number}-{variant}")).or_else(|| known(&format!("gpt-{number}"))).unwrap_or(Code::fixed("gpt"));
-    }
-    if id.starts_with("kimi-for-coding") {
-        return Code::fixed("kimi-for-coding");
-    }
-    let kimi = id.strip_prefix("kimi-").unwrap_or(id);
-    if let Some(rest) = kimi.strip_prefix('k') && rest.starts_with(|c: char| c.is_ascii_digit()) {
+        if numbers.is_empty() { Code::known(family, MODELS) } else { version_or(format!("{family}-{}", numbers.join("-")), family) }
+    } else if let Some(rest) = id.strip_prefix("gpt-") {
+        if rest.starts_with("oss") {
+            Code::fixed("gpt-oss")
+        } else {
+            let mut pieces = rest.split('-');
+            let number = pieces.next().unwrap_or_default();
+            match pieces.next() {
+                Some(variant) => version_or(format!("gpt-{number}-{variant}"), "gpt"),
+                None => version_or(format!("gpt-{number}"), "gpt"),
+            }
+        }
+    } else if id.starts_with("kimi-for-coding") {
+        Code::fixed("kimi-for-coding")
+    } else if let Some(rest) = id.strip_prefix("kimi-").unwrap_or(id).strip_prefix('k') && rest.starts_with(|c: char| c.is_ascii_digit()) {
         let number: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-        return known(&format!("kimi-k{number}")).unwrap_or(Code::fixed("kimi"));
-    }
-    if id.starts_with("kimi") {
-        return Code::fixed("kimi");
-    }
-    if let Some(rest) = id.strip_prefix("gemini-") {
+        version_or(format!("kimi-k{number}"), "kimi")
+    } else if id.starts_with("kimi") {
+        Code::fixed("kimi")
+    } else if let Some(rest) = id.strip_prefix("gemini-") {
         let rest = AGY_EFFORT_SUFFIXES.iter().find_map(|suffix| rest.strip_suffix(suffix)).unwrap_or(rest);
-        if rest.starts_with("pro-orchestrator") { return Code::fixed("gemini-pro-orchestrator"); }
-        if rest.starts_with("flash-worker") { return Code::fixed("gemini-flash-worker"); }
-        // O rodapé do terminal escreve `3-8` onde o id tem `3.8`.
-        let pieces: Vec<&str> = rest.split('-').collect();
-        let numbers: Vec<&str> = pieces.iter().take_while(|p| version(p)).copied().collect();
-        let variant = pieces.get(numbers.len()).copied().unwrap_or_default();
-        return known(&format!("gemini-{}-{variant}", numbers.join("."))).unwrap_or(Code::fixed("gemini"));
+        if rest.starts_with("pro-orchestrator") {
+            Code::fixed("gemini-pro-orchestrator")
+        } else if rest.starts_with("flash-worker") {
+            Code::fixed("gemini-flash-worker")
+        } else {
+            // O rodapé do terminal escreve `3-8` onde o id tem `3.8`.
+            let pieces: Vec<&str> = rest.split('-').collect();
+            let numbers: Vec<&str> = pieces.iter().take_while(|p| version(p)).copied().collect();
+            let variant = pieces.get(numbers.len()).copied().unwrap_or_default();
+            version_or(format!("gemini-{}-{variant}", numbers.join(".")), "gemini")
+        }
+    } else {
+        ["deepseek", "qwen", "glm"].into_iter().find(|family| id.starts_with(family)).map_or(Code::OTHER, Code::fixed)
     }
-    ["deepseek", "qwen", "glm"].into_iter().find(|family| id.starts_with(family)).map_or(Code::OTHER, Code::fixed)
 }
 
 /// O que a resposta não informou: tokens ausentes, permissão de agente sem modo, leitura que falhou.
@@ -447,7 +454,7 @@ fn read_or_unavailable(value: Option<&str>, list: &[&'static str]) -> Code {
 pub fn turn_effort(value: Option<&str>) -> Code { read_or_unavailable(value, TURN_EFFORTS) }
 
 pub fn tier(value: Option<&str>) -> Code {
-    read_or_unavailable(value.map(|tier| if tier.eq_ignore_ascii_case("default") { "standard" } else { tier }), TIERS)
+    read_or_unavailable(value.map(str::trim).map(|tier| if tier.eq_ignore_ascii_case("default") { "standard" } else { tier }), TIERS)
 }
 
 /// O modo cru de cada agente (`acceptEdits` do Claude, `danger-full-access` do Codex, `yolo` do Kimi) no nome do fio.
@@ -1305,6 +1312,9 @@ mod tests {
         assert_eq!(name("claude-3-5-haiku-20241022"), "haiku");
         assert_eq!(name("claude-fable-5-2"), "fable-5-2");
         assert_eq!(name("claude-opus-9-9"), "opus", "versão nova sai pela família");
+        assert_eq!(name("claude-opus-4-8"), "opus", "versão fora do catálogo não vira a vizinha opus-4");
+        assert_eq!(name("claude-opus-5"), "opus-5");
+        assert_eq!(name("gpt-5.5"), "gpt-5.5");
         assert_eq!(name("opusplan"), "opusplan");
         assert_eq!(name("gpt-6.1-sol"), "gpt-6.1-sol");
         assert_eq!(name("gpt-6.2-astra"), "gpt-6.2-astra");
@@ -1353,6 +1363,7 @@ mod tests {
         assert_eq!(model_read(Some(""), false).as_str(), "default");
         assert_eq!(tier(Some("default")).as_str(), "standard");
         assert_eq!(tier(Some("fast")).as_str(), "fast");
+        assert_eq!(tier(Some(" DEFAULT ")).as_str(), "standard");
         assert_eq!(tier(None), UNAVAILABLE);
         assert_eq!(turn_effort(Some("XHigh")).as_str(), "xhigh");
         assert_eq!(turn_effort(None), UNAVAILABLE);

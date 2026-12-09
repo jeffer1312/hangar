@@ -16,14 +16,14 @@ use super::{event, finish, pyjson};
 static IMAGE_SOURCE: LazyLock<Regex> = LazyLock::new(|| py_re(r"\A\[Image(?:\]|: [^\]]*\])\z"));
 static IMAGE_MARKER: LazyLock<Regex> = LazyLock::new(|| py_re(r"\[Image #\d+\]\s*"));
 static INTERRUPTED: LazyLock<Regex> = LazyLock::new(|| py_re(r"\A\[Request interrupted by user[^\]]*\]\z"));
-
-pub(crate) fn is_interrupt_marker(text: &str) -> bool { INTERRUPTED.is_match(strip(text)) }
 // transcript.py:76, 89, 95, 102-103
 static META_BLOCK: LazyLock<Regex> = LazyLock::new(|| py_re(r"(?s)<system-reminder>.*?</system-reminder>"));
 static TASK_NOTIF: LazyLock<Regex> = LazyLock::new(|| py_re(r"<task-id>([^<]+)</task-id>"));
 // Parada pelo usuário: o Claude Code avisa só com as descrições dos agentes, sem task-id.
 static STOPPED_ONE: LazyLock<Regex> = LazyLock::new(|| py_re(r#"(?s)\ABackground agent "(.*)" was stopped by the user\.\z"#));
 static STOPPED_MANY: LazyLock<Regex> = LazyLock::new(|| py_re(r#"(?s)\A\d+ background agents were stopped by the user: "(.*)"\.\z"#));
+
+pub(crate) fn is_interrupt_marker(text: &str) -> bool { INTERRUPTED.is_match(strip(text)) }
 
 /// `_stopped_agents` (transcript.py): um fim de tarefa por descrição parada.
 fn stopped_agents(text: &str, id: &str, at: Option<f64>) -> Option<Vec<ChatEvent>> {
@@ -837,7 +837,7 @@ fn user_text(uid: &str, s: &str) -> Vec<ChatEvent> {
             .map(|c| vec![text_event(ChatKind::UserMsg, uid.into(), c)])
             .unwrap_or_default();
     }
-    if INTERRUPTED.is_match(strip(s)) {
+    if is_interrupt_marker(s) {
         return vec![text_event(ChatKind::Notice, uid.into(), "interrupted".into())];
     }
     let cleaned = strip_meta_blocks(s);
@@ -977,7 +977,7 @@ fn user_blocks(obj: &Map<String, Value>, uid: &str, items: &[Value]) -> Vec<Chat
     if is_command_meta(t) {
         return Vec::new();
     }
-    if INTERRUPTED.is_match(strip(t)) {
+    if is_interrupt_marker(t) {
         return vec![text_event(ChatKind::Notice, uid.into(), "interrupted".into())];
     }
     // Entradas que chegaram durante o turno: a CLI as junta num `user` só, um bloco de texto por entrada.
