@@ -202,6 +202,25 @@ impl Hangar {
         }, |_, _, _, _| {}).absolute().inset_0()
     }
 
+    /// Mede a altura da coluna da conversa: avisa a faixa de baixo e, quando o teto das páginas vivas muda, remede esses cartões.
+    pub(super) fn column_measure(&self, cx: &Context<Self>) -> impl IntoElement {
+        let height = self.panes.column_height.clone();
+        let bottom = self.panes.bottom.entity_id();
+        let hangar = cx.entity().downgrade();
+        canvas(move |bounds, _, cx| {
+            let measured = f32::from(bounds.size.height);
+            let prev = height.get();
+            if (prev - measured).abs() > 0.5 {
+                height.set(measured);
+                App::notify(cx, bottom);
+                if (super::page_card::viewport_cap(prev) - super::page_card::viewport_cap(measured)).abs() > 0.5 {
+                    let hangar = hangar.clone();
+                    cx.defer(move |cx| { let _ = hangar.update(cx, |this, cx| this.remeasure_live_pages(cx)); });
+                }
+            }
+        }, |_, _, _, _| {}).absolute().inset_0()
+    }
+
     /// Redesenha uma área só, sem acordar as outras: para o que muda só nela (texto chegando, rolagem, digitação).
     pub(super) fn redraw(&self, area: Area, cx: &mut Context<Self>) {
         // Notificar pelo id, sem `update`: chamado de dentro do desenho da própria área, o `update` dela entra em pânico.

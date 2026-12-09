@@ -86,10 +86,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   abrem pelo "?" da barra e não gravam nada; passo sem peça por 4 s é pulado. Evidência em [frontend.md](#tour-de-primeiro-uso-do-nativo-30102026)
   e [tour por área](#tour-por-área-com-visão-geral-versionada-08122026).
 - **Página da conversa no nativo do Linux: o quadro do screencast nunca estica.** Ele é pintado no
-  tamanho lógico do `metadata` dele, e o screencast reinicia quando o resize assenta. A densidade do
-  quadro é a do processo do Chromium (`--force-device-scale-factor`), nunca a emulada por alvo: as
-  páginas têm um Chromium próprio em escala 2, e o painel fica no de escala 1.
-  [Medição](#página-da-conversa-no-linux-quadro-no-tamanho-dele-e-chromium-próprio-em-escala-2-15102026).
+  tamanho lógico do `metadata` dele, e o screencast reinicia quando o resize assenta (se o quadro no
+  tamanho novo ainda não chegou). A densidade do quadro é a do processo do Chromium
+  (`--force-device-scale-factor`), nunca a emulada por alvo: as páginas têm um Chromium próprio na
+  **escala nativa da janela** (1:1 pixel a pixel, fundo opaco atrás do cartão quando a superfície já é
+  sólida, altura limitada a ~75% da coluna visível e grace period de 45 s ocioso), e o painel fica no
+  de escala 1.
+  [Medição](#página-da-conversa-no-linux-escala-nativa-11-fundo-opaco-e-fluidez-09122026).
 - **Página da conversa no nativo do Windows: o quadro é desenhado em fator inteiro, `ceil(escala × 2)`.**
   O dobro exato gasta menos pixels e deixa o texto pior em tela a 125%. Textura perdida com o device
   reinicia o screencast; o último quadro não fica guardado.
@@ -851,12 +854,11 @@ injeta valem para todos os clientes.
   da página que pediu (`pageGesture`), que o clique no campo da mensagem tira.
 - **Exceções:** o nativo conta as exceções da página (`Runtime.exceptionThrown`) e manda ao diário só
   código e contagem, nunca o texto; o `html_render` publicado devolve também o `console` da medição.
-- **Nitidez no Linux: medir antes de mudar**, pelo método de "Quadro em fator inteiro, e sem guardar
-  o último quadro" (variância do laplaciano no mesmo recorte), no eDP-1 a 1,25 e no HDMI-A-1 a 1,0:
-  (a) como era, página em escala 2 e quadro 2× reduzido pela GPU; (b) `maxWidth`/`maxHeight` do
-  screencast = cartão × escala da janela; (c) quadro em fator inteiro `ceil(escala)` reduzido pela
-  GPU, como no Windows. Fica a que medir melhor no texto; sem vencedora, nada muda. Medição: a
-  registrar aqui.
+- **Nitidez no Linux: medida em 09/12/2026** no eDP-1 (1,25×) e no HDMI-A-1 (1,0×) com `chrome-headless-shell`
+  simulando o filtro bilinear `Rgba8Unorm` do `gpui_wgpu` (ver
+  [entrada completa](#página-da-conversa-no-linux-escala-nativa-11-fundo-opaco-e-fluidez-09122026)): 1:1
+  nativo na escala da janela com fundo opaco venceu `2×` reduzido pela GPU em 2×–2,6× de variância do
+  laplaciano, eliminou o escurecimento do straight alpha no bilinear e reduziu o PNG em 2,3×–3,1×.
 
 ## Bloco rolável dentro da conversa é `position: relative`, ou o `.sr-only` dele vaza pra lista
 
@@ -1743,6 +1745,37 @@ com os círculos virados elipses.
 - **Continua em 1x:** o painel do navegador (o processo dele ficou em escala 1 por desempenho, e em
   monitor de escala fracionária o quadro é ampliado pela GPU) e o site da conversa (modo `url`),
   que precisa do login do perfil do painel e por isso abre no Chromium dele.
+
+## Página da conversa no Linux: escala nativa 1:1, fundo opaco e fluidez (09/12/2026)
+
+Medido no Linux (Intel Iris Xe, Hyprland, eDP-1 1920×1080 @ 1,25× e HDMI-A-1/DP-1 1920×1080 @ 1,0×)
+com `chrome-headless-shell` e página real de 2000 px de altura (`column: 100`, largura 1450 px):
+
+- **Por que travava em 2× + 2000 px:** `chrome-headless-shell` roda compositing em software
+  (`disabled_software`; ligar GPU/EGL até piorou de 136 ms para 177 ms por causa do readback + encode
+  PNG). Em `scale=2`, 1450×2000 gerava quadros PNG de 2900×4000 (1,32 MB / 46 MB RGBA crus) a **304–339 ms
+  por quadro (~3 fps)**, com mais de 60% da altura fora da tela. Reduzir apenas `maxWidth`/`maxHeight`
+  com processo em 2× piorava (205 ms vs 164 ms) por somar downscale em CPU.
+- **Nitidez (variância do laplaciano no texto de 13 px e 10 px, filtro bilinear `Rgba8Unorm` do `gpui_wgpu`):**
+  - 1,25× escuro: `2×` transp + bilinear = **3.389** (95,7 KB, texto apagado pelo straight alpha + borrado);
+    `2×` downscale Chromium = 4.883 (78,8 KB); **1:1 nativo (`1,25×`) opaco = 5.928** (42,0 KB, texto limpo e peso real;
+    transp = 6.779, 51,3 KB). Claro: `2×` = 4.536 vs **1:1 nativo = 9.166** (27,1 KB).
+  - 1,0× escuro: `2×` transp + bilinear = **3.208** (95,7 KB, contraste 214) vs **1:1 nativo (`1,0×`) opaco = 8.405**
+    (30,6 KB, contraste 228). Claro: `2×` = 4.874 vs **1:1 nativo = 12.494** (19,3 KB).
+- **Decisões aplicadas:**
+  - `Kind::Pages` nasce na escala nativa da janela (`window.scale_factor()`, reciclado ao trocar de monitor
+    quando ocioso), mantendo PNG sem perda.
+  - Quando há superfície sólida atrás do cartão (`busy_background()` → `page_backdrop()`, `Backdrop::Plain` sem
+    Folha → `background()`, e no palco da tela cheia → `page_backdrop()`), o Chromium recebe essa cor opaca em
+    `Emulation.setDefaultBackgroundColorOverride`, evitando o artefato de straight alpha e melhorando a fonte.
+  - A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
+    em 800 px de coluna, 752 px em 1000 px), ativando `scrolls_inside` automaticamente — com 1450×800 em
+    `1,25×`, o intervalo cai de ~339 ms (3 fps) para ~52 ms (~19 fps) com ~105 MB de RAM.
+  - Tema e fontes entram antes do 1º quadro; mudanças discretas de tamanho (`HostMsg::Height`) aplicam na hora
+    sem a espera de 240 ms (debounce só para arrasto contínuo, e `restart` só se o quadro no tamanho pedido não
+    chegar); `Paint::end` pausa o screencast sem apagar a textura na GPU (evita piscar vazio no scroll);
+    `mouseMoved` é coalescido a ~60 Hz; `setup_target` envia os comandos independentes em pipeline; e
+    `Kind::Pages` mantém grace period de 45 s ao trocar de conversa (solto na bandeja).
 
 
 ## Tour de primeiro uso do nativo (30/10/2026)

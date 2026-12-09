@@ -1554,6 +1554,8 @@ impl Hangar {
         {
             // A pasta de preparo dos downloads deste processo não fica vazia na Downloads da pessoa.
             App::on_app_quit(cx, |_| { crate::browser::downloads::remove_own_staging(); async {} }).detach();
+            #[cfg(target_os = "linux")]
+            App::on_app_quit(cx, |_| { crate::browser::Engine::drop_pages_idle(); async {} }).detach();
             let (requests, received) = async_channel::unbounded::<crate::browser::server::Request>();
             match crate::browser::server::start(&runtime, requests) {
                 Ok(_) => {
@@ -11364,7 +11366,7 @@ impl Render for Hangar {
             && pair_chips.is_empty();
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .when(!beside_sidebar, |el| chat_fill(el, self, window))
-            .child(self.cap_measure(&self.panes.column_height))
+            .child(self.column_measure(cx))
             .when(!hide_central_header, |el| el.child(div().h(px(SESSION_HEADER_HEIGHT)).pl(px(20.)).pr(px(12.)).flex_shrink_0().flex().items_center().gap(px(10.)).when(floating, |el| el.mx(px(4.)))
                 .relative().opacity(shown).top(px(rise))
                 .when_some(header_avatar, |el, avatar| el.child(avatar))
