@@ -264,17 +264,21 @@ function exclusive(serverId: string, work: () => Promise<void>): Promise<void> {
   return run;
 }
 
+// Aceito, segue sem ceder a vez nem embrulhar a promessa: o toque repetido recebe a mesma do primeiro.
+function afterAiConsent(work: () => Promise<void>): Promise<void> {
+  if (hasAiConsent()) return work();
+  return ensureAiConsent().then((ok) => (ok ? work() : undefined));
+}
+
 // Único caminho que cria. Só sai POST quando não há tentativa ou ela ainda é rascunho.
 // O aviso da IA vem antes de criar: recusado, nada nasce e o texto fica no campo.
-export async function beginAttempt(serverId: string, input: NewConversationInput): Promise<void> {
-  if (!hasAiConsent() && !(await ensureAiConsent())) return;
-  return exclusive(serverId, () => runCreate(serverId, input));
+export function beginAttempt(serverId: string, input: NewConversationInput): Promise<void> {
+  return afterAiConsent(() => exclusive(serverId, () => runCreate(serverId, input)));
 }
 
 // A criação e o input são ações separadas; só a sessão já gravada recebe este snapshot.
-export async function sendFirstInput(serverId: string, attemptId: string): Promise<void> {
-  if (!hasAiConsent() && !(await ensureAiConsent())) return;
-  return exclusive(serverId, async () => {
+export function sendFirstInput(serverId: string, attemptId: string): Promise<void> {
+  return afterAiConsent(() => exclusive(serverId, async () => {
     const attempt = useNewConversation.getState().attempts[serverId] ?? restoreAttempt(serverId);
     if (!attempt || attempt.id !== attemptId || attempt.phase !== 'created' || !attempt.sessionName) return;
     const server = serverById(serverId);
@@ -388,7 +392,7 @@ export async function sendFirstInput(serverId: string, attemptId: string): Promi
     try { apply(sending, { type: 'send_ok' }); } catch {
       setIssue(serverId, { kind: 'local', message: m.nova_conversa_resultado_salvar_erro() });
     }
-  });
+  }));
 }
 
 // A rota lê sem consumir: sent não vira draft; sending/incerto exigem conferir antes de reenviar.
