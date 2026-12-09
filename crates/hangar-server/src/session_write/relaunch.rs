@@ -126,7 +126,9 @@ fn reload_plugins_only(query: Option<&str>, headers: &axum::http::HeaderMap, byt
     let trimmed = bytes.trim_ascii();
     if trimmed.is_empty() { return Some(from_query.unwrap_or(false)); }
     if !json_content_type(headers) { return None; }
-    let object = serde_json::from_slice::<Value>(trimmed).ok()?.as_object()?.clone();
+    let value = serde_json::from_slice::<Value>(trimmed).ok()?;
+    if value.is_null() { return Some(from_query.unwrap_or(false)); }
+    let object = value.as_object()?;
     if object.is_empty() { return Some(from_query.unwrap_or(false)); }
     if object.len() == 1 && let Some(flag) = object.get("plugins_only").and_then(Value::as_bool) {
         return Some(flag);
@@ -679,6 +681,8 @@ mod tests {
         let mut json_headers = axum::http::HeaderMap::new();
         json_headers.insert(axum::http::header::CONTENT_TYPE, "application/json".parse().unwrap());
         assert_eq!(reload_plugins_only(None, &json_headers, b""), Some(false));
+        assert_eq!(reload_plugins_only(None, &json_headers, b"null"), Some(false));
+        assert_eq!(reload_plugins_only(Some("plugins_only=1"), &json_headers, b"null"), Some(true));
         assert_eq!(reload_plugins_only(None, &json_headers, b"  \n\t "), Some(false));
         assert_eq!(reload_plugins_only(Some("plugins_only=1"), &json_headers, b" \r\n "), Some(true));
         assert_eq!(reload_plugins_only(None, &json_headers, b"{}"), Some(false));

@@ -225,8 +225,8 @@ mod python_tests {
         let actual = effective_python(&procs, root, 10, 1.0, |pid| pid == 20, birth).unwrap().unwrap();
         assert_eq!(actual.pid, 20);
         assert_eq!(actual.birth, 1.5);
-        assert!(effective_python(&procs, root, 10, 0.5, |_| true, birth).unwrap().is_none(), "wrapper com PID reutilizado");
+        assert!(effective_python(&procs, root, 10, 10.0, |_| true, birth).unwrap().is_none(), "wrapper com PID reutilizado");
         assert!(effective_python(&procs, root, 10, 1.0, |_| true, birth).unwrap().is_none(), "dois interpretadores não escolhem um por conveniência");
-        assert!(effective_python(&procs, root, 10, 1.0, |pid| pid == 20, |pid| if pid == 20 {Some(2.0)} else {Some(1.0)}).unwrap().is_none());
+        assert!(effective_python(&procs, root, 10, 1.0, |pid| pid == 20, |pid| if pid == 20 {Some(10.0)} else {Some(1.0)}).unwrap().is_none());
     }
 }

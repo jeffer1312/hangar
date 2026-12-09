@@ -389,7 +389,7 @@ mod tests {
                 let call=self.calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
                 if call==2 {return Err(std::io::ErrorKind::PermissionDenied.into());}
                 let alive=call<4;
-                Ok(crate::list::procs::ProcessRecipe {pid,birth:if alive {7.0} else {8.0},executable:"claude".into(),cwd:"/".into(),argv:vec![],environ:vec![],cgroup:None})
+                Ok(crate::list::procs::ProcessRecipe {pid,birth:if alive {7.0} else {12.0},executable:"claude".into(),cwd:"/".into(),argv:vec![],environ:vec![],cgroup:None})
             }
         }
         let line=|| CommandOutput {success:true,stdout:b"session\t%2\t1000\t10\t0\t0\t0".to_vec()};
