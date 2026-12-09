@@ -1370,10 +1370,10 @@ test('página que chega com a cauda em voo não fica depois dela quando a cauda 
   const chat = chatStore('srv1', 'sess');
   chat.retain();
   await tick();
-  let soltarCauda: (r: Response) => void = () => {};
+  let releaseTail: (r: Response) => void = () => {};
   vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
     if (new URL(historyUrl(input)).searchParams.has('before')) return Promise.resolve(pageResponse([ev({ id: 'e1' })]));
-    return new Promise<Response>((resolve) => { soltarCauda = resolve; });
+    return new Promise<Response>((resolve) => { releaseTail = resolve; });
   }));
 
   chat.retry();
@@ -1383,10 +1383,59 @@ test('página que chega com a cauda em voo não fica depois dela quando a cauda 
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['e1', 'e5']);
 
   // A cauda nova não emenda com a tela: ela vira a lista, e a página antiga não sobra no fim.
-  soltarCauda(new Response(JSON.stringify([ev({ id: 'e9' })]), { status: 200 }));
+  releaseTail(new Response(JSON.stringify([ev({ id: 'e9' })]), { status: 200 }));
   await tick();
   await tick();
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['e9']);
+});
+
+test('a bolha da fila no começo da tela não vira cursor: o servidor não a conhece', async () => {
+  historyResponses = [[ev({ id: 'queued-velha', text: 'desistiu' }), ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  const pages: URL[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    pages.push(new URL(historyUrl(input)));
+    return pageResponse([]);
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(pages[0].searchParams.get('before')).toBe('t:5');
+});
+
+test('cauda vazia libera o topo para pedir páginas de novo', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  const pages: URL[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(historyUrl(input));
+    if (url.searchParams.has('before')) {
+      pages.push(url);
+      return pageResponse([]);
+    }
+    return new Response('[]', { status: 200 });
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(pages).toHaveLength(1);
+
+  // Conversa zerada no servidor: a lista esvazia e o "já chegou ao começo" da conversa velha não vale mais.
+  chat.retry();
+  await tick();
+  await tick();
+  expect(chat.use.getState().events).toEqual([]);
+  created[0].trigger('message', JSON.stringify(ev({ id: 't:9' })));
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(pages.map((u) => u.searchParams.get('before'))).toEqual(['t:5', 't:9']);
 });
 
 test('página só com o que a tela já tem cai no histórico inteiro', async () => {

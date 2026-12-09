@@ -276,8 +276,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let olderAbort: AbortController | null = null;
   // Cortada pelo fundo: a volta retoma, porque a lista só pede o topo de novo quando o conteúdo muda.
   let olderResume = false;
-  // Eventos que vieram por página: na troca da lista pela cauda eles são passado, nunca "ao vivo".
-  const olderEvents = new Set<ChatEvent>();
+  // Ids que vieram por página: na troca da lista pela cauda eles são passado, nunca "ao vivo". Por id, porque o SSE
+  // troca o objeto de um evento que muda.
+  const olderIds = new Set<string>();
   // Índice id->posição: o SSE re-emite o transcript inteiro a cada reconexão; Map = dedup O(1)
   // em vez de findIndex O(n) por evento (O(n²) por reconexão congelava a PWA em conversa longa).
   const idIndex = new Map<string, number>();
@@ -434,8 +435,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       const tail = await getHistory(name, TAIL_FIRST, signal, undefined, target);
       if (g !== histGen) return;
       replaceOnHistory = false;
-      for (const event of olderEvents) cachedEvents.add(event);
-      olderEvents.clear();
+      for (const event of useChatStore.getState().events) if (olderIds.has(event.id)) cachedEvents.add(event);
+      olderIds.clear();
       // O SSE continua chegando durante o GET, inclusive logo após /clear ou troca de harness.
       const base = replacing
         ? useChatStore.getState().events.filter((event) => !cachedEvents.has(event))
@@ -479,12 +480,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (g !== histGen || !alive || r === 'igual') return;
       etag = r.etag;
       const atual = useChatStore.getState().events;
-      for (const event of olderEvents) cachedEvents.add(event);
+      for (const event of atual) if (olderIds.has(event.id)) cachedEvents.add(event);
       if (!r.eventos.length) {
         lastEventId = null;
         applied = null;
         olderDone = false;
-        olderEvents.clear();
+        olderIds.clear();
         aplicarEvents(atual.filter(event => !cachedEvents.has(event)));
         useChatStore.setState({ olderFailed: '' });
         return;
@@ -494,7 +495,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         lastEventId = null;
         applied = null;
         olderDone = false;
-        olderEvents.clear();
+        olderIds.clear();
         const merged = mergeHistoryWithLiveRetiring(r.eventos, atual,
           { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
         for (const id of merged.retired) retiredQueuedIds.add(id);
@@ -527,7 +528,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     const { olderLoading, olderFailed } = useChatStore.getState();
     if (olderLoading || olderDone || olderFailed === 'unjoinable' || !alive || !foreground) return;
     const target = destino();
-    const cursor = useChatStore.getState().events[0]?.id;
+    const cursor = pageCursor(useChatStore.getState().events);
     if (!target || !cursor) return;
     const abort = new AbortController();
     olderAbort = abort;
@@ -541,11 +542,16 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     });
   }
 
+  // A bolha da fila pode existir só no aparelho: o servidor não a acharia, e o cursor cairia no histórico inteiro.
+  function pageCursor(events: readonly ChatEvent[]): string | undefined {
+    return events.find((event) => !event.id.startsWith('queued-'))?.id;
+  }
+
   // Conversa nova: a página em voo era da anterior.
   function dropOlder(): void {
     stopOlder(false);
     olderResume = false;
-    olderEvents.clear();
+    olderIds.clear();
   }
 
   // `resume`: cortada pelo fundo, a volta pede de novo.
@@ -562,9 +568,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     try {
       const page = await getHistoryPage(name, cursor, OLDER_PAGE, signal, target);
       if (!alive || signal.aborted) return false;
-      if (page === null || page === 'cursor-missing') { await loadWholeOlder(target, signal); return false; }
+      if (page === null || page === 'cursor-missing') return await loadWholeOlder(target, signal, cursor);
       const events = useChatStore.getState().events;
-      if (events[0]?.id !== cursor) return true;
+      if (pageCursor(events) !== cursor) return true;
       if (!page.length) {
         olderDone = true;
         useChatStore.setState({ olderFailed: '' });
@@ -572,9 +578,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
       const merged = prependPage(page, events);
       // Página só com o que a tela já tem: a ordem dela diverge da do servidor, e só o histórico inteiro costura.
-      if (merged === events) { await loadWholeOlder(target, signal); return false; }
+      if (merged === events) return await loadWholeOlder(target, signal, cursor);
       if (page.length < OLDER_PAGE) olderDone = true;
-      for (const event of merged.slice(0, merged.length - events.length)) olderEvents.add(event);
+      for (const event of merged.slice(0, merged.length - events.length)) olderIds.add(event.id);
       aplicarEvents(merged, false);
       useChatStore.setState({ olderFailed: '' });
     } catch {
@@ -585,22 +591,25 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   }
 
   // Servidor sem o cursor (versão anterior) ou evento que saiu do transcript: o histórico inteiro, costurado pela tela.
-  function loadWholeOlder(target: Server, signal: AbortSignal): Promise<void> {
+  // `true` = o começo da tela mudou durante a leitura, como em `readOlder`.
+  function loadWholeOlder(target: Server, signal: AbortSignal, cursor: string): Promise<boolean> {
     return getHistory(name, undefined, signal, undefined, target).then((full) => {
-      if (!alive || signal.aborted) return;
+      if (!alive || signal.aborted) return false;
       const events = useChatStore.getState().events;
+      if (pageCursor(events) !== cursor) return true;
       const merged = prependOlder(full, events);
       // null tem dois motivos: "já temos desde o começo" (feliz, calado) ou sem costura
       // (transcript trocado no meio do voo -> avisa).
       if (!merged && !hasSeam(full, events)) {
         useChatStore.setState({ olderFailed: 'unjoinable' });
-        return;
+        return false;
       }
       olderDone = true;
       useChatStore.setState({ olderFailed: '' });
-      if (!merged) return;
-      for (const event of merged.slice(0, merged.length - events.length)) olderEvents.add(event);
+      if (!merged) return false;
+      for (const event of merged.slice(0, merged.length - events.length)) olderIds.add(event.id);
       aplicarEvents(merged, false);
+      return false;
     });
   }
 
