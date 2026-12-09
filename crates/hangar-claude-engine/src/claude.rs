@@ -1430,13 +1430,15 @@ impl ClaudeEngine {
                     let failed = subtype != "error_during_execution" && (event["is_error"] == true || subtype.starts_with("error"));
                     if failed {
                         let logged_out = event["result"].as_str().unwrap_or("").to_lowercase().contains("not logged in");
-                        self.state.problema = Some(if logged_out { "headless_sem_login" } else { "headless_turno_erro" }.into());
                         let limit = (!idle_closed.usage_limit)
                             .then(|| usage_limit(&event, &self.rate_limit_info, self.clock.epoch_s))
                             .flatten();
-                        if logged_out || limit.is_some() || idle_closed.usage_limit { stop_reason = None; }
-                        let reason = stop_reason.as_ref().map(|reason| format!("{reason} — ")).unwrap_or_default();
-                        self.state.problema_detalhe = Some(format!("{reason}{subtype}: {}", clip(event["result"].as_str().unwrap_or(""), 300)));
+                        if !self.in_progress {
+                            self.state.problema = Some(if logged_out { "headless_sem_login" } else { "headless_turno_erro" }.into());
+                            if logged_out || limit.is_some() || idle_closed.usage_limit { stop_reason = None; }
+                            let reason = stop_reason.as_ref().map(|reason| format!("{reason} — ")).unwrap_or_default();
+                            self.state.problema_detalhe = Some(format!("{reason}{subtype}: {}", clip(event["result"].as_str().unwrap_or(""), 300)));
+                        }
                         if let Some(limit) = limit { effects.push(Effect::UsageLimit { limit }); }
                     } else if subtype == "success" && !local && !self.in_progress {
                         self.state.problema = None;
@@ -2880,9 +2882,14 @@ mod tests {
         engine2.command(RuntimeCommand { operation_id:"op-2".into(), kind:OperationKind::Input, payload:json!({"text":"turno 2"}) }, clock(11.6)).unwrap();
         assert!(engine2.in_progress && engine2.active_input() == Some("op-2"));
 
-        let late_from_t1 = line(&mut engine2, json!({"type":"result","subtype":"success","terminal_reason":"completed","uuid":"res-t1"}), 11.7);
+        let late_from_t1 = line(&mut engine2, json!({"type":"result","subtype":"success","is_error":true,
+            "api_error_status":401,"terminal_reason":"api_error","result":"API Error: 401 from turn 1","uuid":"res-t1"}), 11.7);
         assert!(engine2.in_progress, "result tardio do turno 1 não pode fechar o turno 2 recém-aberto");
         assert_eq!(engine2.active_input(), Some("op-2"));
+        assert_eq!(engine2.public_state().problema, None, "result tardio com erro não pode sobrescrever o problema do turno 2");
+        assert_eq!(engine2.public_state().problema_detalhe, None);
+        assert!(late_from_t1.iter().any(|e| matches!(e, Effect::AuthFailed { .. })),
+            "result tardio com 401 ainda deve emitir AuthFailed mesmo com turno 2 aberto");
         assert!(stops(&late_from_t1).is_empty());
 
         // Turno 2 entra na CLI (`running`) e fecha normalmente no seu próprio `result`.
