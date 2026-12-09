@@ -643,6 +643,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   // Convidados com login próprio (guest_user_gate, guest_users_api, hub /api/sync/guests).
   erro_fora_do_convidado: () => m.erro_fora_do_convidado(),
   erro_fora_da_pasta: () => m.erro_fora_da_pasta(),
+  erro_convidado_modo_permissao: () => m.erro_convidado_modo_permissao(),
   erro_pasta_inexistente: () => m.erro_pasta_inexistente(),
   erro_convidado_inexistente: () => m.erro_convidado_inexistente(),
   erro_convidados_ilegivel: () => m.erro_convidados_ilegivel(),

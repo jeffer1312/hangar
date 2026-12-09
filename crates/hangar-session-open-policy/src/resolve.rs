@@ -290,6 +290,11 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     // `default` é o nome que o Claude Code dá ao manual (`claude --permission-mode default`).
     let mut permission = request.permission_mode.clone()
         .map(|mode| if provider == AgentProvider::Claude && mode == "default" { "manual".to_owned() } else { mode });
+    // O convidado nunca escolhe um modo em que o agente age sem pedir aprovação a ninguém.
+    if guest && let Some(mode) = permission.as_deref() && asked_mode(provider, mode).is_some_and(PermissionMode::acts_alone) {
+        return Err(OpenError::new(403, GUEST_MODE_REFUSED, "o convidado não abre sessão num modo que age sem pedir aprovação")
+            .with_params(json!({"mode": mode})));
+    }
     // Fora do `permission`: o pedido explícito num Codex com terminal continua recusado, o herdado não.
     let mut inherited_codex_mode = None;
     let mut source = if explicit_account { AccountSource::Explicit } else { AccountSource::Default };
@@ -436,19 +441,21 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         AgentProvider::Claude => Some(match permission.as_deref() {
             // `validate` já recusou o modo fora da lista.
             Some(mode) => PermissionMode::claude(mode).unwrap_or(PermissionMode::BypassPermissions),
+            // O padrão da conta é do dono e costuma ser o bypass: o convidado fica no que pergunta.
+            None if guest => PermissionMode::Manual,
             // Sem escolha nem criadora vale o modo da conta.
             None => account_mode(config_dir.as_deref(), facts)?,
         }),
         // O lançador do Codex sem modo abre em Full Access (`sem_terminal.MODO_PADRAO`).
         AgentProvider::Codex => Some(permission.as_deref().and_then(PermissionMode::codex).or(inherited_codex_mode)
-            .unwrap_or(PermissionMode::FullAccess)),
+            .unwrap_or(if guest { PermissionMode::AskForApproval } else { PermissionMode::FullAccess })),
         // Sem escolha, o `agy` abre no modo padrão dele. Com terminal não há como abrir no modo que pergunta
         // (`--mode` só aceita accept-edits, auto e plan): um `manual` salvo como padrão não vale ali.
         AgentProvider::Kimi => permission.as_deref().and_then(PermissionMode::kimi),
         // O `manual` salvo que não vale com terminal cai no mesmo padrão que a tela mostra (`account_permission`).
         AgentProvider::Antigravity => permission.as_deref().and_then(PermissionMode::antigravity)
             .filter(|mode| headless || *mode != PermissionMode::Manual)
-            .or_else(|| {
+            .or_else(|| if guest { PermissionMode::guest_default(provider, if headless { Surface::Headless } else { Surface::Terminal }) } else {
                 let claude = facts.account_mode(None);
                 if let Err(reason) = &claude {
                     warnings.push(format!("não consegui ler o modo padrão do Claude ({reason}); o Antigravity abre no padrão dele"));
@@ -508,10 +515,24 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     // Nascer já no plano sem terminal deixaria a sessão sem modo de base. O ilegível vale bypass, como o
     // `modo_da_conta` do Python: o modo pedido já está escolhido, só a volta do plano depende dele.
     let previous_non_plan = (spec.surface == Surface::Headless && spec.permission_mode == Some(PermissionMode::Plan))
-        .then(|| account_mode(spec.account.config_dir(), facts).unwrap_or(PermissionMode::BypassPermissions));
+        .then(|| if guest { PermissionMode::Manual } else { account_mode(spec.account.config_dir(), facts).unwrap_or(PermissionMode::BypassPermissions) });
     // Só a abertura do dono muda o provedor lembrado.
     Ok(Resolved { spec, warnings, provider_source, initial_prompt: request.initial_prompt.clone(), remember_provider: request.remember_provider && !guest,
         previous_non_plan, resume: None, fork: None, restore: false })
+}
+
+/// A recusa do modo pedido pelo convidado (abertura e rotas de troca de modo).
+pub const GUEST_MODE_REFUSED: &str = "erro_convidado_modo_permissao";
+
+/// O modo pedido pelo nome que o provedor aceita na abertura.
+fn asked_mode(provider: AgentProvider, mode: &str) -> Option<PermissionMode> {
+    match provider {
+        AgentProvider::Claude => PermissionMode::claude(mode),
+        AgentProvider::Codex => PermissionMode::codex(mode),
+        AgentProvider::Antigravity => PermissionMode::antigravity(mode),
+        AgentProvider::Kimi => PermissionMode::kimi(mode),
+        AgentProvider::Pi | AgentProvider::Omp => None,
+    }
 }
 
 /// `session_defaults.choose_provider`.

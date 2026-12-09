@@ -77,6 +77,22 @@ impl PermissionMode {
 
     pub fn claude(name: &str) -> Option<Self> { Self::CLAUDE.into_iter().find(|m| m.name() == name) }
 
+    /// O agente age sem pedir aprovação a uma pessoa: bypass, Full Access, o `auto` (classificador do
+    /// Claude, `auto` do `agy`, `Never Ask` do Kimi) e o `yolo` do Kimi. Nenhum vale para o convidado.
+    pub fn acts_alone(self) -> bool { matches!(self, Self::BypassPermissions | Self::FullAccess | Self::Auto | Self::Yolo) }
+
+    /// O modo de uma sessão de convidado sem escolha: o que pede aprovação. O `agy` com terminal não abre
+    /// nele e fica no plano, que não age; Pi, omp e Kimi não recebem modo na abertura.
+    pub fn guest_default(provider: AgentProvider, surface: Surface) -> Option<Self> {
+        match provider {
+            AgentProvider::Claude => Some(Self::Manual),
+            AgentProvider::Codex => Some(Self::AskForApproval),
+            AgentProvider::Antigravity if surface == Surface::Headless => Some(Self::Manual),
+            AgentProvider::Antigravity => Some(Self::Plan),
+            AgentProvider::Pi | AgentProvider::Omp | AgentProvider::Kimi => None,
+        }
+    }
+
     pub fn antigravity(name: &str) -> Option<Self> {
         // Aceita também o nome que o `agy --mode` usa.
         let name = match name { "default" => "manual", "accept-edits" => "acceptEdits", other => other };
@@ -453,6 +469,14 @@ impl SessionSpec {
 
     /// Read-only estacionada à espera do terminal protegido: trocar de conta a reabre no terminal.
     pub fn parked(&self) -> bool { self.read_only && self.surface == Surface::Headless }
+
+    /// Sessão de convidado aberta pelo spec gravado (restauração, reabertura da caída): um modo que age
+    /// sozinho volta ao que pede aprovação.
+    pub fn keep_guest_mode(&mut self) {
+        if self.permission_mode.is_some_and(PermissionMode::acts_alone) {
+            self.permission_mode = PermissionMode::guest_default(self.provider, self.surface);
+        }
+    }
 
     /// Reabrir = spec gravado ⊕ mudança.
     pub fn with(&self, change: &SessionChange) -> SessionSpec {

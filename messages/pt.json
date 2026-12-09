@@ -3550,6 +3550,7 @@
   "erro_fora_do_convidado": "fora do acesso do convidado",
   "erro_pasta_inexistente": "a pasta não existe",
   "erro_fora_da_pasta": "o convidado só abre sessão dentro da pasta dele",
+  "erro_convidado_modo_permissao": "O convidado não abre nem põe a sessão num modo que age sem pedir aprovação.",
   "erro_convidado_inexistente": "convidado não existe",
   "erro_convidados_ilegivel": "O arquivo de convidados deste servidor está ilegível. Corrija-o antes de mudar convidados.",
   "erro_so_dono": "só o dono do servidor pode fazer isso",

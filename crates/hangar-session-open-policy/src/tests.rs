@@ -221,3 +221,80 @@ fn non_claude_creator_does_not_inherit_config_dir_into_claude_family() {
     assert_eq!(resolved.spec.account.config_dir(), None);
     assert_eq!(resolved.spec.account_source, crate::AccountSource::Default);
 }
+
+fn guest_open(facts: &StubFacts, body: serde_json::Value) -> Result<crate::Resolved, OpenError> {
+    let mut body = body;
+    body["cwd"] = json!("/convidado/projeto");
+    let request = SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap();
+    resolve_open(&request, &OpenCaller::Guest { root: "/convidado".into() }, facts)
+}
+
+fn no_saved_choice() -> StubFacts {
+    StubFacts { saved_permission: Some("bypassPermissions".into()), ..StubFacts::kimi() }
+}
+
+#[test]
+fn guest_session_without_a_mode_asks_before_acting() {
+    let facts = no_saved_choice();
+    let mode = |body| guest_open(&facts, body).unwrap().spec.permission_mode;
+    // A conta do dono abre em bypass (`account_mode` sem `defaultMode`); o convidado não herda isso.
+    assert_eq!(mode(json!({"name": "c1", "provider": "claude"})), Some(PermissionMode::Manual));
+    assert_eq!(mode(json!({"name": "c2", "provider": "claude", "headless": true})), Some(PermissionMode::Manual));
+    assert_eq!(mode(json!({"name": "x1", "provider": "codex"})), Some(PermissionMode::AskForApproval));
+    assert_eq!(mode(json!({"name": "x2", "provider": "codex", "headless": true})), Some(PermissionMode::AskForApproval));
+    assert_eq!(mode(json!({"name": "a1", "provider": "antigravity", "headless": true})), Some(PermissionMode::Manual));
+    // O `agy` com terminal não tem o modo que pergunta: nasce no plano, que não age.
+    assert_eq!(mode(json!({"name": "a2", "provider": "antigravity", "headless": false})), Some(PermissionMode::Plan));
+    // O dono, com os mesmos fatos, segue no padrão da conta.
+    let request = SessionOpenRequest::parse(br#"{"name":"d","cwd":"/convidado/projeto","provider":"claude"}"#).unwrap();
+    let owner = StubFacts { saved_permission: None, ..StubFacts::kimi() };
+    assert_eq!(resolve_open(&request, &OpenCaller::Owner, &owner).unwrap().spec.permission_mode, Some(PermissionMode::BypassPermissions));
+}
+
+#[test]
+fn guest_asking_for_a_mode_that_acts_alone_is_refused() {
+    let facts = no_saved_choice();
+    for (provider, mode, headless) in [("claude", "bypassPermissions", false), ("claude", "auto", true), ("codex", "Full Access", true),
+        ("codex", "full access", false), ("antigravity", "bypassPermissions", true), ("antigravity", "auto", false),
+        ("kimi", "yolo", false), ("kimi", "auto", false)] {
+        let error = guest_open(&facts, json!({"name": "g", "provider": provider, "permission_mode": mode, "headless": headless})).unwrap_err();
+        assert_eq!((error.status, error.code), (403, Some("erro_convidado_modo_permissao")), "{provider} {mode}");
+    }
+    for (provider, mode, expected) in [("claude", "acceptEdits", PermissionMode::AcceptEdits), ("claude", "plan", PermissionMode::Plan),
+        ("claude", "dontAsk", PermissionMode::DontAsk), ("claude", "default", PermissionMode::Manual),
+        ("codex", "Approve for me", PermissionMode::ApproveForMe), ("antigravity", "acceptEdits", PermissionMode::AcceptEdits)] {
+        let resolved = guest_open(&facts, json!({"name": "g", "provider": provider, "permission_mode": mode, "headless": true})).unwrap();
+        assert_eq!(resolved.spec.permission_mode, Some(expected), "{provider} {mode}");
+    }
+}
+
+#[test]
+fn guest_plan_returns_to_the_mode_that_asks() {
+    let facts = no_saved_choice();
+    let resolved = guest_open(&facts, json!({"name": "p", "provider": "claude", "permission_mode": "plan", "headless": true})).unwrap();
+    assert_eq!(resolved.previous_non_plan, Some(PermissionMode::Manual), "implementar o plano não pode cair no bypass da conta");
+}
+
+#[test]
+fn guest_spec_reused_from_disk_never_keeps_a_mode_that_acts_alone() {
+    let facts = StubFacts { saved_permission: None, ..StubFacts::kimi() };
+    let open = |provider: &str, headless: bool| {
+        let body = json!({"name": "r", "cwd": "/w", "provider": provider, "headless": headless});
+        resolve_open(&SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap(), &OpenCaller::Owner, &facts).unwrap().spec
+    };
+    for (provider, headless, stored, expected) in [
+        ("claude", true, PermissionMode::BypassPermissions, Some(PermissionMode::Manual)),
+        ("claude", false, PermissionMode::Auto, Some(PermissionMode::Manual)),
+        ("claude", true, PermissionMode::AcceptEdits, Some(PermissionMode::AcceptEdits)),
+        ("codex", true, PermissionMode::FullAccess, Some(PermissionMode::AskForApproval)),
+        ("codex", false, PermissionMode::ApproveForMe, Some(PermissionMode::ApproveForMe)),
+        ("antigravity", true, PermissionMode::BypassPermissions, Some(PermissionMode::Manual)),
+        ("antigravity", false, PermissionMode::Auto, Some(PermissionMode::Plan)),
+        ("kimi", false, PermissionMode::Yolo, None),
+    ] {
+        let mut spec = open(provider, headless);
+        spec.permission_mode = Some(stored);
+        spec.keep_guest_mode();
+        assert_eq!(spec.permission_mode, expected, "{provider} {stored:?}");
+    }
+}

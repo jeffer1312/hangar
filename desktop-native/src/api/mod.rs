@@ -284,7 +284,7 @@ fn session_life_key(code: &str) -> Option<(&str, Option<&'static str>)> {
         | "erro_codex_nao_reiniciou" | "erro_codex_reiniciando" | "erro_conta_criadora" | "erro_corpo_invalido" | "erro_criadora_ilegivel"
         | "erro_modo_desconhecido" | "erro_modo_padrao_ilegivel" | "erro_perfil_so_omp" | "erro_permissao_ocupada" | "erro_permissao_picker"
         | "erro_plano_fora_da_tela" | "erro_recarregar_so_sem_terminal" | "erro_nome_em_uso" | "erro_cwd_inexistente"
-        | "erro_config_dir_invalido" | "erro_fora_da_pasta" | "erro_motor_invalido" | "erro_motor_sem_claude" | "erro_permissao_invalida"
+        | "erro_config_dir_invalido" | "erro_fora_da_pasta" | "erro_convidado_modo_permissao" | "erro_motor_invalido" | "erro_motor_sem_claude" | "erro_permissao_invalida"
         | "erro_permissao_so_claude" | "erro_provedor_offline" | "erro_provider_sessao_invalido" | "erro_conta_reconciliacao_falhou"
         | "erro_grupo_limpeza_falhou" | "erro_troca_modo" | "erro_recarregar" | "erro_retomar" | "erro_recarregar_sem_terminal" => Some((code, None)),
         _ => family.map(|key| (code, Some(key))),
