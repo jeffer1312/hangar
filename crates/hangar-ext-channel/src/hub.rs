@@ -120,6 +120,10 @@ impl HubInner {
                 sub.cancel.notify_one();
             }
         }
+        // O evento dirigido que ninguém recebeu foi recusado a quem pediu: a reconexão não o repete depois.
+        if target.is_some() && !delivered {
+            self.history.pop_back();
+        }
         delivered
     }
 }
@@ -666,6 +670,20 @@ mod tests {
     use super::*;
     use crate::floats::ABSENCE_GRACE;
     use serde_json::json;
+
+    #[test]
+    fn targeted_event_nobody_took_is_refused_and_not_replayed() {
+        let inner = Mutex::new(HubInner::default());
+        let (tx, mut rx) = mpsc::channel(1);
+        let sub = Subscriber { plugin_id: "ppc".into(), subscribe: HashSet::new(), tx, cancel: Arc::new(Notify::new()) };
+        inner.lock().unwrap().subscribers.insert(1, sub);
+        assert!(send_targeted(&inner, "ppc", "float.action", json!({"n": 1})));
+        // Fila cheia: a ação não chegou e não fica para a reconexão.
+        assert!(!send_targeted(&inner, "ppc", "float.action", json!({"n": 2})));
+        let history: Vec<Value> = inner.lock().unwrap().history.iter().map(|r| r.payload.clone()).collect();
+        assert_eq!(history, vec![json!({"n": 1})]);
+        assert!(rx.try_recv().is_ok());
+    }
 
     #[derive(Default)]
     struct FakeSink {

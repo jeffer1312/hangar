@@ -123,7 +123,11 @@ fn restart(board: FloatBoard, diag: DiagClient, plugin: String, argv: Vec<String
                     Ok(_) => failed("restart_command_failed", &board, &diag, &plugin),
                     // Preso com o cliente ainda fora: sai antes da próxima tentativa. Com o cliente de volta, o comando
                     // pode ser o próprio cliente, e fica (o tokio colhe a saída dele).
-                    Err(_) if board.is_absent(&plugin) => { let _ = child.kill().await; }
+                    Err(_) if board.is_absent(&plugin) => {
+                        // O comando roda no grupo próprio: o que ele abriu sai junto.
+                        if let Some(pid) = child.id() { let _ = crate::runtime::process::signal_group(pid); }
+                        let _ = child.kill().await;
+                    }
                     Err(_) => {}
                 }
             });

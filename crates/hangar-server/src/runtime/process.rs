@@ -508,8 +508,9 @@ fn terminate_one(pid: u32) -> Result<(), ProcessError> {
 #[cfg(windows)]
 fn terminate_one(pid: u32) -> Result<(), ProcessError> { signal_group(pid) }
 
+/// Sinal de término ao grupo do processo (no Windows, à árvore dele).
 #[cfg(unix)]
-fn signal_group(pid: u32) -> Result<(), ProcessError> {
+pub(crate) fn signal_group(pid: u32) -> Result<(), ProcessError> {
     // SAFETY: chamadas sem memória compartilhada; erro lido logo depois.
     let group = unsafe { libc::getpgid(pid as i32) };
     if group <= 0 || unsafe { libc::killpg(group, libc::SIGTERM) } != 0 {
@@ -522,7 +523,7 @@ fn signal_group(pid: u32) -> Result<(), ProcessError> {
 }
 
 #[cfg(windows)]
-fn signal_group(pid: u32) -> Result<(), ProcessError> {
+pub(crate) fn signal_group(pid: u32) -> Result<(), ProcessError> {
     let status = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .status().map_err(|_| ProcessError::StillAlive)?;

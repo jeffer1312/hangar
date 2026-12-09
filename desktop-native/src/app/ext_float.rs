@@ -40,7 +40,7 @@ pub(super) struct FloatUi {
     /// Qual janela está à vista (máquina, plugin e id; sem id, o aviso de ausência) e a versão dela: outra janela
     /// começa aberta, e qualquer mudança apaga a falha do clique anterior.
     shown: Option<(String, String, Option<String>)>,
-    version: f64,
+    version: String,
     minimized: bool,
     offset: (f32, f32),
     drag: Option<(Point<Pixels>, (f32, f32))>,
@@ -59,10 +59,12 @@ enum Shown<'a> {
 }
 
 impl Shown<'_> {
-    fn identity(&self) -> ((String, String, Option<String>), f64) {
+    /// Qual janela e a versão dela; no aviso de ausência a versão muda também com o reinício e o agente.
+    fn identity(&self) -> ((String, String, Option<String>), String) {
         match self {
-            Self::Absent(key, a) => (((*key).to_owned(), a.plugin.clone(), None), a.since),
-            Self::Float(key, f) => (((*key).to_owned(), f.plugin.clone(), Some(f.spec.id.clone())), f.updated_at),
+            Self::Absent(key, a) => (((*key).to_owned(), a.plugin.clone(), None),
+                format!("{}|{}|{:?}|{:?}", a.since, a.restarting, a.restart_error, a.help_session)),
+            Self::Float(key, f) => (((*key).to_owned(), f.plugin.clone(), Some(f.spec.id.clone())), f.updated_at.to_string()),
         }
     }
 }
@@ -105,7 +107,7 @@ impl Hangar {
         self.ext_float_ui.sending = Some(op.to_owned());
         self.ext_float_ui.error = None;
         // A falha é da janela do clique: se outra tomou o lugar enquanto o pedido ia, ela não herda o erro.
-        let origin = (self.ext_float_ui.shown.clone(), self.ext_float_ui.version);
+        let origin = (self.ext_float_ui.shown.clone(), self.ext_float_ui.version.clone());
         let (done, result) = tokio::sync::oneshot::channel();
         self.runtime.spawn(async move {
             let _ = done.send(api.server_send(reqwest::Method::POST, &["ext-floats", op], Some(body), 20).await);
@@ -116,7 +118,7 @@ impl Hangar {
                 let ui = &mut this.ext_float_ui;
                 ui.sending = None;
                 // Janela que já saiu (cliente caiu, outro aparelho dispensou) não é erro para mostrar.
-                if (ui.shown.clone(), ui.version) == origin {
+                if (&ui.shown, &ui.version) == (&origin.0, &origin.1) {
                     ui.error = result.err().filter(|e| e.code.as_deref() != Some("float_not_found"))
                         .map(|e| tr("ext_float_failed").replace("{error}", &Hangar::setting_failure(&e)));
                 }
@@ -132,11 +134,12 @@ impl Hangar {
         let shown = pick(&self.ext_floats, &active);
         let (identity, version) = shown.as_ref().map(Shown::identity).unzip();
         let ui = &mut self.ext_float_ui;
-        if ui.shown != identity || ui.version != version.unwrap_or_default() {
+        let version = version.unwrap_or_default();
+        if ui.shown != identity || ui.version != version {
             // Outra janela começa aberta; outra janela ou atualização da mesma apaga a falha anterior. A posição fica.
             if ui.shown != identity { ui.minimized = false; }
             ui.error = None;
-            (ui.shown, ui.version) = (identity, version.unwrap_or_default());
+            (ui.shown, ui.version) = (identity, version);
         }
         let shown = shown?;
         let (key, plugin) = match &shown { Shown::Absent(key, a) => (key.to_string(), a.plugin.clone()), Shown::Float(key, f) => (key.to_string(), f.plugin.clone()) };

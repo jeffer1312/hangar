@@ -190,8 +190,9 @@ impl FloatBoard {
         if state.dismissed.get(&key).is_some_and(|d| !d.still_covers(&spec)) {
             state.dismissed.remove(&key);
         }
-        // A janela que sai ao ser dispensada e volta igual fica fora: invisível, só ocuparia uma vaga do cliente.
-        if leaves_on_dismiss(&spec) && state.dismissed.contains_key(&key) {
+        // A janela que sai ao ser dispensada e volta igual fica fora: invisível, só ocuparia uma vaga do cliente. O
+        // alerta recolhido que vira "tudo certo" entra, para a marca dele sair.
+        if leaves_on_dismiss(&spec) && state.dismissed.contains_key(&key) && !state.floats.contains_key(&key) {
             return Ok(());
         }
         if !state.floats.contains_key(&key) && state.floats.keys().filter(|(p, _)| p == plugin).count() >= MAX_FLOATS_PER_PLUGIN {
@@ -687,6 +688,15 @@ mod tests {
         assert_eq!(view(&board)["floats"], json!([]));
         board.publish("ppc", alert(Vec::new())).unwrap();
         assert_eq!(view(&board)["floats"][0]["id"], "health");
+    }
+
+    #[tokio::test]
+    async fn collapsed_alert_that_turns_ok_replaces_the_mark() {
+        let board = FloatBoard::default();
+        board.publish("ppc", alert(vec![item("Jira", FloatSeverity::Warn)])).unwrap();
+        board.dismiss("ppc", "health").unwrap();
+        board.publish("ppc", FloatSpec { severity: FloatSeverity::Ok, ..alert(vec![item("Jira", FloatSeverity::Ok)]) }).unwrap();
+        assert_eq!(view(&board)["floats"][0]["severity"], "ok", "a marca de problema não fica depois do tudo certo");
     }
 
     #[tokio::test]
