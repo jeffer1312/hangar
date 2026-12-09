@@ -71,6 +71,13 @@ test("a faixa publica a rodada no hangar:tasks:v1, um passo por etapa", async ($
   }]);
 });
 
+test("rodada viva com todas as etapas terminadas fica em texto, sem o marcador", async ($, on) => {
+  // O app só desenha cartão com passo pendente ou rodando: com o marcador, a falha sumiria até o processo sair.
+  const text = await band($, on, "100 plano abc123 linux=rust windows= vm=\n101 >> linux: rust…\n110 << linux: rust 9s FALHOU", true);
+  expect(text).not.toContain("hangar:tasks:v1:");
+  expect(text).toContain("✗ rust");
+});
+
 test("fim 0 com passo que nem começou é rodada interrompida, não ok", async ($, on) => {
   const text = await band($, on, "100 plano abc123 linux=rust windows= vm=\n101 fim 0", false);
   expect(text).toContain("interrompida");

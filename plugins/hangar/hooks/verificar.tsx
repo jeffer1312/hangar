@@ -338,7 +338,10 @@ export function registerVerificar(on: On) {
 
     // O app troca o bloco do marcador pelos cartões, mas só desenha cartão do que ainda anda: a rodada terminada e o
     // `below` (os outros mods) ficam fora do bloco.
-    const alive = runs.filter((run) => run.isAlive);
+    // O critério é o do app: algum passo ainda pendente ou rodando (a rodada segue viva um pouco depois da última etapa).
+    const alive = runs.filter(
+      (run) => run.isAlive && (run.steps.length === 0 || run.steps.some((s) => s.state === "pendente" || s.state === "rodando")),
+    );
     return (
       <Box flexDirection="column">
         {alive.length > 0 && (
@@ -347,7 +350,7 @@ export function registerVerificar(on: On) {
             {alive.map(row)}
           </Box>
         )}
-        {runs.filter((run) => !run.isAlive).map(row)}
+        {runs.filter((run) => !alive.includes(run)).map(row)}
         {below}
       </Box>
     );
