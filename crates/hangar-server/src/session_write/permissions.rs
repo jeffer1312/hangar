@@ -65,6 +65,14 @@ async fn serve(st:Arc<AppState>,peer:SocketAddr,req:Request,set:bool)->Response 
     let Some(name)=session_name(req.uri().path()).filter(|n|caller.as_ref().is_some_and(|c|c.can(n,req.method()))) else {
         return super::stranger(&st,peer,req,caller.as_ref()).await;
     };
+    // O convidado nunca põe a sessão num modo que age sem perguntar; o corpo volta intacto para o resto.
+    let req=if set && matches!(caller,Some(crate::share::caller::Caller::Guest(_))) {
+        let (parts,body)=req.into_parts();
+        let Ok(bytes)=to_bytes(body,BODY_LIMIT).await else {return super::too_large(&parts.headers)};
+        let asked=mode_body(&bytes).ok().and_then(|mode|crate::session_open::PermissionMode::claude(&mode).or_else(||crate::session_open::PermissionMode::kimi(&mode)));
+        if let Some(refused)=super::guest_mode_refusal(caller.as_ref(),asked,&parts.headers) {return refused;}
+        Request::from_parts(parts,axum::body::Body::from(bytes))
+    } else {req};
     let Some(runtime)=st.state.runtime.get().cloned() else {return super::no_runtime(req.headers())};
     // Cópia dos cabeçalhos: o pedido não atravessa os `await` emprestado, e o futuro segue `Send`.
     let headers=req.headers().clone();
@@ -208,6 +216,43 @@ pub async fn set_mode(State(st):State<Arc<AppState>>,ConnectInfo(peer):ConnectIn
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::share::caller::{Caller,GuestGrant};
+    fn guest() -> Caller {
+        Caller::Guest(Arc::new(GuestGrant {token:"t".into(),token_hash:"0".repeat(64),
+            sessions:[("s".to_owned(),crate::share::store::Kind::Share)].into(),pair_roots:vec![],invite:true}))
+    }
+    fn guest_post(mode:&str)->Request {
+        let mut req=Request::builder().method(axum::http::Method::POST).uri("/api/sessions/s/permission-mode")
+            .header("content-type","application/json").body(axum::body::Body::from(json!({"mode":mode}).to_string())).unwrap();
+        req.extensions_mut().insert(guest());
+        req
+    }
+    /// O convidado (de convite ou com login) nunca põe a sessão num modo que age sem perguntar.
+    #[tokio::test]
+    async fn a_guest_cannot_switch_to_a_mode_that_acts_alone() {
+        let st=Arc::new(AppState::new(crate::config::Config {listen:"127.0.0.1:0".parse().unwrap(),internal_secret:"s".into(),
+            auth_token:"dono".into(),log_path:None,trusted:crate::auth::TrustedHosts::parse("127.0.0.1")}));
+        let peer:SocketAddr="127.0.0.1:43210".parse().unwrap();
+        for mode in ["bypassPermissions","auto","yolo"] {
+            let response=set_mode(State(st.clone()),ConnectInfo(peer),guest_post(mode)).await;
+            assert_eq!(response.status(),StatusCode::FORBIDDEN,"{mode}");
+            let body:Value=serde_json::from_slice(&to_bytes(response.into_body(),usize::MAX).await.unwrap()).unwrap();
+            assert_eq!(body["detail"]["code"],"erro_convidado_modo_permissao","{mode}");
+        }
+        // O modo que pergunta segue o caminho de sempre: aqui, o servidor sem registro de sessões.
+        let response=set_mode(State(st),ConnectInfo(peer),guest_post("manual")).await;
+        assert_eq!(response.status(),StatusCode::SERVICE_UNAVAILABLE);
+    }
+    /// A mesma recusa no seletor do Codex: Full Access sim, os outros dois não; o dono segue livre.
+    #[test]
+    fn the_codex_picker_refuses_full_access_to_a_guest() {
+        use crate::session_open::PermissionMode;
+        let headers=axum::http::HeaderMap::new();
+        let refused=super::super::guest_mode_refusal(Some(&guest()),PermissionMode::codex(" full access"),&headers).map(|r|r.status());
+        assert_eq!(refused,Some(StatusCode::FORBIDDEN));
+        assert!(super::super::guest_mode_refusal(Some(&guest()),PermissionMode::codex("Approve for me"),&headers).is_none());
+        assert!(super::super::guest_mode_refusal(Some(&Caller::Owner),PermissionMode::codex("Full Access"),&headers).is_none());
+    }
     #[test]
     fn legacy_alias_and_rejection_status_are_preserved() {
         assert_eq!(mode_body(br#"{"permission_mode":"bypassPermissions"}"#).unwrap(),"bypassPermissions");

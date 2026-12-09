@@ -158,6 +158,15 @@ pub(crate) fn no_runtime(headers: &axum::http::HeaderMap) -> Response {
     response
 }
 
+/// O convidado (de convite ou com login) pedindo um modo em que o agente age sem perguntar: 403, nada muda.
+pub(crate) fn guest_mode_refusal(who: Option<&Caller>, mode: Option<crate::session_open::PermissionMode>, headers: &axum::http::HeaderMap) -> Option<Response> {
+    let mode = mode.filter(|mode| mode.acts_alone() && matches!(who, Some(Caller::Guest(_))))?;
+    let mut response = detail(StatusCode::FORBIDDEN, hangar_session_open_policy::GUEST_MODE_REFUSED,
+        "o convidado não põe a sessão num modo que age sem pedir aprovação", json!({"mode": mode.name()}));
+    cors(headers, response.headers_mut());
+    Some(response)
+}
+
 /// Quem não é o dono numa rota só dele: a recusa do `stranger`, com o convidado que o porteiro pôs.
 pub(crate) async fn not_owner(st: &AppState, peer: SocketAddr, req: Request) -> Response {
     let who = crate::share::caller::caller(&req).cloned();
