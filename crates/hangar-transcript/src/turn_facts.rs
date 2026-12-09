@@ -202,7 +202,9 @@ impl Acc {
                     self.by_message.insert(key, codex_usage(usage));
                 } else if let Some(usage) = payload["usage"].as_object() {
                     // Versão do Codex sem o total do turno grava só o uso de cada resposta.
-                    let key = payload["response_id"].as_str().unwrap_or_default().to_owned();
+                    // Resposta sem id não se deduplica: ganha chave própria em vez de apagar outra.
+                    let key = payload["response_id"].as_str().filter(|id| !id.is_empty()).map_or_else(
+                        || format!("sem-id:{}", self.codex_responses.len()), str::to_owned);
                     self.codex_responses.insert(key, codex_usage(usage));
                 }
             }
@@ -580,6 +582,9 @@ mod tests {
             "response_id": response, "usage": {"input_tokens": 10, "output_tokens": out}}});
         let facts = turn(Provider::Codex, &before, &[record("r1", 10), record("r1", 10), record("r2", 30)]);
         assert_eq!(facts.tokens.output, Some(40));
+        let no_id = |out: u64| json!({"type": "token_usage_record", "payload": {"thread_id": "dono", "turn_id": "t1",
+            "usage": {"input_tokens": 1, "output_tokens": out}}});
+        assert_eq!(turn(Provider::Codex, &before, &[no_id(2), no_id(3)]).tokens.output, Some(5), "resposta sem id não apaga a outra");
     }
 
     #[test]

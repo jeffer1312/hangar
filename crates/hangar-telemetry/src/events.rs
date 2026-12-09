@@ -385,9 +385,11 @@ pub fn model(value: &str, engine: bool) -> Code {
         } else {
             let mut pieces = rest.split('-');
             let number = pieces.next().unwrap_or_default();
+            // Variante fora do catálogo (`gpt-5.5-codex`) fica com a versão, que é a mesma.
+            let base = version_or(format!("gpt-{number}"), "gpt");
             match pieces.next() {
-                Some(variant) => version_or(format!("gpt-{number}-{variant}"), "gpt"),
-                None => version_or(format!("gpt-{number}"), "gpt"),
+                Some(variant) => match Code::known(&format!("gpt-{number}-{variant}"), MODELS) { Code::OTHER => base, known => known },
+                None => base,
             }
         }
     } else if id.starts_with("kimi-for-coding") {
@@ -1315,6 +1317,8 @@ mod tests {
         assert_eq!(name("claude-opus-4-8"), "opus", "versão fora do catálogo não vira a vizinha opus-4");
         assert_eq!(name("claude-opus-5"), "opus-5");
         assert_eq!(name("gpt-5.5"), "gpt-5.5");
+        assert_eq!(name("gpt-5.5-codex"), "gpt-5.5", "variante nova fica com a versão");
+        assert_eq!(name("gpt-6.3-sol"), "gpt", "versão nova sai pela família");
         assert_eq!(name("opusplan"), "opusplan");
         assert_eq!(name("gpt-6.1-sol"), "gpt-6.1-sol");
         assert_eq!(name("gpt-6.2-astra"), "gpt-6.2-astra");
