@@ -289,7 +289,8 @@ pub(super) fn pending(state_path:&std::path::Path) -> bool {
 /// O cano gravado é desta vida (ou já saiu): só esse o Rust pode matar.
 fn cano_is_ours(procs:&dyn crate::list::procs::ProcessView,target:&RuntimeTarget,born:f64,key:&str) -> Result<bool,RuntimeError> {
     super::lifecycle::process_absent(procs,i64::from(target.binding.pid),born).map(|absent|absent
-        || crate::terminal_facts::agent_birth(target.binding.pid)==Some(born) && process::liveness(target.binding.pid,key)==process::Liveness::Ours)
+        || crate::terminal_facts::agent_birth(target.binding.pid).is_some_and(|now|crate::terminal_facts::same_birth(now,born))
+            && process::liveness(target.binding.pid,key)==process::Liveness::Ours)
 }
 
 /// `_OCIOSA_S` do Python: acima da janela de 1 h do cache do prompt, religar não custa cota a mais.
@@ -300,6 +301,16 @@ const IDLE_COMPACT_AFTER:Duration = Duration::from_secs(56 * 60);
 const IDLE_COMPACT_BEFORE:Duration = Duration::from_secs(59 * 60);
 /// Compactada parada, a sessão não tem mais por que esperar a hora inteira para estacionar.
 const PARK_AFTER_IDLE_COMPACT:Duration = Duration::from_secs(60);
+
+/// Resultado da recarga de plugins ao vivo no Claude sem terminal (`control_request: reload_plugins`).
+pub enum LivePluginReload {
+    /// Plugins recarregados no processo vivo sem relançamento.
+    Reloaded(Value),
+    /// Sessão ocupada (turno/interação em curso): não faz fallback destrutivo.
+    Busy(RuntimeError),
+    /// Sem suporte na CLI, erro de transporte ou sessão fora de Claude sem terminal: seguir fallback.
+    Fallback,
+}
 
 /// A conta e a pasta do Claude sem terminal que vai subir, como o sidecar as grava.
 /// Aqui não há resposta que leve os avisos à tela, como na reabertura: ficam no log.
@@ -765,6 +776,77 @@ impl RuntimeRegistry {
             let meta=super::codex_sidecar::read(&super::codex_sidecar::path(&dir,&name)).ok()??;
             meta.get("key").and_then(Value::as_str).filter(|key|!key.is_empty()).map(str::to_owned)
         }).await.ok().flatten()
+    }
+    /// Recarrega plugins do Claude sem terminal ao vivo via `control_request: reload_plugins` (~50 ms),
+    /// sem matar o processo. Respeita as mesmas travas de transferência, movimentação e porta (`ClosedIngress`)
+    /// que `reopen_checked`; devolve `Busy` quando há turno/interação/troca em curso e `Fallback` quando a CLI
+    /// não anuncia suporte ou a sessão não está viva em modo sem terminal.
+    pub async fn reload_claude_plugins(&self,name:&str) -> LivePluginReload {
+        let transfer_busy = || {
+            if self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home, name, None, None) {
+                return Some(RuntimeError::new("session_transfer_busy", "a sessão está trocando de agente"));
+            }
+            if self.moving_away(name).is_some() {
+                return Some(crate::machine_move::guard::busy());
+            }
+            None
+        };
+        if let Some(error) = transfer_busy() { return LivePluginReload::Busy(error); }
+        let _ingress = match super::lifecycle::ClosedIngress::acquire_unless_transfer(self.ingress(), name).await {
+            Ok(guard) => guard,
+            Err(error) => return LivePluginReload::Busy(error),
+        };
+        if let Some(error) = transfer_busy() { return LivePluginReload::Busy(error); }
+        let lookup = |entries: &BTreeMap<String, Entry>| -> Option<(String, u64, RuntimeHandle)> {
+            let mut matched = entries.iter().filter(|(_, entry)| entry.name == name);
+            let (key, entry) = matched.next()?;
+            if matched.next().is_some() || entry.provider != "claude" { return None; }
+            let EntryHandle::Headless(handle) = &entry.handle else { return None };
+            Some((key.clone(), entry.generation, handle.clone()))
+        };
+        let Some((key, generation, _)) = lookup(&*self.entries.lock().await) else {
+            return LivePluginReload::Fallback;
+        };
+        // Serializa com reaberturas na mesma chave: se outra reabertura já segura a barreira, recusa em vez de
+        // cair no fallback e reiniciar a sessão uma segunda vez.
+        let barrier = self.barrier(&key).await;
+        let Ok(_barrier_guard) = barrier.try_lock() else {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já está sendo reaberta"));
+        };
+        let Some((_, current_gen, handle)) = lookup(&*self.entries.lock().await) else {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão foi substituída durante a recarga"));
+        };
+        if current_gen != generation {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já foi reaberta"));
+        }
+        let command = RuntimeCommand {
+            operation_id: crate::mods::state::random_hex(16),
+            kind: OperationKind::ReloadPlugins,
+            payload: json!({}),
+        };
+        match handle.command(command).await {
+            Ok(reply) if reply.disposition == Disposition::Accepted => LivePluginReload::Reloaded(reply.payload),
+            Ok(reply) if reply.payload["code"] == "session_transfer_busy" => {
+                LivePluginReload::Busy(RuntimeError::new("session_transfer_busy", "a sessão está trocando de agente"))
+            }
+            Ok(reply) if reply.disposition == Disposition::Deferred || reply.payload["code"] == "reload_plugins_busy" => {
+                LivePluginReload::Busy(RuntimeError::new(
+                    "erro_sessao_trabalhando",
+                    "a sessão está trabalhando — espere ela terminar",
+                ))
+            }
+            Ok(reply) if reply.payload["reason"] == "conversation_changed" => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão está trocando de conversa"))
+            }
+            Err(error) if error.code == super::actor::TURN_HOLD_BUSY => LivePluginReload::Busy(error),
+            Err(error) if error.code == "runtime_sid_transition" => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão está trocando de conversa"))
+            }
+            Err(_) if self.entries.lock().await.get(&key).is_none_or(|entry| entry.generation != generation) => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já foi reaberta"))
+            }
+            _ => LivePluginReload::Fallback,
+        }
     }
     pub(super) fn put_start_screen(&self,name:&str,screen:Option<String>) {
         let mut screens=self.start_screens.lock().unwrap_or_else(|e|e.into_inner());
@@ -2999,7 +3081,7 @@ impl RuntimeRegistry {
             match entries.get(key) {
                 Some(entry) if entry.name==name && entry.provider=="claude"=> {
                     let EntryHandle::Headless(handle)=&entry.handle else {return Err(failure("lifecycle_provider"));};
-                    if context.as_ref().is_some_and(|ctx|entry.generation!=ctx.binding.generation || entry.live.borrow().as_ref().and_then(|s|s.binding.as_ref())!=Some(&ctx.binding) || entry.cano_birth!=Some(ctx.birth)) {return Err(failure("runtime_generation"));}
+                    if context.as_ref().is_some_and(|ctx|entry.generation!=ctx.binding.generation || entry.live.borrow().as_ref().and_then(|s|s.binding.as_ref())!=Some(&ctx.binding) || !entry.cano_birth.is_some_and(|birth|crate::terminal_facts::same_birth(birth,ctx.birth))) {return Err(failure("runtime_generation"));}
                     (entry.runtime_target.clone().ok_or_else(||failure("lifecycle_target_unavailable"))?,Some(handle.clone()),entry.relaunch.clone(),entry.cano_birth,entry.auto_respawn)
                 },
                 None=> {
@@ -3024,7 +3106,7 @@ impl RuntimeRegistry {
         let procs=crate::list::procs::SystemProcs::default();
         let original_birth=recorded_birth.ok_or_else(||failure("lifecycle_process_birth_missing"))?;
         let process=match procs.recipe(i64::from(target.binding.pid)) {
-            Ok(process) if process.birth==original_birth && process::liveness(target.binding.pid,key)==process::Liveness::Ours=>Some(process),
+            Ok(process) if crate::terminal_facts::same_birth(process.birth,original_birth) && process::liveness(target.binding.pid,key)==process::Liveness::Ours=>Some(process),
             Err(error) if from_exit && error.kind()==std::io::ErrorKind::NotFound && super::lifecycle::process_absent(&procs,i64::from(target.binding.pid),original_birth)?=>None,
             _=>return Err(failure("lifecycle_process_binding")),
         };
@@ -3100,7 +3182,7 @@ impl RuntimeRegistry {
         let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
         store.exec(current_generation,&format!("{step}:prepare"),clock,Action::Prepare {id:step.clone(),payload:json!({"logical_id":id,"kind":"claude_spawn_attempt","attempt":attempt}),entry_id:None}).map_err(|_|failure("queue_io"))?;
         store.exec(current_generation,&format!("{step}:dispatch"),clock,Action::BeginDispatch {id:step.clone(),wire_id:step.clone(),staged:false}).map_err(|_|failure("queue_io"))?;
-        if let Some(process)=&process && procs.recipe(process.pid).map_err(|_|failure("lifecycle_process_read"))?!=*process {return Err(failure("lifecycle_process_changed"));}
+        if let Some(process)=&process && !procs.recipe(process.pid).map_err(|_|failure("lifecycle_process_read"))?.same_process(process) {return Err(failure("lifecycle_process_changed"));}
         let original=process::Cano {pid:target.binding.pid,escuta:target.binding.escuta.clone(),token:target.binding.token.clone(),ts:original_birth,versao:target.binding.versao,extra:Default::default()};
         process::kill(&original,key,&sidecar_dir).await.map_err(|e|RuntimeError::new(e.code(),"o cano original não foi encerrado"))?;
         if context.as_ref().is_some_and(|ctx|ctx.cancelled.load(std::sync::atomic::Ordering::Acquire)) {return Err(failure("lifecycle_cancelled"));}
@@ -4277,7 +4359,7 @@ pub(crate) mod tests {
         registry.entries.lock().await.insert("K".into(),Entry {generation:1,handle:EntryHandle::Terminal {target:adopted.clone(),handle},lease_path:adopted.lease_path.clone(),name:"hangar".into(),mods_life:0,provider:"claude".into(),account_key:None,relaunch:None,settings_owner:None,
             mode_source:crate::terminal_facts::ModeSource {binding:crate::terminal_facts::LocalTerminalFacts::binding(&adopted),transcript:adopted.transcript.clone(),confirmed:None},live:registry.live_sender("hangar"),runtime_target:None,cano_birth:None,auto_respawn:None,respawn_inflight:false});
         assert_eq!(registry.open_terminal(target(1792762169.8483875)).await.unwrap()["opened"],true);
-        assert_eq!(registry.open_terminal(target(1792762170.8483868)).await.unwrap_err().code,"runtime_generation","outro processo no mesmo pid");
+        assert_eq!(registry.open_terminal(target(1792762174.8483868)).await.unwrap_err().code,"runtime_generation","outro processo no mesmo pid");
     }
     #[tokio::test]
     async fn dead_callback_a_keeps_b_actor_queue_and_interactions() {

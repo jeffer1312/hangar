@@ -433,7 +433,19 @@ fn account_mode(config: &Path) -> Result<String, ServiceError> {
     let value = read_json(&config.join("settings.json"), "terminal_account_mode_unavailable")?;
     Ok(value.as_ref().and_then(|value| value["permissions"]["defaultMode"].as_str()).and_then(canonical_mode).unwrap_or("bypassPermissions").into())
 }
-pub(crate) fn same_birth(a: f64, b: f64) -> bool { if cfg!(any(target_os = "linux", windows)) { (a - b).abs() < 0.001 } else { a.floor() == b.floor() } }
+/// Tolerância no Linux para ajuste do relógio do sistema (NTP), que desloca o `btime` usado ao ler o
+/// nascimento do processo. Windows e macOS leem o nascimento direto do processo.
+pub(crate) const LINUX_BIRTH_TOLERANCE_S: f64 = 1.5;
+
+pub(crate) fn same_birth(a: f64, b: f64) -> bool {
+    if cfg!(target_os = "linux") {
+        (a - b).abs() < LINUX_BIRTH_TOLERANCE_S
+    } else if cfg!(windows) {
+        (a - b).abs() < 0.001
+    } else {
+        a.floor() == b.floor()
+    }
+}
 #[cfg(not(windows))]
 pub fn agent_birth(pid: u32) -> Option<f64> { SystemProcs::default().start_time(i64::from(pid)) }
 #[cfg(windows)]
@@ -529,7 +541,7 @@ mod tests {
         let dir=tempfile::tempdir().unwrap();let mut target=target(dir.path());let local=LocalTerminalFacts::new(frame(),None,None);
         std::fs::create_dir(dir.path().join("sessions")).unwrap();
         std::fs::write(dir.path().join("sessions").join(format!("{}.json",target.metadata.agent_pid)),json!({"pid":target.metadata.agent_pid,"sessionId":"sid"}).to_string()).unwrap();
-        target.metadata.agent_birth+=1.0;assert_eq!(local.read(&target,&target.binding,"").await.unwrap_err().0,"terminal_agent_changed");target.metadata.agent_birth-=1.0;
+        target.metadata.agent_birth+=5.0;assert_eq!(local.read(&target,&target.binding,"").await.unwrap_err().0,"terminal_agent_changed");target.metadata.agent_birth-=5.0;
         let mut binding=target.binding.clone();binding.generation+=1;assert_eq!(local.read(&target,&binding,"").await.unwrap_err().0,"terminal_binding_changed");
         let local=LocalTerminalFacts::new(Arc::new(FrameIo(vec![0xff])),None,None);assert_eq!(local.read(&target,&target.binding,"").await.unwrap_err().0,"capture_utf8");
         target.binding.windows=true;target.binding.pane="=session:0.0".into();let local=LocalTerminalFacts::new(frame(),None,None);

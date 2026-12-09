@@ -114,6 +114,28 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     response
 }
 
+/// O corpo opcional de `POST /recarregar`: vazio ou `{}` = recarga completa; `{"plugins_only": true}` (ou query
+/// `?plugins_only=1`/`true`) tenta `control_request: reload_plugins` ao vivo antes do fallback completo.
+fn reload_plugins_only(query: Option<&str>, headers: &axum::http::HeaderMap, bytes: &[u8]) -> Option<bool> {
+    let from_query = match crate::auth::query_param(query, "plugins_only").as_deref() {
+        None => None,
+        Some("1" | "true") => Some(true),
+        Some("0" | "false") => Some(false),
+        Some(_) => return None,
+    };
+    let trimmed = bytes.trim_ascii();
+    if trimmed.is_empty() { return Some(from_query.unwrap_or(false)); }
+    if !json_content_type(headers) { return None; }
+    let value = serde_json::from_slice::<Value>(trimmed).ok()?;
+    if value.is_null() { return Some(from_query.unwrap_or(false)); }
+    let object = value.as_object()?;
+    if object.is_empty() { return Some(from_query.unwrap_or(false)); }
+    if object.len() == 1 && let Some(flag) = object.get("plugins_only").and_then(Value::as_bool) {
+        return Some(flag);
+    }
+    None
+}
+
 /// Dono e convidado completo recarregam pelo mesmo caminho (decisão 2); o que nenhum agente do Rust
 /// atende é respondido aqui, nunca pelo Python.
 pub async fn reload(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
@@ -125,13 +147,18 @@ pub async fn reload(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let code = if matches!(who, Some(Caller::Guest(_))) { "session_reload_requested_by_guest" } else { "session_reload_requested_by_owner" };
     // Só vai ao diário a recarga que um agente do Rust aceitou; recusa de nome sem dono não é recarga.
     let asked = super::bridge::asked_line("sessao.recarga_pedida", code, &name, req.headers(), peer);
+    let (parts, body) = req.into_parts();
+    let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return too_large(&parts.headers) };
+    let Some(plugins_only) = reload_plugins_only(parts.uri.query(), &parts.headers, &bytes) else {
+        return invalid_body(&parts.headers);
+    };
     if let Some(home)=st.list.env().dirs.as_ref().map(|dirs|&dirs.home) {
         let pending=crate::runtime::claude_reopen::transfer::store(home).incomplete_for_session(&name);
         match pending {
             Ok(records) if !records.is_empty()=>{
                 let current_key=match runtime.transfer_key(&name).await {
                     Ok(key)=>key,
-                    Err(error)=>{let mut response=json_response(StatusCode::CONFLICT,json!({"detail":error.public()}));cors(req.headers(),response.headers_mut());return response},
+                    Err(error)=>{let mut response=json_response(StatusCode::CONFLICT,json!({"detail":error.public()}));cors(&parts.headers,response.headers_mut());return response},
                 };
                 if let Some(record)=records.into_iter().find(|r|r.name==name && current_key.as_ref().is_none_or(|key|r.origin_meta["key"]==*key)) {
                 st.diag.record_line(asked);
@@ -140,11 +167,37 @@ pub async fn reload(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
                     .unwrap_or_else(|_|Err(hangar_conversation_transfer::TransferError::new("session_transfer_restore_failed")));
                 st.list.invalidate();
                 let mut response=match result {Ok(body)=>json_response(StatusCode::OK,body),Err(error)=>json_response(StatusCode::from_u16(error.status).unwrap_or(StatusCode::CONFLICT),json!({"detail":error.public()}))};
-                cors(req.headers(),response.headers_mut());return response;
+                cors(&parts.headers,response.headers_mut());return response;
                 }
             },
             Ok(_)=>{},
-            Err(error)=>{let mut response=json_response(StatusCode::CONFLICT,json!({"detail":error.public()}));cors(req.headers(),response.headers_mut());return response},
+            Err(error)=>{let mut response=json_response(StatusCode::CONFLICT,json!({"detail":error.public()}));cors(&parts.headers,response.headers_mut());return response},
+        }
+    }
+    if plugins_only {
+        match runtime.reload_claude_plugins(&name).await {
+            crate::runtime::gateway::LivePluginReload::Reloaded(data) => {
+                st.diag.record_line(asked);
+                st.list.invalidate();
+                let mut body = json!({"ok": true, "reloaded": "plugins"});
+                if data.get("plugins").is_some() { body["plugins"] = data["plugins"].clone(); }
+                if let Some(count) = data["error_count"].as_u64()
+                    .or_else(|| data["errorCount"].as_u64())
+                    .or_else(|| data["errors"].as_array().map(|list| list.len() as u64))
+                {
+                    body["error_count"] = json!(count);
+                }
+                let mut response = json_response(StatusCode::OK, body);
+                cors(&parts.headers, response.headers_mut());
+                return response;
+            }
+            crate::runtime::gateway::LivePluginReload::Busy(error) => {
+                let (status, body) = claude_refusal(CLAUDE_RELOAD, &ReopenFailure { error, stopped: false, landed: None });
+                let mut response = json_response(status, body);
+                cors(&parts.headers, response.headers_mut());
+                return response;
+            }
+            crate::runtime::gateway::LivePluginReload::Fallback => {}
         }
     }
     let (st2, owned) = (st.clone(), name.clone());
@@ -167,7 +220,7 @@ pub async fn reload(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     };
     st.list.invalidate();
     let mut response = json_response(status, body);
-    cors(req.headers(), response.headers_mut());
+    cors(&parts.headers, response.headers_mut());
     response
 }
 
@@ -621,5 +674,24 @@ mod tests {
         assert_eq!(terminal_field(&axum::http::HeaderMap::new(), br#"{"terminal":true}"#), Some(true));
         headers.insert(axum::http::header::CONTENT_TYPE, "text/plain".parse().unwrap());
         assert_eq!(terminal_field(&headers, br#"{"terminal":true}"#), None);
+    }
+
+    #[test]
+    fn reload_plugins_only_accepts_empty_flag_or_query_and_rejects_bad_bodies() {
+        let mut json_headers = axum::http::HeaderMap::new();
+        json_headers.insert(axum::http::header::CONTENT_TYPE, "application/json".parse().unwrap());
+        assert_eq!(reload_plugins_only(None, &json_headers, b""), Some(false));
+        assert_eq!(reload_plugins_only(None, &json_headers, b"null"), Some(false));
+        assert_eq!(reload_plugins_only(Some("plugins_only=1"), &json_headers, b"null"), Some(true));
+        assert_eq!(reload_plugins_only(None, &json_headers, b"  \n\t "), Some(false));
+        assert_eq!(reload_plugins_only(Some("plugins_only=1"), &json_headers, b" \r\n "), Some(true));
+        assert_eq!(reload_plugins_only(None, &json_headers, b"{}"), Some(false));
+        assert_eq!(reload_plugins_only(None, &json_headers, br#"{"plugins_only":true}"#), Some(true));
+        assert_eq!(reload_plugins_only(None, &json_headers, br#"{"plugins_only":false}"#), Some(false));
+        assert_eq!(reload_plugins_only(Some("plugins_only=1"), &json_headers, b""), Some(true));
+        assert_eq!(reload_plugins_only(Some("plugins_only=true"), &json_headers, b"{}"), Some(true));
+        assert_eq!(reload_plugins_only(Some("plugins_only=talvez"), &json_headers, b""), None);
+        assert_eq!(reload_plugins_only(None, &json_headers, br#"{"plugins_only":1}"#), None);
+        assert_eq!(reload_plugins_only(None, &json_headers, br#"{"outro":true}"#), None);
     }
 }

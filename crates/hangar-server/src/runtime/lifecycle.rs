@@ -145,7 +145,7 @@ pub async fn kill_terminal(io:&dyn TerminalIo,procs:&dyn ProcessView,binding:&Te
     }
     if !found {return Err(failure("lifecycle_process_binding"));}
     let after=pane(io,binding).await?;
-    if after.pid!=before.pid || procs.recipe(agent_pid).map_err(|_|failure("lifecycle_process_read"))?!=recipe {return Err(failure("lifecycle_process_changed"));}
+    if after.pid!=before.pid || !procs.recipe(agent_pid).map_err(|_|failure("lifecycle_process_read"))?.same_process(&recipe) {return Err(failure("lifecycle_process_changed"));}
     let target=if binding.windows {binding.name.clone()} else {format!("={}",binding.name)};
     let output=mux(io,binding,vec!["kill-session".into(),"-t".into(),target]).await?;
     if !output.success {return Err(failure("lifecycle_kill"));}
@@ -171,7 +171,7 @@ pub async fn wait_absent(procs:&dyn ProcessView,pid:i64,birth:f64,alive:&str)->R
 
 pub async fn kill_pane(io:&dyn TerminalIo,binding:&TerminalBinding,expected:&ProcessRecipe,procs:&dyn ProcessView)->Result<(),RuntimeError> {
     let current=pane(io,binding).await?;
-    if current.dead || current.copy || procs.recipe(expected.pid).map_err(|_|failure("lifecycle_process_read"))?!=*expected {return Err(failure("lifecycle_process_changed"));}
+    if current.dead || current.copy || !procs.recipe(expected.pid).map_err(|_|failure("lifecycle_process_read"))?.same_process(expected) {return Err(failure("lifecycle_process_changed"));}
     let output=mux(io,binding,vec!["kill-pane".into(),"-t".into(),binding.pane.clone()]).await?;
     if !output.success {return Err(failure("lifecycle_kill"));}
     wait_absent(procs,expected.pid,expected.birth,"lifecycle_kill").await
@@ -389,7 +389,7 @@ mod tests {
                 let call=self.calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
                 if call==2 {return Err(std::io::ErrorKind::PermissionDenied.into());}
                 let alive=call<4;
-                Ok(crate::list::procs::ProcessRecipe {pid,birth:if alive {7.0} else {8.0},executable:"claude".into(),cwd:"/".into(),argv:vec![],environ:vec![],cgroup:None})
+                Ok(crate::list::procs::ProcessRecipe {pid,birth:if alive {7.0} else {12.0},executable:"claude".into(),cwd:"/".into(),argv:vec![],environ:vec![],cgroup:None})
             }
         }
         let line=|| CommandOutput {success:true,stdout:b"session\t%2\t1000\t10\t0\t0\t0".to_vec()};
@@ -411,7 +411,7 @@ mod tests {
         }
         // Rust lê o nascimento em f64; o psutil do Python, em inteiro: sub-microssegundo de diferença.
         assert_eq!(process_absent(&Procs(1792762169.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(false));
-        assert_eq!(process_absent(&Procs(1792762170.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(true),"outro processo no mesmo pid");
+        assert_eq!(process_absent(&Procs(1792762174.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(true),"outro processo no mesmo pid");
     }
     #[tokio::test]
     async fn missing_capture_is_not_definitive_death() {

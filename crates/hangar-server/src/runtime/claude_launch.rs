@@ -95,7 +95,7 @@ const MOVED_MISS_CAP: usize = 512;
 
 #[derive(Clone, Copy)]
 struct MissedScan {
-    at: Instant,
+    at: Duration,
     base_mtime: Option<SystemTime>,
 }
 
@@ -120,7 +120,7 @@ impl MovedMissCache {
         &self,
         base: &Path,
         file: &str,
-        now: Instant,
+        now: Duration,
         ttl: Duration,
         base_mtime: Option<SystemTime>,
         scan: impl FnOnce() -> std::io::Result<Option<PathBuf>>,
@@ -129,7 +129,7 @@ impl MovedMissCache {
         {
             let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(miss) = map.get(&key)
-                && now.saturating_duration_since(miss.at) < ttl
+                && now.saturating_sub(miss.at) < ttl
                 && miss.base_mtime == base_mtime
             {
                 return Ok(None);
@@ -140,7 +140,7 @@ impl MovedMissCache {
             Ok(None) => {
                 let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
                 if map.len() >= self.cap && !map.contains_key(&key) {
-                    map.retain(|_, v| now.saturating_duration_since(v.at) < ttl);
+                    map.retain(|_, v| now.saturating_sub(v.at) < ttl);
                     if map.len() >= self.cap
                         && let Some(oldest) = map.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone())
                     {
@@ -158,11 +158,12 @@ impl MovedMissCache {
     }
 }
 
+static MOVED_MISS_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 static MOVED_MISS_CACHE: LazyLock<MovedMissCache> = LazyLock::new(|| MovedMissCache::new(MOVED_MISS_CAP));
 
 pub(crate) fn moved_transcript(base: &Path, file: &str) -> std::io::Result<Option<PathBuf>> {
     let base_mtime = std::fs::metadata(base).ok().and_then(|m| m.modified().ok());
-    MOVED_MISS_CACHE.get_or_scan(base, file, Instant::now(), MOVED_MISS_TTL, base_mtime, || {
+    MOVED_MISS_CACHE.get_or_scan(base, file, MOVED_MISS_EPOCH.elapsed(), MOVED_MISS_TTL, base_mtime, || {
         scan_moved_transcript(base, file)
     })
 }
@@ -308,6 +309,8 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     let proxy = ctx.bridge.and_then(|bridge| hangar_jev_aux_usage::ProxyAccess::new(bridge.port, &bridge.secret));
     env.extend(crate::session_open::claude::jev_pairs(spec.jev, ctx.runtime_config, proxy.as_ref()));
     if hooks { env.insert("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS".into(), "1".into()); }
+    // Ativa `system/session_state_changed` (idle/running) para fechamento autoritativo de turno no motor.
+    env.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
     Ok(Launch { program, env })
 }
 
@@ -488,6 +491,7 @@ mod tests {
         env.remove("CP_AUTH_TOKEN");
         // Matriz, item 1: `CP_PROVIDER` em toda sessão.
         env.insert("CP_PROVIDER".into(), "claude".into());
+        env.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
         env
     }
 
@@ -695,13 +699,14 @@ mod tests {
         let stale = dir.path().join("-older-worktree").join(format!("{sid}.jsonl"));
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, "").unwrap();
-        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_086_400);
+        let day_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(&original).unwrap().set_modified(at).unwrap();
         std::fs::File::options().write(true).open(&stale).unwrap().set_modified(day_ago).unwrap();
         assert_eq!(transcript_in(dir.path(), "/home/user", sid), original, "a cópia parada perde para a gravada por último");
         let tied = dir.path().join("-p-worktree").join(format!("{sid}.jsonl"));
         std::fs::create_dir_all(tied.parent().unwrap()).unwrap();
         std::fs::write(&tied, "").unwrap();
-        let at = std::time::SystemTime::now();
         for path in [&original, &tied] { std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap(); }
         assert_eq!(transcript_in(dir.path(), "/home/user", sid), tied, "no empate o caminho decide");
         let fresh = "00000000-0000-0000-0000-000000000000";
@@ -713,7 +718,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let cache = MovedMissCache::new(2);
         let base = Path::new("/tmp/fake-projects");
-        let t0 = Instant::now();
+        let t0 = Duration::from_secs(100);
         let ttl = Duration::from_secs(15);
         let m1 = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
         let m2 = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(200));
@@ -747,5 +752,15 @@ mod tests {
             Ok(Some(PathBuf::from("/tmp/fake-projects/p/err.jsonl")))
         }).unwrap(), Some(PathBuf::from("/tmp/fake-projects/p/err.jsonl")));
         assert_eq!(scans.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn headless_launch_enables_session_state_events_and_keeps_other_env() {
+        let case = case("create_claude_headless_then_launch");
+        let launch = launch_of(&case, &json!({}));
+        assert_eq!(launch.env.get("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS").map(String::as_str), Some("1"));
+        assert_eq!(launch.env.get("CP_PROVIDER").map(String::as_str), Some("claude"));
+        assert_eq!(launch.env.get("CP_SESSION_KEY").map(String::as_str), Some(case.key.as_str()));
+        assert!(!launch.env.contains_key("CP_AUTH_TOKEN"));
     }
 }

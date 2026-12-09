@@ -224,6 +224,26 @@ pub fn steer_terminal_done(promoted: bool, confirm: &Result<Value, RuntimeError>
 /// O `/compact` do Codex é controle do motor (`thread/compact/start`), não texto, com e sem terminal.
 pub fn is_codex_compact(provider: &str, text: &str) -> bool { provider == "codex" && text.split_whitespace().next() == Some("/compact") }
 
+/// `/reload-plugins` sem argumentos no Claude sem terminal tenta `control_request: reload_plugins` ao vivo (~50 ms);
+/// ocupado ou sem suporte na CLI cai de volta no envio comum.
+pub fn is_claude_reload_plugins(provider: &str, terminal: bool, text: &str) -> bool {
+    provider == "claude" && !terminal && text.trim() == "/reload-plugins"
+}
+
+async fn try_claude_reload_plugins(target: &WriteTarget) -> Option<(StatusCode, Value)> {
+    let command = RuntimeCommand {
+        operation_id: random_hex(16),
+        kind: OperationKind::ReloadPlugins,
+        payload: json!({"from_slash": true}),
+    };
+    let Ok(reply) = target.handle.command(command).await else { return None };
+    if reply.disposition != Disposition::Accepted { return None; }
+    Some((
+        StatusCode::OK,
+        json!({"ok": true, "delivered": true, "native": true, "consumed": true, "reloaded": true}),
+    ))
+}
+
 pub fn is_codex_clear(provider: &str, text: &str) -> bool { provider == "codex" && text.split_whitespace().next() == Some("/clear") }
 
 /// Emoji cortado no ditado ou na colagem chega como `\ud83d` solto, que o serde recusa: vira U+FFFD e a
@@ -649,6 +669,13 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let sent = super::codex::slash_sent(&ctx.target, &text).await;
         let mut result = super::codex::slash_answer(&sent);
         if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
+        return answer(&ctx, result);
+    }
+    if is_claude_reload_plugins(&ctx.target.provider, ctx.target.terminal, &text)
+        && let Some(mut result) = try_claude_reload_plugins(&ctx.target).await
+    {
+        if wants_conversation { result.1["conversation"] = json!(false); }
+        crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
         return answer(&ctx, result);
     }
     let (steer, note, expected_turn) = if let Some((task, message)) = task.filter(|_| !text.trim_start().starts_with('/')) {
@@ -1658,5 +1685,14 @@ mod broadcast_tests {
         let (empty_sent, empty_diary) = classify(&params("oi", false), &reply(json!({})));
         assert_eq!(input_answer(&empty_sent, false).0, StatusCode::BAD_REQUEST);
         assert_eq!(empty_diary.as_ref().map(|(event, _)| *event), Some("runtime.send_failed"));
+    }
+
+    #[test]
+    fn claude_reload_plugins_only_matches_headless_slash_without_args() {
+        assert!(is_claude_reload_plugins("claude", false, "/reload-plugins"));
+        assert!(is_claude_reload_plugins("claude", false, "  /reload-plugins  "));
+        assert!(!is_claude_reload_plugins("claude", false, "/reload-plugins --force"));
+        assert!(!is_claude_reload_plugins("claude", true, "/reload-plugins"));
+        assert!(!is_claude_reload_plugins("codex", false, "/reload-plugins"));
     }
 }

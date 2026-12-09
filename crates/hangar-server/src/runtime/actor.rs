@@ -1112,9 +1112,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
             if pending.cancelled || pending.timed_out { continue; }
             // Vale também para o Codex recém-adotado pela troca, até ela concluir.
             let queue_held = engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade).is_some_and(|registry|registry.queue_held(&target.name));
-            // Orientar e "Enviar agora" entrariam no turno do agente: com a fila retida, recusam antes de reivindicar.
+            // Orientar, "Enviar agora" e `reload_plugins` atuariam no processo de origem: com a fila retida, recusam antes.
             // A guarda da rota não basta, a retenção pode nascer entre ela e aqui.
-            if queue_held && matches!(pending.command.kind,OperationKind::SteerQueue | OperationKind::Steer) {
+            if queue_held && matches!(pending.command.kind,OperationKind::SteerQueue | OperationKind::Steer | OperationKind::ReloadPlugins) {
                 effects.push_back(Effect::Reply { operation_id:id,disposition:Disposition::Rejected,
                     payload:json!({"error":"a sessão está trocando de agente","code":"session_transfer_busy"}) });
                 continue;
@@ -1238,9 +1238,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 effects.push_back(Effect::Reply { operation_id:id,disposition:Disposition::Deferred,payload:json!({}) });
                 continue;
             }
-            // Compactar também abre trabalho no app-server: recusa como o motor recusa com a sessão ocupada.
-            if turn_hold.is_some() && pending.command.kind == OperationKind::Compact {
-                fail_root(&mut roots,&id,RuntimeError::new(TURN_HOLD_BUSY,"A sessão está no meio de uma troca (modo, conta ou reabertura); tente compactar quando terminar."));
+            // Compactar e recarregar plugins também abrem trabalho no processo: recusam sob troca em curso.
+            if turn_hold.is_some() && matches!(pending.command.kind, OperationKind::Compact | OperationKind::ReloadPlugins) {
+                fail_root(&mut roots,&id,RuntimeError::new(TURN_HOLD_BUSY,"A sessão está no meio de uma troca (modo, conta ou reabertura); tente novamente quando terminar."));
                 continue;
             }
             let message = matches!(pending.command.kind,OperationKind::Input | OperationKind::Steer);

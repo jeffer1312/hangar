@@ -60,15 +60,9 @@ fn judge(ours:bool,now:Option<f64>,recorded:Option<f64>) -> CanoLife {
     match (now,recorded) {
         (_,None) => CanoLife::Unproven,
         (None,_) => CanoLife::Unreadable,
-        (Some(now),Some(recorded)) if same_birth(now,recorded) => CanoLife::Same,
+        (Some(now),Some(recorded)) if crate::terminal_facts::same_birth(now,recorded) => CanoLife::Same,
         _ => CanoLife::Gone,
     }
-}
-
-/// No Linux o nascimento sai do `btime`, relido agora e guardado na abertura: relógio ajustado (NTP)
-/// depois da subida os separa um pouco. Windows e macOS leem o nascimento direto do processo.
-fn same_birth(now:f64,recorded:f64) -> bool {
-    if cfg!(any(windows,target_os = "macos")) { now == recorded } else { (now - recorded).abs() < 1.5 }
 }
 
 /// Uma tentativa ao cano do Claude: a vida dele antes de conectar.
@@ -158,6 +152,13 @@ mod tests {
         let shifted = if cfg!(any(windows,target_os = "macos")) { 1000.0 } else { 1001.2 };
         assert_eq!(judge(true,Some(shifted),Some(1000.0)),CanoLife::Same);
         assert_eq!(judge(true,Some(1010.0),Some(1000.0)),CanoLife::Gone,"outro processo no mesmo pid");
+        assert!(!crate::terminal_facts::same_birth(1000.0, f64::NAN));
+        if cfg!(target_os = "linux") {
+            assert!(crate::terminal_facts::same_birth(1000.0, 1001.4));
+            assert!(crate::terminal_facts::same_birth(1000.0, 998.6));
+            assert!(!crate::terminal_facts::same_birth(1000.0, 1001.5));
+            assert!(!crate::terminal_facts::same_birth(1000.0, 998.5));
+        }
     }
 
     #[test]
