@@ -550,6 +550,7 @@ export const CLIENT_CODE_LABEL: Record<string, string> = {
   conexao: "a conexão falhou",
   sincronia: "a conversa saiu de sincronia",
   par_attach: "não deu para ligar ao par",
+  page: "o aviso de página nova na conversa chegou ilegível",
   other: "um código que o painel ainda não conhece",
   http_2xx: "o servidor respondeu com sucesso, mas fora do esperado (2xx)",
   http_3xx: "o servidor mandou para outro endereço (3xx)",

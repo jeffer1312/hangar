@@ -30,3 +30,5 @@ ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+# Relógio parado nos testes do resumo guardado.
+tokio = { version = "1", features = ["test-util"] }

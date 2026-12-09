@@ -10,6 +10,7 @@ import { fieldsOf, recordKey, recordMarkdown, SAMPLE_TIME, sparkNote, sparkSlots
 import { ACTIVE_HOURS, afterText, happened, headline, originOf, splitActive, stateRows, stepText, type Origin, type StateRow } from "@/lib/failure";
 import { ago, compact, dayMonth, fmt, fullDay, when } from "@/lib/format";
 import { section } from "@/lib/sections";
+import { versionSpan } from "@/lib/versions";
 import type { FailureRecord, LogLine, Summary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -415,7 +416,7 @@ export function Log({ data }: { data: Summary }) {
                         <span><b className="font-medium text-foreground tabular">{fmt.format(l.count)}</b> {l.count === 1 ? "vez" : "vezes"}</span>
                         <span><b className="font-medium text-foreground tabular">{l.machines}</b> {l.machines === 1 ? "máquina" : "máquinas"}</span>
                         <span>de {dayMonth(l.first_day)} a {dayMonth(l.last_day)}</span>
-                        <span className="font-mono">{(l.versions ?? []).join(", ")}</span>
+                        <span className="font-mono">{versionSpan(l.versions ?? [])}</span>
                       </div>
                     </li>
                   ))}
