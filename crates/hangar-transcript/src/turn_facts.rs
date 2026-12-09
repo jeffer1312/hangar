@@ -1,0 +1,543 @@
+//! O que um turno do agente deixou no transcript, para a telemetria por resposta: modelo, esforço, modo rápido,
+//! permissão, plano, desfecho, subagente e tokens. Sai o valor cru do agente; quem conta fecha cada um numa lista.
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::Path;
+
+use serde_json::Value;
+
+use crate::Provider;
+
+/// Começo do arquivo lido como contexto: Kimi, Pi e Codex gravam modelo, esforço e permissão na abertura.
+const HEAD: u64 = 256 * 1024;
+/// Trecho antes do turno: o pedido da pessoa (permissão do Claude) e o contexto do turno do Codex vêm antes do sinal.
+const BACK: u64 = 1024 * 1024;
+/// A leitura roda a cada resposta: turno maior que isto fica sem fatos.
+const MAX_TURN: u64 = 64 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TurnOutcome {
+    Completed,
+    Failed,
+    Interrupted,
+    #[default]
+    Unknown,
+}
+
+/// Soma do turno por tipo; `None` quando o agente não informa aquele tipo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TurnTokens {
+    pub input: Option<u64>,
+    pub cache_read: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub output: Option<u64>,
+    pub reasoning: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnFacts {
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub tier: Option<String>,
+    pub permission: Option<String>,
+    pub plan: Option<bool>,
+    pub outcome: TurnOutcome,
+    pub subagents: bool,
+    pub tokens: TurnTokens,
+}
+
+/// Lê o turno que começou no byte `start` do transcript `path` e foi até o fim do arquivo.
+///
+/// # Errors
+/// Arquivo ilegível, provedor sem leitor, `start` além do fim (arquivo trocado) ou turno acima de `MAX_TURN`.
+pub fn read_turn(provider: Provider, path: &Path, start: u64) -> io::Result<TurnFacts> {
+    if provider == Provider::Orq {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, "turn_facts_provider"));
+    }
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    if start > len || len - start > MAX_TURN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "turn_facts_range"));
+    }
+    let back = start.saturating_sub(BACK);
+    let mut acc = Acc { provider: Some(provider), whole_prefix: back == 0, ..Acc::default() };
+    if back > 0 {
+        feed(&mut file, 0, HEAD.min(back), false, false, &mut acc)?;
+    }
+    feed(&mut file, back, start, back > 0, false, &mut acc)?;
+    feed(&mut file, start, len, false, true, &mut acc)?;
+    Ok(acc.finish())
+}
+
+/// `skip_first`: o trecho começa no meio de uma linha. A linha cortada no fim não vira JSON e fica de fora.
+fn feed(file: &mut File, from: u64, to: u64, skip_first: bool, turn: bool, acc: &mut Acc) -> io::Result<()> {
+    if to <= from { return Ok(()); }
+    file.seek(SeekFrom::Start(from))?;
+    let mut reader = BufReader::new((&mut *file).take(to - from));
+    let mut line = Vec::new();
+    let mut first = true;
+    loop {
+        line.clear();
+        if reader.read_until(b'\n', &mut line)? == 0 { return Ok(()); }
+        if std::mem::take(&mut first) && skip_first { continue; }
+        if let Ok(value) = serde_json::from_slice::<Value>(&line) && value.is_object() {
+            acc.line(&value, turn);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Usage { input: u64, cache_read: u64, cache_write: u64, output: u64, reasoning: Option<u64> }
+
+#[derive(Default)]
+struct Acc {
+    provider: Option<Provider>,
+    facts: TurnFacts,
+    /// Claude grava o mesmo uso em várias linhas da mesma mensagem; o Codex, o total de cada turno dele.
+    by_message: HashMap<String, Usage>,
+    /// Uso sem identidade: somado linha a linha.
+    summed: Option<Usage>,
+    /// Contagem por chamada do Codex: só vale sem o total do turno, que a repete.
+    codex_counts: Option<Usage>,
+    has_cache_write: bool,
+    /// O Codex repete o `token_count` sem uso novo; só conta quando o total da sessão muda.
+    codex_total: Option<Value>,
+    /// Tudo antes do turno foi lido: estado inicial presumido só vale assim.
+    whole_prefix: bool,
+    kimi_main: bool,
+}
+
+impl Acc {
+    fn line(&mut self, value: &Value, turn: bool) {
+        match self.provider {
+            Some(Provider::Claude | Provider::ClaudeHeadless) => self.claude(value, turn),
+            Some(Provider::Codex) => self.codex(value, turn),
+            Some(Provider::Kimi) => self.kimi(value, turn),
+            Some(Provider::Pi | Provider::Omp) => self.pi(value, turn),
+            Some(Provider::Antigravity) => self.antigravity(value, turn),
+            Some(Provider::Orq) | None => {}
+        }
+    }
+
+    fn set_model(&mut self, model: Option<&str>) {
+        if let Some(model) = model.map(str::trim).filter(|m| !m.is_empty() && *m != "<synthetic>") {
+            self.facts.model = Some(model.to_owned());
+        }
+    }
+
+    fn set_effort(&mut self, effort: Option<&str>) {
+        if let Some(effort) = effort.map(str::trim).filter(|e| !e.is_empty()) { self.facts.effort = Some(effort.to_owned()); }
+    }
+
+    fn add(&mut self, usage: Usage) {
+        let sum = self.summed.get_or_insert_with(Usage::default);
+        sum.input += usage.input;
+        sum.cache_read += usage.cache_read;
+        sum.cache_write += usage.cache_write;
+        sum.output += usage.output;
+        if let Some(reasoning) = usage.reasoning { *sum.reasoning.get_or_insert(0) += reasoning; }
+    }
+
+    fn claude(&mut self, value: &Value, turn: bool) {
+        if value["isSidechain"] == true { return; }
+        match value["type"].as_str() {
+            Some("user") => {
+                if let Some(mode) = value["permissionMode"].as_str() {
+                    self.facts.permission = Some(mode.to_owned());
+                    self.facts.plan = Some(mode == "plan");
+                }
+                if turn && claude_interrupted(&value["message"]["content"]) { self.facts.outcome = TurnOutcome::Interrupted; }
+            }
+            Some("assistant") => {
+                if turn && value["isApiErrorMessage"] == true {
+                    self.facts.outcome = TurnOutcome::Failed;
+                    return;
+                }
+                let message = &value["message"];
+                if message["model"].as_str().is_none_or(|m| m == "<synthetic>") { return; }
+                self.set_model(message["model"].as_str());
+                self.set_effort(value["effort"].as_str());
+                if !turn { return; }
+                let blocks = message["content"].as_array().into_iter().flatten();
+                if blocks.filter(|b| b["type"] == "tool_use").any(|b| matches!(b["name"].as_str(), Some("Agent" | "Task"))) {
+                    self.facts.subagents = true;
+                }
+                let usage = &message["usage"];
+                if let Some(speed) = usage["speed"].as_str() { self.facts.tier = Some(speed.to_owned()); }
+                if usage.is_object() {
+                    let key = message["id"].as_str().or_else(|| value["requestId"].as_str()).unwrap_or_default().to_owned();
+                    self.has_cache_write = true;
+                    let usage = Usage {
+                        input: number(&usage["input_tokens"]),
+                        cache_read: number(&usage["cache_read_input_tokens"]),
+                        cache_write: number(&usage["cache_creation_input_tokens"]),
+                        output: number(&usage["output_tokens"]),
+                        reasoning: usage["output_tokens_details"]["thinking_tokens"].as_u64(),
+                    };
+                    if key.is_empty() { self.add(usage); } else { self.by_message.insert(key, usage); }
+                }
+                self.facts.outcome = if message["stop_reason"] == "tool_use" { TurnOutcome::Unknown } else { TurnOutcome::Completed };
+            }
+            Some("system") if turn && value["subtype"] == "turn_duration" && self.facts.outcome == TurnOutcome::Unknown => {
+                self.facts.outcome = TurnOutcome::Completed;
+            }
+            _ => {}
+        }
+    }
+
+    fn codex(&mut self, value: &Value, turn: bool) {
+        let payload = &value["payload"];
+        match value["type"].as_str() {
+            Some("turn_context") => {
+                self.set_model(payload["model"].as_str());
+                self.set_effort(payload["effort"].as_str());
+                if let Some(sandbox) = payload["sandbox_policy"]["type"].as_str() { self.facts.permission = Some(sandbox.to_owned()); }
+                if let Some(mode) = payload["collaboration_mode"]["mode"].as_str() { self.facts.plan = Some(mode == "plan"); }
+            }
+            Some("event_msg") => match payload["type"].as_str() {
+                Some("thread_settings_applied") => {
+                    let settings = &payload["thread_settings"];
+                    self.set_model(settings["model"].as_str());
+                    self.set_effort(settings["reasoning_effort"].as_str());
+                    if let Some(tier) = settings["service_tier"].as_str() { self.facts.tier = Some(tier.to_owned()); }
+                    if let Some(mode) = settings["collaboration_mode"]["mode"].as_str() { self.facts.plan = Some(mode == "plan"); }
+                }
+                Some("token_count") => {
+                    let total = &payload["info"]["total_token_usage"];
+                    let repeated = !total.is_null() && self.codex_total.as_ref() == Some(total);
+                    if !total.is_null() { self.codex_total = Some(total.clone()); }
+                    if !turn || repeated { return; }
+                    if let Some(last) = payload["info"]["last_token_usage"].as_object() {
+                        let usage = codex_usage(last);
+                        self.has_cache_write |= last.contains_key("cache_write_input_tokens");
+                        let counts = self.codex_counts.get_or_insert_with(Usage::default);
+                        counts.input += usage.input;
+                        counts.cache_read += usage.cache_read;
+                        counts.cache_write += usage.cache_write;
+                        counts.output += usage.output;
+                        if let Some(reasoning) = usage.reasoning { *counts.reasoning.get_or_insert(0) += reasoning; }
+                    }
+                }
+                Some("task_complete") if turn => {
+                    self.facts.outcome = if payload["error"].is_null() { TurnOutcome::Completed } else { TurnOutcome::Failed };
+                }
+                Some("turn_aborted") if turn => self.facts.outcome = TurnOutcome::Interrupted,
+                Some("item_completed") if turn && matches!(payload["item"]["type"].as_str(), Some("SubAgentActivity" | "CollabAgentToolCall")) => {
+                    self.facts.subagents = true;
+                }
+                _ => {}
+            },
+            Some("response_item") if turn && payload["type"] == "function_call" && payload["name"] == "spawn_agent" => {
+                self.facts.subagents = true;
+            }
+            Some("token_usage_record") if turn => {
+                if let Some(usage) = payload["turn_token_usage"].as_object() {
+                    self.has_cache_write |= usage.contains_key("cache_write_input_tokens");
+                    let key = payload["turn_id"].as_str().unwrap_or_default().to_owned();
+                    self.by_message.insert(key, codex_usage(usage));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn kimi(&mut self, value: &Value, turn: bool) {
+        if value["agentId"].as_str().is_some_and(|agent| agent != "main") { return; }
+        // O Kimi começa em manual; uma escolha grava `permission.set_mode`, que pode ter ficado fora do trecho lido.
+        if !std::mem::replace(&mut self.kimi_main, true) && self.whole_prefix { self.facts.permission = Some("manual".to_owned()); }
+        match value["type"].as_str() {
+            Some("permission.set_mode") => self.facts.permission = value["mode"].as_str().map(str::to_owned),
+            Some("profile.bind" | "config.update") => {
+                self.set_model(value["modelAlias"].as_str());
+                if value.get("thinkingEffort").is_some() { self.facts.effort = value["thinkingEffort"].as_str().filter(|e| !e.is_empty()).map(str::to_owned); }
+                if let Some(profile) = value["profileName"].as_str() { self.facts.plan = Some(profile == "plan"); }
+            }
+            Some("usage.record") if turn => {
+                self.set_model(value["model"].as_str());
+                let usage = &value["usage"];
+                self.has_cache_write = true;
+                self.add(Usage { input: number(&usage["inputOther"]), cache_read: number(&usage["inputCacheRead"]),
+                    cache_write: number(&usage["inputCacheCreation"]), output: number(&usage["output"]), reasoning: None });
+            }
+            Some("turn.ended") if turn => {
+                self.facts.outcome = match value["reason"].as_str() {
+                    Some("completed") => TurnOutcome::Completed,
+                    Some("failed") => TurnOutcome::Failed,
+                    Some("cancelled") => TurnOutcome::Interrupted,
+                    _ => TurnOutcome::Unknown,
+                };
+            }
+            Some("tool.call") if turn && kimi_subagent(value) => self.facts.subagents = true,
+            Some("context.append_loop_event") if turn && value["event"]["type"] == "tool.call" && kimi_subagent(&value["event"]) => {
+                self.facts.subagents = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn pi(&mut self, value: &Value, turn: bool) {
+        match value["type"].as_str() {
+            Some("model_change") => {
+                let model = value["model"].as_str().or_else(|| value["modelId"].as_str());
+                self.set_model(model);
+            }
+            Some("thinking_level_change") => self.set_effort(value["thinkingLevel"].as_str()),
+            Some("mode_change") => self.facts.plan = value["mode"].as_str().map(|mode| mode == "plan"),
+            Some("message") if value["message"]["role"] == "assistant" => {
+                let message = &value["message"];
+                self.set_model(message["model"].as_str());
+                if !turn { return; }
+                let blocks = message["content"].as_array().into_iter().flatten();
+                if blocks.filter(|b| b["type"] == "toolCall").any(|b| matches!(b["name"].as_str(), Some("subagent" | "task" | "Task"))) {
+                    self.facts.subagents = true;
+                }
+                let usage = &message["usage"];
+                if usage.is_object() {
+                    self.has_cache_write = true;
+                    let reasoning = usage["reasoning"].as_u64().or_else(|| usage["reasoningTokens"].as_u64());
+                    self.add(Usage { input: number(&usage["input"]), cache_read: number(&usage["cacheRead"]),
+                        cache_write: number(&usage["cacheWrite"]), output: number(&usage["output"]), reasoning });
+                }
+                self.facts.outcome = match message["stopReason"].as_str() {
+                    Some("stop" | "length") => TurnOutcome::Completed,
+                    Some("error") => TurnOutcome::Failed,
+                    Some("aborted") => TurnOutcome::Interrupted,
+                    _ => TurnOutcome::Unknown,
+                };
+            }
+            _ => {}
+        }
+    }
+
+    fn antigravity(&mut self, value: &Value, turn: bool) {
+        match value["type"].as_str() {
+            Some("PLANNER_RESPONSE") => {
+                self.set_model(value["model"].as_str());
+                if !turn { return; }
+                if value["tool_calls"].as_array().into_iter().flatten().any(|call| call["name"] == "invoke_subagent") {
+                    self.facts.subagents = true;
+                }
+                if ["input_tokens", "cache_read_tokens", "output_tokens"].iter().any(|key| value[*key].is_number()) {
+                    self.add(Usage { input: number(&value["input_tokens"]), cache_read: number(&value["cache_read_tokens"]),
+                        output: number(&value["output_tokens"]), ..Usage::default() });
+                }
+                self.facts.outcome = match value["status"].as_str() {
+                    Some("DONE") => TurnOutcome::Completed,
+                    Some("ERROR") => TurnOutcome::Failed,
+                    _ => TurnOutcome::Unknown,
+                };
+            }
+            Some("ERROR_MESSAGE") if turn => self.facts.outcome = TurnOutcome::Failed,
+            _ => {}
+        }
+    }
+
+    fn finish(mut self) -> TurnFacts {
+        let messages = std::mem::take(&mut self.by_message);
+        if let Some(counts) = self.codex_counts.take().filter(|_| messages.is_empty()) { self.add(counts); }
+        for usage in messages.into_values() { self.add(usage); }
+        if let Some(sum) = self.summed.take() {
+            self.facts.tokens = TurnTokens {
+                input: Some(sum.input),
+                cache_read: Some(sum.cache_read),
+                cache_write: self.has_cache_write.then_some(sum.cache_write),
+                output: Some(sum.output),
+                reasoning: sum.reasoning,
+            };
+        }
+        // O agy grava o esforço no fim do id do modelo (`gemini-4-neon-high`).
+        if self.provider == Some(Provider::Antigravity) && self.facts.effort.is_none() {
+            self.facts.effort = self.facts.model.as_deref().and_then(|model| model.rsplit('-').next())
+                .filter(|suffix| ["low", "medium", "high", "xhigh"].contains(suffix)).map(str::to_owned);
+        }
+        self.facts
+    }
+}
+
+fn number(value: &Value) -> u64 { value.as_u64().unwrap_or(0) }
+
+/// O `input_tokens` do Codex já inclui o cache lido; a entrada fica só com a parte nova, como nos outros agentes.
+fn codex_usage(usage: &serde_json::Map<String, Value>) -> Usage {
+    let field = |key: &str| usage.get(key).map_or(0, number);
+    let cache_read = field("cached_input_tokens");
+    Usage { input: field("input_tokens").saturating_sub(cache_read), cache_read, cache_write: field("cache_write_input_tokens"),
+        output: field("output_tokens"), reasoning: usage.get("reasoning_output_tokens").and_then(Value::as_u64) }
+}
+
+fn kimi_subagent(call: &Value) -> bool { matches!(call["name"].as_str(), Some("Agent" | "AgentSwarm")) }
+
+fn claude_interrupted(content: &Value) -> bool {
+    const MARK: &str = "[Request interrupted by user";
+    match content {
+        Value::String(text) => text.starts_with(MARK),
+        Value::Array(blocks) => blocks.iter().any(|b| b["text"].as_str().is_some_and(|t| t.starts_with(MARK))),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Write;
+
+    /// Grava `before` e `during` e lê o turno a partir do fim de `before`.
+    fn turn(provider: Provider, before: &[Value], during: &[Value]) -> TurnFacts {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let mut file = File::create(&path).unwrap();
+        for line in before { writeln!(file, "{line}").unwrap(); }
+        let start = file.metadata().unwrap().len();
+        for line in during { writeln!(file, "{line}").unwrap(); }
+        drop(file);
+        read_turn(provider, &path, start).unwrap()
+    }
+
+    fn claude_reply(id: &str, model: &str, usage: Value, stop: &str) -> Value {
+        json!({"type": "assistant", "effort": "high", "message": {"id": id, "model": model, "stop_reason": stop, "usage": usage,
+            "content": [{"type": "text", "text": "ok"}]}})
+    }
+
+    #[test]
+    fn claude_turn_sums_each_message_once_and_takes_the_mode_of_the_prompt_before_it() {
+        let usage = json!({"input_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 50, "output_tokens": 7,
+            "speed": "fast", "output_tokens_details": {"thinking_tokens": 3}});
+        let before = [json!({"type": "user", "permissionMode": "plan", "message": {"content": "faz"}})];
+        let during = [
+            claude_reply("m1", "claude-opus-5-5", usage.clone(), "tool_use"),
+            claude_reply("m1", "claude-opus-5-5", usage.clone(), "tool_use"),
+            json!({"type": "assistant", "message": {"id": "m2", "model": "claude-opus-5-5", "stop_reason": "tool_use", "usage": usage,
+                "content": [{"type": "tool_use", "name": "Agent"}]}}),
+            claude_reply("m3", "claude-sonnet-5-5", json!({"input_tokens": 1, "output_tokens": 1}), "end_turn"),
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 9}),
+        ];
+        let facts = turn(Provider::Claude, &before, &during);
+        assert_eq!(facts.model.as_deref(), Some("claude-sonnet-5-5"), "troca de modelo no meio vale a última");
+        assert_eq!((facts.permission.as_deref(), facts.plan), (Some("plan"), Some(true)));
+        assert_eq!((facts.effort.as_deref(), facts.tier.as_deref()), (Some("high"), Some("fast")));
+        assert_eq!(facts.outcome, TurnOutcome::Completed);
+        assert!(facts.subagents);
+        assert_eq!(facts.tokens, TurnTokens { input: Some(21), cache_read: Some(2000), cache_write: Some(100), output: Some(15), reasoning: Some(6) });
+    }
+
+    #[test]
+    fn claude_turn_before_the_start_is_context_only() {
+        let before = [claude_reply("old", "claude-opus-5-5", json!({"input_tokens": 999, "output_tokens": 999}), "end_turn")];
+        let during = [json!({"type": "user", "message": {"content": [{"type": "text", "text": "[Request interrupted by user]"}]}})];
+        let facts = turn(Provider::ClaudeHeadless, &before, &during);
+        assert_eq!(facts.outcome, TurnOutcome::Interrupted);
+        assert_eq!(facts.model.as_deref(), Some("claude-opus-5-5"), "sem resposta no turno, o modelo vem de antes");
+        assert_eq!(facts.tokens, TurnTokens::default(), "sem uso no turno não há número, nem zero");
+    }
+
+    #[test]
+    fn claude_api_error_fails_the_turn_and_synthetic_lines_have_no_model() {
+        let during = [
+            json!({"type": "assistant", "isApiErrorMessage": true, "message": {"model": "<synthetic>", "content": []}}),
+        ];
+        let facts = turn(Provider::Claude, &[], &during);
+        assert_eq!(facts.outcome, TurnOutcome::Failed);
+        assert_eq!(facts.model, None);
+    }
+
+    #[test]
+    fn codex_turn_reads_context_before_the_start_and_the_turn_total() {
+        let before = [
+            json!({"type": "event_msg", "payload": {"type": "thread_settings_applied", "thread_settings": {"service_tier": "priority"}}}),
+            json!({"type": "turn_context", "payload": {"model": "gpt-6.2-sol", "effort": "xhigh", "sandbox_policy": {"type": "danger-full-access"},
+                "collaboration_mode": {"mode": "plan"}}}),
+        ];
+        let total = |input: u64| json!({"input_tokens": input, "cached_input_tokens": 80, "cache_write_input_tokens": 5, "output_tokens": 30,
+            "reasoning_output_tokens": 12});
+        let during = [
+            json!({"type": "response_item", "payload": {"type": "function_call", "name": "spawn_agent"}}),
+            json!({"type": "token_usage_record", "payload": {"turn_id": "t1", "turn_token_usage": total(90)}}),
+            json!({"type": "token_usage_record", "payload": {"turn_id": "t1", "turn_token_usage": total(100)}}),
+            json!({"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}),
+        ];
+        let facts = turn(Provider::Codex, &before, &during);
+        assert_eq!(facts.model.as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!((facts.effort.as_deref(), facts.tier.as_deref()), (Some("xhigh"), Some("priority")));
+        assert_eq!((facts.permission.as_deref(), facts.plan), (Some("danger-full-access"), Some(true)));
+        assert_eq!(facts.outcome, TurnOutcome::Interrupted);
+        assert!(facts.subagents);
+        assert_eq!(facts.tokens, TurnTokens { input: Some(20), cache_read: Some(80), cache_write: Some(5), output: Some(30), reasoning: Some(12) });
+    }
+
+    #[test]
+    fn codex_failed_turn_without_usage_records_sums_the_counts() {
+        let count = |total: u64| json!({"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"total_tokens": total},
+            "last_token_usage": {"input_tokens": 50, "cached_input_tokens": 40, "output_tokens": 2, "reasoning_output_tokens": 1}}}});
+        let during = [count(10), count(10), count(20),
+            json!({"type": "event_msg", "payload": {"type": "task_complete", "error": {"message": "x"}}})];
+        let facts = turn(Provider::Codex, &[], &during);
+        assert_eq!(facts.outcome, TurnOutcome::Failed);
+        assert_eq!(facts.tokens, TurnTokens { input: Some(20), cache_read: Some(80), cache_write: None, output: Some(4), reasoning: Some(2) },
+            "token_count repetido não soma de novo");
+        let record = json!({"type": "token_usage_record", "payload": {"turn_id": "t1", "turn_token_usage": {"input_tokens": 1,
+            "output_tokens": 1}}});
+        let both = turn(Provider::Codex, &[count(5)], &[count(5), count(30), record]);
+        assert_eq!(both.tokens.output, Some(1), "o total do turno vence as contagens, sem somar as duas");
+    }
+
+    #[test]
+    fn kimi_turn_starts_manual_and_skips_subagents() {
+        let before = [json!({"type": "profile.bind", "modelAlias": "kimi-code/k3", "thinkingEffort": "max"})];
+        let usage = json!({"inputOther": 5, "inputCacheRead": 100, "inputCacheCreation": 3, "output": 9});
+        let during = [
+            json!({"type": "usage.record", "model": "kimi-code/k3", "usage": usage.clone()}),
+            json!({"type": "usage.record", "agentId": "sub-1", "model": "kimi-code/k3", "usage": usage}),
+            json!({"type": "context.append_loop_event", "event": {"type": "tool.call", "name": "Agent"}}),
+            json!({"type": "turn.ended", "reason": "failed"}),
+        ];
+        let facts = turn(Provider::Kimi, &before, &during);
+        assert_eq!((facts.model.as_deref(), facts.effort.as_deref()), (Some("kimi-code/k3"), Some("max")));
+        assert_eq!(facts.permission.as_deref(), Some("manual"));
+        assert_eq!(facts.outcome, TurnOutcome::Failed);
+        assert!(facts.subagents);
+        assert_eq!(facts.tokens, TurnTokens { input: Some(5), cache_read: Some(100), cache_write: Some(3), output: Some(9), reasoning: None });
+    }
+
+    #[test]
+    fn kimi_long_session_does_not_presume_manual() {
+        let pad = json!({"type": "context.append_message", "pad": "a".repeat(1024)});
+        let mut before: Vec<Value> = std::iter::repeat_n(pad.clone(), 300).collect();
+        before.push(json!({"type": "permission.set_mode", "mode": "yolo"}));
+        before.extend(std::iter::repeat_n(pad, 1200));
+        let facts = turn(Provider::Kimi, &before, &[json!({"type": "turn.ended", "reason": "completed"})]);
+        assert_eq!(facts.permission, None, "a escolha ficou antes do trecho lido: sai unavailable, não manual");
+    }
+
+    #[test]
+    fn pi_turn_ends_by_the_stop_reason_of_the_last_reply() {
+        let before = [json!({"type": "thinking_level_change", "thinkingLevel": "medium"}), json!({"type": "mode_change", "mode": "plan"})];
+        let reply = |stop: &str| json!({"type": "message", "message": {"role": "assistant", "model": "gpt-5.6-luna", "stopReason": stop,
+            "usage": {"input": 4, "output": 2, "cacheRead": 10, "cacheWrite": 1, "reasoningTokens": 1},
+            "content": [{"type": "toolCall", "name": "task"}]}});
+        let facts = turn(Provider::Omp, &before, &[reply("toolUse"), reply("aborted")]);
+        assert_eq!((facts.effort.as_deref(), facts.plan), (Some("medium"), Some(true)));
+        assert_eq!(facts.outcome, TurnOutcome::Interrupted);
+        assert!(facts.subagents);
+        assert_eq!(facts.tokens, TurnTokens { input: Some(8), cache_read: Some(20), cache_write: Some(2), output: Some(4), reasoning: Some(2) });
+    }
+
+    #[test]
+    fn antigravity_effort_comes_from_the_model_id_and_cache_write_is_unavailable() {
+        let during = [json!({"type": "PLANNER_RESPONSE", "model": "gemini-4-neon-high", "status": "DONE", "input_tokens": 3,
+            "cache_read_tokens": 7, "output_tokens": 2, "tool_calls": [{"name": "invoke_subagent"}]})];
+        let facts = turn(Provider::Antigravity, &[], &during);
+        assert_eq!((facts.model.as_deref(), facts.effort.as_deref()), (Some("gemini-4-neon-high"), Some("high")));
+        assert_eq!(facts.outcome, TurnOutcome::Completed);
+        assert!(facts.subagents);
+        assert_eq!(facts.tokens, TurnTokens { input: Some(3), cache_read: Some(7), cache_write: None, output: Some(2), reasoning: None });
+    }
+
+    #[test]
+    fn start_past_the_end_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        std::fs::write(&path, b"{}\n").unwrap();
+        assert!(read_turn(Provider::Claude, &path, 10).is_err(), "arquivo trocado no meio do turno");
+    }
+}

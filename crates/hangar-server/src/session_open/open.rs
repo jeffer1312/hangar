@@ -608,9 +608,8 @@ fn wire_session(spec: &SessionSpec) -> (hangar_telemetry::events::Provider, hang
 /// Modelo e esforço do spec nas listas fechadas; motor sai `engine`, nunca o nome dele.
 pub(crate) fn telemetry_profile(spec: &SessionSpec) -> hangar_telemetry::speed::Profile {
     use hangar_telemetry::events::{Code, EFFORTS, model};
-    let (provider, _) = wire_session(spec);
     let engine = matches!(spec.account, Account::Engine { .. });
-    hangar_telemetry::speed::Profile { model: model(provider, spec.model.as_deref().unwrap_or("default"), engine),
+    hangar_telemetry::speed::Profile { model: model(spec.model.as_deref().unwrap_or("default"), engine),
         effort: Code::known(spec.effort.as_deref().unwrap_or("default"), EFFORTS) }
 }
 
@@ -649,7 +648,7 @@ pub(crate) fn count_open_failed(telemetry: Option<&hangar_telemetry::Telemetry>,
 /// Provedor, superfície e modelo do spec, para o registro da abertura que falhou: a sessão não existe para o retrato.
 pub(crate) fn failure_ctx(spec: &SessionSpec) -> Vec<(&'static str, String)> {
     let (provider, surface) = wire_session(spec);
-    let model = hangar_telemetry::events::model(provider, spec.model.as_deref().unwrap_or("default"), matches!(spec.account, Account::Engine { .. }));
+    let model = hangar_telemetry::events::model(spec.model.as_deref().unwrap_or("default"), matches!(spec.account, Account::Engine { .. }));
     vec![("provider", provider.as_str().to_owned()), ("surface", surface.as_str().to_owned()), ("model", model.as_str().to_owned())]
 }
 

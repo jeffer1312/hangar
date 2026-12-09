@@ -43,6 +43,7 @@ named_enum!(Event {
     AppVisibleMinutes => "app_visible_minutes",
     MessageSent => "message_sent",
     TurnFinished => "turn_finished",
+    TurnTokens => "turn_tokens",
     SessionOpened => "session_opened",
     FeatureUsed => "feature_used",
     McpTool => "mcp_tool",
@@ -332,41 +333,144 @@ pub fn audio_band(duration: Option<std::time::Duration>) -> Code {
     Code::fixed(match secs { 0..5 => "lt5s", 5..15 => "lt15s", 15..30 => "lt30s", 30..60 => "lt1m", 60..120 => "lt2m", _ => "ge2m" })
 }
 
-// ponytail: lista curta, sem id completo de modelo; id novo cai em `other` até entrar aqui.
-const CLAUDE_MODELS: &[&str] = &["default", "best", "opus", "opusplan", "sonnet", "haiku", "fable"];
-const CODEX_MODELS: &[&str] = &[
-    "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+/// Catálogo de modelos, por família e versão; id fora dele sai pela família, e família desconhecida sai `other`.
+/// `default`: a sessão não escolheu modelo; `unavailable`: a resposta não disse qual usou.
+pub const MODELS: &[&str] = &[
+    "default", "best", "opusplan", "opus", "sonnet", "haiku", "fable",
+    "opus-4", "opus-4-1", "opus-4-5", "opus-4-6", "opus-4-7", "opus-5", "opus-5-1", "opus-5-5",
+    "sonnet-4", "sonnet-4-5", "sonnet-4-6", "sonnet-5", "sonnet-5-5", "haiku-4-5", "haiku-5", "haiku-5-5",
+    "fable-5", "fable-5-1", "fable-5-2",
+    "gpt", "gpt-oss", "gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna",
+    "gpt-6.1-sol", "gpt-6.1-astra", "gpt-6.1-luna", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.2-luna",
+    "kimi", "kimi-k3", "kimi-for-coding",
+    "gemini", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-4-carbon", "gemini-3.8-flash",
+    "gemini-pro-orchestrator", "gemini-flash-worker",
+    "deepseek", "qwen", "glm", "engine", "unavailable", "other",
 ];
-const KIMI_MODELS: &[&str] = &["kimi-k3"];
-const ANTIGRAVITY_MODELS: &[&str] = &["gemini-4-neon", "gemini-3.8-flash"];
+const CLAUDE_FAMILIES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
+const AGY_EFFORT_SUFFIXES: &[&str] = &["-minimal", "-low", "-medium", "-high", "-xhigh", "-max"];
 
-/// Modelo da sessão. Motor de `engines.json` sai só `engine`: o nome dele é escolha da pessoa. Id completo
-/// (`claude-opus-5-5`, `opus[1m]`, `gpt-7-sol`, `gemini-4-neon-high`) sai pela família da lista.
-pub fn model(provider: Provider, value: &str, engine: bool) -> Code {
+/// Modelo pelo catálogo `MODELS`, igual para todo agente: o Pi e o omp rodam modelos de qualquer provedor, e o
+/// Antigravity roda Claude. Motor de `engines.json` sai só `engine`: o nome dele é escolha da pessoa. O prefixo do
+/// provedor (`kimi-code/k3`), a janela (`opus[1m]`), a data e o esforço do fim (`gemini-4-neon-high`) caem.
+pub fn model(value: &str, engine: bool) -> Code {
     if engine {
         return Code::ENGINE;
     }
-    let list = match provider {
-        Provider::Claude => CLAUDE_MODELS,
-        Provider::Codex => CODEX_MODELS,
-        Provider::Kimi => KIMI_MODELS,
-        Provider::Antigravity => ANTIGRAVITY_MODELS,
-        Provider::Pi | Provider::Omp | Provider::Other => &[],
+    let lower = value.trim().to_ascii_lowercase();
+    let id = lower.rsplit('/').next().unwrap_or_default();
+    let id = id.split_once('[').map_or(id, |(base, _)| base);
+    if id.is_empty() {
+        return Code::fixed("default");
+    }
+    let listed = Code::known(id, MODELS);
+    if listed != Code::OTHER {
+        return listed;
+    }
+    let known = |candidate: &str| Some(Code::known(candidate, MODELS)).filter(|code| *code != Code::OTHER);
+    let parts: Vec<&str> = id.split(|c: char| !c.is_ascii_alphanumeric() && c != '.').filter(|p| !p.is_empty()).collect();
+    // Versão curta (`5`, `5.5`); a data do fim (`20250805`) não é versão.
+    let version = |part: &str| part.len() <= 4 && part.bytes().all(|b| b.is_ascii_digit() || b == b'.') && part.bytes().any(|b| b.is_ascii_digit());
+    if let Some(at) = parts.iter().position(|p| CLAUDE_FAMILIES.contains(p)) {
+        let family = parts[at];
+        let numbers: Vec<&str> = parts[at + 1..].iter().take_while(|p| version(p)).take(2).copied().collect();
+        return (1..=numbers.len()).rev().find_map(|n| known(&format!("{family}-{}", numbers[..n].join("-"))))
+            .unwrap_or_else(|| Code::known(family, MODELS));
+    }
+    if let Some(rest) = id.strip_prefix("gpt-") {
+        if rest.starts_with("oss") { return Code::fixed("gpt-oss"); }
+        let mut pieces = rest.split('-');
+        let number = pieces.next().unwrap_or_default();
+        let variant = pieces.next().unwrap_or_default();
+        return known(&format!("gpt-{number}-{variant}")).or_else(|| known(&format!("gpt-{number}"))).unwrap_or(Code::fixed("gpt"));
+    }
+    if id.starts_with("kimi-for-coding") {
+        return Code::fixed("kimi-for-coding");
+    }
+    let kimi = id.strip_prefix("kimi-").unwrap_or(id);
+    if let Some(rest) = kimi.strip_prefix('k') && rest.starts_with(|c: char| c.is_ascii_digit()) {
+        let number: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        return known(&format!("kimi-k{number}")).unwrap_or(Code::fixed("kimi"));
+    }
+    if id.starts_with("kimi") {
+        return Code::fixed("kimi");
+    }
+    if let Some(rest) = id.strip_prefix("gemini-") {
+        let rest = AGY_EFFORT_SUFFIXES.iter().find_map(|suffix| rest.strip_suffix(suffix)).unwrap_or(rest);
+        if rest.starts_with("pro-orchestrator") { return Code::fixed("gemini-pro-orchestrator"); }
+        if rest.starts_with("flash-worker") { return Code::fixed("gemini-flash-worker"); }
+        // O rodapé do terminal escreve `3-8` onde o id tem `3.8`.
+        let pieces: Vec<&str> = rest.split('-').collect();
+        let numbers: Vec<&str> = pieces.iter().take_while(|p| version(p)).copied().collect();
+        let variant = pieces.get(numbers.len()).copied().unwrap_or_default();
+        return known(&format!("gemini-{}-{variant}", numbers.join("."))).unwrap_or(Code::fixed("gemini"));
+    }
+    ["deepseek", "qwen", "glm"].into_iter().find(|family| id.starts_with(family)).map_or(Code::OTHER, Code::fixed)
+}
+
+/// O que a resposta não informou: tokens ausentes, permissão de agente sem modo, leitura que falhou.
+pub const UNAVAILABLE: Code = Code("unavailable");
+/// Esforço que a resposta usou, como cada agente grava (o `thinkingLevel` do Pi tem `off`); `default`: o do agente.
+pub const TURN_EFFORTS: &[&str] = &["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "off", "unavailable"];
+/// Modo rápido: o `speed` do Claude (`standard`, `fast`) e o nível de serviço do Codex (`default` sai `standard`).
+pub const TIERS: &[&str] = &["standard", "fast", "priority", "ultrafast", "flex", "unavailable"];
+/// Modo de permissão da resposta: os nomes do `session_opened` e o sandbox do Codex.
+pub const PERMISSIONS: &[&str] = &[
+    "default", "accept_edits", "plan", "bypass_permissions", "dont_ask", "auto", "manual", "yolo", "full_access",
+    "workspace_write", "read_only", "unavailable",
+];
+/// Duração da resposta além das faixas de tempo, que param em 30 s.
+pub const TURN_LENGTHS: &[&str] = &["lt30s", "lt1m", "lt2m", "lt5m", "lt10m", "lt30m", "lt1h", "ge1h"];
+pub const TOKEN_KINDS: &[&str] = &["input", "cache_read", "cache_write", "output", "reasoning"];
+pub const TOKEN_BANDS: &[&str] = &["0", "lt1k", "lt10k", "lt100k", "lt1m", "lt10m", "ge10m", "unavailable"];
+const FLAGS: &[&str] = &["true", "false", "unavailable"];
+
+dim_enum!(
+    /// Como a resposta acabou; `unavailable` quando o transcript não foi lido.
+    TurnOutcome { Completed => "completed", Failed => "failed", Interrupted => "interrupted", Unavailable => "unavailable" }
+);
+
+fn read_or_unavailable(value: Option<&str>, list: &[&'static str]) -> Code {
+    value.map_or(UNAVAILABLE, |value| Code::known(&value.trim().to_ascii_lowercase(), list))
+}
+
+pub fn turn_effort(value: Option<&str>) -> Code { read_or_unavailable(value, TURN_EFFORTS) }
+
+pub fn tier(value: Option<&str>) -> Code {
+    read_or_unavailable(value.map(|tier| if tier.eq_ignore_ascii_case("default") { "standard" } else { tier }), TIERS)
+}
+
+/// O modo cru de cada agente (`acceptEdits` do Claude, `danger-full-access` do Codex, `yolo` do Kimi) no nome do fio.
+pub fn permission(value: Option<&str>) -> Code {
+    let Some(value) = value else { return UNAVAILABLE };
+    let name = match value {
+        "acceptEdits" => "accept_edits",
+        "bypassPermissions" => "bypass_permissions",
+        "dontAsk" => "dont_ask",
+        "danger-full-access" => "full_access",
+        "workspace-write" => "workspace_write",
+        "read-only" => "read_only",
+        other => other,
     };
-    let exact = Code::known(value, list);
-    if exact != Code::OTHER {
-        return exact;
-    }
-    match provider {
-        Provider::Claude => ["opus", "sonnet", "haiku", "fable"].into_iter()
-            .find(|family| value.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == *family))
-            .map_or(Code::OTHER, Code::fixed),
-        Provider::Codex if value.starts_with("gpt-") => Code::fixed("gpt"),
-        Provider::Kimi | Provider::Antigravity => list.iter().copied()
-            .find(|known| value.strip_prefix(known).is_some_and(|rest| rest.starts_with('-')))
-            .map_or(Code::OTHER, Code::fixed),
-        _ => Code::OTHER,
-    }
+    Code::known(name, PERMISSIONS)
+}
+
+pub fn flag(value: Option<bool>) -> Code { Code::known(value.map_or("unavailable", |on| if on { "true" } else { "false" }), FLAGS) }
+
+pub fn turn_length(took: std::time::Duration) -> Code {
+    Code::fixed(match took.as_secs() {
+        0..30 => "lt30s", 30..60 => "lt1m", 60..120 => "lt2m", 120..300 => "lt5m", 300..600 => "lt10m", 600..1800 => "lt30m",
+        1800..3600 => "lt1h", _ => "ge1h",
+    })
+}
+
+/// Tokens de um tipo na resposta; ausente é `unavailable`, nunca zero.
+pub fn token_band(value: Option<u64>) -> Code {
+    let Some(n) = value else { return UNAVAILABLE };
+    Code::fixed(match n {
+        0 => "0", 1..1_000 => "lt1k", 1_000..10_000 => "lt10k", 10_000..100_000 => "lt100k", 100_000..1_000_000 => "lt1m",
+        1_000_000..10_000_000 => "lt10m", _ => "ge10m",
+    })
 }
 
 const ON_OFF: &[&str] = &["on", "off"];
@@ -726,7 +830,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("load", Kind::List(LOAD_BANDS)), ("cpu", Kind::List(CPU_PCT_BANDS)),
     ("sessions", Kind::List(COUNT_BANDS)), ("working", Kind::List(COUNT_BANDS)),
     ("provider", Kind::List(&["claude", "codex", "pi", "omp", "kimi", "antigravity", "other"])),
-    ("surface", Kind::List(&["terminal", "headless"])), ("model", Kind::List(ALL_MODELS)),
+    ("surface", Kind::List(&["terminal", "headless"])), ("model", Kind::List(MODELS)),
     ("age", Kind::List(AGE_BANDS)), ("state", Kind::List(STATES)), ("cli", Kind::Number),
     ("client", Kind::List(&["ios", "android", "pwa", "native", "server", "other"])), ("client_version", Kind::Number),
     // O `native-N` do Expo sem o prefixo: o binário que recebeu a atualização pelo ar.
@@ -742,12 +846,6 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
     ("psmux_mismatch", Kind::List(PSMUX_MISMATCHES)),
     ("browser_verb", Kind::List(BROWSER_VERBS)),
-];
-
-const ALL_MODELS: &[&str] = &[
-    "default", "best", "opus", "opusplan", "sonnet", "haiku", "fable",
-    "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-    "kimi-k3", "gemini-4-neon", "gemini-3.8-flash", "gpt", "engine", "other",
 ];
 
 /// O valor que sai para `key` numa das tabelas: `None` para chave desconhecida (fica fora), `other` para
@@ -1180,31 +1278,82 @@ mod tests {
 
     #[test]
     fn engine_never_leaves_its_name() {
-        assert_eq!(model(Provider::Claude, "meu-motor", true), Code::ENGINE);
-        assert_eq!(model(Provider::Claude, "opus", true), Code::ENGINE);
-        assert_eq!(model(Provider::Claude, "opus", false).as_str(), "opus");
-        assert_eq!(model(Provider::Claude, "meu-motor", false), Code::OTHER);
-        assert_eq!(model(Provider::Pi, "anthropic/claude-x", false), Code::OTHER);
+        assert_eq!(model("meu-motor", true), Code::ENGINE);
+        assert_eq!(model("opus", true), Code::ENGINE);
+        assert_eq!(model("opus", false).as_str(), "opus");
+        assert_eq!(model("meu-motor", false), Code::OTHER);
+        assert_eq!(model("anthropic/claude-x", false), Code::OTHER);
     }
 
     #[test]
-    fn model_ids_fall_into_their_family() {
-        let name = |provider, value| model(provider, value, false).as_str();
-        assert_eq!(name(Provider::Claude, "claude-opus-5-5"), "opus");
-        assert_eq!(name(Provider::Claude, "opus[1m]"), "opus");
-        assert_eq!(name(Provider::Claude, "claude-3-5-haiku-20241022"), "haiku");
-        assert_eq!(name(Provider::Claude, "claude-fable-5-2"), "fable");
-        assert_eq!(name(Provider::Claude, "opusplan"), "opusplan");
-        assert_eq!(name(Provider::Codex, "gpt-6.1-sol"), "gpt-6.1-sol");
-        assert_eq!(name(Provider::Codex, "gpt-7-sol"), "gpt");
-        assert_eq!(name(Provider::Antigravity, "gemini-4-neon-high"), "gemini-4-neon");
-        assert_eq!(name(Provider::Antigravity, "gemini-4-neonx"), "other");
-        assert_eq!(name(Provider::Kimi, "kimi-k3-turbo"), "kimi-k3");
-        for value in ["claude-opus-5-5", "gpt-7-sol", "gemini-4-neon-high"] {
-            for provider in Provider::ALL {
-                assert!(ALL_MODELS.contains(&model(*provider, value, false).as_str()), "{value}");
-            }
+    fn model_ids_keep_family_and_version_from_the_catalog() {
+        let name = |value| model(value, false).as_str();
+        assert_eq!(name("claude-opus-5-5"), "opus-5-5");
+        assert_eq!(name("claude-opus-5-5-20261001"), "opus-5-5", "a data não é versão");
+        assert_eq!(name("opus[1m]"), "opus");
+        assert_eq!(name("claude-sonnet-5-5[1m]"), "sonnet-5-5");
+        assert_eq!(name("claude-3-5-haiku-20241022"), "haiku");
+        assert_eq!(name("claude-fable-5-2"), "fable-5-2");
+        assert_eq!(name("claude-opus-9-9"), "opus", "versão nova sai pela família");
+        assert_eq!(name("opusplan"), "opusplan");
+        assert_eq!(name("gpt-6.1-sol"), "gpt-6.1-sol");
+        assert_eq!(name("gpt-6.2-astra"), "gpt-6.2-astra");
+        assert_eq!(name("openai-codex/gpt-5.6-luna"), "gpt-5.6-luna", "o omp grava provedor/modelo");
+        assert_eq!(name("gpt-7-sol"), "gpt");
+        assert_eq!(name("gpt-oss-120b-medium"), "gpt-oss");
+        assert_eq!(name("gemini-4-neon-high"), "gemini-4-neon");
+        assert_eq!(name("gemini-3-8-flash-low"), "gemini-3.8-flash", "rodapé do terminal do agy");
+        assert_eq!(name("gemini-4-hydrogen-xhigh"), "gemini-4-hydrogen");
+        assert_eq!(name("gemini-pro-orchestrator-neon"), "gemini-pro-orchestrator");
+        assert_eq!(name("gemini-flash-worker-agy"), "gemini-flash-worker");
+        assert_eq!(name("gemini-4-neonx"), "gemini");
+        assert_eq!(name("kimi-code/k3"), "kimi-k3");
+        assert_eq!(name("apikey/k3-256k"), "kimi-k3");
+        assert_eq!(name("moonshotai/kimi-k3-free"), "kimi-k3");
+        assert_eq!(name("kimi-code/kimi-for-coding-highspeed"), "kimi-for-coding");
+        assert_eq!(name("deepseek-v4-flash"), "deepseek");
+        assert_eq!(name("Orchestrator (Neon)"), "other", "rótulo de tela não é id");
+    }
+
+    /// Causa do `model=other` de toda sessão Codex e Antigravity: sem modelo escolhido o spec é nulo, e `default`
+    /// só existia na lista do Claude.
+    #[test]
+    fn session_without_a_chosen_model_is_default_for_every_agent() {
+        assert_eq!(model("default", false).as_str(), "default");
+        assert_eq!(model("", false).as_str(), "default");
+        assert_eq!(model("  ", false).as_str(), "default");
+    }
+
+    #[test]
+    fn every_model_value_is_in_the_catalog() {
+        for value in ["claude-opus-5-5", "gpt-7-sol", "gemini-4-neon-high", "k3", "qwen3.8-max", "x/y", "Bad Label"] {
+            assert!(MODELS.contains(&model(value, false).as_str()), "{value}");
         }
+    }
+
+    #[test]
+    fn turn_values_close_each_raw_name_and_absence_is_unavailable() {
+        assert_eq!(permission(Some("acceptEdits")).as_str(), "accept_edits");
+        assert_eq!(permission(Some("danger-full-access")).as_str(), "full_access");
+        assert_eq!(permission(Some("yolo")).as_str(), "yolo");
+        assert_eq!(permission(Some("modo-novo")), Code::OTHER);
+        assert_eq!(permission(None), UNAVAILABLE);
+        assert_eq!(tier(Some("default")).as_str(), "standard");
+        assert_eq!(tier(Some("fast")).as_str(), "fast");
+        assert_eq!(tier(None), UNAVAILABLE);
+        assert_eq!(turn_effort(Some("XHigh")).as_str(), "xhigh");
+        assert_eq!(turn_effort(None), UNAVAILABLE);
+        assert_eq!(turn_effort(Some("default")).as_str(), "default", "sessão sem esforço escolhido não vira other");
+        assert_eq!(flag(Some(true)).as_str(), "true");
+        assert_eq!(flag(None), UNAVAILABLE);
+        assert_eq!(token_band(None), UNAVAILABLE, "ausente nunca vira zero");
+        assert_eq!(token_band(Some(0)).as_str(), "0");
+        assert_eq!(token_band(Some(999)).as_str(), "lt1k");
+        assert_eq!(token_band(Some(1_000)).as_str(), "lt10k");
+        assert_eq!(token_band(Some(10_000_000)).as_str(), "ge10m");
+        assert_eq!(turn_length(std::time::Duration::from_secs(29)).as_str(), "lt30s");
+        assert_eq!(turn_length(std::time::Duration::from_secs(300)).as_str(), "lt10m");
+        assert_eq!(turn_length(std::time::Duration::from_secs(7200)).as_str(), "ge1h");
     }
 
     #[test]
@@ -1230,7 +1379,8 @@ mod tests {
         names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS, VOICE_ENDS, MOBILE_SCREENS, PSMUX_MISMATCHES, BROWSER_VERBS].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
-        names.extend([CLAUDE_MODELS, CODEX_MODELS, KIMI_MODELS, ANTIGRAVITY_MODELS].concat());
+        names.extend([MODELS, TURN_EFFORTS, TIERS, PERMISSIONS, TURN_LENGTHS, TOKEN_KINDS, TOKEN_BANDS, FLAGS].concat());
+        names.extend(TurnOutcome::ALL.iter().map(|v| v.as_str()));
         for (setting, values) in SETTINGS {
             names.push(setting);
             names.extend(values.iter().copied());
