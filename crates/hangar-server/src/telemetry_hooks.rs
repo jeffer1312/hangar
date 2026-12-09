@@ -83,14 +83,103 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
-        let Some((started, ended)) = clock.on(&event) else { continue };
+        let counting = telemetry.collection().is_some();
+        let Some(turn) = clock.on(&event, || if counting { transcript_len(&list, &event.sid) } else { None }) else { continue };
+        let end = if counting { transcript_len(&list, &event.sid) } else { None };
         let Some(period) = telemetry.collection() else { continue };
-        let Some((name, provider)) = session_of_conversation(&list, &event.sid) else { continue };
+        let Some(mut row) = session_of_conversation(&list, &event.sid) else { continue };
+        // A lista ainda não conhecia a conversa nova no começo do turno: o arquivo nascido nele é todo do turno.
+        let offset = turn.offset.or_else(|| row.jsonl.as_deref().filter(|_| counting).and_then(|jsonl| born_after(jsonl, turn.started)));
         let life = epoch_now() - uptime().as_secs_f64();
-        if !turn_counts(started, ended, epoch_now(), period.since.timestamp() as f64, life) || !speed_knows(&name) { continue; }
-        let Ok(took) = Duration::try_from_secs_f64(ended - started) else { continue };
-        telemetry.duration(Event::TurnFinished, crate::telemetry_ctx::with_pressure(Dims::new().with("provider", provider)), took);
+        if !turn_counts(turn.started, turn.ended, epoch_now(), period.since.timestamp() as f64, life) || !speed_knows(&row.name) { continue; }
+        let Ok(took) = Duration::try_from_secs_f64(turn.ended - turn.started) else { continue };
+        let epoch = telemetry.consent_epoch();
+        // A carga é a do fim do turno, antes de a leitura do transcript somar a dela.
+        let pressure = crate::telemetry_ctx::with_pressure(Dims::new());
+        let telemetry = telemetry.clone();
+        // A leitura do transcript fica fora do laço: ele não pode atrasar os fins de turno seguintes.
+        tokio::spawn(async move {
+            // Várias sessões terminam juntas (volta da rede, orquestração): a leitura não pode tomar o disco da máquina.
+            static READS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+            let _permit = READS.acquire().await.ok();
+            // Sem o fim medido, a leitura poderia somar a mensagem seguinte da fila ao turno que acabou.
+            let facts = match (offset, end, row.jsonl.take(), row.transcript) {
+                // Arquivo ainda vazio ou inexistente: o agente não gravou nada neste turno, e não é falha.
+                (Some(_), Some(0), _, _) => None,
+                (Some(offset), Some(end), Some(path), Some(provider)) => match tokio::task::spawn_blocking(move ||
+                    hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset, Some(end))).await {
+                    Ok(Ok(facts)) => Some(facts),
+                    // Sem isto, a leitura quebrada sairia igual ao agente que não informa o campo.
+                    Ok(Err(e)) => { tracing::warn!(code = "telemetry_turn_facts_failed", kind = ?e.kind(), error = %e, "fatos do turno não lidos"); None }
+                    Err(_) => { tracing::warn!(code = "telemetry_turn_facts_panicked", "leitura dos fatos do turno caiu"); None }
+                },
+                _ => None,
+            };
+            let (dims, tokens) = turn_dims(pressure, &row, facts.as_ref(), took);
+            telemetry.duration_in(epoch, Event::TurnFinished, dims, took);
+            for dims in tokens { telemetry.count_in(epoch, Event::TurnTokens, dims, 1); }
+        });
     }
+}
+
+/// O transcript nasceu depois de `started` (hora de parede): o turno começa no byte zero. Sistema de arquivos sem
+/// data de criação fica sem resposta.
+fn born_after(jsonl: &str, started: f64) -> Option<u64> {
+    let born = std::fs::metadata(jsonl).ok()?.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    (born >= started - 1.0).then_some(0)
+}
+
+/// Onde o transcript da conversa termina agora: o turno que começa é o que vier depois.
+fn transcript_len(list: &ListBridge, sid: &str) -> Option<u64> {
+    let rows = list.last_rows()?;
+    let jsonl = rows.iter().filter_map(|row| row.jsonl.as_deref()).find(|jsonl| crate::locate::session_key(jsonl) == sid)?;
+    match std::fs::metadata(jsonl) {
+        Ok(meta) => Some(meta.len()),
+        // Conversa nova: o agente cria o arquivo na primeira resposta, e o turno começa do zero.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
+        Err(e) => { tracing::warn!(code = "telemetry_turn_offset_unread", kind = ?e.kind(), "início do turno não lido"); None }
+    }
+}
+
+/// A sessão do turno, pelo que a lista já sabe; o transcript diz o resto.
+struct TurnRow {
+    name: String,
+    provider: Provider,
+    surface: Surface,
+    engine: bool,
+    model: Option<String>,
+    effort: Option<String>,
+    tier: Option<String>,
+    jsonl: Option<String>,
+    transcript: Option<hangar_transcript::Provider>,
+}
+
+/// As dimensões do `turn_finished` e um `turn_tokens` por tipo. Sem transcript lido, cada campo que só ele diz sai
+/// `unavailable`; modelo, esforço e nível de serviço caem no que a lista mostra.
+fn turn_dims(base: Dims, row: &TurnRow, facts: Option<&hangar_transcript::turn_facts::TurnFacts>, took: Duration) -> (Dims, Vec<Dims>) {
+    use hangar_telemetry::events::{TurnOutcome, flag, model_read, permission, tier, token_band, turn_effort, turn_length};
+    use hangar_transcript::turn_facts::TurnOutcome as Read;
+    let model = model_read(facts.and_then(|f| f.model.as_deref()).or(row.model.as_deref()), row.engine);
+    let outcome = match facts.map(|f| f.outcome) {
+        Some(Read::Completed) => TurnOutcome::Completed,
+        Some(Read::Failed) => TurnOutcome::Failed,
+        Some(Read::Interrupted) => TurnOutcome::Interrupted,
+        Some(Read::Unknown) | None => TurnOutcome::Unavailable,
+    };
+    let dims = base.with("provider", row.provider).with("surface", row.surface).with("model", model)
+        .with("effort", turn_effort(facts.and_then(|f| f.effort.as_deref()).or(row.effort.as_deref())))
+        .with("tier", tier(facts.and_then(|f| f.tier.as_deref()).or(row.tier.as_deref())))
+        .with("permission", permission(facts.and_then(|f| f.permission.as_deref())))
+        .with("plan", flag(facts.and_then(|f| f.plan)))
+        .with("outcome", outcome)
+        .with("subagents", flag(facts.map(|f| f.subagents)))
+        .with("length", turn_length(took));
+    let t = facts.map(|f| f.tokens).unwrap_or_default();
+    let tokens = [("input", t.input), ("cache_read", t.cache_read), ("cache_write", t.cache_write), ("output", t.output), ("reasoning", t.reasoning)]
+        .into_iter()
+        .map(|(kind, n)| Dims::new().with("provider", row.provider).with("model", model).with("kind", Code::fixed(kind)).with("band", token_band(n)))
+        .collect();
+    (dims, tokens)
 }
 
 /// O turno só prova horário quando começou nesta vida e nesta coleta e terminou agora: a marca relida na subida
@@ -101,11 +190,15 @@ fn turn_counts(started: f64, ended: f64, now: f64, collection_since: f64, life_s
     started >= collection_since && started >= life_since && ended >= started && ended <= now + SKEW && ended >= now - LATE
 }
 
-/// Nome e provedor da conversa pela última lista boa, sem pedir rodada; fora dela, `None`.
-fn session_of_conversation(list: &ListBridge, sid: &str) -> Option<(String, Provider)> {
+/// A sessão da conversa pela última lista boa, sem pedir rodada; fora dela, `None`.
+fn session_of_conversation(list: &ListBridge, sid: &str) -> Option<TurnRow> {
     let rows = list.last_rows()?;
     let row = rows.iter().find(|row| row.jsonl.as_deref().is_some_and(|jsonl| crate::locate::session_key(jsonl) == sid))?;
-    Some((row.name.clone(), Provider::parse(&row.provider).unwrap_or(Provider::Other)))
+    let (provider, surface) = crate::session_write::input::wire_session(&row.provider, !row.headless);
+    Some(TurnRow { name: row.name.clone(), provider, surface, engine: row.engine.as_deref().is_some_and(|e| !e.is_empty()),
+        model: row.model.clone(), effort: row.effort.clone(), tier: row.codex_service_tier.clone(), jsonl: row.jsonl.clone(),
+        // O orquestrador não tem transcript de agente para ler.
+        transcript: hangar_transcript::Provider::parse(&row.provider).filter(|p| *p != hangar_transcript::Provider::Orq) })
 }
 
 /// O relógio e a época de consentimento em que ele começou: aceite novo zera o que ficou pendente.
@@ -233,20 +326,25 @@ pub(crate) fn speed_replied_seen(name: &str) {
     speed(|clock, now| clock.replied(name, since, now));
 }
 
-/// Início do turno de cada conversa: `working` abre, `idle` fecha e dá o começo e o fim (hora de parede).
+/// Um turno visto do começo ao fim (hora de parede) e onde o transcript estava quando ele começou.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Turn { started: f64, ended: f64, offset: Option<u64> }
+
+/// Início do turno de cada conversa: `working` abre, `idle` fecha e dá o começo e o fim.
 #[derive(Default)]
-struct TurnClock(HashMap<String, f64>);
+struct TurnClock(HashMap<String, (f64, Option<u64>)>);
 
 impl TurnClock {
-    fn on(&mut self, event: &TurnEvent) -> Option<(f64, f64)> {
+    /// `offset` só é lido no primeiro `working` do turno.
+    fn on(&mut self, event: &TurnEvent, offset: impl FnOnce() -> Option<u64>) -> Option<Turn> {
         match event.state.as_str() {
             "working" => {
                 // ponytail: conversa que morre trabalhando fica aqui; o teto limpa tudo de uma vez.
                 if self.0.len() >= 1024 { self.0.clear(); }
-                self.0.entry(event.sid.clone()).or_insert(event.ts);
+                self.0.entry(event.sid.clone()).or_insert_with(|| (event.ts, offset()));
                 None
             }
-            "idle" => self.0.remove(&event.sid).map(|started| (started, event.ts.max(started))),
+            "idle" => self.0.remove(&event.sid).map(|(started, offset)| Turn { started, ended: event.ts.max(started), offset }),
             _ => None,
         }
     }
@@ -942,12 +1040,48 @@ mod tests {
     fn telemetry_turn_lasts_from_working_to_idle() {
         let event = |sid: &str, state: &str, ts: f64| TurnEvent { sid: sid.into(), state: state.into(), ts };
         let mut clock = TurnClock::default();
-        assert_eq!(clock.on(&event("a", "idle", 1.0)), None, "fim sem começo não conta");
-        assert_eq!(clock.on(&event("a", "working", 10.0)), None);
-        assert_eq!(clock.on(&event("a", "awaiting_input", 11.0)), None);
-        assert_eq!(clock.on(&event("a", "working", 12.0)), None, "o mesmo turno segue do primeiro");
-        assert_eq!(clock.on(&event("a", "idle", 12.5)), Some((10.0, 12.5)));
-        assert_eq!(clock.on(&event("a", "idle", 13.0)), None, "um fim por turno");
+        assert_eq!(clock.on(&event("a", "idle", 1.0), || Some(1)), None, "fim sem começo não conta");
+        assert_eq!(clock.on(&event("a", "working", 10.0), || Some(100)), None);
+        assert_eq!(clock.on(&event("a", "awaiting_input", 11.0), || Some(150)), None);
+        assert_eq!(clock.on(&event("a", "working", 12.0), || Some(200)), None, "o mesmo turno segue do primeiro");
+        assert_eq!(clock.on(&event("a", "idle", 12.5), || None), Some(Turn { started: 10.0, ended: 12.5, offset: Some(100) }),
+            "o transcript conta de onde estava no primeiro working");
+        assert_eq!(clock.on(&event("a", "idle", 13.0), || None), None, "um fim por turno");
+    }
+
+    fn turn_row(engine: bool) -> TurnRow {
+        TurnRow { name: "s".into(), provider: Provider::Claude, surface: Surface::Terminal, engine, model: Some("opus".into()),
+            effort: Some("high".into()), tier: None, jsonl: None, transcript: None }
+    }
+
+    fn dim(dims: &Dims, key: &str) -> String { dims.clone().into_wire()[key].clone() }
+
+    #[test]
+    fn telemetry_turn_carries_what_the_answer_used() {
+        use hangar_transcript::turn_facts::{TurnFacts, TurnOutcome, TurnTokens};
+        let facts = TurnFacts { model: Some("claude-sonnet-5-5".into()), effort: Some("max".into()), tier: Some("fast".into()),
+            permission: Some("bypassPermissions".into()), plan: Some(false), outcome: TurnOutcome::Interrupted, subagents: true,
+            tokens: TurnTokens { input: Some(12), cache_read: Some(2_000_000), cache_write: None, output: Some(0), reasoning: None } };
+        let (dims, tokens) = turn_dims(Dims::new(), &turn_row(false), Some(&facts), Duration::from_secs(95));
+        let want = [("provider", "claude"), ("surface", "terminal"), ("model", "sonnet-5-5"), ("effort", "max"), ("tier", "fast"),
+            ("permission", "bypass_permissions"), ("plan", "false"), ("outcome", "interrupted"), ("subagents", "true"), ("length", "lt2m")];
+        for (key, value) in want { assert_eq!(dim(&dims, key), value, "{key}"); }
+        let bands: Vec<(String, String)> = tokens.iter().map(|d| (dim(d, "kind"), dim(d, "band"))).collect();
+        assert_eq!(bands, [("input", "lt1k"), ("cache_read", "lt10m"), ("cache_write", "unavailable"), ("output", "0"), ("reasoning", "unavailable")]
+            .map(|(k, b)| (k.to_owned(), b.to_owned())), "ausente sai unavailable, zero sai 0");
+        assert!(tokens.iter().all(|d| dim(d, "model") == "sonnet-5-5"));
+    }
+
+    #[test]
+    fn telemetry_turn_without_transcript_says_unavailable_and_engine_never_names_itself() {
+        let (dims, tokens) = turn_dims(Dims::new(), &turn_row(false), None, Duration::from_secs(5));
+        assert_eq!((dim(&dims, "model"), dim(&dims, "effort")), ("opus".to_owned(), "high".to_owned()), "a lista ainda diz modelo e esforço");
+        for key in ["tier", "permission", "plan", "outcome", "subagents"] { assert_eq!(dim(&dims, key), "unavailable", "{key}"); }
+        assert!(tokens.iter().all(|d| dim(d, "band") == "unavailable"));
+        let facts = hangar_transcript::turn_facts::TurnFacts { model: Some("claude-opus-5-5/gpt-6.2-sol".into()), ..Default::default() };
+        let (dims, tokens) = turn_dims(Dims::new(), &turn_row(true), Some(&facts), Duration::from_secs(5));
+        assert_eq!(dim(&dims, "model"), "engine");
+        assert!(tokens.iter().all(|d| dim(d, "model") == "engine"));
     }
 
     /// Causa do `turn_finished` sumido: o filtro da opção B descartava o contador porque o turno não provava

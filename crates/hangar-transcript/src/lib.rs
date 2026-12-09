@@ -12,6 +12,7 @@ pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent
 pub mod history;
 pub mod current_tool;
 pub mod effort;
+pub mod turn_facts;
 mod peer;
 pub mod interactions;
 pub use hangar_core::pycompat::py;
