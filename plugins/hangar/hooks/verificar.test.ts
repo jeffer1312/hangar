@@ -49,6 +49,28 @@ test("a faixa acima do prompt mostra o verificar-local em andamento e o /andamen
   expect(opened).toEqual(["hangar-andamento"]);
 });
 
+test("a faixa publica a rodada no hangar:tasks:v1, um passo por etapa", async ($, on) => {
+  const text = await band($, on, "100 plano abc123 linux=rust windows= vm=\n101 >> linux: rust…", true);
+  type No = { props?: { key?: string; display?: string }; children?: unknown[] };
+  const keys: string[] = [];
+  const walk = (n: unknown) => {
+    if (!n || typeof n !== "object") return;
+    const no = n as No;
+    if (no.props?.display === "none" && no.props.key?.startsWith("hangar:tasks:v1:")) keys.push(no.props.key);
+    for (const f of no.children ?? []) walk(f);
+  };
+  walk(JSON.parse(text));
+  expect(keys).toHaveLength(1);
+  const { lists } = JSON.parse(keys[0]!.slice("hangar:tasks:v1:".length));
+  expect(lists).toEqual([{
+    id: "verificar-abc123-4242",
+    title: "verificar abc123",
+    status: "in_progress",
+    note: "rodando · 30s",
+    steps: [{ id: "linux-rust", title: "linux/rust", status: "in_progress", description: "29s" }],
+  }]);
+});
+
 test("fim 0 com passo que nem começou é rodada interrompida, não ok", async ($, on) => {
   const text = await band($, on, "100 plano abc123 linux=rust windows= vm=\n101 fim 0", false);
   expect(text).toContain("interrompida");

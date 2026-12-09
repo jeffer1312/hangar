@@ -166,6 +166,35 @@ function stepLabel(s: VerificarStep, now: number): string {
   return s.name;
 }
 
+/** Marcador oculto do contrato de listas de passos: o app troca o bloco que o contém pelos cartões nativos. */
+const TASKS_PREFIX = "hangar:tasks:v1:";
+
+const STEP_STATUS: Record<VerificarStep["state"], string> = {
+  pendente: "pending",
+  rodando: "in_progress",
+  ok: "completed",
+  falhou: "failed",
+};
+
+/** Uma lista por rodada do verificar-local, com as etapas como passos; o terminal não muda. */
+function tasksContract(runs: readonly VerificarRun[], now: number): string {
+  const lists = runs.map((run) => {
+    const verdict = runVerdict(run);
+    const status = run.isAlive ? (run.isQueued ? "waiting" : "in_progress") : verdict.tone === "ok" ? "completed" : "error";
+    return {
+      id: `verificar-${run.id}`,
+      title: `verificar ${run.sha}`,
+      status,
+      note: run.isAlive ? `${verdict.text} · ${formatDuration(now - run.startedAt)}` : verdict.text,
+      steps: run.steps.map((s) => {
+        const time = stepLabel(s, now).slice(s.name.length).trim();
+        return { id: `${s.so}-${s.name}`, title: `${s.so}/${s.name}`, status: STEP_STATUS[s.state], ...(time ? { description: time } : {}) };
+      }),
+    };
+  });
+  return JSON.stringify({ lists });
+}
+
 let isBusy = false;
 
 async function tick($: EngineInterface) {
@@ -267,42 +296,48 @@ export function registerVerificar(on: On) {
     // A faixa é dividida com os outros mods: responder sem `next` os esconde.
     const below = await next(e).catch(() => null);
 
+    const rows = runs.map((run) => {
+      const verdict = runVerdict(run);
+      const byOs = ["linux", "windows"]
+        .map((so) => {
+          const steps = run.steps.filter((s) => s.so === so);
+          if (steps.length === 0) return "";
+          const done = steps.filter((s) => s.state === "ok").length;
+          const busy = steps.filter((s) => s.state === "rodando").map((s) => stepLabel(s, now));
+          const failed = steps.filter((s) => s.state === "falhou").map((s) => s.name);
+          return [
+            `${so} ${done}/${steps.length}`,
+            busy.length ? `rodando ${busy.join(", ")}` : "",
+            failed.length ? `✗ ${failed.join(", ")}` : "",
+          ]
+            .filter(Boolean)
+            .join(" ");
+        })
+        .filter(Boolean);
+      return (
+        <Box key={run.id}>
+          <Text>
+            verificar {run.sha}{" "}
+            <Text color={verdict.tone === "ok" ? "green" : verdict.tone === "bad" ? "red" : undefined} dimColor={verdict.tone === "dim"}>
+              {verdict.text}
+            </Text>
+            <Text dimColor>
+              {" · "}
+              {byOs.join(" · ")}
+              {run.isAlive ? ` · ${formatDuration(now - run.startedAt)}` : ""}
+            </Text>
+          </Text>
+        </Box>
+      );
+    });
+
+    // O `below` (os outros mods) fica fora do bloco com o marcador: o app troca o bloco inteiro pelos cartões.
     return (
       <Box flexDirection="column">
-        {runs.map((run) => {
-          const verdict = runVerdict(run);
-          const byOs = ["linux", "windows"]
-            .map((so) => {
-              const steps = run.steps.filter((s) => s.so === so);
-              if (steps.length === 0) return "";
-              const done = steps.filter((s) => s.state === "ok").length;
-              const busy = steps.filter((s) => s.state === "rodando").map((s) => stepLabel(s, now));
-              const failed = steps.filter((s) => s.state === "falhou").map((s) => s.name);
-              return [
-                `${so} ${done}/${steps.length}`,
-                busy.length ? `rodando ${busy.join(", ")}` : "",
-                failed.length ? `✗ ${failed.join(", ")}` : "",
-              ]
-                .filter(Boolean)
-                .join(" ");
-            })
-            .filter(Boolean);
-          return (
-            <Box key={run.id}>
-              <Text>
-                verificar {run.sha}{" "}
-                <Text color={verdict.tone === "ok" ? "green" : verdict.tone === "bad" ? "red" : undefined} dimColor={verdict.tone === "dim"}>
-                  {verdict.text}
-                </Text>
-                <Text dimColor>
-                  {" · "}
-                  {byOs.join(" · ")}
-                  {run.isAlive ? ` · ${formatDuration(now - run.startedAt)}` : ""}
-                </Text>
-              </Text>
-            </Box>
-          );
-        })}
+        <Box key="verificar" flexDirection="column">
+          <Box key={`${TASKS_PREFIX}${tasksContract(runs, now)}`} display="none" />
+          {rows}
+        </Box>
         {below}
       </Box>
     );
