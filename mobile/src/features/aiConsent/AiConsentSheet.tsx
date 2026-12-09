@@ -7,7 +7,8 @@ import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
 import { toast } from '../../ui/Toast';
 import { PRIVACY_URL } from '../config/privacy';
-import { answerAiConsent, currentAiConsentRequest, subscribeAiConsent, type AiConsentRequest } from './aiConsent';
+import { registrarDiag } from '@hangar/core';
+import { answerAiConsent, currentAiConsentRequest, registerAiConsentHost, subscribeAiConsent, type AiConsentRequest } from './aiConsent';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const ITEMS: [IconName, () => string][] = [
@@ -20,6 +21,9 @@ const declinePending = () => {
   if (pending) answerAiConsent(pending, false);
 };
 
+// Folha que não aparece nesse tempo não vai aparecer: o envio não fica esperando por ela.
+const PRESENT_TIMEOUT_MS = 15_000;
+
 /** Na raiz do app: quem abre é o `ensureAiConsent` do primeiro envio. Fechar pelo gesto é "Agora não". */
 export function AiConsentHost() {
   const request = useSyncExternalStore(subscribeAiConsent, currentAiConsentRequest);
@@ -27,24 +31,66 @@ export function AiConsentHost() {
   const [shown, setShown] = useState(false);
   // Nova montagem da folha: o `present` de um pedido que chega enquanto a anterior fecha é ignorado.
   const [round, setRound] = useState(0);
-  // Só o pedido que estava na tela é recusado ao fechar; o fechamento pelos botões já respondeu.
-  const presented = useRef<AiConsentRequest | null>(null);
-  useEffect(() => { if (request) setShown(true); }, [request]);
-  // Desmontada, ninguém responderia: o envio que espera segue como recusado.
-  useEffect(() => declinePending, []);
+  // O pedido para o qual esta folha abriu: fechar sem resposta, mesmo antes de aparecer, o recusa. Um pedido
+  // que chega durante a saída da anterior não toma o lugar dele; é a folha remontada que abre para o novo.
+  const opened = useRef<AiConsentRequest | null>(null);
+  const presentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearPresentTimer = () => {
+    if (presentTimer.current) clearTimeout(presentTimer.current);
+    presentTimer.current = null;
+  };
+  // A folha não apareceu: recusa o envio e sai da árvore, para o próximo pedido abrir numa folha nova.
+  const giveUp = () => {
+    clearPresentTimer();
+    opened.current = null;
+    declinePending();
+    setShown(false);
+  };
+  const openFor = (next: AiConsentRequest) => {
+    opened.current = next;
+    clearPresentTimer();
+    presentTimer.current = setTimeout(() => {
+      registrarDiag({ evento: 'ai_consent.present_timeout', nivel: 'aviso', codigo: 'ai_consent_present_timeout' });
+      giveUp();
+    }, PRESENT_TIMEOUT_MS);
+  };
+  useEffect(() => {
+    if (!request) return;
+    setShown(true);
+    if (!opened.current) openFor(request);
+  }, [request]);
+  // Desmontada, ninguém responderia: o portão recusa o envio que espera e os próximos voltam recusados na hora.
+  useEffect(() => {
+    const unregister = registerAiConsentHost();
+    return () => {
+      clearPresentTimer();
+      unregister();
+    };
+  }, []);
   if (!shown) return null;
   return <Sheet key={round} open={!!request} sizes={['auto', 'large']} scrollable
-    onDidPresent={() => { presented.current = currentAiConsentRequest(); }}
-    onPresentError={declinePending}
+    onDidPresent={clearPresentTimer}
+    onPresentError={giveUp}
     onDismiss={() => {
-      const closed = presented.current;
-      presented.current = null;
+      clearPresentTimer();
+      const closed = opened.current;
+      opened.current = null;
+      // Já respondido pelos botões, a recusa é ignorada.
       if (closed) answerAiConsent(closed, false);
-      if (currentAiConsentRequest()) setRound((n) => n + 1);
-      // Respondida e sem outro pedido, a folha sai da árvore: o aceite é uma vez por aparelho.
-      else setShown(false);
+      const next = currentAiConsentRequest();
+      if (next) {
+        openFor(next);
+        setRound((n) => n + 1);
+      } else {
+        // Respondida e sem outro pedido, a folha sai da árvore: o aceite é uma vez por aparelho.
+        setShown(false);
+      }
     }}>
-    <AiConsentContent onAnswer={(ok) => { haptic.selection(); if (request) answerAiConsent(request, ok); }} />
+    <AiConsentContent onAnswer={(ok) => {
+      haptic.selection();
+      clearPresentTimer();
+      if (request) answerAiConsent(request, ok);
+    }} />
   </Sheet>;
 }
 

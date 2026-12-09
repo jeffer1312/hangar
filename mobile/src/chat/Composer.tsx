@@ -794,13 +794,21 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return;
     }
     if (!voiceReady && deferVoiceSendRef.current('send')) return;
-    const trimmed = textRef.current.trim();
-    const hasAttach = pendingAttachments.length > 0;
-    const sentRefs = refsForMessage(refs, trimmed);
+    let trimmed = textRef.current.trim();
+    let hasAttach = pendingAttachments.length > 0;
+    let sentRefs = refsForMessage(refs, trimmed);
     if (!trimmed && !hasAttach && !sentRefs.length) return;
     if (submissionBlocksSend) return;
     if (sendingRef.current || sending || uploading) return;
-    if (!hasAiConsent() && !(await ensureAiConsent())) return;
+    if (!hasAiConsent()) {
+      if (!(await ensureAiConsent()) || !mountedRef.current || !activeRef.current) return;
+      // Com a folha aberta o campo pode ter mudado: vai o que está na tela no toque em Continuar.
+      trimmed = textRef.current.trim();
+      hasAttach = attachmentsRef.current.length > 0;
+      sentRefs = refsForMessage(contextRefsSnapshot(refsKey), trimmed);
+      if (!trimmed && !hasAttach && !sentRefs.length) return;
+      if (sendingRef.current || blockedRef.current) return;
+    }
     // `/btw` não é mensagem nem entra na fila: abre a pergunta lateral. Só o Claude tem o comando.
     const btw = !hasAttach && !sentRefs.length && isClaude ? sideQuestionOf(trimmed) : null;
     if (btw !== null) {

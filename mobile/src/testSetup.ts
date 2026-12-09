@@ -9,4 +9,5 @@ vi.mock('./features/aiConsent/aiConsent', () => ({
   answerAiConsent: () => {},
   currentAiConsentRequest: () => null,
   subscribeAiConsent: () => () => {},
+  registerAiConsentHost: () => () => {},
 }));

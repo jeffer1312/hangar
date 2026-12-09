@@ -13,6 +13,8 @@ export type AiConsentRequest = object;
 let accepted: boolean | undefined;
 let current: { resolve: (ok: boolean) => void } | null = null;
 const listeners = new Set<() => void>();
+// Só a folha conta: o Composer também assina a mudança e não responde a pedido nenhum.
+let hosts = 0;
 const publish = () => listeners.forEach((listener) => listener());
 
 export function hasAiConsent(): boolean {
@@ -29,7 +31,7 @@ export function ensureAiConsent(): Promise<boolean> {
   // Com a folha aberta, outro pedido é o toque repetido do mesmo envio: só o primeiro segue com a resposta.
   if (current) return Promise.resolve(false);
   // Sem a folha montada ninguém responderia, e o envio ficaria preso até o app fechar.
-  if (!listeners.size) {
+  if (!hosts) {
     registrarDiag({ evento: 'ai_consent.host_missing', nivel: 'aviso', codigo: 'ai_consent_host_missing' });
     return Promise.resolve(false);
   }
@@ -67,8 +69,21 @@ export function subscribeAiConsent(listener: () => void): () => void {
   return () => { listeners.delete(listener); };
 }
 
+/** Chamado só pela folha montada. Ao sair a última, o envio que espera segue como recusado. */
+export function registerAiConsentHost(): () => void {
+  hosts += 1;
+  let registered = true;
+  return () => {
+    if (!registered) return;
+    registered = false;
+    hosts -= 1;
+    if (!hosts && current) answerAiConsent(current, false);
+  };
+}
+
 export function _resetAiConsentForTests(): void {
   accepted = undefined;
   current = null;
+  hosts = 0;
   listeners.clear();
 }

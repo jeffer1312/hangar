@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from 'vitest';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { _resetAiConsentForTests, answerAiConsent, currentAiConsentRequest, ensureAiConsent, hasAiConsent, requireAiConsent, subscribeAiConsent } from './aiConsent';
+import { _resetAiConsentForTests, answerAiConsent, currentAiConsentRequest, ensureAiConsent, hasAiConsent, registerAiConsentHost, requireAiConsent, subscribeAiConsent } from './aiConsent';
 
 // O testSetup troca o portão por um que sempre aceita; aqui vale o de verdade.
 vi.unmock('./aiConsent');
@@ -15,7 +15,7 @@ beforeEach(() => {
   disk.values.clear();
   _resetAiConsentForTests();
   // A folha montada na raiz, como no app.
-  subscribeAiConsent(() => {});
+  registerAiConsentHost();
 });
 
 // Um envio como os do app: só sai depois do portão.
@@ -71,7 +71,19 @@ test('toque repetido com a folha aberta não envia de novo: só o primeiro segue
 
 test('sem a folha montada o envio volta recusado na hora, em vez de esperar para sempre', async () => {
   _resetAiConsentForTests();
+  // O Composer assina as mudanças do portão, mas não é a folha: não pode contar como quem responde.
+  subscribeAiConsent(() => {});
   await expect(ensureAiConsent()).resolves.toBe(false);
+  expect(currentAiConsentRequest()).toBeNull();
+});
+
+test('a folha desmontada com o pedido na tela recusa o envio que esperava', async () => {
+  _resetAiConsentForTests();
+  const unregister = registerAiConsentHost();
+  const pending = ensureAiConsent();
+  expect(currentAiConsentRequest()).not.toBeNull();
+  unregister();
+  await expect(pending).resolves.toBe(false);
   expect(currentAiConsentRequest()).toBeNull();
 });
 
