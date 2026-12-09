@@ -89,8 +89,8 @@ export function ActionsGrid({ serverId, name }: { serverId: string; name: string
     }
     if (shortcut.type !== 'send_text') return;
     const direct = sendsDirect(shortcut);
-    if (direct && !hasAiConsent() && !(await ensureAiConsent())) return;
     if (direct) {
+      if (!hasAiConsent() && !(await ensureAiConsent())) return;
       if (inFlight.current.has(key)) return;
       inFlight.current.add(key);
       setSending(new Set(inFlight.current));

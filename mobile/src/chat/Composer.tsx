@@ -1170,7 +1170,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return;
     }
     if (dictation || !mountedRef.current || !activeRef.current) return;
-    if ((!hasAiConsent() && !(await ensureAiConsent())) || !mountedRef.current || !activeRef.current) return;
+    // Depois da folha, a tela pode ter saído.
+    if (!hasAiConsent() && (!(await ensureAiConsent()) || !mountedRef.current || !activeRef.current)) return;
     // Outra montagem pode ter começado a transcrever depois do último render desta.
     try {
       if (readDictation(origin.serverId, origin.name)?.status === 'pending') {
@@ -1708,11 +1709,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     setPendingAttachments(next);
   }, [persistDraft, setPendingAttachments]);
 
-  // O anexo sobe assim que entra no campo, então o aviso da IA vem antes; recusado, ele fica no campo sem subir.
+  // O anexo sobe assim que entra no campo, então o aviso da IA vem antes; recusado, ele fica no campo
+  // e o efeito de upload não o sobe sem o aceite.
   const handlePicked = useCallback((picked: PickedAttachment) => {
     setError('');
-    if (hasAiConsent()) void adoptPicked(picked);
-    else void ensureAiConsent().then(() => adoptPicked(picked));
+    void ensureAiConsent().then(() => adoptPicked(picked));
   }, [adoptPicked]);
 
   // Colar imagens ou arquivos no campo os acrescenta aos anexos, como o paste do PWA.

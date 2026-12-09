@@ -6,35 +6,37 @@ import * as m from '@hangar/core/src/paraglide/messages';
 // lê para onde ele vai e aceita. O aceite vale para o aparelho e não volta a perguntar.
 const KEY = 'ai.consent.v1';
 
-export type AiConsentRequest = { readonly id: number };
+/** Identifica a folha aberta: a resposta só vale para o mesmo objeto. */
+export type AiConsentRequest = object;
 
-let accepted = false;
-let current: (AiConsentRequest & { promise: Promise<boolean>; resolve: (ok: boolean) => void }) | null = null;
-let nextId = 0;
+// `undefined`: ainda não lido do aparelho. Só este módulo grava a chave, então a leitura vale até o fim.
+let accepted: boolean | undefined;
+let current: { promise: Promise<boolean>; resolve: (ok: boolean) => void } | null = null;
 const listeners = new Set<() => void>();
 const publish = () => listeners.forEach((listener) => listener());
 
 export function hasAiConsent(): boolean {
-  if (accepted) return true;
-  try { accepted = prefs.getBoolean(KEY) === true; } catch { /* ilegível: pergunta de novo */ }
+  if (accepted !== undefined) return accepted;
+  try { accepted = prefs.getBoolean(KEY) === true; } catch { return false; /* ilegível: lê de novo no próximo envio */ }
   return accepted;
 }
 
 /** Portão único de todo envio de conteúdo à sessão: `true` segue, `false` cancela sem mexer no que foi digitado.
- *  Pedidos ao mesmo tempo dividem a mesma folha. */
+ *  Pedidos ao mesmo tempo dividem a mesma folha. Quem chama testa `hasAiConsent()` antes do `await`:
+ *  aceito, o envio segue sem ceder a vez e a trava de envio duplo logo abaixo continua colada no teste. */
 export function ensureAiConsent(): Promise<boolean> {
   if (hasAiConsent()) return Promise.resolve(true);
   if (current) return current.promise;
   let resolve!: (ok: boolean) => void;
   const promise = new Promise<boolean>((done) => { resolve = done; });
-  current = { id: ++nextId, promise, resolve };
+  current = { promise, resolve };
   publish();
   return promise;
 }
 
 /** Resposta da folha; a de um pedido que já foi respondido é ignorada. */
 export function answerAiConsent(request: AiConsentRequest, ok: boolean): void {
-  if (!current || current.id !== request.id) return;
+  if (!current || current !== request) return;
   const { resolve } = current;
   current = null;
   if (ok) {
@@ -61,7 +63,7 @@ export function subscribeAiConsent(listener: () => void): () => void {
 }
 
 export function _resetAiConsentForTests(): void {
-  accepted = false;
+  accepted = undefined;
   current = null;
   listeners.clear();
 }

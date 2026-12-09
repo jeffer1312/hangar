@@ -266,14 +266,14 @@ function exclusive(serverId: string, work: () => Promise<void>): Promise<void> {
 
 // Único caminho que cria. Só sai POST quando não há tentativa ou ela ainda é rascunho.
 // O aviso da IA vem antes de criar: recusado, nada nasce e o texto fica no campo.
-export function beginAttempt(serverId: string, input: NewConversationInput): Promise<void> {
-  if (!hasAiConsent()) return ensureAiConsent().then((ok) => (ok ? beginAttempt(serverId, input) : undefined));
+export async function beginAttempt(serverId: string, input: NewConversationInput): Promise<void> {
+  if (!hasAiConsent() && !(await ensureAiConsent())) return;
   return exclusive(serverId, () => runCreate(serverId, input));
 }
 
 // A criação e o input são ações separadas; só a sessão já gravada recebe este snapshot.
-export function sendFirstInput(serverId: string, attemptId: string): Promise<void> {
-  if (!hasAiConsent()) return ensureAiConsent().then((ok) => (ok ? sendFirstInput(serverId, attemptId) : undefined));
+export async function sendFirstInput(serverId: string, attemptId: string): Promise<void> {
+  if (!hasAiConsent() && !(await ensureAiConsent())) return;
   return exclusive(serverId, async () => {
     const attempt = useNewConversation.getState().attempts[serverId] ?? restoreAttempt(serverId);
     if (!attempt || attempt.id !== attemptId || attempt.phase !== 'created' || !attempt.sessionName) return;

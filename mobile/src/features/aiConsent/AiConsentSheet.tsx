@@ -22,12 +22,16 @@ export function AiConsentHost() {
   const [shown, setShown] = useState<AiConsentRequest | null>(null);
   useEffect(() => { if (request) setShown(request); }, [request]);
   if (!shown) return null;
-  return <Sheet open={!!request} sizes={['auto', 'large']} scrollable onDismiss={() => answerAiConsent(shown, false)}>
+  return <Sheet open={!!request} sizes={['auto', 'large']} scrollable onDismiss={() => {
+    answerAiConsent(shown, false);
+    // Respondida e sem outro pedido, a folha sai da árvore: o aceite é uma vez por aparelho.
+    if (!currentAiConsentRequest()) setShown(null);
+  }}>
     <AiConsentContent onAnswer={(ok) => { haptic.selection(); answerAiConsent(shown, ok); }} />
   </Sheet>;
 }
 
-export function AiConsentContent({ onAnswer }: { onAnswer: (ok: boolean) => void }) {
+function AiConsentContent({ onAnswer }: { onAnswer: (ok: boolean) => void }) {
   const { theme } = useUnistyles();
   const insets = useSafeAreaInsets();
   const openPrivacy = () => {

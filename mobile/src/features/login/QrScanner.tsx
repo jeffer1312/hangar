@@ -9,30 +9,31 @@ import * as m from '@hangar/core/src/paraglide/messages';
 export function QrScanner({ onScan, onClose }: { onScan: (texto: string) => void; onClose: () => void }) {
   const { theme } = useUnistyles();
   const [perm, request, refresh] = useCameraPermissions();
-  const [asked, setAsked] = useState(false);
-  const [asking, setAsking] = useState(false);
+  // 'idle': o sistema ainda não perguntou nesta abertura; 'asking': aviso do sistema aberto; 'done': respondido.
+  const [phase, setPhase] = useState<'idle' | 'asking' | 'done'>('idle');
 
   // App Store 5.1.1(iv): o pedido do sistema abre direto, sem tela nossa antes dele.
   useEffect(() => {
-    if (!perm || perm.granted || !perm.canAskAgain || asked) return;
-    setAsked(true);
-    setAsking(true);
+    if (!perm || perm.granted || !perm.canAskAgain || phase !== 'idle') return;
+    setPhase('asking');
     request()
       .catch((e: unknown) => {
         registrarDiag({ evento: 'login.camera_request_failed', nivel: 'aviso', codigo: 'camera_permission_request_failed', detalhe: e instanceof Error ? e.message : String(e) });
       })
-      .finally(() => setAsking(false));
-  }, [perm, request, asked]);
+      .finally(() => setPhase('done'));
+  }, [perm, request, phase]);
 
   // Voltando dos Ajustes com a câmera liberada, o leitor abre sem reabrir a folha.
+  const granted = !!perm?.granted;
   useEffect(() => {
+    if (granted) return;
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'active') void refresh().catch(() => {});
     });
     return () => subscription.remove();
-  }, [refresh]);
+  }, [refresh, granted]);
 
-  const denied = !!perm && !perm.granted && !asking && (!perm.canAskAgain || asked);
+  const denied = !!perm && !perm.granted && (phase === 'done' || (phase === 'idle' && !perm.canAskAgain));
 
   if (denied) {
     const openSettings = () => {
