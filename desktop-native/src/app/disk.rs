@@ -203,6 +203,18 @@ pub(super) fn plain_path(text: &str) -> String {
     }
 }
 
+/// Remove `\\?\` / `\\?\UNC\` apenas no Windows; no Unix preserva os bytes exatos do `PathBuf` sem `to_string_lossy()`.
+pub(super) fn plain_path_buf(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str() {
+            let cleaned = plain_path(text);
+            if cleaned != text { return PathBuf::from(cleaned); }
+        }
+    }
+    path
+}
+
 /// `get_transcript_image`: a `index`-ésima imagem base64 da linha do evento `id`. Só a linha que contém o id vira JSON.
 fn transcript_image(jsonl: &Path, id: &str, index: usize) -> Option<Vec<u8>> {
     use std::io::BufRead;

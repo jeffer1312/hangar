@@ -39,7 +39,7 @@ pub(super) fn item_menu(hangar: WeakEntity<Hangar>, target: ItemTarget) -> impl 
                     .item(item(&hangar, tr("tree_new_folder"), IconName::Folder, move |this, window, cx| this.tree_create_dialog(b.clone(), true, window, cx)))
             })
             .when_some(disk, |m, disk| {
-                let disk = PathBuf::from(crate::app::disk::plain_path(&disk.to_string_lossy()));
+                let disk = crate::app::disk::plain_path_buf(disk);
                 let shown = disk.clone();
                 let mut m = m
                     .when(!dir, |m| { let disk = disk.clone(); m.item(item(&hangar, tr("tree_open_system"), IconName::ExternalLink, move |_, _, cx| cx.open_with_system(&disk))) })

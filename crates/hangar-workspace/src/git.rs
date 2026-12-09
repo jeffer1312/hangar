@@ -46,6 +46,9 @@ pub fn command(cwd: &Path, args: &[&str]) -> Result<Output> {
 pub fn command_with_stdin(cwd: &Path, args: &[&str], stdin_bytes: &[u8]) -> Result<Output> {
     crate::process::run_with_stdin(cwd, args, stdin_bytes, command_timeout())
 }
+pub fn command_raw_with_stdin(cwd: &Path, args: &[&str], stdin_bytes: &[u8]) -> Result<(i32, Vec<u8>)> {
+    crate::process::run_raw_with_stdin(cwd, args, stdin_bytes, command_timeout())
+}
 pub fn checked(cwd: &Path, args: &[&str], status: u16) -> Result<Output> {
     let out = command(cwd, args)?;
     if out.code != 0 {

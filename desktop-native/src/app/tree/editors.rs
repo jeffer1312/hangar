@@ -214,7 +214,7 @@ fn is_executable(path: &Path) -> bool {
 impl ExternalEditor {
     /// Abre `target` (pasta ou arquivo) no editor em grupo próprio e colhendo o filho em thread separada.
     pub(crate) fn open(&self, target: &Path) -> Result<(), String> {
-        let plain = crate::app::disk::plain_path(&target.to_string_lossy());
+        let plain = crate::app::disk::plain_path_buf(target.to_path_buf());
         let mut command = Command::new(&self.program);
         command.arg(plain);
         crate::app::disk::launch(&mut command)

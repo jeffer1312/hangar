@@ -14581,5 +14581,5 @@
   "native_tour_tip_ext_float_mark_title": "The alert is kept here",
   "native_tour_tip_ext_float_mark_body": "The plugin warning you left for later stays in this mark; one click brings it back.",
   "native_tour_tip_tree_actions_title": "Folder actions and ignored files",
-  "native_tour_tip_tree_actions_body": "Hide Git-ignored files or open the folder in your file manager, VS Code, or Zed."
+  "native_tour_tip_tree_actions_body": "Hide Git-ignored files or, for local folders, open in your file manager and installed editors (VS Code or Zed)."
 }

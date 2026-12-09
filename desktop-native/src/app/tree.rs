@@ -46,6 +46,8 @@ pub(super) struct Tree {
     selected: Option<String>,
     /// Arquivo que o visor pediu para mostrar na árvore; espera a origem e as pastas de cima serem lidas.
     reveal: Option<String>,
+    /// Caminhos ignorados mantidos visíveis temporariamente porque o visor pediu "Abrir pasta" neles.
+    revealed_ignored: HashSet<String>,
     rows: Vec<Row>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
@@ -87,7 +89,7 @@ impl Tree {
             _ => {}
         }).detach();
         Self { open: false, owner: None, generation: 0, source: None, custom_root: None, root_error: None, picking: None, dirs: HashMap::new(), expanded: HashSet::new(),
-            selected: None, reveal: None, rows: Vec::new(), scroll: UniformListScrollHandle::new(), focus: cx.focus_handle(), search, search_focused: false,
+            selected: None, reveal: None, revealed_ignored: HashSet::new(), rows: Vec::new(), scroll: UniformListScrollHandle::new(), focus: cx.focus_handle(), search, search_focused: false,
             query: String::new(), search_mode: SearchMode::Names, search_generation: 0, results: None, active: 0, search_task: None, reloading: false, reload_again: false,
             watcher: None, watched: HashSet::new(), watch_error: false, _watch_task: None, cited: Default::default(),
             cited_open: true, cited_more: false, cited_kind: Default::default(), name_dialog: None, editors: Default::default(), editors_probed: false }
@@ -99,7 +101,7 @@ impl Tree {
     }
 
     fn rebuild_with(&mut self, show_ignored: bool) {
-        self.rows = build_rows(&self.dirs, &self.expanded, show_ignored);
+        self.rows = build_rows(&self.dirs, &self.expanded, show_ignored, &self.revealed_ignored);
     }
 
     fn entry(&self, path: &str) -> Option<(bool, bool)> {
@@ -136,9 +138,10 @@ pub(super) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
-/// Achata a árvore de pastas abertas em linhas visíveis, omitindo ignorados pelo Git quando `show_ignored` é falso.
-fn build_rows(dirs: &HashMap<String, Dir>, expanded: &HashSet<String>, show_ignored: bool) -> Vec<Row> {
-    fn walk(dirs: &HashMap<String, Dir>, expanded: &HashSet<String>, dir: &str, depth: usize, show_ignored: bool, out: &mut Vec<Row>) {
+/// Achata a árvore de pastas abertas em linhas visíveis, omitindo ignorados pelo Git quando `show_ignored` é falso
+/// (exceto caminhos temporariamente revelados pelo visor via "Abrir pasta").
+fn build_rows(dirs: &HashMap<String, Dir>, expanded: &HashSet<String>, show_ignored: bool, keep: &HashSet<String>) -> Vec<Row> {
+    fn walk(dirs: &HashMap<String, Dir>, expanded: &HashSet<String>, dir: &str, depth: usize, show_ignored: bool, keep: &HashSet<String>, out: &mut Vec<Row>) {
         let status = |kind: RowKind| Row { path: format!("{dir}\u{0}"), name: String::new(), depth, kind };
         match dirs.get(dir) {
             None | Some(Dir::Loading) => out.push(status(RowKind::Loading)),
@@ -146,11 +149,11 @@ fn build_rows(dirs: &HashMap<String, Dir>, expanded: &HashSet<String>, show_igno
             Some(Dir::Ready(listing)) => {
                 let mut visible = 0usize;
                 for entry in &listing.entries {
-                    if !show_ignored && entry.ignored { continue; }
+                    if !show_ignored && entry.ignored && !keep.contains(&entry.path) { continue; }
                     visible += 1;
                     out.push(Row { path: entry.path.clone(), name: entry.name.clone(), depth,
                         kind: RowKind::Entry { dir: entry.dir, mark: entry.mark, ignored: entry.ignored } });
-                    if entry.dir && expanded.contains(&entry.path) { walk(dirs, expanded, &entry.path, depth + 1, show_ignored, out); }
+                    if entry.dir && expanded.contains(&entry.path) { walk(dirs, expanded, &entry.path, depth + 1, show_ignored, keep, out); }
                 }
                 if visible == 0 { out.push(status(if listing.truncated { RowKind::Truncated } else { RowKind::Empty })); }
                 else if listing.truncated { out.push(status(RowKind::Truncated)); }
@@ -158,7 +161,7 @@ fn build_rows(dirs: &HashMap<String, Dir>, expanded: &HashSet<String>, show_igno
         }
     }
     let mut rows = Vec::new();
-    walk(dirs, expanded, "", 0, show_ignored, &mut rows);
+    walk(dirs, expanded, "", 0, show_ignored, keep, &mut rows);
     rows
 }
 
@@ -195,6 +198,7 @@ impl Hangar {
         (tree.source, tree.picking, tree.reloading, tree.reload_again, tree.watch_error) = (None, None, false, false, false);
         tree.dirs.clear();
         tree.expanded.clear();
+        tree.revealed_ignored.clear();
         tree.rows.clear();
         tree.selected = None;
     }
@@ -369,8 +373,14 @@ impl Hangar {
         // Pasta que falhou também encerra: a linha de erro fica à vista no lugar do arquivo.
         if std::iter::once("").chain(parents.iter().map(String::as_str)).any(|dir| matches!(self.tree.dirs.get(dir), None | Some(Dir::Loading))) { return; }
         self.tree.reveal = None;
-        self.tree.selected = Some(path);
+        self.tree.selected = Some(path.clone());
         self.tree.rebuild();
+        // Se o arquivo pedido pelo visor ("Abrir pasta") estava oculto por ser ignorado, mantém só ele e os pais à vista.
+        if self.tree.entry(&path).is_none() {
+            self.tree.revealed_ignored.insert(path);
+            self.tree.revealed_ignored.extend(parents);
+            self.tree.rebuild();
+        }
         self.tree_reveal();
         self.redraw(Area::Side, cx);
     }
@@ -428,6 +438,7 @@ impl Hangar {
     fn tree_toggle_ignored(&mut self, cx: &mut Context<Self>) {
         let next = !crate::appearance::tree_show_ignored();
         crate::appearance::set_tree_show_ignored(next);
+        self.tree.revealed_ignored.clear();
         self.tree.rebuild();
         if !next {
             // Remove seleção e pastas expandidas que ficaram ocultas para evitar ações de teclado ou recargas fantasmas.
@@ -538,7 +549,7 @@ impl Hangar {
         self.tree.root_error = None;
         let owner = self.session_owner();
         self.tree.custom_root = match root.map(|root| std::fs::canonicalize(&root)
-            .map(|root| PathBuf::from(crate::app::disk::plain_path(&root.to_string_lossy())))
+            .map(crate::app::disk::plain_path_buf)
             .map_err(|error| format!("{}: {error}", root.display()))) {
             Some(Ok(root)) => Some((owner, root)),
             Some(Err(error)) => { self.tree.root_error = Some(error); return self.redraw(Area::Side, cx); }
@@ -683,7 +694,7 @@ impl Hangar {
                             let _ = weak_open.update(cx, |this, cx| this.tree_open_in_editor(editor.clone(), root.clone(), window, cx));
                         }));
                     }
-                    let root_fm = PathBuf::from(crate::app::disk::plain_path(&root.to_string_lossy()));
+                    let root_fm = crate::app::disk::plain_path_buf(root.clone());
                     menu = menu.item(PopupMenuItem::element(move |_, _| tree_action_menu_row(
                         Some(chrome::small_icon(IconName::Folder, 14., theme::muted()).into_any_element()),
                         tr("tree_open_file_manager"),
@@ -814,12 +825,19 @@ mod tests {
         }));
         let expanded: HashSet<String> = ["only_ignored".to_owned()].into();
 
-        let hidden = super::build_rows(&dirs, &expanded, false);
+        let empty_keep = HashSet::new();
+        let hidden = super::build_rows(&dirs, &expanded, false, &empty_keep);
         let hidden_names: Vec<&str> = hidden.iter().filter_map(|r| matches!(r.kind, RowKind::Entry { .. }).then_some(r.name.as_str())).collect();
         assert_eq!(hidden_names, ["only_ignored", "README.md"]);
         assert!(hidden.iter().any(|r| r.depth == 1 && matches!(r.kind, RowKind::Empty)), "pasta só com ignorados mostra linha vazia");
 
-        let shown = super::build_rows(&dirs, &expanded, true);
+        // Caminho revelado pelo visor ("Abrir pasta") fica visível mesmo com ignorados ocultos, sem expor os demais.
+        let keep: HashSet<String> = ["only_ignored/cache.bin".to_owned()].into();
+        let revealed = super::build_rows(&dirs, &expanded, false, &keep);
+        let revealed_names: Vec<&str> = revealed.iter().filter_map(|r| matches!(r.kind, RowKind::Entry { .. }).then_some(r.name.as_str())).collect();
+        assert_eq!(revealed_names, ["only_ignored", "cache.bin", "README.md"]);
+
+        let shown = super::build_rows(&dirs, &expanded, true, &empty_keep);
         let shown_names: Vec<&str> = shown.iter().filter_map(|r| matches!(r.kind, RowKind::Entry { .. }).then_some(r.name.as_str())).collect();
         assert_eq!(shown_names, ["only_ignored", "cache.bin", "target", ".ai-memory.toml", "README.md"]);
         assert!(shown.iter().any(|r| r.name == "target" && matches!(r.kind, RowKind::Entry { ignored: true, .. })));

@@ -14581,5 +14581,5 @@
   "native_tour_tip_ext_float_mark_title": "O alerta ficou guardado aqui",
   "native_tour_tip_ext_float_mark_body": "O aviso do plugin que você deixou para depois fica nesta marca; um clique o traz de volta.",
   "native_tour_tip_tree_actions_title": "Ações da pasta e ignorados",
-  "native_tour_tip_tree_actions_body": "Oculte arquivos ignorados pelo Git ou abra a pasta no gerenciador, VS Code ou Zed."
+  "native_tour_tip_tree_actions_body": "Oculte arquivos ignorados pelo Git ou, em pastas locais, abra no gerenciador e nos editores instalados (VS Code ou Zed)."
 }

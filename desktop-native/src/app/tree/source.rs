@@ -35,7 +35,7 @@ impl FileSource {
         let remote = FileSource::Remote { api: api.clone(), name: name.clone() };
         let Some(root) = cwd.filter(|_| api.is_loopback())
             .and_then(|cwd| std::fs::canonicalize(cwd).ok())
-            .map(|root| PathBuf::from(crate::app::disk::plain_path(&root.to_string_lossy()))) else { return remote };
+            .map(crate::app::disk::plain_path_buf) else { return remote };
         let local = FileSource::Local { root };
         match (local.list(vec![String::new()]).await.pop(), remote.list(vec![String::new()]).await.pop()) {
             (Some((_, Ok(mine))), Some((_, Ok(theirs)))) if names(&mine) == names(&theirs) => local,
