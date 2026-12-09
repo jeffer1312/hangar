@@ -304,8 +304,9 @@ export function desenharFaixa(t: Tabela, v: GhView, o: Opcoes, acoes: Acoes): JS
   const colunasBarra = Math.max(8, largura - 2)
   // O app troca o bloco do marcador pelos cartões, mas só desenha cartão de lista que ainda anda: o workflow
   // terminado fica fora do bloco, em texto, para a falha e o botão de abrir continuarem à vista.
-  // O critério é o do app: algum passo ainda pendente ou rodando (o run segue "rodando" um pouco depois do último job).
-  const anda = (w: Workflow) => w.jobs.length === 0 ? emAndamento(w.situacao) : w.jobs.some(j => emAndamento(j.situacao))
+  // O critério é o do app: lista que não é erro e tem passo pendente ou rodando (o run segue "rodando" um pouco depois
+  // do último job, e um run já falhado pode trazer job ainda "rodando").
+  const anda = (w: Workflow) => emAndamento(w.situacao) && (w.jobs.length === 0 || w.jobs.some(j => emAndamento(j.situacao)))
   const rodando = atual.filter(anda)
   const linhasRodando: JSX.Element[] = []
   const linhasTerminados: JSX.Element[] = []
