@@ -164,6 +164,7 @@ export function Dashboard({ email }: { email: string }) {
   const connectFails = useMemo(() => (connect ? connectView(connect, Date.now()).fails24h : 0), [connect, connectQuery.dataUpdatedAt, connectQuery.errorUpdatedAt]);
   const needle = q.trim().toLowerCase();
   const [tab, setTab] = useState<TabId>(initialTab);
+  const pending = useRef<string | null>(location.hash ? location.hash.slice(1) : null);
   const [found, setFound] = useState<{ hits: number; sections: Set<string> }>({ hits: 0, sections: new Set(SECTIONS.map(s => s.id)) });
   const main = useRef<HTMLElement>(null);
 
@@ -182,21 +183,21 @@ export function Dashboard({ email }: { email: string }) {
       const asked = new URLSearchParams(location.search).get("tab");
       const t = tabOfHash(location.hash) ?? TABS.find(x => x.id === asked)?.id;
       if (!t) return;
+      if (location.hash) pending.current = location.hash.slice(1);
       setTab(t);
-      requestAnimationFrame(() => (location.hash ? document.getElementById(location.hash.slice(1))?.scrollIntoView() : undefined));
     };
     window.addEventListener("hashchange", go);
     window.addEventListener("popstate", go);
     return () => { window.removeEventListener("hashchange", go); window.removeEventListener("popstate", go); };
   }, []);
 
-  // Endereço com seção aberto direto (#s-log): rola até ela quando os dados chegam.
-  const scrolled = useRef(false);
+  // A seção pedida (link de outra aba ou endereço aberto direto) só existe depois que a aba dela desenha com dados.
   useEffect(() => {
-    if (!d || scrolled.current || !location.hash) return;
-    scrolled.current = true;
-    requestAnimationFrame(() => document.getElementById(location.hash.slice(1))?.scrollIntoView());
-  }, [d]);
+    if (!d || !pending.current) return;
+    const id = pending.current;
+    pending.current = null;
+    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView());
+  }, [d, tab]);
 
   // Depois de desenhar: quais seções têm resultado e quantos achados a busca deu.
   useLayoutEffect(() => {
@@ -222,6 +223,8 @@ export function Dashboard({ email }: { email: string }) {
   const nav = TABS.filter(t => t.id !== "speed" || (d?.speed.length ?? 0) > 0);
   // Aba escondida (Velocidade sem medida no período) cai na Visão geral, em vez de ficar escolhida sem item aceso.
   const shown: TabId = d && !nav.some(t => t.id === tab) ? "overview" : tab;
+  // A aba fica sendo a mostrada: o endereço não guarda Velocidade escondida, e ela não volta sozinha num pacote ao vivo.
+  useEffect(() => { if (shown !== tab) setTab(shown); }, [shown, tab]);
   // Buscando, a busca percorre todas as abas; fora dela, só a aba escolhida aparece.
   const on = (id: string) => !!needle || section(id).tab === shown;
   const fresh = <Fresh live={live} updatedAt={query.dataUpdatedAt} failed={query.isError && !!data} fetching={query.isFetching} onRefresh={() => query.refetch()} />;
