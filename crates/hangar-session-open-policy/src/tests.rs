@@ -283,17 +283,25 @@ fn guest_spec_reused_from_disk_never_keeps_a_mode_that_acts_alone() {
         resolve_open(&SessionOpenRequest::parse(&serde_json::to_vec(&body).unwrap()).unwrap(), &OpenCaller::Owner, &facts).unwrap().spec
     };
     for (provider, headless, stored, expected) in [
-        ("claude", true, PermissionMode::BypassPermissions, Some(PermissionMode::Manual)),
-        ("claude", false, PermissionMode::Auto, Some(PermissionMode::Manual)),
-        ("claude", true, PermissionMode::AcceptEdits, Some(PermissionMode::AcceptEdits)),
-        ("codex", true, PermissionMode::FullAccess, Some(PermissionMode::AskForApproval)),
-        ("codex", false, PermissionMode::ApproveForMe, Some(PermissionMode::ApproveForMe)),
-        ("antigravity", true, PermissionMode::BypassPermissions, Some(PermissionMode::Manual)),
-        ("antigravity", false, PermissionMode::Auto, Some(PermissionMode::Plan)),
-        ("kimi", false, PermissionMode::Yolo, None),
+        ("claude", true, Some(PermissionMode::BypassPermissions), Some(PermissionMode::Manual)),
+        ("claude", false, Some(PermissionMode::Auto), Some(PermissionMode::Manual)),
+        ("claude", true, Some(PermissionMode::AcceptEdits), Some(PermissionMode::AcceptEdits)),
+        // Sem modo gravado, o lançador cairia no padrão dele, que age sozinho.
+        ("claude", false, None, Some(PermissionMode::Manual)),
+        ("codex", true, Some(PermissionMode::FullAccess), Some(PermissionMode::AskForApproval)),
+        ("codex", true, None, Some(PermissionMode::AskForApproval)),
+        ("codex", false, Some(PermissionMode::ApproveForMe), Some(PermissionMode::ApproveForMe)),
+        ("antigravity", true, Some(PermissionMode::BypassPermissions), Some(PermissionMode::Manual)),
+        ("antigravity", true, Some(PermissionMode::Manual), Some(PermissionMode::Manual)),
+        ("antigravity", false, Some(PermissionMode::Auto), Some(PermissionMode::Plan)),
+        // O `agy` com terminal sem flag (ausente ou `manual`) abre em `auto`.
+        ("antigravity", false, None, Some(PermissionMode::Plan)),
+        ("antigravity", false, Some(PermissionMode::Manual), Some(PermissionMode::Plan)),
+        ("kimi", false, Some(PermissionMode::Yolo), None),
+        ("kimi", false, None, None),
     ] {
         let mut spec = open(provider, headless);
-        spec.permission_mode = Some(stored);
+        spec.permission_mode = stored;
         spec.keep_guest_mode();
         assert_eq!(spec.permission_mode, expected, "{provider} {stored:?}");
     }

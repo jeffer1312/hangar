@@ -291,7 +291,7 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
     let mut permission = request.permission_mode.clone()
         .map(|mode| if provider == AgentProvider::Claude && mode == "default" { "manual".to_owned() } else { mode });
     // O convidado nunca escolhe um modo em que o agente age sem pedir aprovação a ninguém.
-    if guest && let Some(mode) = permission.as_deref() && asked_mode(provider, mode).is_some_and(PermissionMode::acts_alone) {
+    if guest && let Some(mode) = permission.as_deref() && PermissionMode::named_acts_alone(mode) {
         return Err(OpenError::new(403, GUEST_MODE_REFUSED, "o convidado não abre sessão num modo que age sem pedir aprovação")
             .with_params(json!({"mode": mode})));
     }
@@ -526,17 +526,6 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
 
 /// A recusa do modo pedido pelo convidado (abertura e rotas de troca de modo).
 pub const GUEST_MODE_REFUSED: &str = "erro_convidado_modo_permissao";
-
-/// O modo pedido pelo nome que o provedor aceita na abertura.
-fn asked_mode(provider: AgentProvider, mode: &str) -> Option<PermissionMode> {
-    match provider {
-        AgentProvider::Claude => PermissionMode::claude(mode),
-        AgentProvider::Codex => PermissionMode::codex(mode),
-        AgentProvider::Antigravity => PermissionMode::antigravity(mode),
-        AgentProvider::Kimi => PermissionMode::kimi(mode),
-        AgentProvider::Pi | AgentProvider::Omp => None,
-    }
-}
 
 /// `session_defaults.choose_provider`.
 pub fn choose_provider(catalog: &ProviderCatalog) -> AgentProvider {

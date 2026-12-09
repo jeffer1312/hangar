@@ -81,6 +81,13 @@ impl PermissionMode {
     /// Claude, `auto` do `agy`, `Never Ask` do Kimi) e o `yolo` do Kimi. Nenhum vale para o convidado.
     pub fn acts_alone(self) -> bool { matches!(self, Self::BypassPermissions | Self::FullAccess | Self::Auto | Self::Yolo) }
 
+    /// O nome que algum provedor roda sem pedir aprovação. Nenhum nome age sozinho num e pergunta noutro,
+    /// e a tarefa agendada guarda o pedido antes de saber o provedor.
+    pub fn named_acts_alone(name: &str) -> bool {
+        let parsers: [fn(&str) -> Option<Self>; 4] = [Self::claude, Self::codex, Self::antigravity, Self::kimi];
+        parsers.into_iter().any(|parse| parse(name).is_some_and(Self::acts_alone))
+    }
+
     /// O modo de uma sessão de convidado sem escolha: o que pede aprovação. O `agy` com terminal não abre
     /// nele e fica no plano, que não age; Pi, omp e Kimi não recebem modo na abertura.
     pub fn guest_default(provider: AgentProvider, surface: Surface) -> Option<Self> {
@@ -470,10 +477,13 @@ impl SessionSpec {
     /// Read-only estacionada à espera do terminal protegido: trocar de conta a reabre no terminal.
     pub fn parked(&self) -> bool { self.read_only && self.surface == Surface::Headless }
 
-    /// Sessão de convidado aberta pelo spec gravado (restauração, reabertura da caída): um modo que age
-    /// sozinho volta ao que pede aprovação.
+    /// Sessão de convidado aberta pelo spec gravado (restauração, reabertura da caída): o modo que age
+    /// sozinho volta ao que pede aprovação. O ausente também, porque cada lançador o troca pelo padrão
+    /// dele (Full Access, o da conta, o `auto` do `agy`), e o `manual` do `agy` com terminal, que abre sem flag.
     pub fn keep_guest_mode(&mut self) {
-        if self.permission_mode.is_some_and(PermissionMode::acts_alone) {
+        let agy_terminal_manual = self.provider == AgentProvider::Antigravity && self.surface == Surface::Terminal
+            && self.permission_mode == Some(PermissionMode::Manual);
+        if agy_terminal_manual || self.permission_mode.is_none_or(PermissionMode::acts_alone) {
             self.permission_mode = PermissionMode::guest_default(self.provider, self.surface);
         }
     }

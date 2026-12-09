@@ -253,6 +253,13 @@ impl Host for SessionHost {
                                 message: "A conversa nova precisa ficar dentro da sua pasta.".into(),
                             });
                         }
+                        if request.permission_mode.as_deref().is_some_and(crate::session_open::PermissionMode::named_acts_alone) {
+                            return Err(Error {
+                                status: 403,
+                                code: hangar_session_open_policy::GUEST_MODE_REFUSED,
+                                message: "O convidado não agenda conversa num modo que age sem pedir aprovação.".into(),
+                            });
+                        }
                     }
                     Ok(Target::New {
                         launch,
