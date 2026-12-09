@@ -410,6 +410,16 @@ pub fn model(value: &str, engine: bool) -> Code {
 
 /// O que a resposta não informou: tokens ausentes, permissão de agente sem modo, leitura que falhou.
 pub const UNAVAILABLE: Code = Code("unavailable");
+
+/// Modelo lido da sessão ou da resposta: motor continua `engine` mesmo sem id, e id ausente é `unavailable`
+/// (`default` diria que ninguém escolheu).
+pub fn model_read(value: Option<&str>, engine: bool) -> Code {
+    match value {
+        Some(id) => model(id, engine),
+        None if engine => Code::ENGINE,
+        None => UNAVAILABLE,
+    }
+}
 /// Esforço que a resposta usou, como cada agente grava (o `thinkingLevel` do Pi tem `off`); `default`: o do agente.
 pub const TURN_EFFORTS: &[&str] = &["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "off", "unavailable"];
 /// Modo rápido: o `speed` do Claude (`standard`, `fast`) e o nível de serviço do Codex (`default` sai `standard`).
@@ -417,7 +427,7 @@ pub const TIERS: &[&str] = &["standard", "fast", "priority", "ultrafast", "flex"
 /// Modo de permissão da resposta: os nomes do `session_opened` e o sandbox do Codex.
 pub const PERMISSIONS: &[&str] = &[
     "default", "accept_edits", "plan", "bypass_permissions", "dont_ask", "auto", "manual", "yolo", "full_access",
-    "workspace_write", "read_only", "unavailable",
+    "ask_for_approval", "approve_for_me", "workspace_write", "read_only", "unavailable",
 ];
 /// Duração da resposta além das faixas de tempo, que param em 30 s.
 pub const TURN_LENGTHS: &[&str] = &["lt30s", "lt1m", "lt2m", "lt5m", "lt10m", "lt30m", "lt1h", "ge1h"];
@@ -1338,6 +1348,9 @@ mod tests {
         assert_eq!(permission(Some("yolo")).as_str(), "yolo");
         assert_eq!(permission(Some("modo-novo")), Code::OTHER);
         assert_eq!(permission(None), UNAVAILABLE);
+        assert_eq!(model_read(None, false), UNAVAILABLE);
+        assert_eq!(model_read(None, true), Code::ENGINE);
+        assert_eq!(model_read(Some(""), false).as_str(), "default");
         assert_eq!(tier(Some("default")).as_str(), "standard");
         assert_eq!(tier(Some("fast")).as_str(), "fast");
         assert_eq!(tier(None), UNAVAILABLE);

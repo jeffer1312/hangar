@@ -83,9 +83,10 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
-        let Some(turn) = clock.on(&event, || transcript_len(&list, &event.sid)) else { continue };
+        let counting = telemetry.collection().is_some();
+        let Some(turn) = clock.on(&event, || if counting { transcript_len(&list, &event.sid) } else { None }) else { continue };
         let Some(period) = telemetry.collection() else { continue };
-        let Some(row) = session_of_conversation(&list, &event.sid) else { continue };
+        let Some(mut row) = session_of_conversation(&list, &event.sid) else { continue };
         let life = epoch_now() - uptime().as_secs_f64();
         if !turn_counts(turn.started, turn.ended, epoch_now(), period.since.timestamp() as f64, life) || !speed_knows(&row.name) { continue; }
         let Ok(took) = Duration::try_from_secs_f64(turn.ended - turn.started) else { continue };
@@ -93,7 +94,7 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
         let telemetry = telemetry.clone();
         // A leitura do transcript fica fora do laço: ele não pode atrasar os fins de turno seguintes.
         tokio::spawn(async move {
-            let facts = match (turn.offset, row.jsonl.clone(), row.transcript) {
+            let facts = match (turn.offset, row.jsonl.take(), row.transcript) {
                 (Some(offset), Some(path), Some(provider)) => tokio::task::spawn_blocking(move ||
                     hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset)).await.ok().and_then(Result::ok),
                 _ => None,
@@ -107,7 +108,9 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
 
 /// Onde o transcript da conversa termina agora: o turno que começa é o que vier depois.
 fn transcript_len(list: &ListBridge, sid: &str) -> Option<u64> {
-    std::fs::metadata(session_of_conversation(list, sid)?.jsonl?).ok().map(|meta| meta.len())
+    let rows = list.last_rows()?;
+    let jsonl = rows.iter().filter_map(|row| row.jsonl.as_deref()).find(|jsonl| crate::locate::session_key(jsonl) == sid)?;
+    std::fs::metadata(jsonl).ok().map(|meta| meta.len())
 }
 
 /// A sessão do turno, pelo que a lista já sabe; o transcript diz o resto.
@@ -126,13 +129,9 @@ struct TurnRow {
 /// As dimensões do `turn_finished` e um `turn_tokens` por tipo. Sem transcript lido, cada campo que só ele diz sai
 /// `unavailable`; modelo, esforço e nível de serviço caem no que a lista mostra.
 fn turn_dims(row: &TurnRow, facts: Option<&hangar_transcript::turn_facts::TurnFacts>, took: Duration) -> (Dims, Vec<Dims>) {
-    use hangar_telemetry::events::{TurnOutcome, flag, model, permission, tier, token_band, turn_effort, turn_length, UNAVAILABLE};
+    use hangar_telemetry::events::{TurnOutcome, flag, model_read, permission, tier, token_band, turn_effort, turn_length};
     use hangar_transcript::turn_facts::TurnOutcome as Read;
-    let model = match facts.and_then(|f| f.model.as_deref()).or(row.model.as_deref()) {
-        Some(id) => model(id, row.engine),
-        None if row.engine => Code::ENGINE,
-        None => UNAVAILABLE,
-    };
+    let model = model_read(facts.and_then(|f| f.model.as_deref()).or(row.model.as_deref()), row.engine);
     let outcome = match facts.map(|f| f.outcome) {
         Some(Read::Completed) => TurnOutcome::Completed,
         Some(Read::Failed) => TurnOutcome::Failed,
