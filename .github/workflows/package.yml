@@ -338,20 +338,26 @@ jobs:
           # O token do job não cria release em commit cujo .github/workflows difere da main (404): o pacote do
           # commit seguinte, já com os workflows da main, faz a vitrine.
           wf() { gh api "repos/$GITHUB_REPOSITORY/contents/.github?ref=$1" --jq '.[] | select(.name == "workflows") | .sha'; }
-          if [ "$keep" = "$tag" ] && [ "$newest" != "$tag" ] && [ "$(wf "$commit")" != "$(wf main)" ]; then
+          wf_commit=$(wf "$commit"); wf_main=$(wf main)
+          [ -n "$wf_commit" ] && [ -n "$wf_main" ] || { echo "::error::não li a pasta .github/workflows de $commit ou da main"; exit 1; }
+          if [ "$keep" = "$tag" ] && [ "$newest" != "$tag" ] && [ "$wf_commit" != "$wf_main" ]; then
             echo "::notice::os workflows de $commit diferem da main; a vitrine espera o pacote de um commit mais novo"
             exit 0
           fi
           if [ "$keep" = "$tag" ] && [ "$newest" != "$tag" ]; then
             notes="Pacote do Hangar $version para Linux e Windows (commit $commit)."
             notes+=$'\n\n'"Instalação a partir do checkout: \`./install.sh\` no Linux ou \`.\\install.ps1\` no Windows (veja o README). Quem já tem o Hangar recebe esta versão pelo botão Atualizar."
-            notes+=$'\n\n'"Os arquivos ficam na release [package-latest]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/package-latest)."
+            notes+=$'\n\n'"Os arquivos ficam na release [package-latest]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/package-latest); o app desktop, na [native-latest]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/native-latest)."
             if [ -n "$newest" ]; then
               # A tag anterior é apagada logo abaixo: o "Full Changelog" compara pelos commits, que ficam.
-              since=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$newest" --jq .object.sha)
-              changes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" \
-                -f target_commitish="$commit" -f previous_tag_name="$newest" --jq .body)
-              notes+=$'\n\n'"${changes//compare\/$newest...$tag/compare/$since...$commit}"
+              # Tag anterior sumida (apagada à mão) não pode travar toda vitrine seguinte: sai sem "O que mudou".
+              if since=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$newest" --jq .object.sha) \
+                && changes=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" \
+                  -f target_commitish="$commit" -f previous_tag_name="$newest" --jq .body); then
+                notes+=$'\n\n'"${changes//compare\/$newest...$tag/compare/$since...$commit}"
+              else
+                echo "::warning::não gerei o 'O que mudou' desde $newest; a vitrine sai sem ele"
+              fi
             fi
             gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$commit" --latest \
               --title "Hangar v$version" --notes "$notes"
