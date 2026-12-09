@@ -4,6 +4,7 @@ import { BAD, BUCKET_LABEL, BUCKETS, EFFORTS, EVENTS, FIELD_LABEL, FLAGS, KEYS, 
 import { fmt, quantity } from "./format";
 import { afterText, happened, has, stateRows, stepText } from "./failure";
 import { SPEED_EVENTS } from "./speed";
+import { modelFamily, outcomes, tokens, turnModels } from "./responses";
 import type { Dims, FailureRecord, Summary } from "./types";
 
 
@@ -125,7 +126,7 @@ export function derive(data: Summary) {
   for (const c of data.by_dims) {
     if (c.event !== "session_opened") continue;
     const d = c.dims ?? {};
-    const provider = typeof d.provider === "string" ? d.provider : "other", model = typeof d.model === "string" ? d.model : "";
+    const provider = typeof d.provider === "string" ? d.provider : "other", model = typeof d.model === "string" ? modelFamily(d.model) : "";
     const effort = typeof d.effort === "string" ? d.effort : "";
     const key = provider + "|" + model;
     const m = modelMap.get(key) ?? modelMap.set(key, { provider, model, total: 0, efforts: new Map() }).get(key)!;
@@ -192,6 +193,10 @@ export function derive(data: Summary) {
     settingGroups: [...settingGroups].filter(([, cards]) => cards.length), settingCount: bySetting.size,
     droppedRecords: droppedOf("records"), droppedSteps: droppedOf("trail"),
     hasErrors: failTotal > 0 || data.records.some(r => r.level === "error"),
+    // A mesma conta no cartão da Visão geral, no título de Problemas e na aba: as falhas com detalhe; receptor antigo fica com os contadores.
+    failCount: data.records.length ? data.records_count_total || data.records.reduce((s, r) => s + r.count, 0) : failTotal,
+    failKinds: data.records.length ? (data.records_total ?? data.records.length) : failures.length,
+    turnModels: turnModels(data.by_dims), outcomes: outcomes(data.by_dims), tokens: tokens(data.by_dims),
   };
 }
 export type Derived = ReturnType<typeof derive>;

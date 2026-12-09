@@ -71,6 +71,8 @@ export interface MachineLast { label: string; os: string; version: string; chann
 export interface Summary {
   records: FailureRecord[];
   records_total: number;
+  // Vezes de todas as falhas, antes do corte da lista; receptor antigo não manda.
+  records_count_total?: number;
   transitions: { from: string; to: string; count: number; machines: number }[];
   transitions_total: number;
   trail_days: TrailDay[];

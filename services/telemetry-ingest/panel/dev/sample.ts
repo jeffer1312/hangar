@@ -53,7 +53,17 @@ for (let i = DAYS - 1; i >= 0; i--) {
     const msgs = Math.round(m * 9 * share * grow * (0.8 + rnd() * 0.4));
     add(day, "message_sent", { provider: p, surface: "terminal" }, Math.round(msgs * 0.62), Math.ceil(m * share * 1.6));
     add(day, "message_sent", { provider: p, surface: "headless" }, Math.round(msgs * 0.38), Math.ceil(m * share));
-    add(day, "turn_finished", { provider: p }, Math.round(msgs * 0.94), Math.ceil(m * share * 1.6));
+    const turns = Math.round(msgs * 0.94);
+    // Só os dias recentes têm o modelo, o desfecho e os tokens de cada resposta: como as máquinas que já atualizaram.
+    if (i >= 3) add(day, "turn_finished", { provider: p }, turns, Math.ceil(m * share * 1.6));
+    else for (const [j, model] of MODELS[p].entries()) {
+      const versioned = model.replace(/^claude-/, "");
+      const part = Math.round(turns * (j ? 0.35 : 0.65) / Math.max(1, MODELS[p].length - 1 || 1));
+      for (const [outcome, f] of [["completed", 0.86], ["interrupted", 0.09], ["failed", 0.05]] as [string, number][])
+        add(day, "turn_finished", { provider: p, model: versioned, effort: p === "claude" ? "high" : "medium", outcome, surface: "terminal" }, Math.round(part * f), Math.ceil(m * share));
+      for (const [kind, band] of [["input", "lt10k"], ["cache_read", j ? "lt100k" : "lt1m"], ["output", "lt1k"], ["reasoning", p === "antigravity" ? "unavailable" : "lt1k"]] as [string, string][])
+        add(day, "turn_tokens", { provider: p, model: versioned, kind, band }, part, Math.ceil(m * share));
+    }
     for (const model of MODELS[p]) {
       const opened = Math.round(m * share * 1.1 * (0.6 + rnd()));
       const e = p === "claude" ? pick(["high", "xhigh", "max", "medium"]) : p === "codex" ? pick(["medium", "high", "xhigh"]) : pick(["", "low", "medium"]);

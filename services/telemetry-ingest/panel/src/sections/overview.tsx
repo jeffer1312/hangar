@@ -95,11 +95,7 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
   const common = topRecords.length
     ? topRecords.map(r => { const label = recordLabel(r); return { key: recordKey(r), label, text: label, value: r.count, machines: r.machines }; })
     : d.failures.slice(0, 5).map(f => ({ ...f, text: f.label }));
-  const commonTotal = data.records.length ? data.records.reduce((s, r) => s + r.count, 0) : d.failTotal;
-  const truncated = data.records.length > 0 && (data.records_total ?? data.records.length) > data.records.length;
-  const commonLink = truncated
-    ? "Ver mais de " + fmt.format(commonTotal) + " falhas"
-    : commonTotal === 1 ? "Ver a falha" : "Ver as " + fmt.format(commonTotal) + " falhas";
+  const commonLink = d.failKinds === 1 ? "Ver a falha" : "Ver as " + fmt.format(d.failKinds) + " falhas";
   const notes = [
     partial ? "Dados parciais: " + quantity(partial, "pacote ainda não é final", "pacotes ainda não são finais") + "." : "",
     dropped ? "Corte no envio: " + [d.droppedRecords ? quantity(d.droppedRecords, "registro de falha não coube", "registros de falha não couberam") : "",
@@ -118,9 +114,9 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
         <Kpi href="#s-machines" icon={Users} hue={s.hue} label="Pessoas" value={ownersKpi.value} note={ownersKpi.note} />
         <Kpi href="#s-agents" icon={MessagesSquare} hue={section("agents").hue} label="Mensagens enviadas" value={d.messages}
           note={fmt.format(d.turns) + " respostas do agente"} trend={d.agentDays.map(r => ({ value: r.total }))} />
-        <Kpi href={onlyRecords ? "#failure-details" : "#s-problems"} icon={TriangleAlert} hue={section("problems").hue} bad={d.failTotal > 0}
-          label={onlyRecords ? "Falhas nos contadores" : "Falhas"} value={d.failTotal}
-          note={onlyRecords ? "Ver falhas com detalhe" : d.failTotal ? quantity(d.failures.length, "tipo de falha", "tipos de falha") : "nenhuma no período"}
+        <Kpi href={onlyRecords ? "#failure-details" : "#s-problems"} icon={TriangleAlert} hue={section("problems").hue} bad={d.failCount > 0}
+          label="Falhas" value={d.failCount}
+          note={d.failCount ? quantity(d.failKinds, "tipo", "tipos") + " · mesma conta da aba Problemas" : "nenhuma no período"}
           trend={d.failuresDaily} />
       </div>
       <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
