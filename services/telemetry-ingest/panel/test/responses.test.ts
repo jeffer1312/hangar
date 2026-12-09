@@ -5,7 +5,7 @@ import { modelFamily, outcomes, tokens, turnModels } from "../src/lib/responses.
 
 const row = (event: string, dims: Record<string, string>, count: number) => ({ event, dims, count, machines: 1 });
 
-test("modelo de cada resposta soma por agente e versão, e o esforço não medido vira padrão", () => {
+test("modelo de cada resposta soma por agente e versão, e o esforço não medido fica à parte", () => {
   const models = turnModels([
     row("turn_finished", { provider: "claude", model: "opus-5-5", effort: "high", outcome: "completed" }, 6),
     row("turn_finished", { provider: "claude", model: "opus-5-5", effort: "unavailable", outcome: "failed" }, 2),
@@ -14,7 +14,7 @@ test("modelo de cada resposta soma por agente e versão, e o esforço não medid
     row("turn_finished", { provider: "claude" }, 4),
   ]);
   assert.deepEqual(models.map(m => [m.provider, m.model, m.total]), [["claude", "opus-5-5", 8], ["codex", "gpt-6.2-sol", 3]]);
-  assert.deepEqual([...models[0].efforts], [["high", 6], ["default", 2]]);
+  assert.deepEqual([...models[0].efforts], [["high", 6], ["unavailable", 2]]);
 });
 
 test("desfecho conta só o que foi medido, por agente", () => {

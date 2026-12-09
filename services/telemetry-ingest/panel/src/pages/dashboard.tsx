@@ -1,5 +1,5 @@
 import { LogOut, Search, UserPlus, X, Copy, Check } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { BlockSkeleton, DataVersion, ErrorBox, QueryScope } from "@/components/kit";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
@@ -229,6 +229,17 @@ export function Dashboard({ email }: { email: string }) {
   const shown: TabId = d && !nav.some(t => t.id === tab) ? "overview" : tab;
   // A aba fica sendo a mostrada: o endereço não guarda Velocidade escondida, e ela não volta sozinha num pacote ao vivo.
   useEffect(() => { if (shown !== tab) setTab(shown); }, [shown, tab]);
+  // Setas, Home e End andam entre as abas, como num grupo de abas do sistema.
+  const arrows = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const keys = ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"];
+    if (!keys.includes(e.key)) return;
+    e.preventDefault();
+    const i = nav.findIndex(t => t.id === shown), n = nav.length;
+    const next = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (i + (e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : -1) + n) % n;
+    const list = e.currentTarget;
+    pick(nav[next].id);
+    requestAnimationFrame(() => list.querySelector<HTMLElement>('[data-tab="' + nav[next].id + '"]')?.focus());
+  };
   // Buscando, a busca percorre todas as abas; fora dela, só a aba escolhida aparece.
   const on = (id: string) => !!needle || section(id).tab === shown;
   const fresh = <Fresh live={live} updatedAt={query.dataUpdatedAt} failed={query.isError && !!data} fetching={query.isFetching} onRefresh={() => query.refetch()} />;
@@ -242,9 +253,9 @@ export function Dashboard({ email }: { email: string }) {
           <Logo size={30} />
           <div className="min-w-0"><div className="text-[14px] font-semibold leading-tight">Telemetria</div><div className="truncate text-[11.5px] text-muted-foreground">do Hangar</div></div>
         </div>
-        <nav aria-label="Seções" className="flex-1 space-y-px overflow-y-auto px-2 pb-4">
+        <nav aria-label="Seções" role="tablist" aria-orientation="vertical" onKeyDown={arrows} className="flex-1 space-y-px overflow-y-auto px-2 pb-4">
           {nav.map(t => (
-            <button key={t.id} type="button" onClick={() => pick(t.id)} aria-current={shown === t.id ? "page" : undefined}
+            <button key={t.id} type="button" role="tab" id={"aba-" + t.id} data-tab={t.id} aria-selected={shown === t.id} aria-controls="painel" tabIndex={shown === t.id ? 0 : -1} onClick={() => pick(t.id)}
               className={cn("flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground",
                 shown === t.id && "bg-accent text-foreground")}>
               <t.icon className="size-4 shrink-0" style={{ color: t.hue }} strokeWidth={1.75} />
@@ -274,9 +285,9 @@ export function Dashboard({ email }: { email: string }) {
         {/* Faixa do entalhe: fixa e opaca, para nada passar por baixo do relógio do app instalado. */}
         <div aria-hidden="true" className="fixed inset-x-0 top-0 z-30 h-[var(--st)] bg-background lg:hidden" />
         <div className="sticky top-[var(--st)] z-20 border-y bg-background/92 backdrop-blur-md lg:hidden">
-          <nav aria-label="Seções" className="flex gap-1.5 overflow-x-auto overscroll-x-contain px-4 py-2 [scrollbar-width:none]">
+          <nav aria-label="Seções" role="tablist" onKeyDown={arrows} className="flex gap-1.5 overflow-x-auto overscroll-x-contain px-4 py-2 [scrollbar-width:none]">
             {nav.map(t => (
-              <button key={t.id} type="button" data-chip={t.id} onClick={() => pick(t.id)} aria-current={shown === t.id ? "page" : undefined}
+              <button key={t.id} type="button" role="tab" data-chip={t.id} data-tab={t.id} aria-selected={shown === t.id} aria-controls="painel" tabIndex={shown === t.id ? 0 : -1} onClick={() => pick(t.id)}
                 className={cn("inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] text-muted-foreground",
                   shown === t.id && "border-transparent bg-accent text-foreground")}>
                 <t.icon className="size-3.5" style={{ color: t.hue }} strokeWidth={1.9} />{t.name}
@@ -294,7 +305,7 @@ export function Dashboard({ email }: { email: string }) {
           {fresh}
         </div>
 
-        <main ref={main} data-searching={needle ? "" : undefined} aria-busy={query.isFetching}
+        <main ref={main} id="painel" role="tabpanel" aria-labelledby={"aba-" + shown} data-searching={needle ? "" : undefined} aria-busy={query.isFetching}
           className={cn("mx-auto max-w-[1360px] space-y-12 px-4 pt-5 pb-[calc(var(--sb)+48px)] transition-opacity sm:px-6 lg:pt-6 xl:px-8",
             query.isPlaceholderData && "opacity-60")}>
           {needle ? (
@@ -314,7 +325,8 @@ export function Dashboard({ email }: { email: string }) {
             )
           ) : (
             <DataVersion value={query.dataUpdatedAt}><QueryScope value={needle}>
-              {!needle && shown === "overview" ? <Overview data={data} d={d!} /> : null}
+              {/* Sem pacote no período, toda aba mostra o aviso da Visão geral em vez de ficar em branco. */}
+              {!needle && (shown === "overview" || !data.period.batches) ? <Overview data={data} d={d!} /> : null}
               {data.period.batches ? (
                 <>
                   {on("problems") ? <Problems data={data} d={d!} /> : null}

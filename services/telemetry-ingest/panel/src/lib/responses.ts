@@ -17,7 +17,7 @@ export function turnModels(rows: Row[]): ModelRow[] {
     const provider = typeof d.provider === "string" ? d.provider : "other";
     const key = provider + "|" + d.model;
     const m = map.get(key) ?? map.set(key, { provider, model: d.model, total: 0, efforts: new Map() }).get(key)!;
-    const effort = measured(d.effort) ? d.effort : "default";
+    const effort = measured(d.effort) ? d.effort : "unavailable";
     m.total += c.count;
     m.efforts.set(effort, (m.efforts.get(effort) ?? 0) + c.count);
   }
@@ -43,7 +43,7 @@ export function outcomes(rows: Row[]): OutcomeRow[] {
 
 export const TOKEN_BANDS = ["0", "lt1k", "lt10k", "lt100k", "lt1m", "lt10m", "ge10m"];
 export const TOKEN_BAND_LABEL: Record<string, string> = { "0": "nenhum", lt1k: "até 1 mil", lt10k: "até 10 mil", lt100k: "até 100 mil", lt1m: "até 1 milhão",
-  lt10m: "até 10 milhões", ge10m: "mais de 10 milhões" };
+  lt10m: "até 10 milhões", ge10m: "10 milhões ou mais" };
 export const TOKEN_KINDS = ["input", "cache_read", "cache_write", "output", "reasoning"] as const;
 export type TokenKind = (typeof TOKEN_KINDS)[number];
 export const TOKEN_KIND_LABEL: Record<TokenKind, string> = { input: "entrada", cache_read: "cache lido", cache_write: "cache criado", output: "saída",

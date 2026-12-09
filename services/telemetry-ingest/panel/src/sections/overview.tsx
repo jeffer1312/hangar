@@ -117,7 +117,7 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
         <Kpi href={onlyRecords ? "#failure-details" : "#s-problems"} icon={TriangleAlert} hue={section("problems").hue} bad={d.failCount > 0}
           label="Falhas" value={d.failCount}
           note={d.failCount ? quantity(d.failKinds, "tipo", "tipos") + " · mesma conta da aba Problemas" : "nenhuma no período"}
-          trend={d.failuresDaily} />
+          trend={d.failCountDaily} />
       </div>
       <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
         <Block title="Máquinas ativas por dia" explain="Quantas máquinas mandaram pacote em cada dia (UTC).">

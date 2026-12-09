@@ -105,7 +105,7 @@ export const VALUES: Record<string, Record<string, string>> = {
   outcome: { completed: "concluiu", interrupted: "interrompida", failed: "falhou", unavailable: "desfecho não medido" },
   tier: { standard: "modo normal", fast: "modo rápido", priority: "prioridade", ultrafast: "ultrarrápido", flex: "flex", unavailable: "modo não medido" },
   band: { "0": "nenhum token", lt1k: "até 1 mil tokens", lt10k: "até 10 mil tokens", lt100k: "até 100 mil tokens", lt1m: "até 1 milhão de tokens",
-    lt10m: "até 10 milhões de tokens", ge10m: "mais de 10 milhões de tokens", unavailable: "tokens não gravados" },
+    lt10m: "até 10 milhões de tokens", ge10m: "10 milhões de tokens ou mais", unavailable: "tokens não gravados" },
   cause: { package: "troca de versão", terminal_out_of_memory: "sem memória", terminal_died: "terminal fechou",
     permission_denied: "sem permissão", not_found: "não encontrado", already_exists: "já existe", timed_out: "tempo esgotado",
     lock_busy: "trava do .claude.json ocupada", lock_abandoned: "trava do .claude.json largada", connection_refused: "conexão recusada",

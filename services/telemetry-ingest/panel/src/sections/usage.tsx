@@ -160,7 +160,7 @@ export function Effort({ d }: { d: Derived }) {
       </Block>
       <div className="grid gap-4 lg:grid-cols-2">
         <Block title="Modelo em cada resposta" explain="Modelo com versão de cada resposta do agente, inclusive quando a pessoa troca no meio da sessão. Ao lado, o esforço mais usado."
-          items={turns} text={m => [m.model, m.provider].join(" ")}>
+          items={turns} text={m => [m.model, MODEL_LABEL[m.model] ?? "", m.provider, AGENTS[m.provider] ?? "", ...[...m.efforts.keys()].map(effortLabel)].join(" ")}>
           {shown => shown.length ? (
             <ul className="space-y-0.5">
               {shown.slice(0, TOP_MODELS).map(m => {
@@ -172,7 +172,7 @@ export function Effort({ d }: { d: Derived }) {
           ) : <Empty>{PENDING}</Empty>}
         </Block>
         <Block title="Como as respostas terminaram" explain="Respostas que o agente concluiu; o resto foi interrompido pela pessoa ou falhou."
-          items={d.outcomes} text={r => (AGENTS[r.provider] ?? r.provider) + " " + r.provider}>
+          items={d.outcomes} text={r => [AGENTS[r.provider] ?? "", r.provider, "concluiu parou falhou"].join(" ")}>
           {shown => shown.length ? (
             <ul className="space-y-0.5">
               {shown.map(r => {
@@ -185,7 +185,8 @@ export function Effort({ d }: { d: Derived }) {
           ) : <Empty>{PENDING}</Empty>}
         </Block>
         <Block title="Tokens por resposta" explain="Quanto cada modelo gasta normalmente numa resposta: a faixa em que fica metade das respostas, no tipo de token que mais pesa."
-          items={d.tokens} text={r => [r.model, r.provider].join(" ")}>
+          items={d.tokens} text={r => [r.model, MODEL_LABEL[r.model] ?? "", r.provider, AGENTS[r.provider] ?? "",
+            ...TOKEN_KINDS.filter(k => r.typical[k]).flatMap(k => [TOKEN_KIND_LABEL[k], TOKEN_BAND_LABEL[r.typical[k]!]])].join(" ")}>
           {shown => shown.length ? (
             <ul className="space-y-0.5">
               {shown.slice(0, TOP_MODELS).map(r => {
