@@ -43,9 +43,6 @@ pub(crate) const MAINLINES: &[&str] = &[
 pub fn command(cwd: &Path, args: &[&str]) -> Result<Output> {
     run(cwd, args, command_timeout())
 }
-pub fn command_with_stdin(cwd: &Path, args: &[&str], stdin_bytes: &[u8]) -> Result<Output> {
-    crate::process::run_with_stdin(cwd, args, stdin_bytes, command_timeout())
-}
 pub fn command_raw_with_stdin(cwd: &Path, args: &[&str], stdin_bytes: &[u8]) -> Result<(i32, Vec<u8>)> {
     crate::process::run_raw_with_stdin(cwd, args, stdin_bytes, command_timeout())
 }

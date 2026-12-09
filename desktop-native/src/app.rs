@@ -11032,9 +11032,17 @@ impl Hangar {
     /// A entidade do app para quem não a tem no contexto (o `Updater`, ao terminar uma atualização).
     pub(crate) fn weak(cx: &App) -> Option<WeakEntity<Hangar>> { cx.try_global::<links::Owner>().map(|owner| owner.0.clone()) }
 
-    /// "Mostrar no app" do modal de novidades: o balão aponta a peça por cima do tour.
-    /// Devolve `false` quando falta pré-condição (ex.: conversa aberta), mantendo o modal acessível.
-    pub(crate) fn show_news(&mut self, note: crate::tour::Note, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// "Mostrar no app" do modal de novidades: fecha o diálogo e aponta a peça com o balão do tour.
+    /// Quando falta pré-condição (ex.: conversa legível para `TREE_ACTIONS`), avisa e mantém o modal aberto.
+    pub(crate) fn show_news(&mut self, note: crate::tour::Note, window: &mut Window, cx: &mut Context<Self>) {
+        if note.anchor == crate::tour::anchors::TREE_ACTIONS
+            && (self.open_read_only() || !self.selected.as_ref().is_some_and(|s| s.readable()))
+        {
+            window.push_notification(Notification::info(tr("tours_need_open")), cx);
+            return;
+        }
+        // Fecha o modal antes de navegar: `open_central` e focos recusam rodar com diálogo ativo.
+        window.close_dialog(cx);
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
@@ -11047,13 +11055,13 @@ impl Hangar {
         // Com ela desligada, abrir Configurações › Beta evita travar o tour numa âncora invisível.
         if note.anchor == crate::tour::anchors::TOPBAR_CENTRAL && !self.central_enabled() {
             self.open_settings(settings::Page::Beta, window, cx);
-            return true;
+            return;
         }
         // A caixa da Central só existe na tela da Central: desligada, o mesmo caminho do botão; ligada, abre a Central.
         if note.anchor == crate::tour::anchors::CENTRAL_COMPOSER {
             if !self.central_enabled() {
                 self.open_settings(settings::Page::Beta, window, cx);
-                return true;
+                return;
             }
             self.open_central(window, cx);
         }
@@ -11062,34 +11070,26 @@ impl Hangar {
             if !self.side.open { self.toggle_side(cx); }
             self.choose_side_tab(crate::appearance::SideTab::Context, window, cx);
         }
-        // As ações da pasta moram na aba Arquivos da sessão aberta; sem sessão legível informa e mantém o modal aberto.
+        // As ações da pasta moram na aba Arquivos da sessão aberta.
         if note.anchor == crate::tour::anchors::TREE_ACTIONS {
-            if !self.selected.as_ref().is_some_and(|s| s.readable()) {
-                window.push_notification(Notification::info(tr("tours_need_open")), cx);
-                return false;
-            }
             if !self.side.open { self.toggle_side(cx); }
             self.choose_side_tab(crate::appearance::SideTab::Files, window, cx);
-            if !(self.side.open && self.side_tab() == crate::appearance::SideTab::Files) {
-                window.push_notification(Notification::info(tr("tours_need_open")), cx);
-                return false;
-            }
+            if !(self.side.open && self.side_tab() == crate::appearance::SideTab::Files) { return; }
         }
         // O destaque mora na barra do navegador (local no Linux, remoto em qualquer sistema). Sem sessão selecionada
         // ou quando a aba não abre com o botão disponível, não registra a novidade invisível (evita travar o tour).
         if note.anchor == crate::tour::anchors::BROWSER_POPOUT {
-            let Some(key) = self.side_key() else { return true };
-            if !(cfg!(target_os = "linux") || self.session_is_remote()) { return true; }
+            let Some(key) = self.side_key() else { return };
+            if !(cfg!(target_os = "linux") || self.session_is_remote()) { return; }
             self.open_browser(window, cx);
             let shown = self.side.open
                 && self.side_tab() == crate::appearance::SideTab::Browser
                 && (self.side.remote_browsers.contains_key(&key)
                     || (cfg!(target_os = "linux") && self.side.browsers.contains_key(&key)));
-            if !shown { return true; }
+            if !shown { return; }
         }
         self.tour.show_news(note);
         cx.notify();
-        true
     }
 
     /// "Ver o tour de novo": zera só o tour, as dicas ficam. Os passos saem da tela de agora.

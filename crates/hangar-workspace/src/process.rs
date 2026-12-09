@@ -30,19 +30,6 @@ pub fn run(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Output> {
     run_program(git_command(None).arg("-C").arg(cwd).args(args), timeout)
 }
 
-pub fn run_with_stdin(
-    cwd: &Path,
-    args: &[&str],
-    stdin_bytes: &[u8],
-    timeout: Duration,
-) -> Result<Output> {
-    run_with_deadline(
-        git_command(None).arg("-C").arg(cwd).args(args),
-        Some(stdin_bytes),
-        Some(timeout),
-    )
-}
-
 /// Executa o git com entrada padrão e devolve os bytes brutos de `stdout` (sem trocar `\r` por `\n`),
 /// necessário para saídas delimitadas por NUL (`-z`) onde nomes no Unix podem conter `\r`.
 pub fn run_raw_with_stdin(

@@ -24,8 +24,8 @@ pub(crate) struct News {
     anchor: Option<String>,
 }
 
-/// "Mostrar no app": aponta a peça da novidade com o balão do tour; `false` mantém o modal aberto.
-type ShowInApp = Rc<dyn Fn(crate::tour::Note, &mut Window, &mut App) -> bool>;
+/// "Mostrar no app": fecha o modal quando pode navegar e aponta a peça da novidade com o balão do tour.
+type ShowInApp = Rc<dyn Fn(crate::tour::Note, &mut Window, &mut App)>;
 
 #[derive(Clone, Deserialize)]
 struct Warning {
@@ -343,7 +343,7 @@ fn card(item: &News, stage: Option<Pixels>, show: Option<&ShowInApp>, started: I
         let show = show.clone();
         div().flex().child(Button::new(SharedString::from(format!("update-news-show-{}", item.id))).outline().xsmall()
             .icon(IconName::Sparkles).label(tr("news_show_in_app"))
-            .on_click(move |_, window, cx| { if show(note.clone(), window, cx) { window.close_dialog(cx); } }))
+            .on_click(move |_, window, cx| { show(note.clone(), window, cx); }))
     });
     let (badge_hue, badge_text) = palette::badge();
     let kind = match item.kind.as_str() { "new" => Some("update_news_kind_new"), "improvement" => Some("update_news_kind_improvement"), _ => None };
@@ -564,7 +564,7 @@ pub(super) fn show_news(items: Vec<News>, cx: &mut App) -> bool {
 fn show_in_app(cx: &App) -> Option<ShowInApp> {
     crate::app::Hangar::weak(cx).map(|hangar| -> ShowInApp {
         Rc::new(move |note: crate::tour::Note, window: &mut Window, cx: &mut App| {
-            hangar.update(cx, |this, cx| this.show_news(note, window, cx)).unwrap_or(true)
+            let _ = hangar.update(cx, |this, cx| this.show_news(note, window, cx));
         })
     })
 }
@@ -608,7 +608,7 @@ pub(crate) fn open_preview(whats_new: bool, window: &mut Window, cx: &mut App) {
     ];
     if whats_new {
         // O "Mostrar no app" aparece para a foto; aqui ele só fecha o modal.
-        let close_only: ShowInApp = Rc::new(|_: crate::tour::Note, _: &mut Window, _: &mut App| true);
+        let close_only: ShowInApp = Rc::new(|_: crate::tour::Note, window: &mut Window, cx: &mut App| window.close_dialog(cx));
         // Um cartão por animação: a rolagem e o redesenho são provados com o modal cheio, como numa versão de verdade.
         let more = ["codex-atividade", "etiquetas-maquina-conta", "sugestao-de-nome", "cofre-de-senhas", "relatorio-automatico", "ocultar-da-lista", "tour-nativo"]
             .map(|name| news(name, name, "new", "Texto de amostra da novidade, com duas linhas para o cartão ter a altura de um real.",
