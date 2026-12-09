@@ -602,6 +602,10 @@ pub async fn permissions(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
 pub async fn set_permission(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (ctx, bytes) = match admit_codex_as(&st, peer, req, WriteRoute::CodexPermission).await { Ok(admitted) => admitted, Err(response) => return response };
     let Some(body) = object(&bytes, ctx.headers()).and_then(|f| strings(&f, "mode", None)) else { return invalid_body(ctx.headers()) };
+    let asked = body["mode"].as_str().and_then(crate::session_open::PermissionMode::codex);
+    if let Some(refused) = super::guest_mode_refusal(ctx.caller(), asked, ctx.headers()) { return refused; }
+    // O seletor do terminal escolhe qualquer rótulo que leia: o convidado só os que o servidor conhece.
+    if asked.is_none() && matches!(ctx.caller(), Some(crate::share::caller::Caller::Guest(_))) { return invalid_body(ctx.headers()); }
     if matches!(ctx.target.handle, EntryHandle::CodexTerminal { .. }) {
         let mode = body["mode"].as_str().unwrap_or_default().to_owned();
         let result = terminal_permission(&ctx, PermissionAction::Set { mode }).await;

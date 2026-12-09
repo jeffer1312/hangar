@@ -51,7 +51,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_conta_lista_fixa", "erro_conta_nao_apagada", "erro_conta_nao_criada", "erro_conta_nome_invalido",
     "erro_conta_padrao", "erro_conta_reconciliacao_falhou", "erro_conta_sem_login", "erro_conta_so_claude",
     "erro_contrato_mudou", "erro_conversa_ja_na_conta", "erro_conversa_viva", "erro_convidado_inexistente",
-    "erro_convidado_invalido", "erro_convidados_ilegivel", "erro_convite_encerrado", "erro_convite_inexistente",
+    "erro_convidado_invalido", "erro_convidado_modo_permissao", "erro_convidados_ilegivel", "erro_convite_encerrado", "erro_convite_inexistente",
     "erro_convite_nao_acompanhou", "erro_convite_revogado", "erro_convite_usado", "erro_convite_vencido",
     "erro_corpo_deve_ser_objeto", "erro_corpo_grande", "erro_corpo_interrompido", "erro_corpo_invalido",
     "erro_credencial_incompleta", "erro_credencial_inexistente", "erro_credencial_nao_gerenciada",

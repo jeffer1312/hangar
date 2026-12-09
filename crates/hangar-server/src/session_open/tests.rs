@@ -947,7 +947,7 @@ fn a_codex_terminal_session_takes_the_saved_mode() {
     }
 }
 
-/// O padrão é do dono: o convidado abre no modo da conta.
+/// O padrão é do dono: o convidado abre no modo que pergunta.
 #[test]
 fn a_guest_never_takes_the_owner_saved_default() {
     let fixture = with_saved_default("claude", json!({"model": "opus", "effort": "high", "permission": "bypassPermissions"}));
@@ -989,7 +989,7 @@ fn a_guest_opens_only_inside_its_folder_and_without_the_owner_choices() {
         Some((403, Some("claude_customizations_owner_only"), "a seleção de plugins pertence ao dono".into())));
     let alone = resolve_as("create_inherit_from_headless_creator", &guest, |_| {}, |f| f).unwrap();
     assert_eq!((alone.spec.account, alone.spec.account_source, alone.warnings.len()), (Account::Default, AccountSource::Default, 0));
-    assert_eq!(alone.spec.permission_mode, Some(PermissionMode::BypassPermissions), "modo da conta, não o da criadora");
+    assert_eq!(alone.spec.permission_mode, Some(PermissionMode::Manual), "o modo que pergunta, nem o da conta nem o da criadora");
     let connected = |mut f: FixtureFacts| { f.connected = vec![resolve::CodexLogin { id: "trabalho".into(), is_default: false }]; f };
     let codex = resolve_as("create_codex_terminal_default", &guest, |_| {}, connected).unwrap();
     assert_eq!((codex.spec.account, codex.warnings.len()), (Account::Codex { account_id: "default".into() }, 0));
