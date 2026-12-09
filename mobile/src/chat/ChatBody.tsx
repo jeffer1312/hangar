@@ -529,11 +529,18 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     }
     return null;
   }, [provider, headless, proposedPlan, replyPlan, stateEvent?.claude_permission_mode, stateEvent?.state]);
+  // O plano atual depois do aviso: outro cliente pode ter trocado o plano enquanto ele estava aberto.
+  const decidablePlanRef = useRef(decidablePlan);
+  decidablePlanRef.current = decidablePlan;
   const implementPlan = async (plan: string) => {
+    const chosen = decidablePlan;
     // Antes de tirar do modo plano: recusar o aviso não pode deixar a sessão fora dele sem nada enviado.
     if (!hasAiConsent()) await requireAiConsent();
     const live = chat.use.getState();
-    if (live.stateEvent?.state !== 'idle' || plan !== decidablePlan?.plan) throw new Error(m.chat_plan_indisponivel());
+    const current = decidablePlanRef.current;
+    if (live.stateEvent?.state !== 'idle' || !chosen || plan !== chosen.plan || !current || current.id !== chosen.id || current.plan !== plan) {
+      throw new Error(m.chat_plan_indisponivel());
+    }
     const target = destino();
     if (!target) throw new Error(m.chat_servidor_removido());
     if (provider === 'codex') {

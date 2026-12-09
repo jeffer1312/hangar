@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Linking, Pressable, Text, View } from 'react-native';
+import { Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Sheet } from '../../ui/Sheet';
@@ -14,6 +14,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 const ITEMS: [IconName, () => string][] = [
   ['MessageSquare', m.ai_consent_what],
   ['Sparkles', m.ai_consent_where],
+  ['Mic', m.ai_consent_audio],
 ];
 
 const declinePending = () => {
@@ -100,7 +101,8 @@ function AiConsentContent({ onAnswer }: { onAnswer: (ok: boolean) => void }) {
   const openPrivacy = () => {
     Linking.openURL(PRIVACY_URL).catch((e: unknown) => toast.erro(e instanceof Error ? e.message : m.erro_desconhecido()));
   };
-  return <View style={[styles.inner, { paddingBottom: insets.bottom + theme.base.space[4] }]}>
+  // Com fonte ampliada o aviso passa da tela: a rolagem mantém "Continuar" ao alcance.
+  return <ScrollView contentContainerStyle={[styles.inner, { paddingBottom: insets.bottom + theme.base.space[4] }]}>
     <Text accessibilityRole="header" style={[styles.title, { color: theme.tokens.text.primary }]}>{m.ai_consent_title()}</Text>
     <Text style={[styles.body, { color: theme.tokens.text.secondary }]}>{m.ai_consent_body()}</Text>
     <View style={styles.items}>
@@ -123,7 +125,7 @@ function AiConsentContent({ onAnswer }: { onAnswer: (ok: boolean) => void }) {
         <Text style={[styles.buttonText, { color: theme.ink.onAccent }]}>{m.ai_consent_continue()}</Text>
       </Pressable>
     </View>
-  </View>;
+  </ScrollView>;
 }
 
 const styles = StyleSheet.create((theme) => ({

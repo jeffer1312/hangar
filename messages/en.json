@@ -14537,6 +14537,7 @@
   "ai_consent_body": "What you send in this conversation goes to your computer, where Hangar is installed, and from there to the AI service running in that session:",
   "ai_consent_what": "Text, attachments (photos and files) and the audio from dictation and voice",
   "ai_consent_where": "To: Anthropic (Claude), OpenAI (Codex), Google (Gemini) or the service you configured",
+  "ai_consent_audio": "Audio: dictation goes to the transcription service set up on your computer (such as Groq or ElevenLabs), and live voice goes to OpenAI, even when the session uses another service",
   "ai_consent_not_stored": "Hangar does not store or read this content on its servers.",
   "ai_consent_continue": "Continue",
   "ai_consent_not_now": "Not now",

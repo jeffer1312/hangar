@@ -188,11 +188,12 @@ export function useWorkReview(serverId: string, name: string, enabled = true) {
     const target = serverRef.current;
     const body = review && decisionsPayload(review, choices);
     if (!target || !body || sending) return;
-    // Os motivos escritos vão para o agente.
-    if (!hasAiConsent() && !(await ensureAiConsent())) return;
     // Resposta que chega com outra sessão no painel é descartada: load e reload aqui são os da que enviou.
+    // Capturada antes do aviso: a troca de sessão com ele aberto também cancela o envio.
     const sentIn = visit.current;
     const current = () => visit.current === sentIn;
+    // Os motivos escritos vão para o agente.
+    if (!hasAiConsent() && (!(await ensureAiConsent()) || !current())) return;
     setSending(true);
     setSendError(null);
     sendWorkReviewDecisions(target, name, body).then((res) => {
