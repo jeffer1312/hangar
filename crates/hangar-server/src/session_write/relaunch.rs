@@ -123,9 +123,10 @@ fn reload_plugins_only(query: Option<&str>, headers: &axum::http::HeaderMap, byt
         Some("0" | "false") => Some(false),
         Some(_) => return None,
     };
-    if bytes.is_empty() { return Some(from_query.unwrap_or(false)); }
+    let trimmed = bytes.trim_ascii();
+    if trimmed.is_empty() { return Some(from_query.unwrap_or(false)); }
     if !json_content_type(headers) { return None; }
-    let object = serde_json::from_slice::<Value>(bytes).ok()?.as_object()?.clone();
+    let object = serde_json::from_slice::<Value>(trimmed).ok()?.as_object()?.clone();
     if object.is_empty() { return Some(from_query.unwrap_or(false)); }
     if object.len() == 1 && let Some(flag) = object.get("plugins_only").and_then(Value::as_bool) {
         return Some(flag);
@@ -178,7 +179,12 @@ pub async fn reload(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
                 st.list.invalidate();
                 let mut body = json!({"ok": true, "reloaded": "plugins"});
                 if data.get("plugins").is_some() { body["plugins"] = data["plugins"].clone(); }
-                if data.get("error_count").is_some() { body["error_count"] = data["error_count"].clone(); }
+                if let Some(count) = data["error_count"].as_u64()
+                    .or_else(|| data["errorCount"].as_u64())
+                    .or_else(|| data["errors"].as_array().map(|list| list.len() as u64))
+                {
+                    body["error_count"] = json!(count);
+                }
                 let mut response = json_response(StatusCode::OK, body);
                 cors(&parts.headers, response.headers_mut());
                 return response;
@@ -673,6 +679,8 @@ mod tests {
         let mut json_headers = axum::http::HeaderMap::new();
         json_headers.insert(axum::http::header::CONTENT_TYPE, "application/json".parse().unwrap());
         assert_eq!(reload_plugins_only(None, &json_headers, b""), Some(false));
+        assert_eq!(reload_plugins_only(None, &json_headers, b"  \n\t "), Some(false));
+        assert_eq!(reload_plugins_only(Some("plugins_only=1"), &json_headers, b" \r\n "), Some(true));
         assert_eq!(reload_plugins_only(None, &json_headers, b"{}"), Some(false));
         assert_eq!(reload_plugins_only(None, &json_headers, br#"{"plugins_only":true}"#), Some(true));
         assert_eq!(reload_plugins_only(None, &json_headers, br#"{"plugins_only":false}"#), Some(false));

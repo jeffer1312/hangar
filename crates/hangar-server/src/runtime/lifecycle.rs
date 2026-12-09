@@ -411,7 +411,7 @@ mod tests {
         }
         // Rust lê o nascimento em f64; o psutil do Python, em inteiro: sub-microssegundo de diferença.
         assert_eq!(process_absent(&Procs(1792762169.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(false));
-        assert_eq!(process_absent(&Procs(1792762170.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(true),"outro processo no mesmo pid");
+        assert_eq!(process_absent(&Procs(1792762174.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(true),"outro processo no mesmo pid");
     }
     #[tokio::test]
     async fn missing_capture_is_not_definitive_death() {

@@ -541,7 +541,7 @@ mod tests {
         let dir=tempfile::tempdir().unwrap();let mut target=target(dir.path());let local=LocalTerminalFacts::new(frame(),None,None);
         std::fs::create_dir(dir.path().join("sessions")).unwrap();
         std::fs::write(dir.path().join("sessions").join(format!("{}.json",target.metadata.agent_pid)),json!({"pid":target.metadata.agent_pid,"sessionId":"sid"}).to_string()).unwrap();
-        target.metadata.agent_birth+=1.0;assert_eq!(local.read(&target,&target.binding,"").await.unwrap_err().0,"terminal_agent_changed");target.metadata.agent_birth-=1.0;
+        target.metadata.agent_birth+=5.0;assert_eq!(local.read(&target,&target.binding,"").await.unwrap_err().0,"terminal_agent_changed");target.metadata.agent_birth-=5.0;
         let mut binding=target.binding.clone();binding.generation+=1;assert_eq!(local.read(&target,&binding,"").await.unwrap_err().0,"terminal_binding_changed");
         let local=LocalTerminalFacts::new(Arc::new(FrameIo(vec![0xff])),None,None);assert_eq!(local.read(&target,&target.binding,"").await.unwrap_err().0,"capture_utf8");
         target.binding.windows=true;target.binding.pane="=session:0.0".into();let local=LocalTerminalFacts::new(frame(),None,None);

@@ -134,6 +134,9 @@ pub struct ClaudeEngine {
     turn_cli_active: bool,
     /// Comando local em voo (`/compact`, `/effort`), que precisa do `result` para `ConfirmLocalCommands`.
     local_command_active: bool,
+    /// O turno anterior encerrou via `system/session_state_changed: idle` antes de chegar `result`: um
+    /// `result` tardio antes de a CLI comprovar atividade no turno seguinte não fecha turno nem duplica efeitos.
+    idle_closed_awaiting_result: bool,
     idle_compact: IdleCompact,
 }
 
@@ -212,7 +215,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed_awaiting_result:false,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -302,7 +305,7 @@ impl ClaudeEngine {
         // A nota ficou na conversa anterior: a nova avisa de novo.
         self.hook_fails.clear();
         self.effort_deadline = None; self.active_input = None; self.steer_now = None; self.gentle.clear(); self.restore_plan = None;
-        self.in_progress = false; self.turn_start = None; self.label_deadline = None;
+        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed_awaiting_result = false; self.turn_start = None; self.label_deadline = None;
         self.clear_streams(effects);
     }
 
@@ -402,8 +405,12 @@ impl ClaudeEngine {
         }
     }
 
+    fn reload_plugins_in_flight(&self) -> bool {
+        self.waiters.values().any(|waiter| !waiter.timed_out && waiter.subtype == "reload_plugins")
+    }
+
     pub fn deliverable(&self) -> bool { self.alive && self.transport_up && self.initialized && !self.initializing && !self.in_progress
-        && self.pending.is_empty() && self.question.is_none() && self.active_input.is_none() }
+        && self.pending.is_empty() && self.question.is_none() && self.active_input.is_none() && !self.reload_plugins_in_flight() }
 
     /// O `conversation` da vista, para quem só precisa dele.
     pub fn conversation(&self) -> &str { self.metadata["session_id"].as_str().unwrap_or("") }
@@ -502,7 +509,7 @@ impl ClaudeEngine {
         for operation_id in open { self.on_ack(operation_id,WriteOutcome::NotWritten,&mut effects); }
         self.waiters.clear();
         self.transport_up = true;
-        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
+        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed_awaiting_result = false; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
         self.gentle.clear();
         self.drop_turn_notices();
         self.pending.clear(); self.question = None; self.clear_streams(&mut effects);
@@ -887,7 +894,7 @@ impl ClaudeEngine {
                         payload: json!({"code":"reload_plugins_busy","error":"a sessão está ocupada para recarregar plugins ao vivo"}),
                     }]);
                 }
-                self.control(operation_id.clone(), "reload_plugins", json!({}), &mut effects);
+                self.control(operation_id.clone(), "reload_plugins", json!({"refuse_if_busy": true}), &mut effects);
                 if let Some(waiter) = self.waiters.values_mut().find(|waiter| waiter.operation_id == operation_id) {
                     waiter.payload = payload;
                 }
@@ -1005,6 +1012,13 @@ impl ClaudeEngine {
         let request_id = wire.request_id.clone();
         let proven = wire.consumed;
         if matches!(kind.as_str(),"interrupt" | "stop_task" | "steer_written") && let Some(id) = &request_id { self.waiters.remove(id); }
+        // Controle que nem saiu ao cano não pode deixar `deliverable()` travado esperando resposta.
+        if kind == "control" && outcome != WriteOutcome::Written && let Some(id) = &request_id
+            && self.waiters.get(id).is_some_and(|w| w.subtype == "reload_plugins")
+        {
+            self.waiters.remove(id);
+            effects.push(Effect::WakeQueue);
+        }
         // O corte não saiu: nenhum `result` vai ser de corte.
         if kind == "steer_written" && outcome != WriteOutcome::Written { self.steer_now = None; }
         let disposition = match outcome { WriteOutcome::Written => Disposition::Accepted,
@@ -1056,8 +1070,8 @@ impl ClaudeEngine {
         // Turno que a CLI já tocava quando o motor abriu (Rust reiniciado, turno emendado pela própria
         // CLI) não passou por `start_turn`: sem isto a sessão fica livre e a fila entrega no meio dele.
         let active_line = turn_activity(kind,&event);
-        if !self.in_progress && active_line { self.start_turn(); self.turn_cli_active = true; self.changed(effects,true); }
-        else if self.in_progress && active_line { self.turn_cli_active = true; }
+        if !self.in_progress && active_line { self.start_turn(); self.turn_cli_active = true; self.idle_closed_awaiting_result = false; self.changed(effects,true); }
+        else if self.in_progress && active_line { self.turn_cli_active = true; self.idle_closed_awaiting_result = false; }
         match kind {
             "control_response" => {
                 let response = &event["response"];
@@ -1095,9 +1109,7 @@ impl ClaudeEngine {
                                     self.start_surface(effects);
                                 }
                                 // `reload_plugins_refuse_if_busy_v1` / `reload_plugins`: permite recarga de plugins ao vivo sem matar o processo.
-                                if result["capabilities"].as_array().is_some_and(|list| {
-                                    list.iter().any(|item| matches!(item.as_str(), Some("reload_plugins_refuse_if_busy_v1" | "reload_plugins")))
-                                }) {
+                                if has_reload_plugins_capability(&result) {
                                     self.reload_plugins_supported = true;
                                 }
                             }
@@ -1123,37 +1135,16 @@ impl ClaudeEngine {
                                 }
                             }
                             "reload_plugins" => {
-                                if result.get("commands").is_some_and(Value::is_array) {
-                                    self.commands = result.get("commands").cloned();
+                                if let Some(commands) = valid_command_objects(result.get("commands")) {
+                                    self.commands = Some(commands);
                                 }
                                 self.policy("reload_stamp", json!({}), effects);
                                 if waiter.payload["from_slash"] == true {
                                     self.policy("local_output", json!({"text": reload_plugins_summary(&result), "source": "/reload-plugins"}), effects);
                                 }
+                                effects.push(Effect::WakeQueue);
                             }
                             _ => {},
-                        }
-                        if waiter.subtype == "reload_plugins" {
-                            let err = response["error"].as_str().unwrap_or("");
-                            if is_unsupported_control_error(err) {
-                                self.reload_plugins_rejected = true;
-                                effects.push(Effect::Reply {
-                                    operation_id: waiter.operation_id,
-                                    disposition: Disposition::Rejected,
-                                    payload: json!({"code":"reload_plugins_unsupported","error":response["error"]}),
-                                });
-                                self.changed(effects,true);
-                                return Ok(());
-                            }
-                            if is_busy_control_error(err) {
-                                effects.push(Effect::Reply {
-                                    operation_id: waiter.operation_id,
-                                    disposition: Disposition::Deferred,
-                                    payload: json!({"code":"reload_plugins_busy","error":response["error"]}),
-                                });
-                                self.changed(effects,true);
-                                return Ok(());
-                            }
                         }
                         if waiter.subtype == "apply_flag_settings" {
                             effects.push(Effect::Reply { operation_id:waiter.operation_id,disposition:Disposition::Accepted,payload:json!({"applied":true}) });
@@ -1165,6 +1156,7 @@ impl ClaudeEngine {
                         }
                     } else {
                         if waiter.subtype == "reload_plugins" {
+                            effects.push(Effect::WakeQueue);
                             let err = response["error"].as_str().unwrap_or("");
                             if is_unsupported_control_error(err) {
                                 self.reload_plugins_rejected = true;
@@ -1176,7 +1168,7 @@ impl ClaudeEngine {
                                 self.changed(effects,true);
                                 return Ok(());
                             }
-                            if is_busy_control_error(err) {
+                            if response["error_code"].as_str() == Some("reload_plugins_busy") || is_busy_control_error(err) {
                                 effects.push(Effect::Reply {
                                     operation_id: waiter.operation_id,
                                     disposition: Disposition::Deferred,
@@ -1268,6 +1260,7 @@ impl ClaudeEngine {
                         }
                         if !self.in_progress { self.start_turn(); self.changed(effects,true); }
                         self.turn_cli_active = true;
+                        self.idle_closed_awaiting_result = false;
                     }
                     Some("cancelled") if steer.is_some() => {
                         self.steer_now = None;
@@ -1402,6 +1395,18 @@ impl ClaudeEngine {
                 if let Some(text) = note { self.cli_note(None,text,effects); }
             }
             "result" => {
+                // Se o turno anterior fechou em `system/session_state_changed: idle` e a CLI ainda não
+                // comprovou entrada noutro turno, este `result` é o fechamento tardio do turno já encerrado:
+                // aplica usage/custo sem encerrar um turno recém-aberto nem duplicar `TurnStopped`/`WakeQueue`.
+                if self.idle_closed_awaiting_result && !self.turn_cli_active {
+                    self.idle_closed_awaiting_result = false;
+                    let local = !event["local_command"].is_null() && event["local_command"] != false;
+                    if local { effects.push(Effect::ConfirmLocalCommands); }
+                    self.apply_usage(&event,effects);
+                    self.changed(effects,true);
+                    return Ok(());
+                }
+                self.idle_closed_awaiting_result = false;
                 self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None; self.current_tool = None;
                 self.end_turn_notices(effects);
                 // O agente de fundo ainda vivo segue no rótulo; o resto acabou com o turno.
@@ -1483,7 +1488,7 @@ impl ClaudeEngine {
                 if let Some(report) = self.crash_reporter {
                     report("headless_processo_caiu", &self.state.session, &event, working);
                 }
-                self.alive = false; self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.initializing = false;
+                self.alive = false; self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed_awaiting_result = false; self.initializing = false;
                 self.turn_start = None; self.label_deadline = None; self.init_warning = None; self.effort_deadline = None;
                 self.pending.clear(); self.question = None; self.steer_now = None; self.gentle.clear(); self.clear_streams(effects);
                 // O trabalho de fundo morre com o processo.
@@ -1664,6 +1669,10 @@ impl ClaudeEngine {
                 if let Some(ver) = event["claude_code_version"].as_str().and_then(parse_cli_version) {
                     self.cli_version = Some(ver);
                 }
+                // No 2.1.339 `capabilities` também chega em `system/init`, o único evento reprocessado no `hydrate()`.
+                if has_reload_plugins_capability(event) {
+                    self.reload_plugins_supported = true;
+                }
                 if event["terminal_slash_commands"].is_array() { self.terminal_commands = event["terminal_slash_commands"].clone(); }
                 self.startup_notices(event,effects);
             }
@@ -1674,6 +1683,7 @@ impl ClaudeEngine {
                 let state = event["state"].as_str();
                 if state == Some("running") && self.in_progress {
                     self.turn_cli_active = true;
+                    self.idle_closed_awaiting_result = false;
                 }
                 if state == Some("idle")
                     && self.in_progress
@@ -1687,6 +1697,7 @@ impl ClaudeEngine {
                 {
                     self.in_progress = false;
                     self.turn_cli_active = false;
+                    self.idle_closed_awaiting_result = true;
                     self.turn_start = None;
                     self.label_deadline = None;
                     self.current_tool = None;
@@ -1782,6 +1793,7 @@ impl ClaudeEngine {
                     && let Some(op) = self.active_input.clone()
                 {
                     self.turn_cli_active = true;
+                    self.idle_closed_awaiting_result = false;
                     self.mark_input_consumed(&op, effects);
                 }
                 return;
@@ -2078,14 +2090,17 @@ impl ClaudeEngine {
             }
         }
         let mut expired = Vec::new();
+        let mut wake_queue = false;
         for waiter in self.waiters.values_mut() {
             if !waiter.timed_out && now >= waiter.deadline {
                 waiter.timed_out = true;
+                if waiter.subtype == "reload_plugins" { wake_queue = true; }
                 effects.push(Effect::Reply { operation_id:waiter.operation_id.clone(),disposition:Disposition::Unknown,
                     payload:json!({"error":"controle sem resposta"}) });
                 expired.push((waiter.operation_id.clone(),waiter.payload.clone()));
             }
         }
+        if wake_queue { effects.push(Effect::WakeQueue); }
         for (operation_id,payload) in expired {
             if self.restore_failed_for(&operation_id,&payload,"sem resposta da CLI") { self.changed(effects,true); }
         }
@@ -2220,15 +2235,39 @@ fn is_unsupported_control_error(msg:&str) -> bool {
             || lower.contains("unrecognized"))
 }
 
+fn has_reload_plugins_capability(value:&Value) -> bool {
+    value["capabilities"].as_array().is_some_and(|list| {
+        list.iter().any(|item| matches!(item.as_str(), Some("reload_plugins_refuse_if_busy_v1" | "reload_plugins")))
+    })
+}
+
+fn valid_command_objects(value:Option<&Value>) -> Option<Value> {
+    let items = value?.as_array()?;
+    let valid: Vec<Value> = items.iter()
+        .filter(|item| item.is_object() && item.get("name").is_some_and(Value::is_string))
+        .cloned()
+        .collect();
+    // Array não-vazio sem objetos `{name: string}` (ex.: lista de strings) não pode sobrescrever o catálogo.
+    if !items.is_empty() && valid.is_empty() { return None; }
+    Some(Value::Array(valid))
+}
+
 fn is_busy_control_error(msg:&str) -> bool {
     let lower = msg.to_ascii_lowercase();
     lower.contains("busy") || lower.contains("in progress") || lower.contains("active turn") || lower.contains("running")
 }
 
+fn reload_plugins_error_count(result:&Value) -> u64 {
+    result["error_count"].as_u64()
+        .or_else(|| result["errorCount"].as_u64())
+        .or_else(|| result["errors"].as_array().map(|list| list.len() as u64))
+        .unwrap_or(0)
+}
+
 fn reload_plugins_summary(result:&Value) -> String {
     let plugins = result["plugins"].as_array().map_or(0, Vec::len);
     let commands = result["commands"].as_array().map_or(0, Vec::len);
-    let errors = result["error_count"].as_u64().unwrap_or(0);
+    let errors = reload_plugins_error_count(result);
     if errors > 0 {
         format!("Plugins recarregados ao vivo ({plugins} plugins, {commands} comandos, {errors} erro(s)).")
     } else {
@@ -2617,18 +2656,63 @@ mod tests {
         assert_eq!(modern.view()["reload_plugins_supported"], true);
 
         let sent = modern.command(RuntimeCommand { operation_id:"rp-1".into(), kind:OperationKind::ReloadPlugins, payload:json!({"from_slash":true}) }, clock(11.0)).unwrap();
-        let rp_req = sent.iter().find_map(|e| match e {
-            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+        let (rp_req, rp_frame) = sent.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some((frame["request_id"].clone(), frame.clone())),
             _ => None,
         }).expect("deve emitir control_request reload_plugins");
+        assert_eq!(rp_frame["request"]["refuse_if_busy"], true, "reload_plugins deve enviar refuse_if_busy=true");
+        assert!(!modern.deliverable(), "reload_plugins em voo trava deliverable()");
         let done = line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":rp_req,
             "response":{"commands":[{"name":"new"}],"plugins":[{"name":"hangar"}],"error_count":0}}}), 11.1);
+        assert!(modern.deliverable(), "após resposta de reload_plugins deliverable() volta");
+        assert!(done.iter().any(|e| matches!(e, Effect::WakeQueue)), "deve acordar a fila após reload_plugins");
         assert!(done.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Accepted, payload }
             if operation_id == "rp-1" && payload["error_count"] == 0)));
         assert!(done.iter().any(|e| matches!(e, Effect::Policy { kind, payload, .. }
             if kind == "local_output" && payload["source"] == "/reload-plugins")));
         assert!(done.iter().any(|e| matches!(e, Effect::Policy { kind, .. } if kind == "reload_stamp")));
         assert_eq!(modern.view()["commands"], json!([{"name":"new"}]));
+
+        // Array de strings em `commands` não pode apagar o catálogo atual de objetos `{name}`.
+        let sent_bad_cmds = modern.command(RuntimeCommand { operation_id:"rp-str".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(11.5)).unwrap();
+        let req_bad_cmds = sent_bad_cmds.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":req_bad_cmds,
+            "response":{"commands":["apenas-string"],"plugins":[],"error_count":0}}}), 11.6);
+        assert_eq!(modern.view()["commands"], json!([{"name":"new"}]), "array de strings não pode apagar catálogo válido");
+
+        // `error_code: reload_plugins_busy` devolve Deferred com reload_plugins_busy e acorda a fila.
+        let sent_busy = modern.command(RuntimeCommand { operation_id:"rp-code-busy".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(11.7)).unwrap();
+        let req_busy = sent_busy.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        let err_busy = line(&mut modern, json!({"type":"control_response","response":{"subtype":"error","request_id":req_busy,
+            "error_code":"reload_plugins_busy","error":"cannot reload now"}}), 11.8);
+        assert!(err_busy.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Deferred, payload }
+            if operation_id == "rp-code-busy" && payload["code"] == "reload_plugins_busy")));
+        assert!(err_busy.iter().any(|e| matches!(e, Effect::WakeQueue)));
+        assert!(modern.deliverable());
+
+        // `hydrate()` com `system/init.capabilities` restaura `reload_plugins_supported` após restart/reattach.
+        let mut hydrated = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
+        let snap = CanoSnapshot {
+            kind: "cano_snapshot".into(),
+            versao: 2,
+            pid: 42,
+            init: Some(json!({"type":"system","subtype":"init","session_id":"sid","capabilities":["reload_plugins_refuse_if_busy_v1"]}).to_string()),
+            aberto: true,
+            pendentes: vec![],
+            ultimo_result: None,
+            rate_limit: None,
+            stderr_tail: vec![],
+            saiu: None,
+            inflight: Value::Null,
+        };
+        hydrated.hydrate(snap).unwrap();
+        assert_eq!(hydrated.view()["reload_plugins_supported"], true, "hydrate via system/init deve restaurar capability");
 
         // Ocupada (turno em andamento): devolve Deferred com reload_plugins_busy sem escrever.
         modern.command(RuntimeCommand { operation_id:"in-1".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(12.0)).unwrap();
@@ -2697,5 +2781,46 @@ mod tests {
         }).expect("control_response");
         assert_eq!(resp2["behavior"], "deny");
         assert_eq!(resp2["message"], "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele.");
+    }
+
+    #[test]
+    fn late_result_after_session_state_idle_does_not_duplicate_stop_or_close_next_turn() {
+        // Cenário A: `session_state_changed: idle` fecha o turno 1 antes de chegar `result`, sem turno 2 aberto.
+        let mut engine = turn();
+        line(&mut engine, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 11.1);
+        line(&mut engine, json!({"type":"assistant","error":"server_error","is_api_error_message":true,"api_error":"connection_failed","uuid":"err-1",
+            "message":{"role":"assistant","content":[{"type":"text","text":"API Error: Connection error."}]}}), 11.2);
+        let closed = line(&mut engine, json!({"type":"system","subtype":"session_state_changed","state":"idle"}), 11.5);
+        assert!(!engine.in_progress);
+        assert_eq!(stops(&closed).len(), 1);
+        assert!(closed.iter().any(|e| matches!(e, Effect::WakeQueue)));
+
+        let late = line(&mut engine, json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error",
+            "total_cost_usd":0.42,"result":"API Error: Connection error.","uuid":"res-1"}), 11.6);
+        assert!(stops(&late).is_empty(), "result tardio não pode duplicar TurnStopped: {late:?}");
+        assert!(!late.iter().any(|e| matches!(e, Effect::WakeQueue)), "result tardio não pode duplicar WakeQueue: {late:?}");
+        assert!(!late.iter().any(|e| matches!(e, Effect::Policy { kind, .. } if kind == "local_output")),
+            "result tardio sem turn_error não pode emitir nota falsa de erro da API: {late:?}");
+        assert_eq!(engine.view()["cost"], json!(0.42), "result tardio ainda atualiza custo/usage");
+
+        // Cenário B: `idle` fecha turno 1, fila abre turno 2, e o `result` tardio do turno 1 chega ANTES do turno 2 rodar na CLI.
+        let mut engine2 = turn();
+        line(&mut engine2, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 11.1);
+        line(&mut engine2, json!({"type":"system","subtype":"session_state_changed","state":"idle"}), 11.5);
+        assert!(!engine2.in_progress);
+        engine2.command(RuntimeCommand { operation_id:"op-2".into(), kind:OperationKind::Input, payload:json!({"text":"turno 2"}) }, clock(11.6)).unwrap();
+        assert!(engine2.in_progress && engine2.active_input() == Some("op-2"));
+
+        let late_from_t1 = line(&mut engine2, json!({"type":"result","subtype":"success","terminal_reason":"completed","uuid":"res-t1"}), 11.7);
+        assert!(engine2.in_progress, "result tardio do turno 1 não pode fechar o turno 2 recém-aberto");
+        assert_eq!(engine2.active_input(), Some("op-2"));
+        assert!(stops(&late_from_t1).is_empty());
+
+        // Turno 2 entra na CLI (`running`) e fecha normalmente no seu próprio `result`.
+        line(&mut engine2, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 12.0);
+        let done_t2 = line(&mut engine2, json!({"type":"result","subtype":"success","terminal_reason":"completed","uuid":"res-t2"}), 13.0);
+        assert!(!engine2.in_progress);
+        assert_eq!(engine2.active_input(), None);
+        assert_eq!(stops(&done_t2), vec![(StopKind::Normal, Some("res-t2".into()), 1_800_000_013.0)]);
     }
 }
