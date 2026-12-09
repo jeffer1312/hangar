@@ -175,7 +175,12 @@ fn session_from(row: &SessionRow, cli: Option<&str>) -> Vec<(&'static str, Strin
     let (provider, surface) = kind_of(row);
     let engine = row.engine.as_deref().is_some_and(|engine| !engine.is_empty());
     let mut facts = vec![("provider", provider.as_str().to_owned()), ("surface", surface.as_str().to_owned()),
-        ("model", events::model(row.model.as_deref().unwrap_or_default(), engine).as_str().to_owned()),
+        ("model", match row.model.as_deref() {
+            Some(id) => events::model(id, engine),
+            None if engine => events::Code::ENGINE,
+            // A lista não lê o modelo do Codex, Kimi, Pi e omp: `default` diria que ninguém escolheu.
+            None => events::UNAVAILABLE,
+        }.as_str().to_owned()),
         ("state", row.state.clone())];
     if let Some(cli) = cli { facts.push(("cli", cli.to_owned())); }
     closed(facts)
@@ -308,6 +313,8 @@ mod tests {
             ("model", "opus"), ("state", "idle")]));
         let unknown = row("x", "kimi", false, "idle", Some("modelo-da-pessoa"), None);
         assert_eq!(map(session_from(&unknown, None))["model"], "other", "id fora do catálogo nunca sai");
+        let codex = row("x", "codex", true, "idle", None, None);
+        assert_eq!(map(session_from(&codex, None))["model"], "unavailable", "modelo que a lista não sabe não vira default");
     }
 
     #[test]
