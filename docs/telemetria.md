@@ -266,7 +266,10 @@ etapa em que parou, `browser_not_ready_no_record`, `browser_not_ready_stale_reco
 o `html_render` pelo código `erro_pagina_*` da recusa; o `browser_goal` que o Jev terminou com erro, `goal_failed`)
 e `CLIENT_CODES` (o que os apps dizem de uma falha de rede: `rede`, `timeout`, `silencio`, `servidor_fechou`, o status exato como `http_409` ou `http_503`, e `http_4xx`/`http_5xx` só para status
 fora da lista…; e `page_exception`, do evento `page.exceptions`, quando uma página da conversa lançou erro de script no
-app de desktop: só a contagem por vida da página, nunca a mensagem). Na falha de tela sem código do servidor, a causa é a classe que o app decidiu (`ERROR_CLASSES`: `tls`,
+app de desktop: só a contagem por vida da página, nunca a mensagem; no celular, o aviso de envio à IA que não abriu ou
+não gravou o aceite, `ai_consent_host_missing`, `ai_consent_present_timeout` e `ai_consent_save_failed`, dos eventos
+`ai_consent.*` de mesmo nome, e o pedido de câmera do leitor de QR que falhou, `camera_permission_request_failed`, do
+evento `login.camera_request_failed`). Na falha de tela sem código do servidor, a causa é a classe que o app decidiu (`ERROR_CLASSES`: `tls`,
 `unreachable`, `timeout`, `cancelled`, `route_unproven`, `server_starting`, `json_invalid`, `http_404`…), pelo tipo do
 erro; o texto do erro não sai do aparelho.
 
