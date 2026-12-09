@@ -130,6 +130,7 @@ fn restart(board: FloatBoard, diag: DiagClient, plugin: String, argv: Vec<String
                             #[cfg(unix)]
                             {
                                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                                if board.is_connected(&plugin) { return; }
                                 crate::runtime::process::kill_group(pid);
                             }
                         }
