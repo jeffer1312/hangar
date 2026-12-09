@@ -1327,6 +1327,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/claude/commands", get(crate::commands::new_chat_route).fallback(pass_registered))
         // Senha do chaveiro: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/keyring/unlock", axum::routing::post(crate::keyring::unlock_route).options(pass_any))
+        // Janelas flutuantes dos plugins do canal IPC: só o dono; o preflight do CORS cai no caminho sem rota.
+        .route("/api/ext-floats/{op}", axum::routing::post(crate::ext_floats::route).options(pass_any))
         // Cofre de senhas: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/vault/status", get(crate::vault::http::status).options(pass_any))
         .route("/api/vault/config", axum::routing::put(crate::vault::http::config).options(pass_any))

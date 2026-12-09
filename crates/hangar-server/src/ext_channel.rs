@@ -57,7 +57,7 @@ impl Running {
             mods: deps.mods.clone(),
             cache: cache.clone(),
         });
-        let handle = ExtChannelHandle::start(home, token, sink)?;
+        let handle = ExtChannelHandle::start(home, token, sink, deps.list.floats.clone())?;
         let hub = handle.hub().clone();
         let (stop_tx, stop_rx) = watch::channel(false);
         let bridge_task = tokio::spawn(run_event_bridge(deps, hub, cache, stop_rx));

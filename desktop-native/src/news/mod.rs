@@ -48,6 +48,7 @@ mod no_project;
 mod password_vault;
 mod placement_suggest;
 mod plugins;
+mod plugin_float;
 mod questions_panel;
 mod ready_themes;
 mod resource_catalog;
@@ -209,6 +210,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "central-bento" => Some(central_bento::render),
         "central-caixa-de-conversa" => Some(central_composer::render),
         "central-widgets" => Some(central_widgets::render),
+        "janela-de-plugin" => Some(plugin_float::render),
         _ => None,
     }
 }

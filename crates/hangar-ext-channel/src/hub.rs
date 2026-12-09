@@ -14,9 +14,10 @@ use tokio::sync::{Notify, mpsc, watch};
 
 use crate::discovery::{remove_discovery, write_discovery};
 use crate::error::ChannelError;
+use crate::floats::{FloatBoard, validate_absence};
 use crate::framing::{MAX_FRAME_BYTES, read_frame, write_frame};
 use crate::protocol::{
-    ClientMessage, DiscoveryInfo, ExternalPane, GroupSummary, PROTOCOL_VERSION, SERVER_CAPABILITIES,
+    AbsenceNotice, ClientMessage, DiscoveryInfo, ExternalPane, GroupSummary, PROTOCOL_VERSION, SERVER_CAPABILITIES,
     ServerMessage, SessionSummary, ToastKind, UiPolicy,
 };
 use crate::transport::{ChannelStream, ListenAddress, Listener};
@@ -76,11 +77,64 @@ struct Subscriber {
     cancel: Arc<Notify>,
 }
 
+/// Evento guardado para quem volta: `target` restringe a entrega a um `plugin_id` (respostas às janelas dele).
+struct Recorded {
+    seq: u64,
+    event: String,
+    payload: Value,
+    target: Option<String>,
+}
+
 #[derive(Default)]
 struct HubInner {
     seq: u64,
     subscribers: HashMap<u64, Subscriber>,
-    history: VecDeque<(u64, String, Value)>,
+    history: VecDeque<Recorded>,
+}
+
+impl HubInner {
+    fn record(&mut self, event: &str, payload: Value, target: Option<&str>) -> ServerMessage {
+        self.seq += 1;
+        let seq = self.seq;
+        self.history.push_back(Recorded { seq, event: event.to_owned(), payload: payload.clone(), target: target.map(str::to_owned) });
+        while self.history.len() > EVENT_HISTORY_LIMIT {
+            self.history.pop_front();
+        }
+        ServerMessage::Event { seq, event: event.to_owned(), payload }
+    }
+
+    /// Grava e entrega o evento: com `target`, só às conexões desse plugin (fora do filtro `subscribe`); sem ele, a quem
+    /// assina o evento. `try_send` sob a mesma trava garante entrega ao vivo na ordem estrita de `seq`. Devolve se
+    /// alguma conexão o recebeu.
+    fn emit(&mut self, event: &str, payload: Value, target: Option<&str>) -> bool {
+        let frame = self.record(event, payload, target);
+        let wants = |sub: &&Subscriber| match target {
+            Some(plugin_id) => sub.plugin_id == plugin_id,
+            None => sub.subscribe.is_empty() || sub.subscribe.contains(event),
+        };
+        let mut delivered = false;
+        for sub in self.subscribers.values().filter(wants) {
+            if sub.tx.try_send(frame.clone()).is_ok() {
+                delivered = true;
+            } else {
+                sub.cancel.notify_one();
+            }
+        }
+        // O evento dirigido que ninguém recebeu foi recusado a quem pediu: a reconexão não o repete depois.
+        if target.is_some() && !delivered {
+            self.history.pop_back();
+        }
+        delivered
+    }
+}
+
+/// Evento só para as conexões de `plugin_id`; `false` quando nenhuma o recebeu (sem conexão ou fila cheia).
+fn send_targeted(inner: &Mutex<HubInner>, plugin_id: &str, event: &str, payload: Value) -> bool {
+    let mut inner = inner.lock().unwrap_or_else(PoisonError::into_inner);
+    if !inner.subscribers.values().any(|sub| sub.plugin_id == plugin_id) {
+        return false;
+    }
+    inner.emit(event, payload, Some(plugin_id))
 }
 
 /// Estado compartilhado do canal IPC para emitir eventos em tempo real e consultar assinantes ativos.
@@ -88,6 +142,7 @@ struct HubInner {
 pub struct ChannelHub {
     token: Arc<str>,
     sink: Arc<dyn ExtSink>,
+    floats: FloatBoard,
     inner: Arc<Mutex<HubInner>>,
     next_conn_id: Arc<AtomicU64>,
     active_count: watch::Sender<usize>,
@@ -95,15 +150,19 @@ pub struct ChannelHub {
 }
 
 impl ChannelHub {
-    /// Cria um novo hub de canal IPC autenticado por `token` e ligado ao `sink`.
-    pub fn new(token: impl Into<String>, sink: Arc<dyn ExtSink>) -> Self {
+    /// Cria um novo hub de canal IPC autenticado por `token`, ligado ao `sink` e ao quadro `floats`.
+    pub fn new(token: impl Into<String>, sink: Arc<dyn ExtSink>, floats: FloatBoard) -> Self {
         let (active_count, _) = watch::channel(0usize);
         let (shutdown, _) = watch::channel(false);
+        // `seq` parte do relógio: o `last_seq` de um processo anterior fica abaixo do histórico deste e força resync.
+        let inner = Arc::new(Mutex::new(HubInner { seq: epoch_seq(), ..HubInner::default() }));
+        let target = inner.clone();
+        floats.attach(Arc::new(move |plugin, event, payload| send_targeted(&target, plugin, event, payload)));
         Self {
             token: Arc::from(token.into()),
             sink,
-            // `seq` parte do relógio: o `last_seq` de um processo anterior fica abaixo do histórico deste e força resync.
-            inner: Arc::new(Mutex::new(HubInner { seq: epoch_seq(), ..HubInner::default() })),
+            floats,
+            inner,
             next_conn_id: Arc::new(AtomicU64::new(1)),
             active_count,
             shutdown,
@@ -120,28 +179,16 @@ impl ChannelHub {
         self.active_count.subscribe()
     }
 
+    /// Quadro das janelas flutuantes que os clientes deste hub publicam.
+    pub fn floats(&self) -> &FloatBoard {
+        &self.floats
+    }
+
     /// Publica um evento em tempo real para todos os assinantes inscritos nele (ex.: `session.updated`).
     pub fn broadcast_event(&self, event: &str, payload: Value) -> u64 {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.seq += 1;
-        let seq = inner.seq;
-        inner.history.push_back((seq, event.to_owned(), payload.clone()));
-        while inner.history.len() > EVENT_HISTORY_LIMIT {
-            inner.history.pop_front();
-        }
-        if inner.subscribers.is_empty() {
-            return seq;
-        }
-        // `try_send` sob a mesma trava garante entrega ao vivo na ordem estrita de `seq`.
-        let frame = ServerMessage::Event { seq, event: event.to_owned(), payload };
-        for sub in inner.subscribers.values() {
-            if (sub.subscribe.is_empty() || sub.subscribe.contains(event))
-                && sub.tx.try_send(frame.clone()).is_err()
-            {
-                sub.cancel.notify_one();
-            }
-        }
-        seq
+        inner.emit(event, payload, None);
+        inner.seq
     }
 
     /// Atende uma única conexão bidirecional do início (handshake `register`) até o EOF.
@@ -324,6 +371,17 @@ impl ChannelHub {
                     self.sink.toast(&registration.plugin_id, &session, &text, timeout_ms.unwrap_or(0), kind);
                 }
             }
+            ClientMessage::UiFloat(spec) => {
+                if let Err(error) = self.floats.publish(&registration.plugin_id, spec) {
+                    let _ = tx.try_send(ServerMessage::from(&error));
+                }
+            }
+            ClientMessage::UiFloatClear { id } => self.floats.clear(&registration.plugin_id, &id),
+            ClientMessage::Absence { absence } => {
+                if let Err(error) = self.floats.set_absence(&registration.plugin_id, absence) {
+                    let _ = tx.try_send(ServerMessage::from(&error));
+                }
+            }
             ClientMessage::Ping { ts } => {
                 let _ = tx.try_send(ServerMessage::Pong { ts });
             }
@@ -340,6 +398,7 @@ impl ChannelHub {
             subscribe,
             ui_policy,
             last_seq,
+            absence,
             ..
         } = msg
         else {
@@ -353,12 +412,16 @@ impl ChannelHub {
         }
         let client_id = clean_id(&client_id).ok_or(("invalid_handshake", "client_id inválido".into()))?;
         let plugin_id = clean_id(&plugin_id).ok_or(("invalid_handshake", "plugin_id inválido".into()))?;
+        if let Some(Err(error)) = absence.as_ref().map(validate_absence) {
+            return Err(("invalid_absence", error.to_string()));
+        }
         Ok(Registration {
             _client_id: client_id,
             plugin_id,
             subscribe: subscribe.into_iter().collect(),
             ui_policy,
             last_seq,
+            absence,
         })
     }
 
@@ -369,15 +432,17 @@ impl ChannelHub {
         tx: mpsc::Sender<ServerMessage>,
         cancel: Arc<Notify>,
     ) -> Result<(ServerMessage, Vec<ServerMessage>), (&'static str, String)> {
-        let collect_since = |history: &VecDeque<(u64, String, Value)>, after: u64| -> Vec<ServerMessage> {
+        let collect_since = |history: &VecDeque<Recorded>, after: u64| -> Vec<ServerMessage> {
             history
                 .iter()
-                .filter(|(seq, ev, _)| *seq > after && (reg.subscribe.is_empty() || reg.subscribe.contains(ev)))
-                .map(|(seq, ev, payload)| ServerMessage::Event {
-                    seq: *seq,
-                    event: ev.clone(),
-                    payload: payload.clone(),
+                .filter(|r| {
+                    r.seq > after
+                        && match &r.target {
+                            Some(target) => *target == reg.plugin_id,
+                            None => reg.subscribe.is_empty() || reg.subscribe.contains(&r.event),
+                        }
                 })
+                .map(|r| ServerMessage::Event { seq: r.seq, event: r.event.clone(), payload: r.payload.clone() })
                 .collect()
         };
         let mut force_resync = false;
@@ -391,7 +456,7 @@ impl ChannelHub {
             };
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             let current_seq = inner.seq;
-            let oldest = inner.history.front().map(|(s, _, _)| *s);
+            let oldest = inner.history.front().map(|r| r.seq);
             let covers_seq_before = current_seq == seq_before || oldest.is_some_and(|first| seq_before + 1 >= first);
             let incremental = if force_resync {
                 None
@@ -438,6 +503,7 @@ impl ChannelHub {
                 },
             );
             self.active_count.send_replace(inner.subscribers.len());
+            self.floats.connected(&reg.plugin_id, reg.absence.clone());
             return Ok((registered, missed));
         }
         Err(("resync_busy", "rajada de eventos durante snapshot inicial; tente reconectar".into()))
@@ -456,6 +522,7 @@ impl ChannelHub {
         self.active_count.send_replace(inner.subscribers.len());
         let still_active = inner.subscribers.values().any(|sub| sub.plugin_id == plugin_id);
         if !still_active {
+            self.floats.disconnected(plugin_id);
             self.sink.clear_plugin(plugin_id);
         }
     }
@@ -467,6 +534,7 @@ struct Registration {
     subscribe: HashSet<String>,
     ui_policy: UiPolicy,
     last_seq: Option<u64>,
+    absence: Option<AbsenceNotice>,
 }
 
 /// Servidor IPC em execução com limpeza automática de `ext-channel.json` e do socket no encerramento.
@@ -484,9 +552,9 @@ impl ExtChannelHandle {
     /// # Errors
     ///
     /// Devolve [`ChannelError::Io`] se não conseguir abrir o socket/pipe ou gravar o arquivo de descoberta.
-    pub fn start(home: PathBuf, token: impl Into<String>, sink: Arc<dyn ExtSink>) -> Result<Self, ChannelError> {
+    pub fn start(home: PathBuf, token: impl Into<String>, sink: Arc<dyn ExtSink>, floats: FloatBoard) -> Result<Self, ChannelError> {
         let listener = Listener::bind(&home)?;
-        Self::start_with_listener(home, listener, token, sink, true)
+        Self::start_with_listener(home, listener, token, sink, floats, true)
     }
 
     #[cfg(unix)]
@@ -496,9 +564,10 @@ impl ExtChannelHandle {
         socket_path: PathBuf,
         token: impl Into<String>,
         sink: Arc<dyn ExtSink>,
+        floats: FloatBoard,
     ) -> Result<Self, ChannelError> {
         let listener = Listener::bind_at(socket_path)?;
-        Self::start_with_listener(home, listener, token, sink, true)
+        Self::start_with_listener(home, listener, token, sink, floats, true)
     }
 
     fn start_with_listener(
@@ -506,6 +575,7 @@ impl ExtChannelHandle {
         mut listener: Listener,
         token: impl Into<String>,
         sink: Arc<dyn ExtSink>,
+        floats: FloatBoard,
         publish_discovery: bool,
     ) -> Result<Self, ChannelError> {
         let address = listener.address().clone();
@@ -519,7 +589,7 @@ impl ExtChannelHandle {
             };
             write_discovery(&home, &info)?;
         }
-        let hub = ChannelHub::new(token, sink);
+        let hub = ChannelHub::new(token, sink, floats);
         let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
         let accept_hub = hub.clone();
         let task = tokio::spawn(async move {
@@ -584,7 +654,7 @@ fn tokens_equal(expected: &[u8], provided: &[u8]) -> bool {
     !expected.is_empty() && expected.len() == provided.len() && bool::from(expected.ct_eq(provided))
 }
 
-fn clean_id(raw: &str) -> Option<String> {
+pub(crate) fn clean_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_ID_CHARS {
         return None;
@@ -598,7 +668,25 @@ fn clean_id(raw: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::floats::ABSENCE_GRACE;
     use serde_json::json;
+
+    // O programa de reinício precisa ser absoluto na plataforma que roda o teste.
+    const PPC: &str = if cfg!(windows) { r"C:\ppc\ppc.exe" } else { "/usr/bin/ppc" };
+
+    #[test]
+    fn targeted_event_nobody_took_is_refused_and_not_replayed() {
+        let inner = Mutex::new(HubInner::default());
+        let (tx, mut rx) = mpsc::channel(1);
+        let sub = Subscriber { plugin_id: "ppc".into(), subscribe: HashSet::new(), tx, cancel: Arc::new(Notify::new()) };
+        inner.lock().unwrap().subscribers.insert(1, sub);
+        assert!(send_targeted(&inner, "ppc", "float.action", json!({"n": 1})));
+        // Fila cheia: a ação não chegou e não fica para a reconexão.
+        assert!(!send_targeted(&inner, "ppc", "float.action", json!({"n": 2})));
+        let history: Vec<Value> = inner.lock().unwrap().history.iter().map(|r| r.payload.clone()).collect();
+        assert_eq!(history, vec![json!({"n": 1})]);
+        assert!(rx.try_recv().is_ok());
+    }
 
     #[derive(Default)]
     struct FakeSink {
@@ -652,7 +740,7 @@ mod tests {
             group: None,
             native_plugins: Vec::new(),
         });
-        let hub = ChannelHub::new("secret-token", sink.clone());
+        let hub = ChannelHub::new("secret-token", sink.clone(), FloatBoard::default());
 
         // Token errado é recusado.
         let (mut bad_cli, bad_srv) = tokio::io::duplex(4096);
@@ -669,6 +757,7 @@ mod tests {
             capabilities: vec![],
             ui_policy: UiPolicy::FallbackWhenNoNative,
             last_seq: None,
+            absence: None,
         }).await.unwrap();
         let err_reply: ServerMessage = read_frame(&mut bad_cli).await.unwrap().unwrap();
         assert!(matches!(err_reply, ServerMessage::Error { code, .. } if code == "unauthorized"));
@@ -689,6 +778,7 @@ mod tests {
             capabilities: vec!["ui.context_card.v1".into()],
             ui_policy: UiPolicy::FallbackWhenNoNative,
             last_seq: None,
+            absence: None,
         }).await.unwrap();
         let reg: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
         match reg {
@@ -738,7 +828,7 @@ mod tests {
         use std::path::Path;
         let home = tempfile::tempdir().unwrap();
         let sink = Arc::new(FakeSink::default());
-        let handle = ExtChannelHandle::start(home.path().to_path_buf(), "tok", sink).unwrap();
+        let handle = ExtChannelHandle::start(home.path().to_path_buf(), "tok", sink, FloatBoard::default()).unwrap();
         let discovery = crate::discovery::read_discovery(home.path()).unwrap().expect("discovery");
         assert_eq!(discovery.transport, "unix");
         let mut stream = crate::transport::connect_unix(Path::new(&discovery.address)).await.unwrap();
@@ -751,6 +841,7 @@ mod tests {
             capabilities: vec![],
             ui_policy: UiPolicy::FallbackWhenNoNative,
             last_seq: None,
+            absence: None,
         }).await.unwrap();
         let reply: ServerMessage = read_frame(&mut stream).await.unwrap().unwrap();
         assert!(matches!(reply, ServerMessage::Registered { .. }));
@@ -784,7 +875,7 @@ mod tests {
         }
 
         let sink = Arc::new(BurstSink { hub_slot: Mutex::new(None), calls: AtomicU64::new(0) });
-        let hub = ChannelHub::new("tok", sink.clone());
+        let hub = ChannelHub::new("tok", sink.clone(), FloatBoard::default());
         *sink.hub_slot.lock().unwrap() = Some(hub.clone());
         let base = hub.inner.lock().unwrap().seq;
 
@@ -803,6 +894,7 @@ mod tests {
             capabilities: vec![],
             ui_policy: UiPolicy::FallbackWhenNoNative,
             last_seq: Some(300),
+            absence: None,
         }).await.unwrap();
         let reply: ServerMessage = read_frame(&mut cli).await.unwrap().unwrap();
         match reply {
@@ -820,7 +912,7 @@ mod tests {
     #[tokio::test]
     async fn reconnect_after_idle_gap_forces_resync() {
         let sink = Arc::new(FakeSink::default());
-        let hub = ChannelHub::new("tok", sink);
+        let hub = ChannelHub::new("tok", sink, FloatBoard::default());
         let register = |last_seq| ClientMessage::Register {
             protocol: PROTOCOL_VERSION,
             token: "tok".into(),
@@ -830,6 +922,7 @@ mod tests {
             capabilities: vec![],
             ui_policy: UiPolicy::FallbackWhenNoNative,
             last_seq,
+            absence: None,
         };
 
         let (mut cli, srv) = tokio::io::duplex(8192);
@@ -856,6 +949,174 @@ mod tests {
             other => panic!("esperava Registered, veio {other:?}"),
         }
         drop(cli);
+        task.await.unwrap();
+    }
+
+    fn float_view(board: &FloatBoard) -> Value {
+        serde_json::from_str(&board.subscribe().borrow()).unwrap()
+    }
+
+    fn health_alert(severity: crate::protocol::FloatSeverity) -> crate::protocol::FloatSpec {
+        use crate::protocol::{ActionVariant, FloatAction, FloatKind, FloatSpec};
+        FloatSpec {
+            id: "health".into(),
+            kind: FloatKind::Alert,
+            severity,
+            label: Some("PPC".into()),
+            title: "O PPC precisa de atenção".into(),
+            meta: None,
+            body: Some("Credencial do GitLab".into()),
+            items: Vec::new(),
+            actions: vec![FloatAction { id: "fix".into(), label: "Corrigir".into(), variant: ActionVariant::Primary }],
+            dismissible: true,
+            dismiss_label: None,
+            auto_close_ms: None,
+            busy: false,
+        }
+    }
+
+    async fn sync_ping<S: AsyncRead + AsyncWrite + Unpin>(cli: &mut S, ts: u64) {
+        write_frame(cli, &ClientMessage::Ping { ts: Some(ts) }).await.unwrap();
+        let pong: ServerMessage = read_frame(cli).await.unwrap().unwrap();
+        assert_eq!(pong, ServerMessage::Pong { ts: Some(ts) });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ui_float_routes_click_and_dismiss_to_the_publisher_and_absence_follows_the_connection() {
+        use crate::protocol::FloatSeverity;
+        let board = FloatBoard::default();
+        let hub = ChannelHub::new("tok", Arc::new(FakeSink::default()), board.clone());
+        let register = |plugin: &str, absence| ClientMessage::Register {
+            protocol: PROTOCOL_VERSION,
+            token: "tok".into(),
+            client_id: format!("{plugin}-1"),
+            plugin_id: plugin.into(),
+            subscribe: vec!["session.updated".into()],
+            capabilities: vec!["ui.float.v1".into()],
+            ui_policy: UiPolicy::FallbackWhenNoNative,
+            last_seq: None,
+            absence,
+        };
+        let connect = |hub: &ChannelHub| {
+            let (cli, srv) = tokio::io::duplex(16 * 1024);
+            let hub = hub.clone();
+            (cli, tokio::spawn(async move { hub.serve_stream(srv).await }))
+        };
+        let notice = AbsenceNotice {
+            title: "PPC parado".into(),
+            detail: None,
+            label: Some("PPC".into()),
+            restart: vec![PPC.into(), "daemon".into(), "start".into()],
+            restart_label: None,
+        };
+
+        let (mut ppc, ppc_task) = connect(&hub);
+        write_frame(&mut ppc, &register("ppc", Some(notice))).await.unwrap();
+        assert!(matches!(read_frame::<_, ServerMessage>(&mut ppc).await.unwrap().unwrap(), ServerMessage::Registered { .. }));
+        let (mut other, other_task) = connect(&hub);
+        write_frame(&mut other, &register("other", None)).await.unwrap();
+        assert!(matches!(read_frame::<_, ServerMessage>(&mut other).await.unwrap().unwrap(), ServerMessage::Registered { .. }));
+
+        write_frame(&mut ppc, &ClientMessage::UiFloat(health_alert(FloatSeverity::Warn))).await.unwrap();
+        sync_ping(&mut ppc, 1).await;
+        let view = float_view(&board);
+        assert_eq!(view["floats"][0]["plugin"], "ppc");
+        assert_eq!(view["floats"][0]["id"], "health");
+        assert_eq!(view["floats"][0]["dismissed"], false);
+
+        // Conteúdo fora dos limites volta como erro, sem derrubar a conexão.
+        let mut bad = health_alert(FloatSeverity::Warn);
+        bad.id = "com espaço".into();
+        write_frame(&mut ppc, &ClientMessage::UiFloat(bad)).await.unwrap();
+        match read_frame::<_, ServerMessage>(&mut ppc).await.unwrap().unwrap() {
+            ServerMessage::Error { code, .. } => assert_eq!(code, "invalid_float"),
+            other => panic!("esperava Error, veio {other:?}"),
+        }
+
+        // O clique chega só a quem publicou.
+        board.action("ppc", "health", "fix").unwrap();
+        match read_frame::<_, ServerMessage>(&mut ppc).await.unwrap().unwrap() {
+            ServerMessage::Event { event, payload, .. } => {
+                assert_eq!(event, "float.action");
+                assert_eq!(payload, json!({"id": "health", "action": "fix"}));
+            }
+            other => panic!("esperava float.action, veio {other:?}"),
+        }
+        assert_eq!(board.action("ppc", "health", "nope"), Err(crate::floats::FloatError::UnknownAction));
+
+        board.dismiss("ppc", "health").unwrap();
+        match read_frame::<_, ServerMessage>(&mut ppc).await.unwrap().unwrap() {
+            ServerMessage::Event { event, payload, .. } => {
+                assert_eq!(event, "float.dismissed");
+                assert_eq!(payload, json!({"id": "health"}));
+            }
+            other => panic!("esperava float.dismissed, veio {other:?}"),
+        }
+        assert_eq!(float_view(&board)["floats"][0]["dismissed"], true);
+        sync_ping(&mut other, 2).await;
+
+        // O mesmo alerta publicado de novo continua recolhido; mais grave volta a flutuar.
+        write_frame(&mut ppc, &ClientMessage::UiFloat(health_alert(FloatSeverity::Warn))).await.unwrap();
+        sync_ping(&mut ppc, 3).await;
+        assert_eq!(float_view(&board)["floats"][0]["dismissed"], true);
+        write_frame(&mut ppc, &ClientMessage::UiFloat(health_alert(FloatSeverity::Err))).await.unwrap();
+        sync_ping(&mut ppc, 4).await;
+        assert_eq!(float_view(&board)["floats"][0]["dismissed"], false);
+
+        // Sem o cliente, as janelas dele saem; o aviso de ausência só depois do prazo.
+        drop(ppc);
+        ppc_task.await.unwrap();
+        let view = float_view(&board);
+        assert_eq!(view["floats"], json!([]));
+        assert_eq!(view["absent"], json!([]));
+        tokio::time::sleep(ABSENCE_GRACE + Duration::from_secs(1)).await;
+        let view = float_view(&board);
+        assert_eq!(view["absent"][0]["plugin"], "ppc");
+        assert_eq!(view["absent"][0]["title"], "PPC parado");
+        assert_eq!(view["absent"][0]["restart"], true);
+        assert_eq!(board.begin_restart("ppc").unwrap().0, [PPC, "daemon", "start"]);
+
+        // Ele volta: o aviso sai.
+        let (mut ppc, ppc_task) = connect(&hub);
+        write_frame(&mut ppc, &register("ppc", None)).await.unwrap();
+        assert!(matches!(read_frame::<_, ServerMessage>(&mut ppc).await.unwrap().unwrap(), ServerMessage::Registered { .. }));
+        assert_eq!(float_view(&board)["absent"], json!([]));
+
+        drop(ppc);
+        drop(other);
+        ppc_task.await.unwrap();
+        other_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn register_refuses_restart_without_an_absolute_program() {
+        let hub = ChannelHub::new("tok", Arc::new(FakeSink::default()), FloatBoard::default());
+        let (mut cli, srv) = tokio::io::duplex(8192);
+        let task = {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.serve_stream(srv).await })
+        };
+        write_frame(&mut cli, &ClientMessage::Register {
+            protocol: PROTOCOL_VERSION,
+            token: "tok".into(),
+            client_id: "c1".into(),
+            plugin_id: "ppc".into(),
+            subscribe: vec![],
+            capabilities: vec![],
+            ui_policy: UiPolicy::FallbackWhenNoNative,
+            last_seq: None,
+            absence: Some(AbsenceNotice {
+                title: "PPC parado".into(),
+                detail: None,
+                label: None,
+                restart: vec!["ppc".into(), "start".into()],
+                restart_label: None,
+            }),
+        }).await.unwrap();
+        match read_frame::<_, ServerMessage>(&mut cli).await.unwrap().unwrap() {
+            ServerMessage::Error { code, .. } => assert_eq!(code, "invalid_absence"),
+            other => panic!("esperava Error, veio {other:?}"),
+        }
         task.await.unwrap();
     }
 }
