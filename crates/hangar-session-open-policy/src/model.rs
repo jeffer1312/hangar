@@ -79,6 +79,7 @@ impl PermissionMode {
 
     /// O agente age sem pedir aprovação a uma pessoa: bypass, Full Access, o `auto` (classificador do
     /// Claude, `auto` do `agy`, `Never Ask` do Kimi) e o `yolo` do Kimi. Nenhum vale para o convidado.
+    /// O `Approve for me` do Codex fica de fora: o sandbox `workspace-write` prende o agente à pasta.
     pub fn acts_alone(self) -> bool { matches!(self, Self::BypassPermissions | Self::FullAccess | Self::Auto | Self::Yolo) }
 
     /// O nome que algum provedor roda sem pedir aprovação. Nenhum nome age sozinho num e pergunta noutro,
@@ -480,12 +481,14 @@ impl SessionSpec {
     /// Sessão de convidado aberta pelo spec gravado (restauração, reabertura da caída): o modo que age
     /// sozinho volta ao que pede aprovação. O ausente também, porque cada lançador o troca pelo padrão
     /// dele (Full Access, o da conta, o `auto` do `agy`), e o `manual` do `agy` com terminal, que abre sem flag.
-    pub fn keep_guest_mode(&mut self) {
+    /// `true` quando trocou o modo.
+    pub fn keep_guest_mode(&mut self) -> bool {
         let agy_terminal_manual = self.provider == AgentProvider::Antigravity && self.surface == Surface::Terminal
             && self.permission_mode == Some(PermissionMode::Manual);
-        if agy_terminal_manual || self.permission_mode.is_none_or(PermissionMode::acts_alone) {
-            self.permission_mode = PermissionMode::guest_default(self.provider, self.surface);
-        }
+        let asks = PermissionMode::guest_default(self.provider, self.surface);
+        let changed = (agy_terminal_manual || self.permission_mode.is_none_or(PermissionMode::acts_alone)) && self.permission_mode != asks;
+        if changed { self.permission_mode = asks; }
+        changed
     }
 
     /// Reabrir = spec gravado ⊕ mudança.
