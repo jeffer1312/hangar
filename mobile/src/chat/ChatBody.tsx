@@ -174,6 +174,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const loading = chat.use((s) => s.loading);
   const error = chat.use((s) => s.error);
   const olderFailed = chat.use((s) => s.olderFailed);
+  const olderLoading = chat.use((s) => s.olderLoading);
   const sseRecusado = chat.use((s) => s.sseRecusado);
   const pending = chat.use((s) => s.pending);
   // O mesmo painel que o Composer desenha: as mensagens dele saem da conversa enquanto esperam.
@@ -721,6 +722,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               eventsRevision={eventsRevision}
               session={currentSession}
               olderFailed={olderFailed}
+              olderLoading={olderLoading}
               onLoadOlder={chat.loadOlder}
               pending={pending}
               optionsSlot={optionsSlot}

@@ -329,6 +329,35 @@ async fn history_is_served_by_rust_with_etag_limit_gzip_and_cors() {
 }
 
 #[tokio::test]
+async fn history_before_pages_back_from_an_event_without_etag() {
+    let (_dir, jsonl, _offs, _, srv) = setup(0..40, "sess-p").await;
+    let info: InternalInfo = serde_json::from_value(info_json("claude", &jsonl)).unwrap();
+    let expected = serde_json::to_value(merged_history(&info.history_request(None).unwrap()).unwrap()).unwrap();
+    let all = expected.as_array().unwrap();
+    let page = |before: &str| {
+        let encoded: String = form_urlencoded::byte_serialize(before.as_bytes()).collect();
+        client().get(format!("http://{srv}/api/sessions/s/history?limit=5&before={encoded}")).bearer_auth(OWNER)
+            .header("origin", "http://outra").send()
+    };
+
+    let r = page(all[20]["id"].as_str().unwrap()).await.unwrap();
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["x-hangar-history-page"], "before");
+    assert_eq!(r.headers()["access-control-expose-headers"], "ETag, X-Hangar-History-Page");
+    assert!(r.headers().get("etag").is_none(), "a página depende do cursor, que o ETag não cobre");
+    let got: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+    assert_eq!(got.as_array().unwrap().as_slice(), &all[15..20]);
+
+    let r = page(all[2]["id"].as_str().unwrap()).await.unwrap();
+    let start: Value = serde_json::from_str(&r.text().await.unwrap()).unwrap();
+    assert_eq!(start.as_array().unwrap().as_slice(), &all[..2]);
+
+    let r = page("evento-que-nao-existe").await.unwrap();
+    assert_eq!(r.status(), 409);
+    assert_eq!(r.json::<Value>().await.unwrap()["detail"]["code"], "history_cursor_missing");
+}
+
+#[tokio::test]
 async fn history_negative_limit_is_the_whole_history_like_python() {
     let (_dir, jsonl, _offs, _, srv) = setup(0..40, "sess-k").await;
     let info: InternalInfo = serde_json::from_value(info_json("claude", &jsonl)).unwrap();

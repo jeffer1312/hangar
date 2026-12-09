@@ -135,6 +135,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
     por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
   - Lista, folha e vidro escondidos não montam: nascem na primeira abertura.
+  - A parte antiga da conversa sobe em páginas de 400 (`/history?before=<id>&limit=400`), com "Carregando
+    histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
+    `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
+    [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
   - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
 - **App mobile chega por OTA (expo-updates), canal `preview`, iOS e Android.** Mudança só de
   JavaScript/assets em `mobile/`, `packages/core` ou `messages/` vai por OTA, sem build: o workflow
@@ -2018,3 +2022,24 @@ Decisão:
   `.gnupg`, `.config`, `.hangar` (menos `worktrees`), `.claude*`/`.codex*`; em qualquer lugar, o arquivo
   temporário do cofre, `.env*`, chaves privadas e arquivos de credencial. Confere o caminho pedido e, na sessão
   desta máquina, o real; na de outra, o atalho só é visto pelo nome.
+
+## Parte antiga da conversa em páginas no celular (09/12/2026)
+
+Medido numa conversa Claude com Code Mode em que um pedido rodou cerca de 1.400 comandos: o histórico
+inteiro tinha 3.345 itens e 37 MB (36 MB de resultado de Read e Bash; 6,7 MB em gzip). O servidor
+entregava em cerca de 1 s, mas o iPhone, ao chegar no topo, pedia o arquivo inteiro e ficava uns 20 s
+travado montando a lista, sem aviso. O toque seguinte só foi atendido 22 s depois, e a pessoa via o
+topo parado. O desktop não trava: ele pede um `limit` 400 maior a cada vez que chega no topo.
+
+Decisão:
+
+- `/history` aceita `before=<id>`: devolve os `limit` itens logo antes desse evento, sem ETag (o cursor
+  não entra na marca), com `x-hangar-history-page: before` (exposto ao navegador); evento ausente responde
+  409 `history_cursor_missing`. A página relê o transcript inteiro no servidor, como o histórico completo.
+- O Expo pede uma página por vez pelo primeiro evento da tela, mostra "Carregando histórico" no topo e
+  para quando a página vem menor que a pedida. A página tem cancelamento próprio: a sincronia da cauda
+  não a corta; o fundo corta, e a volta pede de novo, porque a lista só dispara o topo quando o
+  conteúdo muda. Começo da tela que mudou no caminho pede de novo pelo primeiro evento de agora; página
+  só com o que a tela já tem cai no histórico inteiro; o teto de 45 s vira "tocar pra tentar".
+- Cortar o resultado dos comandos foi descartado: o app lê o resultado inteiro para a contagem de
+  linhas, o cartão de página HTML e o id do subagente no fim do retorno do Agent.

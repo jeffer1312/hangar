@@ -1930,6 +1930,9 @@ pub(crate) async fn history(
             Err(_) => match native_history_limit(&v) { Ok(limit) => limit, Err(()) => return invalid_history_limit(v, req.headers()) },
         },
     };
+    // Página anterior a um evento: o celular sobe a conversa aos poucos, sem baixar o transcript inteiro.
+    let before = auth::query_param(req.uri().query(), "before").filter(|id| !id.is_empty());
+    let read_limit = if before.is_some() { None } else { limit };
     let Ok(info) = st.info(&name).await else {
         return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
     };
@@ -1950,7 +1953,7 @@ pub(crate) async fn history(
     if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
-        let events = match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, limit)).await {
+        let events = match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, read_limit)).await {
             Ok(Ok(events)) => events,
             Ok(Err(e)) => {
                 tracing::warn!(session = %name, kind = ?e.kind(), "history sem jsonl no Rust falhou");
@@ -1961,14 +1964,16 @@ pub(crate) async fn history(
                 return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
             }
         };
+        let Some(events) = page_before(events, before.as_deref(), limit) else { return history_cursor_missing(req.headers()) };
         let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(events));
         cors(req.headers(), response.headers_mut());
+        if before.is_some() { mark_history_page(req.headers(), response.headers_mut()); }
         return response;
     }
     if info.jsonl.as_ref().is_none_or(|path| path.as_os_str().is_empty()) { return missing(req.headers()) }
     // Provedor que o Rust não conhece: o Python lia com o leitor do Claude.
-    let claude = || InternalInfo { provider: "claude".into(), ..info.clone() }.history_request(limit);
-    let Some(mut hreq) = info.history_request(limit).or_else(claude) else { return missing(req.headers()) };
+    let claude = || InternalInfo { provider: "claude".into(), ..info.clone() }.history_request(read_limit);
+    let Some(mut hreq) = info.history_request(read_limit).or_else(claude) else { return missing(req.headers()) };
     // Com o chat ao vivo aberto, vale o transcript que o hub já confirmou: uma leitura solta da
     // descoberta não pode mostrar outra conversa que a do canal ao vivo.
     let fresh = Binding::from_info(&info);
@@ -1983,12 +1988,15 @@ pub(crate) async fn history(
         hreq.provider,
         st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
     );
-    let done = tokio::task::spawn_blocking(move || -> std::io::Result<(Option<String>, Option<Vec<u8>>)> {
-        let etag = history_etag(&hreq);
+    let paged = before.is_some();
+    // `None` = o evento de `before` não está no histórico.
+    let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>)>> {
+        // A página depende do cursor, que o ETag não cobre.
+        let etag = if before.is_some() { None } else { history_etag(&hreq) };
         if etag.is_some() && etag == inm {
-            return Ok((etag, None));
+            return Ok(Some((etag, None)));
         }
-        let before = SKIPPED_LINES.load(Ordering::Relaxed);
+        let skipped = SKIPPED_LINES.load(Ordering::Relaxed);
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
         let mut composed_info = info.clone(); composed_info.jsonl = Some(hreq.jsonl.clone());
         let composed = handoff_home.as_ref().map(|home|crate::speech::history::transfer_history::published_history(home,&log_name,&composed_info,hreq.limit.unwrap_or(usize::MAX))).transpose()?.flatten();
@@ -1999,12 +2007,14 @@ pub(crate) async fn history(
         if let Some(home) = &handoff_home && !was_composed && !crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut evs) {
             etag = None;
         }
-        tail::log_skipped(&log_name, before);
-        Ok((etag, Some(serde_json::to_vec(&evs)?)))
+        tail::log_skipped(&log_name, skipped);
+        let Some(evs) = page_before(evs, before.as_deref(), limit) else { return Ok(None) };
+        Ok(Some((etag, Some(serde_json::to_vec(&evs)?))))
     })
     .await;
     let (etag, body) = match done {
-        Ok(Ok(v)) => v,
+        Ok(Ok(Some(v))) => v,
+        Ok(Ok(None)) => return history_cursor_missing(req.headers()),
         Ok(Err(e)) => {
             tracing::warn!(session = %name, kind = ?e.kind(), "history no Rust falhou");
             return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
@@ -2029,6 +2039,7 @@ pub(crate) async fn history(
         resp.headers_mut().insert(header::ETAG, v);
     }
     cors(req.headers(), resp.headers_mut());
+    if paged { mark_history_page(req.headers(), resp.headers_mut()); }
     resp
 }
 
@@ -2212,6 +2223,36 @@ fn history_handoff_home(
     crate::speech::history::transfer_history::is_agent(provider).then_some(home).flatten()
 }
 
+/// Diz ao cliente que a página veio pelo cursor: servidor antigo ignora `before` e devolveria a cauda.
+const HISTORY_PAGE_HEADER: &str = "x-hangar-history-page";
+
+/// Os `limit` eventos logo antes do de id `before`; sem cursor, os eventos como vieram (o corte da cauda já foi
+/// feito na leitura). `None` quando o evento não está no histórico.
+fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: Option<&str>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+    let Some(before) = before else { return Some(events) };
+    let end = events.iter().position(|event| event.id == before)?;
+    events.truncate(end);
+    if let Some(limit) = limit {
+        events.drain(..events.len().saturating_sub(limit));
+    }
+    Some(events)
+}
+
+/// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
+fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap) {
+    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static("before"));
+    if req.contains_key(header::ORIGIN) {
+        resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("ETag, X-Hangar-History-Page"));
+    }
+}
+
+fn history_cursor_missing(headers: &HeaderMap) -> Response {
+    let mut response = hangar_core::http::detail(StatusCode::CONFLICT, "history_cursor_missing",
+        "history cursor not found", serde_json::json!({}));
+    cors(headers, response.headers_mut());
+    response
+}
+
 fn history_without_jsonl(
     home: Option<&std::path::Path>,
     name: &str,
@@ -2389,6 +2430,18 @@ async fn push(out: &mpsc::Sender<Queued>, item: impl Into<Queued>) -> bool {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn page_before_takes_the_events_just_before_the_cursor() {
+        let events: Vec<_> = (0..6).map(|i| hangar_api::chat::ChatEvent { id: format!("e{i}"), ..Default::default() }).collect();
+        let ids = |page: Option<Vec<hangar_api::chat::ChatEvent>>| page.map(|p| p.into_iter().map(|e| e.id).collect::<Vec<_>>());
+        assert_eq!(ids(page_before(events.clone(), Some("e4"), Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("e1"), Some(5))), Some(vec!["e0".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("e0"), Some(5))), Some(vec![]));
+        assert_eq!(ids(page_before(events.clone(), Some("e3"), None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("sumiu"), Some(5))), None);
+        assert_eq!(ids(page_before(events, None, Some(2))).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
+    }
 
     /// B-08: a porta do convidado (e as do Connect) abre com `SO_REUSEADDR` só fora do Windows; lá a
     /// opção deixaria uma segunda escuta pegar a mesma porta. No Windows ela abre exclusiva

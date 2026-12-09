@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatEvent } from './types';
-import { appendTail, discardsHeld, hasSeam, holdsQueue, mergeHistoryWithLive, mergeHistoryWithLiveRetiring, prependOlder, queuedMessages, waitsInQueue } from './history';
+import { appendTail, discardsHeld, hasSeam, holdsQueue, mergeHistoryWithLive, mergeHistoryWithLiveRetiring, prependOlder, prependPage, queuedMessages, waitsInQueue } from './history';
 
 const ev = (id: string): ChatEvent => ({ kind: 'user_msg', id, text: id });
 const ids = (evs: ChatEvent[] | null) => (evs ?? []).map((e) => e.id);
@@ -32,6 +32,16 @@ it('sem terminal, a bolha já entregue ao processo não espera na fila; com term
   expect(waitsInQueue(entregue, 'claude')).toBe(true);
   expect(waitsInQueue({ ...ev('queued-y'), queued_delivered: false }, 'claude', true)).toBe(true);
   expect(waitsInQueue(ev('real'), 'claude')).toBe(false);
+});
+
+describe('prependPage', () => {
+  it('põe a página antes da tela e ignora o que a tela já tem', () => {
+    const cur = ['c', 'd'].map(ev);
+    expect(ids(prependPage(['a', 'b'].map(ev), cur))).toEqual(['a', 'b', 'c', 'd']);
+    expect(ids(prependPage(['b', 'c'].map(ev), cur))).toEqual(['b', 'c', 'd']);
+    expect(prependPage([], cur)).toBe(cur);
+    expect(prependPage(['c'].map(ev), cur)).toBe(cur);
+  });
 });
 
 describe('prependOlder', () => {

@@ -74,6 +74,13 @@ export function prependOlder(full: ChatEvent[], current: ChatEvent[]): ChatEvent
   return [...full.slice(0, cut), ...current];
 }
 
+/** Página anterior vinda pelo cursor + o que está na tela: entra só o que ainda não está, antes de tudo. */
+export function prependPage(page: ChatEvent[], current: ChatEvent[]): ChatEvent[] {
+  const have = new Set(current.map((e) => e.id));
+  const older = page.filter((e) => !have.has(e.id));
+  return older.length ? [...older, ...current] : current;
+}
+
 /** Ha um evento em comum entre o historico recem-lido e o que esta na tela? E o que distingue os
  *  DOIS motivos de `prependOlder` devolver null: sem costura (transcript trocado no meio do voo ->
  *  a conversa fica truncada e o usuario precisa saber) ou "ja temos desde o comeco" (normal, calado).
