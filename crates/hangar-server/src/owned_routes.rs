@@ -47,6 +47,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if crate::connect::routes::matches(method, path) { return true; }
     // Senha do chaveiro (`keyring::unlock_route`): nunca repassada.
     if *method == Method::POST && path == "/api/keyring/unlock" { return true; }
+    // Janelas flutuantes dos plugins do canal IPC (`ext_floats::route`): só o dono, nunca repassadas.
+    if crate::ext_floats::matches(method, path) { return true; }
     // Cofre de senhas (`vault::http`): nunca repassado.
     if crate::vault::http::matches(method, path) { return true; }
     // Integrações MCP (`integrations::http`): nunca repassado.

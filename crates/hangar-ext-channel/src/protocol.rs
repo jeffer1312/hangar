@@ -5,6 +5,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use hangar_api::ext_float::{
+    Action as FloatAction, Item as FloatItem, Kind as FloatKind, Severity as FloatSeverity, Spec as FloatSpec,
+    Variant as ActionVariant,
+};
+
 /// Versão atual do protocolo do canal IPC externo.
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -19,6 +24,7 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "ui.panel.top_action.v1",
     "ui.tasks.v1",
     "ui.toast",
+    "ui.float.v1",
 ];
 
 /// Classificação do aviso enviado por plugin externo: apenas `action_error` e `blocked` chegam à tela;
@@ -98,6 +104,21 @@ pub struct DiscoveryInfo {
     pub started_at: f64,
 }
 
+/// Aviso que o Hangar mostra por conta própria quando o cliente fica fora do canal além do prazo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AbsenceNotice {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Comando que o botão de reiniciar roda, sem shell; o primeiro item é um caminho absoluto.
+    #[serde(default)]
+    pub restart: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart_label: Option<String>,
+}
+
 /// Mensagens enviadas pelo assinante externo para o servidor Hangar.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -115,6 +136,9 @@ pub enum ClientMessage {
         ui_policy: UiPolicy,
         #[serde(default)]
         last_seq: Option<u64>,
+        /// Aviso que o Hangar mostra sozinho quando este cliente some do canal (`ui.float.v1`).
+        #[serde(default)]
+        absence: Option<AbsenceNotice>,
     },
     UiPublish {
         session: String,
@@ -139,6 +163,17 @@ pub enum ClientMessage {
         timeout_ms: Option<u64>,
         #[serde(default)]
         kind: ToastKind,
+    },
+    /// Janela flutuante da máquina (`ui.float.v1`): publicar de novo o mesmo `id` atualiza.
+    UiFloat(FloatSpec),
+    /// Tira a janela flutuante `id` deste cliente.
+    UiFloatClear {
+        id: String,
+    },
+    /// Troca (ou retira, com `null`) o aviso de ausência declarado no `register`.
+    Absence {
+        #[serde(default)]
+        absence: Option<AbsenceNotice>,
     },
     Ping {
         #[serde(default)]
@@ -200,6 +235,17 @@ mod tests {
     fn server_announces_panel_top_action() {
         // Contrato com os clientes: com esta capacidade, o contrato do painel pode levar `top_action`.
         assert!(SERVER_CAPABILITIES.contains(&"ui.panel.top_action.v1"));
+    }
+
+    #[test]
+    fn ui_float_parses_with_defaults() {
+        let raw = r#"{"type":"ui_float","id":"health","kind":"alert","title":"Atenção"}"#;
+        let parsed: ClientMessage = serde_json::from_str(raw).expect("ui_float");
+        let ClientMessage::UiFloat(spec) = parsed else { panic!("esperava UiFloat, veio {parsed:?}") };
+        assert_eq!(spec.kind, FloatKind::Alert);
+        assert_eq!(spec.severity, FloatSeverity::Info);
+        assert!(spec.dismissible);
+        assert!(spec.items.is_empty() && spec.actions.is_empty());
     }
 
     #[test]

@@ -2116,6 +2116,7 @@ dependencies = [
 name = "hangar-ext-channel"
 version = "0.1.0"
 dependencies = [
+ "hangar-api",
  "hangar-core",
  "libc",
  "serde",

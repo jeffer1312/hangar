@@ -81,6 +81,9 @@ struct Published {
     /// Avisos da CLI ignorados nesta máquina; só o dono recebe.
     notice_ignores: Option<Bytes>,
     notice_ignores_seq: u64,
+    /// Janelas flutuantes dos clientes do canal IPC externo; só o dono recebe.
+    floats: Option<Bytes>,
+    floats_seq: u64,
     /// Resumo da revisão do trabalho de cada sessão atual; só o dono recebe.
     work_reviews: Option<Bytes>,
     work_reviews_seq: u64,
@@ -228,7 +231,7 @@ struct Last { sig: Option<String>, nav: Vec<(String, crate::nav_requests::Marker
     devices: Option<Arc<str>>, vault: Option<Arc<crate::vault::requests::Feed>>,
     integrations_approvals: Option<Arc<hangar_integrations::approvals::ApprovalFeed>>,
     whatsapp_outbox: Option<Arc<hangar_whatsapp::outbox::Feed>>,
-    notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>,
+    notice_ignores: Option<Arc<str>>, notice_ignores_failed: bool, work_reviews: Option<Value>, floats: Option<Arc<str>>,
     /// Versão do motor e linhas da última leitura dos resumos: iguais, o corpo não mudou.
     work_reviews_read: Option<(u64, Arc<Vec<SessionRow>>, Arc<crate::list::facts::ListFacts>)> }
 
@@ -251,6 +254,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
     let mut last = Last::default();
     let mut files = FileWake::new();
     let mut keyring = list.keyring.subscribe();
+    let mut floats = list.floats.subscribe();
     // A única leitura do arquivo, fora do runtime e sem segurar o laço: disco travado não para a lista
     // das sessões. Terminada, o `changed` publica o retrato sem esperar o tique.
     let (d, g) = (devices.clone(), diag.clone());
@@ -306,6 +310,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         if clients > 0 {
             publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
             publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
+            publish_floats(&hub.tx, &mut last, floats.borrow_and_update().clone());
             publish_engine_reviews(&hub.tx, &mut last, review.as_deref());
             // Aparelho novo acorda pelo `changed`; aqui a primeira publicação e o aviso lido com a trava ocupada (o
             // retrato igual não sai de novo).
@@ -342,6 +347,10 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                 }
                 () = list.notice_ignores.changed.notified(), if clients > 0 => {
                     publish_notice_ignores(&hub.tx, &mut last, list.notice_ignores.read().await, &diag);
+                    continue;
+                }
+                Ok(()) = floats.changed(), if clients > 0 => {
+                    publish_floats(&hub.tx, &mut last, floats.borrow_and_update().clone());
                     continue;
                 }
                 // Único consumidor do `changed` do motor (`notify_one`).
@@ -713,6 +722,23 @@ fn publish_notice_ignores(tx: &watch::Sender<Arc<Published>>, last: &mut Last, r
     }
 }
 
+/// Fora da rodada, como `tags`: sai quando o quadro das janelas flutuantes muda (o retrato troca o `Arc`).
+fn publish_floats(tx: &watch::Sender<Arc<Published>>, last: &mut Last, json: Arc<str>) {
+    publish_snapshot(tx, &mut last.floats, json, "floats", |p| (&mut p.floats, &mut p.floats_seq));
+}
+
+/// Retrato pronto de uma fonte (um `Arc<str>` por mudança): vira o quadro SSE `event` só quando é outro.
+fn publish_snapshot(tx: &watch::Sender<Arc<Published>>, last: &mut Option<Arc<str>>, json: Arc<str>, event: &str,
+    slot: fn(&mut Published) -> (&mut Option<Bytes>, &mut u64)) {
+    if last.as_ref().is_some_and(|prev| Arc::ptr_eq(prev, &json)) { return; }
+    let mut next = (**tx.borrow()).clone();
+    let (frame, seq) = slot(&mut next);
+    *frame = Some(sse_frame(event, &json, None));
+    *seq += 1;
+    *last = Some(json);
+    tx.send_replace(Arc::new(next));
+}
+
 async fn work_review_changed(engine: Option<&hangar_work_review::Engine>) {
     match engine {
         Some(engine) => engine.changed().notified().await,
@@ -748,12 +774,7 @@ fn publish_work_reviews(tx: &watch::Sender<Arc<Published>>, last: &mut Last, ver
 
 /// Fora da rodada, como `tags`: sai só quando um aparelho entra (o registro troca o `Arc`).
 fn publish_devices(tx: &watch::Sender<Arc<Published>>, last: &mut Last, json: Arc<str>) {
-    if last.devices.as_ref().is_some_and(|prev| Arc::ptr_eq(prev, &json)) { return; }
-    let mut next = (**tx.borrow()).clone();
-    next.devices = Some(sse_frame("devices", &json, None));
-    next.devices_seq += 1;
-    last.devices = Some(json);
-    tx.send_replace(Arc::new(next));
+    publish_snapshot(tx, &mut last.devices, json, "devices", |p| (&mut p.devices, &mut p.devices_seq));
 }
 
 /// Na transição ou na troca de motivo: lista vazia por falha seria igual a nenhuma sessão.
@@ -773,7 +794,7 @@ fn nav_entries(nav: &[(String, crate::nav_requests::Marker)]) -> Vec<(String, f6
 
 /// O que uma conexão já entregou.
 #[derive(Default)]
-struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, tags: u64, notice_ignores: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, nav: HashMap<String, f64> }
+struct Sent { sessions: u64, error: u64, shortcuts: u64, keyring: u64, tags: u64, notice_ignores: u64, floats: u64, work_reviews: u64, devices: u64, vault: u64, integrations_approvals: u64, whatsapp_outbox: u64, nav: HashMap<String, f64> }
 
 /// Quadros que esta conexão ainda não mandou do que está publicado.
 fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
@@ -802,6 +823,10 @@ fn frames(p: &Published, sent: &mut Sent) -> Vec<Bytes> {
     if let Some(n) = p.notice_ignores.as_ref().filter(|_| sent.notice_ignores != p.notice_ignores_seq) {
         sent.notice_ignores = p.notice_ignores_seq;
         out.push(n.clone());
+    }
+    if let Some(f) = p.floats.as_ref().filter(|_| sent.floats != p.floats_seq) {
+        sent.floats = p.floats_seq;
+        out.push(f.clone());
     }
     if let Some(w) = p.work_reviews.as_ref().filter(|_| sent.work_reviews != p.work_reviews_seq) {
         sent.work_reviews = p.work_reviews_seq;

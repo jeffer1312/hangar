@@ -160,6 +160,8 @@ impl Hangar {
             super::whatsapp_outbox::drop_outbox(&mut self.whatsapp_outbox, &key, cx);
         }
         self.tags.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
+        // A janela de plugin de máquina que saiu ficaria na tela com botões que não alcançam ninguém.
+        self.ext_floats.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
         self.input_history.retain(|target, _| target.server == active || wanted.iter().any(|s| norm(&s.address) == target.server));
         for s in &self.servers { api::route::seed(&s.address, s.invite, s.lan.as_ref(), s.connect.as_ref(), s.connect_refused); }
         for entry in wanted {

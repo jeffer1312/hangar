@@ -48,6 +48,7 @@ mod machine_move;
 mod hangar_live;
 mod harness;
 mod keyring;
+pub(crate) mod ext_float;
 mod plugins;
 mod integrations;
 mod integration_requests;
@@ -966,6 +967,9 @@ pub struct Hangar {
     vault: HashMap<String, Entity<vault_requests::VaultRequests>>,
     /// Pedidos de aprovação de escrita das integrações MCP esperando resposta (evento `integrations_approvals`).
     integrations: HashMap<String, Entity<integration_requests::IntegrationRequests>>,
+    /// Janelas flutuantes dos plugins externos (evento `floats`), por máquina, e o estado local da janela à vista.
+    ext_floats: HashMap<String, ext_float::Board>,
+    ext_float_ui: ext_float::FloatUi,
     /// Rascunhos de WhatsApp esperando Enviar ou Recusar, pelo evento `whatsapp_outbox` da lista de cada máquina (chave `servers::norm`).
     whatsapp_outbox: HashMap<String, Entity<whatsapp_outbox::WhatsAppOutbox>>,
     /// Página Cofre aberta, com a conexão em que nasceu.
@@ -1600,7 +1604,7 @@ impl Hangar {
             history_limit: 400, has_older: false, etag: None, error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
-            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
+            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
@@ -2546,6 +2550,13 @@ impl Hangar {
                         }
                         _ => None,
                     };
+                    // Janelas flutuantes dela; o stream caído as tira (voltam reenviadas na reconexão).
+                    let floats = match &update {
+                        servers::RemoteUpdate::Stream(Update::Offline(_)) => Some(None),
+                        servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "floats" => Some(Some(&frame.data)),
+                        _ => None,
+                    };
+                    if let Some(data) = floats { self.set_ext_floats(&key, data, cx); }
                     // Pedido de navegador de uma sessão desta máquina chega pela lista dela, seja ela a ativa ou não.
                     let nav = match &update {
                         servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "nav" => Some(frame.data.clone()),
@@ -2746,6 +2757,7 @@ impl Hangar {
                     if self.set_vault_requests(&server, None, window, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_integration_requests(&server, None, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_whatsapp_outbox(&server, None, cx) == Some(true) { self.redraw(panes::Area::Nav, cx); }
+                    self.set_ext_floats(&server, None, cx);
                     // Stream da lista caído: o chip e os blocos não mostram terminal velho dele.
                     if !std::mem::take(&mut self.live_terms).is_empty() {
                         let server = self.active_key();
@@ -2882,6 +2894,14 @@ impl Hangar {
                     let stored = tags::store(&mut self.tags, &server, &frame.data);
                     visible = stored == Some(true);
                     stored.is_some()
+                }
+                // Janela flutuante dos plugins externos: desenhada na raiz, sem área guardada.
+                else if frame.event == "floats" {
+                    notify_areas = Some(panes::AreaSet::NONE);
+                    let server = self.active_key();
+                    let read = self.set_ext_floats(&server, Some(&frame.data), cx);
+                    visible = read == Some(true);
+                    read.is_some()
                 }
                 else if frame.event == "notice_ignores" {
                     notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM);
@@ -11526,6 +11546,8 @@ impl Render for Hangar {
         let live = self.settings_live().then(|| self.render_live(window, cx));
         let row_editor = self.settings_ui.row_editor.map(|view| self.render_row_editor(view, window, cx));
         let preview_popup = self.tab_preview_owns_popup(cx);
+        let ext_float_marks = self.render_ext_float_marks(cx);
+        let ext_float = self.render_ext_float(window, cx);
         div().id("hangar-root").track_focus(&self.root_focus).relative().size_full().flex()
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 for browser in this.side.browsers.values() { browser.read(cx).release_focus() }
@@ -11763,6 +11785,9 @@ impl Render for Hangar {
             .children(live)
             .children(row_editor)
             .children(root_integration_float)
+            // Janela dos plugins externos: por cima de qualquer tela, abaixo dos menus e diálogos.
+            .children(ext_float_marks)
+            .children(ext_float)
             .children(self.render_new_look_trial(cx))
             .children(self.render_landing_ghost(cx))
             // O painel aberto pelo compositor da prévia (modelo, histórico, comandos) é desenhado com a conversa dela.

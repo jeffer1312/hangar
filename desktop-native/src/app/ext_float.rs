@@ -1,0 +1,438 @@
+//! Janela flutuante dos plugins externos (canal IPC, `ui.float.v1`): uma por vez, dentro da janela do Hangar, no canto
+//! superior direito e por cima de qualquer tela; arrastável pela barra e minimizável. O aviso de ausência vence o alerta,
+//! que vence a novidade. O alerta dispensado vira uma marca no canto de baixo, que o reabre. O estado é o evento `floats`
+//! da lista de cada máquina; os botões chamam `/api/ext-floats/*` da máquina que publicou.
+use hangar_api::ext_float::{Absent, Severity, Variant};
+pub(crate) use hangar_api::ext_float::{Float, Kind};
+use serde::Deserialize;
+
+use super::*;
+
+/// Cabe a fila de três botões do alerta (a ação, "Abrir painel" e "Agora não") numa linha.
+const ALERT_WIDTH: f32 = 430.;
+const NEWS_WIDTH: f32 = 300.;
+const MARGIN: f32 = 16.;
+
+pub(super) use hangar_api::ext_float::Board;
+
+/// Recuo do texto sob o título: o ícone do alerta (24) e o vão até o título.
+const ALERT_ICON: f32 = 24.;
+const ICON_GAP: f32 = 9.;
+
+/// Evento `floats` da lista; `None` com corpo que não se lê.
+pub(super) fn parse(data: &serde_json::Value) -> Option<Board> {
+    Board::deserialize(data).ok()
+}
+
+/// Guarda o quadro de uma máquina (`None`: stream caído ou sem acesso). Devolve se mudou.
+pub(super) fn store(boards: &mut HashMap<String, Board>, key: &str, board: Option<Board>) -> bool {
+    match board.filter(|b| !b.floats.is_empty() || !b.absent.is_empty()) {
+        Some(board) if boards.get(key) == Some(&board) => false,
+        Some(board) => { boards.insert(key.to_owned(), board); true }
+        None => boards.remove(key).is_some(),
+    }
+}
+
+/// Estado local da janela: posição arrastada, minimizada, envio em curso e a falha do último clique.
+#[derive(Default)]
+pub(super) struct FloatUi {
+    /// Qual janela está à vista (máquina, plugin e id; sem id, o aviso de ausência) e a versão dela: outra janela
+    /// começa aberta, e qualquer mudança apaga a falha do clique anterior.
+    shown: Option<(String, String, Option<String>)>,
+    version: f64,
+    minimized: bool,
+    offset: (f32, f32),
+    drag: Option<(Point<Pixels>, (f32, f32))>,
+    sending: Option<String>,
+    error: Option<String>,
+}
+
+fn severity_color(severity: Severity) -> Hsla {
+    match severity { Severity::Err => theme::danger(), Severity::Warn => theme::warning(), Severity::Ok => theme::success(), Severity::Info => theme::info() }
+}
+
+/// O que a janela mostra agora.
+enum Shown<'a> {
+    Absent(&'a str, &'a Absent),
+    Float(&'a str, &'a Float),
+}
+
+impl Shown<'_> {
+    fn identity(&self) -> ((String, String, Option<String>), f64) {
+        match self {
+            Self::Absent(key, a) => (((*key).to_owned(), a.plugin.clone(), None), a.since),
+            Self::Float(key, f) => (((*key).to_owned(), f.plugin.clone(), Some(f.spec.id.clone())), f.updated_at),
+        }
+    }
+}
+
+/// Escolhe a janela: ausência, depois o alerta mais grave (e mais novo), depois a novidade mais antiga; a novidade
+/// espera enquanto houver alerta aberto.
+fn pick<'a>(boards: &'a HashMap<String, Board>, active: &str) -> Option<Shown<'a>> {
+    let mut keys: Vec<&String> = boards.keys().collect();
+    keys.sort_unstable_by_key(|key| (key.as_str() != active, key.as_str()));
+    let all = || keys.iter().flat_map(|key| boards[*key].floats.iter().map(move |f| (key.as_str(), f)));
+    if let Some((key, absent)) = keys.iter().find_map(|key| boards[*key].absent.first().map(|a| (key.as_str(), a))) {
+        return Some(Shown::Absent(key, absent));
+    }
+    let alert = all().filter(|(_, f)| f.spec.kind == Kind::Alert && !f.dismissed)
+        .max_by(|(_, a), (_, b)| a.spec.severity.cmp(&b.spec.severity).then(a.updated_at.total_cmp(&b.updated_at)));
+    if let Some((key, float)) = alert { return Some(Shown::Float(key, float)); }
+    all().filter(|(_, f)| f.spec.kind == Kind::News && !f.dismissed)
+        .min_by(|(_, a), (_, b)| a.updated_at.total_cmp(&b.updated_at))
+        .map(|(key, float)| Shown::Float(key, float))
+}
+
+impl Hangar {
+    /// Quadro novo de uma máquina (`None`: stream caído); a raiz redesenha quando muda. `None` quando o corpo não se lê,
+    /// e aí o quadro guardado fica.
+    pub(super) fn set_ext_floats(&mut self, key: &str, data: Option<&serde_json::Value>, cx: &mut Context<Self>) -> Option<bool> {
+        let board = match data { Some(data) => Some(parse(data)?), None => None };
+        let changed = store(&mut self.ext_floats, key, board);
+        if changed { cx.notify(); }
+        Some(changed)
+    }
+
+    /// Clique, dispensa, reabrir ou reiniciar: a máquina que publicou responde, e o evento `floats` dela redesenha.
+    fn ext_float_call(&mut self, key: String, op: &'static str, body: serde_json::Value, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ext_float_ui.sending.is_some() { return; }
+        let Some(api) = self.machine_api(&key) else {
+            self.ext_float_ui.error = Some(tr("network_error"));
+            cx.notify();
+            return;
+        };
+        self.ext_float_ui.sending = Some(op.to_owned());
+        self.ext_float_ui.error = None;
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = done.send(api.server_send(reqwest::Method::POST, &["ext-floats", op], Some(body), 20).await);
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = result.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let _ = this.update(cx, |this, cx| {
+                this.ext_float_ui.sending = None;
+                // Janela que já saiu (cliente caiu, outro aparelho dispensou) não é erro para mostrar.
+                this.ext_float_ui.error = result.err().filter(|e| e.code.as_deref() != Some("float_not_found"))
+                    .map(|e| tr("ext_float_failed").replace("{error}", &Hangar::setting_failure(&e)));
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    /// A janela flutuante, desenhada na raiz depois de todas as telas.
+    pub(super) fn render_ext_float(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active = self.active_key();
+        let shown = pick(&self.ext_floats, &active);
+        let (identity, version) = shown.as_ref().map(Shown::identity).unzip();
+        let ui = &mut self.ext_float_ui;
+        if ui.shown != identity || ui.version != version.unwrap_or_default() {
+            // Outra janela começa aberta; outra janela ou atualização da mesma apaga a falha anterior. A posição fica.
+            if ui.shown != identity { ui.minimized = false; }
+            ui.error = None;
+            (ui.shown, ui.version) = (identity, version.unwrap_or_default());
+        }
+        let shown = shown?;
+        let (key, plugin) = match &shown { Shown::Absent(key, a) => (key.to_string(), a.plugin.clone()), Shown::Float(key, f) => (key.to_string(), f.plugin.clone()) };
+        let label = match &shown { Shown::Absent(_, a) => a.label.clone(), Shown::Float(_, f) => f.spec.label.clone() }.unwrap_or_else(|| plugin.clone());
+        let machine = (key != active).then(|| self.vault_machine_label(&key, cx));
+        let news = matches!(&shown, Shown::Float(_, f) if f.spec.kind == Kind::News);
+        let width = if news { NEWS_WIDTH } else { ALERT_WIDTH };
+        let (sending, minimized) = (self.ext_float_ui.sending.is_some(), self.ext_float_ui.minimized);
+
+        // Barra própria: arrasta a janela, minimiza e, quando a janela permite, dispensa.
+        let closable = matches!(&shown, Shown::Float(_, f) if f.spec.dismissible);
+        let FloatControls { minimize, close } = float_controls(news, closable, minimized, cx);
+        let minimize = minimize.map(|button| button
+            .on_click(cx.listener(|this, _, _, cx| { this.ext_float_ui.minimized = !this.ext_float_ui.minimized; cx.notify(); })));
+        let close = close.zip(match &shown { Shown::Float(_, f) => Some((f.plugin.clone(), f.spec.id.clone())), Shown::Absent(..) => None })
+            .map(|(button, (plugin, id))| {
+                let key = key.clone();
+                button.on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), "dismiss", json!({"plugin": plugin, "id": id}), window, cx)))
+            });
+        let controls = minimize.into_iter().chain(close).map(IntoElement::into_any_element).collect();
+        let bar = float_bar(&label, bar_title(news, &label, machine.as_deref()), controls)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                this.ext_float_ui.drag = Some((event.position, this.ext_float_ui.offset));
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let body = (!minimized).then(|| match &shown {
+            Shown::Absent(key, absent) => self.render_ext_absent(key, absent, sending, cx),
+            Shown::Float(key, float) => self.render_ext_float_body(key, float, sending, cx),
+        });
+
+        // Fica dentro da janela mesmo arrastada para longe ou depois de a janela encolher.
+        let viewport = window.viewport_size();
+        let top_base = topbar::height() + 12.;
+        let (dx, dy) = self.ext_float_ui.offset;
+        let max_dx = (f32::from(viewport.width) - width - 2. * MARGIN).max(0.);
+        let max_dy = (f32::from(viewport.height) - top_base - 60.).max(0.);
+        let (dx, dy) = (dx.clamp(-max_dx, 0.), dy.clamp(-top_base + 4., max_dy));
+        // Os ouvintes do arrasto só existem enquanto se arrasta: fora disso o mouse no app não passa por aqui.
+        let view = cx.entity().downgrade();
+        let drag_watch = self.ext_float_ui.drag.is_some().then(|| canvas(|_, _, _| (), move |_, _, window, _| {
+            let (moved, released) = (view.clone(), view.clone());
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture { return; }
+                let _ = moved.update(cx, |this, cx| {
+                    let Some((start, (ox, oy))) = this.ext_float_ui.drag else { return };
+                    if event.pressed_button != Some(MouseButton::Left) { this.ext_float_ui.drag = None; return; }
+                    let delta = event.position - start;
+                    this.ext_float_ui.offset = (ox + f32::from(delta.x), oy + f32::from(delta.y));
+                    cx.notify();
+                });
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase != DispatchPhase::Capture { return; }
+                let _ = released.update(cx, |this, _| { this.ext_float_ui.drag = None; });
+            });
+        }).absolute().size(px(0.)));
+        Some(div().absolute().top(px(top_base + dy)).right(px(MARGIN - dx)).occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .children(drag_watch)
+            .child(float_window(width, label, bar, body, self.ext_float_ui.error.clone()))
+            .into_any_element())
+    }
+
+    fn render_ext_float_body(&self, key: &str, float: &Float, sending: bool, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = float_buttons(float, |click, button| {
+            let (key, plugin, id) = (key.to_owned(), float.plugin.clone(), float.spec.id.clone());
+            let (op, body) = match click {
+                Click::Action(action) => ("action", json!({"plugin": plugin, "id": id, "action": action})),
+                Click::Dismiss => ("dismiss", json!({"plugin": plugin, "id": id})),
+            };
+            button.disabled(sending)
+                .on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), op, body.clone(), window, cx)))
+                .into_any_element()
+        });
+        float_body(float, buttons)
+    }
+
+    fn render_ext_absent(&self, key: &str, absent: &Absent, sending: bool, cx: &mut Context<Self>) -> AnyElement {
+        let buttons = absent_buttons(absent).into_iter().map(|(op, button)| {
+            let (key, plugin) = (key.to_owned(), absent.plugin.clone());
+            button.when(sending, |button| button.disabled(true))
+                .on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), op, json!({"plugin": plugin}), window, cx)))
+                .into_any_element()
+        }).collect();
+        absent_body(absent, side::ago(side::now_seconds() - absent.since), buttons)
+    }
+
+    /// Marcas no canto de baixo dos alertas recolhidos ("PPC: 1 problema"); o clique reabre o alerta.
+    pub(super) fn render_ext_float_marks(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let active = self.active_key();
+        let mut marks: Vec<(String, &Float)> = self.ext_floats.iter()
+            .flat_map(|(key, board)| board.floats.iter()
+                .filter(|f| f.spec.kind == Kind::Alert && f.dismissed && f.spec.severity != Severity::Ok).map(move |f| (key.clone(), f)))
+            .collect();
+        if marks.is_empty() { return None; }
+        marks.sort_by(|(ka, a), (kb, b)| (ka != &active, ka, &a.plugin, &a.spec.id).cmp(&(kb != &active, kb, &b.plugin, &b.spec.id)));
+        let pills = marks.into_iter().map(|(key, float)| {
+            let (plugin, id) = (float.plugin.clone(), float.spec.id.clone());
+            mark_pill(SharedString::from(format!("ext-float-mark-{key}-{}-{}", float.plugin, float.spec.id)), float)
+                .on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), "reopen", json!({"plugin": plugin, "id": id}), window, cx)))
+        });
+        Some(popup::anchor(div().absolute().bottom(px(12.)).right(px(MARGIN)).occlude().flex().gap(px(8.)).children(pills), crate::tour::anchors::EXT_FLOAT_MARK)
+            .into_any_element())
+    }
+}
+
+// Peças da janela, sem estado do app: a tela real liga os cliques, e a animação da novidade desenha as mesmas.
+
+/// Texto do botão que dispensa; sem ações o × da barra basta, porque "Agora não" sozinho não diz do que se desiste.
+fn dismiss_label(float: &Float) -> Option<String> {
+    let spec = &float.spec;
+    (spec.dismissible && (!spec.actions.is_empty() || spec.dismiss_label.is_some())).then(|| spec.dismiss_label.clone()
+        .unwrap_or_else(|| tr(if spec.kind == Kind::News { "ext_float_dismiss" } else { "ext_float_not_now" })))
+}
+
+/// Botão da janela pelo peso que o cliente pediu.
+fn float_button(id: &str, label: String, variant: Variant) -> Button {
+    let button = Button::new(SharedString::from(format!("ext-float-act-{id}"))).small().label(label);
+    match variant { Variant::Primary => button.primary(), Variant::Text => button.ghost(), Variant::Ghost => button.outline() }
+}
+
+/// O que o botão faz ao ser clicado.
+pub(crate) enum Click<'a> {
+    Action(&'a str),
+    Dismiss,
+}
+
+/// Os botões da janela, as ações e por último o que dispensa; `wire` liga cada um (o clique, ou o destaque da animação).
+pub(crate) fn float_buttons(float: &Float, mut wire: impl FnMut(Click<'_>, Button) -> AnyElement) -> Vec<AnyElement> {
+    let mut buttons: Vec<AnyElement> = float.spec.actions.iter()
+        .map(|action| wire(Click::Action(&action.id), float_button(&action.id, action.label.clone(), action.variant))).collect();
+    if let Some(label) = dismiss_label(float) {
+        buttons.push(wire(Click::Dismiss, float_button("dismiss", label, Variant::Text)));
+    }
+    buttons
+}
+
+/// Os controles da barra, sem clique: minimizar só fora da novidade, fechar só na janela que pode ser dispensada.
+pub(crate) struct FloatControls {
+    pub(crate) minimize: Option<Button>,
+    pub(crate) close: Option<Button>,
+}
+
+pub(crate) fn float_controls(news: bool, closable: bool, minimized: bool, cx: &App) -> FloatControls {
+    FloatControls {
+        minimize: (!news).then(|| chrome::icon_button("ext-float-min", if minimized { IconName::ChevronDown } else { IconName::Minus },
+            tr(if minimized { "ext_float_expand" } else { "ext_float_minimize" }), cx)),
+        close: closable.then(|| chrome::icon_button("ext-float-close", IconName::Close, tr("ext_float_close"), cx)),
+    }
+}
+
+/// Texto da barra: "Novidade no plugin" ou o nome do plugin, com a máquina quando não é a ativa.
+pub(crate) fn bar_title(news: bool, label: &str, machine: Option<&str>) -> String {
+    match (news, machine) {
+        (true, _) => tr("ext_float_news_bar"),
+        (false, Some(machine)) => format!("{label} · {machine}"),
+        (false, None) => label.to_owned(),
+    }
+}
+
+/// Barra da janela: a inicial e o nome do plugin, e os controles que quem desenha liga.
+pub(crate) fn float_bar(label: &str, title: String, controls: Vec<AnyElement>) -> Stateful<Div> {
+    let initial: String = label.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    div().id("ext-float-bar").h(px(30.)).flex_shrink_0().flex().items_center().gap(px(8.)).pl(px(12.)).pr(px(6.))
+        .bg(theme::inset()).border_b_1().border_color(theme::border()).text_size(px(11.5)).text_color(theme::muted())
+        .cursor_move()
+        .child(div().size(px(16.)).flex_shrink_0().rounded(px(4.)).bg(theme::accent()).flex().items_center().justify_center()
+            .text_size(px(9.)).font_weight(FontWeight::EXTRA_BOLD).text_color(theme::on_accent()).child(initial))
+        .child(div().flex_1().min_w_0().truncate().child(title))
+        .children(controls)
+}
+
+/// A moldura da janela: barra, corpo (fora quando minimizada) e a falha do último clique.
+pub(crate) fn float_window(width: f32, label: String, bar: Stateful<Div>, body: Option<AnyElement>, error: Option<String>) -> AnyElement {
+    let error = error.map(|text| div().px(px(14.)).pb(px(10.)).text_xs().text_color(theme::danger()).whitespace_normal().child(text));
+    let surface = div().id("ext-float").w(px(width)).flex().flex_col().overflow_hidden()
+        .role(Role::Dialog).aria_label(label)
+        .child(bar).children(body).children(error);
+    chrome::popover(surface.into_any_element(), false)
+}
+
+fn float_head(icon: AnyElement, color: Hsla, size: f32, title: String, title_size: f32, meta: Option<String>) -> Div {
+    div().flex().items_center().gap(px(ICON_GAP))
+        .child(div().size(px(size)).flex_shrink_0().rounded(px(7.)).bg(color.opacity(0.16)).flex().items_center().justify_center().child(icon))
+        .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).text_size(px(title_size)).whitespace_normal().child(title))
+        .when_some(meta, |el, meta| el.child(div().flex_shrink_0().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(meta)))
+}
+
+/// Corpo da janela publicada pelo cliente; `buttons` já vêm ligados por quem desenha.
+pub(crate) fn float_body(float: &Float, buttons: Vec<AnyElement>) -> AnyElement {
+    let float = &float.spec;
+    let news = float.kind == Kind::News;
+    let color = severity_color(float.severity);
+    let icon = if float.busy {
+        chrome::Spinner::new("ext-float-busy", IconName::LoaderCircle, px(14.), color).into_any_element()
+    } else {
+        let glyph = match float.severity { Severity::Err => IconName::CircleX, Severity::Ok => IconName::CircleCheck, Severity::Warn => IconName::TriangleAlert,
+            Severity::Info if news => IconName::Star, Severity::Info => IconName::Info };
+        chrome::small_icon(glyph, if news { 12. } else { 14. }, color).into_any_element()
+    };
+    let size = if news { 20. } else { ALERT_ICON };
+    let indent = size + ICON_GAP;
+    let head = float_head(icon, color, size, float.title.clone(), if news { 13. } else { 13.5 }, float.meta.clone());
+    // Um item só vira o título do problema; vários viram a lista com a cor de cada um.
+    let items = match float.items.as_slice() {
+        [] => None,
+        [one] => Some(div().flex().flex_col().gap(px(3.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(one.title.clone()))
+            .when_some(one.detail.clone(), |el, d| el.child(div().text_color(theme::muted()).whitespace_normal().child(d))).into_any_element()),
+        many => Some(div().flex().flex_col().gap(px(7.)).children(many.iter().map(|item| div().flex().items_start().gap(px(8.))
+            .child(div().mt(px(6.)).size(px(7.)).flex_shrink_0().rounded_full().bg(severity_color(item.severity)))
+            .child(div().min_w_0().flex().flex_col()
+                .child(div().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(item.title.clone()))
+                .when_some(item.detail.clone(), |el, d| el.child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(d))))))
+            .into_any_element()),
+    };
+    let text = float.body.clone().map(|b| div().text_color(theme::muted()).text_size(px(if news { 12. } else { 13. })).whitespace_normal().child(b));
+    div().p(px(if news { 12. } else { 14. })).flex().flex_col().gap(px(10.)).text_size(px(13.))
+        .child(head)
+        .children(items.map(|el| div().pl(px(indent)).child(el)))
+        .children(text.map(|el| div().pl(px(indent)).child(el)))
+        .when(!buttons.is_empty(), |el| el.child(div().pl(px(indent)).flex().flex_wrap().gap(px(8.)).children(buttons)))
+        .into_any_element()
+}
+
+/// Os botões do aviso de ausência com a operação de cada um: o reiniciar, quando o cliente declarou o comando, e depois
+/// o agente, que o Hangar abre sozinho porque o cliente caído não recebe clique.
+fn absent_buttons(absent: &Absent) -> Vec<(&'static str, Button)> {
+    let restart = absent.restart.then(|| {
+        let label = absent.restart_label.clone().unwrap_or_else(|| tr("ext_float_restart"));
+        ("restart", float_button("restart", label, Variant::Primary).loading(absent.restarting).disabled(absent.restarting))
+    });
+    // Com o reiniciar à frente, o agente é o segundo caminho e fica com menos peso.
+    let help = float_button("help", tr("ext_float_help"), if absent.restart { Variant::Ghost } else { Variant::Primary });
+    restart.into_iter().chain([("help", help)]).collect()
+}
+
+/// Corpo do aviso que o Hangar mostra pelo cliente que sumiu: há quanto tempo, o porquê, os botões e onde o agente está.
+fn absent_body(absent: &Absent, ago: String, buttons: Vec<AnyElement>) -> AnyElement {
+    let indent = ALERT_ICON + ICON_GAP;
+    let head = float_head(chrome::small_icon(IconName::CircleX, 14., theme::danger()).into_any_element(), theme::danger(), ALERT_ICON,
+        absent.title.clone(), 13.5, Some(ago));
+    let detail = absent.detail.clone().map(|d| div().pl(px(indent)).text_color(theme::muted()).whitespace_normal().child(d));
+    let buttons = div().pl(px(indent)).flex().flex_wrap().items_center().gap(px(8.)).children(buttons)
+        .when(absent.restarting, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("ext_float_restarting"))));
+    let note = |text: String, color: Hsla| div().pl(px(indent)).text_xs().text_color(color).whitespace_normal().child(text);
+    let failed = absent.restart_error.as_deref().map(|code|
+        note(tr(if code == "restart_no_return" { "ext_float_restart_no_return" } else { "ext_float_restart_failed" }), theme::danger()));
+    let helping = absent.help_session.as_deref().map(|name| note(tr("ext_float_help_opened").replace("{session}", name), theme::muted()));
+    div().p(px(14.)).flex().flex_col().gap(px(10.)).text_size(px(13.))
+        .child(head).children(detail).child(buttons).children(failed).children(helping)
+        .into_any_element()
+}
+
+/// Marca do alerta recolhido ("PPC: 1 problema"), na cor da gravidade.
+pub(crate) fn mark_pill(id: SharedString, float: &Float) -> Stateful<Div> {
+    let label = float.spec.label.clone().unwrap_or_else(|| float.plugin.clone());
+    let count = float.spec.items.len().max(1);
+    let text = tr(if count == 1 { "ext_float_mark_one" } else { "ext_float_mark_many" })
+        .replace("{label}", &label).replace("{n}", &count.to_string());
+    let color = severity_color(float.spec.severity);
+    div().id(id).flex().items_center().gap(px(6.)).h(px(24.)).px(px(10.)).rounded_full()
+        .border_1().border_color(color.opacity(0.35)).bg(color.opacity(0.12)).text_color(color)
+        .text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD).cursor_pointer()
+        .role(Role::Button).aria_label(text.clone())
+        .child(div().size(px(7.)).rounded_full().bg(color))
+        .child(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn board(value: serde_json::Value) -> Board { parse(&value).expect("quadro válido") }
+
+    #[test]
+    fn absence_wins_then_the_worst_alert_and_news_waits() {
+        let mut boards = HashMap::new();
+        let float = |id: &str, kind: &str, severity: &str, at: f64| json!({"plugin": "ppc", "id": id, "kind": kind, "severity": severity, "title": id, "updated_at": at});
+        let floats = vec![float("news-1", "news", "info", 1.), float("warn", "alert", "warn", 3.), float("err", "alert", "err", 2.)];
+        boards.insert("a".to_owned(), board(json!({"floats": floats, "absent": []})));
+        assert!(matches!(pick(&boards, "a"), Some(Shown::Float(_, f)) if f.spec.id == "err"));
+
+        // Alertas recolhidos liberam a novidade.
+        for f in &mut boards.get_mut("a").unwrap().floats { if f.spec.kind == Kind::Alert { f.dismissed = true; } }
+        assert!(matches!(pick(&boards, "a"), Some(Shown::Float(_, f)) if f.spec.id == "news-1"));
+
+        let absent = json!({"plugin": "ppc", "title": "Parado", "since": 1.0, "restart": true});
+        boards.insert("b".to_owned(), board(json!({"floats": [], "absent": [absent]})));
+        assert!(matches!(pick(&boards, "a"), Some(Shown::Absent("b", _))));
+    }
+
+    #[test]
+    fn empty_board_is_forgotten_and_broken_body_is_refused() {
+        let mut boards = HashMap::new();
+        let news = json!({"plugin": "p", "id": "x", "kind": "news", "title": "T"});
+        assert!(store(&mut boards, "a", parse(&json!({"floats": [news.clone()], "absent": []}))));
+        assert!(!store(&mut boards, "a", parse(&json!({"floats": [news], "absent": []}))));
+        assert!(store(&mut boards, "a", parse(&json!({"floats": [], "absent": []}))));
+        assert!(boards.is_empty());
+        assert_eq!(parse(&json!({"floats": [{"id": "x"}]})), None);
+    }
+}

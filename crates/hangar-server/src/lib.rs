@@ -50,6 +50,7 @@ pub mod mcp;
 pub mod mermaid;
 pub mod mods;
 pub mod ext_channel;
+pub mod ext_floats;
 pub mod orgs;
 pub mod webhooks;
 pub mod nav_requests;

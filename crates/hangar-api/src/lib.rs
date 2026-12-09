@@ -4,6 +4,7 @@
 pub mod ask;
 pub mod central;
 pub mod chat;
+pub mod ext_float;
 pub mod preview;
 pub mod session;
 pub mod state;
