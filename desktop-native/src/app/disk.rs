@@ -270,7 +270,7 @@ fn editor(binary: &str, cwd: &str) -> Result<Value, Failure> {
     launch(Command::new(binary).arg(cwd)).map_err(|error| refusal(500, format!("editor '{binary}' falhou: {error}")))
 }
 
-fn launch(command: &mut Command) -> std::io::Result<Value> {
+pub(super) fn launch(command: &mut Command) -> std::io::Result<Value> {
     // Grupo próprio: fechar o app ou um Ctrl-C no terminal que o abriu não leva o programa junto.
     // ponytail: o backend usa setsid; grupo próprio basta sem terminal de controle. setsid via libc se precisar.
     #[cfg(unix)] { use std::os::unix::process::CommandExt; command.process_group(0); }

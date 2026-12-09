@@ -6216,6 +6216,13 @@
   "native_tree_watch_failed": "Não deu para acompanhar o disco. Use Recarregar para ver mudanças.",
   "native_tree_other_folder": "Ver outra pasta",
   "native_tree_session_folder": "Pasta da sessão",
+  "native_tree_search_mode_name": "Nome",
+  "native_tree_search_mode_text": "Texto",
+  "native_tree_more_actions": "Mais opções",
+  "native_tree_hide_ignored": "Ocultar ignorados pelo Git",
+  "native_tree_open_file_manager": "Abrir no gerenciador de arquivos",
+  "native_tree_open_vscode": "Abrir no VS Code",
+  "native_tree_open_zed": "Abrir no Zed",
   "native_side_diff_truncated": "Diff cortado; o arquivo mudou mais do que cabe aqui.",
   "native_git_open": "Abrir o git da sessão",
   "native_news_notice_sample_detail": "PostToolUse:Bash: ~/.claude/hooks/formatar.sh: arquivo não encontrado",
@@ -14572,5 +14579,7 @@
   "native_news_plugin_float_news_body": "O plugin conta o que chegou nele, sem sair do Hangar.",
   "native_news_plugin_float_news_open": "Ver no plugin",
   "native_tour_tip_ext_float_mark_title": "O alerta ficou guardado aqui",
-  "native_tour_tip_ext_float_mark_body": "O aviso do plugin que você deixou para depois fica nesta marca; um clique o traz de volta."
+  "native_tour_tip_ext_float_mark_body": "O aviso do plugin que você deixou para depois fica nesta marca; um clique o traz de volta.",
+  "native_tour_tip_tree_actions_title": "Ações da pasta e ignorados",
+  "native_tour_tip_tree_actions_body": "Oculte arquivos ignorados pelo Git ou abra a pasta no gerenciador, VS Code ou Zed."
 }

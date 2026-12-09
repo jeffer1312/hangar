@@ -338,6 +338,7 @@ pub fn list_with_state(
         )
     });
     let mut entries = Vec::new();
+    let mut git_relatives = Vec::new();
     let mut truncated = false;
     for entry in raw {
         let physical = real(&entry.path());
@@ -399,9 +400,55 @@ pub fn list_with_state(
                 .iter()
                 .map(|p| nums.get(*p).map(|v| v.1).unwrap_or(0))
                 .sum(),
+            ignored: false,
         });
+        git_relatives.push(git_relative);
+    }
+    if state.in_repo && !modified && !git_relatives.is_empty() {
+        // Entradas já modificadas no Git (inclusive pastas com arquivo rastreado via `git add -f`) nunca somem como ignoradas.
+        let candidates: Vec<String> = entries
+            .iter()
+            .zip(git_relatives.iter())
+            .filter_map(|(entry, git_rel)| entry.changed.is_none().then(|| git_rel.clone()))
+            .collect();
+        let ignored = git_ignored(&root, &candidates);
+        if !ignored.is_empty() {
+            for (entry, git_rel) in entries.iter_mut().zip(git_relatives.iter()) {
+                if entry.changed.is_none() {
+                    entry.ignored = ignored.contains(git_rel);
+                }
+            }
+        }
     }
     Ok(json!({"entries":entries,"truncated":truncated}))
+}
+
+/// Consulta ao Git quais caminhos listados estão ignorados pelas regras do repositório e globais.
+/// Sem `--no-index`, arquivos já rastreados pelo Git continuam fora do conjunto ignorado.
+fn git_ignored(cwd: &Path, paths: &[String]) -> HashSet<String> {
+    if paths.is_empty() {
+        return HashSet::new();
+    }
+    let mut stdin = Vec::with_capacity(paths.iter().map(|p| p.len() + 1).sum());
+    for path in paths {
+        stdin.extend_from_slice(path.as_bytes());
+        stdin.push(0);
+    }
+    let Ok(out) = git::command_with_stdin(
+        cwd,
+        &["-c", "core.quotePath=false", "check-ignore", "--stdin", "-z"],
+        &stdin,
+    ) else {
+        return HashSet::new();
+    };
+    if out.code != 0 {
+        return HashSet::new();
+    }
+    out.stdout
+        .split('\0')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.trim_end_matches('/').to_owned())
+        .collect()
 }
 pub fn repo_files(cwd: &Path) -> Result<Vec<String>> {
     let p = git::command(
@@ -1106,5 +1153,84 @@ mod tests {
         assert!(folder.get("size").is_none() && folder.get("mtime").is_none());
         let gone = super::with_stat(serde_json::json!({"relativo": null, "real": dir.path().join("sumiu.txt")}));
         assert!(gone.get("size").is_none());
+    }
+
+    #[test]
+    fn list_marks_git_ignored_entries_and_preserves_tracked_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::real(dir.path());
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .env("GIT_CONFIG_GLOBAL", null)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} falhou");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "core.excludesFile", null]);
+
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::create_dir_all(root.join("forced")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("build/out.o"), b"bin").unwrap();
+        std::fs::write(root.join("forced/keep.txt"), b"v1\n").unwrap();
+        std::fs::write(root.join("src/main.rs"), b"fn main() {}\n").unwrap();
+        std::fs::write(root.join("tracked.log"), b"ok\n").unwrap();
+        run_git(&["add", "src/main.rs", "tracked.log", "forced/keep.txt"]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        std::fs::write(root.join(".gitignore"), "build/\nforced/\n*.log\n!keep.log\n").unwrap();
+        std::fs::write(root.join("forced/keep.txt"), b"v2\n").unwrap();
+        std::fs::write(root.join("debug.log"), b"tmp\n").unwrap();
+        std::fs::write(root.join("keep.log"), b"keep\n").unwrap();
+        std::fs::write(root.join("src/sub.log"), b"sub\n").unwrap();
+
+        let listed = super::list(&root, None, false).unwrap();
+        let entries = listed["entries"].as_array().unwrap();
+        let ignored_of = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("entrada ausente: {name}"))
+                .get("ignored")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
+        assert!(ignored_of("build"), "pasta ignorada deve vir marcada");
+        assert!(!ignored_of("forced"), "pasta ignorada com arquivo rastreado modificado não deve ser ocultada");
+        assert!(ignored_of("debug.log"), "arquivo ignorado deve vir marcado");
+        assert!(!ignored_of("keep.log"), "regra de negação não é ignorada");
+        assert!(!ignored_of("tracked.log"), "arquivo rastreado pelo git não é ignorado");
+        assert!(!ignored_of("src"), "pasta normal não é ignorada");
+        // Contrato: entradas não ignoradas omitem a chave no JSON.
+        assert!(entries.iter().find(|e| e["name"] == "src").unwrap().get("ignored").is_none());
+
+        // Subpasta também marca os ignorados dela.
+        let sub = super::list(&root, Some("src"), false).unwrap();
+        let sub_entries = sub["entries"].as_array().unwrap();
+        let sub_ignored = |name: &str| {
+            sub_entries
+                .iter()
+                .find(|e| e["name"].as_str() == Some(name))
+                .unwrap()
+                .get("ignored")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
+        assert!(sub_ignored("sub.log"));
+        assert!(!sub_ignored("main.rs"));
+
+        // Fora de repositório git nenhuma entrada é marcada como ignorada.
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::write(plain.path().join("a.log"), b"x").unwrap();
+        let plain_list = super::list(plain.path(), None, false).unwrap();
+        assert!(plain_list["entries"][0].get("ignored").is_none());
     }
 }

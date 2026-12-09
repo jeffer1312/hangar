@@ -198,7 +198,7 @@ mod devices;
 mod guests;
 mod sign_in;
 mod shared_config;
-mod tree;
+pub(crate) mod tree;
 mod find;
 mod costs;
 mod mission;
@@ -11060,6 +11060,13 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::VISUAL_SCREENS && self.selected.is_some() {
             if !self.side.open { self.toggle_side(cx); }
             self.choose_side_tab(crate::appearance::SideTab::Context, window, cx);
+        }
+        // As ações da pasta moram na aba Arquivos da sessão aberta; sem sessão legível não registra a âncora invisível.
+        if note.anchor == crate::tour::anchors::TREE_ACTIONS {
+            if !self.selected.as_ref().is_some_and(|s| s.readable()) { return; }
+            if !self.side.open { self.toggle_side(cx); }
+            self.choose_side_tab(crate::appearance::SideTab::Files, window, cx);
+            if !(self.side.open && self.side_tab() == crate::appearance::SideTab::Files) { return; }
         }
         // O destaque mora na barra do navegador (local no Linux, remoto em qualquer sistema). Sem sessão selecionada
         // ou quando a aba não abre com o botão disponível, não registra a novidade invisível (evita travar o tour).

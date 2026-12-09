@@ -43,6 +43,9 @@ pub(crate) const MAINLINES: &[&str] = &[
 pub fn command(cwd: &Path, args: &[&str]) -> Result<Output> {
     run(cwd, args, command_timeout())
 }
+pub fn command_with_stdin(cwd: &Path, args: &[&str], stdin_bytes: &[u8]) -> Result<Output> {
+    crate::process::run_with_stdin(cwd, args, stdin_bytes, command_timeout())
+}
 pub fn checked(cwd: &Path, args: &[&str], status: u16) -> Result<Output> {
     let out = command(cwd, args)?;
     if out.code != 0 {
