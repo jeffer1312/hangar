@@ -311,8 +311,8 @@ pub(super) struct Sidebar {
     pub(super) renaming: HashSet<Target>,
     /// Reabrindo a sessão caída: o servidor leva minutos, e o botão não repete o pedido enquanto isso.
     pub(super) reopening: HashSet<Target>,
-    /// Aberta e renomeada: o nome novo abre assim que aparecer na lista.
-    follow: Option<Target>,
+    /// Aberta e renomeada (nome antigo, nome novo): o nome novo abre assim que aparecer na lista.
+    follow: Option<(Target, Target)>,
     /// A aberta sumiu da lista com o renomear em voo: a resposta decide se ela reabre pelo nome novo.
     lost: Option<Target>,
     /// Trocando de conta: a sessão fecha e volta com o mesmo nome, então a aberta fica na tela até a resposta (e até a
@@ -1068,12 +1068,19 @@ impl Hangar {
             self.sidebar.focus_tab = None;
             if self.root_focus.is_focused(window) && let Some(focus) = self.row_focus(&new).cloned() { focus.focus(window, cx); }
         }
-        // Só deixa de seguir depois de abrir: sem conexão, a próxima lista tenta de novo.
-        if let Some(new) = self.sidebar.follow.clone().filter(|t| alive(self, t)) {
-            if self.selected.is_some() { self.sidebar.follow = None; }
-            else if self.select_target(&new, window, cx).is_some() {
-                self.sidebar.follow = None;
-                self.error = None;
+        // Só deixa de seguir depois de abrir: sem conexão, a próxima lista tenta de novo. A aberta ainda com o nome antigo
+        // não é outra escolha da pessoa: esta lista pode chegar antes da que fecha a conversa pelo sumiço do nome antigo.
+        if let Some((old, new)) = self.sidebar.follow.clone().filter(|(_, new)| alive(self, new)) {
+            match self.selected_target() {
+                Some(open) if open != old => self.sidebar.follow = None,
+                // O nome antigo ainda na lista junto do novo é outra sessão com aquele nome, ou a que a pessoa está fechando.
+                _ if self.target_session(&old).is_some() => self.sidebar.follow = None,
+                _ => {
+                    if self.select_target(&new, window, cx).is_some() {
+                        self.sidebar.follow = None;
+                        self.error = None;
+                    }
+                }
             }
         }
     }
@@ -1877,7 +1884,7 @@ impl Hangar {
                         // Só a aberta nesta máquina segue o nome novo: a de mesmo nome em outra fica onde está.
                         let open_here = self.selected_target().as_ref() == Some(&target);
                         if (open_here || (lost && self.selected.is_none())) && self.select_target(&new, window, cx).is_none() {
-                            self.sidebar.follow = Some(new);
+                            self.sidebar.follow = Some((target.clone(), new));
                         }
                         None
                     }
