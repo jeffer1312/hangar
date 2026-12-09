@@ -72,11 +72,12 @@ fn transfer_identity<'a>(session: &'a SessionInfo, phases_ok: &[&str]) -> Option
         || session.engine.as_deref().is_some_and(|e| !e.is_empty())
         || session.uses_engine_account()
         || session.read_only()
-        || session.tracked == Some(false)
+        || (session.tracked == Some(false) && !session.waiting_for_first_input())
         || (session.provider == "claude" && !session.conta.as_deref().is_some_and(|c| c.starts_with("claude:")))
         || session.transfer_phase.as_deref().is_some_and(|p| !phases_ok.contains(&p)) { return None; }
     let life = session.lifecycle_id.as_deref().filter(|s| s.len() > 2 && (s.starts_with("k:") || s.starts_with("t:")))?;
-    let jsonl = session.jsonl.as_deref().filter(|s| !s.is_empty())?;
+    // Sessão nova ainda sem transcript (ex.: Antigravity/Kimi antes do 1º turno) envia vazio.
+    let jsonl = session.jsonl.as_deref().unwrap_or("");
     Some((life, jsonl))
 }
 
@@ -2958,7 +2959,28 @@ mod tests {
         assert!(super::transfer_source(&source).is_none());
         source.lifecycle_id = Some("t:original".into());
         source.jsonl = None;
-        assert!(super::transfer_source(&source).is_none());
+        assert_eq!(super::transfer_source(&source), Some(("t:original", "")));
+
+        // Sessão nova de Antigravity/Kimi com terminal sai da lista com tracked=false e jsonl=None.
+        for provider in ["antigravity", "kimi"] {
+            let mut waiting = SessionInfo {
+                provider: provider.into(),
+                name: format!("nova-{provider}"),
+                state: "idle".into(),
+                tracked: Some(false),
+                jsonl: None,
+                headless: false,
+                lifecycle_id: Some("k:abc:g:1".into()),
+                ..Default::default()
+            };
+            assert!(waiting.waiting_for_first_input(), "{provider} deve estar aguardando 1º envio");
+            assert_eq!(super::handoff_source(&waiting), Some(("k:abc:g:1", "")));
+            assert_eq!(super::transfer_source(&waiting), Some(("k:abc:g:1", "")));
+            // Com jsonl preenchido mas tracked=false continua bloqueado (não é waiting_for_first_input).
+            waiting.jsonl = Some("/tmp/untracked.jsonl".into());
+            assert!(super::handoff_source(&waiting).is_none());
+            assert!(super::transfer_source(&waiting).is_none());
+        }
     }
 
     #[test]

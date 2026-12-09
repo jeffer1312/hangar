@@ -171,8 +171,7 @@ export function ConversationTransfer({
     && !!selectedModel
     && source.state !== 'dead'
     && !busy
-    && !!source.lifecycle_id
-    && !!source.jsonl;
+    && !!source.lifecycle_id;
 
   const execute = async () => {
     if (!ready || !chosen || locked.current) return;
@@ -191,7 +190,7 @@ export function ConversationTransfer({
         !live
         || live.provider !== source.provider
         || live.lifecycle_id !== source.lifecycle_id
-        || live.jsonl !== source.jsonl
+        || (live.jsonl ?? '') !== (source.jsonl ?? '')
         || live.state === 'dead'
         || (!scheduleWhenIdle && live.state !== 'idle')
       ) {
@@ -200,7 +199,7 @@ export function ConversationTransfer({
       const result = await transferConversation(source.name, {
         credential_id: chosen.credential.id,
         source_life: source.lifecycle_id!,
-        source_jsonl: source.jsonl!,
+        source_jsonl: source.jsonl ?? '',
         model,
         effort: efforts.length && effort && effort.toLowerCase() !== 'off' ? effort : null,
         ...(scheduleWhenIdle ? { when_idle: true } : {}),

@@ -1048,3 +1048,86 @@ fn live_context_keeps_the_absence_only_until_a_transfer_is_written() {
     let filter = context.filter(&path).unwrap().expect("a gravação derruba a ausência guardada");
     assert!(filter.strip_inline);
 }
+
+#[test]
+fn empty_context_transfer_record_publishes_native_history_without_divider_or_errors() {
+    use hangar_conversation_transfer::{Store, TransferPhase, TransferRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let codex_home = home.join(".codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    let store = Store::new(home.join(".hangar/conversation-transfers"));
+
+    for phase in [TransferPhase::Imported, TransferPhase::Publishing, TransferPhase::Complete] {
+        for (index, provider) in ["claude", "codex", "antigravity", "kimi"].into_iter().enumerate() {
+            let name = format!("sess-empty-{provider}-{phase:?}");
+            let id = format!("8888888{index}-8888-4888-8888-888888888888");
+            let jsonl = home.join(match provider {
+                "antigravity" => "transcript_full.jsonl".to_owned(),
+                "kimi" => "wire.jsonl".to_owned(),
+                _ => format!("{provider}-{index}.jsonl"),
+            });
+            std::fs::write(&jsonl, b"{}\n").unwrap();
+            let mut dest = json!({
+                "name": name,
+                "provider": provider,
+                "key": format!("k{index}"),
+                "lifecycle_id": format!("k:k{index}"),
+                "transfer_id": id,
+            });
+            if provider == "codex" {
+                dest["codex_home"] = json!(codex_home);
+                dest["thread_id"] = json!("thread-empty");
+                dest["rollout_path"] = json!(jsonl);
+                let sidecar_dir = crate::runtime::codex_sidecar::dir(home);
+                let mut sidecar = serde_json::Map::new();
+                sidecar.insert("name".into(), json!(name));
+                sidecar.insert("provider".into(), json!("codex"));
+                sidecar.insert("codex_home".into(), json!(codex_home));
+                sidecar.insert("thread_id".into(), json!("thread-empty"));
+                sidecar.insert("transfer_id".into(), json!(id));
+                crate::runtime::codex_sidecar::put(&sidecar_dir, &name, &sidecar).unwrap();
+            }
+            store.save(&TransferRecord {
+                id: id.clone(),
+                name: name.clone(),
+                source_life: format!("k:k{index}"),
+                phase,
+                source: None,
+                origin_meta: json!({"provider": "claude", "key": format!("k{index}")}),
+                destination_meta: Some(dest),
+                boundary: None,
+                error_code: None,
+                inline_pending: None,
+            }).unwrap();
+
+            let info = InternalInfo {
+                provider: provider.into(),
+                jsonl: Some(jsonl.clone()),
+                session_key: if provider == "codex" { "thread-empty".into() } else { format!("conv-{index}") },
+                history: json!({}),
+                headless: false,
+                lifecycle_id: Some(format!("k:k{index}")),
+                cwd: Some(home.to_path_buf()),
+            };
+            assert!(published_history(home, &name, &info, 100).unwrap().is_none(), "{provider}/{phase:?}: published_history");
+            let ctx = LiveContext::new(home.to_owned(), name.clone()).with_lifecycle(Some(format!("k:k{index}")));
+            assert!(ctx.filter(&jsonl).unwrap().is_none(), "{provider}/{phase:?}: LiveContext::filter");
+            if phase == TransferPhase::Complete {
+                let row: SessionRow = serde_json::from_value(json!({
+                    "name": name,
+                    "provider": provider,
+                    "jsonl": jsonl,
+                    "codex_home": (provider == "codex").then_some(&codex_home),
+                    "transfer_id": id,
+                    "lifecycle_id": format!("k:k{index}"),
+                })).unwrap();
+                assert!(citation_rows(&row, home).unwrap().is_none(), "{provider}: citation_rows");
+                assert!(native_record(home, provider, &info.session_key).unwrap().is_none(), "{provider}: native_record");
+                if provider == "codex" {
+                    assert!(archive_record(home, &codex_home, "thread-empty").unwrap().is_none(), "codex: archive_record");
+                }
+            }
+        }
+    }
+}

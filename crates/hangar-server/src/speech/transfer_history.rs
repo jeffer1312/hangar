@@ -125,6 +125,18 @@ fn latest_machine_move(home: &Path, name: &str) -> io::Result<Option<Value>> {
     Ok(None)
 }
 
+/// Troca de agente de uma sessão nova sem histórico anterior: não há fonte congelada nem prefixo injetado.
+fn is_empty_complete(record: &Value) -> bool {
+    record["phase"] == "complete" && record["source"].is_null() && record["boundary"].is_null()
+}
+
+/// Troca de agente de uma sessão nova em qualquer fase publicada (`imported`, `publishing`, `complete`).
+fn is_empty_published(record: &Value) -> bool {
+    matches!(record["phase"].as_str(), Some("imported" | "publishing" | "complete"))
+        && record["source"].is_null()
+        && record["boundary"].is_null()
+}
+
 fn latest_inline_for_session(
     home: &Path,
     name: &str,
@@ -138,6 +150,7 @@ fn latest_inline_for_session(
         let record = record?;
         if !matches!(record.phase, TransferPhase::Imported | TransferPhase::Publishing | TransferPhase::Complete)
             || record.is_machine_move()
+            || record.source.is_none()
             || record.destination_meta.as_ref().and_then(|meta| meta["provider"].as_str()) != Some(provider)
         {
             continue;
@@ -182,6 +195,9 @@ fn inline_record_for(
         {
             return Err(invalid("A transferência não pertence à sessão."));
         }
+        if is_empty_published(&record) {
+            return Ok(None);
+        }
         return Ok(Some(record));
     }
     let st = hangar_conversation_transfer::Store::new(store(home));
@@ -196,6 +212,9 @@ fn inline_record_for(
                 | hangar_conversation_transfer::TransferPhase::Publishing
                 | hangar_conversation_transfer::TransferPhase::Complete
         ) {
+            if record.source.is_none() && record.boundary.is_none() {
+                return Ok(None);
+            }
             return serde_json::to_value(record)
                 .map(Some)
                 .map_err(|_| invalid("O registro da transferência está inválido."));
@@ -432,6 +451,7 @@ fn read_claude_transfer(row:&SessionRow,home:&Path,info:&InternalInfo,limit:usiz
     // A fronteira existe desde a importação: o chat aberto durante a publicação já lê o histórico composto.
     if !matches!(record.phase, hangar_conversation_transfer::TransferPhase::Imported | hangar_conversation_transfer::TransferPhase::Publishing | hangar_conversation_transfer::TransferPhase::Complete)
         || record.destination_meta.as_ref().is_none_or(|meta|meta["provider"] != "claude") { return Err(invalid("A transferência não pertence à sessão.")); }
+    if record.source.is_none() && record.boundary.is_none() { return Ok(None); }
     let record = serde_json::to_value(record).map_err(|_|invalid("O registro da transferência está inválido."))?;
     let Some(path) = info.jsonl.as_deref() else {return Ok(None)};
     let boundary = &record["boundary"];
@@ -527,6 +547,9 @@ fn read_once(
         return Err(invalid(
             "A transferência não possui uma conversa concluída desta sessão.",
         ));
+    }
+    if is_empty_published(&record) {
+        return Ok(None);
     }
     let source = &record["source"];
     let boundary = &record["boundary"];
@@ -1005,11 +1028,14 @@ fn destination(record: &Value) -> Option<(&str, &str)> {
 pub(crate) fn native_record(home: &Path, provider: &str, thread: &str) -> io::Result<Option<Value>> {
     let record = hangar_conversation_transfer::Store::new(store(home)).for_conversation(provider, thread)
         .map_err(|_| invalid("O registro da transferência está ilegível."))?;
-    record.map(|record| {
+    record.and_then(|record| {
         if record.phase != hangar_conversation_transfer::TransferPhase::Complete {
-            return Err(invalid("A preparação ainda não é uma conversa concluída."));
+            return Some(Err(invalid("A preparação ainda não é uma conversa concluída.")));
         }
-        serde_json::to_value(record).map_err(|_| invalid("A transferência está inválida."))
+        if record.source.is_none() && record.boundary.is_none() {
+            return None;
+        }
+        Some(serde_json::to_value(record).map_err(|_| invalid("A transferência está inválida.")))
     }).transpose()
 }
 
@@ -1038,6 +1064,9 @@ fn indexed_record(home: &Path, codex_home: &Path, thread: &str, require_records:
         if destination(&record).is_some_and(|(h, t)| thread_key(Path::new(h), t) == key) {
             if record["phase"] != "complete" {
                 return Err(invalid("A preparação da thread não é uma conversa concluída."));
+            }
+            if is_empty_complete(&record) {
+                continue;
             }
             return Ok(Some(record));
         }
@@ -1196,6 +1225,9 @@ fn selected_rows(row: &SessionRow, home: &Path) -> io::Result<Option<SelectedRow
         None => indexed_record(home, owner, &crate::locate::session_key(&path.to_string_lossy()), true)?,
     };
     let Some(record) = record else { return Ok(None) };
+    if is_empty_complete(&record) {
+        return Ok(None);
+    }
     if record["phase"] != "complete" || !record["source"].is_object() || !record["boundary"].is_object() {
         return Err(invalid("A transferência não possui história concluída."));
     }
@@ -1393,7 +1425,9 @@ impl LiveContext {
     fn resolve_transfer(&self,path:&Path)->io::Result<Option<LiveFilter>> {
         let store = hangar_conversation_transfer::Store::new(self.home.join(".hangar/conversation-transfers"));
         let conversation = crate::locate::session_key(&path.to_string_lossy());
-        if let Some(record) = store.for_conversation("claude",&conversation).map_err(|_|invalid("A transferência está ilegível."))? {
+        if let Some(record) = store.for_conversation("claude",&conversation).map_err(|_|invalid("A transferência está ilegível."))?
+            && record.source.is_some()
+        {
             let record = serde_json::to_value(record).map_err(|_|invalid("A transferência está inválida."))?;
             let offset = stable_read(path,|reader,length|check_claude_prefix(reader,length,&record["boundary"]))?;
             let id = required(&record,"id")?;
@@ -1401,6 +1435,7 @@ impl LiveContext {
         }
         for provider in ["antigravity", "kimi"] {
             if let Some(record) = store.for_conversation(provider, &conversation).map_err(|_| invalid("A transferência está ilegível."))?
+                && record.source.is_some()
                 && matches!(record.phase, hangar_conversation_transfer::TransferPhase::Imported | hangar_conversation_transfer::TransferPhase::Publishing | hangar_conversation_transfer::TransferPhase::Complete)
             {
                 let record = serde_json::to_value(record).map_err(|_| invalid("A transferência está inválida."))?;
@@ -1455,6 +1490,7 @@ impl LiveContext {
             },
         };
         let Some(record)=record else {return Ok(None)};
+        if is_empty_published(&record) {return Ok(None);}
         let owner=owner.ok_or_else(||invalid("A conta da conversa transferida está indisponível."))?;
         // Uma conversa nova por /clear não herda a associação antiga conservada no sidecar.
         if !matches_rollout(&record,path,owner) {return Ok(None)};
@@ -1518,6 +1554,9 @@ pub(crate) fn historical_image(record: &Value, event_id: &str, index: i64) -> io
     let Some(rest) = event_id.strip_prefix(&format!("transfer:{id}:")) else { return Ok(None) };
     let Some((provider, uuid)) = rest.split_once(':') else { return Ok(None) };
     if !agent_name(provider) && provider != "origin" {
+        return Ok(None);
+    }
+    if is_empty_complete(&record) {
         return Ok(None);
     }
     let source = &record["source"];

@@ -232,7 +232,7 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
                     pct={target.pct} full={target.full} unconfirmed={target.unconfirmed} noLogin={target.login === false}
                     disabled={target.full || target.login === false || !idle || applying || confirming} onPress={() => requestSwitch(target)} />)}
                 </>}
-            {!session.engine && session.lifecycle_id && session.jsonl && server && !current.loading
+            {!session.engine && session.lifecycle_id && server && !current.loading
               ? <ConversationTransfer server={server} source={session} idle={idle} excludeSameHarness initialCredentials={current.credentials} />
               : null}
           </>}

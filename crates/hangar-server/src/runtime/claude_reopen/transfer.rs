@@ -48,11 +48,12 @@ pub(crate) fn store(home: &Path) -> Store {
 pub(crate) struct Request {
     pub credential_id: String,
     pub source_life: String,
-    pub source_jsonl: String,
+    #[serde(default)]
+    pub source_jsonl: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
     /// Com a sessão trabalhando, a troca espera ela ficar livre em vez de recusar; o que chegar à fila no meio
-    /// vai ao Codex.
+    /// vai ao agente de destino.
     #[serde(default)]
     pub when_idle: bool,
 }
@@ -87,10 +88,13 @@ impl Request {
         target(&self.credential_id)
     }
 
+    pub(crate) fn source_jsonl(&self) -> Option<&str> {
+        self.source_jsonl.as_deref().filter(|s| !s.is_empty())
+    }
+
     pub(crate) fn valid(&self) -> bool {
         self.target().is_some()
             && !self.source_life.is_empty()
-            && !self.source_jsonl.is_empty()
             && self.model.as_ref().is_none_or(|m| !m.trim().is_empty())
             && self.effort.as_deref().is_none_or(|e| {
                 ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&e)
@@ -124,11 +128,12 @@ pub(super) fn origin_metadata(
     source: &Path,
     env: &crate::accounts::environment::AccountEnvironment,
 ) -> Value {
+    let source_jsonl = (!source.as_os_str().is_empty()).then_some(source);
     let mut origin = json!({
         "name": name,
         "provider": current.spec.provider.name(),
         "cwd": current.spec.cwd,
-        "jsonl": source,
+        "jsonl": source_jsonl,
         "session_id": current.sid,
         "key": current.spec.key,
         "headless": current.spec.surface == Surface::Headless,
@@ -278,6 +283,28 @@ fn find_previous_transfer(
     Ok(None)
 }
 
+/// Resultado da leitura do histórico da origem antes de congelar o snapshot.
+#[derive(Debug, PartialEq, Eq)]
+enum SourceCapture {
+    /// Sessão nova sem nenhuma mensagem de conversa na origem.
+    Empty,
+    /// Origem Claude sem transferência anterior: o arquivo já está no formato nativo.
+    RawFile,
+    /// Origem normalizada (ou composta com uma transferência anterior).
+    Normalized { raw: Option<Vec<u8>>, normalized: Vec<u8> },
+}
+
+fn read_optional_source(source: &Path) -> Result<Option<Vec<u8>>, TransferError> {
+    if source.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    match std::fs::read(source) {
+        Ok(raw) => Ok(Some(raw)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(error("session_transfer_source_unreadable")),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compose_source_bytes(
     store: &Store,
@@ -290,7 +317,7 @@ fn compose_source_bytes(
     lifecycle_id: &str,
     codex_home: Option<&str>,
     claude_config_dir: Option<&str>,
-) -> Result<Option<(Vec<u8>, Vec<u8>)>, TransferError> {
+) -> Result<SourceCapture, TransferError> {
     use crate::session_open::AgentProvider as P;
     use hangar_conversation_transfer::SourceProvider as SP;
 
@@ -300,7 +327,13 @@ fn compose_source_bytes(
     match provider {
         P::Claude => {
             let Some(previous) = previous else {
-                return Ok(None);
+                let Some(raw) = read_optional_source(source)? else {
+                    return Ok(SourceCapture::Empty);
+                };
+                if !hangar_conversation_transfer::claude_has_context(&raw)? {
+                    return Ok(SourceCapture::Empty);
+                }
+                return Ok(SourceCapture::RawFile);
             };
             let row: hangar_api::session::SessionRow = serde_json::from_value(json!({
                 "name": name,
@@ -314,11 +347,11 @@ fn compose_source_bytes(
                 .ok_or_else(|| error("session_transfer_history_invalid"))?;
             let normalized = hangar_conversation_transfer::compose_snapshot(&rows)?;
             let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
-            Ok(Some((raw, normalized)))
+            Ok(SourceCapture::Normalized { raw: Some(raw), normalized })
         }
         P::Codex => {
-            let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
             if let Some(previous) = previous {
+                let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
                 let (mut rows, marker) =
                     crate::speech::history::transfer_history::previous_source_rows_and_marker(
                         home,
@@ -360,10 +393,19 @@ fn compose_source_bytes(
                     rows.extend(new_rows);
                 }
                 let normalized = hangar_conversation_transfer::compose_snapshot(&rows)?;
-                return Ok(Some((raw, normalized)));
+                return Ok(SourceCapture::Normalized { raw: Some(raw), normalized });
             }
-            let normalized = hangar_conversation_transfer::normalize_source(SP::Codex, &raw, sid, cwd)?;
-            Ok(Some((raw, normalized)))
+            let Some(raw) = read_optional_source(source)? else {
+                return Ok(SourceCapture::Empty);
+            };
+            if raw.is_empty() {
+                return Ok(SourceCapture::Empty);
+            }
+            match hangar_conversation_transfer::normalize_source(SP::Codex, &raw, sid, cwd) {
+                Ok(normalized) => Ok(SourceCapture::Normalized { raw: Some(raw), normalized }),
+                Err(err) if err.code == "session_transfer_no_source_context" => Ok(SourceCapture::Empty),
+                Err(err) => Err(err),
+            }
         }
         P::Antigravity | P::Kimi => {
             let sp = if provider == P::Antigravity {
@@ -371,7 +413,7 @@ fn compose_source_bytes(
             } else {
                 SP::Kimi
             };
-            let raw = std::fs::read(source).map_err(|_| error("session_transfer_source_unreadable"))?;
+            let raw = read_optional_source(source)?;
             if let Some(previous) = previous {
                 let (mut rows, marker) =
                     crate::speech::history::transfer_history::previous_source_rows_and_marker(
@@ -379,28 +421,37 @@ fn compose_source_bytes(
                         &previous.id,
                     )
                     .map_err(|_| error("session_transfer_history_invalid"))?;
-                let new_rows = match hangar_conversation_transfer::normalize_source(sp, &raw, sid, cwd) {
-                    Ok(bytes) => {
-                        let text = String::from_utf8(bytes)
-                            .map_err(|_| error("session_transfer_history_invalid"))?;
-                        let mut cleaned = Vec::new();
-                        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-                            cleaned.push(strip_inline_from_normalized_line(line)?);
+                let new_rows = match raw.as_deref().filter(|b| !b.is_empty()) {
+                    None => Vec::new(),
+                    Some(bytes) => match hangar_conversation_transfer::normalize_source(sp, bytes, sid, cwd) {
+                        Ok(bytes) => {
+                            let text = String::from_utf8(bytes)
+                                .map_err(|_| error("session_transfer_history_invalid"))?;
+                            let mut cleaned = Vec::new();
+                            for line in text.lines().filter(|line| !line.trim().is_empty()) {
+                                cleaned.push(strip_inline_from_normalized_line(line)?);
+                            }
+                            cleaned
                         }
-                        cleaned
-                    }
-                    Err(err) if err.code == "session_transfer_no_source_context" => Vec::new(),
-                    Err(err) => return Err(err),
+                        Err(err) if err.code == "session_transfer_no_source_context" => Vec::new(),
+                        Err(err) => return Err(err),
+                    },
                 };
                 if !new_rows.is_empty() {
                     rows.push(marker);
                     rows.extend(new_rows);
                 }
                 let normalized = hangar_conversation_transfer::compose_snapshot(&rows)?;
-                return Ok(Some((raw, normalized)));
+                return Ok(SourceCapture::Normalized { raw, normalized });
             }
-            let normalized = hangar_conversation_transfer::normalize_source(sp, &raw, sid, cwd)?;
-            Ok(Some((raw, normalized)))
+            let Some(raw) = raw.filter(|b| !b.is_empty()) else {
+                return Ok(SourceCapture::Empty);
+            };
+            match hangar_conversation_transfer::normalize_source(sp, &raw, sid, cwd) {
+                Ok(normalized) => Ok(SourceCapture::Normalized { raw: Some(raw), normalized }),
+                Err(err) if err.code == "session_transfer_no_source_context" => Ok(SourceCapture::Empty),
+                Err(err) => Err(err),
+            }
         }
         _ => Err(error("session_transfer_unsupported_provider")),
     }
@@ -519,12 +570,17 @@ pub(super) fn kimi_spec_from_info(
 }
 
 fn unchanged_source(current:&Current,fresh:&Current,env:&crate::accounts::environment::AccountEnvironment) -> bool {
+    let (a, b) = (current_source(current, env), current_source(fresh, env));
+    let same_source = (a.as_os_str().is_empty() && b.as_os_str().is_empty())
+        || (!a.as_os_str().is_empty()
+            && !b.as_os_str().is_empty()
+            && crate::accounts::catalog::resolved(&a) == crate::accounts::catalog::resolved(&b));
     current.spec.key == fresh.spec.key && current.sid == fresh.sid && current.generation == fresh.generation
         && current.spec.account == fresh.spec.account && current.spec.cwd == fresh.spec.cwd
         && current.spec.permission_mode == fresh.spec.permission_mode && current.previous_non_plan == fresh.previous_non_plan
         && current.spec.model == fresh.spec.model && current.spec.effort == fresh.spec.effort
         && current.spec.surface == fresh.spec.surface && current.spec.read_only == fresh.spec.read_only
-        && crate::accounts::catalog::resolved(&current_source(current,env)) == crate::accounts::catalog::resolved(&current_source(fresh,env))
+        && same_source
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -817,7 +873,7 @@ impl ImportClient {
         models: Arc<crate::dictation::catalog::Models>,
         account: &crate::accounts::catalog::Account,
         record: &TransferRecord,
-        limit: usize,
+        limit: Option<usize>,
         codex_version: String,
         context_overrides: &[String],
     ) -> Result<Self, TransferError> {
@@ -830,13 +886,11 @@ impl ImportClient {
             .iter()
             .flat_map(|value| ["-c".to_owned(), value.clone()])
             .collect();
+        command.args(["app-server", "--stdio"]);
+        if let Some(limit) = limit {
+            command.args(["-c", &format!("tool_output_token_limit={limit}")]);
+        }
         command
-            .args([
-                "app-server",
-                "--stdio",
-                "-c",
-                &format!("tool_output_token_limit={limit}"),
-            ])
             .args(&context_args)
             .env_clear()
             .envs(service.env.codex(account))
@@ -1153,7 +1207,7 @@ impl RuntimeRegistry {
         let request = Request {
             credential_id,
             source_life,
-            source_jsonl,
+            source_jsonl: (!source_jsonl.is_empty()).then_some(source_jsonl),
             model,
             effort,
             when_idle: false,
@@ -1230,10 +1284,15 @@ impl RuntimeRegistry {
         let source_life_matches = request.source_life == format!("k:{}", current.spec.key)
             || matches!(&current.life,Life::Terminal{target} if request.source_life==format!("t:{}",target.binding.created))
             || matches!(&current.life,Life::Antigravity{meta:None,..} | Life::Kimi{..} if request.source_life == super::super::other_terminal::lifecycle_id(&current.spec.key,current.generation));
-        if !source_life_matches
-            || crate::accounts::catalog::resolved(&source)
-                != crate::accounts::catalog::resolved(Path::new(&request.source_jsonl))
-        {
+        let source_path_matches = if source.as_os_str().is_empty() {
+            request.source_jsonl().is_none()
+        } else {
+            request.source_jsonl().is_some_and(|req| {
+                crate::accounts::catalog::resolved(&source)
+                    == crate::accounts::catalog::resolved(Path::new(req))
+            })
+        };
+        if !source_life_matches || !source_path_matches {
             return Err(error("session_transfer_source_changed"));
         }
         let canonical = permission(&current)?;
@@ -1323,30 +1382,26 @@ impl RuntimeRegistry {
                 let since=match &current.life {Life::Terminal{target}=>target.created-900.0,_=>0.0};
                 self.restamp_asleep(&current.spec.key,since,true).await.map_err(|_|error("session_transfer_queue_unavailable"))?;
             }
-            self.capture_transfer_source(store,&mut record,&source,&current).await?;
-            let header = crate::session_open::baton::collect_dossier_header(
-                &current.spec.cwd,
-                current.spec.provider.name(),
-                &source.to_string_lossy(),
-            );
-            let context=hangar_conversation_transfer::portable_dossier_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),&header,hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
-            if record.source.as_ref().is_none_or(|source|source.digest!=context.source_digest) {return Err(error("session_transfer_source_changed"));}
-            hangar_conversation_transfer::verify_source(record.source.as_ref().unwrap())?;
-            record.source.as_mut().unwrap().selected_uuids=context.selected_uuids.iter().cloned().collect();store.save(&record)?;
+            let context = self.prepare_portable_context(store, &mut record, &source, &current).await?;
+            let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
             let context_overrides=crate::runtime::codex_launch::context_overrides(&account.home,&crate::runtime::codex_launch::runtime_config(&service.env));
             let options=ImportOptions{cwd:current.spec.cwd.clone(),account_home:account.home.to_string_lossy().into_owned(),account_id:account.id.clone(),transfer_id:record.id.clone(),model:request.model,effort:request.effort,permission_mode:permission.into(),collaboration_mode:collaboration.into(),extended_context:!context_overrides.is_empty()};
-            let mut client=ImportClient::open(service,models,&account,&record,hangar_codex_transfer::import_output_limit(&context),codex_version,&context_overrides).await?;
+            let limit = context.as_ref().map(hangar_codex_transfer::import_output_limit);
+            let mut client=ImportClient::open(service,models,&account,&record,limit,codex_version,&context_overrides).await?;
             let imported=async {
                 client.request("initialize",json!({"clientInfo":{"name":"hangar","title":null,"version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await?;
                 client.client.notify("initialized",json!({})).await.map_err(|_|error("session_transfer_native_unavailable"))?;
-                hangar_codex_transfer::prepare_import(&mut client,&options,&context).await
+                match &context {
+                    Some(context) => hangar_codex_transfer::prepare_import(&mut client,&options,context).await,
+                    None => hangar_codex_transfer::prepare_empty_thread(&mut client,&options).await,
+                }
             }.await;
             let cleanup=client.close().await;
             let prepared=imported?;cleanup?;
             record=store.load(&record.id)?.ok_or_else(||error("session_transfer_invalid_record"))?;
             let mut meta=record.destination_meta.clone().ok_or_else(||error("session_transfer_invalid_record"))?;
             for (key,value) in [("name",json!(name)),("provider",json!("codex")),("key",json!(current.spec.key)),("headless",json!(current.spec.surface==Surface::Headless)),("jev",json!(current.spec.jev)),("lifecycle_id",json!(format!("k:{}",current.spec.key))),("previous_non_plan",if collaboration=="plan" {json!(permission)} else {Value::Null})] {meta[key]=value;}
-            if context.omitted_images > 0 {meta["images_omitted"]=json!(true);}
+            if omitted_images > 0 {meta["images_omitted"]=json!(true);}
             record.destination_meta=Some(meta.clone());record.phase=TransferPhase::Imported;store.save(&record)?;
             meta["collaboration_mode"]=json!(collaboration);
             let watcher=self.watcher_ref().ok_or_else(||error("session_transfer_native_unavailable"))?;
@@ -1357,8 +1412,15 @@ impl RuntimeRegistry {
                 hangar_conversation_transfer::verify_source(snapshot)?;
                 let private = store.runtime(&record.id)?;
                 // O bruto e o snapshot normalizado têm digests diferentes.
-                let expected = private["source_digest"].as_str().unwrap_or(&snapshot.digest);
-                if digest(&std::fs::read(&source).map_err(|_|error("session_transfer_source_changed"))?) != expected {return Err(error("session_transfer_source_changed"));}
+                let expected = private["source_digest"]
+                    .as_str()
+                    .or_else(|| (current.spec.provider == crate::session_open::AgentProvider::Claude).then_some(snapshot.digest.as_str()));
+                if let Some(expected) = expected
+                    && !source.as_os_str().is_empty()
+                    && digest(&std::fs::read(&source).map_err(|_|error("session_transfer_source_changed"))?) != expected
+                {
+                    return Err(error("session_transfer_source_changed"));
+                }
             }
             let mut next=current.spec.clone();next.provider=crate::session_open::AgentProvider::Codex;next.account=Account::Codex{account_id:account.id.clone()};next.account_source=crate::session_open::AccountSource::Explicit;next.model=Some(prepared.model.clone());next.effort=prepared.effort.clone();next.conversation=Some(prepared.thread_id.clone());next.permission_mode=PermissionMode::codex(permission);next.subagent_model=None;next.customizations=None;
             crate::session_open::record::write(&env.home,&next).map_err(|_|error("session_transfer_publish_failed"))?;
@@ -1369,10 +1431,12 @@ impl RuntimeRegistry {
                 next.surface,
             )
             .await;
-            let mut complete=record.clone();complete.phase=TransferPhase::Complete;
-            crate::speech::history::transfer_history::verify_boundary(&serde_json::to_value(&complete).map_err(|_|error("session_transfer_invalid_record"))?,Path::new(&prepared.rollout_path),&account.home).map_err(|_|error("session_transfer_import_persistence_mismatch"))?;
+            if record.source.is_some() {
+                let mut complete=record.clone();complete.phase=TransferPhase::Complete;
+                crate::speech::history::transfer_history::verify_boundary(&serde_json::to_value(&complete).map_err(|_|error("session_transfer_invalid_record"))?,Path::new(&prepared.rollout_path),&account.home).map_err(|_|error("session_transfer_import_persistence_mismatch"))?;
+            }
             record.phase=TransferPhase::Complete;store.save(&record)?;
-            Ok(json!({"ok":true,"provider":"codex","conta":request.credential_id,"model":prepared.model,"effort":prepared.effort,"transfer_id":record.id,"images_omitted":context.omitted_images > 0}))
+            Ok(json!({"ok":true,"provider":"codex","conta":request.credential_id,"model":prepared.model,"effort":prepared.effort,"transfer_id":record.id,"images_omitted":omitted_images > 0}))
         }.await;
         if let Err(cause) = outcome {
             record = match store.load(&record.id) {
@@ -1585,14 +1649,19 @@ impl RuntimeRegistry {
         }
         if let Some(source) = &record.source {
             hangar_conversation_transfer::verify_source(source)?;
-            let raw = std::fs::read(
-                record.origin_meta["jsonl"]
-                    .as_str()
-                    .ok_or_else(|| error("session_transfer_invalid_record"))?,
-            )
-            .map_err(|_| error("session_transfer_source_changed"))?;
-            if digest(&raw) != private["source_digest"].as_str().unwrap_or(&source.digest) {
-                return Err(error("session_transfer_source_changed"));
+            let expected = private["source_digest"]
+                .as_str()
+                .or_else(|| (spec.provider == crate::session_open::AgentProvider::Claude).then_some(source.digest.as_str()));
+            if let Some(expected) = expected {
+                let raw = std::fs::read(
+                    record.origin_meta["jsonl"]
+                        .as_str()
+                        .ok_or_else(|| error("session_transfer_invalid_record"))?,
+                )
+                .map_err(|_| error("session_transfer_source_changed"))?;
+                if digest(&raw) != expected {
+                    return Err(error("session_transfer_source_changed"));
+                }
             }
         }
         if spec.provider == crate::session_open::AgentProvider::Antigravity {
@@ -1671,7 +1740,112 @@ impl RuntimeRegistry {
 impl RuntimeRegistry {
     pub(super) async fn transfer_current(&self, name:&str) -> Result<Current,RuntimeError> {
         use super::super::gateway::EntryHandle;
-        let Some(open) = self.writable(name).await else {
+        let open = match self.writable(name).await {
+            Some(open) => Some(open),
+            None => {
+                // Re-sonda sessão em abertura sem liberar a porta: se o 1º turno ou o onboarding acabou de
+                // começar, ela é promovida para `entries` e cai nas guardas completas abaixo.
+                if self.other_opening(name).await.is_some() {
+                    let _ = self.adopt_other_entered(name).await;
+                }
+                self.writable(name).await
+            }
+        };
+        let Some(open) = open else {
+            if let Some(opening) = self.other_opening(name).await
+                && matches!(
+                    opening.spec.provider,
+                    crate::session_open::AgentProvider::Antigravity | crate::session_open::AgentProvider::Kimi
+                )
+            {
+                let Some(agent) = opening.agent else {
+                    return Err(busy("erro_sessao_iniciando"));
+                };
+                let absent = tokio::task::spawn_blocking(move || {
+                    super::super::lifecycle::process_absent(&SystemProcs::default(), agent.pid, agent.birth)
+                })
+                .await
+                .map_err(|_| refused("lifecycle_process_read", "falha ao conferir o agente"))?
+                .map_err(|_| refused("lifecycle_process_read", "falha ao conferir o agente"))?;
+                if absent {
+                    return Err(refused("runtime_binding", "a origem mudou"));
+                }
+                let env = self.codex_environment();
+                let mut spec = crate::session_open::record::read(&env.home, &opening.spec.key)
+                    .map_err(|_| refused("session_spec_read", "o registro da sessão não foi lido"))?
+                    .filter(|s| s.provider == opening.spec.provider && s.name == name)
+                    .unwrap_or_else(|| opening.spec.clone());
+                if spec.read_only {
+                    return Err(refused("session_transfer_read_only", "a sessão é somente leitura"));
+                }
+                let held = self.queue_held(name);
+                self.transfer_queue_empty(name, &spec.key, held)
+                    .await
+                    .map_err(|_| busy("erro_fila_pendente"))?;
+                // Captura o pane vivo para recusar onboarding, turno ativo ou diálogo aberto e ler o modo efetivo.
+                let pane = {
+                    let (program, prefix) = opening
+                        .binding
+                        .mux_argv
+                        .split_first()
+                        .ok_or_else(|| busy("erro_sessao_iniciando"))?;
+                    let mut argv: Vec<String> = Vec::with_capacity(prefix.len() + 5);
+                    argv.push(program.clone());
+                    argv.extend(prefix.iter().cloned());
+                    argv.extend(["capture-pane".into(), "-p".into(), "-t".into(), opening.pane_address.clone()]);
+                    let output = crate::session_open::terminal::ProcessMux::default().run(argv).await;
+                    if output.code != Some(0) || output.stdout.trim().is_empty() {
+                        return Err(busy("erro_sessao_iniciando"));
+                    }
+                    output.stdout
+                };
+                let transcript_provider = match spec.provider {
+                    crate::session_open::AgentProvider::Antigravity => hangar_transcript::Provider::Antigravity,
+                    _ => hangar_transcript::Provider::Kimi,
+                };
+                if spec.provider == crate::session_open::AgentProvider::Antigravity
+                    && (crate::terminal_state::agy_terms(&pane).is_some()
+                        || crate::terminal_state::agy_onboarding_list(&pane).is_some())
+                {
+                    return Err(busy("erro_sessao_esperando_resposta"));
+                }
+                let analysis = hangar_other_terminal_policy::screen(transcript_provider, &pane);
+                if analysis.question.is_some() || analysis.overlay || analysis.state == "awaiting_input" {
+                    return Err(busy("erro_sessao_esperando_resposta"));
+                }
+                if analysis.state != "idle" {
+                    return Err(busy("erro_sessao_trabalhando"));
+                }
+                spec.surface = Surface::Terminal;
+                let (life, previous_non_plan) = match spec.provider {
+                    crate::session_open::AgentProvider::Antigravity => {
+                        if let Some(footer) = crate::terminal_state::agy_footer(&pane) {
+                            if spec.permission_mode != Some(PermissionMode::BypassPermissions)
+                                && let Some(mode) = footer.mode.and_then(PermissionMode::antigravity)
+                            {
+                                spec.permission_mode = Some(mode);
+                            }
+                            if !footer.model.is_empty() {
+                                spec.model = Some(footer.model_id());
+                            }
+                        }
+                        if spec.permission_mode.is_none() {
+                            spec.permission_mode = Some(PermissionMode::Manual);
+                        }
+                        let prev = (spec.permission_mode == Some(PermissionMode::Plan)).then(|| "manual".to_owned());
+                        (Life::Antigravity { transcript: PathBuf::new(), meta: None, root: agent.pid }, prev)
+                    }
+                    _ => (Life::Kimi { transcript: PathBuf::new(), root: agent.pid }, None),
+                };
+                return Ok(Current {
+                    spec,
+                    sid: String::new(),
+                    generation: opening.binding.generation,
+                    life,
+                    previous_non_plan,
+                    settings: None,
+                });
+            }
             return self.claude_current(name,BusyCheck::Refuse,false).await;
         };
         if open.provider == "claude" {
@@ -1688,6 +1862,9 @@ impl RuntimeRegistry {
                     .ok_or_else(||refused("runtime_binding","a origem mudou"))?;
                 let (transcript,sid,meta,root) = match open.handle {
                     EntryHandle::OtherTerminal { target,handle } => {
+                        if super::super::other_terminal::targets::is_onboarding(&target) {
+                            return Err(busy("erro_sessao_esperando_resposta"));
+                        }
                         let snapshot = handle.snapshot().await?;
                         let state = &snapshot["view"]["public_state"];
                         if state["state"] != "idle" || !state["question"].is_null() { return Err(busy("erro_sessao_trabalhando")); }
@@ -1848,7 +2025,7 @@ impl RuntimeRegistry {
                     return Err(busy("erro_sessao_trabalhando"));
                 }
                 let sid = target.binding.conversation.clone();
-                if sid.is_empty() || !target.transcript.is_file() {
+                if sid.is_empty() {
                     return Err(refused("lifecycle_conversation", "a conversa Kimi ainda não foi identificada"));
                 }
                 let mut spec = crate::session_open::record::read(&env.home, &open.key)
@@ -1893,7 +2070,7 @@ impl RuntimeRegistry {
         }
     }
 
-    async fn capture_transfer_source(&self, store:&Store, record:&mut TransferRecord, source:&Path, current:&Current) -> Result<(),TransferError> {
+    async fn capture_transfer_source(&self, store:&Store, record:&mut TransferRecord, source:&Path, current:&Current) -> Result<bool,TransferError> {
         let env = self.codex_environment();
         let source_provider_str = current.spec.provider.name();
         let codex_home = match &current.life {
@@ -1920,24 +2097,71 @@ impl RuntimeRegistry {
             Some(claude_config_dir.as_str()),
         )?;
         let path = match prepared {
-            Some((raw, normalized)) => {
-                if current.spec.provider != crate::session_open::AgentProvider::Claude {
-                    let raw_path = store.base().join(format!("{}.{source_provider_str}.jsonl", record.id));
-                    super::super::queue::atomic_write(&raw_path, &raw)
-                        .map_err(|_| error("session_transfer_source_unreadable"))?;
+            SourceCapture::Empty => return Ok(false),
+            SourceCapture::Normalized { raw, normalized } => {
+                if let Some(raw) = raw {
+                    if current.spec.provider != crate::session_open::AgentProvider::Claude {
+                        let raw_path = store.base().join(format!("{}.{source_provider_str}.jsonl", record.id));
+                        super::super::queue::atomic_write(&raw_path, &raw)
+                            .map_err(|_| error("session_transfer_source_unreadable"))?;
+                    }
+                    let mut private = store.runtime(&record.id)?;
+                    private["source_digest"] = json!(digest(&raw));
+                    store.write_runtime(&record.id, &private)?;
                 }
-                let mut private = store.runtime(&record.id)?;
-                private["source_digest"] = json!(digest(&raw));
-                store.write_runtime(&record.id, &private)?;
                 let path = store.base().join(format!("{}.origin.jsonl", record.id));
                 super::super::queue::atomic_write(&path, &normalized)
                     .map_err(|_| error("session_transfer_source_unreadable"))?;
                 path
             }
-            None => source.to_owned(),
+            SourceCapture::RawFile => source.to_owned(),
         };
         *record = store.capture_snapshot_with_provider(record, &path, source_provider_str, Vec::new())?;
-        Ok(())
+        Ok(true)
+    }
+
+    pub(super) async fn prepare_portable_context(
+        &self,
+        store: &Store,
+        record: &mut TransferRecord,
+        source: &Path,
+        current: &Current,
+    ) -> Result<Option<hangar_conversation_transfer::ImportedContext>, TransferError> {
+        if !self.capture_transfer_source(store, record, source, current).await? {
+            return Ok(None);
+        }
+        let header = crate::session_open::baton::collect_dossier_header(
+            &current.spec.cwd,
+            current.spec.provider.name(),
+            &source.to_string_lossy(),
+        );
+        let snapshot_path = record
+            .source
+            .as_ref()
+            .ok_or_else(|| error("session_transfer_invalid_record"))?
+            .path
+            .clone();
+        let context = hangar_conversation_transfer::portable_dossier_snapshot(
+            Path::new(&snapshot_path),
+            &header,
+            hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET,
+        )?;
+        let Some(src) = record.source.as_mut() else {
+            return Err(error("session_transfer_invalid_record"));
+        };
+        if src.digest != context.source_digest {
+            return Err(error("session_transfer_source_changed"));
+        }
+        hangar_conversation_transfer::verify_source(src)?;
+        // Apenas o item de cabeçalho (`history_coverage`) e nenhuma imagem: sem conteúdo conversacional real.
+        if context.items.len() <= 1 && context.omitted_images == 0 {
+            record.source = None;
+            store.save(record)?;
+            return Ok(None);
+        }
+        src.selected_uuids = context.selected_uuids.iter().cloned().collect();
+        store.save(record)?;
+        Ok(Some(context))
     }
 
     async fn restore_antigravity_transfer(&self,store:&Store,record:&TransferRecord,private:&Value,spec:&SessionSpec) -> Result<(),TransferError> {
@@ -1966,21 +2190,32 @@ impl RuntimeRegistry {
             terminal.program = watcher.mux_program();
             let runtime = super::super::codex_launch::runtime_config(&env);
             let ctx = crate::session_open::agents::AgentContext {home:&env.home,server_env:&env.base,runtime_config:&runtime,read_only:None,windows:terminal.windows};
-            let sid = record.origin_meta["session_id"].as_str().ok_or_else(||error("session_transfer_invalid_record"))?;
+            let sid = record.origin_meta["session_id"].as_str().unwrap_or("");
             // O CLI não tem flag para Manual: subir em Plano evita uma janela em Automático.
             let mut launch_spec = spec.clone();
             if spec.permission_mode == Some(PermissionMode::Manual) {launch_spec.permission_mode = Some(PermissionMode::Plan);}
-            let pane = crate::session_open::agents::pane(&launch_spec,crate::session_open::agents::Conversation::Resume(sid),&ctx)
+            let conversation = if sid.is_empty() {
+                crate::session_open::agents::Conversation::New("")
+            } else {
+                crate::session_open::agents::Conversation::Resume(sid)
+            };
+            let pane = crate::session_open::agents::pane(&launch_spec,conversation,&ctx)
                 .map_err(|_|error("session_transfer_restore_failed"))?;
             crate::session_open::terminal::spawn(&watcher.spawn_mux(),&terminal,&pane).await.map_err(|_|error("session_transfer_restore_failed"))?;
-            let expected=Path::new(private["source_path"].as_str().or_else(||record.origin_meta["jsonl"].as_str()).ok_or_else(||error("session_transfer_invalid_record"))?);
+            let expected = if sid.is_empty() {
+                None
+            } else {
+                Some(Path::new(private["source_path"].as_str().or_else(||record.origin_meta["jsonl"].as_str()).ok_or_else(||error("session_transfer_invalid_record"))?))
+            };
             let deadline = tokio::time::Instant::now() + STARTUP_WAIT;
             loop {
                 let adopted=self.adopt_other_entered(&record.name).await;
                 if matches!(adopted,Some(Ok(()))) && let Some(target) = self.writable(&record.name).await {
                     if target.key != spec.key || target.provider != "antigravity" {return Err(error("session_transfer_restore_failed"));}
-                    let info=self.other_info(&record.name).await.ok_or_else(||error("session_transfer_restore_failed"))?;
-                    verify_restored_antigravity_conversation(&info,sid,expected)?;
+                    if let Some(expected) = expected {
+                        let info=self.other_info(&record.name).await.ok_or_else(||error("session_transfer_restore_failed"))?;
+                        verify_restored_antigravity_conversation(&info,sid,expected)?;
+                    }
                     // O bypass só entra pela flag da abertura: o pane vivo recusa trocar para ele.
                     if spec.permission_mode == Some(PermissionMode::BypassPermissions) {break;}
                     let confirmed = target.handle.command(super::super::protocol::RuntimeCommand {
@@ -1991,8 +2226,18 @@ impl RuntimeRegistry {
                     if confirmed.is_ok_and(|reply|reply.disposition == super::super::protocol::Disposition::Accepted
                         && reply.payload["current"] == spec.permission_mode.unwrap_or(PermissionMode::Manual).name())
                         && matches!(self.adopt_other_entered(&record.name).await,Some(Ok(()))) {
-                        let info=self.other_info(&record.name).await.ok_or_else(||error("session_transfer_restore_failed"))?;
-                        verify_restored_antigravity_conversation(&info,sid,expected)?;
+                        if let Some(expected) = expected {
+                            let info=self.other_info(&record.name).await.ok_or_else(||error("session_transfer_restore_failed"))?;
+                            verify_restored_antigravity_conversation(&info,sid,expected)?;
+                        }
+                        break;
+                    }
+                } else if sid.is_empty() && self.other_opening_key(&record.name).await.as_deref() == Some(spec.key.as_str()) {
+                    if spec.permission_mode == Some(PermissionMode::Manual) {
+                        if self.apply_other_opening_permission_mode(&record.name, &spec.key, PermissionMode::Manual.name()).await.unwrap_or(false) {
+                            break;
+                        }
+                    } else {
                         break;
                     }
                 }
@@ -2072,21 +2317,19 @@ impl RuntimeRegistry {
                 let since = match &current.life { Life::Terminal { target } => target.created - 900.0, _ => 0.0 };
                 self.restamp_asleep(&current.spec.key, since, true).await.map_err(|_| error("session_transfer_queue_unavailable"))?;
             }
-            self.capture_transfer_source(store,&mut record,&source,&current).await?;
-            let header = crate::session_open::baton::collect_dossier_header(
-                &current.spec.cwd,
-                current.spec.provider.name(),
-                &source.to_string_lossy(),
-            );
-            let context = hangar_conversation_transfer::portable_dossier_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),&header,hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
-            record.source.as_mut().unwrap().selected_uuids = context.selected_uuids.iter().cloned().collect();
-            if context.omitted_images > 0 && let Some(meta) = record.destination_meta.as_mut() {meta["images_omitted"] = json!(true);}
-            let raw = hangar_conversation_transfer::claude_history(&context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?;
-            record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:raw.len() as u64,
-                imported_item_ids:Vec::new(),prefix_digest:Some(digest(&raw))});
-            record.phase = TransferPhase::Imported; store.save(&record)?;
-            super::super::queue::atomic_write(&destination,&raw).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
-            if std::fs::read(&destination).ok().as_deref() != Some(raw.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
+            let context = self.prepare_portable_context(store, &mut record, &source, &current).await?;
+            let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
+            if omitted_images > 0 && let Some(meta) = record.destination_meta.as_mut() {meta["images_omitted"] = json!(true);}
+            if let Some(context) = &context {
+                let raw = hangar_conversation_transfer::claude_history(context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?;
+                record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:raw.len() as u64,
+                    imported_item_ids:Vec::new(),prefix_digest:Some(digest(&raw))});
+                record.phase = TransferPhase::Imported; store.save(&record)?;
+                super::super::queue::atomic_write(&destination,&raw).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
+                if std::fs::read(&destination).ok().as_deref() != Some(raw.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
+            } else {
+                record.phase = TransferPhase::Imported; store.save(&record)?;
+            }
             let start = self.prepare_start(name,&next,&current,&id,None).await.map_err(destination_error)?;
             record.phase = TransferPhase::Publishing; store.save(&record)?;
             crate::session_open::record::write(&env.home,&next).map_err(|_|error("session_transfer_publish_failed"))?;
@@ -2095,7 +2338,7 @@ impl RuntimeRegistry {
                 self.finish_leave_headless(name,&current.spec.key).await;
             }
             record.phase = TransferPhase::Complete; store.save(&record)?;
-            Ok(json!({"ok":true,"provider":"claude","conta":request.credential_id,"model":next.model,"effort":next.effort,"transfer_id":id,"warnings":warnings,"images_omitted":context.omitted_images > 0}))
+            Ok(json!({"ok":true,"provider":"claude","conta":request.credential_id,"model":next.model,"effort":next.effort,"transfer_id":id,"warnings":warnings,"images_omitted":omitted_images > 0}))
         }.await;
         if let Err(cause) = outcome {
             record.error_code = Some(cause.code.clone());
@@ -2372,7 +2615,7 @@ esac
             home: home.join(".codex"),
             is_default: true,
         };
-        let failure = ImportClient::open(service, Default::default(), &account, &record, 1, "0.0.0".into(), &[])
+        let failure = ImportClient::open(service, Default::default(), &account, &record, Some(1), "0.0.0".into(), &[])
             .await
             .err()
             .unwrap();
@@ -2521,18 +2764,23 @@ esac
     }
 
     #[test]
-    fn transfer_body_requires_both_source_identifiers_and_never_accepts_another_target() {
+    fn transfer_body_requires_source_life_and_never_accepts_another_target() {
         let base = json!({"credential_id":"codex:/account","source_life":"k:key","source_jsonl":"/source.jsonl"});
         assert!(
             serde_json::from_value::<Request>(base.clone())
                 .unwrap()
                 .valid()
         );
-        for key in ["source_life", "source_jsonl"] {
-            let mut wrong = base.clone();
-            wrong.as_object_mut().unwrap().remove(key);
-            assert!(serde_json::from_value::<Request>(wrong).is_err());
-        }
+        let mut without_life = base.clone();
+        without_life.as_object_mut().unwrap().remove("source_life");
+        assert!(serde_json::from_value::<Request>(without_life).is_err());
+        let mut without_jsonl = base.clone();
+        without_jsonl.as_object_mut().unwrap().remove("source_jsonl");
+        assert!(
+            serde_json::from_value::<Request>(without_jsonl)
+                .unwrap()
+                .valid()
+        );
         let mut wrong = base.clone();
         wrong["config_dir"] = json!("/claude");
         assert!(serde_json::from_value::<Request>(wrong).is_err());
@@ -2769,7 +3017,7 @@ esac
             })
             .unwrap();
 
-        let (_, normalized) = compose_source_bytes(
+        let SourceCapture::Normalized { normalized, .. } = compose_source_bytes(
             &store,
             home,
             "sess-chain",
@@ -2781,8 +3029,9 @@ esac
             Some(&codex_home.to_string_lossy()),
             None,
         )
-        .unwrap()
-        .expect("snapshot encadeado saindo do Codex");
+        .unwrap() else {
+            panic!("snapshot encadeado saindo do Codex");
+        };
 
         let text = String::from_utf8(normalized).unwrap();
         assert!(text.contains("Pedido original no Claude"), "deve preservar origem anterior: {text}");
@@ -2848,7 +3097,7 @@ esac
             })
             .unwrap();
 
-        let (_, agy_norm) = compose_source_bytes(
+        let SourceCapture::Normalized { normalized: agy_norm, .. } = compose_source_bytes(
             &store,
             home,
             "sess-agy",
@@ -2860,8 +3109,9 @@ esac
             None,
             None,
         )
-        .unwrap()
-        .expect("snapshot encadeado saindo do Antigravity");
+        .unwrap() else {
+            panic!("snapshot encadeado saindo do Antigravity");
+        };
         let agy_text = String::from_utf8(agy_norm).unwrap();
         assert!(agy_text.contains("Origem no Claude"), "Antigravity deve preservar origem anterior: {agy_text}");
         assert!(agy_text.contains("\"subtype\":\"hangar_handoff\""), "Antigravity deve incluir marcador handoff: {agy_text}");
@@ -2903,7 +3153,7 @@ esac
             })
             .unwrap();
 
-        let (_, kimi_norm) = compose_source_bytes(
+        let SourceCapture::Normalized { normalized: kimi_norm, .. } = compose_source_bytes(
             &store,
             home,
             "sess-kimi",
@@ -2915,8 +3165,9 @@ esac
             None,
             None,
         )
-        .unwrap()
-        .expect("snapshot encadeado saindo do Kimi");
+        .unwrap() else {
+            panic!("snapshot encadeado saindo do Kimi");
+        };
         let kimi_text = String::from_utf8(kimi_norm).unwrap();
         assert!(kimi_text.contains("Origem no Claude"), "Kimi deve preservar origem anterior: {kimi_text}");
         assert!(kimi_text.contains("\"subtype\":\"hangar_handoff\""), "Kimi deve incluir marcador handoff: {kimi_text}");
@@ -3056,5 +3307,132 @@ api_key = "sk-test-123"
             P::Kimi,
             Surface::Terminal,
         ));
+    }
+
+    #[test]
+    fn empty_new_sessions_in_all_four_harnesses_capture_as_empty_while_corrupt_files_fail() {
+        use crate::session_open::AgentProvider as P;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+
+        for provider in [P::Claude, P::Codex, P::Antigravity, P::Kimi] {
+            let missing = home.join(format!("missing-{}.jsonl", provider.name()));
+            assert_eq!(
+                compose_source_bytes(&store, home, "nova", provider, &missing, "sid-1", "/w", "k:1", None, None).unwrap(),
+                SourceCapture::Empty,
+                "{}: arquivo ausente em sessão nova deve capturar como vazio",
+                provider.name()
+            );
+            assert_eq!(
+                compose_source_bytes(&store, home, "nova", provider, Path::new(""), "sid-1", "/w", "k:1", None, None).unwrap(),
+                SourceCapture::Empty,
+                "{}: caminho vazio (sessão em abertura) deve capturar como vazio",
+                provider.name()
+            );
+            let zero = home.join(format!("zero-{}.jsonl", provider.name()));
+            std::fs::write(&zero, b"").unwrap();
+            assert_eq!(
+                compose_source_bytes(&store, home, "nova", provider, &zero, "sid-1", "/w", "k:1", None, None).unwrap(),
+                SourceCapture::Empty,
+                "{}: arquivo de 0 bytes deve capturar como vazio",
+                provider.name()
+            );
+            let corrupt = home.join(format!("corrupt-{}.jsonl", provider.name()));
+            std::fs::write(&corrupt, b"{json-quebrado\n").unwrap();
+            assert_eq!(
+                compose_source_bytes(&store, home, "nova", provider, &corrupt, "sid-1", "/w", "k:1", None, None)
+                    .unwrap_err()
+                    .code,
+                "session_transfer_invalid_source_json",
+                "{}: arquivo corrompido nunca pode ser tratado como sessão nova vazia",
+                provider.name()
+            );
+            let partial = home.join(format!("partial-{}.jsonl", provider.name()));
+            std::fs::write(&partial, b"{\"type\":\"system\"}").unwrap();
+            assert_eq!(
+                compose_source_bytes(&store, home, "nova", provider, &partial, "sid-1", "/w", "k:1", None, None)
+                    .unwrap_err()
+                    .code,
+                "session_transfer_source_partial_line",
+                "{}: linha truncada nunca pode ser tratada como sessão nova vazia",
+                provider.name()
+            );
+        }
+
+        // Sessão nova do Codex: rollout só com session_meta e 0 mensagens.
+        let codex_meta = home.join("codex-meta.jsonl");
+        std::fs::write(&codex_meta, format!("{}\n", json!({"type":"session_meta","payload":{"id":"t1","cwd":"/w"}}))).unwrap();
+        assert_eq!(
+            compose_source_bytes(&store, home, "nova", P::Codex, &codex_meta, "t1", "/w", "k:1", None, None).unwrap(),
+            SourceCapture::Empty
+        );
+
+        // Sessão nova do Claude: transcript só com metadados/sistema e 0 mensagens.
+        let claude_meta = home.join("claude-meta.jsonl");
+        std::fs::write(
+            &claude_meta,
+            format!("{}\n", json!({"type":"file-history-snapshot","messageId":"m1","snapshot":{}})),
+        )
+        .unwrap();
+        assert_eq!(
+            compose_source_bytes(&store, home, "nova", P::Claude, &claude_meta, "s1", "/w", "k:1", None, None).unwrap(),
+            SourceCapture::Empty
+        );
+    }
+
+    #[test]
+    fn request_valid_accepts_missing_or_empty_source_jsonl() {
+        for raw in [
+            json!({"credential_id":"codex:/c","source_life":"k:1"}),
+            json!({"credential_id":"codex:/c","source_life":"k:1","source_jsonl":null}),
+            json!({"credential_id":"codex:/c","source_life":"k:1","source_jsonl":""}),
+            json!({"credential_id":"claude:/c","source_life":"k:1","source_jsonl":"/a.jsonl"}),
+        ] {
+            let req: Request = serde_json::from_value(raw).unwrap();
+            assert!(req.valid());
+        }
+    }
+
+    #[test]
+    fn chained_transfer_from_antigravity_without_transcript_yet_preserves_previous_origin() {
+        use crate::session_open::AgentProvider as P;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let prev_source = home.join("prev_claude.jsonl");
+        let prev_bytes = format!(
+            "{}\n{}\n",
+            json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Pedido inicial"}]}}),
+            json!({"uuid":"a1","parentUuid":"u1","type":"assistant","timestamp":"2026-12-02T10:00:05Z","message":{"role":"assistant","content":[{"type":"text","text":"Resposta inicial"}]}}),
+        ).into_bytes();
+        std::fs::write(&prev_source, &prev_bytes).unwrap();
+        store.save(&TransferRecord {
+            id: "77777777-7777-4777-8777-777777777777".into(),
+            name: "sess-chain-empty".into(),
+            source_life: "k:old".into(),
+            phase: TransferPhase::Complete,
+            source: Some(hangar_conversation_transfer::ConversationSource {
+                path: prev_source.to_string_lossy().into_owned(),
+                provider: "claude".into(),
+                digest: digest(&prev_bytes),
+                selected_uuids: vec!["u1".into(), "a1".into()],
+            }),
+            origin_meta: json!({"provider":"claude","key":"old"}),
+            destination_meta: Some(json!({"provider":"antigravity","key":"agy2","lifecycle_id":"k:agy2"})),
+            boundary: None,
+            error_code: None,
+            inline_pending: Some("<hangar-handoff-context transfer_id=\"77777777-7777-4777-8777-777777777777\">\nResumo\n</hangar-handoff-context>".into()),
+        }).unwrap();
+        let missing_agy = home.join("not-created-yet.jsonl");
+        let SourceCapture::Normalized { raw, normalized } = compose_source_bytes(
+            &store, home, "sess-chain-empty", P::Antigravity, &missing_agy, "conv-1", "/w", "k:agy2", None, None
+        ).unwrap() else {
+            panic!("transferência encadeada antes do 1º turno deve preservar a origem anterior");
+        };
+        assert!(raw.is_none());
+        let text = String::from_utf8(normalized).unwrap();
+        assert!(text.contains("Pedido inicial"));
+        assert!(text.contains("Resposta inicial"));
     }
 }
