@@ -181,3 +181,48 @@ fn invalid_codex_option_is_a_bad_answer_not_a_failure_to_answer() {
         "falha de envio continua 503"
     );
 }
+
+#[test]
+fn plan_interaction_accepts_both_terminal_plugin_and_headless_exit_plan_mode() {
+    let make = |target, semantic| ExpectedInteraction {
+        binding: InteractionBinding {
+            key: "k".into(),
+            conversation: "sid".into(),
+            generation: 1,
+        },
+        target,
+        interaction_id: "shown-1".into(),
+        semantic,
+        source_revision: None,
+    };
+    assert!(plan_interaction(&make(
+        plugin_target(InteractionKind::Approval, "plan:toolu_1"),
+        json!({}),
+    )));
+    assert!(plan_interaction(&make(
+        hangar_interactions::native_target(InteractionKind::Approval, "sid", &json!("req-1")),
+        json!({"tool_name": "ExitPlanMode"}),
+    )));
+    assert!(!plan_interaction(&make(
+        hangar_interactions::native_target(InteractionKind::Approval, "sid", &json!("req-2")),
+        json!({"tool_name": "Bash"}),
+    )));
+
+    let b = |s: &'static str| bytes::Bytes::from_static(s.as_bytes());
+    assert_eq!(
+        parse_option(&b(r#"{"option":2,"interaction_id":"p","text":"ajuste"}"#)),
+        Some((2, Some("p".into()), Some("ajuste".into())))
+    );
+    assert_eq!(
+        parse_option(&b(r#"{"option":3,"interaction_id":"p","text":"ajuste"}"#)),
+        Some((3, Some("p".into()), Some("ajuste".into())))
+    );
+    assert_eq!(
+        parse_option(&b(r#"{"option":1,"interaction_id":"p","text":"ajuste"}"#)),
+        None
+    );
+    assert_eq!(
+        parse_option(&b(r#"{"option":2,"interaction_id":"p","text":"   "}"#)),
+        Some((2, Some("p".into()), None))
+    );
+}

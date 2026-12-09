@@ -433,7 +433,19 @@ fn account_mode(config: &Path) -> Result<String, ServiceError> {
     let value = read_json(&config.join("settings.json"), "terminal_account_mode_unavailable")?;
     Ok(value.as_ref().and_then(|value| value["permissions"]["defaultMode"].as_str()).and_then(canonical_mode).unwrap_or("bypassPermissions").into())
 }
-pub(crate) fn same_birth(a: f64, b: f64) -> bool { if cfg!(any(target_os = "linux", windows)) { (a - b).abs() < 0.001 } else { a.floor() == b.floor() } }
+/// Tolerância no Linux para ajuste do relógio do sistema (NTP), que desloca o `btime` usado ao ler o
+/// nascimento do processo. Windows e macOS leem o nascimento direto do processo.
+pub(crate) const LINUX_BIRTH_TOLERANCE_S: f64 = 1.5;
+
+pub(crate) fn same_birth(a: f64, b: f64) -> bool {
+    if cfg!(target_os = "linux") {
+        (a - b).abs() < LINUX_BIRTH_TOLERANCE_S
+    } else if cfg!(windows) {
+        (a - b).abs() < 0.001
+    } else {
+        a.floor() == b.floor()
+    }
+}
 #[cfg(not(windows))]
 pub fn agent_birth(pid: u32) -> Option<f64> { SystemProcs::default().start_time(i64::from(pid)) }
 #[cfg(windows)]

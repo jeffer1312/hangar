@@ -23,6 +23,18 @@ pub struct ProcessRecipe {
     pub environ:Vec<OsString>,
     pub cgroup:Option<Vec<u8>>,
 }
+impl ProcessRecipe {
+    /// Mesmo processo e mesma receita: igualdade em todos os campos, com tolerância de relógio em `birth`.
+    pub(crate) fn same_process(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && crate::terminal_facts::same_birth(self.birth, other.birth)
+            && self.executable == other.executable
+            && self.cwd == other.cwd
+            && self.argv == other.argv
+            && self.environ == other.environ
+            && self.cgroup == other.cgroup
+    }
+}
 impl std::fmt::Debug for ProcessRecipe {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
         f.debug_struct("ProcessRecipe").field("pid",&self.pid).field("birth",&self.birth).finish_non_exhaustive()
@@ -239,7 +251,7 @@ mod linux {
             let recipe=ProcessRecipe {pid,birth,executable:std::fs::read_link(self.path(pid,"exe"))?,
                 cwd:std::fs::read_link(self.path(pid,"cwd"))?,argv:split(argv),environ:split(environ),
                 cgroup:Some(std::fs::read(self.path(pid,"cgroup"))?)};
-            if self.start_time(pid)!=Some(birth) { return Err(io::Error::other("identidade do processo mudou")); }
+            if !self.start_time(pid).is_some_and(|now| crate::terminal_facts::same_birth(now, birth)) { return Err(io::Error::other("identidade do processo mudou")); }
             Ok(recipe)
         }
 
@@ -427,7 +439,7 @@ mod other {
             system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]),true,ProcessRefreshKind::nothing());
             #[cfg(windows)] let current_birth=crate::terminal_facts::agent_birth(pid.as_u32());
             #[cfg(not(windows))] let current_birth=system.process(pid).map(|p|p.start_time() as f64);
-            if current_birth!=Some(recipe.birth) {return Err(io::Error::other("identidade do processo mudou"));}
+            if !current_birth.is_some_and(|now| crate::terminal_facts::same_birth(now, recipe.birth)) {return Err(io::Error::other("identidade do processo mudou"));}
             Ok(recipe)
         }
 

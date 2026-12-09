@@ -151,7 +151,7 @@ pub fn select_headless_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answ
     }
 }
 
-/// Conserva o ID recebido. Texto vazio equivale a ausente. A terceira opção do plano aceita uma linha de texto.
+/// Conserva o ID recebido. Texto vazio equivale a ausente. A recusa do plano (opção 2 no sem terminal ou 3) aceita uma linha de texto.
 pub fn parse_option(bytes: &Bytes) -> Option<(u64, Option<String>, Option<String>)> {
     let object = serde_json::from_slice::<Value>(bytes).ok()?;
     let object = object.as_object()?;
@@ -176,16 +176,18 @@ pub fn parse_option(bytes: &Bytes) -> Option<(u64, Option<String>, Option<String
         .filter(|n| (1..=50).contains(n))?;
     if text
         .as_deref()
-        .is_some_and(|t| option != 3 || t.chars().any(char::is_control))
+        .is_some_and(|t| !matches!(option, 2 | 3) || t.chars().any(char::is_control))
     {
         return None;
     }
     Some((option, supplied, text))
 }
 
-/// Diálogo do `ExitPlanMode`: o cartão vem do aviso do plugin, a resposta são as teclas do diálogo.
+/// Diálogo do `ExitPlanMode`: no terminal vem do aviso do plugin (`plugin:plan:`); sem terminal vem do
+/// pedido nativo `can_use_tool` com `tool_name == "ExitPlanMode"`.
 pub fn plan_interaction(expected: &ExpectedInteraction) -> bool {
     expected.target.request_key.starts_with("plugin:plan:")
+        || expected.semantic["tool_name"] == "ExitPlanMode"
 }
 
 pub fn parse_submit(bytes: &Bytes) -> Option<Option<String>> {

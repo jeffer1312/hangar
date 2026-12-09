@@ -27,6 +27,7 @@ mod accounts_catalog;
 mod baton;
 mod browser_host;
 mod btw;
+mod claude_headless_bloco3;
 mod codex_setup;
 mod conversation_contract;
 mod dictation_harness;

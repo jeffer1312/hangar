@@ -125,6 +125,10 @@ pub struct ClaudeEngine {
     cli_version: Option<(u32,u32,u32)>,
     /// A CLI recusou `apply_flag_settings` como subtipo desconhecido nesta vida: volta ao `/effort`.
     apply_flag_settings_rejected: bool,
+    /// A CLI anunciou suporte a `reload_plugins` no `initialize` (`reload_plugins_refuse_if_busy_v1`).
+    reload_plugins_supported: bool,
+    /// A CLI recusou `reload_plugins` como subtipo desconhecido nesta vida: cai no fallback.
+    reload_plugins_rejected: bool,
     /// A CLI já comprovou entrada no turno atual (`session_state_changed: running`, atividade ou consumo):
     /// impede que um `session_state_changed: idle` atrasado do turno anterior feche um turno recém-aberto.
     turn_cli_active: bool,
@@ -208,7 +212,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,turn_cli_active:false,local_command_active:false,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -312,7 +316,8 @@ impl ClaudeEngine {
             "usage":self.usage,"context_window":self.context_window,"cost":self.cost,"effort_intent":self.effort_intent,
             "runtime_counter":self.counter,"conversation":self.metadata["session_id"],"deliverable":self.deliverable(),
             "subagents":self.subagents,"idle_compact_tokens":self.idle_compact_tokens(),
-            "idle_compacted":self.idle_compact.auto && self.idle_compact.done})
+            "idle_compacted":self.idle_compact.auto && self.idle_compact.done,
+            "reload_plugins_supported":self.supports_reload_plugins()})
     }
 
     pub fn input_frame(operation_id:&str,payload:&Value) -> Value {
@@ -805,12 +810,25 @@ impl ClaudeEngine {
                 if self.wires.values().any(|wire|wire.kind == "answer" && wire.request_id.as_ref() == Some(&id) && !wire.final_result) { return Err(runtime_error(InteractionError::Changed)); }
                 let option = payload["option"].as_u64().filter(|n| (1..=3).contains(n)).ok_or_else(||error("opção inválida"))?;
                 let suggestions:Vec<_> = request["permission_suggestions"].as_array().map(|rules|rules.iter().filter(|v|v.is_object()).cloned().collect()).unwrap_or_default();
-                let allow = option == 1 || option == 3 && !suggestions.is_empty();
-                let mut body = if allow { json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(||json!({}))}) }
-                    else { json!({"behavior":"deny","message":if request["tool_name"] == "ExitPlanMode" {
-                        "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele." } else { "Usuário recusou." }}) };
+                let is_plan = request["tool_name"] == "ExitPlanMode";
+                let feedback = payload["text"].as_str().map(str::trim).filter(|t|!t.is_empty());
+                // Em `ExitPlanMode`, opção 2 ou 3 recusa o plano (com eventual texto de ajuste), nunca aprova.
+                let allow = option == 1 || (!is_plan && option == 3 && !suggestions.is_empty());
+                let mut body = if allow {
+                    json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(||json!({}))})
+                } else {
+                    let message = if is_plan {
+                        match feedback {
+                            Some(text) => format!("O usuário não aprovou o plano e pediu ajustes: {text}"),
+                            None => "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele.".into(),
+                        }
+                    } else {
+                        "Usuário recusou.".into()
+                    };
+                    json!({"behavior":"deny","message":message})
+                };
                 if option == 3 && allow { body["updatedPermissions"] = json!(suggestions); }
-                if request["tool_name"] == "ExitPlanMode" && allow {
+                if is_plan && allow {
                     self.restore_plan = self.previous_non_plan.as_ref().filter(|mode|mode.as_str() != "manual")
                         .map(|mode|(mode.clone(),operation_id.clone()));
                 }
@@ -854,6 +872,26 @@ impl ClaudeEngine {
                 // O `success` da CLI não prova a parada (id inventado também o recebe): responde na escrita.
                 if let Some(wire) = self.wires.get_mut(&operation_id) { wire.kind = "stop_task".into(); }
             }
+            OperationKind::ReloadPlugins => {
+                if !self.supports_reload_plugins() {
+                    return Ok(vec![Effect::Reply {
+                        operation_id,
+                        disposition: Disposition::Rejected,
+                        payload: json!({"code":"reload_plugins_unsupported","error":"CLI não anuncia suporte a reload_plugins ao vivo"}),
+                    }]);
+                }
+                if !self.deliverable() {
+                    return Ok(vec![Effect::Reply {
+                        operation_id,
+                        disposition: Disposition::Deferred,
+                        payload: json!({"code":"reload_plugins_busy","error":"a sessão está ocupada para recarregar plugins ao vivo"}),
+                    }]);
+                }
+                self.control(operation_id.clone(), "reload_plugins", json!({}), &mut effects);
+                if let Some(waiter) = self.waiters.values_mut().find(|waiter| waiter.operation_id == operation_id) {
+                    waiter.payload = payload;
+                }
+            }
             OperationKind::Cwd => effects.push(Effect::Reply { operation_id,disposition:Disposition::Accepted,payload:self.metadata["cwd"].clone() }),
             OperationKind::Detach => effects.push(Effect::Stop { reason:"detach".into() }),
             _ => return Err(error("operação exige a barreira de lifecycle ou não é suportada pelo Claude")),
@@ -875,6 +913,13 @@ impl ClaudeEngine {
             && self.transport_up
             && !self.apply_flag_settings_rejected
             && self.cli_version.is_some_and(|v| v >= (2, 1, 50))
+    }
+
+    fn supports_reload_plugins(&self) -> bool {
+        self.initialized
+            && self.transport_up
+            && self.reload_plugins_supported
+            && !self.reload_plugins_rejected
     }
 
     fn request_effort(&mut self,operation_id:String,payload:&Value,effects:&mut Vec<Effect>) -> Result<(),RuntimeError> {
@@ -1049,6 +1094,12 @@ impl ClaudeEngine {
                                 if result["capabilities"].as_array().is_some_and(|list|list.iter().any(|item|item == "ui_surface_v1")) {
                                     self.start_surface(effects);
                                 }
+                                // `reload_plugins_refuse_if_busy_v1` / `reload_plugins`: permite recarga de plugins ao vivo sem matar o processo.
+                                if result["capabilities"].as_array().is_some_and(|list| {
+                                    list.iter().any(|item| matches!(item.as_str(), Some("reload_plugins_refuse_if_busy_v1" | "reload_plugins")))
+                                }) {
+                                    self.reload_plugins_supported = true;
+                                }
                             }
                             "set_permission_mode" => {
                                 let selected = result["mode"].as_str().or_else(||waiter.payload["mode"].as_str());
@@ -1071,7 +1122,38 @@ impl ClaudeEngine {
                                     self.policy("session.patch_meta",json!({"effort":self.effort}),effects);
                                 }
                             }
+                            "reload_plugins" => {
+                                if result.get("commands").is_some_and(Value::is_array) {
+                                    self.commands = result.get("commands").cloned();
+                                }
+                                self.policy("reload_stamp", json!({}), effects);
+                                if waiter.payload["from_slash"] == true {
+                                    self.policy("local_output", json!({"text": reload_plugins_summary(&result), "source": "/reload-plugins"}), effects);
+                                }
+                            }
                             _ => {},
+                        }
+                        if waiter.subtype == "reload_plugins" {
+                            let err = response["error"].as_str().unwrap_or("");
+                            if is_unsupported_control_error(err) {
+                                self.reload_plugins_rejected = true;
+                                effects.push(Effect::Reply {
+                                    operation_id: waiter.operation_id,
+                                    disposition: Disposition::Rejected,
+                                    payload: json!({"code":"reload_plugins_unsupported","error":response["error"]}),
+                                });
+                                self.changed(effects,true);
+                                return Ok(());
+                            }
+                            if is_busy_control_error(err) {
+                                effects.push(Effect::Reply {
+                                    operation_id: waiter.operation_id,
+                                    disposition: Disposition::Deferred,
+                                    payload: json!({"code":"reload_plugins_busy","error":response["error"]}),
+                                });
+                                self.changed(effects,true);
+                                return Ok(());
+                            }
                         }
                         if waiter.subtype == "apply_flag_settings" {
                             effects.push(Effect::Reply { operation_id:waiter.operation_id,disposition:Disposition::Accepted,payload:json!({"applied":true}) });
@@ -1082,6 +1164,28 @@ impl ClaudeEngine {
                                 payload:json!({"phase_resolved":true,"applied":false,"remaining_phase":"effort"}) });
                         }
                     } else {
+                        if waiter.subtype == "reload_plugins" {
+                            let err = response["error"].as_str().unwrap_or("");
+                            if is_unsupported_control_error(err) {
+                                self.reload_plugins_rejected = true;
+                                effects.push(Effect::Reply {
+                                    operation_id: waiter.operation_id,
+                                    disposition: Disposition::Rejected,
+                                    payload: json!({"code":"reload_plugins_unsupported","error":response["error"]}),
+                                });
+                                self.changed(effects,true);
+                                return Ok(());
+                            }
+                            if is_busy_control_error(err) {
+                                effects.push(Effect::Reply {
+                                    operation_id: waiter.operation_id,
+                                    disposition: Disposition::Deferred,
+                                    payload: json!({"code":"reload_plugins_busy","error":response["error"]}),
+                                });
+                                self.changed(effects,true);
+                                return Ok(());
+                            }
+                        }
                         if waiter.subtype == "apply_flag_settings"
                             && is_unsupported_control_error(response["error"].as_str().unwrap_or(""))
                         {
@@ -2106,6 +2210,7 @@ fn is_unsupported_control_error(msg:&str) -> bool {
     let lower = msg.to_ascii_lowercase();
     let mentions_control = lower.contains("subtype")
         || lower.contains("apply_flag_settings")
+        || lower.contains("reload_plugins")
         || lower.contains("control_request")
         || lower.contains("control request");
     mentions_control
@@ -2113,6 +2218,22 @@ fn is_unsupported_control_error(msg:&str) -> bool {
             || lower.contains("unsupported")
             || lower.contains("not supported")
             || lower.contains("unrecognized"))
+}
+
+fn is_busy_control_error(msg:&str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("busy") || lower.contains("in progress") || lower.contains("active turn") || lower.contains("running")
+}
+
+fn reload_plugins_summary(result:&Value) -> String {
+    let plugins = result["plugins"].as_array().map_or(0, Vec::len);
+    let commands = result["commands"].as_array().map_or(0, Vec::len);
+    let errors = result["error_count"].as_u64().unwrap_or(0);
+    if errors > 0 {
+        format!("Plugins recarregados ao vivo ({plugins} plugins, {commands} comandos, {errors} erro(s)).")
+    } else {
+        format!("Plugins recarregados ao vivo ({plugins} plugins, {commands} comandos).")
+    }
 }
 
 fn turn_activity(kind:&str,event:&Value) -> bool {
@@ -2466,5 +2587,115 @@ mod tests {
         let user_effects = line(&mut engine, json!({"type": "user", "message": {"role": "user", "content": "eco outro"}}), 13.0);
         assert!(!user_effects.iter().any(|e| matches!(e, Effect::RecheckInputs)),
             "gentle vazio não deve disparar RecheckInputs à toa: {user_effects:?}");
+    }
+
+    #[test]
+    fn reload_plugins_live_uses_control_request_and_falls_back_when_unsupported_or_busy() {
+        // Sem capability no initialize: recusa com código de fallback sem escrever frame.
+        let mut legacy = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":false}), 1, clock(10.0));
+        let init_effects = legacy.start_initialize("init-1".into()).unwrap();
+        let init_req = init_effects.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        line(&mut legacy, json!({"type":"control_response","response":{"subtype":"success","request_id":init_req,"response":{"commands":[],"capabilities":[]}}}), 10.5);
+        assert_eq!(legacy.view()["reload_plugins_supported"], false);
+        let unsupported = legacy.command(RuntimeCommand { operation_id:"rp-0".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(11.0)).unwrap();
+        assert!(unsupported.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, payload }
+            if operation_id == "rp-0" && payload["code"] == "reload_plugins_unsupported")));
+        assert!(!unsupported.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Com `reload_plugins_refuse_if_busy_v1`: ociosa envia control_request e atualiza comandos no sucesso.
+        let mut modern = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":false}), 1, clock(10.0));
+        let init_effects = modern.start_initialize("init-2".into()).unwrap();
+        let init_req = init_effects.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":init_req,
+            "response":{"commands":[{"name":"old"}],"capabilities":["reload_plugins_refuse_if_busy_v1"]}}}), 10.5);
+        assert_eq!(modern.view()["reload_plugins_supported"], true);
+
+        let sent = modern.command(RuntimeCommand { operation_id:"rp-1".into(), kind:OperationKind::ReloadPlugins, payload:json!({"from_slash":true}) }, clock(11.0)).unwrap();
+        let rp_req = sent.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).expect("deve emitir control_request reload_plugins");
+        let done = line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":rp_req,
+            "response":{"commands":[{"name":"new"}],"plugins":[{"name":"hangar"}],"error_count":0}}}), 11.1);
+        assert!(done.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Accepted, payload }
+            if operation_id == "rp-1" && payload["error_count"] == 0)));
+        assert!(done.iter().any(|e| matches!(e, Effect::Policy { kind, payload, .. }
+            if kind == "local_output" && payload["source"] == "/reload-plugins")));
+        assert!(done.iter().any(|e| matches!(e, Effect::Policy { kind, .. } if kind == "reload_stamp")));
+        assert_eq!(modern.view()["commands"], json!([{"name":"new"}]));
+
+        // Ocupada (turno em andamento): devolve Deferred com reload_plugins_busy sem escrever.
+        modern.command(RuntimeCommand { operation_id:"in-1".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(12.0)).unwrap();
+        let busy = modern.command(RuntimeCommand { operation_id:"rp-busy".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(12.1)).unwrap();
+        assert!(busy.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Deferred, payload }
+            if operation_id == "rp-busy" && payload["code"] == "reload_plugins_busy")));
+        assert!(!busy.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Volta a ficar ociosa, mas CLI devolve erro "unknown control_request subtype": desativa suporte nesta vida.
+        line(&mut modern, json!({"type":"result","subtype":"success","terminal_reason":"completed"}), 13.0);
+        let sent2 = modern.command(RuntimeCommand { operation_id:"rp-2".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(13.5)).unwrap();
+        let rp_req2 = sent2.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        let rejected = line(&mut modern, json!({"type":"control_response","response":{"subtype":"error","request_id":rp_req2,
+            "error":"Unknown control_request subtype: reload_plugins"}}), 13.6);
+        assert!(rejected.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, payload }
+            if operation_id == "rp-2" && payload["code"] == "reload_plugins_unsupported")));
+        assert_eq!(modern.view()["reload_plugins_supported"], false);
+    }
+
+    #[test]
+    fn exit_plan_mode_deny_forwards_user_feedback_text_and_keeps_default_when_empty() {
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
+        engine.set_interactions("key".into(), Arc::new(InteractionStore::default())).unwrap();
+        let ask_plan = |req_id: &str| json!({
+            "type": "control_request",
+            "request_id": req_id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "ExitPlanMode",
+                "tool_use_id": format!("toolu_{req_id}"),
+                "input": {"plan": "# Plano"},
+                "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits"}]
+            }
+        });
+
+        // Recusa com texto (opção 3, mesmo com permission_suggestions presentes): nega levando o feedback.
+        line(&mut engine, ask_plan("p1"), 11.0);
+        let id1 = engine.public_state().interaction_id.expect("interaction_id");
+        let effects1 = engine.command(RuntimeCommand {
+            operation_id: "sel-1".into(),
+            kind: OperationKind::Select,
+            payload: json!({"option": 3, "interaction_id": id1, "text": "  troque o passo 2  "}),
+        }, clock(11.5)).unwrap();
+        let resp1 = effects1.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
+            _ => None,
+        }).expect("control_response");
+        assert_eq!(resp1["behavior"], "deny");
+        assert!(resp1["message"].as_str().unwrap().contains("troque o passo 2"), "feedback perdido: {resp1}");
+        engine.apply(EngineInput::WriteAck { operation_id: "sel-1".into(), outcome: WriteOutcome::Written }, clock(11.6)).unwrap();
+
+        // Recusa sem texto (ou texto só espaços) na opção 2: mantém mensagem padrão.
+        line(&mut engine, ask_plan("p2"), 12.0);
+        let id2 = engine.public_state().interaction_id.expect("interaction_id");
+        let effects2 = engine.command(RuntimeCommand {
+            operation_id: "sel-2".into(),
+            kind: OperationKind::Select,
+            payload: json!({"option": 2, "interaction_id": id2, "text": "   "}),
+        }, clock(12.5)).unwrap();
+        let resp2 = effects2.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
+            _ => None,
+        }).expect("control_response");
+        assert_eq!(resp2["behavior"], "deny");
+        assert_eq!(resp2["message"], "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele.");
     }
 }

@@ -52,6 +52,8 @@ pub enum OperationKind {
     CodexSlash,
     /// Claude: para uma tarefa (subagente ou shell em fundo) pelo `stop_task` da CLI.
     StopTask,
+    /// Claude sem terminal: recarrega plugins ao vivo via `control_request: reload_plugins`.
+    ReloadPlugins,
     ReadSubagent, SubagentMessage,
     /// Interna: só o ator a cria, a partir da entrada reservada que a fila devolveu.
     DispatchAsyncAnswer,

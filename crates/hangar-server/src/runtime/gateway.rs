@@ -289,7 +289,8 @@ pub(super) fn pending(state_path:&std::path::Path) -> bool {
 /// O cano gravado é desta vida (ou já saiu): só esse o Rust pode matar.
 fn cano_is_ours(procs:&dyn crate::list::procs::ProcessView,target:&RuntimeTarget,born:f64,key:&str) -> Result<bool,RuntimeError> {
     super::lifecycle::process_absent(procs,i64::from(target.binding.pid),born).map(|absent|absent
-        || crate::terminal_facts::agent_birth(target.binding.pid)==Some(born) && process::liveness(target.binding.pid,key)==process::Liveness::Ours)
+        || crate::terminal_facts::agent_birth(target.binding.pid).is_some_and(|now|crate::terminal_facts::same_birth(now,born))
+            && process::liveness(target.binding.pid,key)==process::Liveness::Ours)
 }
 
 /// `_OCIOSA_S` do Python: acima da janela de 1 h do cache do prompt, religar não custa cota a mais.
@@ -300,6 +301,16 @@ const IDLE_COMPACT_AFTER:Duration = Duration::from_secs(56 * 60);
 const IDLE_COMPACT_BEFORE:Duration = Duration::from_secs(59 * 60);
 /// Compactada parada, a sessão não tem mais por que esperar a hora inteira para estacionar.
 const PARK_AFTER_IDLE_COMPACT:Duration = Duration::from_secs(60);
+
+/// Resultado da recarga de plugins ao vivo no Claude sem terminal (`control_request: reload_plugins`).
+pub enum LivePluginReload {
+    /// Plugins recarregados no processo vivo sem relançamento.
+    Reloaded(Value),
+    /// Sessão ocupada (turno/interação em curso): não faz fallback destrutivo.
+    Busy(RuntimeError),
+    /// Sem suporte na CLI, erro de transporte ou sessão fora de Claude sem terminal: seguir fallback.
+    Fallback,
+}
 
 /// A conta e a pasta do Claude sem terminal que vai subir, como o sidecar as grava.
 /// Aqui não há resposta que leve os avisos à tela, como na reabertura: ficam no log.
@@ -765,6 +776,34 @@ impl RuntimeRegistry {
             let meta=super::codex_sidecar::read(&super::codex_sidecar::path(&dir,&name)).ok()??;
             meta.get("key").and_then(Value::as_str).filter(|key|!key.is_empty()).map(str::to_owned)
         }).await.ok().flatten()
+    }
+    /// Recarrega plugins do Claude sem terminal ao vivo via `control_request: reload_plugins` (~50 ms),
+    /// sem matar o processo. Devolve `Busy` quando há turno/interação em curso e `Fallback` quando a CLI
+    /// não anuncia suporte ou a sessão não está viva em modo sem terminal.
+    pub async fn reload_claude_plugins(&self,name:&str) -> LivePluginReload {
+        let handle = {
+            let entries = self.entries.lock().await;
+            let mut matched = entries.values().filter(|entry| entry.name == name);
+            let Some(entry) = matched.next() else { return LivePluginReload::Fallback };
+            if matched.next().is_some() || entry.provider != "claude" { return LivePluginReload::Fallback; }
+            let EntryHandle::Headless(handle) = &entry.handle else { return LivePluginReload::Fallback };
+            handle.clone()
+        };
+        let command = RuntimeCommand {
+            operation_id: crate::mods::state::random_hex(16),
+            kind: OperationKind::ReloadPlugins,
+            payload: json!({}),
+        };
+        match handle.command(command).await {
+            Ok(reply) if reply.disposition == Disposition::Accepted => LivePluginReload::Reloaded(reply.payload),
+            Ok(reply) if reply.disposition == Disposition::Deferred || reply.payload["code"] == "reload_plugins_busy" => {
+                LivePluginReload::Busy(RuntimeError::new(
+                    "erro_sessao_trabalhando",
+                    "a sessão está trabalhando — espere ela terminar",
+                ))
+            }
+            _ => LivePluginReload::Fallback,
+        }
     }
     pub(super) fn put_start_screen(&self,name:&str,screen:Option<String>) {
         let mut screens=self.start_screens.lock().unwrap_or_else(|e|e.into_inner());
@@ -3024,7 +3063,7 @@ impl RuntimeRegistry {
         let procs=crate::list::procs::SystemProcs::default();
         let original_birth=recorded_birth.ok_or_else(||failure("lifecycle_process_birth_missing"))?;
         let process=match procs.recipe(i64::from(target.binding.pid)) {
-            Ok(process) if process.birth==original_birth && process::liveness(target.binding.pid,key)==process::Liveness::Ours=>Some(process),
+            Ok(process) if crate::terminal_facts::same_birth(process.birth,original_birth) && process::liveness(target.binding.pid,key)==process::Liveness::Ours=>Some(process),
             Err(error) if from_exit && error.kind()==std::io::ErrorKind::NotFound && super::lifecycle::process_absent(&procs,i64::from(target.binding.pid),original_birth)?=>None,
             _=>return Err(failure("lifecycle_process_binding")),
         };

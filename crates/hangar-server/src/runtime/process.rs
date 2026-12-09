@@ -319,7 +319,7 @@ impl Drop for RelaunchGuard {
         tokio::spawn(async move {
             if let Err(error)=kill(&cano,&key,&dir).await {
                 tracing::warn!(key,code=error.code(),"cano sem confirmação não foi encerrado; settings privados conservados");
-                while liveness(cano.pid,&key)==Liveness::Ours && cano.extra.get("process_birth").and_then(Value::as_f64).is_some_and(|birth|crate::terminal_facts::agent_birth(cano.pid)==Some(birth)) {tokio::time::sleep(Duration::from_secs(1)).await;}
+                while liveness(cano.pid,&key)==Liveness::Ours && cano.extra.get("process_birth").and_then(Value::as_f64).is_some_and(|birth|crate::terminal_facts::agent_birth(cano.pid).is_some_and(|now|crate::terminal_facts::same_birth(now,birth))) {tokio::time::sleep(Duration::from_secs(1)).await;}
             }
             drop(settings);
         });
@@ -465,7 +465,7 @@ pub async fn kill(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(), Proc
     let (pid, key_owned) = (cano.pid, key.to_owned());
     let state = tokio::task::spawn_blocking(move || identify(pid, &key_owned)).await
         .map_err(|_| ProcessError::StillAlive)?;
-    if state==Liveness::Ours && cano.extra.get("process_birth").and_then(Value::as_f64).is_some_and(|birth|crate::terminal_facts::agent_birth(pid)!=Some(birth)) {
+    if state==Liveness::Ours && cano.extra.get("process_birth").and_then(Value::as_f64).is_some_and(|birth|!crate::terminal_facts::agent_birth(pid).is_some_and(|now|crate::terminal_facts::same_birth(now,birth))) {
         return Err(ProcessError::StillAlive);
     }
     match state {
