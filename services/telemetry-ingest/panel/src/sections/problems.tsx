@@ -416,7 +416,7 @@ export function Log({ data }: { data: Summary }) {
                         <span><b className="font-medium text-foreground tabular">{fmt.format(l.count)}</b> {l.count === 1 ? "vez" : "vezes"}</span>
                         <span><b className="font-medium text-foreground tabular">{l.machines}</b> {l.machines === 1 ? "máquina" : "máquinas"}</span>
                         <span>de {dayMonth(l.first_day)} a {dayMonth(l.last_day)}</span>
-                        <span className="font-mono" title={(l.versions ?? []).join(", ")}>{versionSpan(l.versions ?? [])}</span>
+                        <span className="font-mono">{versionSpan(l.versions ?? [])}</span>
                       </div>
                     </li>
                   ))}

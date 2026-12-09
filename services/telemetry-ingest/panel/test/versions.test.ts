@@ -16,7 +16,8 @@ const m = (version: string, os = "linux", channel = "latest", label = "m", insta
 
 test("linha de log em muitas versões mostra a faixa, da mais velha à mais nova", () => {
   assert.equal(versionSpan(["0.1.0.10", "0.1.0.9", "0.1.0.12706", "0.1.0"]), "4 versões, de 0.1.0 a 0.1.0.12706");
-  assert.equal(versionSpan(["0.1.0.9", "0.1.0.10"]), "0.1.0.9, 0.1.0.10", "poucas versões aparecem todas");
+  assert.equal(versionSpan(["0.1.0.9", "0.1.0.10", "0.1.0.11"]), "0.1.0.9, 0.1.0.10, 0.1.0.11", "até três aparecem todas");
+  assert.equal(versionSpan([]), "");
 });
 
 test("versão compara por número, não por texto", () => {

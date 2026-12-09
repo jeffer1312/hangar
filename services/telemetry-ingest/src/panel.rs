@@ -207,7 +207,7 @@ impl Summaries {
                 Ok(_) => {
                     let _ = summaries.ready.send(());
                 }
-                Err(e) => eprintln!("telemetry-ingest: panel summary refresh: {e}"),
+                Err(e) => eprintln!("telemetry-ingest: panel summary refresh ({days} days): {e}"),
             }
             // Pacote que chegou durante a montagem, ou a falha dela, achou a tentativa em curso e não pediu outra.
             if summaries.needs_refresh(days) {
