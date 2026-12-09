@@ -41,7 +41,7 @@ pub struct TurnTokens {
 impl TurnTokens {
     fn add(&mut self, other: TurnTokens) {
         fn sum(total: &mut Option<u64>, part: Option<u64>) {
-            if let Some(part) = part { *total = Some(total.unwrap_or(0) + part); }
+            if let Some(part) = part { *total = Some(total.unwrap_or(0).saturating_add(part)); }
         }
         sum(&mut self.input, other.input);
         sum(&mut self.cache_read, other.cache_read);
@@ -198,7 +198,8 @@ impl Acc {
                         None => self.facts.tokens.add(tokens),
                     }
                 }
-                self.facts.outcome = if message["stop_reason"] == "tool_use" { TurnOutcome::Unknown } else { TurnOutcome::Completed };
+                // Linha parcial sai sem `stop_reason`: só a resposta fechada diz que o turno acabou.
+                self.facts.outcome = match message["stop_reason"].as_str() { None | Some("tool_use") => TurnOutcome::Unknown, Some(_) => TurnOutcome::Completed };
             }
             Some("system") if turn && value["subtype"] == "turn_duration" && self.facts.outcome == TurnOutcome::Unknown => {
                 self.facts.outcome = TurnOutcome::Completed;
@@ -358,7 +359,7 @@ impl Acc {
 fn codex_usage(usage: &serde_json::Map<String, Value>) -> TurnTokens {
     let field = |key: &str| usage.get(key).and_then(Value::as_u64);
     let (cache_read, cache_write) = (field("cached_input_tokens"), field("cache_write_input_tokens"));
-    let input = field("input_tokens").map(|all| all.saturating_sub(cache_read.unwrap_or(0) + cache_write.unwrap_or(0)));
+    let input = field("input_tokens").map(|all| all.saturating_sub(cache_read.unwrap_or(0).saturating_add(cache_write.unwrap_or(0))));
     TurnTokens { input, cache_read, cache_write, output: field("output_tokens"), reasoning: field("reasoning_output_tokens") }
 }
 

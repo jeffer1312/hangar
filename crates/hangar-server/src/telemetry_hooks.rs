@@ -97,8 +97,13 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
         // A leitura do transcript fica fora do laço: ele não pode atrasar os fins de turno seguintes.
         tokio::spawn(async move {
             let facts = match (turn.offset, row.jsonl.take(), row.transcript) {
-                (Some(offset), Some(path), Some(provider)) => tokio::task::spawn_blocking(move ||
-                    hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset)).await.ok().and_then(Result::ok),
+                (Some(offset), Some(path), Some(provider)) => match tokio::task::spawn_blocking(move ||
+                    hangar_transcript::turn_facts::read_turn(provider, std::path::Path::new(&path), offset)).await {
+                    Ok(Ok(facts)) => Some(facts),
+                    // Sem isto, a leitura quebrada sairia igual ao agente que não informa o campo.
+                    Ok(Err(e)) => { tracing::warn!(code = "telemetry_turn_facts_failed", kind = ?e.kind(), "fatos do turno não lidos"); None }
+                    Err(_) => { tracing::warn!(code = "telemetry_turn_facts_panicked", "leitura dos fatos do turno caiu"); None }
+                },
                 _ => None,
             };
             let (dims, tokens) = turn_dims(pressure, &row, facts.as_ref(), took);
@@ -116,7 +121,7 @@ fn transcript_len(list: &ListBridge, sid: &str) -> Option<u64> {
         Ok(meta) => Some(meta.len()),
         // Conversa nova: o agente cria o arquivo na primeira resposta, e o turno começa do zero.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(0),
-        Err(_) => None,
+        Err(e) => { tracing::warn!(code = "telemetry_turn_offset_unread", kind = ?e.kind(), "início do turno não lido"); None }
     }
 }
 
