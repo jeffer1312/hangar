@@ -33,10 +33,33 @@ export function ComposerDock({ style, ...props }: ViewProps) {
 }
 
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
-export function ComposerBox({ focused, children, footer }: { focused: boolean; children: ReactNode; footer?: ReactNode }) {
+// `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
+// sair do recorte; o que vem acima (`children`) e abaixo (`below`) dele rola no próprio trecho.
+export function ComposerBox({ focused, children, field, below, footer }: {
+  focused: boolean; children?: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode;
+}) {
   const { theme } = useUnistyles();
   const accent = hexParaRgb(theme.tokens.accent.base);
-  return <Glass variant="chrome" style={[styles.box, focused && accent ? { borderColor: `rgba(${accent.join(',')},0.45)` } : null]}>
+  const [aboveFilled, setAboveFilled] = useState(false);
+  const [belowFilled, setBelowFilled] = useState(false);
+  const border = focused && accent ? { borderColor: `rgba(${accent.join(',')},0.45)` } : null;
+  if (field !== undefined) {
+    return <Glass variant="chrome" style={[styles.box, styles.splitBox, border]}>
+      <ScrollView testID="composer-above" style={styles.boxScroll} contentContainerStyle={styles.section} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+        onContentSizeChange={(_w, h) => setAboveFilled(h > 0)}>
+        {children}
+      </ScrollView>
+      {aboveFilled ? <View style={styles.sectionGap} /> : null}
+      {field}
+      {belowFilled ? <View style={styles.sectionGap} /> : null}
+      <ScrollView testID="composer-below" style={styles.boxScroll} contentContainerStyle={styles.section} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+        onContentSizeChange={(_w, h) => setBelowFilled(h > 0)}>
+        {below}
+      </ScrollView>
+      {footer ? <View style={styles.splitFooter}>{footer}</View> : null}
+    </Glass>;
+  }
+  return <Glass variant="chrome" style={[styles.box, border]}>
     <ScrollView style={styles.boxScroll} contentContainerStyle={footer ? styles.boxContentAbove : styles.boxContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
       {children}
     </ScrollView>
@@ -184,6 +207,10 @@ const styles = StyleSheet.create((theme) => ({
   boxContent: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3], paddingBottom: theme.base.space[2], gap: theme.base.space[1] },
   boxContentAbove: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3], gap: theme.base.space[1] },
   boxFooter: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
+  splitBox: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3] },
+  section: { gap: theme.base.space[1] },
+  sectionGap: { height: theme.base.space[1] },
+  splitFooter: { paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
   inputWrap: { flexShrink: 1, minHeight: 40, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   inputText: { ...theme.type.body, paddingVertical: theme.base.space[2], paddingHorizontal: theme.base.space[2] },
   shrinkInput: { flexShrink: 1 },

@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { ComposerActions, modeMenuHandlers } from './ComposerField';
+import { ComposerActions, ComposerBox, modeMenuHandlers } from './ComposerField';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -125,4 +125,24 @@ it.each([['android'], ['ios']])('%s: Enviar desativado deixa os modos num elemen
   } finally {
     native.platform.OS = 'android';
   }
+});
+
+it('o campo fica fora das rolagens da caixa: espremida, ela recorta o que está acima e abaixo dele, nunca o campo', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(createElement(ComposerBox, {
+    focused: false,
+    field: createElement('textarea', { 'aria-label': 'field-fixture' }),
+    below: createElement('span', null, 'below-fixture'),
+    footer: createElement('button', null, 'send-fixture'),
+  }, createElement('span', null, 'above-fixture'))));
+  const above = container.querySelector('[data-testid="composer-above"]')!;
+  const below = container.querySelector('[data-testid="composer-below"]')!;
+  const field = container.querySelector('textarea')!;
+  expect(above.textContent).toContain('above-fixture');
+  expect(below.textContent).toContain('below-fixture');
+  expect(field).not.toBeNull();
+  expect(above.contains(field)).toBe(false);
+  expect(below.contains(field)).toBe(false);
+  act(() => root.unmount());
 });
