@@ -58,38 +58,104 @@ pub fn uvicorn_path(path: &str) -> String {
     out
 }
 
-/// Limiar a partir do qual o gzip roda em `spawn_blocking` para não bloquear workers do Tokio.
+/// Limiar a partir do qual a compressão roda em `spawn_blocking` para não bloquear workers do Tokio.
 pub const GZIP_BLOCKING_THRESHOLD: usize = 32 * 1024;
+const ZSTD_LEVEL: i32 = 3;
 
-fn should_gzip(req: &HeaderMap, resp: &HeaderMap, len: usize, minimum: usize) -> bool {
-    let wants = req
-        .get(header::ACCEPT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("gzip"));
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ContentEncoding {
+    Zstd,
+    Gzip,
+}
+
+impl ContentEncoding {
+    fn header_value(self) -> HeaderValue {
+        match self {
+            Self::Zstd => HeaderValue::from_static("zstd"),
+            Self::Gzip => HeaderValue::from_static("gzip"),
+        }
+    }
+}
+
+fn parse_q(params: &str) -> f32 {
+    for param in params.split(';') {
+        let trimmed = param.trim();
+        if let Some((k, v)) = trimmed.split_once('=')
+            && k.trim().eq_ignore_ascii_case("q")
+        {
+            return v.trim().parse::<f32>().ok().filter(|q| q.is_finite() && (0.0..=1.0).contains(q)).unwrap_or(0.0);
+        }
+    }
+    1.0
+}
+
+fn pick_encoding(req: &HeaderMap) -> Option<ContentEncoding> {
+    let mut zstd_q: Option<f32> = None;
+    let mut gzip_q: Option<f32> = None;
+    for raw in req.get_all(header::ACCEPT_ENCODING) {
+        let Ok(value) = raw.to_str() else { continue };
+        for item in value.split(',') {
+            let mut parts = item.splitn(2, ';');
+            let token = parts.next().unwrap_or("").trim();
+            let q = parts.next().map_or(1.0, parse_q);
+            if token.eq_ignore_ascii_case("zstd") {
+                zstd_q = Some(zstd_q.map_or(q, |prev| prev.max(q)));
+            } else if token.eq_ignore_ascii_case("gzip") {
+                gzip_q = Some(gzip_q.map_or(q, |prev| prev.max(q)));
+            }
+        }
+    }
+    let z = zstd_q.filter(|&q| q > 0.0);
+    let g = gzip_q.filter(|&q| q > 0.0);
+    match (z, g) {
+        (Some(zq), Some(gq)) => Some(if zq >= gq { ContentEncoding::Zstd } else { ContentEncoding::Gzip }),
+        (Some(_), None) => Some(ContentEncoding::Zstd),
+        (None, Some(_)) => Some(ContentEncoding::Gzip),
+        (None, None) => None,
+    }
+}
+
+pub fn accepts_compressed(req: &HeaderMap) -> bool {
+    pick_encoding(req).is_some()
+}
+
+fn negotiate_encoding(req: &HeaderMap, resp: &HeaderMap, len: usize, minimum: usize) -> Option<ContentEncoding> {
+    if len < minimum || resp.contains_key(header::CONTENT_ENCODING) {
+        return None;
+    }
     let sse = resp
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.starts_with("text/event-stream"));
-    wants && !sse && len >= minimum
+    if sse {
+        return None;
+    }
+    pick_encoding(req)
 }
 
-fn compress_gzip(body: &[u8]) -> Vec<u8> {
-    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(5));
-    std::io::Write::write_all(&mut enc, body).expect("escrita em memória");
-    enc.finish().expect("escrita em memória")
+fn compress_body(encoding: ContentEncoding, body: &[u8]) -> Vec<u8> {
+    match encoding {
+        ContentEncoding::Zstd => zstd::bulk::compress(body, ZSTD_LEVEL).expect("compressão zstd em memória"),
+        ContentEncoding::Gzip => {
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(5));
+            std::io::Write::write_all(&mut enc, body).expect("escrita em memória");
+            enc.finish().expect("escrita em memória")
+        }
+    }
 }
 
-/// Gzip só quando o cliente pede e o corpo passa de 1 KB. SSE nunca: o gzip seguraria os quadros.
+/// Comprime (`zstd` preferencial, `gzip` fallback) só quando o cliente pede e o corpo passa de 1 KB.
+/// SSE nunca é comprimido: o buffer seguraria os quadros.
 pub fn maybe_gzip(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>) -> Vec<u8> {
     gzip_with_minimum(req, resp, body, 1024)
 }
 
 pub fn gzip_with_minimum(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>, minimum: usize) -> Vec<u8> {
-    if !should_gzip(req, resp, body.len(), minimum) {
+    let Some(encoding) = negotiate_encoding(req, resp, body.len(), minimum) else {
         return body;
-    }
-    let encoded = compress_gzip(&body);
-    resp.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    };
+    let encoded = compress_body(encoding, &body);
+    resp.insert(header::CONTENT_ENCODING, encoding.header_value());
     resp.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     encoded
 }
@@ -100,18 +166,18 @@ pub async fn maybe_gzip_async(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u
 }
 
 pub async fn gzip_with_minimum_async(req: &HeaderMap, resp: &mut HeaderMap, body: Vec<u8>, minimum: usize) -> Vec<u8> {
-    if !should_gzip(req, resp, body.len(), minimum) {
+    let Some(encoding) = negotiate_encoding(req, resp, body.len(), minimum) else {
         return body;
-    }
+    };
     let encoded = if body.len() >= GZIP_BLOCKING_THRESHOLD {
-        match tokio::task::spawn_blocking(move || compress_gzip(&body)).await {
+        match tokio::task::spawn_blocking(move || compress_body(encoding, &body)).await {
             Ok(encoded) => encoded,
             Err(error) => std::panic::resume_unwind(error.into_panic()),
         }
     } else {
-        compress_gzip(&body)
+        compress_body(encoding, &body)
     };
-    resp.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+    resp.insert(header::CONTENT_ENCODING, encoding.header_value());
     resp.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     encoded
 }
@@ -141,6 +207,59 @@ mod tests {
         sse.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
         let raw = vec![b'x'; GZIP_BLOCKING_THRESHOLD + 100];
         assert_eq!(maybe_gzip_async(&req, &mut sse, raw.clone()).await, raw);
+        assert!(sse.get(header::CONTENT_ENCODING).is_none());
+    }
+
+    #[tokio::test]
+    async fn negotiates_zstd_over_gzip_and_respects_q_weights() {
+        for header_val in ["zstd", "gzip, zstd", "deflate, gzip;q=0.8, zstd;q=1.0"] {
+            let mut req = HeaderMap::new();
+            req.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(header_val));
+            assert!(accepts_compressed(&req));
+            for len in [2048usize, GZIP_BLOCKING_THRESHOLD + 4096] {
+                let input = vec![b'z'; len];
+                let mut resp = HeaderMap::new();
+                let packed = maybe_gzip_async(&req, &mut resp, input.clone()).await;
+                assert_eq!(resp.get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), Some("zstd"), "header={header_val}");
+                assert_eq!(resp.get(header::VARY).and_then(|v| v.to_str().ok()), Some("Accept-Encoding"));
+                let decoded = zstd::bulk::decompress(&packed, len + 64).unwrap();
+                assert_eq!(decoded, input);
+            }
+        }
+
+        // q=0 desabilita zstd e cai para gzip.
+        let mut req_q0_gzip = HeaderMap::new();
+        req_q0_gzip.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("zstd;q=0, gzip"));
+        let mut resp = HeaderMap::new();
+        let packed = maybe_gzip_async(&req_q0_gzip, &mut resp, vec![b'g'; 2048]).await;
+        assert_eq!(resp.get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), Some("gzip"));
+        let mut decoded = Vec::new();
+        flate2::read::GzDecoder::new(packed.as_slice()).read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded.len(), 2048);
+
+        // Peso maior em gzip vence zstd.
+        let mut req_prefer_gzip = HeaderMap::new();
+        req_prefer_gzip.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("zstd;q=0.5, gzip;q=1.0"));
+        let mut resp = HeaderMap::new();
+        let _ = maybe_gzip_async(&req_prefer_gzip, &mut resp, vec![b'g'; 2048]).await;
+        assert_eq!(resp.get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()), Some("gzip"));
+
+        // Apenas zstd;q=0 devolve sem compressão.
+        let mut req_none = HeaderMap::new();
+        req_none.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("zstd;q=0"));
+        assert!(!accepts_compressed(&req_none));
+        let mut resp = HeaderMap::new();
+        let raw = vec![b'n'; 2048];
+        assert_eq!(maybe_gzip_async(&req_none, &mut resp, raw.clone()).await, raw);
+        assert!(resp.get(header::CONTENT_ENCODING).is_none());
+
+        // SSE nunca é comprimido mesmo com Accept-Encoding: zstd.
+        let mut req_z = HeaderMap::new();
+        req_z.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("zstd"));
+        let mut sse = HeaderMap::new();
+        sse.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        let raw = vec![b's'; GZIP_BLOCKING_THRESHOLD + 100];
+        assert_eq!(maybe_gzip_async(&req_z, &mut sse, raw.clone()).await, raw);
         assert!(sse.get(header::CONTENT_ENCODING).is_none());
     }
 }
