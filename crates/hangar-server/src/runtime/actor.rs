@@ -1442,6 +1442,22 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         }
                         continue;
                     }
+                    if kind == "agy_subagents_active" {
+                        let brain = payload["brain_dir"].as_str().unwrap_or("").to_owned();
+                        let conversation = payload["conversation_id"].as_str().unwrap_or("").to_owned();
+                        let window_s = payload["window_s"].as_f64().unwrap_or(0.0);
+                        let now_epoch_s = clock(start).epoch_s;
+                        jobs.spawn(async move {
+                            let payload = tokio::task::spawn_blocking(move || {
+                                match crate::subagents::agy_active_subagent_age(std::path::Path::new(&brain),&conversation,window_s,now_epoch_s) {
+                                    Some(age_s) => json!({"active":true,"age_s":age_s}),
+                                    None => json!({"active":false}),
+                                }
+                            }).await.unwrap_or_else(|_|json!({"active":false}));
+                            Job::Policy { request_id,kind,phase_id:String::new(),conversation:None,result:Ok(payload) }
+                        });
+                        continue;
+                    }
                     if kind == "local_output" {
                         let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
                         let text = payload["text"].as_str().unwrap_or("").to_owned();

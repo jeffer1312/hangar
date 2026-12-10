@@ -1841,6 +1841,13 @@ impl ClaudeEngine {
                     if !ended { self.start_task(task); }
                 }
                 let gone:Vec<String> = self.background.difference(&live).cloned().collect();
+                let ended_ms = (self.clock.epoch_s * 1000.0).round() as i64;
+                for id in &gone {
+                    if let Some(entry) = self.subagents.get_mut(id).filter(|entry|entry["state"] == "running") {
+                        entry["state"] = json!("completed");
+                        entry["end_time"] = json!(ended_ms);
+                    }
+                }
                 self.tasks.retain(|(key,_)|!gone.contains(key));
                 self.background = live;
                 self.label = self.tasks_label();
@@ -2960,5 +2967,28 @@ mod tests {
         let failed_new = line(&mut engine4, json!({"type":"result","subtype":"error_during_execution","is_error":true,"result":"not logged in","uuid":"res-fail"}), 30.2);
         assert!(!engine4.in_progress, "result após janela expirada deve fechar o turno novo");
         assert!(failed_new.iter().any(|e| matches!(e, Effect::WakeQueue)));
+    }
+
+    #[test]
+    fn background_tasks_changed_marks_missing_local_agent_as_completed() {
+        let mut engine = turn();
+        engine.apply(EngineInput::Line(json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": [{"task_id": "ag-1", "task_type": "local_agent", "run_id": "r1", "description": "Explorar"}]
+        })), clock(10.0)).unwrap();
+        let running = &engine.view()["subagents"]["ag-1"];
+        assert_eq!(running["state"], "running");
+        assert!(running.get("start_time").is_none(), "primeira observação não fabrica início sintético");
+
+        // Subagente sumiu do conjunto vivo sem task_notification: marca completed em vez de ficar running para sempre.
+        engine.apply(EngineInput::Line(json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": []
+        })), clock(25.0)).unwrap();
+        let done = &engine.view()["subagents"]["ag-1"];
+        assert_eq!(done["state"], "completed");
+        assert!(done["end_time"].is_i64());
     }
 }

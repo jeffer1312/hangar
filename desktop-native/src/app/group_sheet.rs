@@ -522,7 +522,7 @@ impl Hangar {
     /// Linha de sessão marcável: caixa, estado, nome, pasta e, se já está num grupo, com quantos.
     fn pick_row(&self, target: &Target, session: &SessionInfo, picked: bool, aria: &str, cx: &mut Context<Self>) -> Div {
         let (name, key) = (session.name.clone(), target.id());
-        let state = state_label(&session.state).unwrap_or_default();
+        let state = state_label(session.shown_state()).unwrap_or_default();
         let label = web_with(aria, "nome", &name).replace("{estado}", &state);
         let (check, click) = (target.clone(), target.clone());
         let peers = session.peers();
@@ -598,7 +598,7 @@ impl Hangar {
         let count = rows.len();
         let members = rows.into_iter().enumerate().fold(div().flex().flex_col().rounded(px(10.)).border_1().border_color(theme::border()), |list, (i, (peer, this, at))| {
             let principal = is_lead(&at);
-            let live = match &at { MemberAt::Here(t) => self.target_session(t).map(|s| (t.clone(), s.state.clone(), s.cwd.clone())), _ => None };
+            let live = match &at { MemberAt::Here(t) => self.target_session(t).map(|s| (t.clone(), s.shown_state().to_owned(), s.cwd.clone())), _ => None };
             let (short, machine_id) = match peer.split_once("::") { Some((id, name)) => (name.to_owned(), Some(id.to_owned())), None => (peer.clone(), None) };
             let machine = match &at {
                 MemberAt::Here(t) if t.server != here => Some(self.machine_label(&t.server, cx)),

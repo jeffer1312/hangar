@@ -11,6 +11,11 @@ test("a task-notification da linha vira o fim do subagente", () => {
   expect(done.map((d) => agentEnd(d.status))).toEqual(["finished"]);
 });
 
+test("aviso de subagente esperando o próprio trabalho de fundo não encerra o subagente", () => {
+  const waiting = "<task-notification>\n<task-id>a99</task-id>\n<status>completed</status>\n<summary>Agent is waiting on its own background work</summary>\n</task-notification>";
+  expect(parseNotifications(waiting)).toEqual([]);
+});
+
 test("só completed é fim normal", () => {
   expect(["failed", "killed"].map(agentEnd)).toEqual(["failed", "failed"]);
   expect(contentText("texto")).toBe("texto");

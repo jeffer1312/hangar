@@ -826,8 +826,18 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
     }
     let mut pi = super::PiStream::default();
     let mut agy = super::AgyStream::for_transcript(Some(&req.jsonl));
-    if req.provider == Provider::Antigravity && offset > 0 {
-        seed_agy(&req.jsonl, &mut agy, agy_seed_start(&req.jsonl, offset), offset);
+    if req.provider == Provider::Antigravity {
+        if offset == 0 {
+            agy.file_start();
+        } else {
+            let from = agy_seed_start(&req.jsonl, offset);
+            if from == 0 {
+                agy.file_start();
+            } else {
+                agy.defer_seed_bg(&req.jsonl, from);
+            }
+            seed_agy(&req.jsonl, &mut agy, from, offset);
+        }
     }
     let mut repl = super::code_mode::ReplLinks::default();
     let mut raw = Vec::new();

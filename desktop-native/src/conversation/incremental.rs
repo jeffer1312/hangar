@@ -247,6 +247,8 @@ struct ActivityFold {
     shell_pending: HashSet<String>,
     shell_calls: HashSet<String>,
     agent_calls: HashSet<String>,
+    // Agent/AgentSwarm sem tool_result ainda: em primeiro plano bloqueia o pai; se o pai seguiu ou foi interrompido, acabou.
+    foreground_pending: HashSet<String>,
     codex_calls: HashSet<String>,
     codex_resume: HashMap<String, String>,
     agent_ids: HashMap<String, String>,
@@ -268,9 +270,20 @@ impl ActivityFold {
     }
 
     fn push(&mut self, i: usize, event: &ChatEvent) -> bool {
-        match event.kind.as_str() {
+        let mut closed_foreground = false;
+        let clears_foreground = matches!(event.kind.as_str(), "assistant_msg" | "thinking")
+            || (event.kind == "notice" && matches!(event.text.as_deref(), Some("interrupted" | "turn_aborted")))
+            || (event.kind == "user_msg" && !event.id.starts_with("queued-")
+                && !event.text.as_deref().is_some_and(|t| t.contains("<task-notification>")));
+        if clears_foreground && !self.foreground_pending.is_empty() {
+            for call in self.foreground_pending.drain() {
+                closed_foreground |= super::record_completion(&mut self.resulted, call, event.ts);
+            }
+        }
+        let step_changed = match event.kind.as_str() {
             "tool_result" => {
-                let Some(id) = tool_key(event) else { return false };
+                let Some(id) = tool_key(event) else { return closed_foreground };
+                self.foreground_pending.remove(id);
                 if let Some(target) = self.codex_resume.remove(id) {
                     if event.is_error == Some(true) { return false; }
                     return self.background.get(&target).is_some_and(|call| self.resulted.remove(call).is_some());
@@ -345,12 +358,15 @@ impl ActivityFold {
             "user_msg" => {
                 let text = event.text.as_deref().unwrap_or("");
                 if let Some(notice) = crate::cards::codex_subagent(text) {
-                    return matches!(notice.status.as_str(), "completed" | "errored" | "failed" | "shutdown" | "not_found")
-                        && self.finish(&notice.agent_path, event.ts);
+                    matches!(notice.status.as_str(), "completed" | "errored" | "failed" | "shutdown" | "not_found")
+                        && self.finish(&notice.agent_path, event.ts)
+                } else if !text.contains("<task-notification>") || super::interim_notification(text) {
+                    false
+                } else if let Some(task) = text.split_once("<task-id>").and_then(|(_, rest)| rest.split_once("</task-id>")).map(|(id, _)| id.trim()) {
+                    self.finish(task, event.ts)
+                } else {
+                    false
                 }
-                if !text.contains("<task-notification>") || super::interim_notification(text) { return false; }
-                let Some(task) = text.split_once("<task-id>").and_then(|(_, rest)| rest.split_once("</task-id>")).map(|(id, _)| id.trim()) else { return false };
-                self.finish(task, event.ts)
             }
             "tool_use" => {
                 let input = event.tool_input.as_ref();
@@ -400,6 +416,7 @@ impl ActivityFold {
                     name if is_agent_call(name) => {
                         self.agent_calls.insert(id.to_owned());
                         if is_codex_agent_spawn(name) { self.codex_calls.insert(id.to_owned()); }
+                        else { self.foreground_pending.insert(id.to_owned()); }
                         if let Some(raw) = text("description") { self.agent_descs.insert(id.to_owned(), raw); }
                         let mut run = agent_run(event, i, id);
                         if crate::conversation::is_script_call(id) && self.script_start.is_some() { run.started_at = self.script_start; }
@@ -418,7 +435,8 @@ impl ActivityFold {
                 }
             }
             _ => false,
-        }
+        };
+        closed_foreground || step_changed
     }
 
     fn snapshot(&self) -> Activity {

@@ -700,6 +700,7 @@ impl ListBridge {
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
         super::current_tool::only_working(&mut changed);
+        super::reply::only_free(&mut changed, &super::reply::orq_groups(snap.rows.iter()));
         public_problems(&mut changed);
         list_facts::mark_stale(&mut changed, &snap.facts, snap.facts_ok);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
@@ -888,6 +889,9 @@ impl ListBridge {
         super::current_tool::only_working(&mut rows);
         public_problems(&mut rows);
         rows.extend(aside);
+        // Com a lista inteira: as linhas `orq` vêm em `aside`.
+        let orq = super::reply::orq_groups(rows.iter());
+        super::reply::only_free(&mut rows, &orq);
         list_facts::mark_stale(&mut rows, &facts, facts_ok);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         self.gate_problems(&mut rows, true);

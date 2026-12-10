@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createActivityFolder, rotuloDeComando, matchAgentSubagent, projectSubagentActivity, subagentEnded } from './activity';
+import { createActivityFolder, hasAgentIdentity, rotuloDeComando, matchAgentSubagent, projectSubagentActivity, subagentEnded } from './activity';
 import type { ChatEvent, SubagentRun } from './types';
 
 let seq = 0;
@@ -365,14 +365,36 @@ describe('activity — plano do Codex', () => {
 });
 
 describe('subagentEnded', () => {
-  // Agente interrompido não manda aviso ao pai: só o servidor, lendo o arquivo dele, sabe que acabou.
-  it('o servidor dando o agente como interrompido tira ele de rodando; finished, rodando ou sem estado, não', () => {
+  it('encerra para failed, finished (fora de waiting) e flag finished; running, null ou waiting ficam vivos', () => {
     const base = { agentId: 'a1' } as SubagentRun;
     expect(subagentEnded({ ...base, state: 'failed' })).toBe(true);
-    // O plugin grava finished no aviso "is waiting on its own background work": o agente segue vivo.
-    expect(subagentEnded({ ...base, state: 'finished' })).toBe(false);
+    expect(subagentEnded({ ...base, state: 'failed' }, true)).toBe(true);
+    expect(subagentEnded({ ...base, state: 'finished' })).toBe(true);
+    expect(subagentEnded({ ...base, state: 'finished' }, false)).toBe(true);
+    // Plugin antigo grava finished no aviso "is waiting on its own background work": com waiting ativo segue vivo.
+    expect(subagentEnded({ ...base, state: 'finished' }, true)).toBe(false);
+    // Sem identidade explícita, finished casado só pelo prompt pode ser de execução anterior.
+    expect(subagentEnded({ ...base, state: 'finished' }, false, false)).toBe(false);
+    expect(subagentEnded({ ...base, state: null, finished: true }, false, false)).toBe(false);
+    expect(hasAgentIdentity({ id: 't1' })).toBe(false);
+    expect(hasAgentIdentity({ id: 't1', agentId: 'a1' })).toBe(true);
+    expect(hasAgentIdentity({ id: 't1' }, new Map([['t1', 'a1']]))).toBe(true);
+    expect(subagentEnded({ ...base, state: null, finished: true })).toBe(true);
     expect(subagentEnded({ ...base, state: 'running' })).toBe(false);
     expect(subagentEnded({ ...base, state: null })).toBe(false);
     expect(subagentEnded(undefined)).toBe(false);
+  });
+
+  it('notice interrupted ou turn_aborted fecha agente de primeiro plano sem tool_result', () => {
+    const folder = createActivityFolder();
+    folder.push({ kind: 'tool_use', id: 'u1', tool_use_id: 'tu1', tool_name: 'Agent', tool_input: { description: 'explorar' } });
+    expect(folder.snapshot().runningAgents).toBe(1);
+    folder.push({ kind: 'notice', id: 'n1', text: 'interrupted' });
+    expect(folder.snapshot().runningAgents).toBe(0);
+
+    const folder2 = createActivityFolder();
+    folder2.push({ kind: 'tool_use', id: 'u2', tool_use_id: 'tu2', tool_name: 'Agent', tool_input: { description: 'revisar' } });
+    folder2.push({ kind: 'notice', id: 'n2', text: 'turn_aborted' });
+    expect(folder2.snapshot().runningAgents).toBe(0);
   });
 });
