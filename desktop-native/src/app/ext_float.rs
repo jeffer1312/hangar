@@ -128,7 +128,7 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Botão com `session`: abre a sessão da máquina que publicou pelo caminho do clique na linha; a janela fica.
+    /// Botão com `session`: abre a sessão da máquina que publicou pelo caminho do clique na linha, por cima de qualquer página; a janela fica.
     fn ext_float_open_session(&mut self, key: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let target = super::sidebar::Target::new(key, name);
         if self.target_session(&target).is_none() {
@@ -137,6 +137,7 @@ impl Hangar {
             return;
         }
         self.ext_float_ui.error = None;
+        self.close_pages(window, cx);
         self.open_target(&target, window, cx);
     }
 
