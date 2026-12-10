@@ -131,7 +131,15 @@ fn approx_event_bytes(e: &ChatEvent) -> usize {
         + e.text.as_deref().map_or(0, str::len)
         + e.result.as_deref().map_or(0, str::len)
         + e.tool_name.as_deref().map_or(0, str::len)
-        + e.tool_use_id.as_deref().map_or(0, str::len);
+        + e.tool_use_id.as_deref().map_or(0, str::len)
+        + e.hook_error.as_deref().map_or(0, str::len)
+        + e.bg_agent_id.as_deref().map_or(0, str::len);
+    if let Some(handoff) = &e.handoff {
+        total += [&handoff.from_provider, &handoff.from_model, &handoff.to_provider, &handoff.to_model, &handoff.to_effort]
+            .into_iter()
+            .map(|field| field.as_deref().map_or(0, str::len))
+            .sum::<usize>();
+    }
     if let Some(input) = &e.tool_input {
         total += approx_map_bytes(input);
     }
@@ -139,6 +147,12 @@ fn approx_event_bytes(e: &ChatEvent) -> usize {
         total += patch.iter().map(|h| {
             std::mem::size_of_val(h) + h.lines.iter().map(|l| 24 + l.len()).sum::<usize>()
         }).sum::<usize>();
+    }
+    if let Some(blocks) = &e.commit_blocks {
+        total += blocks.iter().map(|b| 24 + b.len()).sum::<usize>();
+    }
+    for map in [&e.notice_meta, &e.skill, &e.orq].into_iter().flatten() {
+        total += approx_map_bytes(map);
     }
     total
 }
@@ -288,9 +302,12 @@ impl SessionCache {
         }
         let now = Instant::now();
         self.prefetch.retain(|_, p| now.saturating_duration_since(p.fetched_at) <= PREFETCH_TTL);
-        self.prefetch.remove(&key);
         let approx_bytes = history.events.as_ref().map_or(0, |events| events.iter().map(approx_event_bytes).sum());
-        if approx_bytes > PREFETCH_MAX_BYTES { return; }
+        if approx_bytes > PREFETCH_MAX_BYTES {
+            api::open_trace(|| format!("prefetch skipped bytes={approx_bytes}"));
+            return;
+        }
+        self.prefetch.remove(&key);
         let mut total: usize = self.prefetch.values().map(|p| p.approx_bytes).sum();
         while self.prefetch.len() >= MAX_PREFETCH || total + approx_bytes > PREFETCH_MAX_BYTES {
             let Some(oldest) = self.prefetch.iter().min_by_key(|(_, p)| p.fetched_at).map(|(k, _)| k.clone()) else { break };
