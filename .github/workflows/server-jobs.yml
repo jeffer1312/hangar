@@ -143,8 +143,11 @@ jobs:
       # --no-fail-fast: sem ele o cargo para no primeiro executável que falha e esconde os outros.
       # Prazo no passo, não só no job: estouro de passo é falha, e o `continue-on-error` do sistema experimental vale
       # para ela; job estourado sai cancelado e seguraria o portão.
+      # Em debug no Windows os futuros do servidor passam dos 2 MiB da thread de cada teste, um módulo depois do outro.
       - run: cargo test --locked --workspace --no-fail-fast
         timeout-minutes: 60
+        env:
+          RUST_MIN_STACK: ${{ runner.os == 'Windows' && '8388608' || '' }}
       - name: Estatísticas do sccache
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'
