@@ -67,7 +67,8 @@ export interface ConnectState {
   changePassword(oldPassword: string, newPassword: string): Promise<void>;
   /** Exclui a conta no serviço com a senha dela e sai da conta neste aparelho. */
   /** `deleted`: a conta saiu do serviço; `session_ended`: a sessão deste aparelho já tinha acabado e nada foi apagado. */
-  deleteAccount(password: string): Promise<'deleted' | 'session_ended'>;
+  /** `beforeLeave` roda antes de a conta sair do aparelho (a folha que pediu fecha antes da tela trocar). */
+  deleteAccount(password: string, beforeLeave?: () => Promise<void>): Promise<'deleted' | 'session_ended'>;
   refreshMachines(): Promise<void>;
   enter(machine: ConnectMachine): Promise<Server | null>;
   /** Pede entrada nas máquinas online ainda fora deste aparelho (só nas de `ids`, quando vem) e devolve as que entraram. */
@@ -564,7 +565,7 @@ export const useConnect = create<ConnectState>((set, get) => {
       try { await changeAccountPassword(account, oldPassword, newPassword); }
       catch (error) { throw new Error(failure(error, 'password')); }
     },
-    async deleteAccount(password) {
+    async deleteAccount(password, beforeLeave) {
       const { account } = get();
       if (!account) throw new Error(m.connect_session_ended());
       // Outra conta aberta durante o pedido fica: a limpeza é só da que pediu a exclusão.
@@ -573,12 +574,12 @@ export const useConnect = create<ConnectState>((set, get) => {
       catch (error) {
         // 401 sem o motivo de senha errada é a sessão deste aparelho que já acabou: sai como nos outros 401.
         if (statusOf(error) === 401 && (error as { code?: string }).code !== 'connect_wrong_password') {
-          if (same()) await dropAccount(m.connect_session_ended());
+          if (same()) { await beforeLeave?.(); await dropAccount(m.connect_session_ended()); }
           return 'session_ended';
         }
         throw new Error(failure(error, 'password'));
       }
-      if (same()) await dropAccount(m.connect_account_deleted());
+      if (same()) { await beforeLeave?.(); await dropAccount(m.connect_account_deleted()); }
       return 'deleted';
     },
     async refreshMachines() {

@@ -31,50 +31,7 @@ async fn attempt_with_context(
     .0
 }
 /// Resultado e o registro do que o CLI de fixture recebeu (argv, ambiente, prompt de sistema).
-/// Em debug no Windows a tentativa passa dos 2 MiB de pilha da thread do teste: roda numa thread de 8 MiB.
 async fn attempt_with_budget(
-    provider: &str,
-    oauth: bool,
-    model: Option<&str>,
-    generation: &str,
-    include: bool,
-    snapshot: Option<Value>,
-    locked: bool,
-    budget: Option<Duration>,
-    account_snapshot: Option<&str>,
-    catalog_deadline: bool,
-) -> (Value, Value) {
-    let (provider, model, generation, account_snapshot) = (
-        provider.to_owned(),
-        model.map(str::to_owned),
-        generation.to_owned(),
-        account_snapshot.map(str::to_owned),
-    );
-    let worker = std::thread::Builder::new()
-        .stack_size(8 << 20)
-        .spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-            rt.block_on(attempt_on_big_stack(
-                &provider,
-                oauth,
-                model.as_deref(),
-                &generation,
-                include,
-                snapshot,
-                locked,
-                budget,
-                account_snapshot.as_deref(),
-                catalog_deadline,
-            ))
-        })
-        .unwrap();
-    tokio::task::spawn_blocking(move || worker.join())
-        .await
-        .unwrap()
-        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-}
-
-async fn attempt_on_big_stack(
     provider: &str,
     oauth: bool,
     model: Option<&str>,

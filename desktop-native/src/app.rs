@@ -6455,10 +6455,9 @@ impl Hangar {
         for (index, body) in rewritten {
             let id = &ids[index - from];
             let Some(cached) = self.rich.get_mut(id) else { continue };
-            let added = if id == PREVIEW { body.strip_prefix(&cached.source).map(str::to_owned) } else { None };
             cached.source = body.clone();
-            if let Some(added) = added {
-                cached.view.update(cx, |view, cx| view.push_str(&added, cx));
+            if id == PREVIEW {
+                cached.view.update(cx, |view, cx| view.set_streaming_text(&body, cx));
             } else {
                 cached.view.update(cx, |view, cx| view.set_text(&body, cx));
             }
@@ -6494,14 +6493,12 @@ impl Hangar {
         let body = self.preview_cache.source(&self.visible_preview);
         let Some(cached) = self.rich.get(PREVIEW) else { return true };
         if cached.source == body { return true; }
-        let added = body.strip_prefix(&cached.source).map(str::to_owned);
         self.follow_content_changed(cx);
         let Some(cached) = self.rich.get_mut(PREVIEW) else { return true };
         cached.source = body.clone();
-        match added {
-            Some(added) => cached.view.update(cx, |view, cx| view.push_str(&added, cx)),
-            None => cached.view.update(cx, |view, cx| view.set_text(&body, cx)),
-        }
+        // `set_streaming_text` preserva o prefixo estável mesmo quando `close_hanging` ou
+        // citações reescrevem a cauda do último bloco.
+        cached.view.update(cx, |view, cx| view.set_streaming_text(&body, cx));
         self.list_state.remeasure_items(index..index + 1);
         true
     }
@@ -10901,14 +10898,16 @@ struct PreviewSource {
     output: String,
     fence: composer::CitationFence,
     safe: SafeState,
+    mend_tail: crate::mend::TailScanState,
 }
 
 impl PreviewSource {
     fn source(&mut self, preview: &Preview) -> String {
         if !preview.md { return preview_source(preview); }
-        let plain = interaction::plan_display(&preview.text);
-        let mended = crate::mend::close_hanging(&plain);
+        let plain = interaction::plan_display_cow(&preview.text);
         // Texto que não continua o guardado (outra resposta, marcação refeita mais atrás): começa de novo.
+        if !plain.starts_with(&self.stable) { *self = Self::default(); }
+        let mended = crate::mend::close_hanging_from(&plain, self.stable.len(), self.mend_tail);
         if !mended.starts_with(&self.stable) { *self = Self::default(); }
         let kept = self.stable.len();
         // O `close_hanging` só mexe no fim: linha inteira que ele deixou como chegou não muda mais.
@@ -10921,6 +10920,7 @@ impl PreviewSource {
             // A emenda com o resto só vale em fim de linha, também depois das citações.
             if cited.ends_with('\n') {
                 self.output.push_str(&safe_markdown_resumed(&cited, &mut source_map::Edits::default(), &mut self.safe));
+                self.mend_tail.advance(&mended[kept..end], kept);
                 self.stable.push_str(&mended[kept..end]);
                 self.fence = fence;
             }

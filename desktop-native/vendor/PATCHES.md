@@ -116,3 +116,4 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 | Ajuste | Onde | Por quê |
 |---|---|---|
 | Chave canônica por linguagem e cache LRU (teto 8) no `HIGHLIGHTERS` | gpui-component `text/mod.rs` | aliases (`rs`/`rust`, `ts`/`typescript`, `sh`/`bash`) duplicavam parsers tree-sitter e o cache crescia sem limite |
+| Parsing incremental por bloco estável (`set_streaming_text`) e cache LRU de highlights por bloco de código | gpui-base `text/streaming.rs`, `text/state.rs`, `text/node.rs`, `text/markdown_ext.rs`, `text/text_view.rs`, `text/mod.rs` | fechamentos provisórios (`close_hanging`) e citações alteravam a cauda da prévia e forçavam re-parse completo `O(N^2)` e re-highlight de todos os blocos anteriores durante o streaming |

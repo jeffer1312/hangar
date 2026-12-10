@@ -259,10 +259,21 @@ pub fn proposed_plan(text: &str) -> Option<String> {
 
 /// Porta de `planDisplayText` (core): as marcas do protocolo não aparecem.
 pub fn plan_display(text: &str) -> String {
-    let mut text = text.to_owned();
-    if let Some((start, end)) = memory_citation(&text) { text.replace_range(start..end, ""); }
-    for (start, end, _) in plan_markers(&text).into_iter().rev() { text.replace_range(start..end, ""); }
-    text
+    plan_display_cow(text).into_owned()
+}
+
+/// Versão sem alocação de [`plan_display`] quando não há marcadores de plano ou citação de memória.
+pub fn plan_display_cow(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("<oai-mem-citation>")
+        && !text.contains("<proposed_plan>")
+        && !text.contains("</proposed_plan>")
+    {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut owned = text.to_owned();
+    if let Some((start, end)) = memory_citation(&owned) { owned.replace_range(start..end, ""); }
+    for (start, end, _) in plan_markers(&owned).into_iter().rev() { owned.replace_range(start..end, ""); }
+    std::borrow::Cow::Owned(owned)
 }
 
 fn memory_citation(text: &str) -> Option<(usize, usize)> {
