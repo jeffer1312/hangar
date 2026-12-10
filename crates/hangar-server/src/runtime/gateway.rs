@@ -2327,12 +2327,12 @@ impl RuntimeRegistry {
     async fn open_attempt_with_prepared(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,prepared:Option<ClaudeLaunchPrep>) -> Result<Value,RuntimeError> {
         self.cancel_lifecycle_name(&target.name).await;
         let barrier=self.barrier(&target.key).await;barrier.cancel();let _guard=barrier.lock().await;
-        self.open_headless_locked_with_prepared(target,managed,spawn,true,prepared).await
+        Box::pin(self.open_headless_locked_with_prepared(target,managed,spawn,true,prepared)).await
     }
     /// `adopt_unreachable`: o cano gravado é um vivo de antes, e se ele não atender o ator nasce religando. Quem
     /// acabou de subir o cano passa `false`: a falha volta para ele desfazer a subida.
     async fn open_headless_locked(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,adopt_unreachable:bool)->Result<Value,RuntimeError> {
-        self.open_headless_locked_with_prepared(target,managed,spawn,adopt_unreachable,None).await
+        Box::pin(self.open_headless_locked_with_prepared(target,managed,spawn,adopt_unreachable,None)).await
     }
     async fn open_headless_locked_with_prepared(&self,mut target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,adopt_unreachable:bool,prepared:Option<ClaudeLaunchPrep>)->Result<Value,RuntimeError> {
         let launch=managed.as_ref().filter(|_|spawn);
@@ -2368,7 +2368,8 @@ impl RuntimeRegistry {
         let attach_managed_pool = target.provider == "codex" && launch.is_none() && shared_recorded;
         let (launched_cano, connection, fresh): (Result<Option<process::Cano>,RuntimeError>, Option<super::actor::RuntimeConnection>, bool) = if let Some(sidecar_dir) = launch.filter(|_| use_codex_pool) {
             let known_threads = super::codex_pool::known_threads_from_meta(&metadata);
-            match acquire_codex_pool(&self.policy,&self.codex_pool,&mut target,sidecar_dir,&known_threads,false,true).await {
+            // Na heap: o pool, a subida do cano e a captura do Claude juntos estouram a pilha do worker no build de debug.
+            match Box::pin(acquire_codex_pool(&self.policy,&self.codex_pool,&mut target,sidecar_dir,&known_threads,false,true)).await {
                 Ok(outcome) => (Ok(None), Some(super::actor::RuntimeConnection::PooledCodex(outcome.connection)), outcome.fresh_thread),
                 Err(error) => {
                     if let Err(stop) = queue.shutdown().await {
@@ -2393,7 +2394,7 @@ impl RuntimeRegistry {
                     .ok()
                     .flatten()
             };
-            match self.codex_pool.attach_existing(&target.metadata["cano"], &target.binding, &dir, &known_threads, fallback_key).await {
+            match Box::pin(self.codex_pool.attach_existing(&target.metadata["cano"], &target.binding, &dir, &known_threads, fallback_key)).await {
                 Ok(outcome) => (Ok(None), Some(super::actor::RuntimeConnection::PooledCodex(outcome.connection)), outcome.fresh_thread),
                 Err(error) => {
                     if let Err(stop) = queue.shutdown().await {
@@ -2417,7 +2418,7 @@ impl RuntimeRegistry {
             }
             // Depois da fila: o `session.patch_meta` do Python lê o estado dela.
             let launched = match &launch {
-                Some(sidecar_dir)=>launch_if_needed_with_prep(&self.policy,&mut target,sidecar_dir,prepared).await,
+                Some(sidecar_dir)=>Box::pin(launch_if_needed_with_prep(&self.policy,&mut target,sidecar_dir,prepared)).await,
                 None=>Ok(None),
             };
             let (launched_cano, connection) = match launched {
