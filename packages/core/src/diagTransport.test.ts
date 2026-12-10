@@ -107,6 +107,23 @@ it('envio em voo não duplica nem apaga eventos que chegaram depois', async () =
   expect(JSON.parse(fetchMock.mock.calls[1][1]!.body as string)).toEqual({ eventos: [{ evento: 'segundo' }] });
 });
 
+it('pedido de envio durante um envio em voo roda outra passagem ao fim dele, sem esperar o reenvio', async () => {
+  let concluir!: (r: Response) => void;
+  const fetchMock = vi.spyOn(globalThis, 'fetch')
+    .mockImplementationOnce(() => new Promise((resolve) => { concluir = resolve; }))
+    .mockImplementation(aceitar);
+  const diario = criarTransporteDiag(() => 'token');
+  diario.registrar('https://a.test', { evento: 'primeiro' });
+  const primeiro = diario.enviar();
+  diario.registrar('https://a.test', { evento: 'segundo' });
+  void diario.enviar();
+  concluir(new Response('{"gravadas":1}'));
+  await primeiro;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(fetchMock.mock.calls[1][1]!.body as string)).toEqual({ eventos: [{ evento: 'segundo' }] });
+});
+
 it('limita a retenção e retenta automaticamente depois da falha', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch')
     .mockRejectedValueOnce(new Error('offline')).mockImplementation(aceitar);
