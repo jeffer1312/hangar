@@ -18,31 +18,40 @@ pub fn sync_skills(env: &AccountEnvironment, repo: &Path) -> Value {
 static OPTIONAL_SKILLS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static OPTIONAL_SKILLS_ASYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// Limite de contas Codex reconciliadas em paralelo na subida.
+const MAX_CODEX_HOOK_WORKERS: usize = 4;
+
 /// Alinha `~/.claude/skills/`, os agentes das skills e as pontes dos harnesses (Pi, Kimi, Antigravity)
 /// com as opções ligadas nesta máquina (WhatsApp instalado, orquestração ativa).
 pub fn sync_optional_skills_for_env(env: &AccountEnvironment, repo: &Path) {
     let _guard = OPTIONAL_SKILLS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Err(error) = hangar_optional_skills::sync_claude_skills(&env.home, repo) {
-        tracing::warn!(code = "optional_skills_claude_failed", error = &error as &dyn std::error::Error, "skills do Claude não sincronizadas");
-    }
-    let invocation = hangar_registration::Invocation {
-        home: env.home.clone(),
-        root: Some(repo.to_path_buf()),
-        ..Default::default()
-    };
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    if hangar_registration::agents_install::sync(&invocation, &mut out, &mut err) != 0 {
-        tracing::warn!(
-            code = "optional_skills_agents_failed",
-            stderr = %String::from_utf8_lossy(&err).trim(),
-            "agentes das skills não sincronizados",
-        );
-    }
-    let report = skills::rebuild_report(env, repo, false);
-    if !report.errors.is_empty() {
-        tracing::warn!(code = "optional_skills_bridge_failed", errors = ?report.errors, "ponte de skills não sincronizada");
-    }
+    std::thread::scope(|scope| {
+        // `agents_install` toca apenas `~/.claude/agents/` e `~/.codex*/agents/`, disjuntos das skills e pontes.
+        scope.spawn(|| {
+            let invocation = hangar_registration::Invocation {
+                home: env.home.clone(),
+                root: Some(repo.to_path_buf()),
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            if hangar_registration::agents_install::sync(&invocation, &mut out, &mut err) != 0 {
+                tracing::warn!(
+                    code = "optional_skills_agents_failed",
+                    stderr = %String::from_utf8_lossy(&err).trim(),
+                    "agentes das skills não sincronizados",
+                );
+            }
+        });
+        // As pontes leem `~/.claude/skills/`, então a sincronização do Claude precisa concluir antes.
+        if let Err(error) = hangar_optional_skills::sync_claude_skills(&env.home, repo) {
+            tracing::warn!(code = "optional_skills_claude_failed", error = &error as &dyn std::error::Error, "skills do Claude não sincronizadas");
+        }
+        let report = skills::rebuild_report(env, repo, false);
+        if !report.errors.is_empty() {
+            tracing::warn!(code = "optional_skills_bridge_failed", errors = ?report.errors, "ponte de skills não sincronizada");
+        }
+    });
 }
 
 /// Atualiza skills/agentes locais em ordem (sem corrida entre alternâncias rápidas) e agenda
@@ -62,46 +71,103 @@ pub fn sync_optional_skills_async(state: &crate::routes::AppState) {
     });
 }
 
+/// Executa `work` sobre `items` em paralelo com concorrência limitada a `limit`.
+fn run_bounded<T, F>(items: &[T], limit: usize, work: F)
+where
+    T: Sync,
+    F: Fn(&T) + Sync,
+{
+    let workers = limit.max(1).min(items.len());
+    if workers <= 1 {
+        for item in items {
+            work(item);
+        }
+        return;
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(item) = items.get(index) else { break };
+                    work(item);
+                }
+            });
+        }
+    });
+}
+
 /// A cada subida: versão nova de plugin muda o caminho do cache, e checkout ou pacote trocado muda o comando dos hooks.
+/// Provedores independentes rodam em paralelo porque tocam arquivos disjuntos; tarefas sobre o mesmo arquivo
+/// (hooks + statusline do Claude; hooks + purga do Kimi) permanecem em série no mesmo trabalhador.
 pub fn sync_startup(service: &AccountService) {
     let Some(repo) = crate::install_root::root(&service.env.home) else {
         tracing::warn!(code = "harness_startup_no_root", "raiz da instalação não encontrada; hooks e skills não conferidos na subida");
         return;
     };
-    sync_optional_skills_for_env(&service.env, &repo);
-    // Os do pós-aplicar da configuração compartilhada, menos a instalação da trava do tmux, que não é
-    // da subida (a que já existe é consertada pelo próprio `reconcile`).
-    let names: Vec<&str> = crate::config_sync::after::HOOKS
-        .iter()
-        .copied()
-        .filter(|name| *name != "ensure_guard_hooks_installed")
-        .collect();
-    if let Err(errors) = hooks::sync_installers(service, &repo, &names) {
-        tracing::warn!(code = "harness_startup_hooks_failed", ?errors, "hooks do Claude não conferidos na subida");
-    }
-    for home in codex_homes(service) {
-        if let Err(error) = codex_hooks::sync(&home, &service.env.home, cfg!(windows)) {
-            tracing::warn!(code = "harness_startup_codex_hooks_failed", %error, "hooks do Codex não conferidos na subida");
+    // Aquece e renova `~/.hangar/bin/hangar-hooks` uma vez antes das threads para evitar disputa de escrita/leitura.
+    let _ = crate::codex_setup::hook_command::hook_server(&service.env.home);
+    let homes = codex_homes(service);
+    std::thread::scope(|scope| {
+        // Kimi edita `.kimi-code/config.toml` antes de `rebuild_report` lê-lo em `bridge_configured`, evitando disputa no Windows.
+        scope.spawn(|| {
+            // As entradas antigas do Kimi (uma por raiz de venv) viram uma por evento já na subida; o que
+            // não havia continua sendo do `harness-setup`.
+            if let Err(error) = kimi_hooks::repair(&service.env) {
+                tracing::warn!(code = "harness_startup_kimi_hooks_failed", %error, "hooks do Kimi não conferidos na subida");
+            }
+            // Versões antigas levavam os motores ao Kimi; o login dele recusa a configuração com eles.
+            match crate::engines::mirrors::purge_kimi(&service.env) {
+                Ok(names) if !names.is_empty() => tracing::info!(?names, "motores tirados do config do Kimi"),
+                Ok(_) => {}
+                Err(error) => tracing::warn!(code = "harness_startup_kimi_engines_failed", %error, "motores antigos do Kimi não conferidos na subida"),
+            }
+            persona::sync_kimi(&service.env.home, &files::directory(&service.env, "kimi"));
+            sync_optional_skills_for_env(&service.env, &repo);
+        });
+        // Hooks e statusline do Claude escrevem no mesmo `settings.json`: precisam rodar em série entre si.
+        scope.spawn(|| {
+            // Os do pós-aplicar da configuração compartilhada, menos a instalação da trava do tmux, que não é
+            // da subida (a que já existe é consertada pelo próprio `reconcile`).
+            let names: Vec<&str> = crate::config_sync::after::HOOKS
+                .iter()
+                .copied()
+                .filter(|name| *name != "ensure_guard_hooks_installed")
+                .collect();
+            if let Err(errors) = hooks::sync_installers(service, &repo, &names) {
+                tracing::warn!(code = "harness_startup_hooks_failed", ?errors, "hooks do Claude não conferidos na subida");
+            }
+            claude_statusline::reconcile(&service.env);
+        });
+        // Cada conta Codex grava apenas o próprio `hooks.json`.
+        scope.spawn(|| {
+            run_bounded(&homes, MAX_CODEX_HOOK_WORKERS, |home| {
+                if let Err(error) = codex_hooks::sync(home, &service.env.home, cfg!(windows)) {
+                    tracing::warn!(code = "harness_startup_codex_hooks_failed", %error, "hooks do Codex não conferidos na subida");
+                }
+            });
+        });
+        // Hooks e regras do Antigravity são I/O puro; a sonda de versão do `statusLine` roda fora da barreira da subida.
+        // O hook do Antigravity é o que liga o pane à conversa: sem ele a sessão com terminal não acha o transcript.
+        if let Err(error) = agy_hooks::sync_hooks_only(&service.env.home) {
+            tracing::warn!(code = "harness_startup_agy_hooks_failed", %error, "hooks do Antigravity não conferidos na subida");
         }
+        persona::sync_agy(&service.env.home);
+    });
+}
+
+/// Concilia o `statusLine` do Antigravity fora do caminho crítico da subida: envolve lançar `agy --version`.
+pub fn sync_agy_statusline(env: &AccountEnvironment) {
+    if let Err(error) = agy_hooks::sync_status_line(env) {
+        let settings = hangar_antigravity::Account::default().settings_path(&env.home);
+        tracing::warn!(
+            code = "agy_statusline_not_written",
+            file = %settings.display(),
+            %error,
+            "statusline do Antigravity não gravada; a cota da conta não atualiza",
+        );
     }
-    // As entradas antigas do Kimi (uma por raiz de venv) viram uma por evento já na subida; o que
-    // não havia continua sendo do `harness-setup`.
-    if let Err(error) = kimi_hooks::repair(&service.env) {
-        tracing::warn!(code = "harness_startup_kimi_hooks_failed", %error, "hooks do Kimi não conferidos na subida");
-    }
-    persona::sync_kimi(&service.env.home, &files::directory(&service.env, "kimi"));
-    // Versões antigas levavam os motores ao Kimi; o login dele recusa a configuração com eles.
-    match crate::engines::mirrors::purge_kimi(&service.env) {
-        Ok(names) if !names.is_empty() => tracing::info!(?names, "motores tirados do config do Kimi"),
-        Ok(_) => {}
-        Err(error) => tracing::warn!(code = "harness_startup_kimi_engines_failed", %error, "motores antigos do Kimi não conferidos na subida"),
-    }
-    // O hook do Antigravity é o que liga o pane à conversa: sem ele a sessão com terminal não acha o transcript.
-    if let Err(error) = agy_hooks::sync(&service.env.home, agy_hooks::installed_version(&service.env)) {
-        tracing::warn!(code = "harness_startup_agy_hooks_failed", %error, "hooks do Antigravity não conferidos na subida");
-    }
-    persona::sync_agy(&service.env.home);
-    claude_statusline::reconcile(&service.env);
 }
 
 pub fn sync_hooks(service: &AccountService, repo: &Path) -> Value {
@@ -151,3 +217,131 @@ mod repair;
 pub mod installer;
 pub mod http;
 pub mod routing;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Barrier;
+
+    #[test]
+    fn run_bounded_executes_in_parallel_without_exceeding_limit() {
+        let items: Vec<usize> = (0..6).collect();
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
+        let completed = AtomicUsize::new(0);
+        let barrier = Barrier::new(2);
+        let reached = AtomicUsize::new(0);
+
+        run_bounded(&items, 2, |_| {
+            let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+            max_active.fetch_max(now, Ordering::SeqCst);
+            // Os dois primeiros itens se encontram na barreira, provando execução paralela real.
+            if reached.fetch_add(1, Ordering::SeqCst) < 2 {
+                barrier.wait();
+            }
+            active.fetch_sub(1, Ordering::SeqCst);
+            completed.fetch_add(1, Ordering::SeqCst);
+        });
+
+        assert_eq!(completed.load(Ordering::SeqCst), 6);
+        assert_eq!(max_active.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn run_bounded_handles_empty_single_and_zero_limit() {
+        let count = AtomicUsize::new(0);
+        run_bounded::<usize, _>(&[], 4, |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+
+        run_bounded(&[10], 4, |item| {
+            count.fetch_add(*item, Ordering::SeqCst);
+        });
+        assert_eq!(count.load(Ordering::SeqCst), 10);
+
+        run_bounded(&[1, 2, 3], 0, |item| {
+            count.fetch_add(*item, Ordering::SeqCst);
+        });
+        assert_eq!(count.load(Ordering::SeqCst), 16);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_startup_updates_all_providers_without_running_agy_version_probe() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let version = home.join(".hangar/versions/1.0.0");
+        std::fs::create_dir_all(version.join("skills/demo")).unwrap();
+        std::fs::write(version.join("skills/demo/SKILL.md"), "demo").unwrap();
+        std::os::unix::fs::symlink(&version, home.join(".hangar/current")).unwrap();
+        let launcher = home.join(".hangar/bin/hangar-launcher");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        std::fs::copy(std::env::current_exe().unwrap(), &launcher).unwrap();
+
+        // Claude com barra antiga do Hangar (ambos hooks e statusline escrevem no mesmo settings.json).
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            r#"{"statusLine":{"type":"command","command":"'/usr/bin/node' '/h/.hangar/current/scripts/omniroute-statusline.js'"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            home.join(".claude/CLAUDE.md"),
+            "<!-- claude-pocket:sessoes-irmas:start -->\nbloco\n<!-- claude-pocket:sessoes-irmas:end -->\n",
+        )
+        .unwrap();
+
+        // Codex padrão + conta adicional preparada.
+        std::fs::create_dir_all(home.join(".codex")).unwrap();
+        let extra_codex = home.join(".codex-extra");
+        std::fs::create_dir_all(&extra_codex).unwrap();
+        std::fs::write(extra_codex.join(".hangar-codex-conta"), r#"{"version":1,"id":"extra"}"#).unwrap();
+        std::fs::write(extra_codex.join(crate::accounts::preparation::PREPARED_MARKER), "{}").unwrap();
+        std::fs::write(extra_codex.join("config.toml"), "").unwrap();
+
+        // Kimi com hook aposentado + bloco legado de motor (ambos editam o mesmo config.toml).
+        let kimi = home.join(".kimi-code");
+        std::fs::create_dir_all(&kimi).unwrap();
+        std::fs::write(
+            kimi.join("config.toml"),
+            "# >>> hangar: provedor astra (app/agentes_sync) — gerado, não editar à mão\n[providers.astra]\ntype = \"openai_legacy\"\n# <<< hangar: fim do provedor astra\n\n[[hooks]]\nevent = \"TurnStarted\"\ncommand = \"/old/hangar-server kimi-state-hook\"\n",
+        )
+        .unwrap();
+
+        // Antigravity usado + executável falso de `agy` que falharia se sondado em `sync_startup`.
+        std::fs::create_dir_all(home.join(".gemini/antigravity-cli")).unwrap();
+        let bin = home.join("fake-bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let marker = home.join("agy-probed");
+        crate::write_test_executable(
+            &bin.join("agy"),
+            format!("#!/bin/sh\necho probed > \"{}\"\necho \"1.6.0\"\n", marker.display()),
+        );
+
+        let env = AccountEnvironment::from_pairs([
+            ("HOME", home.to_string_lossy().into_owned()),
+            ("PATH", bin.to_string_lossy().into_owned()),
+        ]);
+        let service = AccountService::new(env);
+        sync_startup(&service);
+
+        let claude: Value = serde_json::from_str(&std::fs::read_to_string(home.join(".claude/settings.json")).unwrap()).unwrap();
+        assert!(claude["hooks"]["Stop"].is_array(), "hooks do Claude gravados");
+        assert!(
+            claude["statusLine"]["command"].as_str().is_some_and(|c| c.contains("claude-statusline")),
+            "statusline do Claude reconciliada sem conflito com hooks: {claude}",
+        );
+        assert!(home.join(".codex/hooks.json").is_file(), "hooks da conta Codex padrão gravados");
+        assert!(extra_codex.join("hooks.json").is_file(), "hooks da conta Codex adicional gravados");
+        let kimi_cfg = std::fs::read_to_string(kimi.join("config.toml")).unwrap();
+        assert!(!kimi_cfg.contains("TurnStarted"), "hook aposentado do Kimi removido: {kimi_cfg}");
+        assert!(!kimi_cfg.contains("provedor astra"), "motor legado do Kimi purgado: {kimi_cfg}");
+        assert!(kimi.join("AGENTS.md").is_symlink(), "persona do Kimi ligada");
+        assert!(home.join(".gemini/config/hooks.json").is_file(), "hooks do Antigravity gravados");
+        assert!(home.join(".gemini/config/AGENTS.md").is_symlink(), "persona do Antigravity ligada");
+        assert!(home.join(".gemini/config/rules/hangar.md").is_file(), "regra do Antigravity gravada");
+        assert!(!marker.exists(), "sync_startup não deve rodar a sonda externa agy --version");
+    }
+}

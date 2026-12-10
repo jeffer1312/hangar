@@ -486,6 +486,8 @@ impl Api {
     /// O endereço salvo, mesmo quando os pedidos vão pela rede local (`route`).
     pub fn identity(&self) -> String { self.base.as_str().to_owned() }
 
+    pub(crate) fn identity_str(&self) -> &str { self.base.as_str() }
+
     /// Mesmo endereço e mesmo token, sem expor o token a quem compara.
     pub fn same_credential(&self, other: &Api) -> bool { self.base == other.base && self.token == other.token }
 

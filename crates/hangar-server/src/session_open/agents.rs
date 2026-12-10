@@ -187,13 +187,23 @@ pub fn agy_pretrust(home: &Path, env: &BTreeMap<String, String>, account: &Accou
     if let Err(error) = crate::harness_setup::agy_hooks::install(home, &hooks) {
         tracing::warn!(file = %hooks.display(), %error, "hook do Antigravity não gravado; a sessão abre sem ligar a conversa");
     }
-    let mut accounts_env = crate::accounts::environment::AccountEnvironment::from_map(env.clone());
-    accounts_env.home = home.to_owned();
-    let version = crate::harness_setup::agy_hooks::installed_version(&accounts_env);
-    if account.is_default() && let Err(error) = crate::harness_setup::agy_hooks::status_line(home, &account, version) {
-        tracing::warn!(file = %path.display(), %error, "statusline do Antigravity não gravada; a cota da conta não atualiza");
+    if account.is_default() {
+        let mut accounts_env = crate::accounts::environment::AccountEnvironment::from_map(env.clone());
+        accounts_env.home = home.to_owned();
+        let version = crate::harness_setup::agy_hooks::installed_version(&accounts_env);
+        if let Err(error) = crate::harness_setup::agy_hooks::status_line(home, &account, version) {
+            tracing::warn!(file = %path.display(), %error, "statusline do Antigravity não gravada; a cota da conta não atualiza");
+        }
     }
     crate::harness_setup::persona::sync_agy(home);
+}
+
+/// Versão não bloqueante para caminhos assíncronos (evita prender o executor no `agy --version`).
+pub async fn agy_pretrust_async(home: &Path, env: &BTreeMap<String, String>, account: &Account, cwd: &str) {
+    let (home, env, account, cwd) = (home.to_owned(), env.clone(), account.clone(), cwd.to_owned());
+    if let Err(error) = tokio::task::spawn_blocking(move || agy_pretrust(&home, &env, &account, &cwd)).await {
+        tracing::warn!(%error, "pré-confiar a pasta no Antigravity foi interrompido");
+    }
 }
 
 /// `kimi_sessions.pretrust_cwd`: sem o `workspace-trust` a TUI nasce presa no "Trust this folder?".

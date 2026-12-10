@@ -191,6 +191,8 @@ impl Project {
 pub(super) struct ProjectShortcuts {
     pub(super) owner: Option<SessionKey>,
     pub(super) list: super::device::Remote<Project>,
+    /// Tarefa em voo de `GET project-shortcuts`: abortada na troca rápida de sessão ou ao desconectar.
+    task: Option<JoinHandle<()>>,
     /// Número da gravação em voo: outra só sai quando ela volta.
     pub(super) saving: Option<u64>,
     pub(super) save_seq: u64,
@@ -198,7 +200,12 @@ pub(super) struct ProjectShortcuts {
 }
 
 impl ProjectShortcuts {
+    pub(super) fn abort(&mut self) {
+        if let Some(task) = self.task.take() { task.abort(); }
+    }
+
     fn reset(&mut self) {
+        self.abort();
         self.list.reset();
         (self.owner, self.saving, self.save_error) = (None, None, None);
     }
@@ -207,6 +214,10 @@ impl ProjectShortcuts {
     pub(super) fn of(&self, key: Option<&SessionKey>) -> Option<&Project> {
         self.list.ok().filter(|_| key.is_some() && self.owner.as_ref() == key)
     }
+}
+
+impl Drop for ProjectShortcuts {
+    fn drop(&mut self) { self.abort(); }
 }
 
 pub(super) struct Side {
@@ -256,6 +267,8 @@ pub(super) struct Side {
     pub(super) shortcut_recheck: HashMap<String, std::time::Instant>,
     /// Há um run vivo no projeto desta sessão (botão Rodar aceso).
     pub(super) run: Option<(SessionKey, bool)>,
+    /// Tarefa em voo de `GET runners`: abortada na troca rápida de sessão ou ao desconectar.
+    pub(super) run_task: Option<JoinHandle<()>>,
     /// No Windows, um navegador por sessão (chave `servidor::sessão`), como o do Electron, para o hangar-preview
     /// dirigir o da sessão certa. Nos outros sistemas a chave é uma só: no Linux um segundo motor não nasce no processo.
     pub(super) browsers: HashMap<String, Entity<super::browser::BrowserPanel>>,
@@ -278,9 +291,16 @@ impl Default for Side {
     fn default() -> Self {
         let saved = appearance::get();
         Self { open: true, menu: false, width: saved.side_width, browser_width: saved.side_browser_width, drag: None, shortcuts: None, project: ProjectShortcuts::default(), cost: None, cost_task: None, cost_gen: 0, orq: Default::default(),
-            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), detached_browsers: HashMap::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
+            files: None, beta_files_sig: None, beta_files_failed: None, beta_files_last: None, files_gen: 0, files_auto: false, files_partial: None, beta_dismissed: HashSet::new(), reloading: HashSet::new(), run_code_pending: HashSet::new(), stop_pending: HashSet::new(), git: None, run: None, run_task: None, browsers: HashMap::new(), remote_browsers: HashMap::new(), detached_browsers: HashMap::new(), browser_open: HashSet::new(), ports_open: HashSet::new(), tabs: HashMap::new(),
             #[cfg(target_os = "linux")] warm: None,
             shortcut_terms: HashMap::new(), shortcut_focus: HashMap::new(), shortcut_running: HashMap::new(), shortcut_recheck: HashMap::new() }
+    }
+}
+
+impl Drop for Side {
+    fn drop(&mut self) {
+        self.abort_session_tasks();
+        self.stop_cost();
     }
 }
 
@@ -300,7 +320,13 @@ impl Side {
         self.shortcut_recheck.clear();
     }
 
+    pub fn abort_session_tasks(&mut self) {
+        if let Some(task) = self.run_task.take() { task.abort(); }
+        self.project.abort();
+    }
+
     pub fn on_select(&mut self) {
+        self.abort_session_tasks();
         self.project.reset();
         self.files = None;
         self.beta_files_sig = None;
@@ -442,7 +468,7 @@ impl Hangar {
         self.side.open = !self.side.open;
         // Abre nas abas; o menu de ferramentas fica atrás do "+".
         self.side.menu = false;
-        if !self.side.open { self.side.stop_cost(); }
+        if !self.side.open { self.side.stop_cost(); } else { self.flush_deferred_side_loads(); }
         self.sync_activity(cx);
         cx.notify();
     }
@@ -551,12 +577,13 @@ impl Hangar {
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return; };
         let project = &mut self.side.project;
         if project.owner.as_ref() != Some(&key) { project.reset(); project.owner = Some(key.clone()); }
+        else { project.abort(); }
         let seq = project.list.start();
         let (connection, tx) = (self.connection, self.tx.clone());
-        self.runtime.spawn(async move {
+        project.task = Some(self.runtime.spawn(async move {
             let result = api.read(&key.name, &["project-shortcuts"], &[], 15).await;
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::ProjectShortcuts(seq), result) }).await;
-        });
+        }));
     }
 
     pub(super) fn prefill(&mut self, text: &str, protect: bool, window: &mut Window, cx: &mut Context<Self>) {

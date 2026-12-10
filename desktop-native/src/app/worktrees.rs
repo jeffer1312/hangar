@@ -651,8 +651,8 @@ impl Hangar {
         }
     }
 
-    /// Outra conexão: as worktrees eram do servidor anterior. Com a página aberta, relê do novo.
-    pub(super) fn worktrees_reconnected(&mut self, cx: &mut Context<Self>) {
+    /// Limpa o estado de worktrees da conexão anterior sem disparar rede ainda.
+    pub(super) fn reset_worktrees_connection(&mut self) {
         self.worktrees.cache.clear();
         self.worktrees.repos.reset();
         self.worktrees.machines.clear();
@@ -660,7 +660,13 @@ impl Hangar {
         self.worktrees.fetch.reset();
         self.worktrees.fetch_failed.clear();
         self.worktrees.open = None;
-        if self.worktrees.view.is_some() { self.load_worktrees(false, cx); }
+    }
+
+    /// Outra conexão: com a página aberta e ainda sem leitura iniciada nesta conexão, relê do servidor novo.
+    pub(super) fn worktrees_reconnected(&mut self, cx: &mut Context<Self>) {
+        if self.worktrees.view.is_some() && !self.worktrees.repos.loading && self.worktrees.machines.is_empty() {
+            self.load_worktrees(false, cx);
+        }
     }
 
     /// `then_fetch`: depois da primeira leitura, busca os remotos e relê, para "mesclada" valer contra a base atual.
