@@ -14,6 +14,14 @@ hangar-connect-client.workspace = true
 aes.workspace = true
 cfb-mode.workspace = true
 md-5.workspace = true
+# Transporte do túnel (`tunnel/transport.rs`): TLS verificado, WebSocket e yamux até o frps.
+bytes.workspace = true
+percent-encoding.workspace = true
+rustls.workspace = true
+rustls-platform-verifier.workspace = true
+tokio-rustls.workspace = true
+tokio-tungstenite.workspace = true
+tokio-yamux.workspace = true
 axum = { workspace = true }
 base64 = "=0.23.1"
 flate2 = { workspace = true }
@@ -38,6 +46,8 @@ zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
 # Relógio parado no teste do laço que relê a conta (`supervisor.rs`).
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# Certificado de teste do servidor TLS do túnel (`tunnel/transport.rs`); a versão que o lock já tem.
+rcgen = "=0.14.10"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -1894,6 +1894,7 @@ dependencies = [
  "aes 0.8.4",
  "axum",
  "base64 0.23.1",
+ "bytes",
  "cfb-mode",
  "flate2",
  "form_urlencoded",
@@ -1905,14 +1906,21 @@ dependencies = [
  "libc",
  "md-5",
  "memchr",
+ "percent-encoding",
+ "rcgen",
  "reqwest",
  "ring",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "subtle",
  "sysinfo",
  "tar",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "tokio-yamux",
  "tracing",
  "zip",
 ]
@@ -6484,6 +6492,20 @@ dependencies = [
  "libc",
  "pin-project-lite",
  "tokio",
+]
+
+[[package]]
+name = "tokio-yamux"
+version = "0.3.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "873dfce4673520264885b93f8a1e9a9a033f9912e0de866351ed9fae796baba7"
+dependencies = [
+ "bytes",
+ "futures",
+ "log",
+ "tokio",
+ "tokio-util",
+ "web-time",
 ]
 
 [[package]]
