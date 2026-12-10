@@ -101,11 +101,50 @@ impl Pki {
     }
 }
 
-/// Duas portas livres agora, distintas; o `frps` só aceita porta fixa no arquivo de configuração.
-async fn free_ports() -> (u16, u16) {
-    let first = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    let second = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-    (first.local_addr().unwrap().port(), second.local_addr().unwrap().port())
+/// Porta fixa do `frps`, presa a este caso enquanto ele vive.
+///
+/// O `frps` só aceita porta fixa e a abre depois que o teste a solta (e de novo no reinício). Na
+/// faixa efêmera, nesse intervalo um `connect` ou `bind(0)` de outro caso tomava a porta e o
+/// `frps` saía com "address already in use"; abaixo dela só quem pede a porta pelo número a
+/// pega, e a trava em arquivo segura a porta contra os outros casos e processos desta suíte.
+struct PortLease {
+    port: u16,
+    _lock: std::fs::File,
+}
+
+/// Faixa abaixo das portas efêmeras do sistema.
+fn fixed_port_range() -> std::ops::Range<u16> {
+    let ephemeral_low = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range")
+        .ok()
+        .and_then(|range| range.split_whitespace().next()?.parse::<u16>().ok())
+        .unwrap_or(32768);
+    let end = ephemeral_low.min(32768);
+    let start = end.saturating_sub(10_000).max(1024);
+    assert!(end > start + 100, "sem portas abaixo da faixa efêmera ({ephemeral_low}) para o frps");
+    start..end
+}
+
+fn lease_port() -> PortLease {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let range = fixed_port_range();
+    let size = u32::from(range.end - range.start);
+    let dir = std::env::temp_dir().join("hangar-frps-interop-ports");
+    std::fs::create_dir_all(&dir).unwrap();
+    // Começo diferente por processo: suítes paralelas não disputam as mesmas portas.
+    let offset = std::process::id().wrapping_mul(7919);
+    for _ in 0..size {
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = range.start + u16::try_from(offset.wrapping_add(next) % size).unwrap();
+        let lock = std::fs::File::create(dir.join(format!("{port}.lock"))).unwrap();
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        // Porta presa por outro programa fica de fora.
+        if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+            return PortLease { port, _lock: lock };
+        }
+    }
+    panic!("nenhuma porta livre em {range:?} para o frps");
 }
 
 /// Chamada que o `frps` fez ao plugin.
@@ -154,10 +193,12 @@ struct FrpsConfig {
     path: PathBuf,
     bind: SocketAddr,
     vhost_https: u16,
+    _ports: [PortLease; 2],
 }
 
-async fn write_frps_config(dir: &Path, plugin_port: u16) -> FrpsConfig {
-    let (bind_port, vhost_https) = free_ports().await;
+fn write_frps_config(dir: &Path, plugin_port: u16) -> FrpsConfig {
+    let ports = [lease_port(), lease_port()];
+    let (bind_port, vhost_https) = (ports[0].port, ports[1].port);
     // Sem TLS próprio: quem termina o TLS é a frente, e o WebSocket chega em claro.
     let config = json!({
         "bindAddr": "127.0.0.1",
@@ -174,7 +215,7 @@ async fn write_frps_config(dir: &Path, plugin_port: u16) -> FrpsConfig {
     });
     let path = dir.join("frps.json");
     std::fs::write(&path, config.to_string()).unwrap();
-    FrpsConfig { path, bind: SocketAddr::from((Ipv4Addr::LOCALHOST, bind_port)), vhost_https }
+    FrpsConfig { path, bind: SocketAddr::from((Ipv4Addr::LOCALHOST, bind_port)), vhost_https, _ports: ports }
 }
 
 /// O `frps` rodando, com o log inteiro guardado para o diagnóstico das falhas.
@@ -342,7 +383,7 @@ impl Rig {
         let dir = TempDir::new(name);
         let pki = Pki::new(&["localhost", HOST]);
         let (plugin_port, plugin, plugin_task) = start_plugin(reject_login).await;
-        let config = write_frps_config(&dir.0, plugin_port).await;
+        let config = write_frps_config(&dir.0, plugin_port);
         let frps = Frps::start(&config).await;
         let (front_port, front_task) = start_front(&pki, config.bind).await;
         let (site, visits, site_task) = start_site(&pki).await;
