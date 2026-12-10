@@ -4,9 +4,10 @@
 //! vê o script rodando até o resultado chegar, sem saber de Code Mode.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
-use std::sync::LazyLock;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use hangar_api::chat::{ChatEvent, ChatKind};
 use regex::Regex;
@@ -147,8 +148,28 @@ fn body_text(body: &str) -> (String, bool) {
 
 /// Pedaço lido por vez ao procurar, para trás, o `REPL` que o leitor não viu.
 const BLOCK: u64 = 1 << 20;
+/// Janela local para busca reversa rápida (256 KiB) na primeira consulta antes de indexar o arquivo inteiro.
+const LOCAL_DISPATCH_WINDOW: u64 = 256 * 1024;
+const DISPATCH_INDEX_MAX_FILES: usize = 128;
+const DISPATCH_TAIL_LEN: usize = 64;
+const DISPATCH_MARKER: &[u8] = b"(dispatched #";
 /// Entregas lembradas para descartar a repetição: o `Poll`, a fila e o anexo trazem a mesma em sequência.
 const DELIVERED_MAX: usize = 256;
+
+#[derive(Clone)]
+struct DispatchScan {
+    to: u64,
+    tail: Vec<u8>,
+    entries: HashMap<String, Vec<(u64, String)>>,
+}
+
+struct DispatchEntry {
+    scan: Arc<DispatchScan>,
+    touched: u64,
+}
+
+static DISPATCH_TICK: AtomicU64 = AtomicU64::new(1);
+static DISPATCH_INDEX: LazyLock<Mutex<HashMap<PathBuf, DispatchEntry>>> = LazyLock::new(Default::default);
 
 static DISPATCHED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\(dispatched #(\d+)\)\z").expect("regex"));
 
@@ -211,16 +232,16 @@ fn dispatched(result: Option<&str>) -> Option<&str> {
     DISPATCHED.captures(result?.trim()).and_then(|c| c.get(1)).map(|m| m.as_str())
 }
 
-/// O último `REPL` que despachou `n` antes de `at`: de trás para frente, um bloco por vez até o começo do
-/// arquivo, lendo a linha como o leitor do arquivo a leria. A linha cortada pelo começo do bloco volta
-/// inteira no bloco seguinte.
-fn find_dispatch(path: &Path, at: u64, n: &str) -> Option<String> {
+/// Procura `(dispatched #n)"` nos últimos `max_bytes` antes de `at`.
+/// Retorna `Some(call)` se achou, ou `None` (com `reached_start = true` quando chegou ao byte 0).
+fn find_dispatch_local(path: &Path, at: u64, n: &str, max_bytes: u64) -> Option<(Option<String>, bool)> {
     let mut file = std::fs::File::open(path).ok()?;
     let needle = format!("(dispatched #{n})\"");
+    let floor = at.saturating_sub(max_bytes);
     let mut to = at;
     let mut carry = Vec::new();
-    while to > 0 {
-        let from = to.saturating_sub(BLOCK);
+    while to > floor {
+        let from = to.saturating_sub(BLOCK).max(floor);
         file.seek(SeekFrom::Start(from)).ok()?;
         let mut buf = Vec::new();
         (&mut file).take(to - from).read_to_end(&mut buf).ok()?;
@@ -232,10 +253,11 @@ fn find_dispatch(path: &Path, at: u64, n: &str) -> Option<String> {
             if start > 0 || from == 0 {
                 let line = String::from_utf8_lossy(&buf[start..stop]);
                 if let Some(Value::Object(obj)) = pyjson::loads_lossless(py::strip(&line)) {
-                    let found = crate::claude::parse_obj(&obj, |_| None).into_iter()
+                    let found = crate::claude::parse_obj(&obj, |_| None)
+                        .into_iter()
                         .find(|ev| ev.kind == ChatKind::ToolResult && dispatched(ev.result.as_deref()) == Some(n));
                     if let Some(call) = found.and_then(|ev| ev.tool_use_id) {
-                        return Some(call);
+                        return Some((Some(call), from == 0));
                     }
                 }
             }
@@ -245,7 +267,116 @@ fn find_dispatch(path: &Path, at: u64, n: &str) -> Option<String> {
         carry = buf;
         to = from;
     }
-    None
+    Some((None, floor == 0))
+}
+
+fn tail_matches(file: &mut std::fs::File, scan: &DispatchScan, len: u64) -> std::io::Result<bool> {
+    if scan.to > len {
+        return Ok(false);
+    }
+    let mut tail = Vec::with_capacity(scan.tail.len());
+    file.seek(SeekFrom::Start(scan.to - scan.tail.len() as u64))?;
+    file.take(scan.tail.len() as u64).read_to_end(&mut tail)?;
+    Ok(tail == scan.tail)
+}
+
+fn lookup_dispatch(scan: &DispatchScan, n: &str, at: u64) -> Option<String> {
+    let list = scan.entries.get(n)?;
+    let idx = list.partition_point(|(off, _)| *off < at);
+    idx.checked_sub(1).map(|i| list[i].1.clone())
+}
+
+/// Atualiza o índice incremental de `(dispatched #N)` de `[0, to)` em uma única passagem com `memmem`.
+/// Evita que múltiplos `repl-eval:` em arquivos de centenas de MB façam varreduras O(N × tamanho).
+fn scan_dispatches(path: &Path, cached: Option<Arc<DispatchScan>>, to: u64) -> std::io::Result<Arc<DispatchScan>> {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let target = to.min(len);
+    if let Some(ref existing) = cached
+        && existing.to >= target
+        && tail_matches(&mut file, existing, len)?
+    {
+        return Ok(Arc::clone(existing));
+    }
+    let mut scan = match cached {
+        Some(existing) if tail_matches(&mut file, &existing, len)? => (*existing).clone(),
+        _ => DispatchScan { to: 0, tail: Vec::new(), entries: HashMap::new() },
+    };
+    if scan.to >= target {
+        return Ok(Arc::new(scan));
+    }
+    file.seek(SeekFrom::Start(scan.to))?;
+    let cap = (target - scan.to).clamp(8 * 1024, 256 * 1024) as usize;
+    let mut rd = BufReader::with_capacity(cap, file);
+    let finder = memchr::memmem::Finder::new(DISPATCH_MARKER);
+    let (mut at, mut raw) = (scan.to, Vec::new());
+    while at < target {
+        raw.clear();
+        let n = rd.read_until(b'\n', &mut raw)?;
+        if n == 0 || raw.last() != Some(&b'\n') {
+            break;
+        }
+        if finder.find(&raw).is_some() {
+            let line = String::from_utf8_lossy(&raw);
+            if let Some(Value::Object(obj)) = pyjson::loads_lossless(py::strip(&line)) {
+                for ev in crate::claude::parse_obj(&obj, |_| None) {
+                    if ev.kind == ChatKind::ToolResult
+                        && let Some(num) = dispatched(ev.result.as_deref())
+                        && let Some(call) = ev.tool_use_id
+                    {
+                        scan.entries.entry(num.to_owned()).or_default().push((at, call));
+                    }
+                }
+            }
+        }
+        at += n as u64;
+        let keep = n.min(DISPATCH_TAIL_LEN);
+        scan.tail.clear();
+        scan.tail.extend_from_slice(&raw[raw.len() - keep..]);
+    }
+    scan.to = at;
+    Ok(Arc::new(scan))
+}
+
+/// O último `REPL` que despachou `n` antes de `at`: usa o índice incremental já quente quando disponível
+/// (O(log K), sem reler o disco), senão tenta a janela local (256 KiB) antes de indexar o arquivo uma vez.
+fn find_dispatch(path: &Path, at: u64, n: &str) -> Option<String> {
+    if at == 0 {
+        return None;
+    }
+    let cached = DISPATCH_INDEX.lock().ok().and_then(|mut map| {
+        let entry = map.get_mut(path)?;
+        entry.touched = DISPATCH_TICK.fetch_add(1, Ordering::Relaxed);
+        Some(Arc::clone(&entry.scan))
+    });
+    let needs_extend = cached.as_ref().is_none_or(|existing| existing.to < at);
+    if needs_extend
+        && let Some((found, reached_start)) = find_dispatch_local(path, at, n, LOCAL_DISPATCH_WINDOW)
+        && (found.is_some() || reached_start)
+    {
+        return found;
+    }
+    let scan = scan_dispatches(path, cached.clone(), at).ok()?;
+    let result = lookup_dispatch(&scan, n, at);
+    let updated = cached.as_ref().is_none_or(|prev| !Arc::ptr_eq(prev, &scan));
+    if updated && let Ok(mut map) = DISPATCH_INDEX.lock() {
+        let should_insert = map.get(path).is_none_or(|existing| {
+            existing.scan.to <= scan.to
+                || cached.as_ref().is_some_and(|prev| Arc::ptr_eq(&existing.scan, prev))
+        });
+        if should_insert {
+            if !map.contains_key(path) && map.len() >= DISPATCH_INDEX_MAX_FILES {
+                if let Some(victim) = map.iter().min_by_key(|(_, v)| v.touched).map(|(k, _)| k.clone()) {
+                    map.remove(&victim);
+                }
+            }
+            map.insert(path.to_path_buf(), DispatchEntry {
+                scan,
+                touched: DISPATCH_TICK.fetch_add(1, Ordering::Relaxed),
+            });
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -480,5 +611,41 @@ mod tests {
             ("repl-eval:2:2026-11-20T15:41:44.376Z".to_string(), Some("toolu_repl2".to_string())),
             ("repl-eval:3:2026-11-20T15:41:45.000Z".to_string(), Some("toolu_repl3".to_string())),
         ]);
+    }
+
+    #[test]
+    fn find_dispatch_uses_incremental_index_beyond_local_window_and_invalidates_on_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big-repl.jsonl");
+        let d2 = format!("{}\n", dispatch(2));
+        let pad_line = format!("{{\"type\":\"api-request-blob\",\"pad\":\"{}\"}}\n", "x".repeat(4096));
+        let mut body = d2.clone();
+        // Mais que `LOCAL_DISPATCH_WINDOW` (256 KiB) para acionar o índice incremental.
+        for _ in 0..80 {
+            body.push_str(&pad_line);
+        }
+        let at1 = body.len() as u64;
+        std::fs::write(&path, &body).unwrap();
+        assert_eq!(super::find_dispatch(&path, at1, "2").as_deref(), Some("toolu_repl2"));
+        assert_eq!(super::find_dispatch(&path, at1, "99"), None);
+
+        // Acréscimo de novo despacho do mesmo número após `at1`: respeita `off < at`.
+        let d2_new = format!("{}\n", tool_result("u-d2-new", "toolu_repl2_v2", "(dispatched #2)"));
+        body.push_str(&d2_new);
+        let at2 = body.len() as u64;
+        std::fs::write(&path, &body).unwrap();
+        assert_eq!(super::find_dispatch(&path, at1, "2").as_deref(), Some("toolu_repl2"));
+        assert_eq!(super::find_dispatch(&path, at2, "2").as_deref(), Some("toolu_repl2_v2"));
+
+        // Reescrita com outro conteúdo e arquivo MENOR invalida e substitui o índice guardado.
+        let mut rewritten = format!("{}\n", tool_result("u-d2-rw", "toolu_repl2_rw", "(dispatched #2)"));
+        for _ in 0..68 {
+            rewritten.push_str(&pad_line);
+        }
+        let at_rw = rewritten.len() as u64;
+        assert!(at_rw < at1);
+        std::fs::write(&path, &rewritten).unwrap();
+        assert_eq!(super::find_dispatch(&path, at_rw, "2").as_deref(), Some("toolu_repl2_rw"));
+        assert_eq!(super::find_dispatch(&path, at_rw, "2").as_deref(), Some("toolu_repl2_rw"));
     }
 }

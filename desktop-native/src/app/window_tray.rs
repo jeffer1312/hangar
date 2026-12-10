@@ -312,6 +312,8 @@ impl Hangar {
             let has_rows = !self.chat.events.is_empty() || !self.row_ids.is_empty();
             self.chat_online = false;
             self.etag = None;
+            self.tail_etag = None;
+            self.cached_bytes = None;
             self.session_task = Some(self.runtime.spawn(forward_stream(
                 api, Some(session.name), self.connection, Some(self.selection), self.tx.clone(),
             )));

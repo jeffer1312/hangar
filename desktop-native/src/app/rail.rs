@@ -36,25 +36,42 @@ fn reply_after(events: &[ChatEvent], event: usize) -> Option<String> {
 }
 
 impl Hangar {
+    /// Atualiza o cache de linhas do marcador apenas a partir de `from` (O(cauda)) quando não há fila oculta.
+    pub(super) fn sync_rail_rows(&mut self, from: usize) {
+        let events = &self.chat.events;
+        let queue = self.chat.queue_panel();
+        let start = if queue.entries.is_empty() {
+            let keep = self.rail_rows.partition_point(|&(row, _)| row < from);
+            self.rail_rows.truncate(keep);
+            from
+        } else {
+            self.rail_rows.clear();
+            0
+        };
+        for (row, item) in self.conversation.items.iter().enumerate().skip(start) {
+            if let Item::Event(i) = item
+                && let Some(ev) = events.get(*i)
+                && ev.kind == "user_msg"
+                && peer_of(ev).is_none()
+                && !crate::queue_panel::hidden(&ev.id, &queue)
+            {
+                self.rail_rows.push((row, *i));
+            }
+        }
+    }
+
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let viewport = self.list_state.viewport_bounds().size;
         let (width, height) = (f32::from(viewport.width), f32::from(viewport.height));
         // Antes do primeiro layout a lista mede zero: aí desenha, e a medida certa decide no quadro seguinte.
         if width > 0. && width < MIN_WIDTH { return None; }
         let events = &self.chat.events;
-        let queue = self.chat.queue_panel();
-        // Recado de outra sessão não é pergunta sua, nem a mensagem que espera no painel "Na fila". Trocando de sessão,
-        // o chat zera antes das linhas serem refeitas: índice que não existe mais é linha da sessão anterior.
-        let rows: Vec<(usize, usize)> = self.conversation.items.iter().enumerate().filter_map(|(row, item)| match item {
-            Item::Event(i) => events.get(*i).filter(|e| e.kind == "user_msg" && peer_of(e).is_none()
-                && !crate::queue_panel::hidden(&e.id, &queue)).map(|_| (row, *i)),
-            _ => None,
-        }).collect();
+        let rows = &self.rail_rows;
         // Uma pergunta só não é navegação.
         if rows.len() < 2 { return None; }
         // Colada no fim, o topo lógico passa do último item e acende a última pergunta.
         let top = self.list_state.logical_scroll_top().item_ix;
-        let active = rows.iter().rposition(|&(row, _)| row <= top).unwrap_or(0);
+        let active = rows.partition_point(|&(row, _)| row <= top).saturating_sub(1);
         let usable = (if height > 0. { height } else { 600. } - 2. * MARGIN).max(SLOT);
         let capacity = (((usable + GAP) / (SLOT + GAP)).floor() as usize).min(MAX_TICKS);
         let hover = self.rail_hover;
@@ -64,7 +81,8 @@ impl Hangar {
             let lit = (start..end).contains(&active);
             let hovered = hover == Some(ix);
             let (row, event) = rows[if lit { active } else { start }];
-            let text = super::quotes::summary(&display_body(&events[event]));
+            let Some(ev) = events.get(event) else { return div().into_any_element(); };
+            let text = super::quotes::summary(&display_body(ev));
             let text = if text.trim().is_empty() { activity::web("anexos_imagem_enviada") } else { text };
             let prompt = preview(&text, PREVIEW_PROMPT_CHARS);
             // Cartão do Zeron: título de uma linha, o começo da resposta em até três e, num trecho, quantas perguntas junta.
@@ -79,7 +97,8 @@ impl Hangar {
                 deferred(anchored().anchor(gpui_kit::Anchor::LeftCenter).snap_to_window_with_margin(px(8.))
                     .child(div().pl(px(26.)).child(chrome::popover(body.into_any_element(), false))))
             });
-            div().id(SharedString::from(format!("rail-{}", events[rows[start].1].id)))
+            let id_key = events.get(rows[start].1).map_or("", |e| e.id.as_str());
+            div().id(SharedString::from(format!("rail-{id_key}")))
                 .relative().h(px(SLOT)).w_full().flex().items_center().cursor_pointer()
                 .role(Role::Button).aria_label(prompt)
                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -92,6 +111,7 @@ impl Hangar {
                     .bg(if lit || hovered { theme::text().opacity(0.8) } else { theme::faint().opacity(0.5) }))
                 .children(card)
                 .when(ix == 0 && anchored_tip, |el| super::popup::anchor(el, crate::tour::anchors::RAIL))
+                .into_any_element()
         });
         Some(div().absolute().left(px(16.)).top_0().bottom_0().w(px(26.)).flex().flex_col().items_start().justify_center()
             .gap(px(GAP)).children(ticks).into_any_element())
