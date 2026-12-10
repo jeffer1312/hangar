@@ -727,20 +727,20 @@ fn subagent_lifecycle_follows_the_latest_run_of_each_agent() {
     ];
     for event in events { line(&mut engine,event,10.0); }
     let subagents = engine.view()["subagents"].clone();
-    assert_eq!(subagents,json!({agent:{"state":"running","run_id":"0mv6r5zbx-f32cbd7a","end_time":null}}),"só o subagente, em execução: {subagents}");
+    assert_eq!(subagents,json!({agent:{"state":"running","run_id":"0mv6r5zbx-f32cbd7a","start_time":1800000010000i64,"end_time":null}}),"só o subagente, em execução: {subagents}");
     line(&mut engine,json!({"type":"system","subtype":"task_updated","task_id":agent,"run_id":"0mv6r5zbx-f32cbd7a","patch":{"status":"completed","end_time":1791900303614u64}}),11.0);
     line(&mut engine,json!({"type":"system","subtype":"task_notification","task_id":agent,"run_id":"0mv6r5zbx-f32cbd7a","status":"completed","summary":"done-one"}),11.0);
     line(&mut engine,json!({"type":"system","subtype":"background_tasks_changed","tasks":[]}),11.0);
-    assert_eq!(engine.view()["subagents"][agent],json!({"state":"completed","run_id":"0mv6r5zbx-f32cbd7a","end_time":1791900303614u64}));
+    assert_eq!(engine.view()["subagents"][agent],json!({"state":"completed","run_id":"0mv6r5zbx-f32cbd7a","start_time":1800000010000i64,"end_time":1791900303614u64}));
     // Retomado: mesmo agentId, execução nova.
     line(&mut engine,json!({"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":agent,"run_id":"0mv6r6keb-8bab04c9","task_type":"local_agent","subagent_type":"general-purpose","description":"Contador sleep 8 em background"}]}),12.0);
     line(&mut engine,json!({"type":"system","subtype":"task_started","task_id":agent,"run_id":"0mv6r6keb-8bab04c9","task_type":"local_agent","subagent_type":"general-purpose"}),12.0);
-    assert_eq!(engine.view()["subagents"][agent],json!({"state":"running","run_id":"0mv6r6keb-8bab04c9","end_time":null}));
+    assert_eq!(engine.view()["subagents"][agent],json!({"state":"running","run_id":"0mv6r6keb-8bab04c9","start_time":1800000012000i64,"end_time":null}));
     // Desfecho atrasado da execução anterior não mexe na atual.
     line(&mut engine,json!({"type":"system","subtype":"task_notification","task_id":agent,"run_id":"0mv6r5zbx-f32cbd7a","status":"failed"}),12.5);
     assert_eq!(engine.view()["subagents"][agent]["state"],"running");
     line(&mut engine,json!({"type":"system","subtype":"task_updated","task_id":agent,"run_id":"0mv6r6keb-8bab04c9","patch":{"status":"killed","end_time":1791900324539u64}}),13.0);
-    assert_eq!(engine.view()["subagents"][agent],json!({"state":"stopped","run_id":"0mv6r6keb-8bab04c9","end_time":1791900324539u64}));
+    assert_eq!(engine.view()["subagents"][agent],json!({"state":"stopped","run_id":"0mv6r6keb-8bab04c9","start_time":1800000012000i64,"end_time":1791900324539u64}));
 }
 
 #[test]
@@ -755,7 +755,7 @@ fn a_code_mode_agent_ends_on_the_completed_result_of_its_own_call() {
     line(&mut engine,json!({"type":"user","parent_tool_use_id":null,"timestamp":"2026-11-27T16:35:42.739Z",
         "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_cc_fb0ad5c7","content":[{"type":"text","text":"pong"}]}]},
         "tool_use_result":{"status":"completed","agentId":agent,"content":[{"type":"text","text":"pong"}]}}),11.0);
-    assert_eq!(engine.view()["subagents"][agent],json!({"state":"completed","run_id":"0mwz846wc-c6910257","end_time":1795797342739i64}));
+    assert_eq!(engine.view()["subagents"][agent],json!({"state":"completed","run_id":"0mwz846wc-c6910257","start_time":1800000010000i64,"end_time":1795797342739i64}));
     // O turno acaba antes de a CLI tirar o agente do conjunto vivo: o encerrado não fica no rótulo.
     line(&mut engine,json!({"type":"result","subtype":"success","is_error":false}),12.0);
     let label = engine.view()["public_state"]["label"].clone();
