@@ -30,6 +30,13 @@ const SESSION_EVENT_CAPACITY: usize = 256;
 /// travado nunca congele as demais sessões do mesmo servidor compartilhado.
 const RELIABLE_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// Prazo de graça para sessões irmãs reanexarem após queda de socket ou adoção em disco antes de
+/// recusar aprovações de threads ainda não reivindicadas.
+const RECONNECT_REQUEST_GRACE: Duration = Duration::from_secs(30);
+
+/// Prazo para um `thread/unsubscribe` receber confirmação RPC do `codex app-server`.
+const UNSUBSCRIBE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Desliga o pool compartilhado quando `HANGAR_CODEX_SHARED_POOL` é explicitamente falso.
 pub fn enabled() -> bool {
     match std::env::var("HANGAR_CODEX_SHARED_POOL") {
@@ -149,7 +156,7 @@ fn save_record(codex_dir: &Path, record: &PoolRecord) -> Result<(), RuntimeError
         .map_err(|e| RuntimeError::new("codex_pool_io", &format!("registro do pool não gravado: {:?}", e.kind())))
 }
 
-fn load_record(codex_dir: &Path, cano_key: &str) -> Option<PoolRecord> {
+pub(super) fn load_record(codex_dir: &Path, cano_key: &str) -> Option<PoolRecord> {
     let raw = super::queue::read_replaced(&record_path(codex_dir, cano_key)).ok()?;
     serde_json::from_slice(&raw).ok()
 }
@@ -159,6 +166,39 @@ fn remove_record(codex_dir: &Path, cano_key: &str) {
     if let Err(e) = std::fs::remove_file(&path) && e.kind() != std::io::ErrorKind::NotFound {
         tracing::warn!(pool_key = %cano_key, kind = ?e.kind(), "registro do pool não removido");
     }
+}
+
+/// Remove o registro em disco apenas se ele ainda pertencer ao `expected_pid`, evitando que um slot
+/// antigo apague o registro gravado pelo processo substituto.
+fn remove_record_if_pid(codex_dir: &Path, cano_key: &str, expected_pid: u32) {
+    if load_record(codex_dir, cano_key).is_some_and(|rec| rec.cano.pid == expected_pid) {
+        remove_record(codex_dir, cano_key);
+    }
+}
+
+/// Coleta todas as threads persistidas em sidecars Codex que apontam para `cano_key`, para segurar
+/// pedidos de aprovação enquanto os atores ainda estão reanexando após reinício do servidor.
+fn sidecar_threads_for_pool(codex_dir: &Path, cano_key: &str) -> HashSet<String> {
+    let mut threads = HashSet::new();
+    let Ok(entries) = std::fs::read_dir(codex_dir) else {
+        return threads;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Ok(raw) = super::queue::read_replaced(&path) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_slice::<Value>(&raw) else {
+            continue;
+        };
+        if meta["headless"] == true && shared_pool_key(&meta["cano"]) == Some(cano_key) {
+            threads.extend(known_threads_from_meta(&meta));
+        }
+    }
+    threads
 }
 
 /// PIDs dos canos registrados em `<codex_dir>/pools/pool-*.json` (protege pools aquecidos no Status).
@@ -307,6 +347,8 @@ impl PooledCodexConnection {
         let (stop, stop_rx) = watch::channel(false);
         let preserve = Arc::new(AtomicBool::new(false));
         let writer_preserve = preserve.clone();
+        let stop_outcome = Arc::new(StdMutex::new(None::<Result<(), RuntimeError>>));
+        let writer_outcome = stop_outcome.clone();
 
         let reader_stop = stop_rx.clone();
         let reader_task = tokio::spawn(async move {
@@ -338,9 +380,33 @@ impl PooledCodexConnection {
             guard.armed = false;
             let unsubscribe = !writer_preserve.load(Ordering::Acquire);
             let (done_tx, done_rx) = oneshot::channel();
-            if cmd_tx.send(MuxCmd::Detach { session_id, unsubscribe, done: Some(done_tx) }).await.is_ok() {
-                let _ = tokio::time::timeout(Duration::from_secs(5), done_rx).await;
-            }
+            let result = if cmd_tx
+                .send(MuxCmd::Detach { session_id, unsubscribe, done: Some(done_tx) })
+                .await
+                .is_ok()
+            {
+                match tokio::time::timeout(UNSUBSCRIBE_TIMEOUT, done_rx).await {
+                    Ok(Ok(res)) => res,
+                    Ok(Err(_)) if !unsubscribe => Ok(()),
+                    Ok(Err(_)) => Err(RuntimeError::new(
+                        "codex_pool_unsubscribe",
+                        "multiplexador encerrou antes de confirmar thread/unsubscribe",
+                    )),
+                    Err(_) if !unsubscribe => Ok(()),
+                    Err(_) => Err(RuntimeError::new(
+                        "codex_pool_unsubscribe",
+                        "prazo vencido aguardando confirmação de thread/unsubscribe",
+                    )),
+                }
+            } else if unsubscribe {
+                Err(RuntimeError::new(
+                    "codex_pool_unsubscribe",
+                    "multiplexador indisponível para confirmar thread/unsubscribe",
+                ))
+            } else {
+                Ok(())
+            };
+            *writer_outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
         });
 
         IoTasks {
@@ -349,6 +415,7 @@ impl PooledCodexConnection {
             events,
             stop,
             preserve_threads: Some(preserve),
+            stop_outcome: Some(stop_outcome),
             reader_task,
             writer_task,
         }
@@ -410,11 +477,11 @@ enum MuxCmd {
     Detach {
         session_id: u64,
         unsubscribe: bool,
-        done: Option<oneshot::Sender<()>>,
+        done: Option<oneshot::Sender<Result<(), RuntimeError>>>,
     },
     UnsubscribeThreads {
         threads: Vec<String>,
-        done: oneshot::Sender<()>,
+        done: oneshot::Sender<Result<(), RuntimeError>>,
     },
     DrainNow {
         done: oneshot::Sender<()>,
@@ -424,8 +491,19 @@ enum MuxCmd {
 struct AttachReply {
     session_id: u64,
     snapshot: CanoSnapshot,
-    events_rx: mpsc::Receiver<IoEvent>,
+    events_rx: Option<mpsc::Receiver<IoEvent>>,
     was_unsubscribed: bool,
+    cmd_tx: mpsc::Sender<MuxCmd>,
+    armed: bool,
+}
+
+impl Drop for AttachReply {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            send_detach_fallback(&self.cmd_tx, self.session_id, false);
+        }
+    }
 }
 
 struct PoolSlot {
@@ -441,6 +519,7 @@ struct PoolSlot {
 struct PoolInner {
     slots: StdMutex<HashMap<PoolKey, Arc<PoolSlot>>>,
     opening: StdMutex<HashMap<PoolKey, Arc<AsyncMutex<()>>>>,
+    reconnecting_threads: StdMutex<HashMap<PoolKey, HashSet<String>>>,
     idle_ttl: Duration,
     backend: Arc<dyn PoolBackend>,
     next_slot_id: AtomicU64,
@@ -478,6 +557,7 @@ impl CodexSharedPool {
             inner: Arc::new(PoolInner {
                 slots: StdMutex::new(HashMap::new()),
                 opening: StdMutex::new(HashMap::new()),
+                reconnecting_threads: StdMutex::new(HashMap::new()),
                 idle_ttl,
                 backend,
                 next_slot_id: AtomicU64::new(1),
@@ -490,20 +570,175 @@ impl CodexSharedPool {
         self.inner.opening_lock(key)
     }
 
+    /// Recupera o `PoolKey` original de um slot vivo identificado por `cano_key` (`pool-<hex16>`).
+    pub fn pool_key_for_cano_key(&self, cano_key: &str) -> Option<PoolKey> {
+        let slots = self.inner.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots
+            .iter()
+            .find(|(_, slot)| slot.cano_key == cano_key && !slot.dead.load(Ordering::Acquire))
+            .map(|(k, _)| k.clone())
+    }
+
     /// Solicita `thread/unsubscribe` para descarregar threads específicas antes de um recarregamento,
-    /// sem derrubar o processo compartilhado das outras sessões.
-    pub async fn unsubscribe_threads(&self, key: &PoolKey, threads: &HashSet<String>) {
+    /// propagando recusa RPC ou prazo vencido sem derrubar o processo compartilhado das outras sessões.
+    pub async fn unsubscribe_threads(&self, key: &PoolKey, threads: &HashSet<String>) -> Result<(), RuntimeError> {
         let list: Vec<String> = threads.iter().filter(|t| !t.is_empty()).cloned().collect();
         if list.is_empty() {
-            return;
+            return Ok(());
         }
         let Some(slot) = self.live_slot(key) else {
-            return;
+            return Ok(());
         };
         let (done_tx, done_rx) = oneshot::channel();
-        if slot.cmd_tx.send(MuxCmd::UnsubscribeThreads { threads: list, done: done_tx }).await.is_ok() {
-            let _ = tokio::time::timeout(Duration::from_secs(3), done_rx).await;
+        if slot.cmd_tx.send(MuxCmd::UnsubscribeThreads { threads: list, done: done_tx }).await.is_err() {
+            return Err(RuntimeError::new(
+                "codex_pool_unsubscribe",
+                "multiplexador indisponível para descarregar thread",
+            ));
         }
+        match tokio::time::timeout(UNSUBSCRIBE_TIMEOUT, done_rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err(RuntimeError::new(
+                "codex_pool_unsubscribe",
+                "multiplexador encerrou antes de confirmar thread/unsubscribe",
+            )),
+            Err(_) => Err(RuntimeError::new(
+                "codex_pool_unsubscribe",
+                "prazo vencido aguardando confirmação de thread/unsubscribe",
+            )),
+        }
+    }
+
+    /// Anexa uma sessão a um cano compartilhado já existente (`open_managed`, sem permitir spawn),
+    /// evitando abrir conexão direta no socket que derrubaria o multiplexador das demais sessões.
+    pub async fn attach_existing(
+        &self,
+        cano_val: &Value,
+        binding: &CanoBinding,
+        sidecar_dir: &Path,
+        known_threads: &HashSet<String>,
+        fallback_key: Option<PoolKey>,
+    ) -> Result<AcquireOutcome, RuntimeError> {
+        let cano_key = shared_pool_key(cano_val)
+            .ok_or_else(|| RuntimeError::new("codex_pool_key", "cano compartilhado sem chave de pool"))?
+            .to_owned();
+        let loaded = {
+            let dir = sidecar_dir.to_owned();
+            let ck = cano_key.clone();
+            tokio::task::spawn_blocking(move || load_record(&dir, &ck)).await.ok().flatten()
+        };
+        let pool_key = self
+            .pool_key_for_cano_key(&cano_key)
+            .or_else(|| loaded.as_ref().map(|r| r.key.clone()))
+            .or(fallback_key)
+            .ok_or_else(|| RuntimeError::new("codex_pool_key", "identidade do pool compartilhado não localizada"))?;
+
+        let lock = self.opening_lock(&pool_key);
+        let _guard = lock.lock().await;
+
+        if let Some(slot) = self.live_slot(&pool_key) && slot.cano.pid == binding.pid {
+            if let Some((conn, was_unsubscribed)) = Self::attach_to_slot(&slot, known_threads, true).await {
+                return Ok(AcquireOutcome {
+                    connection: conn,
+                    cano: slot.cano.clone(),
+                    fresh_thread: was_unsubscribed,
+                });
+            }
+        }
+
+        let (pid, ck_check, backend) = (binding.pid, cano_key.clone(), self.inner.backend.clone());
+        let alive = tokio::task::spawn_blocking(move || backend.liveness(pid, &ck_check) == Liveness::Ours)
+            .await
+            .unwrap_or(false);
+        if !alive {
+            return Err(RuntimeError::new("cano_gone", "o cano compartilhado não está mais vivo"));
+        }
+        let connection = match self.inner.backend.connect(binding).await {
+            Ok(conn) if conn.snapshot.saiu.is_none() => conn,
+            Ok(_) => return Err(RuntimeError::new("cano_exited", "o cano compartilhado já encerrou")),
+            Err(err) => return Err(err),
+        };
+        let cano = loaded.map(|r| r.cano).unwrap_or_else(|| {
+            let mut extra = serde_json::Map::new();
+            extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
+            Cano {
+                pid: binding.pid,
+                escuta: binding.escuta.clone(),
+                token: binding.token.clone(),
+                ts: 0.0,
+                versao: binding.versao,
+                extra,
+            }
+        });
+        let slot = self.install_slot(pool_key, cano.clone(), connection, sidecar_dir.to_owned(), true);
+        let (virtual_conn, was_unsubscribed) = Self::attach_to_slot(&slot, known_threads, true)
+            .await
+            .ok_or_else(|| RuntimeError::new("codex_pool_closed", "multiplexador do pool encerrou ao anexar"))?;
+        Ok(AcquireOutcome { connection: virtual_conn, cano, fresh_thread: was_unsubscribed })
+    }
+
+    /// Descarrega com confirmação as threads de uma sessão sobre um cano compartilhado sobrevivente
+    /// (usado na reversão sem ator e na migração ao desligar o pool via `HANGAR_CODEX_SHARED_POOL=0`),
+    /// sem encerrar o processo compartilhado das demais sessões.
+    pub async fn unsubscribe_surviving_shared(
+        &self,
+        cano_val: &Value,
+        sidecar_dir: &Path,
+        known_threads: &HashSet<String>,
+    ) -> Result<(), RuntimeError> {
+        if known_threads.is_empty() {
+            return Ok(());
+        }
+        let Some(cano_key) = shared_pool_key(cano_val).map(str::to_owned) else {
+            return Ok(());
+        };
+        if let Some(pool_key) = self.pool_key_for_cano_key(&cano_key) {
+            return self.unsubscribe_threads(&pool_key, known_threads).await;
+        }
+        let Ok(cano) = serde_json::from_value::<Cano>(cano_val.clone()) else {
+            return Ok(());
+        };
+        if cano.pid == 0 {
+            return Ok(());
+        }
+        let (pid, ck_check, backend) = (cano.pid, cano_key.clone(), self.inner.backend.clone());
+        let alive = tokio::task::spawn_blocking(move || backend.liveness(pid, &ck_check) == Liveness::Ours)
+            .await
+            .unwrap_or(false);
+        if !alive {
+            return Ok(());
+        }
+        let loaded = {
+            let dir = sidecar_dir.to_owned();
+            let ck = cano_key.clone();
+            tokio::task::spawn_blocking(move || load_record(&dir, &ck)).await.ok().flatten()
+        };
+        let pool_key = loaded.as_ref().map(|r| r.key.clone()).unwrap_or_else(|| PoolKey {
+            account_home: sidecar_dir.to_owned(),
+            codex_bin: PathBuf::from("codex"),
+            extra_args: vec![],
+            env_fingerprint: cano_key.clone(),
+        });
+        let binding = CanoBinding {
+            pid: cano.pid,
+            escuta: cano.escuta.clone(),
+            token: cano.token.clone(),
+            versao: cano.versao,
+        };
+        let lock = self.opening_lock(&pool_key);
+        let _guard = lock.lock().await;
+        if let Some(slot) = self.live_slot(&pool_key) && slot.cano.pid == cano.pid {
+            drop(_guard);
+            return self.unsubscribe_threads(&pool_key, known_threads).await;
+        }
+        let connection = match self.inner.backend.connect(&binding).await {
+            Ok(conn) if conn.snapshot.saiu.is_none() => conn,
+            Ok(_) => return Ok(()),
+            Err(err) => return Err(err),
+        };
+        let _slot = self.install_slot(pool_key.clone(), cano, connection, sidecar_dir.to_owned(), true);
+        drop(_guard);
+        self.unsubscribe_threads(&pool_key, known_threads).await
     }
 
     /// Adquire uma conexão virtual para a sessão: reutiliza slot vivo, adota processo sobrevivente
@@ -728,7 +963,8 @@ impl CodexSharedPool {
                 let _ = self.inner.backend.kill(&slot.cano, &slot.cano_key, dir).await;
                 let dir_owned = dir.to_owned();
                 let ck = slot.cano_key.clone();
-                let _ = tokio::task::spawn_blocking(move || remove_record(&dir_owned, &ck)).await;
+                let pid = slot.cano.pid;
+                let _ = tokio::task::spawn_blocking(move || remove_record_if_pid(&dir_owned, &ck, pid)).await;
             }
         }
         // Limpa também registros em disco não adotados da conta (ex.: logo após reinício do servidor).
@@ -761,7 +997,8 @@ impl CodexSharedPool {
                 let _ = self.inner.backend.kill(&record.cano, &record.pool_key, dir).await;
                 let dir_owned = dir.to_owned();
                 let pk = record.pool_key.clone();
-                let _ = tokio::task::spawn_blocking(move || remove_record(&dir_owned, &pk)).await;
+                let pid = record.cano.pid;
+                let _ = tokio::task::spawn_blocking(move || remove_record_if_pid(&dir_owned, &pk, pid)).await;
             }
         }
     }
@@ -825,6 +1062,14 @@ impl CodexSharedPool {
         let idle_ttl = self.inner.idle_ttl;
         let backend = self.inner.backend.clone();
         let slot_exited = self.inner.slot_exited.clone();
+        let mux_cmd_tx = slot.cmd_tx.clone();
+        let mut initial_reconnecting = {
+            let mut map = self.inner.reconnecting_threads.lock().unwrap_or_else(|e| e.into_inner());
+            map.remove(&key).unwrap_or_default()
+        };
+        if adopted_from_disk {
+            initial_reconnecting.extend(sidecar_threads_for_pool(&sidecar_dir, &cano_key));
+        }
         tokio::spawn(run_mux(MuxContext {
             pool: weak_pool,
             key,
@@ -833,12 +1078,14 @@ impl CodexSharedPool {
             cano_key,
             sidecar_dir,
             connection,
+            cmd_tx: mux_cmd_tx,
             cmd_rx,
             leases,
             dead,
             idle_ttl,
             backend,
             slot_exited,
+            initial_reconnecting,
         }));
         slot
     }
@@ -860,13 +1107,14 @@ impl CodexSharedPool {
             })
             .await
             .ok()?;
-        let attached = reply_rx.await.ok()?;
+        let mut attached = reply_rx.await.ok()?;
+        attached.armed = false;
         Some((
             PooledCodexConnection {
-                snapshot: attached.snapshot,
+                snapshot: attached.snapshot.clone(),
                 session_id: attached.session_id,
                 cmd_tx: slot.cmd_tx.clone(),
-                events_rx: Some(attached.events_rx),
+                events_rx: attached.events_rx.take(),
                 detached: false,
             },
             attached.was_unsubscribed,
@@ -882,24 +1130,60 @@ struct MuxContext {
     cano_key: String,
     sidecar_dir: PathBuf,
     connection: CanoConnection,
+    cmd_tx: mpsc::Sender<MuxCmd>,
     cmd_rx: mpsc::Receiver<MuxCmd>,
     leases: Arc<AtomicUsize>,
     dead: Arc<AtomicBool>,
     idle_ttl: Duration,
     backend: Arc<dyn PoolBackend>,
     slot_exited: Arc<Notify>,
+    initial_reconnecting: HashSet<String>,
+}
+
+enum SessionMsg {
+    Reliable(IoEvent),
+    Droppable(IoEvent),
 }
 
 struct SessionSlot {
-    events_tx: mpsc::Sender<IoEvent>,
+    deliver_tx: mpsc::Sender<SessionMsg>,
     root_thread: Option<String>,
     owned_threads: HashSet<String>,
+}
+
+fn spawn_session_delivery(events_tx: mpsc::Sender<IoEvent>, session_id: u64) -> mpsc::Sender<SessionMsg> {
+    let (deliver_tx, mut deliver_rx) = mpsc::channel::<SessionMsg>(SESSION_EVENT_CAPACITY);
+    tokio::spawn(async move {
+        while let Some(msg) = deliver_rx.recv().await {
+            match msg {
+                SessionMsg::Droppable(ev) => {
+                    let _ = events_tx.try_send(ev);
+                }
+                SessionMsg::Reliable(ev) => match events_tx.try_send(ev) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(ev)) => {
+                        if !tokio::time::timeout(RELIABLE_SEND_TIMEOUT, events_tx.send(ev))
+                            .await
+                            .is_ok_and(|r| r.is_ok())
+                        {
+                            tracing::warn!(session_id, "codex_pool: sessão lenta desconectada para preservar o multiplexador");
+                            break;
+                        }
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => break,
+                },
+            }
+        }
+    });
+    deliver_tx
 }
 
 struct PendingRpc {
     session_id: u64,
     orig_id: Value,
     method: String,
+    requested_thread_id: Option<String>,
+    expires_at: Option<Instant>,
 }
 
 enum InitState {
@@ -909,7 +1193,24 @@ enum InitState {
         mux_op_id: String,
         waiters: Vec<(u64, Value)>,
     },
+    ConfirmingInitialized {
+        mux_op_id: String,
+        cached: Value,
+        waiters: Vec<(u64, Value)>,
+    },
     Done(Value),
+}
+
+struct UnsubWaiter {
+    pending_ids: HashSet<String>,
+    first_error: Option<RuntimeError>,
+    done: oneshot::Sender<Result<(), RuntimeError>>,
+}
+
+struct HeldReconnectRequest {
+    req_id: Value,
+    method: String,
+    thread_id: String,
 }
 
 fn is_droppable_delta(method: &str) -> bool {
@@ -1009,38 +1310,143 @@ fn scan_turns_for_subagents(
     }
 }
 
-async fn send_reliable(tx: &mpsc::Sender<IoEvent>, event: IoEvent, session_id: u64) {
-    match tx.try_send(event) {
-        Ok(()) => {}
-        Err(mpsc::error::TrySendError::Full(event)) => {
-            if tokio::time::timeout(RELIABLE_SEND_TIMEOUT, tx.send(event)).await.is_err() {
-                tracing::warn!(session_id, "codex_pool: sessão lenta excedeu prazo de entrega de evento");
-            }
-        }
-        Err(mpsc::error::TrySendError::Closed(_)) => {}
-    }
-}
-
-async fn send_internal_frame(io: &IoTasks, seq: &mut u64, prefix: &str, frame: Value) -> bool {
+async fn send_internal_frame(io: &IoTasks, seq: &mut u64, prefix: &str, frame: Value) -> Option<String> {
     *seq += 1;
+    let op_id = format!("{prefix}:{seq}");
     let wf = WireFrame {
-        operation_id: format!("{prefix}:{seq}"),
+        operation_id: op_id.clone(),
         frame,
         ephemeral: false,
         until: None,
         guard: None,
     };
     match io.writer.try_send(wf) {
-        Ok(()) => true,
+        Ok(()) => Some(op_id),
         Err(mpsc::error::TrySendError::Full(wf)) => {
             if tokio::time::timeout(RELIABLE_SEND_TIMEOUT, io.writer.send(wf)).await.is_ok_and(|r| r.is_ok()) {
-                true
+                Some(op_id)
             } else {
                 tracing::warn!(prefix, "codex_pool: quadro interno excedeu prazo de escrita no cano");
-                false
+                None
             }
         }
-        Err(mpsc::error::TrySendError::Closed(_)) => false,
+        Err(mpsc::error::TrySendError::Closed(_)) => None,
+    }
+}
+
+fn current_snapshot(
+    base: &CanoSnapshot,
+    live_pendentes: &BTreeMap<String, String>,
+    live_inflight: &serde_json::Map<String, Value>,
+) -> CanoSnapshot {
+    let mut snap = base.clone();
+    snap.pendentes = live_pendentes.values().cloned().collect();
+    snap.inflight = if live_inflight.is_empty() {
+        json!({})
+    } else {
+        json!({"codex": live_inflight})
+    };
+    snap
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evict_slow_session(
+    session_id: u64,
+    sessions: &mut HashMap<u64, SessionSlot>,
+    thread_owners: &mut HashMap<String, u64>,
+    pending_rpcs: &mut HashMap<String, PendingRpc>,
+    pending_ops: &mut HashMap<String, (u64, String, Option<String>)>,
+    server_req_owners: &mut HashMap<String, u64>,
+    init_state: &mut InitState,
+    leases: &AtomicUsize,
+    idle_deadline: &mut Option<Instant>,
+    idle_ttl: Duration,
+) {
+    if let Some(removed) = sessions.remove(&session_id) {
+        tracing::warn!(session_id, "codex_pool: desconectando sessão lenta para isolar demais sessões");
+        for tid in removed.owned_threads {
+            if thread_owners.get(&tid) == Some(&session_id) {
+                thread_owners.remove(&tid);
+            }
+        }
+        pending_rpcs.retain(|_, rpc| rpc.session_id != session_id);
+        pending_ops.retain(|_, (sid, _, _)| *sid != session_id);
+        server_req_owners.retain(|_, sid| *sid != session_id);
+        match init_state {
+            InitState::InFlight { waiters, .. } | InitState::ConfirmingInitialized { waiters, .. } => {
+                waiters.retain(|(sid, _)| *sid != session_id);
+            }
+            _ => {}
+        }
+        leases.store(sessions.len(), Ordering::Release);
+        if sessions.is_empty() {
+            *idle_deadline = Some(Instant::now() + idle_ttl);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn deliver_reliable(
+    session_id: u64,
+    event: IoEvent,
+    sessions: &mut HashMap<u64, SessionSlot>,
+    thread_owners: &mut HashMap<String, u64>,
+    pending_rpcs: &mut HashMap<String, PendingRpc>,
+    pending_ops: &mut HashMap<String, (u64, String, Option<String>)>,
+    server_req_owners: &mut HashMap<String, u64>,
+    init_state: &mut InitState,
+    leases: &AtomicUsize,
+    idle_deadline: &mut Option<Instant>,
+    idle_ttl: Duration,
+) {
+    let failed = match sessions.get(&session_id) {
+        Some(slot) => slot.deliver_tx.try_send(SessionMsg::Reliable(event)).is_err(),
+        None => false,
+    };
+    if failed {
+        evict_slow_session(
+            session_id,
+            sessions,
+            thread_owners,
+            pending_rpcs,
+            pending_ops,
+            server_req_owners,
+            init_state,
+            leases,
+            idle_deadline,
+            idle_ttl,
+        );
+    }
+}
+
+fn finish_unsub_id(
+    rpc_id: &str,
+    result: Result<(), RuntimeError>,
+    pending_unsub_threads: &mut HashMap<String, String>,
+    unsubscribed_threads: &mut HashSet<String>,
+    pending_unsub_waiters: &mut Vec<UnsubWaiter>,
+) {
+    let tid = pending_unsub_threads.remove(rpc_id);
+    if result.is_ok() && let Some(tid) = tid {
+        unsubscribed_threads.insert(tid);
+    }
+    let err = result.err();
+    let mut idx = 0;
+    while idx < pending_unsub_waiters.len() {
+        if pending_unsub_waiters[idx].pending_ids.remove(rpc_id) {
+            if let Some(e) = &err && pending_unsub_waiters[idx].first_error.is_none() {
+                pending_unsub_waiters[idx].first_error = Some(e.clone());
+            }
+            if pending_unsub_waiters[idx].pending_ids.is_empty() {
+                let waiter = pending_unsub_waiters.swap_remove(idx);
+                let _ = waiter.done.send(match waiter.first_error {
+                    Some(e) => Err(e),
+                    None => Ok(()),
+                });
+                continue;
+            }
+        }
+        idx += 1;
     }
 }
 
@@ -1067,15 +1473,32 @@ async fn run_mux(ctx: MuxContext) {
         cano_key,
         sidecar_dir,
         connection,
+        cmd_tx,
         mut cmd_rx,
         leases,
         dead,
         idle_ttl,
         backend,
         slot_exited,
+        initial_reconnecting,
     } = ctx;
 
     let base_snapshot = connection.snapshot.clone();
+    let mut live_pendentes: BTreeMap<String, String> = BTreeMap::new();
+    for raw in &base_snapshot.pendentes {
+        if let Ok(value) = serde_json::from_str::<Value>(raw)
+            && let Some(id) = value.get("id").filter(|v| !v.is_null())
+        {
+            live_pendentes.insert(req_id_key(id), raw.clone());
+        }
+    }
+    let mut live_inflight: serde_json::Map<String, Value> = base_snapshot
+        .inflight
+        .get("codex")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+
     let mut cano_io = connection.start(1, 256);
 
     let mut next_session_id: u64 = 1;
@@ -1084,9 +1507,15 @@ async fn run_mux(ctx: MuxContext) {
     let mut thread_owners: HashMap<String, u64> = HashMap::new();
     let mut unsubscribed_threads: HashSet<String> = HashSet::new();
     let mut pending_rpcs: HashMap<String, PendingRpc> = HashMap::new();
-    let mut pending_ops: HashMap<String, (u64, String)> = HashMap::new();
-    let mut pending_unsub_waiters: Vec<(HashSet<String>, oneshot::Sender<()>)> = Vec::new();
+    let mut pending_ops: HashMap<String, (u64, String, Option<String>)> = HashMap::new();
+    let mut pending_unsub_threads: HashMap<String, String> = HashMap::new();
+    let mut pending_unsub_ops: HashMap<String, String> = HashMap::new();
+    let mut pending_unsub_waiters: Vec<UnsubWaiter> = Vec::new();
     let mut server_req_owners: HashMap<String, u64> = HashMap::new();
+    let mut reconnecting_threads: HashSet<String> = initial_reconnecting;
+    let mut held_reconnect_reqs: BTreeMap<String, HeldReconnectRequest> = BTreeMap::new();
+    let mut reconnect_grace_deadline: Option<Instant> =
+        (!reconnecting_threads.is_empty()).then(|| Instant::now() + RECONNECT_REQUEST_GRACE);
     let mut init_state = InitState::NotStarted;
     let mut idle_deadline: Option<Instant> = None;
     let mut idle_expiry_guard: Option<tokio::sync::OwnedMutexGuard<()>> = None;
@@ -1097,6 +1526,12 @@ async fn run_mux(ctx: MuxContext) {
     loop {
         let sleep_fut = async {
             match idle_deadline {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let grace_fut = async {
+            match reconnect_grace_deadline {
                 Some(at) => tokio::time::sleep_until(at).await,
                 None => std::future::pending::<()>().await,
             }
@@ -1115,25 +1550,32 @@ async fn run_mux(ctx: MuxContext) {
                         let session_id = next_session_id;
                         next_session_id += 1;
                         let (events_tx, events_rx) = mpsc::channel(SESSION_EVENT_CAPACITY);
+                        let deliver_tx = spawn_session_delivery(events_tx, session_id);
                         let was_unsubscribed = known_threads.iter().any(|tid| unsubscribed_threads.contains(tid));
                         let mut slot = SessionSlot {
-                            events_tx,
+                            deliver_tx,
                             root_thread: None,
                             owned_threads: HashSet::new(),
                         };
                         for tid in &known_threads {
                             if !tid.is_empty() {
                                 unsubscribed_threads.remove(tid);
+                                reconnecting_threads.remove(tid);
                                 slot.owned_threads.insert(tid.clone());
                                 thread_owners.insert(tid.clone(), session_id);
                             }
                         }
+                        held_reconnect_reqs.retain(|_, req| !known_threads.contains(&req.thread_id));
+                        if reconnecting_threads.is_empty() && held_reconnect_reqs.is_empty() {
+                            reconnect_grace_deadline = None;
+                        }
                         sessions.insert(session_id, slot);
                         leases.store(sessions.len(), Ordering::Release);
+                        let live_snap = current_snapshot(&base_snapshot, &live_pendentes, &live_inflight);
                         let snapshot = if adopt_snapshot && !was_unsubscribed {
-                            filter_snapshot(&base_snapshot, &known_threads)
+                            filter_snapshot(&live_snap, &known_threads)
                         } else {
-                            filter_snapshot(&base_snapshot, &HashSet::new())
+                            filter_snapshot(&live_snap, &HashSet::new())
                         };
                         for raw in &snapshot.pendentes {
                             if let Ok(value) = serde_json::from_str::<Value>(raw)
@@ -1142,7 +1584,16 @@ async fn run_mux(ctx: MuxContext) {
                                 server_req_owners.insert(req_id_key(id), session_id);
                             }
                         }
-                        if reply.send(AttachReply { session_id, snapshot, events_rx, was_unsubscribed }).is_err() {
+                        let attach_reply = AttachReply {
+                            session_id,
+                            snapshot,
+                            events_rx: Some(events_rx),
+                            was_unsubscribed,
+                            cmd_tx: cmd_tx.clone(),
+                            armed: true,
+                        };
+                        if let Err(mut rejected) = reply.send(attach_reply) {
+                            rejected.armed = false;
                             if let Some(removed) = sessions.remove(&session_id) {
                                 for tid in removed.owned_threads {
                                     if thread_owners.get(&tid) == Some(&session_id) {
@@ -1158,9 +1609,9 @@ async fn run_mux(ctx: MuxContext) {
                         }
                     }
                     MuxCmd::Write { session_id, mut frame } => {
-                        let Some(session_tx) = sessions.get(&session_id).map(|s| s.events_tx.clone()) else {
+                        if !sessions.contains_key(&session_id) {
                             continue;
-                        };
+                        }
                         let orig_op_id = frame.operation_id.clone();
                         let method = frame.frame.get("method").and_then(Value::as_str).map(str::to_owned);
                         let has_id = frame.frame.get("id").is_some_and(|v| !v.is_null());
@@ -1171,12 +1622,28 @@ async fn run_mux(ctx: MuxContext) {
                                 match &mut init_state {
                                     InitState::Done(cached) => {
                                         let cached = cached.clone();
-                                        send_reliable(&session_tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::Written }, session_id).await;
-                                        send_reliable(&session_tx, IoEvent::Line(json!({"id": orig_id, "result": cached})), session_id).await;
+                                        deliver_reliable(
+                                            session_id,
+                                            IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::Written },
+                                            &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                            &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                        );
+                                        deliver_reliable(
+                                            session_id,
+                                            IoEvent::Line(json!({"id": orig_id, "result": cached})),
+                                            &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                            &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                        );
                                     }
-                                    InitState::InFlight { waiters, .. } => {
+                                    InitState::InFlight { waiters, .. }
+                                    | InitState::ConfirmingInitialized { waiters, .. } => {
                                         waiters.push((session_id, orig_id));
-                                        send_reliable(&session_tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::Written }, session_id).await;
+                                        deliver_reliable(
+                                            session_id,
+                                            IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::Written },
+                                            &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                            &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                        );
                                     }
                                     InitState::NotStarted => {
                                         seq += 1;
@@ -1184,7 +1651,7 @@ async fn run_mux(ctx: MuxContext) {
                                         let mux_op_id = format!("muxop:{session_id}:{seq}");
                                         frame.frame["id"] = Value::String(mux_rpc_id.clone());
                                         frame.operation_id = mux_op_id.clone();
-                                        pending_ops.insert(mux_op_id.clone(), (session_id, orig_op_id.clone()));
+                                        pending_ops.insert(mux_op_id.clone(), (session_id, orig_op_id.clone(), None));
                                         init_state = InitState::InFlight {
                                             mux_rpc_id,
                                             mux_op_id: mux_op_id.clone(),
@@ -1193,18 +1660,35 @@ async fn run_mux(ctx: MuxContext) {
                                         if cano_io.writer.send(frame).await.is_err() {
                                             pending_ops.remove(&mux_op_id);
                                             init_state = InitState::NotStarted;
-                                            send_reliable(&session_tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten }, session_id).await;
+                                            deliver_reliable(
+                                                session_id,
+                                                IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten },
+                                                &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                                &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                            );
                                         }
                                     }
                                 }
                             }
                             (Some("initialized"), false) => {
-                                send_reliable(&session_tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::Written }, session_id).await;
+                                deliver_reliable(
+                                    session_id,
+                                    IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::Written },
+                                    &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                    &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                );
                             }
                             (Some(method_name), true) => {
                                 let orig_id = frame.frame["id"].clone();
-                                if let Some(tid) = frame.frame.pointer("/params/threadId").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                                let requested_thread_id = frame
+                                    .frame
+                                    .pointer("/params/threadId")
+                                    .and_then(Value::as_str)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_owned);
+                                if let Some(tid) = requested_thread_id.as_deref() {
                                     unsubscribed_threads.remove(tid);
+                                    reconnecting_threads.remove(tid);
                                     register_thread(&mut thread_owners, &mut sessions, tid, session_id);
                                     if matches!(method_name, "thread/resume")
                                         && let Some(slot) = sessions.get_mut(&session_id)
@@ -1212,28 +1696,41 @@ async fn run_mux(ctx: MuxContext) {
                                         slot.root_thread = Some(tid.to_owned());
                                     }
                                 }
+                                let now = Instant::now();
+                                if frame.ephemeral || pending_rpcs.len() > 64 {
+                                    pending_rpcs.retain(|_, rpc| rpc.expires_at.is_none_or(|exp| exp > now));
+                                }
                                 seq += 1;
                                 let mux_rpc_id = format!("mux:{session_id}:{seq}");
                                 let mux_op_id = format!("muxop:{session_id}:{seq}");
                                 let ephemeral = frame.ephemeral;
+                                let expires_at = ephemeral.then(|| {
+                                    frame.until.unwrap_or(now) + Duration::from_secs(30)
+                                });
                                 pending_rpcs.insert(mux_rpc_id.clone(), PendingRpc {
                                     session_id,
                                     orig_id,
                                     method: method_name.to_owned(),
+                                    requested_thread_id,
+                                    expires_at,
                                 });
                                 frame.frame["id"] = Value::String(mux_rpc_id.clone());
                                 frame.operation_id = mux_op_id.clone();
                                 if ephemeral {
-                                    // `cano.rs` não emite WriteAck para quadros efêmeros da UI: envia direto em `ui_writer` sem reter `pending_ops`.
                                     if cano_io.ui_writer.try_send(frame).is_err() {
                                         pending_rpcs.remove(&mux_rpc_id);
                                     }
                                 } else {
-                                    pending_ops.insert(mux_op_id.clone(), (session_id, orig_op_id.clone()));
+                                    pending_ops.insert(mux_op_id.clone(), (session_id, orig_op_id.clone(), Some(mux_rpc_id.clone())));
                                     if cano_io.writer.send(frame).await.is_err() {
                                         pending_rpcs.remove(&mux_rpc_id);
                                         pending_ops.remove(&mux_op_id);
-                                        send_reliable(&session_tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten }, session_id).await;
+                                        deliver_reliable(
+                                            session_id,
+                                            IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten },
+                                            &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                            &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                        );
                                     }
                                 }
                             }
@@ -1245,33 +1742,52 @@ async fn run_mux(ctx: MuxContext) {
                                 if ephemeral {
                                     let _ = cano_io.ui_writer.try_send(frame);
                                 } else {
-                                    pending_ops.insert(mux_op_id.clone(), (session_id, orig_op_id.clone()));
+                                    pending_ops.insert(mux_op_id.clone(), (session_id, orig_op_id.clone(), None));
                                     if cano_io.writer.send(frame).await.is_err() {
                                         pending_ops.remove(&mux_op_id);
-                                        send_reliable(&session_tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten }, session_id).await;
+                                        deliver_reliable(
+                                            session_id,
+                                            IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten },
+                                            &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                            &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                        );
                                     }
                                 }
                             }
                             (None, true) => {
                                 // Resposta do cliente para um pedido do servidor: preserva o `id` original do servidor.
                                 if let Some(id) = frame.frame.get("id") {
-                                    server_req_owners.remove(&req_id_key(id));
+                                    let key_id = req_id_key(id);
+                                    server_req_owners.remove(&key_id);
+                                    live_pendentes.remove(&key_id);
                                 }
                                 seq += 1;
                                 let mux_op_id = format!("muxop:{session_id}:{seq}");
-                                pending_ops.insert(mux_op_id.clone(), (session_id, orig_op_id.clone()));
+                                pending_ops.insert(mux_op_id.clone(), (session_id, orig_op_id.clone(), None));
                                 frame.operation_id = mux_op_id.clone();
                                 if cano_io.writer.send(frame).await.is_err() {
                                     pending_ops.remove(&mux_op_id);
-                                    send_reliable(&session_tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten }, session_id).await;
+                                    deliver_reliable(
+                                        session_id,
+                                        IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten },
+                                        &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                        &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                    );
                                 }
                             }
                             (None, false) => {
-                                send_reliable(&session_tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten }, session_id).await;
+                                deliver_reliable(
+                                    session_id,
+                                    IoEvent::WriteAck { operation_id: orig_op_id, outcome: WriteOutcome::NotWritten },
+                                    &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                    &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                );
                             }
                         }
                     }
                     MuxCmd::Detach { session_id, unsubscribe, done } => {
+                        let mut waiting_ids = HashSet::new();
+                        let mut first_error = None;
                         if let Some(removed) = sessions.remove(&session_id) {
                             let mut unsub_threads: Vec<String> = Vec::new();
                             if let Some(root) = removed.root_thread.as_ref()
@@ -1289,23 +1805,35 @@ async fn run_mux(ctx: MuxContext) {
                             }
                             if unsubscribe {
                                 for tid in unsub_threads {
-                                    unsubscribed_threads.insert(tid.clone());
                                     seq += 1;
                                     let unsub_id = format!("mux:unsub:{seq}");
                                     let frame = json!({
                                         "jsonrpc": "2.0",
-                                        "id": unsub_id,
+                                        "id": unsub_id.clone(),
                                         "method": "thread/unsubscribe",
                                         "params": { "threadId": tid }
                                     });
-                                    let _ = send_internal_frame(&cano_io, &mut seq, "muxunsub", frame).await;
+                                    if let Some(op_id) = send_internal_frame(&cano_io, &mut seq, "muxunsub", frame).await {
+                                        pending_unsub_threads.insert(unsub_id.clone(), tid);
+                                        pending_unsub_ops.insert(op_id, unsub_id.clone());
+                                        waiting_ids.insert(unsub_id);
+                                    } else if first_error.is_none() {
+                                        first_error = Some(RuntimeError::new(
+                                            "codex_pool_unsubscribe",
+                                            "não foi possível enviar thread/unsubscribe ao cano",
+                                        ));
+                                    }
                                 }
                             }
                             pending_rpcs.retain(|_, rpc| rpc.session_id != session_id);
-                            pending_ops.retain(|_, (sid, _)| *sid != session_id);
+                            pending_ops.retain(|_, (sid, _, _)| *sid != session_id);
                             server_req_owners.retain(|_, sid| *sid != session_id);
-                            if let InitState::InFlight { waiters, .. } = &mut init_state {
-                                waiters.retain(|(sid, _)| *sid != session_id);
+                            match &mut init_state {
+                                InitState::InFlight { waiters, .. }
+                                | InitState::ConfirmingInitialized { waiters, .. } => {
+                                    waiters.retain(|(sid, _)| *sid != session_id);
+                                }
+                                _ => {}
                             }
                             leases.store(sessions.len(), Ordering::Release);
                             if sessions.is_empty() {
@@ -1313,13 +1841,24 @@ async fn run_mux(ctx: MuxContext) {
                             }
                         }
                         if let Some(done) = done {
-                            let _ = done.send(());
+                            if waiting_ids.is_empty() {
+                                let _ = done.send(match first_error {
+                                    Some(e) => Err(e),
+                                    None => Ok(()),
+                                });
+                            } else {
+                                pending_unsub_waiters.push(UnsubWaiter {
+                                    pending_ids: waiting_ids,
+                                    first_error,
+                                    done,
+                                });
+                            }
                         }
                     }
                     MuxCmd::UnsubscribeThreads { threads, done } => {
                         let mut waiting_ids = HashSet::new();
+                        let mut first_error = None;
                         for tid in threads {
-                            unsubscribed_threads.insert(tid.clone());
                             seq += 1;
                             let id = format!("mux:unsub:{seq}");
                             let frame = json!({
@@ -1328,14 +1867,28 @@ async fn run_mux(ctx: MuxContext) {
                                 "method": "thread/unsubscribe",
                                 "params": { "threadId": tid }
                             });
-                            if send_internal_frame(&cano_io, &mut seq, "muxunsub", frame).await {
+                            if let Some(op_id) = send_internal_frame(&cano_io, &mut seq, "muxunsub", frame).await {
+                                pending_unsub_threads.insert(id.clone(), tid);
+                                pending_unsub_ops.insert(op_id, id.clone());
                                 waiting_ids.insert(id);
+                            } else if first_error.is_none() {
+                                first_error = Some(RuntimeError::new(
+                                    "codex_pool_unsubscribe",
+                                    "não foi possível enviar thread/unsubscribe ao cano",
+                                ));
                             }
                         }
                         if waiting_ids.is_empty() {
-                            let _ = done.send(());
+                            let _ = done.send(match first_error {
+                                Some(e) => Err(e),
+                                None => Ok(()),
+                            });
                         } else {
-                            pending_unsub_waiters.push((waiting_ids, done));
+                            pending_unsub_waiters.push(UnsubWaiter {
+                                pending_ids: waiting_ids,
+                                first_error,
+                                done,
+                            });
                         }
                     }
                     MuxCmd::DrainNow { done } => {
@@ -1350,35 +1903,100 @@ async fn run_mux(ctx: MuxContext) {
             event = cano_io.events.recv() => {
                 match event {
                     Some(IoEvent::WriteAck { operation_id, outcome }) => {
+                        if let Some(unsub_rpc_id) = pending_unsub_ops.remove(&operation_id)
+                            && outcome != WriteOutcome::Written
+                        {
+                            finish_unsub_id(
+                                &unsub_rpc_id,
+                                Err(RuntimeError::new("codex_pool_unsubscribe", "thread/unsubscribe não confirmado na escrita")),
+                                &mut pending_unsub_threads,
+                                &mut unsubscribed_threads,
+                                &mut pending_unsub_waiters,
+                            );
+                            continue;
+                        }
+                        if matches!(&init_state, InitState::ConfirmingInitialized { mux_op_id, .. } if mux_op_id == &operation_id) {
+                            let InitState::ConfirmingInitialized { cached, waiters, .. } =
+                                std::mem::replace(&mut init_state, InitState::NotStarted)
+                            else {
+                                unreachable!()
+                            };
+                            match outcome {
+                                WriteOutcome::Written => {
+                                    init_state = InitState::Done(cached.clone());
+                                    for (sid, orig_id) in waiters {
+                                        deliver_reliable(
+                                            sid,
+                                            IoEvent::Line(json!({"id": orig_id, "result": cached.clone()})),
+                                            &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                            &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                        );
+                                    }
+                                }
+                                WriteOutcome::NotWritten => {
+                                    for (sid, orig_id) in waiters {
+                                        deliver_reliable(
+                                            sid,
+                                            IoEvent::Line(json!({"id": orig_id, "error": {"code": -32000, "message": "initialized não escrito"}})),
+                                            &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                            &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                        );
+                                    }
+                                }
+                                WriteOutcome::Unknown => {
+                                    // Escrita incerta de `initialized`: fecha o transporte para recuperação sem declarar sucesso em cache.
+                                    remove_slot_if_current(&pool, &key, slot_id, &dead);
+                                    sessions.clear();
+                                    leases.store(0, Ordering::Release);
+                                    break;
+                                }
+                            }
+                            continue;
+                        }
                         let failed_init = matches!(
                             &init_state,
                             InitState::InFlight { mux_op_id, .. } if mux_op_id == &operation_id
                         ) && outcome != WriteOutcome::Written;
-                        if let Some((sid, orig_op_id)) = pending_ops.remove(&operation_id)
-                            && let Some(tx) = sessions.get(&sid).map(|s| s.events_tx.clone())
-                        {
-                            send_reliable(&tx, IoEvent::WriteAck { operation_id: orig_op_id, outcome }, sid).await;
+                        if let Some((sid, orig_op_id, rpc_id)) = pending_ops.remove(&operation_id) {
+                            if outcome == WriteOutcome::NotWritten && let Some(rpc_id) = rpc_id {
+                                pending_rpcs.remove(&rpc_id);
+                            }
+                            deliver_reliable(
+                                sid,
+                                IoEvent::WriteAck { operation_id: orig_op_id, outcome },
+                                &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                            );
                         }
                         if failed_init
                             && let InitState::InFlight { waiters, .. } = std::mem::replace(&mut init_state, InitState::NotStarted)
                         {
                             for (sid, orig_id) in waiters {
-                                if let Some(tx) = sessions.get(&sid).map(|s| s.events_tx.clone()) {
-                                    send_reliable(&tx, IoEvent::Line(json!({"id": orig_id, "error": {"code": -32000, "message": "initialize não escrito"}})), sid).await;
-                                }
+                                deliver_reliable(
+                                    sid,
+                                    IoEvent::Line(json!({"id": orig_id, "error": {"code": -32000, "message": "initialize não escrito"}})),
+                                    &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                    &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                );
                             }
                         }
                     }
                     Some(IoEvent::WriteGuardAck { operation_id, outcome, error }) => {
-                        if let Some((sid, orig_op_id)) = pending_ops.remove(&operation_id)
-                            && let Some(tx) = sessions.get(&sid).map(|s| s.events_tx.clone())
-                        {
-                            send_reliable(&tx, IoEvent::WriteGuardAck { operation_id: orig_op_id, outcome, error }, sid).await;
+                        if let Some((sid, orig_op_id, rpc_id)) = pending_ops.remove(&operation_id) {
+                            if outcome == WriteOutcome::NotWritten && let Some(rpc_id) = rpc_id {
+                                pending_rpcs.remove(&rpc_id);
+                            }
+                            deliver_reliable(
+                                sid,
+                                IoEvent::WriteGuardAck { operation_id: orig_op_id, outcome, error },
+                                &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                            );
                         }
                     }
                     Some(IoEvent::Stderr(text)) => {
                         for slot in sessions.values() {
-                            let _ = slot.events_tx.try_send(IoEvent::Stderr(text.clone()));
+                            let _ = slot.deliver_tx.try_send(SessionMsg::Droppable(IoEvent::Stderr(text.clone())));
                         }
                     }
                     Some(IoEvent::End { code }) => {
@@ -1386,15 +2004,46 @@ async fn run_mux(ctx: MuxContext) {
                         if code.is_some() {
                             remove_record_on_exit = true;
                         }
-                        for (sid, slot) in sessions.drain() {
-                            send_reliable(&slot.events_tx, IoEvent::End { code }, sid).await;
+                        // Se o processo encerrou (`code.is_some()`), todas as threads já foram descarregadas.
+                        let unsub_outcome = if code.is_some() {
+                            Ok(())
+                        } else {
+                            Err(RuntimeError::new("codex_pool_unsubscribe", "conexão encerrada antes da confirmação de thread/unsubscribe"))
+                        };
+                        for waiter in pending_unsub_waiters.drain(..) {
+                            let _ = waiter.done.send(unsub_outcome.clone());
+                        }
+                        for (_, slot) in sessions.drain() {
+                            let _ = slot.deliver_tx.try_send(SessionMsg::Reliable(IoEvent::End { code }));
                         }
                         leases.store(0, Ordering::Release);
                         break;
                     }
                     None => {
                         // Queda de socket sem `cano_saiu`: remove slot em memória mas preserva o
-                        // registro em disco para `reconnect_slot` religar ao mesmo cano.
+                        // registro em disco e as threads conhecidas para `reconnect_slot` religar ao mesmo cano.
+                        if let Some(pool_arc) = pool.upgrade() {
+                            let remembered: HashSet<String> = thread_owners
+                                .keys()
+                                .cloned()
+                                .chain(reconnecting_threads.iter().cloned())
+                                .collect();
+                            if !remembered.is_empty() {
+                                pool_arc
+                                    .reconnecting_threads
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .entry(key.clone())
+                                    .or_default()
+                                    .extend(remembered);
+                            }
+                        }
+                        for waiter in pending_unsub_waiters.drain(..) {
+                            let _ = waiter.done.send(Err(RuntimeError::new(
+                                "codex_pool_unsubscribe",
+                                "socket perdido antes da confirmação de thread/unsubscribe",
+                            )));
+                        }
                         remove_slot_if_current(&pool, &key, slot_id, &dead);
                         sessions.clear();
                         leases.store(0, Ordering::Release);
@@ -1420,51 +2069,83 @@ async fn run_mux(ctx: MuxContext) {
                                         } else {
                                             line.get("result").cloned().unwrap_or_else(|| json!({}))
                                         };
-                                        if !already {
-                                            let _ = send_internal_frame(
-                                                &cano_io,
-                                                &mut seq,
-                                                "muxinit",
-                                                json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
-                                            ).await;
-                                        }
-                                        init_state = InitState::Done(cached.clone());
-                                        for (sid, orig_id) in waiters {
-                                            if let Some(tx) = sessions.get(&sid).map(|s| s.events_tx.clone()) {
-                                                send_reliable(&tx, IoEvent::Line(json!({"id": orig_id, "result": cached.clone()})), sid).await;
+                                        if already {
+                                            init_state = InitState::Done(cached.clone());
+                                            for (sid, orig_id) in waiters {
+                                                deliver_reliable(
+                                                    sid,
+                                                    IoEvent::Line(json!({"id": orig_id, "result": cached.clone()})),
+                                                    &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                                    &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                                );
+                                            }
+                                        } else if let Some(init_op_id) = send_internal_frame(
+                                            &cano_io,
+                                            &mut seq,
+                                            "muxinit",
+                                            json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+                                        ).await {
+                                            init_state = InitState::ConfirmingInitialized {
+                                                mux_op_id: init_op_id,
+                                                cached,
+                                                waiters,
+                                            };
+                                        } else {
+                                            // Sem conseguir enfileirar `initialized`, não declara handshake concluído.
+                                            for (sid, orig_id) in waiters {
+                                                deliver_reliable(
+                                                    sid,
+                                                    IoEvent::Line(json!({"id": orig_id, "error": {"code": -32000, "message": "initialized não escrito"}})),
+                                                    &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                                    &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                                );
                                             }
                                         }
                                     } else {
                                         let err = line["error"].clone();
                                         for (sid, orig_id) in waiters {
-                                            if let Some(tx) = sessions.get(&sid).map(|s| s.events_tx.clone()) {
-                                                send_reliable(&tx, IoEvent::Line(json!({"id": orig_id, "error": err.clone()})), sid).await;
-                                            }
+                                            deliver_reliable(
+                                                sid,
+                                                IoEvent::Line(json!({"id": orig_id, "error": err.clone()})),
+                                                &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                                &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                            );
                                         }
                                     }
                                     continue;
                                 }
                                 if id_str.starts_with("mux:unsub:") {
-                                    let mut idx = 0;
-                                    while idx < pending_unsub_waiters.len() {
-                                        pending_unsub_waiters[idx].0.remove(&id_str);
-                                        if pending_unsub_waiters[idx].0.is_empty() {
-                                            let (_, done) = pending_unsub_waiters.swap_remove(idx);
-                                            let _ = done.send(());
-                                        } else {
-                                            idx += 1;
-                                        }
-                                    }
+                                    let res = if line.get("error").is_none_or(Value::is_null) {
+                                        Ok(())
+                                    } else {
+                                        let msg = line["error"]["message"]
+                                            .as_str()
+                                            .unwrap_or("Codex recusou thread/unsubscribe");
+                                        Err(RuntimeError::new("codex_pool_unsubscribe", msg))
+                                    };
+                                    finish_unsub_id(
+                                        &id_str,
+                                        res,
+                                        &mut pending_unsub_threads,
+                                        &mut unsubscribed_threads,
+                                        &mut pending_unsub_waiters,
+                                    );
                                     continue;
                                 }
                                 if let Some(rpc) = pending_rpcs.remove(&id_str) {
                                     if line.get("error").is_none_or(Value::is_null)
                                         && matches!(rpc.method.as_str(), "thread/start" | "thread/resume")
-                                        && let Some(tid) = line.pointer("/result/thread/id").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+                                        && let Some(result) = line.get("result").filter(|v| v.is_object())
+                                        && let Ok(parsed) = serde_json::from_value::<hangar_codex::proto::ThreadResumeResponse>(result.clone())
+                                        && !parsed.thread.id.is_empty()
+                                        && (rpc.method != "thread/resume"
+                                            || rpc.requested_thread_id.as_deref() == Some(parsed.thread.id.as_str()))
                                     {
+                                        let tid = parsed.thread.id;
                                         unsubscribed_threads.remove(&tid);
+                                        reconnecting_threads.remove(&tid);
                                         if rpc.method == "thread/start" {
-                                            // `/clear` inicia uma conversa nova: descarrega todas as threads anteriores da sessão.
+                                            // `/clear` inicia uma conversa nova: descarrega as threads anteriores após validar a resposta.
                                             let stale: Vec<String> = sessions
                                                 .get(&rpc.session_id)
                                                 .map(|s| {
@@ -1480,20 +2161,22 @@ async fn run_mux(ctx: MuxContext) {
                                                 if let Some(slot) = sessions.get_mut(&rpc.session_id) {
                                                     slot.owned_threads.remove(&prev);
                                                 }
-                                                unsubscribed_threads.insert(prev.clone());
                                                 seq += 1;
                                                 let unsub_id = format!("mux:unsub:{seq}");
-                                                let _ = send_internal_frame(
+                                                if let Some(op_id) = send_internal_frame(
                                                     &cano_io,
                                                     &mut seq,
                                                     "muxunsub",
                                                     json!({
                                                         "jsonrpc": "2.0",
-                                                        "id": unsub_id,
+                                                        "id": unsub_id.clone(),
                                                         "method": "thread/unsubscribe",
                                                         "params": { "threadId": prev }
                                                     }),
-                                                ).await;
+                                                ).await {
+                                                    pending_unsub_threads.insert(unsub_id.clone(), prev);
+                                                    pending_unsub_ops.insert(op_id, unsub_id);
+                                                }
                                             }
                                         }
                                         register_thread(&mut thread_owners, &mut sessions, &tid, rpc.session_id);
@@ -1508,9 +2191,12 @@ async fn run_mux(ctx: MuxContext) {
                                         }
                                     }
                                     line["id"] = rpc.orig_id;
-                                    if let Some(tx) = sessions.get(&rpc.session_id).map(|s| s.events_tx.clone()) {
-                                        send_reliable(&tx, IoEvent::Line(line), rpc.session_id).await;
-                                    }
+                                    deliver_reliable(
+                                        rpc.session_id,
+                                        IoEvent::Line(line),
+                                        &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                        &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                    );
                                 }
                             }
                         } else if has_method && has_id {
@@ -1527,11 +2213,25 @@ async fn run_mux(ctx: MuxContext) {
                                 ).await;
                                 continue;
                             }
+                            let key_id = req_id_key(&req_id);
                             let tid = extract_thread_id(&method, &line["params"]).map(str::to_owned);
                             let owner = tid.as_deref().and_then(|t| thread_owners.get(t).copied());
-                            if let Some(sid) = owner && let Some(tx) = sessions.get(&sid).map(|s| s.events_tx.clone()) {
-                                server_req_owners.insert(req_id_key(&req_id), sid);
-                                send_reliable(&tx, IoEvent::Line(line), sid).await;
+                            if let Some(sid) = owner && sessions.contains_key(&sid) {
+                                live_pendentes.insert(key_id.clone(), line.to_string());
+                                server_req_owners.insert(key_id, sid);
+                                deliver_reliable(
+                                    sid,
+                                    IoEvent::Line(line),
+                                    &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                    &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                );
+                            } else if let Some(tid) = tid.filter(|t| reconnecting_threads.contains(t)) {
+                                // Thread conhecida ainda religando após queda/reinício: segura no snapshot vivo até o `Attach`.
+                                live_pendentes.insert(key_id.clone(), line.to_string());
+                                held_reconnect_reqs.insert(key_id, HeldReconnectRequest { req_id, method, thread_id: tid });
+                                if reconnect_grace_deadline.is_none() {
+                                    reconnect_grace_deadline = Some(Instant::now() + RECONNECT_REQUEST_GRACE);
+                                }
                             } else {
                                 // Thread desconhecida/desconectada: recusa imediatamente para não travar o servidor compartilhado.
                                 let _ = send_internal_frame(
@@ -1557,9 +2257,12 @@ async fn run_mux(ctx: MuxContext) {
                                 if let (Some(child), Some(parent)) = (
                                     params.pointer("/thread/id").and_then(Value::as_str).filter(|s| !s.is_empty()),
                                     params.pointer("/thread/parentThreadId").and_then(Value::as_str).filter(|s| !s.is_empty()),
-                                ) && let Some(&owner) = thread_owners.get(parent)
-                                {
-                                    register_thread(&mut thread_owners, &mut sessions, child, owner);
+                                ) {
+                                    if let Some(&owner) = thread_owners.get(parent) {
+                                        register_thread(&mut thread_owners, &mut sessions, child, owner);
+                                    } else if reconnecting_threads.contains(parent) {
+                                        reconnecting_threads.insert(child.to_owned());
+                                    }
                                 }
                             } else if matches!(method.as_str(), "item/started" | "item/completed")
                                 && let Some(item) = params.get("item")
@@ -1569,31 +2272,87 @@ async fn run_mux(ctx: MuxContext) {
                             }
 
                             let tid = extract_thread_id(&method, params).map(str::to_owned);
+                            // Mantém o snapshot vivo atualizado mesmo para sessões que ainda não religaram.
+                            match method.as_str() {
+                                "turn/started" => {
+                                    if let Some(t) = tid.as_deref() {
+                                        let turn_id = params.pointer("/turn/id").and_then(Value::as_str).unwrap_or("");
+                                        live_inflight.insert(t.to_owned(), json!({"turnId": turn_id, "text": ""}));
+                                    }
+                                }
+                                "item/agentMessage/delta" => {
+                                    if let (Some(t), Some(delta)) = (tid.as_deref(), params.get("delta").and_then(Value::as_str)) {
+                                        let entry = live_inflight
+                                            .entry(t.to_owned())
+                                            .or_insert_with(|| json!({"turnId": params.get("turnId").and_then(Value::as_str).unwrap_or(""), "text": ""}));
+                                        if let Some(text) = entry.get("text").and_then(Value::as_str) {
+                                            let mut next = text.to_owned();
+                                            next.push_str(delta);
+                                            entry["text"] = Value::String(next);
+                                        }
+                                    }
+                                }
+                                "turn/completed" => {
+                                    if let Some(t) = tid.as_deref() {
+                                        live_inflight.remove(t);
+                                    }
+                                }
+                                _ => {}
+                            }
+
                             let mut target_sid = tid.as_deref().and_then(|t| thread_owners.get(t).copied());
                             if method == "serverRequest/resolved"
                                 && let Some(req_id) = params.get("requestId")
                             {
-                                let from_req = server_req_owners.remove(&req_id_key(req_id));
+                                let key_id = req_id_key(req_id);
+                                live_pendentes.remove(&key_id);
+                                held_reconnect_reqs.remove(&key_id);
+                                let from_req = server_req_owners.remove(&key_id);
                                 if target_sid.is_none() {
                                     target_sid = from_req;
                                 }
                             }
                             if let Some(sid) = target_sid {
-                                if let Some(tx) = sessions.get(&sid).map(|s| s.events_tx.clone()) {
-                                    if is_droppable_delta(&method) {
-                                        let _ = tx.try_send(IoEvent::Line(line));
-                                    } else {
-                                        send_reliable(&tx, IoEvent::Line(line), sid).await;
+                                if is_droppable_delta(&method) {
+                                    if let Some(slot) = sessions.get(&sid) {
+                                        let _ = slot.deliver_tx.try_send(SessionMsg::Droppable(IoEvent::Line(line)));
                                     }
+                                } else {
+                                    deliver_reliable(
+                                        sid,
+                                        IoEvent::Line(line),
+                                        &mut sessions, &mut thread_owners, &mut pending_rpcs, &mut pending_ops,
+                                        &mut server_req_owners, &mut init_state, &leases, &mut idle_deadline, idle_ttl,
+                                    );
                                 }
                             } else if tid.is_none() {
                                 // Notificações globais da conta (`account/rateLimits/updated`, `account/updated`, avisos).
                                 for slot in sessions.values() {
-                                    let _ = slot.events_tx.try_send(IoEvent::Line(line.clone()));
+                                    let _ = slot.deliver_tx.try_send(SessionMsg::Droppable(IoEvent::Line(line.clone())));
                                 }
                             }
                         }
                     }
+                }
+            }
+            _ = grace_fut => {
+                reconnect_grace_deadline = None;
+                reconnecting_threads.clear();
+                for (key_id, held) in std::mem::take(&mut held_reconnect_reqs) {
+                    live_pendentes.remove(&key_id);
+                    let _ = send_internal_frame(
+                        &cano_io,
+                        &mut seq,
+                        "muxerr",
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": held.req_id,
+                            "error": {
+                                "code": -32601,
+                                "message": format!("thread desconhecida para {}", held.method)
+                            }
+                        }),
+                    ).await;
                 }
             }
             _ = sleep_fut => {
@@ -1627,6 +2386,9 @@ async fn run_mux(ctx: MuxContext) {
     }
 
     dead.store(true, Ordering::Release);
+    // Solta `cmd_rx` antes de aguardar `opening_lock` ou `cano_io.stop`, liberando qualquer
+    // `Attach`/`DrainNow`/`UnsubscribeThreads` enfileirado enquanto o chamador segura a trava.
+    drop(cmd_rx);
     cano_io.stop().await;
     if kill_on_exit {
         if let Err(err) = backend.kill(&cano, &cano_key, &sidecar_dir).await {
@@ -1634,9 +2396,19 @@ async fn run_mux(ctx: MuxContext) {
         }
     }
     if remove_record_on_exit {
+        // Quando `drain_ack` está presente, `drain_account` já segura `opening_lock(&key)` enquanto espera `done`.
+        let _record_guard = if idle_expiry_guard.is_none()
+            && drain_ack.is_none()
+            && let Some(pool_arc) = pool.upgrade()
+        {
+            Some(pool_arc.opening_lock(&key).lock_owned().await)
+        } else {
+            None
+        };
         let dir = sidecar_dir.clone();
         let ck = cano_key.clone();
-        let _ = tokio::task::spawn_blocking(move || remove_record(&dir, &ck)).await;
+        let expected_pid = cano.pid;
+        let _ = tokio::task::spawn_blocking(move || remove_record_if_pid(&dir, &ck, expected_pid)).await;
     }
     drop(idle_expiry_guard);
     slot_exited.notify_waiters();
@@ -1823,6 +2595,9 @@ mod tests {
                         next_tid += 1;
                         write_cano_output(&mut w, json!({"id": frame["id"], "result": {"thread": {"id": tid}}})).await;
                     }
+                    Some("thread/unsubscribe") => {
+                        write_cano_output(&mut w, json!({"id": frame["id"], "result": {"status": "unsubscribed"}})).await;
+                    }
                     _ => {}
                 }
             }
@@ -1971,6 +2746,9 @@ mod tests {
                                 "params": {"rateLimits": {"limitId": "codex"}}
                             })).await;
                         }
+                    }
+                    Some("thread/unsubscribe") => {
+                        write_cano_output(&mut w, json!({"id": frame["id"], "result": {"status": "unsubscribed"}})).await;
                     }
                     _ => {}
                 }
@@ -2215,8 +2993,8 @@ mod tests {
         assert!(res_b.connection.snapshot().inflight["codex"]["thr-a"].is_null());
 
         let _conn = connected_rx.recv().await.unwrap();
-        res_a.connection.start(1, 32).stop().await;
-        res_b.connection.start(1, 32).stop().await;
+        res_a.connection.start(1, 32).stop_preserving_threads().await;
+        res_b.connection.start(1, 32).stop_preserving_threads().await;
     }
 
     #[tokio::test]
@@ -2368,6 +3146,18 @@ mod tests {
         cano.extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
         save_record(&sidecars, &PoolRecord { pool_key: cano_key.clone(), key: key.clone(), cano }).unwrap();
 
+        let server_task = tokio::spawn(async move {
+            let (_pid, stream) = connected_rx.recv().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            while let Some((op, frame)) = read_cano_input(&mut reader).await {
+                write_cano_ack(&mut w, &op).await;
+                if frame["method"].as_str() == Some("thread/unsubscribe") {
+                    write_cano_output(&mut w, json!({"id": frame["id"], "result": {"status": "unsubscribed"}})).await;
+                }
+            }
+        });
+
         let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
         let threads_a: HashSet<String> = ["thr-a".into()].into_iter().collect();
         let first = pool
@@ -2375,7 +3165,6 @@ mod tests {
             .await
             .unwrap();
         assert!(!first.fresh_thread, "primeira adoção reaproveita thread viva");
-        let _stream = connected_rx.recv().await.unwrap();
         first.connection.start(1, 32).stop().await;
 
         let second = pool
@@ -2384,6 +3173,7 @@ mod tests {
             .unwrap();
         assert!(second.fresh_thread, "após detach + unsubscribe, reanexar pede thread/resume fresco");
         second.connection.start(1, 32).stop().await;
+        server_task.abort();
     }
 
     #[test]
@@ -2546,9 +3336,362 @@ mod tests {
         let a = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
         let io_a = a.connection.start(1, 32);
         let targets = HashSet::from(["thr-reload".to_owned()]);
-        pool.unsubscribe_threads(&key, &targets).await;
+        pool.unsubscribe_threads(&key, &targets).await.unwrap();
         assert_eq!(*seen.lock().unwrap(), vec!["thr-reload".to_owned()]);
         io_a.stop_preserving_threads().await;
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn unsubscribe_error_is_propagated_on_reload_and_stop_checked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let key = test_key(&home);
+
+        let server_task = tokio::spawn(async move {
+            let (_pid, stream) = connected_rx.recv().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            while let Some((op, frame)) = read_cano_input(&mut reader).await {
+                write_cano_ack(&mut w, &op).await;
+                match frame["method"].as_str() {
+                    Some("initialize") => {
+                        write_cano_output(&mut w, json!({"id": frame["id"], "result": {"userAgent": "codex/test"}})).await;
+                    }
+                    Some("thread/start") => {
+                        write_cano_output(&mut w, json!({"id": frame["id"], "result": {"thread": {"id": "thr-err"}}})).await;
+                    }
+                    Some("thread/unsubscribe") => {
+                        write_cano_output(&mut w, json!({"id": frame["id"], "error": {"code": -32603, "message": "busy"}})).await;
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        let a = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        let mut io_a = a.connection.start(1, 32);
+        io_a.writer.send(WireFrame {
+            operation_id: "init".into(),
+            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            ephemeral: false, until: None, guard: None,
+        }).await.unwrap();
+        let _ = next_line(&mut io_a.events).await;
+        io_a.writer.send(WireFrame {
+            operation_id: "start".into(),
+            frame: json!({"jsonrpc": "2.0", "id": 2, "method": "thread/start", "params": {}}),
+            ephemeral: false, until: None, guard: None,
+        }).await.unwrap();
+        let _ = next_line(&mut io_a.events).await;
+
+        let err = pool.unsubscribe_threads(&key, &HashSet::from(["thr-err".into()])).await.unwrap_err();
+        assert_eq!(err.code, "codex_pool_unsubscribe");
+
+        let stop_err = io_a.stop_checked().await.unwrap_err();
+        assert_eq!(stop_err.code, "codex_pool_unsubscribe");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn initialized_write_ack_required_before_caching_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let key = test_key(&home);
+
+        let (release_ack_tx, release_ack_rx) = oneshot::channel::<()>();
+        let (inited_seen_tx, inited_seen_rx) = oneshot::channel::<()>();
+        let server_task = tokio::spawn(async move {
+            let (_pid, stream) = connected_rx.recv().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            let mut release_rx = Some(release_ack_rx);
+            let mut seen_tx = Some(inited_seen_tx);
+            while let Some((op, frame)) = read_cano_input(&mut reader).await {
+                match frame["method"].as_str() {
+                    Some("initialize") => {
+                        write_cano_ack(&mut w, &op).await;
+                        write_cano_output(&mut w, json!({"id": frame["id"], "result": {"userAgent": "codex/ack"}})).await;
+                    }
+                    Some("initialized") => {
+                        if let Some(tx) = seen_tx.take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_rx.take() {
+                            let _ = rx.await;
+                        }
+                        write_cano_ack(&mut w, &op).await;
+                    }
+                    _ => {
+                        write_cano_ack(&mut w, &op).await;
+                    }
+                }
+            }
+        });
+
+        let a = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        let b = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        let mut io_a = a.connection.start(1, 32);
+        let mut io_b = b.connection.start(1, 32);
+
+        io_a.writer.send(WireFrame {
+            operation_id: "a-init".into(),
+            frame: json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+            ephemeral: false, until: None, guard: None,
+        }).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(5), inited_seen_rx).await.unwrap().unwrap();
+        // Enquanto `initialized` não recebeu WriteAck, o resultado ainda não foi liberado nem para A nem para B.
+        io_b.writer.send(WireFrame {
+            operation_id: "b-init".into(),
+            frame: json!({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {}}),
+            ephemeral: false, until: None, guard: None,
+        }).await.unwrap();
+
+        let _ = release_ack_tx.send(());
+        let resp_a = next_line(&mut io_a.events).await;
+        let resp_b = next_line(&mut io_b.events).await;
+        assert_eq!(resp_a["id"], 1);
+        assert_eq!(resp_a["result"]["userAgent"], "codex/ack");
+        assert_eq!(resp_b["id"], 9);
+        assert_eq!(resp_b["result"]["userAgent"], "codex/ack");
+
+        io_a.stop_preserving_threads().await;
+        io_b.stop_preserving_threads().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn live_snapshot_drops_resolved_pending_approval_before_next_attach() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let key = test_key(&home);
+        let cano_key = key.cano_key();
+
+        let surviving_pid = 6161u32;
+        backend.alive_pids.lock().unwrap().insert((surviving_pid, cano_key.clone()));
+        let mut cano = Cano {
+            pid: surviving_pid,
+            escuta: format!("mock:{surviving_pid}"),
+            token: "tok".into(),
+            ts: 1.0,
+            versao: 2,
+            extra: Default::default(),
+        };
+        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
+        save_record(&sidecars, &PoolRecord { pool_key: cano_key.clone(), key: key.clone(), cano }).unwrap();
+
+        *backend.snapshot_template.lock().unwrap() = CanoSnapshot {
+            kind: "cano_snapshot".into(),
+            versao: 2,
+            pid: surviving_pid,
+            init: None,
+            aberto: true,
+            pendentes: vec![
+                json!({"id": 10, "method": "item/commandExecution/requestApproval", "params": {"threadId": "thr-a", "command": "ls"}}).to_string(),
+            ],
+            ultimo_result: None,
+            rate_limit: None,
+            stderr_tail: vec![],
+            saiu: None,
+            inflight: json!({}),
+        };
+
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let server_task = tokio::spawn(async move {
+            let (_pid, stream) = connected_rx.recv().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            let mut reply_tx = Some(reply_tx);
+            while let Some((op, frame)) = read_cano_input(&mut reader).await {
+                write_cano_ack(&mut w, &op).await;
+                if frame.get("method").is_none() && frame["id"] == 10 {
+                    if let Some(tx) = reply_tx.take() {
+                        let _ = tx.send(());
+                    }
+                }
+            }
+        });
+
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let threads_a: HashSet<String> = ["thr-a".into()].into_iter().collect();
+        let first = pool
+            .acquire(key.clone(), test_launch(), &sidecars, &threads_a, Some(surviving_pid), Some(&cano_key))
+            .await
+            .unwrap();
+        assert_eq!(first.connection.snapshot().pendentes.len(), 1);
+        let io_first = first.connection.start(1, 32);
+        io_first.writer.send(WireFrame {
+            operation_id: "approve-10".into(),
+            frame: json!({"jsonrpc": "2.0", "id": 10, "result": {"decision": "accept"}}),
+            ephemeral: false, until: None, guard: None,
+        }).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), reply_rx).await.unwrap().unwrap();
+        io_first.stop_preserving_threads().await;
+
+        let second = pool
+            .acquire(key.clone(), test_launch(), &sidecars, &threads_a, Some(surviving_pid), Some(&cano_key))
+            .await
+            .unwrap();
+        assert!(second.connection.snapshot().pendentes.is_empty(), "aprovação já respondida não deve reaparecer no snapshot");
+        second.connection.start(1, 32).stop_preserving_threads().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn reconnecting_thread_approval_is_held_until_attach() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let key = test_key(&home);
+        let cano_key = key.cano_key();
+
+        let surviving_pid = 7171u32;
+        backend.alive_pids.lock().unwrap().insert((surviving_pid, cano_key.clone()));
+        let mut cano = Cano {
+            pid: surviving_pid,
+            escuta: format!("mock:{surviving_pid}"),
+            token: "tok".into(),
+            ts: 1.0,
+            versao: 2,
+            extra: Default::default(),
+        };
+        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
+        save_record(&sidecars, &PoolRecord { pool_key: cano_key.clone(), key: key.clone(), cano }).unwrap();
+
+        // Grava sidecar no disco para que o slot adotado saiba que `thr-b` pertence a outra sessão ainda religando.
+        std::fs::create_dir_all(&sidecars).unwrap();
+        std::fs::write(
+            sidecars.join("sess-b.json"),
+            serde_json::to_vec(&json!({
+                "headless": true,
+                "thread_id": "thr-b",
+                "cano": { "pid": surviving_pid, "shared_pool": cano_key }
+            })).unwrap(),
+        ).unwrap();
+
+        let err_seen = Arc::new(AtomicUsize::new(0));
+        let err_seen_s = err_seen.clone();
+        let server_task = tokio::spawn(async move {
+            let (_pid, stream) = connected_rx.recv().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            write_cano_output(&mut w, json!({
+                "id": 55,
+                "method": "item/commandExecution/requestApproval",
+                "params": {"threadId": "thr-b", "command": "echo ok"}
+            })).await;
+            // Evento seguinte na thread A garante em ordem FIFO que `id: 55` já foi processado pelo mux antes de B anexar.
+            write_cano_output(&mut w, json!({
+                "method": "turn/started",
+                "params": {"threadId": "thr-a", "turn": {"id": "turn-barrier"}}
+            })).await;
+            while let Some((op, frame)) = read_cano_input(&mut reader).await {
+                write_cano_ack(&mut w, &op).await;
+                if frame.get("error").is_some() && frame["id"] == 55 {
+                    err_seen_s.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+        });
+
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let threads_a: HashSet<String> = ["thr-a".into()].into_iter().collect();
+        let res_a = pool
+            .acquire(key.clone(), test_launch(), &sidecars, &threads_a, Some(surviving_pid), Some(&cano_key))
+            .await
+            .unwrap();
+        let mut io_a = res_a.connection.start(1, 32);
+
+        let barrier = next_line(&mut io_a.events).await;
+        assert_eq!(barrier["method"], "turn/started");
+        // Sessão B anexa depois de `id: 55` já ter sido retido em `held_reconnect_reqs` e `live_pendentes`.
+        let threads_b: HashSet<String> = ["thr-b".into()].into_iter().collect();
+        let res_b = pool
+            .acquire(key.clone(), test_launch(), &sidecars, &threads_b, Some(surviving_pid), Some(&cano_key))
+            .await
+            .unwrap();
+        let held_raw = res_b
+            .connection
+            .snapshot()
+            .pendentes
+            .iter()
+            .find(|p| p.contains("\"thr-b\""))
+            .expect("aprovação retida durante reconexão deve chegar no snapshot da sessão B");
+        let held: Value = serde_json::from_str(held_raw).unwrap();
+        assert_eq!(held["id"], 55);
+        assert_eq!(held["params"]["threadId"], "thr-b");
+        assert_eq!(err_seen.load(Ordering::SeqCst), 0, "não deve responder -32601 enquanto a thread ainda religa");
+
+        let io_b = res_b.connection.start(1, 32);
+        io_a.stop_preserving_threads().await;
+        io_b.stop_preserving_threads().await;
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn old_slot_exit_does_not_delete_replacement_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let key = test_key(&home);
+        let cano_key = key.cano_key();
+
+        let make_rec = |pid: u32| {
+            let mut extra = serde_json::Map::new();
+            extra.insert(SHARED_POOL_FIELD.into(), json!(cano_key));
+            PoolRecord {
+                pool_key: cano_key.clone(),
+                key: key.clone(),
+                cano: Cano { pid, escuta: format!("mock:{pid}"), token: "t".into(), ts: 1.0, versao: 2, extra },
+            }
+        };
+        save_record(&sidecars, &make_rec(200)).unwrap();
+        // Remoção por um PID antigo (100) não pode apagar o registro já substituído pelo PID 200.
+        remove_record_if_pid(&sidecars, &cano_key, 100);
+        let kept = load_record(&sidecars, &cano_key).expect("registro substituto deve permanecer no disco");
+        assert_eq!(kept.cano.pid, 200);
+
+        remove_record_if_pid(&sidecars, &cano_key, 200);
+        assert!(load_record(&sidecars, &cano_key).is_none());
+    }
+
+    #[tokio::test]
+    async fn attach_existing_shares_slot_without_spawning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let key = test_key(&home);
+
+        let a = pool.acquire(key.clone(), test_launch(), &sidecars, &HashSet::new(), None, None).await.unwrap();
+        let _stream = connected_rx.recv().await.unwrap();
+        let io_a = a.connection.start(1, 32);
+
+        let cano_val = serde_json::to_value(&a.cano).unwrap();
+        let binding = CanoBinding {
+            pid: a.cano.pid,
+            escuta: a.cano.escuta.clone(),
+            token: a.cano.token.clone(),
+            versao: a.cano.versao,
+        };
+        let b = pool
+            .attach_existing(&cano_val, &binding, &sidecars, &HashSet::from(["thr-b".into()]), None)
+            .await
+            .unwrap();
+        assert_eq!(backend.spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(backend.connects.load(Ordering::SeqCst), 1);
+        assert_eq!(b.cano.pid, a.cano.pid);
+
+        io_a.stop_preserving_threads().await;
+        b.connection.start(1, 32).stop_preserving_threads().await;
     }
 }

@@ -65,6 +65,7 @@ pub struct IoTasks {
     // Visíveis no runtime: o transporte WebSocket monta as mesmas tarefas.
     pub(super) stop: watch::Sender<bool>,
     pub(super) preserve_threads: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(super) stop_outcome: Option<Arc<Mutex<Option<Result<(), RuntimeError>>>>>,
     pub(super) reader_task: JoinHandle<()>,
     pub(super) writer_task: JoinHandle<()>,
 }
@@ -89,6 +90,15 @@ impl IoTasks {
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         let _ = tokio::join!(self.reader_task, self.writer_task);
+    }
+
+    /// Encerra a conexão e devolve o desfecho do `thread/unsubscribe` quando há pool compartilhado.
+    pub async fn stop_checked(self) -> Result<(), RuntimeError> {
+        let outcome = self.stop_outcome.clone();
+        self.stop().await;
+        outcome
+            .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take())
+            .unwrap_or(Ok(()))
     }
 
     /// Desconecta do pool compartilhado sem enviar `thread/unsubscribe` (reinício do servidor ou rename).
@@ -674,7 +684,7 @@ impl CanoConnection {
             tokio::select! { _ = work => {}, _ = stop.changed() => {}, _ = lost.notified() => {} }
             let _ = write.shutdown().await;
         });
-        IoTasks { writer, ui_writer, events, stop, preserve_threads: None, reader_task, writer_task }
+        IoTasks { writer, ui_writer, events, stop, preserve_threads: None, stop_outcome: None, reader_task, writer_task }
     }
 }
 

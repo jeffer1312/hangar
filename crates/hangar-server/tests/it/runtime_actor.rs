@@ -1710,13 +1710,24 @@ for line in sys.stdin:
     async fn cleanup(registry:&RuntimeRegistry,key:&str,dir:&std::path::Path) {
         let current_val = std::fs::read(dir.join("cx.json")).ok().and_then(|raw|serde_json::from_slice::<Value>(&raw).ok())
             .map(|meta|meta["cano"].clone()).unwrap_or(Value::Null);
-        let live_key = hangar_server::runtime::codex_pool::cano_liveness_key(&current_val,key).to_owned();
+        let mut keys = std::collections::HashSet::from([
+            key.to_owned(),
+            hangar_server::runtime::codex_pool::cano_liveness_key(&current_val,key).to_owned(),
+        ]);
+        if let Ok(entries) = std::fs::read_dir(hangar_server::runtime::codex_pool::pools_dir(dir)) {
+            for entry in entries.flatten() {
+                if let Some(stem) = entry.path().file_stem().and_then(|s|s.to_str()) {
+                    keys.insert(stem.to_owned());
+                }
+            }
+        }
         let _ = registry.close(key,1).await;
         // O `codex` falso simples não anota subidas: o cano dele é o do sidecar.
         let current = serde_json::from_value::<process::Cano>(current_val).ok();
         for cano in recorded(dir).into_iter().chain(current) {
-            let _ = process::kill(&cano,&live_key,dir).await;
-            if live_key != key { let _ = process::kill(&cano,key,dir).await; }
+            for candidate in &keys {
+                let _ = process::kill(&cano,candidate,dir).await;
+            }
         }
     }
 

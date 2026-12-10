@@ -362,15 +362,28 @@ impl Watcher {
         let Some(meta)=tokio::task::spawn_blocking(move||codex_sidecar::read(&path)).await.map_err(|_|job())?.map_err(|_|job())? else {return Ok(())};
         if terminal::text(&meta,"transfer_id")!=Some(id) {return Err(busy());}
         let key=terminal::text(&meta,"key").ok_or_else(gone)?;
+        let shared_pool = meta.get("headless") == Some(&Value::Bool(true))
+            && meta.get("cano").is_some_and(super::codex_pool::is_shared_cano);
+        let mut had_actor = false;
         // O ator vivo segura a lease da fila; a geração vem da entrada, sem tentar adquiri-la.
         // Após reinício pode haver só o processo: nesse caso não existe ator para fechar.
         if registry.has_entry(Some(key),name).await {
+            had_actor = true;
             let snapshots=registry.list_snapshots_readonly().await;
             let generation=snapshots.get(key).and_then(|s|s["generation"].as_u64()).ok_or_else(gone)?;
-            registry.close(key,generation).await?;
+            if shared_pool {
+                registry.close_with_kill(key,generation).await?;
+            } else {
+                registry.close(key,generation).await?;
+            }
         }
         if meta.get("headless")==Some(&Value::Bool(true)) {
-            if let Some(cano_val)=meta.get("cano") && !super::codex_pool::is_shared_cano(cano_val)
+            if shared_pool {
+                if !had_actor {
+                    let meta_val = Value::Object(meta.clone());
+                    registry.unsubscribe_shared_codex_meta(&meta_val).await?;
+                }
+            } else if let Some(cano_val)=meta.get("cano")
                 && let Some(cano)=serde_json::from_value::<super::process::Cano>(cano_val.clone()).ok()
             {
                 let lives=births(vec![i64::from(cano.pid)]).await.map_err(|_|job())?;

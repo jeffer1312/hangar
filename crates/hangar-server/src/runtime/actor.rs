@@ -147,6 +147,7 @@ pub struct RuntimeEngine {
     /// Canal em processo do hub: estado, erro e prévia saem por ele.
     live:Option<LiveSender>,
     lifecycle:Option<std::sync::Weak<super::gateway::RuntimeRegistry>>,
+    codex_pool:Option<Arc<super::codex_pool::CodexSharedPool>>,
     /// Esperas da religação ao mesmo cano (Claude e Codex sem terminal).
     reconnect_waits:super::cano_reconnect::ReconnectWaits,
     /// Nascimento do cano desta vida: sem ele, a religação não prova que o pid ainda é o mesmo processo.
@@ -158,7 +159,7 @@ impl RuntimeEngine {
         let core = match provider { "claude"=>Core::Claude(ClaudeEngine::new(metadata,generation,clock).with_crash_reporter(report_crash)),
             "codex"=>Core::Codex(CodexEngine::new_checked(metadata,generation,clock)?),
             "antigravity"=>Core::Antigravity(AntigravityEngine::new_checked(metadata,generation,clock)?),_=>return Err(failure("provider")) };
-        Ok(Self { interactions:None,write_sources:Default::default(),async_guards:Default::default(),core,launch:None,policy:None,publisher:None,revision:Arc::new(AtomicU64::new(0)),mods:None,mods_life:0,live:None,lifecycle:None,reconnect_waits:Default::default(),cano_birth:None })
+        Ok(Self { interactions:None,write_sources:Default::default(),async_guards:Default::default(),core,launch:None,policy:None,publisher:None,revision:Arc::new(AtomicU64::new(0)),mods:None,mods_life:0,live:None,lifecycle:None,codex_pool:None,reconnect_waits:Default::default(),cano_birth:None })
     }
     /// O ator sobe o processo de novo quando ele cai, e reinicia/troca o sandbox (só Codex).
     pub fn with_launch(mut self,launch:LaunchConfig) -> Self { if matches!(self.core,Core::Codex(_) | Core::Antigravity(_)) { self.launch = Some(launch); } self }
@@ -170,7 +171,7 @@ impl RuntimeEngine {
             store.forget(key).map_err(crate::interactions::runtime_error)?;
             next = next.with_interactions(key.clone(),store.clone())?;
         }
-        (next.launch,next.policy,next.publisher,next.revision,next.live,next.lifecycle) = (self.launch.clone(),self.policy.clone(),self.publisher.clone(),self.revision.clone(),self.live.clone(),self.lifecycle.clone());
+        (next.launch,next.policy,next.publisher,next.revision,next.live,next.lifecycle,next.codex_pool) = (self.launch.clone(),self.policy.clone(),self.publisher.clone(),self.revision.clone(),self.live.clone(),self.lifecycle.clone(),self.codex_pool.clone());
         (next.reconnect_waits,next.cano_birth) = (self.reconnect_waits.clone(),self.cano_birth);
         Ok(next)
     }
@@ -225,6 +226,7 @@ impl RuntimeEngine {
     fn heard(&mut self) -> Vec<Effect> { match &mut self.core { Core::Claude(core)=>core.heard(),Core::Codex(_) | Core::Antigravity(_)=>Vec::new() } }
     fn transcript_turn_end(&mut self) -> Vec<Effect> { match &mut self.core { Core::Claude(core)=>core.transcript_turn_end(),Core::Codex(_) | Core::Antigravity(_)=>Vec::new() } }
     pub(super) fn with_lifecycle(mut self,lifecycle:Option<std::sync::Weak<super::gateway::RuntimeRegistry>>)->Self {self.lifecycle=lifecycle;self}
+    pub(super) fn with_codex_pool(mut self,pool:Arc<super::codex_pool::CodexSharedPool>)->Self {self.codex_pool=Some(pool);self}
     fn advance_claude_generation(&mut self,generation:u64)->Result<(),RuntimeError> {
         match &mut self.core {Core::Claude(core)=>core.advance_generation(generation),Core::Codex(_) | Core::Antigravity(_)=>Err(failure("lifecycle_provider"))}
     }
@@ -1963,8 +1965,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         // Vista que esperava o intervalo, ou cuja gravação o `abort_all` cortou: a parada a leva
                         // ao disco. Sem diferença para o que já está gravado, nada é escrito.
                         if !sid_transition { flush_view_on_stop(&queue,&target,clock(start),&state_gate).await; }
-                        if kill { io.stop().await; } else { io.stop_preserving_threads().await; }
-                        let killed = if kill { kill_process(&engine,&target).await } else { Ok(()) };
+                        let stopped = if kill { io.stop_checked().await } else { io.stop_preserving_threads().await; Ok(()) };
+                        let killed = if kill { kill_process(&engine,&target,stopped).await } else { Ok(()) };
                         let result = queue.exec(target.generation,&format!("stop-repair:{}",unique()),clock(start),Action::EnsureProjection).await
                             .and_then(|_|Ok(())).map_err(io_failure);
                         if let Err(error) = result { let _ = response.send(Err(error.clone())); return Err(error); }
@@ -2889,14 +2891,16 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     reconnect.epoch = transport_epoch;
                     if target.provider == "codex"
                         && super::codex_pool::is_shared_cano(&target.metadata["cano"])
-                        && let (Some(registry),Some(launch)) = (engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade),&engine.launch)
+                        && let (Some(policy),Some(pool),Some(launch)) = (&engine.policy,&engine.codex_pool,&engine.launch)
                     {
+                        let policy = policy.clone();
+                        let pool = pool.clone();
                         let target_owned = target.clone();
                         let sidecar_dir = launch.sidecar_dir.clone();
                         let threads = engine.codex_known_threads();
                         let birth = engine.cano_birth;
                         reconnect.task = Some(tokio::spawn(async move {
-                            registry.reconnect_codex_pool(target_owned,sidecar_dir,threads,birth).await
+                            super::gateway::reconnect_codex_pool(&policy,&pool,target_owned,sidecar_dir,threads,birth).await
                         }));
                     } else {
                         reconnect.task = Some(tokio::spawn(super::cano_reconnect::attempt(target.binding.clone(),cano_key_of(&target),engine.cano_birth)));
@@ -2947,10 +2951,10 @@ fn start_respawn(respawn:&mut Respawn,engine:&RuntimeEngine,target:&RuntimeTarge
     let (Some(launch),Some(policy)) = (&engine.launch,&engine.policy) else {
         return Err(RuntimeError::new("lifecycle_required","esta sessão não sobe o próprio processo"));
     };
-    let registry = engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade);
+    let codex_pool = engine.codex_pool.clone();
     let known_threads = engine.codex_known_threads();
     respawn.swallowed = false;
-    respawn.task = Some(tokio::spawn(relaunch(policy.clone(),registry,target.clone(),launch.sidecar_dir.clone(),kill,patch,saved,known_threads)));
+    respawn.task = Some(tokio::spawn(relaunch(policy.clone(),codex_pool,target.clone(),launch.sidecar_dir.clone(),kill,patch,saved,known_threads)));
     Ok(())
 }
 
@@ -3012,7 +3016,7 @@ fn cano_of(binding:&CanoBinding) -> super::process::Cano {
 #[allow(clippy::too_many_arguments)]
 async fn relaunch(
     policy:PolicyClient,
-    registry:Option<Arc<super::gateway::RuntimeRegistry>>,
+    codex_pool:Option<Arc<super::codex_pool::CodexSharedPool>>,
     mut target:RuntimeTarget,
     sidecar_dir:std::path::PathBuf,
     kill:bool,
@@ -3034,9 +3038,8 @@ async fn relaunch(
             for (key,value) in fields { meta.insert(key.clone(),value.clone()); }
         }
     }
-    if target.provider == "codex" && super::codex_pool::enabled() && let Some(registry) = registry {
-        let outcome = registry
-            .acquire_codex_pool(&mut target,&sidecar_dir,&known_threads,kill,false)
+    if target.provider == "codex" && super::codex_pool::enabled() && let Some(codex_pool) = codex_pool {
+        let outcome = super::gateway::acquire_codex_pool(&policy,&codex_pool,&mut target,&sidecar_dir,&known_threads,kill,false)
             .await
             .map_err(|error|(error,patch.clone()))?;
         return Ok(Relaunched {
@@ -3045,6 +3048,13 @@ async fn relaunch(
             connection:RuntimeConnection::PooledCodex(outcome.connection),
             patch,
         });
+    }
+    if shared && !super::codex_pool::enabled() && let Some(codex_pool) = codex_pool {
+        codex_pool
+            .unsubscribe_surviving_shared(&target.metadata["cano"],&sidecar_dir,&known_threads)
+            .await
+            .map_err(|error|(error,patch.clone()))?;
+        target.binding.pid = 0;
     }
     let spawned = super::gateway::launch_if_needed(&policy,&mut target,&sidecar_dir).await.map_err(|error|(error,patch.clone()))?;
     match super::cano::connect(&target.binding).await {
@@ -3056,12 +3066,12 @@ async fn relaunch(
     }
 }
 
-async fn kill_process(engine:&RuntimeEngine,target:&RuntimeTarget) -> Result<(),RuntimeError> {
+async fn kill_process(engine:&RuntimeEngine,target:&RuntimeTarget,stopped:Result<(),RuntimeError>) -> Result<(),RuntimeError> {
     let Some(launch) = &engine.launch else { return Err(RuntimeError::new("close_kill","esta sessão não sobe o próprio processo")) };
     if target.binding.pid == 0 { return Ok(()); }
     if target.provider == "codex" && super::codex_pool::is_shared_cano(&target.metadata["cano"]) {
-        // O `io.stop()` já enviou `thread/unsubscribe` e liberou a lease; o processo pertence ao pool da conta.
-        return Ok(());
+        // O processo pertence ao pool da conta; exige confirmação do `thread/unsubscribe` para relatar encerramento.
+        return stopped;
     }
     super::process::kill(&cano_of(&target.binding),&target.key,&launch.sidecar_dir).await
         .map_err(|error|RuntimeError::new(error.code(),"o processo da sessão não encerrou; arquivo e fila conservados"))
