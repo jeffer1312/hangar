@@ -318,7 +318,7 @@ impl Hangar {
                 api, Some(session.name), self.connection, Some(self.selection), self.tx.clone(),
             )));
             self.load_history(cx);
-            if has_rows { self.loading = false; }
+            if has_rows { self.set_loading(false); }
         }
         if self.history_installed {
             self.restart_subagent_count(cx);

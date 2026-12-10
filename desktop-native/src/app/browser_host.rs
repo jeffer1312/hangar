@@ -49,8 +49,8 @@ pub(super) struct Hosts {
     links: HashMap<String, Link>,
     /// Pedidos dos canais para a janela; a ponta de leitura é drenada por uma tarefa da janela.
     incoming: Option<async_channel::Sender<(String, Value)>>,
-    /// Última sessão (`servidor::sessão`) dada como usada aqui, e quando: o aviso se repete no máximo a cada `SEEN_EVERY`.
-    seen: Option<(String, Instant)>,
+    /// Última sessão (`(conexão, seleção, servidor, nome)`) dada como usada aqui, e quando: o aviso se repete no máximo a cada `SEEN_EVERY`.
+    seen: Option<(u64, u64, String, String, Instant)>,
     /// Sessão à vista na janela ativa no quadro anterior.
     pub(super) shown: Option<String>,
     /// Pela chave `servidor::sessão`. Sem entrada, o servidor é de antes da troca e a linha não aparece.
@@ -58,6 +58,22 @@ pub(super) struct Hosts {
     /// Sessões que acabaram de passar ao navegador da máquina delas: a aba abre a tela de lá uma vez, sem desfazer
     /// depois uma página que a pessoa abrir aqui (Portas).
     pub(super) remote_due: HashSet<String>,
+}
+
+impl Hosts {
+    fn seen_recently(&self, connection: u64, selection: u64, server: &str, name: &str, now: Instant) -> bool {
+        self.seen.as_ref().is_some_and(|(conn, sel, prev_server, prev_name, at)| {
+            *conn == connection
+                && *sel == selection
+                && prev_server == server
+                && prev_name == name
+                && now.saturating_duration_since(*at) < SEEN_EVERY
+        })
+    }
+
+    fn record_seen(&mut self, connection: u64, selection: u64, server: String, name: String, now: Instant) {
+        self.seen = Some((connection, selection, server, name, now));
+    }
 }
 
 /// O que o quadro faz com o canal que já existe; `[identidade, rota, token]` de antes e de agora.
@@ -340,10 +356,15 @@ impl Hangar {
     /// Clique ou tecla na janela: a pessoa está usando a sessão aqui, e o navegador do agente vem para este app. Sessão
     /// desta máquina grava a hora em `_focus.json`; de outra, avisa o servidor dela pelo canal. No máximo a cada 10 s.
     pub(super) fn note_session_seen(&mut self, cx: &mut Context<Self>) {
-        let (Some(api), Some(name)) = (self.session_api(), self.selected.as_ref().map(|s| s.name.clone())) else { return };
-        let Some(key) = self.side_key() else { return };
-        if self.browser_hosts.seen.as_ref().is_some_and(|(k, at)| *k == key && at.elapsed() < SEEN_EVERY) { return; }
-        self.browser_hosts.seen = Some((key, Instant::now()));
+        let Some(selected) = self.selected.as_ref() else { return };
+        let Some(server) = self.open_api.as_ref().or(self.api.as_ref()).map(Api::identity_str) else { return };
+        let now = Instant::now();
+        if self.browser_hosts.seen_recently(self.connection, self.selection, server, &selected.name, now) {
+            return;
+        }
+        let Some(api) = self.session_api() else { return };
+        let name = selected.name.clone();
+        self.browser_hosts.record_seen(self.connection, self.selection, api.identity(), name.clone(), now);
         if api.is_loopback() {
             cx.background_spawn(async move { crate::browser::server::record_focus(&name) }).detach();
         } else if let Some(link) = self.session_server().and_then(|s| self.browser_hosts.links.get(&servers::norm(&s))) {
@@ -692,5 +713,19 @@ mod tests {
         assert_eq!(link_change(have, Some("a"), ["https://casa/", "http://192.168.0.2:8765/", "outra"], "a"), LinkChange::Reconnect);
         assert_eq!(link_change(have, Some("a"), ["https://casa/", "https://casa/", "senha"], "b"), LinkChange::Reconnect);
         assert_eq!(link_change(have, Some("a"), ["https://outra/", "http://192.168.0.2:8765/", "senha"], "a"), LinkChange::Reconnect);
+    }
+
+    #[test]
+    fn seen_throttle_blocks_same_session_within_window_and_allows_switch_or_expiry() {
+        let mut hosts = Hosts::default();
+        let t0 = Instant::now();
+        assert!(!hosts.seen_recently(1, 2, "http://127.0.0.1:8765/", "dev", t0));
+        hosts.record_seen(1, 2, "http://127.0.0.1:8765/".into(), "dev".into(), t0);
+        assert!(hosts.seen_recently(1, 2, "http://127.0.0.1:8765/", "dev", t0 + Duration::from_secs(9)));
+        assert!(!hosts.seen_recently(1, 2, "http://127.0.0.1:8765/", "dev", t0 + SEEN_EVERY));
+        assert!(!hosts.seen_recently(1, 2, "https://remota.ts.net:8765/", "dev", t0 + Duration::from_secs(1)), "sessão homônima em outro servidor na prévia de aba fura o throttle");
+        assert!(!hosts.seen_recently(1, 3, "http://127.0.0.1:8765/", "dev", t0 + Duration::from_secs(1)), "troca de seleção fura o throttle");
+        assert!(!hosts.seen_recently(2, 2, "http://127.0.0.1:8765/", "dev", t0 + Duration::from_secs(1)), "troca de conexão fura o throttle");
+        assert!(!hosts.seen_recently(1, 2, "http://127.0.0.1:8765/", "renomeada", t0 + Duration::from_secs(1)), "renomear a sessão fura o throttle");
     }
 }
