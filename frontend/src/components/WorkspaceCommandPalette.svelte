@@ -1,6 +1,7 @@
 <script lang="ts">
   import ModalDialog from './ModalDialog.svelte';
   import type { AggSession } from '@hangar/core';
+  import { shownState } from '@hangar/core';
   import * as m from '../paraglide/messages';
   import {
     filterWorkspaceItems,
@@ -143,7 +144,7 @@
               </span>
               {#if item.kind === 'action' && item.action.id === `view:${view}`}
                 <span class="current">{m.switcher_atual()}</span>
-              {:else if item.kind === 'session' && item.session.state === 'awaiting_input'}
+              {:else if item.kind === 'session' && shownState(item.session) === 'awaiting_input'}
                 <span class="attention">{m.estado_aguardando()}</span>
               {:else if item.kind === 'action' && item.action.shortcut}
                 <kbd>{item.action.shortcut}</kbd>

@@ -1,6 +1,6 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { rotuloEstado, type State } from '@hangar/core';
+import { rotuloEstado, shownState, type State } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
@@ -47,10 +47,10 @@ export function PairCandidates({ machines, picked, disabled, emptyText, ariaLabe
                 style={[styles.row, { borderColor: selected ? theme.tokens.accent.base : 'transparent', backgroundColor: selected ? superficie(theme, 0.8) : 'transparent' }, refusal && styles.refused]}
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: selected, disabled: off }}
-                accessibilityLabel={ariaLabel(row.name, rotuloEstado(row.state))}
+                accessibilityLabel={ariaLabel(row.name, rotuloEstado(shownState(row)))}
                 accessibilityHint={refusal ? m.grupo_recusa_outra_dona() : undefined}
               >
-                <View style={[styles.dot, { backgroundColor: stateDot(row.state) }]} />
+                <View style={[styles.dot, { backgroundColor: stateDot(shownState(row)) }]} />
                 <View style={styles.main}>
                   <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>{row.name}</Text>
                   {refusal ? <Text style={[styles.cwd, { color: theme.tokens.status.warning }]}>{m.grupo_recusa_outra_dona()}</Text>

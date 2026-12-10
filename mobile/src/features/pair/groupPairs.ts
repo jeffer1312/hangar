@@ -1,4 +1,4 @@
-import { canPair, groupGlobal, type AggSession, type GroupBadge, type State } from '@hangar/core';
+import { canPair, groupGlobal, shownState, type AggSession, type GroupBadge, type State } from '@hangar/core';
 
 /** Membro de fora (`alias::sessao`) é aberto pela entrada do par, não pelo servidor do grupo. */
 export function outsideRow(rows: AggSession[], peer: string): AggSession | null {
@@ -49,6 +49,9 @@ export function pairCandidates(
   return out;
 }
 
+// O estado que o painel mostra: a parada com opções em letras aparece como "Esperando você".
+const shown = (row: AggSession | null | undefined): State | null => (row ? shownState(row) : null);
+
 export type MemberView = {
   key: string;
   name: string;
@@ -67,24 +70,24 @@ export function groupMembers(serverId: string, name: string, rows: AggSession[],
   for (const r of rows) if (!r.outside && !byKey.has(pickKey(r.serverId, r.name))) byKey.set(pickKey(r.serverId, r.name), r);
   const rowOf = (server: string, n: string) => byKey.get(pickKey(server, n));
   const self = (m: { kind: string; server?: string; name?: string }) => m.kind === 'here' && m.server === serverId && m.name === name;
-  const me: MemberView = { key: pickKey(serverId, name), name, machine: null, state: rowOf(serverId, name)?.state ?? null, target: null, missing: false, self: true };
+  const me: MemberView = { key: pickKey(serverId, name), name, machine: null, state: shown(rowOf(serverId, name)), target: null, missing: false, self: true };
   const group = groupGlobal(rows, identities).find((g) => g.members.some(self));
   if (!group) {
     return [me, ...(rowOf(serverId, name)?.pair_peers ?? []).map((peer) => {
       const fora = outsideRow(rows, peer);
       const target = fora ? { server: fora.serverId, name: fora.name } : { server: serverId, name: peer };
-      return { key: peer, name: peer, machine: null, state: (fora ?? rowOf(serverId, peer))?.state ?? null, target, missing: false };
+      return { key: peer, name: peer, machine: null, state: shown(fora ?? rowOf(serverId, peer)), target, missing: false };
     })];
   }
   return group.members.map((m): MemberView => {
     if (self(m)) return me;
     if (m.kind === 'here') {
       const row = rowOf(m.server, m.name);
-      return { key: pickKey(m.server, m.name), name: m.name, machine: m.server === serverId ? null : row?.serverLabel ?? m.server, state: row?.state ?? null, target: { server: m.server, name: m.name }, missing: false };
+      return { key: pickKey(m.server, m.name), name: m.name, machine: m.server === serverId ? null : row?.serverLabel ?? m.server, state: shown(row), target: { server: m.server, name: m.name }, missing: false };
     }
     if (m.kind === 'missing') return { key: `missing:${m.server_id}::${m.name}`, name: m.name, machine: m.server_id, state: null, target: null, missing: true };
     const address = `${m.alias}::${m.session}`;
     const fora = outsideRow(rows, address);
-    return { key: address, name: address, machine: null, state: fora?.state ?? null, target: fora ? { server: fora.serverId, name: fora.name } : null, missing: false };
+    return { key: address, name: address, machine: null, state: shown(fora), target: fora ? { server: fora.serverId, name: fora.name } : null, missing: false };
   });
 }

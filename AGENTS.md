@@ -57,6 +57,7 @@ Frontend uses **npm** (has `package-lock.json`).
 CI e nos instaladores. `mobile/` continua nos workspaces da raiz para o EAS incluir o core.
 Para trabalhar no app, use `npm install` em `mobile/`, que tem lockfile próprio; preserve os
 caminhos de workspace no Metro e `react-dom` dos testes na versão de `react`.
+**Build do app no EAS gasta cota mensal:** antes de `eas build`, siga [quando gerar um build](mobile/README.md#quando-gerar-um-build-cota-do-eas); mudança só de JS vai por OTA.
 Ao alterar instalação ou empacotamento, consulte a [evidência em instalacao.md](docs/decisoes/instalacao.md#instalação-seletiva-dos-workspaces).
 
 ```bash

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { basename, deleteWorktreeBatchForServer, fetchWorktreesForServer, getWorktreesForServer,
-           mergedWorktreeBatch, relativeTime, worktreeAgeDays, worktreeIsAgent, worktreeReady, worktreeState,
+           mergedWorktreeBatch, relativeTime, shownState, worktreeAgeDays, worktreeIsAgent, worktreeReady, worktreeState,
            worktreeTitle, worktreeStaleDays, type WorktreeBatchProgress, type WorktreeRepo, type WorktreeState,
            type WorktreeStatus } from '@hangar/core';
   import BottomSheet from '../components/BottomSheet.svelte';
@@ -206,7 +206,8 @@
     if (d === null) return '—';
     return d >= 1 ? m.worktree_dias_atras({ n: d }) : relativeTime(w.last_commit?.at ?? w.created_at);
   }
-  const estadoSessao = (s: Server, nome: string) => sessionsStore.rows.find((r) => r.serverId === s.id && r.name === nome)?.state;
+  // A parada com opções em letras aparece como "Esperando você".
+  const estadoSessao = (s: Server, nome: string) => { const row = sessionsStore.rows.find((r) => r.serverId === s.id && r.name === nome); return row ? shownState(row) : undefined; };
 </script>
 
 {#snippet ficha(servidor: Server, w: WorktreeStatus)}

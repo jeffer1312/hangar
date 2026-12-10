@@ -2,7 +2,7 @@
 // `row_layout.rs` do app nativo: mesmas faixas, limites, recusas e leitura tolerante. Os padrões são
 // os do desenho de hoje do celular, para quem nunca abre o editor não ver mudança.
 
-import { basename, cwdParts, isOrq } from './format';
+import { basename, cwdParts, isOrq, waitsForUser } from './format';
 import { loopBadge } from './loop';
 import { parseStatusLine, sessionContextPct } from './statusline';
 import type { SessionInfo } from './types';
@@ -464,8 +464,8 @@ export function rowLayoutTelemetry(saved: RowLayout, full: boolean, tablet: bool
 export interface RowContext { multi: boolean; children: number }
 
 /** O estado que os tempos contam: esperando você (pergunta aberta vence) ou trabalhando sem limite; o resto não conta. */
-export function timedState(s: Pick<SessionInfo, 'state' | 'limited' | 'pending_questions'>): 'working' | 'waiting' | null {
-  if (s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0) return 'waiting';
+export function timedState(s: Pick<SessionInfo, 'state' | 'limited' | 'pending_questions' | 'awaiting_reply'>): 'working' | 'waiting' | null {
+  if (waitsForUser(s)) return 'waiting';
   return s.state === 'working' && s.limited !== true ? 'working' : null;
 }
 

@@ -91,6 +91,7 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), Some(mark)) = (&mut sig, i.scheduled.as_ref()) { items.push(json!({"scheduled": mark})); }
             if let (Value::Array(items), false) = (&mut sig, i.ports.is_empty()) { items.push(json!({"ports": i.ports})); }
             if let (Value::Array(items), true) = (&mut sig, i.queue_waiting > 0) { items.push(json!({"queue_waiting": i.queue_waiting})); }
+            if let (Value::Array(items), true) = (&mut sig, i.awaiting_reply) { items.push(json!({"awaiting_reply": true})); }
             // O app prefere estes à statusline: sem eles aqui, o valor velho venceria a linha nova. Custo trabalhando
             // em faixas de 10 centavos (cada resposta muda o centavo e a lista inteira sairia a cada uma); parada, no
             // centavo, para o valor final chegar.
@@ -272,6 +273,20 @@ mod tests {
         row.scheduled.as_mut().unwrap().next_run_at = None;
         assert_ne!(marked, list_sig(&[row.clone()]), "a próxima execução que some republica");
         assert_eq!(serde_json::to_value(&row).unwrap()["scheduled"]["next_run_at"], json!(null));
+    }
+
+    /// A resposta com letras que passa a esperar o dono (ou deixa de esperar) republica a lista; sem ela, nada muda.
+    #[test]
+    fn awaiting_reply_flipping_changes_the_signature() {
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "s", "state": "idle"})).unwrap();
+        let idle = list_sig(&[row.clone()]);
+        assert!(serde_json::to_value(&row).unwrap().get("awaiting_reply").is_none(), "falso não vai ao JSON");
+        row.awaiting_reply = true;
+        let waiting = list_sig(&[row.clone()]);
+        assert_ne!(idle, waiting);
+        assert_eq!(serde_json::to_value(&row).unwrap()["awaiting_reply"], json!(true));
+        row.awaiting_reply = false;
+        assert_eq!(idle, list_sig(&[row]), "de volta, a assinatura é a de antes");
     }
 
     #[test]

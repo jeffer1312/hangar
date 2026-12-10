@@ -4,7 +4,7 @@
 import * as m from '../paraglide/messages';
   import ThemeToggle from './ThemeToggle.svelte';
   import BackgroundToggle from './BackgroundToggle.svelte';
-  import { basename, relativeTime, rotuloEstado, stateColors } from '@hangar/core';
+  import { basename, relativeTime, rotuloEstado, shownState, stateColors } from '@hangar/core';
   import { listServers, listOwnServers, selectServer, serverColor, getActiveId, type Server } from '../lib/auth';
   import { searchTranscriptsForServer, askHistoryForServer, getSearchContextForServer, getArchiveFolder, rememberEntry, estaDesligado, type SearchHit } from '@hangar/core';
   import type { ChatEvent, SessionInfo, State } from '@hangar/core';
@@ -321,7 +321,7 @@ import * as m from '../paraglide/messages';
       .sort((a, b) => {
         const byAct = (b.last_activity ?? 0) - (a.last_activity ?? 0);
         if (byAct !== 0) return byAct;
-        return urgency[a.state] - urgency[b.state];
+        return urgency[shownState(a)] - urgency[shownState(b)];
       })
       .filter(
         (s) => !q || s.name.toLowerCase().includes(q) || (s.cwd ?? '').toLowerCase().includes(q),
@@ -447,9 +447,9 @@ import * as m from '../paraglide/messages';
           class:row--active={i === activeIdx}
           onclick={() => tap(s)}
           onmousemove={() => (activeIdx = i)}
-          aria-label={`${s.name} — ${rotuloEstado(s.state)}`}
+          aria-label={`${s.name} — ${rotuloEstado(shownState(s))}`}
         >
-          <span class="dot" style="background: {stateColors[s.state]};" aria-hidden="true"></span>
+          <span class="dot" style="background: {stateColors[shownState(s)]};" aria-hidden="true"></span>
           <span class="row-main">
             <!-- Identidade primaria = nome da sessao (o mesmo do sidebar/lista); o cwd e a linha secundaria. -->
             <span class="row-name">{s.name}</span>

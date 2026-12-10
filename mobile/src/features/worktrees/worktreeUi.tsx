@@ -1,7 +1,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { fmtBytes, worktreeIsAgent, worktreesSizeTotal, worktreeTitle, type State, type WorktreeState, type WorktreeStatus } from '@hangar/core';
+import { fmtBytes, shownState, worktreeIsAgent, worktreesSizeTotal, worktreeTitle, type State, type WorktreeState, type WorktreeStatus } from '@hangar/core';
 import type { Tone } from '../../ui/Chip';
 import { StateDot } from '../../ui/StateDot';
 import { useSessions } from '../../stores/sessions';
@@ -69,7 +69,8 @@ export function sessionStateLabel(s: State | undefined): string {
 
 /** Estado ao vivo vem da lista de sessões que o app já assina: nenhuma leitura por linha. */
 export function useLiveSessionState(serverId: string, name: string): State | undefined {
-  return useSessions((s) => s.byServerRecord?.[serverId]?.find((r) => r.name === name)?.state);
+  // A parada com opções em letras aparece como "Esperando você".
+  return useSessions((s) => { const row = s.byServerRecord?.[serverId]?.find((r) => r.name === name); return row ? shownState(row) : undefined; });
 }
 
 export function openSession(serverId: string, name: string) {

@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, SystemTime};
 
 use hangar_api::chat::{ChatEvent, ChatKind};
+use hangar_api::lettered::awaits_reply;
 use hangar_api::session::SessionRow;
 use regex::Regex;
 
@@ -64,6 +65,7 @@ struct Cached {
     text: Option<String>,
     at: Option<f64>,
     activity: Option<f64>,
+    awaits: bool,
 }
 
 /// Por sessão, a resposta lida para (transcript, mtime, provider): a lista roda a cada 2 s e o
@@ -72,7 +74,7 @@ struct Cached {
 pub struct ReplyCache(Capped<String, Cached>);
 
 impl ReplyCache {
-    /// Preenche `last_reply`/`last_reply_at` das linhas Claude e Codex: só a parada com transcript
+    /// Preenche `last_reply`/`last_reply_at`/`awaiting_reply` das linhas Claude e Codex: só a parada com transcript
     /// tem resposta. Linha de provedor que o Rust não lê fica como veio. Falha de leitura deixa a
     /// linha sem resposta, sem cache, e volta para quem chamou registrar. Na parada, `last_activity`
     /// entra com o mtime (a chave do cache) e sai com a hora do último evento da conversa.
@@ -87,6 +89,7 @@ impl ReplyCache {
             let Some(provider) = Provider::parse(&row.provider) else { continue };
             row.last_reply = None;
             row.last_reply_at = None;
+            row.awaiting_reply = false;
             let Some(jsonl) = row.jsonl.clone().filter(|j| !j.is_empty() && row.state == "idle") else {
                 continue;
             };
@@ -94,7 +97,7 @@ impl ReplyCache {
                 c.jsonl == jsonl && c.mtime == row.last_activity && c.provider == row.provider
             });
             if !hit {
-                let events = match tail_events(provider, Path::new(&jsonl), queue_of(&row.name)) {
+                let mut events = match tail_events(provider, Path::new(&jsonl), queue_of(&row.name)) {
                     Ok(events) => events,
                     Err(error) => {
                         failures.push((row.name.clone(), error));
@@ -102,25 +105,28 @@ impl ReplyCache {
                     }
                 };
                 let activity = last_event_at(&events);
-                let event = events
-                    .into_iter()
-                    .rev()
-                    .map(|(_, ev)| ev)
-                    .find(|ev| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty()));
-                let (text, at) = match event {
+                let found = events
+                    .iter()
+                    .rposition(|(_, ev)| ev.kind == ChatKind::AssistantMsg && ev.text.as_deref().is_some_and(|t| !t.is_empty()));
+                // Pedido do dono depois da resposta: as letras dela já tiveram resposta (ou deram lugar a outro pedido).
+                let answered = found.is_some_and(|i| events[i + 1..].iter().any(|(_, ev)| ev.kind == ChatKind::UserMsg));
+                let (text, at, awaits) = match found.map(|i| events.swap_remove(i).1) {
+                    // As letras se leem no texto cru: `plain_text` tira a marcação que as distingue de uma frase.
                     Some(ev) => (
-                        ev.text.map(|t| plain_text(&t).chars().take(MAX_CHARS).collect()),
+                        ev.text.as_deref().map(|t| plain_text(t).chars().take(MAX_CHARS).collect()),
                         ev.ts.filter(|&ts| ts != 0.0).or(row.last_activity),
+                        !answered && ev.text.as_deref().is_some_and(awaits_reply),
                     ),
-                    None => (None, None),
+                    None => (None, None, false),
                 };
                 let entry =
-                    Cached { jsonl, mtime: row.last_activity, provider: row.provider.clone(), text, at, activity };
+                    Cached { jsonl, mtime: row.last_activity, provider: row.provider.clone(), text, at, activity, awaits };
                 self.0.insert(row.name.clone(), entry);
             }
             let Some(cached) = self.0.get(&row.name) else { continue };
             row.last_reply = cached.text.clone();
             row.last_reply_at = cached.at;
+            row.awaiting_reply = cached.awaits;
             // O mtime do transcript anda sem conversa nenhuma (o Claude toca o arquivo parado), e o prazo de ocultar e adormecer nunca venceria.
             if let Some(at) = cached.activity { row.last_activity = Some(at); }
         }
@@ -137,5 +143,25 @@ impl ReplyCache {
         if let Some(cached) = self.0.remove(old) {
             self.0.insert(new.to_string(), cached);
         }
+    }
+}
+
+/// Grupos com execução `orq` na lista: executor e revisor não levam `orq_arbiter`, o grupo só aparece na linha `orq`.
+pub fn orq_groups<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> Vec<String> {
+    rows.into_iter().filter(|r| r.provider == "orq").filter_map(|r| r.pair_gid.clone()).collect()
+}
+
+/// A escolha em letras é do dono só na sessão livre: parada, sem fila nem pergunta aberta, fora de filha ligada e de
+/// papel de orquestração, onde quem responde é o pai ou o condutor.
+pub fn may_await(row: &SessionRow, orq: &[String]) -> bool {
+    row.state == "idle" && row.queue_waiting == 0 && row.pending_questions == 0 && row.linked_by.is_none()
+        && row.provider != "orq" && row.orq_arbiter.is_none()
+        && !row.pair_gid.as_deref().is_some_and(|gid| orq.iter().any(|g| g == gid))
+}
+
+/// Depois de tudo que ainda mexe no estado (pergunta segurada pelo plugin, fila): fora de `may_await`, sem a marca.
+pub fn only_free(rows: &mut [SessionRow], orq: &[String]) {
+    for row in rows.iter_mut() {
+        if !may_await(row, orq) { row.awaiting_reply = false; }
     }
 }

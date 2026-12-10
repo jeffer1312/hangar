@@ -69,8 +69,16 @@ pub(super) async fn finished(source: &dyn FinishSources, sid: &str, started: f64
 pub(super) async fn settled(source: &dyn FinishSources, sid: &str, started: f64, idle_ts: f64) {
     let Some((state, timestamp)) = source.marker(sid) else { return; };
     if state != "idle" || timestamp != idle_ts || !source.same_series(sid, started) { return; }
-    if let Err(code) = source.row(sid).await { source.failure(sid, &code); return; }
+    let row = match source.row(sid).await {
+        Ok(row) => row,
+        Err(code) => { source.failure(sid, &code); return; }
+    };
     if !source.consume(sid, started) { return; }
+    // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
+    if let Some(row) = row.filter(|row| row.awaiting_reply) {
+        source.awaiting(&row.name, super::summary(row.last_reply.as_deref()));
+        return;
+    }
     let allowed = source.settings().and_then(|(enabled, minimum)| {
         let result = permitted(&enabled, &minimum, timestamp - started).map_err(str::to_owned);
         crate::orchestration::codec::discard(enabled);
@@ -127,12 +135,12 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use serde_json::json;
-    struct Fake { provider: String, scenario: String, reads:Mutex<usize>, failed_read:usize, failures:Mutex<Vec<String>>, rechecks:usize, advance_marker:bool, series: Mutex<std::collections::BTreeMap<String,f64>>, sleeps: Mutex<Vec<f64>>, notices: Mutex<Vec<Value>> }
+    struct Fake { provider: String, extra: Value, scenario: String, reads:Mutex<usize>, failed_read:usize, failures:Mutex<Vec<String>>, rechecks:usize, advance_marker:bool, series: Mutex<std::collections::BTreeMap<String,f64>>, sleeps: Mutex<Vec<f64>>, notices: Mutex<Vec<Value>> }
     impl Sources for Fake {
         fn question(&self, _: &SessionRow) -> Option<String> { None }
         fn pane<'a>(&'a self, _: &'a SessionRow) -> BoxFuture<'a,Result<crate::terminal_state::PaneAnalysis,&'static str>> { Box::pin(async { unreachable!() }) }
         fn sleep(&self, duration: std::time::Duration) -> BoxFuture<'_,()> { Box::pin(async move { self.sleeps.lock().unwrap().push(duration.as_secs_f64()); }) }
-        fn awaiting(&self, _: &str, _: Option<String>) { unreachable!() }
+        fn awaiting(&self, name: &str, body: Option<String>) { self.notices.lock().unwrap().push(json!({"awaiting": name, "body": body})); }
     }
     impl FinishSources for Fake {
         fn marker(&self, _: &str) -> Option<(String,f64)> { Some((if self.scenario=="working" {"working"} else {"idle"}.into(), if self.scenario=="short" {1010.0} else if self.scenario=="new_idle" {1101.0} else {1100.0 + if self.advance_marker {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count() as f64} else {0.0}})) }
@@ -143,7 +151,9 @@ mod tests {
             if read==self.failed_read {return Err("push_list_unavailable".into());}
             if self.scenario=="new_series_during_list" {self.series.lock().unwrap().insert("sid".into(),999.0);}
             if self.scenario=="gone_before_send"&&read>1 || self.scenario=="appeared_before_send"&&read==1 {return Ok(None);}
-            Ok(Some(serde_json::from_value(json!({"name":"session","provider":self.provider,"jsonl":"fixture.jsonl"})).unwrap()))
+            let mut row = json!({"name":"session","provider":self.provider,"jsonl":"fixture.jsonl"});
+            if let (Some(row), Some(extra)) = (row.as_object_mut(), self.extra.as_object()) { row.extend(extra.clone()); }
+            Ok(Some(serde_json::from_value(row).unwrap()))
         })}
         fn kimi_working(&self,_:&SessionRow)->bool {self.sleeps.lock().unwrap().iter().filter(|duration|**duration==5.0).count()<self.rechecks}
         fn settings(&self)->Result<(Value,Value),String> {Ok((json!(self.scenario!="disabled"),json!(45)))}
@@ -164,7 +174,7 @@ mod tests {
                 ("USERPROFILE".into(), home.path().to_string_lossy().into_owned()),
             ].into());
             let state = std::sync::Arc::new(state);
-            let source = std::sync::Arc::new(Fake {provider:provider.into(),scenario:"appeared_before_send".into(),reads:Mutex::default(),failed_read:0,failures:Mutex::default(),rechecks:0,advance_marker:false,series:Mutex::new([("sid".into(),1000.0)].into()),sleeps:Mutex::default(),notices:Mutex::default()});
+            let source = std::sync::Arc::new(Fake {provider:provider.into(),extra:json!({}),scenario:"appeared_before_send".into(),reads:Mutex::default(),failed_read:0,failures:Mutex::default(),rechecks:0,advance_marker:false,series:Mutex::new([("sid".into(),1000.0)].into()),sleeps:Mutex::default(),notices:Mutex::default()});
             let watch = std::sync::Arc::new(super::super::Watch {
                 finish_source: Some(source.clone()), sender: super::super::Sender::new(state.clone(), Default::default()),
                 config: crate::config_sync::runtime::RuntimeConfig::from_state(&state).unwrap(),
@@ -177,6 +187,66 @@ mod tests {
             assert_eq!(*source.notices.lock().unwrap(), vec![serde_json::json!(["session"])], "GUE-082 {provider}");
             assert!(source.series.lock().unwrap().is_empty());
             assert_eq!(*source.sleeps.lock().unwrap(), vec![20.0]);
+        }
+    }
+
+    fn fake(provider: &str, extra: Value, scenario: &str) -> std::sync::Arc<Fake> {
+        std::sync::Arc::new(Fake {provider:provider.into(),extra,scenario:scenario.into(),reads:Mutex::default(),failed_read:0,failures:Mutex::default(),rechecks:0,advance_marker:false,series:Mutex::new([("sid".into(),1000.0)].into()),sleeps:Mutex::default(),notices:Mutex::default()})
+    }
+
+    fn watch_with(source: std::sync::Arc<Fake>, home: &std::path::Path) -> std::sync::Arc<super::super::Watch> {
+        let mut state = crate::routes::AppState::new(crate::config::Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            internal_secret: "fixture-secret".into(), auth_token: "fixture-owner".into(),
+            log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1"),
+        });
+        state.accounts.env = crate::accounts::environment::AccountEnvironment::from_map([
+            ("HOME".into(), home.to_string_lossy().into_owned()),
+            ("USERPROFILE".into(), home.to_string_lossy().into_owned()),
+        ].into());
+        let state = std::sync::Arc::new(state);
+        std::sync::Arc::new(super::super::Watch {
+            finish_source: Some(source), sender: super::super::Sender::new(state.clone(), Default::default()),
+            config: crate::config_sync::runtime::RuntimeConfig::from_state(&state).unwrap(),
+            frozen: super::super::settings::Frozen::load(&state.settings_snapshot().unwrap()).unwrap(),
+            st: state, hooks: Mutex::default(),
+            memory: Mutex::new(super::super::Memory {started:[("sid".into(),1000.0)].into(),..Default::default()}),
+            memory_path: home.join("push.json"), saved: Mutex::default(),
+        })
+    }
+
+    /// Pi, omp, Kimi e Antigravity: a linha que a lista marcou vira "aguardando", também abaixo do tempo mínimo do "terminou".
+    #[tokio::test]
+    async fn a_row_awaiting_a_lettered_reply_sends_awaiting_instead_of_finished() {
+        for provider in ["pi", "omp", "kimi", "antigravity"] {
+            let waiting = fake(provider, json!({"awaiting_reply": true, "last_reply": "Como sigo? A) Corrigir B) Abrir tarefa"}), "short");
+            finished(&*waiting, "sid", 1000.0, 1010.0).await;
+            assert_eq!(*waiting.notices.lock().unwrap(), vec![json!({"awaiting": "session", "body": "Como sigo? A) Corrigir B) Abrir tarefa"})], "{provider}");
+            assert!(waiting.series.lock().unwrap().is_empty(), "a série acaba como no terminou: {provider}");
+            let plain = fake(provider, json!({}), "short");
+            finished(&*plain, "sid", 1000.0, 1010.0).await;
+            assert!(plain.notices.lock().unwrap().is_empty(), "sem a marca, a série curta continua sem aviso: {provider}");
+        }
+    }
+
+    /// Claude: decide a resposta crua do transcript; pedido do dono depois dela ou filha ligada voltam ao "terminou".
+    #[tokio::test]
+    async fn a_claude_turn_ending_in_letters_sends_awaiting() {
+        let reply = "Como sigo?\n\n- **A) Corrigir agora**\n- **B) Abrir tarefa**\n";
+        let assistant = json!({"type": "assistant", "timestamp": "2027-01-15T08:00:05.000Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": reply}]}}).to_string() + "\n";
+        let user = json!({"type": "user", "timestamp": "2027-01-15T08:01:00.000Z", "message": {"role": "user", "content": "1A"}}).to_string() + "\n";
+        for (lines, extra, awaiting) in [(assistant.clone(), json!({}), true), (assistant.clone() + &user, json!({}), false),
+            (assistant.clone(), json!({"linked_by": "pai"}), false)] {
+            let home = tempfile::tempdir().unwrap();
+            let jsonl = home.path().join("t.jsonl");
+            std::fs::write(&jsonl, lines).unwrap();
+            let mut extra = extra;
+            extra["jsonl"] = json!(jsonl);
+            let source = fake("claude", extra, "idle");
+            watch_with(source.clone(), home.path()).finished("sid".into(), 1000.0, 1100.0).await;
+            let sent = source.notices.lock().unwrap().clone();
+            assert_eq!(sent.iter().any(|notice| notice["awaiting"] == "session"), awaiting, "{sent:?}");
         }
     }
 

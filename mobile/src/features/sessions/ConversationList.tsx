@@ -8,6 +8,7 @@ import {
   rememberEntry,
   relativeTime,
   rotuloEstado,
+  shownState,
   type ArchiveEntry,
   type ConversationRow,
   type State,
@@ -149,7 +150,8 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
   const renderItem = useCallback(({ item }: { item: ConversationRow }) => {
     const session = item.kind === 'live' ? live.find((s) => s.serverId === item.serverId && s.name === item.name) : undefined;
     const provider = session?.provider;
-    const estado = item.kind === 'live' ? (item.state as State) : null;
+    // A parada com opções em letras aparece como "Esperando você", como na lista.
+    const estado = item.kind === 'live' ? shownState({ state: item.state as State, awaiting_reply: session?.awaiting_reply }) : null;
     const when = relativeTime(item.at);
     const group = item.kind === 'live' ? looks.get(pickKey(item.serverId, item.name)) : undefined;
     // Grupo de um membro só nesta lista não é bloco: sem faixa nem etiqueta.
