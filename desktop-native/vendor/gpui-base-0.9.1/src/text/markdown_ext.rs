@@ -403,6 +403,15 @@ impl MarkdownExtensions {
         self.revision
     }
 
+    // Modified for Hangar: consultados pelo splitter incremental para preservar 100% de fidelidade.
+    pub(crate) fn mdx_enabled(&self) -> bool {
+        self.enable_mdx
+    }
+
+    pub(crate) fn frontmatter_enabled(&self) -> bool {
+        self.enable_frontmatter
+    }
+
     /// Whether replacing these extension handles can change the parsed tree.
     ///
     /// Render methods commonly rebuild equivalent plugin closures every frame.
