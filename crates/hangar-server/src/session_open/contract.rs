@@ -272,17 +272,11 @@ impl OpenHost for Host {
         })
     }
 
-    fn warm_codex<'a>(&'a self, name: &'a str, initial_prompt: Option<&'a str>) -> BoxFuture<'a, Vec<String>> {
-        Box::pin(async move {
-            // A primeira mensagem só existe no Rust (o Python a recusava sem terminal): vai junto quando há.
-            let mut request = json!({"op": "codex.aquecer_sem_terminal", "name": name});
-            if let Some(text) = initial_prompt { request["initial_prompt"] = json!(text); }
-            let step = super::open::progress(name)["step"].clone();
-            let mut record = self.record.lock().unwrap();
-            if !step.is_null() { record.progress_seen.push(step); }
-            record.runtime_requests.push(request);
-            Vec::new()
-        })
+    fn warm_codex(&self, name: &str) {
+        let step = super::open::progress(name)["step"].clone();
+        let mut record = self.record.lock().unwrap();
+        if !step.is_null() { record.progress_seen.push(step); }
+        record.runtime_requests.push(json!({"op": "codex.aquecer_sem_terminal", "name": name}));
     }
 
     fn diary(&self, events: Vec<Value>) { self.record.lock().unwrap().diary.extend(events); }
@@ -293,8 +287,8 @@ impl OpenHost for Host {
     }
     fn new_session_id(&self) -> String { super::open::uuid4(&crate::mods::state::random_hex(16)) }
     fn new_bridge_key(&self) -> String { crate::mods::state::random_hex(16) }
-    fn wake(&self, name: &str) {
-        self.record.lock().unwrap().runtime_requests.push(json!({"op": "claude_headless.acordar", "name": name}));
+    fn wake(&self, spec: &super::SessionSpec) {
+        self.record.lock().unwrap().runtime_requests.push(json!({"op": "claude_headless.acordar", "name": spec.name}));
     }
     fn prewarm(&self) -> Option<&crate::prewarm::Store> { self.prewarm.as_deref() }
     fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { None }

@@ -415,14 +415,10 @@ impl Watcher {
         }
     }
 
-    /// Geração em que a fila da chave está agora, sem mexer nela.
-    async fn generation(&self,key:&str,name:&str) -> Result<u64,RuntimeError> {
-        let (state_path,lease_path) = terminal::queue_files(&self.cfg.queue_dir,key);
-        let (queue_dir,key,name) = (self.cfg.queue_dir.clone(),key.to_owned(),name.to_owned());
-        tokio::task::spawn_blocking(move || -> std::io::Result<u64> {
-            let _lease = terminal::lease_blocking(&lease_path)?;
-            Ok(open_observed_store(&state_path,&queue_dir,QueueState::new(&key,1,&name,Vec::new()))?.state().generation)
-        }).await.map_err(|_|job())?.map_err(terminal::io_failure)
+    /// Geração em que a fila da chave está agora, sem adquirir a trava da fila: outra abertura desta
+    /// sessão pode já estar em curso (`warm_codex`), e a barreira do `open_with_launch` serializa as duas.
+    async fn generation(&self, key: &str) -> Result<u64, RuntimeError> {
+        read_queue_generation(&self.cfg.queue_dir, key).await
     }
 
     /// Na subida: abre cada Codex sem terminal com cano vivo da chave ou com mensagem esperando na fila.
@@ -475,7 +471,7 @@ impl Watcher {
         }
         // Transferência a recuperar: é do Python, como hoje.
         if self.transfer_busy(name,&meta).await { return None; }
-        let generation = match self.generation(&key,name).await { Ok(generation)=>generation, Err(error)=>return Some(Err(error)) };
+        let generation = match self.generation(&key).await { Ok(generation)=>generation, Err(error)=>return Some(Err(error)) };
         let mut target = headless_target(&self.cfg.queue_dir,name,&key,generation,&meta);
         // Cano gravado e vivo é reaproveitado (`launch_if_needed`); sem ele, sobe um.
         if let Some(cano) = meta.get("cano").cloned().and_then(|cano|serde_json::from_value::<super::process::Cano>(cano).ok()) {
@@ -1163,6 +1159,16 @@ impl Watcher {
     }
 }
 
+/// Geração em que a fila da chave está agora, sem adquirir a trava da fila.
+async fn read_queue_generation(queue_dir: &Path, key: &str) -> Result<u64, RuntimeError> {
+    let (state_path, _) = terminal::queue_files(queue_dir, key);
+    tokio::task::spawn_blocking(move || super::queue::state_generation(&state_path))
+        .await
+        .map_err(|_| job())?
+        .map(|generation| generation.unwrap_or(1))
+        .map_err(terminal::io_failure)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1297,9 +1303,15 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn births_lists_a_live_process_with_its_descendants_and_skips_the_exited() {
+        use std::io::Read;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let mut parent = std::process::Command::new("sh").args(["-c","sleep 60 & wait"]).spawn().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        let mut parent = std::process::Command::new("sh")
+            .args(["-c", "sleep 60 & printf x; wait"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0u8; 1];
+        parent.stdout.as_mut().unwrap().read_exact(&mut ready).unwrap();
         let root = i64::from(parent.id());
         let lives = rt.block_on(births(vec![root,0,1])).unwrap();
         assert!(lives.iter().any(|(pid,_)|*pid == root));
@@ -1317,5 +1329,22 @@ mod tests {
         assert!(alive_error("x",&left).message.contains(&child[0].to_string()));
         for pid in child { let _ = std::process::Command::new("kill").arg(pid.to_string()).status(); }
         let _ = parent.wait();
+    }
+
+    #[tokio::test]
+    async fn read_queue_generation_does_not_block_on_active_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state_path, lease_path) = terminal::queue_files(dir.path(), "k-codex");
+        assert_eq!(read_queue_generation(dir.path(), "k-codex").await.unwrap(), 1);
+        let held_lease = terminal::lease_blocking(&lease_path).unwrap();
+        let store = open_observed_store(&state_path, dir.path(), QueueState::new("k-codex", 4, "cx", Vec::new())).unwrap();
+        drop(store);
+        // Com a trava da fila retida por outra abertura em curso (`warm_codex`), a leitura não trava nem falha.
+        let generation = tokio::time::timeout(Duration::from_secs(5), read_queue_generation(dir.path(), "k-codex"))
+            .await
+            .expect("leitura da geração não pode esperar o lease")
+            .unwrap();
+        assert_eq!(generation, 4);
+        drop(held_lease);
     }
 }

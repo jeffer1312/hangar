@@ -329,14 +329,28 @@ pub(super) struct PreparedClaudeLaunch {
     pub(super) reconciled: bool,
 }
 
+/// Preparo já feito antes da subida do Claude sem terminal:
+/// - `Prepared`: receita completa vinda do `claude_reopen::prepare_start` (pula `reconcile_account` e `claude_launch::prepare`).
+/// - `Reconciled`: a abertura (`session_open::prepare_account`) acabou de reconciliar esta conta nesta pasta
+///   para esta mesma chave; pula só o `reconcile_sidecar_account` duplicado, mantendo `claude_launch::prepare`.
+pub(super) enum ClaudeLaunchPrep {
+    Prepared(PreparedClaudeLaunch),
+    Reconciled { key: String, cwd: std::path::PathBuf, config_dir: Option<String> },
+}
+
 /// Regra 1 do módulo de processo: cano gravado `Ours` conecta (mesmo sem `versao`); morto, de outro
 /// programa (pid reaproveitado) ou ausente, sobe outro com o ambiente calculado agora (nunca
 /// guardado): o Codex por `codex_launch`, o Claude pelo spec da sessão (`claude_launch`).
-pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path) -> Result<Option<process::Cano>,RuntimeError> {
-    launch_if_needed_with_prepared(policy,target,sidecar_dir,None).await
+pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path) -> Result<Option<(process::Cano, cano::CanoConnection)>,RuntimeError> {
+    launch_if_needed_with_prep(policy,target,sidecar_dir,None).await
 }
 
-async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path,prepared:Option<PreparedClaudeLaunch>) -> Result<Option<process::Cano>,RuntimeError> {
+#[cfg(test)]
+async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path,prepared:Option<PreparedClaudeLaunch>) -> Result<Option<(process::Cano, cano::CanoConnection)>,RuntimeError> {
+    launch_if_needed_with_prep(policy,target,sidecar_dir,prepared.map(ClaudeLaunchPrep::Prepared)).await
+}
+
+async fn launch_if_needed_with_prep(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path,prep:Option<ClaudeLaunchPrep>) -> Result<Option<(process::Cano, cano::CanoConnection)>,RuntimeError> {
     let recorded = target.binding.pid;
     let (key,probe,home) = (target.key.clone(),target.metadata.clone(),policy.codex_environment().home);
     let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&home,&probe)))
@@ -348,11 +362,20 @@ async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut Runtime
     }
     let cwd = cwd?;
     use_cwd(target,&cwd);
-    // Só reaproveita a receita preparada quando a conta já foi reconciliada para este mesmo `cwd`:
-    // se ainda precisar reconciliar (ex.: `restore_claude` ou worktree apagada redirecionada para
-    // `origin`), reconcilia e recalcula `prepare` + `config_marca` depois.
-    let reusable = prepared.filter(|p| target.provider == "claude" && p.reconciled && p.cwd == cwd);
-    if target.provider == "claude" && reusable.is_none() {
+    let (reusable, already_reconciled) = match prep {
+        // Só reaproveita a receita preparada quando a conta já foi reconciliada para este mesmo `cwd`:
+        // se ainda precisar reconciliar (ex.: `restore_claude` ou worktree apagada redirecionada para
+        // `origin`), reconcilia e recalcula `prepare` + `config_marca` depois.
+        Some(ClaudeLaunchPrep::Prepared(p)) if target.provider == "claude" && p.reconciled && p.cwd == cwd => (Some(p), true),
+        Some(ClaudeLaunchPrep::Reconciled { key: rec_key, cwd: rec_cwd, config_dir })
+            if target.provider == "claude"
+                && target.key == rec_key
+                && cwd == rec_cwd
+                && target.metadata["config_dir"].as_str().filter(|d| !d.is_empty()) == config_dir.as_deref().filter(|d| !d.is_empty()) =>
+            (None, true),
+        _ => (None, false),
+    };
+    if target.provider == "claude" && !already_reconciled {
         reconcile_sidecar_account(policy,&target.metadata,&cwd).await?;
     }
     let (program,env,stamp) = if let Some(prepared) = reusable {
@@ -376,8 +399,8 @@ async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut Runtime
     }
     let spec = process::LaunchSpec { provider:process::Provider::from_str(&target.provider).ok_or_else(||failure("runtime_provider"))?,
         key:target.key.clone(),cwd,program,env:env.into_iter().collect(),sidecar_dir:sidecar_dir.to_owned() };
-    let cano = match spawn_unregistered(&spec,stamp).await {
-        Ok(cano)=>cano,
+    let (cano, connection) = match spawn_unregistered_connected(&spec,stamp).await {
+        Ok(started)=>started,
         Err(error)=>{
             // O gravado já não serve (morto ou de outro programa): o arquivo da sessão para de apontá-lo.
             if recorded != 0 && matches!(error,process::ProcessError::NotListening) { clear_cano(target,sidecar_dir,recorded).await; }
@@ -387,6 +410,7 @@ async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut Runtime
     };
     let value = serde_json::to_value(&cano).map_err(|_|failure("cano_json"))?;
     if let Err(error) = cano_recorded(launch_sidecar(target,sidecar_dir,"session.patch_meta",json!({"cano":value})).await) {
+        drop(connection);
         // Sem o arquivo da sessão apontando para ele, o processo ficaria sem dono.
         if let Err(stop) = process::kill(&cano,&target.key,sidecar_dir).await {
             tracing::warn!(key=%target.key,code=stop.code(),"cano não gravado não foi encerrado");
@@ -395,7 +419,7 @@ async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut Runtime
     }
     target.binding = CanoBinding { pid:cano.pid,escuta:cano.escuta.clone(),token:cano.token.clone(),versao:cano.versao };
     target.metadata["cano"] = value;
-    Ok(Some(cano))
+    Ok(Some((cano, connection)))
 }
 /// O Codex e o Antigravity mandam a pasta nos pedidos ao agente, e a conta extra liga a memória pela
 /// pasta: com a worktree apagada, vale a de origem em que o processo roda.
@@ -412,9 +436,13 @@ pub(crate) fn claude_config_stamp(config_dir:Option<&str>) -> Option<String> {
 /// Sobe o cano com o comando já montado, sem sessão registrada nem sidecar gravado: a subida da sessão
 /// (`launch_if_needed`) e a reserva pré-aquecida. A marca vai no `cano` como `config_marca`.
 pub(crate) async fn spawn_unregistered(spec:&process::LaunchSpec,stamp:Option<String>) -> Result<process::Cano,process::ProcessError> {
-    let mut cano = process::spawn(spec).await?;
+    spawn_unregistered_connected(spec,stamp).await.map(|(cano,_)|cano)
+}
+
+async fn spawn_unregistered_connected(spec:&process::LaunchSpec,stamp:Option<String>) -> Result<(process::Cano, cano::CanoConnection),process::ProcessError> {
+    let (mut cano, connection) = process::spawn_with_connection(spec).await?;
     if let Some(stamp) = stamp { cano.extra.insert("config_marca".into(),json!(stamp)); }
-    Ok(cano)
+    Ok((cano, connection))
 }
 /// A gravação do cano só vale confirmada: recusada como velha (`stale`), o processo novo ficaria sem o
 /// arquivo da sessão apontar para ele.
@@ -1464,9 +1492,14 @@ impl RuntimeRegistry {
     /// Variante usada pela reabertura (`claude_reopen`): reaproveita a receita já preparada em
     /// `prepare_start` sem duplicar `reconcile_account` nem `claude_launch::prepare`.
     pub(super) async fn open_claude_headless_prepared(&self,name:&str,prepared:PreparedClaudeLaunch) -> Option<Result<(),RuntimeError>> {
-        self.open_claude_headless_inner(name,true,Some(prepared)).await
+        self.open_claude_headless_inner(name,true,Some(ClaudeLaunchPrep::Prepared(prepared))).await
     }
-    async fn open_claude_headless_inner(&self,name:&str,launch:bool,prepared:Option<PreparedClaudeLaunch>) -> Option<Result<(),RuntimeError>> {
+    /// Variante usada logo após a abertura (`session_open`): a conta acabou de ser reconciliada para
+    /// esta chave e pasta, evitando `reconcile_sidecar_account` duplicado no boot frio.
+    pub async fn open_claude_headless_reconciled(&self,name:&str,key:String,cwd:std::path::PathBuf,config_dir:Option<String>) -> Option<Result<(),RuntimeError>> {
+        self.open_claude_headless_inner(name,true,Some(ClaudeLaunchPrep::Reconciled { key, cwd, config_dir })).await
+    }
+    async fn open_claude_headless_inner(&self,name:&str,launch:bool,prepared:Option<ClaudeLaunchPrep>) -> Option<Result<(),RuntimeError>> {
         if self.moving_away(name).is_some() { return Some(Err(crate::machine_move::guard::busy())); }
         let (dir,queue_dir) = self.claude_dirs();
         let path = super::codex_sidecar::path(&dir,name);
@@ -2150,7 +2183,7 @@ impl RuntimeRegistry {
     async fn open_inner(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool) -> Result<Value,RuntimeError> {
         self.open_inner_with_prepared(target,managed,spawn,None).await
     }
-    async fn open_inner_with_prepared(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,prepared:Option<PreparedClaudeLaunch>) -> Result<Value,RuntimeError> {
+    async fn open_inner_with_prepared(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,prepared:Option<ClaudeLaunchPrep>) -> Result<Value,RuntimeError> {
         let (name,key,claude) = (target.name.clone(),target.key.clone(),target.provider == "claude");
         let sidecars = managed.clone();
         let result = self.open_attempt_with_prepared(target,managed,spawn,prepared).await;
@@ -2166,7 +2199,7 @@ impl RuntimeRegistry {
         }
         result
     }
-    async fn open_attempt_with_prepared(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,prepared:Option<PreparedClaudeLaunch>) -> Result<Value,RuntimeError> {
+    async fn open_attempt_with_prepared(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,prepared:Option<ClaudeLaunchPrep>) -> Result<Value,RuntimeError> {
         self.cancel_lifecycle_name(&target.name).await;
         let barrier=self.barrier(&target.key).await;barrier.cancel();let _guard=barrier.lock().await;
         self.open_headless_locked_with_prepared(target,managed,spawn,true,prepared).await
@@ -2176,7 +2209,7 @@ impl RuntimeRegistry {
     async fn open_headless_locked(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,adopt_unreachable:bool)->Result<Value,RuntimeError> {
         self.open_headless_locked_with_prepared(target,managed,spawn,adopt_unreachable,None).await
     }
-    async fn open_headless_locked_with_prepared(&self,mut target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,adopt_unreachable:bool,prepared:Option<PreparedClaudeLaunch>)->Result<Value,RuntimeError> {
+    async fn open_headless_locked_with_prepared(&self,mut target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,adopt_unreachable:bool,prepared:Option<ClaudeLaunchPrep>)->Result<Value,RuntimeError> {
         let launch=managed.as_ref().filter(|_|spawn);
         let existing = self.entries.lock().await.get(&target.key).map(|entry|(entry.generation,entry.handle.clone()));
         let handle = if let Some((generation,handle)) = existing {
@@ -2199,15 +2232,16 @@ impl RuntimeRegistry {
         let queue = QueueActor::start(store,lease);
         // Depois da fila: o `session.patch_meta` do Python lê o estado dela.
         let launched = match &launch {
-            Some(sidecar_dir)=>launch_if_needed_with_prepared(&self.policy,&mut target,sidecar_dir,prepared).await,
+            Some(sidecar_dir)=>launch_if_needed_with_prep(&self.policy,&mut target,sidecar_dir,prepared).await,
             None=>Ok(None),
         };
-        let connection = match &launched {
-            Err(error)=>Err(error.clone()),
-            Ok(_)=>cano::connect(&target.binding).await,
+        let (launched_cano, connection) = match launched {
+            Err(error)=>(Err(error.clone()), Err(error)),
+            Ok(Some((cano, connection)))=>(Ok(Some(cano)), Ok(connection)),
+            Ok(None)=>(Ok(None), cano::connect(&target.binding).await),
         };
         // Cano vivo da chave (não o subido aqui) que não atendeu: o ator nasce religando a ele, nunca sem ator.
-        let adopted_live = adopt_unreachable && connection.is_err() && target.provider == "claude" && matches!(launched,Ok(None)) && {
+        let adopted_live = adopt_unreachable && connection.is_err() && target.provider == "claude" && matches!(launched_cano,Ok(None)) && {
             let (pid,key) = (target.binding.pid,target.key.clone());
             tokio::task::spawn_blocking(move||process::liveness(pid,&key)==process::Liveness::Ours).await.unwrap_or(false)
         };
@@ -2222,11 +2256,11 @@ impl RuntimeRegistry {
                     tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao conectar no cano");
                 }
                 // Só o cano subido nesta chamada morre: um vivo de antes pode estar no meio de um turno.
-                if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched,launch) { discard(&target,&cano,sidecar_dir).await; }
+                if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
                 return Err(error);
             },
         };
-        let fresh = matches!(launched,Ok(Some(_)));
+        let fresh = matches!(launched_cano,Ok(Some(_)));
         // A vista gravada é do processo anterior: com ela o novo nunca recebe o `initialize`.
         if fresh { metadata["initialized"] = json!(false); metadata["ready"] = json!(false); }
         metadata["cwd"] = target.metadata["cwd"].clone();
@@ -2238,30 +2272,47 @@ impl RuntimeRegistry {
         engine.set_fresh_process(fresh);
         let claude_recipe=if target.provider=="claude" {
             let procs=self.processes.clone();
-            let sid=target.metadata["session_id"].as_str().ok_or_else(||failure("lifecycle_conversation"))?;
+            let sid=target.metadata["session_id"].as_str().ok_or_else(||failure("lifecycle_conversation"))?.to_owned();
+            let root_pid=i64::from(target.binding.pid);
+            let snapshot_pid=connection.as_ref().map(|c|i64::from(c.snapshot.pid)).filter(|pid|*pid>0);
             // Em motor o filho do cano é o `hangar-engine` até o exec virar o `claude`, e o cano já escuta antes.
             let deadline=tokio::time::Instant::now()+Duration::from_secs(15);
-            let agent=loop {
-                match super::lifecycle::launched_agent(procs.as_ref(),i64::from(target.binding.pid),sid) {
+            let captured=loop {
+                let (procs_run, sid_run)=(procs.clone(), sid.clone());
+                let attempt=tokio::task::spawn_blocking(move || {
+                    // Caminho rápido: o cano já devolveu o pid direto do filho no `CanoSnapshot`;
+                    // lê só o cano e esse pid, sem varrer a tabela inteira de processos do SO.
+                    if let Some(agent_pid)=snapshot_pid
+                        && let Some(found)=super::claude_relaunch::Recipe::capture_direct(procs_run.as_ref(),root_pid,agent_pid,false) {
+                        return Ok(found);
+                    }
+                    super::lifecycle::launched_agent_recipe(procs_run.as_ref(),root_pid,&sid_run)
+                }).await.map_err(|_|failure("lifecycle_process_read"))?;
+                match attempt {
                     Err(error) if error.code=="relaunch_agent_identity" && tokio::time::Instant::now()<deadline=>tokio::time::sleep(Duration::from_millis(50)).await,
                     found=>break found,
                 }
             };
-            let (pid,birth)=match agent {
-                Ok(agent)=>agent,
+            let (mut recipe,argv_sid)=match captured {
+                Ok(found)=>found,
                 Err(error)=>{
                     if let Err(stop) = queue.shutdown().await {
                         tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois de não achar o claude do cano");
                     }
-                    if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched,launch) { discard(&target,&cano,sidecar_dir).await; }
+                    drop(connection);
+                    if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
                     return Err(error);
                 },
             };
-            let process=procs.recipe(pid).map_err(|_|failure("lifecycle_process_read"))?;
-            let argv_sid=super::claude_relaunch::Recipe::argument_conversation(&process)?;
             // Sem conexão não há retrato para conferir; a conversa que ele trouxer ao religar passa pela troca de conversa do ator.
-            if argv_sid!=sid && connection.as_ref().is_some_and(|connection|!connection.snapshot.init.as_ref().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).is_some_and(|event|event["session_id"]==sid)) {return Err(failure("relaunch_conversation"));}
-            let mut recipe=super::claude_relaunch::Recipe::capture(procs.as_ref(),i64::from(target.binding.pid),pid,birth,&argv_sid,false)?;
+            if argv_sid!=sid && connection.as_ref().is_some_and(|connection|!connection.snapshot.init.as_ref().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).is_some_and(|event|event["session_id"]==sid)) {
+                drop(connection);
+                if let Err(stop) = queue.shutdown().await {
+                    tracing::warn!(key=%target.key,code="relaunch_conversation",stop=?stop.kind(),"fila não fechou depois de divergência de conversa do cano");
+                }
+                if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
+                return Err(failure("relaunch_conversation"));
+            }
             recipe.preserve_settings(target.state_path.parent().ok_or_else(||failure("relaunch_settings_copy"))?)?;
             Some(Arc::new(recipe))
         } else {None};
@@ -4957,6 +5008,54 @@ pub(crate) mod tests {
         };
         let err = launch_if_needed_with_prepared(&policy, &mut target, dir.path(), Some(stale_prepared)).await.err().expect("deve falhar em launch_meta");
         assert_eq!(err.code, "launch_meta", "cwd diferente deve recalcular via claude_launch::prepare");
+    }
+
+    #[tokio::test]
+    async fn launch_if_needed_skips_reconcile_when_reconciled_hint_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let hangar_account = home.join(".claude-extra");
+        std::fs::create_dir_all(&hangar_account).unwrap();
+        // Marca de conta criada pelo Hangar, mas `settings.json` como diretório força erro em `reconcile_dir` se rodar.
+        std::fs::write(hangar_account.join(crate::accounts::storage::CLAUDE_MARKER), "").unwrap();
+        std::fs::create_dir_all(hangar_account.join("settings.json")).unwrap();
+        let mut env = crate::accounts::environment::AccountEnvironment::capture();
+        env.home = home.clone();
+        env.claude_base = home.join(".claude");
+        let policy = PolicyClient::new().with_codex_environment(env);
+        let mut target = RuntimeTarget {
+            key:"k-rec".into(), generation:1, name:"cl".into(), provider:"claude".into(),
+            metadata:json!({"name":"cl","key":"k-rec","headless":true,"cwd":dir.path(),"config_dir":hangar_account}),
+            binding:CanoBinding { pid:0,escuta:String::new(),token:String::new(),versao:2 },
+            lease_path:dir.path().join("q.lock"), state_path:dir.path().join("q.json"), projection_dir:dir.path().join("projection"),
+            transcript:dir.path().join("conv.jsonl"), created:0.0,
+        };
+        // Com chave, cwd e config_dir batendo: pula `reconcile_sidecar_account` e vai direto ao `claude_launch::prepare` (que falha em `launch_meta` sem `session_id`).
+        let hint = ClaudeLaunchPrep::Reconciled {
+            key: "k-rec".into(),
+            cwd: dir.path().to_path_buf(),
+            config_dir: Some(hangar_account.to_string_lossy().into_owned()),
+        };
+        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(hint)).await.err().expect("sem session_id deve falhar em launch_meta");
+        assert_eq!(err.code, "launch_meta", "hint igual deve pular reconcile_sidecar_account e seguir para prepare");
+
+        // Chave diferente não reaproveita o hint e executa `reconcile_sidecar_account`.
+        let wrong_key = ClaudeLaunchPrep::Reconciled {
+            key: "outra-chave".into(),
+            cwd: dir.path().to_path_buf(),
+            config_dir: Some(hangar_account.to_string_lossy().into_owned()),
+        };
+        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(wrong_key)).await.err().expect("deve falhar na reconciliação");
+        assert_ne!(err.code, "launch_meta", "chave diferente precisa reconciliar antes de prepare");
+
+        // Cwd diferente não reaproveita o hint.
+        let wrong_cwd = ClaudeLaunchPrep::Reconciled {
+            key: "k-rec".into(),
+            cwd: dir.path().join("outra-pasta"),
+            config_dir: Some(hangar_account.to_string_lossy().into_owned()),
+        };
+        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(wrong_cwd)).await.err().expect("deve falhar na reconciliação");
+        assert_ne!(err.code, "launch_meta", "cwd diferente precisa reconciliar antes de prepare");
     }
 
     #[test]
