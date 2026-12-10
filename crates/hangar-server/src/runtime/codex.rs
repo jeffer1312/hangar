@@ -2298,9 +2298,14 @@ impl Engine {
             self.changed(effects,false);
             return Ok(());
         }
-        let mode_parent = rpc.continuation.as_ref().filter(|next|next["kind"] == "set_mode")
+        let mode_parent = rpc.continuation.as_ref()
+            .filter(|next|matches!(next["kind"].as_str(),Some("set_mode" | "set_mode_default_model")))
             .and_then(|next|next["parent"].as_str());
-        if rpc.params["threadId"] != self.thread_id.as_str()
+        let mode_thread = rpc.continuation.as_ref()
+            .filter(|next|next["kind"] == "set_mode_default_model")
+            .and_then(|next|next["thread_id"].as_str())
+            .or_else(||rpc.params["threadId"].as_str());
+        if mode_thread != Some(self.thread_id.as_str())
             && (mode_parent.is_some() || rpc.method == "thread/settings/update" && rpc.continuation.is_none()) {
             effects.push(Effect::Reply { operation_id:mode_parent.unwrap_or(&rpc.operation_id).into(),
                 disposition:Disposition::Rejected,payload:json!({"error":"A conversa mudou durante a troca de configuração."}) });
@@ -2393,7 +2398,7 @@ impl Engine {
                     self.send(
                         format!("{parent}:mode-model"),
                         ClientRequest::ModelList(Default::default()),
-                        Some(json!({"kind":"set_mode_default_model","parent":parent,"mode":next["mode"]})),
+                        Some(json!({"kind":"set_mode_default_model","parent":parent,"mode":next["mode"],"thread_id":self.thread_id})),
                         effects,
                     );
                 }
