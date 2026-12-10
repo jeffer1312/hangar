@@ -91,11 +91,11 @@ OTA não renova o perfil Apple gratuito de 7 dias: a assinatura ainda precisa se
 O plano gratuito do EAS dá até 15 builds de iOS e 15 de Android por mês (30 no total). Todo build que termina conta,
 inclusive o que depois se mostra errado: cancele cedo o que saiu por engano.
 
-- **Sem build:** mudança só de JS/TS, tela, texto ou imagem. Os binários `preview` e `production`
+- **Sem build:** mudança só de JS/TS, tela, texto ou imagem usada dentro do app. Os binários `preview` e `production`
   recebem pelo OTA do canal `preview`, que o workflow `Mobile OTA` publica a cada merge na `main`
   que mexe em `mobile/`, `packages/core/` ou `messages/` (salvo commit com `[skip ota]`). Confira essa mudança no aparelho pelo OTA ou pelo development client.
-- **Com build:** mudou plugin, SDK, dependência nativa, `app.json`, `app.config.ts`, `modules/` ou
-  permissão (aí sobe o `native-N`), ou a loja precisa de um binário novo (revisão da Apple ou do
+- **Com build:** mudou plugin, SDK, dependência nativa, `app.json`, `app.config.ts`, `modules/`,
+  permissão ou imagem que o `app.json` aponta (ícone, tela de abertura) (aí sobe o `native-N`), ou a loja precisa de um binário novo (revisão da Apple ou do
   Google, Xcode exigido).
 - **Antes do build de loja:** revisão e testes do diff concluídos, o fluxo alterado conferido no
   aparelho e as correções juntas num build só. Nunca dispare com a revisão do diff ainda rodando.
