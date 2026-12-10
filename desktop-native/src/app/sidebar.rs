@@ -2725,8 +2725,9 @@ impl Hangar {
                 .child(div().min_h(px(10.)).text_color(theme::faint()).child(bottom)))
             .when(questions > 0, |el| el.child(div().text_size(px(9.)).text_color(theme::warning()).child(format!("? {questions}"))));
         // Linha de qualquer máquina: o mesmo menu e o mesmo clique, cada um na máquina dela.
-        let (weak, menu_target, open) = (cx.entity().downgrade(), target.clone(), target.clone());
-        el.on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.start_menu(menu_target.clone(), cx)))
+        let (weak, menu_target, hover_target, open) = (cx.entity().downgrade(), target.clone(), target.clone(), target.clone());
+        el.on_hover(cx.listener(move |this, &entered, _, _| if entered { this.maybe_prefetch_hover(&hover_target); }))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.start_menu(menu_target.clone(), cx)))
             .on_click(cx.listener(move |this, _, window, cx| this.open_target(&open, window, cx)))
             .map(|el| popup::anchor(el, crate::tour::anchors::session_row(&target.server, &target.name)))
             .context_menu(session_menu(weak, target.server, session))

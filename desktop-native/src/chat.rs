@@ -434,6 +434,45 @@ impl Chat {
         self.restore_live(live);
     }
 
+    /// Confere se a página recebida compartilha ao menos um evento com o histórico atual em tela.
+    pub fn overlaps_history(&self, history: &[ChatEvent]) -> bool {
+        history.iter().any(|e| self.index.contains_key(&e.id))
+    }
+
+    /// Substitui um snapshot antigo do cache por uma página mais nova sem sobreposição,
+    /// preservando apenas bolhas de fila/locais ainda não ecoadas pelo histórico recebido.
+    pub fn replace_stale_history(&mut self, history: Vec<ChatEvent>) {
+        let queued: Vec<ChatEvent> = self.events.iter()
+            .filter(|e| e.kind == "user_msg" && (e.queued() || e.id.starts_with("local-")) && !self.removed.contains(&e.id))
+            .cloned()
+            .collect();
+        self.replace_history(history);
+        if queued.is_empty() { return; }
+        let real_indices: Vec<usize> = self.events.iter().enumerate()
+            .filter(|(_, real)| real.kind == "user_msg" && !real.queued() && !self.claimed_real.contains(&real.id))
+            .map(|(idx, _)| idx)
+            .collect();
+        for real_idx in real_indices {
+            let real = &self.events[real_idx];
+            let owner = queued.iter().enumerate()
+                .filter(|(_, e)| e.queued() && !self.removed.contains(&e.id))
+                .filter_map(|(i, e)| {
+                    claim(real, e).map(|score| (i, e.queued_confirmed == Some(true), e.queued_delivered == Some(true), score))
+                })
+                .max_by(|(ai, ac, ad, a), (bi, bc, bd, b)| {
+                    a.cmp(b).then_with(|| ac.cmp(bc)).then_with(|| ad.cmp(bd)).then_with(|| bi.cmp(ai))
+                })
+                .map(|(i, ..)| i);
+            if let Some(i) = owner {
+                let queued_id = queued[i].id.clone();
+                self.claimed_real.insert(real.id.clone());
+                self.pending_confirmed.remove(&queued_id);
+                self.removed.insert(queued_id);
+            }
+        }
+        for event in queued { self.apply_inner(event, true); }
+    }
+
     #[allow(clippy::type_complexity)]
     fn restore_live(&mut self, live: (Preview, String, Option<LiveTool>, String, Option<(LiveTool, Option<String>)>, (bool, bool, bool, bool))) {
         let marks;
@@ -1378,5 +1417,21 @@ mod tests {
         assert!(chat.defer_confirmed(conf3));
         chat.clear_transient();
         assert!(!chat.events.iter().any(|e| e.id == "queued-3"));
+    }
+
+    #[test]
+    fn replace_stale_history_drops_old_snapshot_and_keeps_unclaimed_queued() {
+        let mut chat = Chat::default();
+        chat.apply(event("user_msg", "old-0", "antiga"));
+        chat.apply(event("user_msg", "queued-live", "pendente"));
+
+        let fresh = vec![event("user_msg", "new-101", "nova 1"), event("assistant_msg", "new-102", "resp 1")];
+        assert!(!chat.overlaps_history(&fresh));
+        chat.replace_stale_history(fresh);
+        assert_eq!(
+            chat.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ["new-101", "new-102", "queued-live"]
+        );
+        assert!(chat.overlaps_history(&[event("assistant_msg", "new-102", "resp 1")]));
     }
 }

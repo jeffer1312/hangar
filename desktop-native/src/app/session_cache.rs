@@ -195,13 +195,19 @@ pub(super) struct PrefetchedHistory {
 #[derive(Default)]
 pub(super) struct SessionCache {
     tick: u64,
+    prefetch_seq: u64,
     entries: HashMap<SessionCacheKey, CachedConversation>,
     prefetch: HashMap<SessionCacheKey, PrefetchedHistory>,
-    prefetch_flight: Option<(SessionCacheKey, tokio::task::AbortHandle)>,
+    prefetch_flight: Option<(u64, SessionCacheKey, tokio::task::AbortHandle)>,
 }
 
 impl SessionCache {
     pub(super) fn put(&mut self, key: SessionCacheKey, mut entry: CachedConversation) {
+        // Entrada única acima do teto de 32 MiB (ex.: "Carregar tudo") não fica retida nem expulsa conversas menores.
+        if entry.approx_bytes > MAX_BYTES {
+            self.entries.remove(&key);
+            return;
+        }
         self.tick = self.tick.saturating_add(1);
         entry.touched = self.tick;
         CachedConversation::trim_rich(&mut entry.rich);
@@ -231,7 +237,7 @@ impl SessionCache {
     pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.prefetch.clear();
-        if let Some((_, handle)) = self.prefetch_flight.take() {
+        if let Some((_, _, handle)) = self.prefetch_flight.take() {
             handle.abort();
         }
     }
@@ -257,17 +263,22 @@ impl SessionCache {
     pub(super) fn prefetch_in_flight_for(&self, key: &SessionCacheKey) -> bool {
         self.prefetch_flight
             .as_ref()
-            .is_some_and(|(k, handle)| k == key && !handle.is_finished())
+            .is_some_and(|(_, k, handle)| k == key && !handle.is_finished())
     }
 
-    pub(super) fn set_prefetch_flight(&mut self, key: SessionCacheKey, handle: tokio::task::AbortHandle) {
-        if let Some((_, prev)) = self.prefetch_flight.replace((key, handle)) {
+    pub(super) fn next_prefetch_id(&mut self) -> u64 {
+        self.prefetch_seq = self.prefetch_seq.saturating_add(1);
+        self.prefetch_seq
+    }
+
+    pub(super) fn set_prefetch_flight(&mut self, id: u64, key: SessionCacheKey, handle: tokio::task::AbortHandle) {
+        if let Some((_, _, prev)) = self.prefetch_flight.replace((id, key, handle)) {
             prev.abort();
         }
     }
 
-    pub(super) fn store_prefetch(&mut self, key: SessionCacheKey, limit: usize, history: api::History) {
-        if self.prefetch_flight.as_ref().is_some_and(|(k, _)| k == &key) {
+    pub(super) fn store_prefetch(&mut self, id: u64, key: SessionCacheKey, limit: usize, history: api::History) {
+        if self.prefetch_flight.as_ref().is_some_and(|(cur, _, _)| *cur == id) {
             self.prefetch_flight = None;
         }
         let now = Instant::now();
@@ -280,8 +291,8 @@ impl SessionCache {
         self.prefetch.insert(key, PrefetchedHistory { history, limit, fetched_at: now });
     }
 
-    pub(super) fn clear_prefetch_flight(&mut self, key: &SessionCacheKey) {
-        if self.prefetch_flight.as_ref().is_some_and(|(k, _)| k == key) {
+    pub(super) fn clear_prefetch_flight(&mut self, id: u64) {
+        if self.prefetch_flight.as_ref().is_some_and(|(cur, _, _)| *cur == id) {
             self.prefetch_flight = None;
         }
     }
@@ -309,7 +320,7 @@ impl SessionCache {
             }
         }
         let mut total_bytes: usize = self.entries.values().map(|e| e.approx_bytes).sum();
-        while self.entries.len() > MAX_SESSIONS || (total_bytes > MAX_BYTES && self.entries.len() > 1) {
+        while self.entries.len() > MAX_SESSIONS || total_bytes > MAX_BYTES {
             let Some(victim) = self.entries.iter().min_by_key(|(_, e)| e.touched).map(|(k, _)| k.clone()) else {
                 break;
             };
@@ -348,6 +359,7 @@ impl Hangar {
         let plugin_band = std::mem::replace(&mut self.plugin_band, Value::Null);
         let plugin_panes = std::mem::take(&mut self.plugin_panes);
         let approx_bytes = CachedConversation::estimate_bytes(&chat, &prepared, &tables, &plugin_band, &plugin_panes);
+        let cites = self.cites.take_confirmed();
         let entry = CachedConversation {
             chat,
             conversation: std::mem::take(&mut self.conversation),
@@ -355,7 +367,7 @@ impl Hangar {
             row_signatures: std::mem::take(&mut self.row_signatures),
             row_assets: std::mem::take(&mut self.row_assets),
             prepared,
-            cites: std::mem::take(&mut self.cites),
+            cites,
             tree_parts: std::mem::take(&mut self.tree_parts),
             tables,
             orq_days: std::mem::take(&mut self.orq_days),
@@ -417,6 +429,7 @@ impl Hangar {
         let name = session.name.clone();
         let connection = self.connection;
         let tx = self.tx.clone();
+        let req_id = self.session_cache.next_prefetch_id();
         let key_for_task = cache_key.clone();
         let handle = self.runtime.spawn(async move {
             tokio::time::sleep(Duration::from_millis(35)).await;
@@ -425,10 +438,10 @@ impl Hangar {
             let _ = tx.send(Envelope {
                 connection,
                 selection: None,
-                payload: Payload::PrefetchHistory(key_for_task, FIRST_PAGE, result),
+                payload: Payload::PrefetchHistory(req_id, key_for_task, FIRST_PAGE, result),
             }).await;
         }).abort_handle();
-        self.session_cache.set_prefetch_flight(cache_key, handle);
+        self.session_cache.set_prefetch_flight(req_id, cache_key, handle);
     }
 }
 
@@ -509,6 +522,11 @@ mod tests {
         big.put(key("b", "/b", "claude", None), dummy_entry(MAX_BYTES / 2 + 1));
         assert_eq!(big.entries.len(), 1);
         assert!(!big.contains(&key("a", "/a", "claude", None)));
+        assert!(big.contains(&key("b", "/b", "claude", None)));
+
+        // Entrada única acima de MAX_BYTES é descartada sem expulsar conversas menores já em cache.
+        big.put(key("huge", "/huge", "claude", None), dummy_entry(MAX_BYTES + 1));
+        assert!(!big.contains(&key("huge", "/huge", "claude", None)));
         assert!(big.contains(&key("b", "/b", "claude", None)));
 
         // `evict_session` casa servidor com ou sem barra final (`Api::identity()` vs `servers::norm`).

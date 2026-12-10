@@ -556,10 +556,13 @@ where F: Future<Output = Result<T, Failure>> + Send + 'static {
 const DETAIL_MAX: usize = 20_000;
 const LIVE_THINKING_TAIL: usize = 1_500;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryKind { Initial, Revalidate, Expand, Manual }
+
 enum Payload {
     Sessions(Result<Vec<SessionInfo>, Failure>),
     Stream(Update),
-    History(u64, usize, Result<api::History, Failure>),
+    History(u64, usize, HistoryKind, Result<api::History, Failure>),
     // Mensagem entregue e o texto do campo que a originou (com anexo os dois diferem).
     Sent(SessionKey, String, String, Result<Delivery, Failure>),
     /// `bool`: o pedido levou `clear` (havia texto a devolver ao campo).
@@ -671,7 +674,7 @@ enum Payload {
     // O visto do tour lido do servidor e já juntado lá; `None` = servidor sem a rota.
     TourProgress(Result<Option<crate::tour::state::Seen>, Failure>),
     // Pré-busca da primeira página no hover: fica pronta para a próxima abertura fria sem redesenhar.
-    PrefetchHistory(session_cache::SessionCacheKey, usize, Result<api::History, Failure>),
+    PrefetchHistory(u64, session_cache::SessionCacheKey, usize, Result<api::History, Failure>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -799,7 +802,24 @@ impl SystemNotifications {
 /// Conferência dos arquivos citados de uma sessão: mensagens já lidas, caminhos já perguntados e os que não abrem.
 /// `scanned` guarda o conteúdo conferido de cada mensagem: a mesma mensagem reescrita no lugar é conferida de novo.
 #[derive(Default)]
-struct CiteCheck { owner: Option<SessionKey>, scanned: HashMap<String, u64>, checked: HashSet<String>, dead: HashSet<String> }
+struct CiteCheck {
+    owner: Option<SessionKey>,
+    scanned: HashMap<String, u64>,
+    checked: HashSet<String>,
+    pending: HashSet<String>,
+    dead: HashSet<String>,
+    /// Verdadeiro quando o snapshot saiu do cache com verificações ainda pendentes, para reagendá-las ao voltar.
+    had_pending: bool,
+}
+
+impl CiteCheck {
+    fn take_confirmed(&mut self) -> Self {
+        let mut taken = std::mem::take(self);
+        taken.had_pending = !taken.pending.is_empty();
+        taken.pending.clear();
+        taken
+    }
+}
 
 /// Cartão de um arquivo citado depois de Abrir ou Baixar: preparando a página, baixando (quanto chegou e o tamanho, se
 /// o servidor disse), baixado (onde), vazio, inexistente ou a falha.
@@ -928,6 +948,10 @@ pub struct Hangar {
     pending_chat: Vec<(ChatUpdate, Instant)>,
     history_limit: usize,
     has_older: bool,
+    /// Janela `(history_limit, has_older)` instalada antes de uma expansão ou carga manual, para restaurar se o GET falhar.
+    history_fallback: Option<(usize, bool)>,
+    /// Verdadeiro quando a abertura fria iniciou `/history` antes da assinatura do SSE (`backfill=16`), pedindo uma revalidação pós-`Online`.
+    revalidate_after_online: bool,
     etag: Option<String>,
     /// Último cursor `id:` recebido no SSE da conversa aberta, para retomar sem backfill completo ao voltar do cache.
     sse_cursor: Option<String>,
@@ -1608,7 +1632,7 @@ impl Hangar {
             address, token, unsaved_connection: None, connection_focus, root_focus, composer, composer_placeholder: String::new(), _input_subscription: input_subscription, _keyboard_subscription: keyboard_subscription,
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
             history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, held_history: None, pending_chat: Vec::new(),
-            history_limit: 400, has_older: false, etag: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
+            history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
@@ -2051,6 +2075,8 @@ impl Hangar {
         self.replace_on_history = false;
         self.replace_retry = 0;
         (self.stream_caught_up, self.held_history) = (false, None);
+        self.history_fallback = None;
+        self.revalidate_after_online = false;
         self.pending_chat.clear();
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
         self.sync_rows(cx);
@@ -2218,7 +2244,9 @@ impl Hangar {
             self.row_signatures = cached.row_signatures;
             self.row_assets = cached.row_assets;
             self.prepared = cached.prepared;
+            let recheck_cites = cached.cites.had_pending;
             self.cites = cached.cites;
+            self.cites.had_pending = false;
             self.tree_parts = cached.tree_parts;
             self.tables = cached.tables;
             self.orq_days = cached.orq_days;
@@ -2229,6 +2257,8 @@ impl Hangar {
             self.etag = cached.etag;
             self.history_limit = cached.history_limit;
             self.has_older = cached.has_older;
+            self.history_fallback = None;
+            self.revalidate_after_online = false;
             self.sse_cursor = cached.sse_cursor;
             self.stats = cached.stats;
             self.plugin_band = cached.plugin_band;
@@ -2242,7 +2272,8 @@ impl Hangar {
             self.loading = false;
             self.history_started = true;
             self.history_installed = true;
-            (self.stream_caught_up, self.held_history) = (true, None);
+            // Mantém o snapshot em tela, mas aguarda o replay do SSE antes de mesclar uma página sem sobreposição.
+            (self.stream_caught_up, self.held_history) = (false, None);
             if needs_resync {
                 if cached.appearance.theme_id != now_appearance.theme_id {
                     self.rich.clear();
@@ -2253,6 +2284,7 @@ impl Hangar {
             } else {
                 // `clear_transient()` pode ter removido bolhas `pending_confirmed` ou mudado linhas sintéticas da cauda.
                 self.sync_tail_rows(cx);
+                if recheck_cites { self.check_cites(0, cx); }
                 if needs_remeasure { self.list_state.remeasure(); }
             }
             self.follow_settle_restored();
@@ -2269,7 +2301,7 @@ impl Hangar {
                     self.session_task = Some(self.runtime.spawn(forward_stream_from(api, Some(session.name.clone()), cursor, connection, Some(selection), tx)));
                 }
                 // Revalida com ETag em segundo plano sem esconder a conversa nem mostrar esqueleto.
-                self.load_history_silent(cx);
+                self.load_history_kind(HistoryKind::Revalidate, cx);
                 self.ensure_commands(false, cx);
                 self.discover_plan();
                 self.restart_subagent_count(cx);
@@ -2285,6 +2317,8 @@ impl Hangar {
             self.etag = None;
             self.sse_cursor = None;
             self.has_older = false;
+            self.history_fallback = None;
+            self.revalidate_after_online = false;
             self.rich.clear();
             row_patch::reset_rows(&mut self.row_ids, &mut self.arrived, &mut self.tree_folds);
             self.row_signatures.clear();
@@ -2323,7 +2357,8 @@ impl Hangar {
                 self.loading = false;
                 self.history_started = true;
                 self.history_installed = true;
-                (self.stream_caught_up, self.held_history) = (true, None);
+                (self.stream_caught_up, self.held_history) = (false, None);
+                self.revalidate_after_online = true;
                 self.sync_rows(cx);
                 api::open_trace(|| format!("prefetch hit rows={} limit={}", self.row_ids.len(), self.history_limit));
                 self.chat_open_started(true, true);
@@ -2341,13 +2376,14 @@ impl Hangar {
                     self.restart_subagent_count(cx);
                     self.request_name_and_description(true);
                     if self.history_limit < HISTORY_PAGE && self.has_older {
+                        self.history_fallback = Some((self.history_limit, self.has_older));
                         self.history_limit = HISTORY_PAGE;
                         self.etag = None;
-                        self.load_history_silent(cx);
+                        self.load_history_kind(HistoryKind::Expand, cx);
                         self.has_older = false;
                     } else {
-                        // Mesmo com < FIRST_PAGE eventos, revalida com ETag para fechar eventual lacuna de >16 eventos no TTL do prefetch.
-                        self.load_history_silent(cx);
+                        // Mesmo com < FIRST_PAGE eventos, revalida com ETag para fechar eventual lacuna no TTL do prefetch.
+                        self.load_history_kind(HistoryKind::Revalidate, cx);
                     }
                 }
             } else {
@@ -2356,6 +2392,7 @@ impl Hangar {
                 self.history_started = false;
                 self.history_installed = false;
                 (self.stream_caught_up, self.held_history) = (false, None);
+                self.revalidate_after_online = opens_chat;
                 if opens_chat {
                     if self.window_tray.hidden {
                         self.window_tray.session_paused = true;
@@ -2428,6 +2465,8 @@ impl Hangar {
         self.keep_expanded();
         self.stash_current_session(window, cx);
         self.sse_cursor = None;
+        self.history_fallback = None;
+        self.revalidate_after_online = false;
         self.selection += 1;
         self.media_panel.release();
         self.window_tray.session_paused = false;
@@ -2462,9 +2501,12 @@ impl Hangar {
     pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
         // Zero é o histórico inteiro, já carregado pela busca; substituição pendente primeiro instala o histórico novo.
         if self.history_limit == 0 || self.replace_on_history { return; }
+        // Ação explícita substitui eventual revalidação ou pedido em voo do limite antigo (como `load_all`).
+        if let Some(task) = self.history_task.take() { task.abort(); }
+        self.history_fallback.get_or_insert((self.history_limit, self.has_older));
         self.history_limit = self.history_limit.saturating_add(400);
         self.etag = None;
-        self.load_history(cx);
+        self.load_history_kind(HistoryKind::Manual, cx);
     }
 
     /// O transcript inteiro (`limit=0`): a busca na conversa vale também para o que não foi carregado.
@@ -2472,23 +2514,21 @@ impl Hangar {
         if self.history_limit == 0 { return; }
         // Pedido em voo com o limite velho seria descartado na chegada: cancela e pede de novo.
         if let Some(task) = self.history_task.take() { task.abort(); }
+        self.history_fallback.get_or_insert((self.history_limit, self.has_older));
         (self.history_limit, self.etag) = (0, None);
-        self.load_history(cx);
+        self.load_history_kind(HistoryKind::Manual, cx);
     }
 
     fn load_history(&mut self, cx: &mut Context<Self>) {
-        self.load_history_inner(true, cx);
+        self.load_history_kind(HistoryKind::Initial, cx);
     }
 
-    /// Revalidação em segundo plano (conversa restaurada do cache ou expansão de `FIRST_PAGE`): não acende `loading`.
-    fn load_history_silent(&mut self, cx: &mut Context<Self>) {
-        self.load_history_inner(false, cx);
-    }
-
-    fn load_history_inner(&mut self, show_loading: bool, cx: &mut Context<Self>) {
+    fn load_history_kind(&mut self, kind: HistoryKind, cx: &mut Context<Self>) {
         let (Some(api), Some(session)) = (self.session_api(), self.selected.as_ref()) else { return; };
         if self.history_task.as_ref().is_some_and(|task| !task.is_finished()) { return; }
+        let show_loading = matches!(kind, HistoryKind::Initial | HistoryKind::Manual);
         self.history_started = true;
+        if self.chat_online { self.revalidate_after_online = false; }
         if show_loading { self.loading = true; }
         api::open_trace(|| format!("history request limit={} silent={}", self.history_limit, !show_loading));
         let name = session.name.clone();
@@ -2498,7 +2538,7 @@ impl Hangar {
         self.history_task = Some(self.runtime.spawn(async move {
             api::route::ensure(&api).await;
             let result = api.history(&name, limit, etag.as_deref()).await;
-            let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::History(revision, limit, result) }).await;
+            let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::History(revision, limit, kind, result) }).await;
         }));
         if show_loading { cx.notify(); }
     }
@@ -2541,11 +2581,11 @@ impl Hangar {
             Payload::VoiceModels(seq, result) => { self.receive_organizer_models(seq, result, window, cx); return; }
             // A junção só soma: a resposta de um servidor que já saiu também vale.
             Payload::TourProgress(result) => { self.receive_tour_progress(envelope.connection, result, cx); return; }
-            Payload::PrefetchHistory(key, limit, result) => {
+            Payload::PrefetchHistory(req_id, key, limit, result) => {
                 if envelope.connection != self.connection { return; }
                 match result {
-                    Ok(history) => self.session_cache.store_prefetch(key, limit, history),
-                    Err(_) => self.session_cache.clear_prefetch_flight(&key),
+                    Ok(history) => self.session_cache.store_prefetch(req_id, key, limit, history),
+                    Err(_) => self.session_cache.clear_prefetch_flight(req_id),
                 }
                 return;
             }
@@ -2892,6 +2932,13 @@ impl Hangar {
                         let keep_hidden = self.replace_on_history && (!self.chat.events.is_empty() || !self.row_ids.is_empty());
                         self.load_history(cx);
                         if keep_hidden { self.loading = false; }
+                    } else if self.revalidate_after_online
+                        && self.history_installed
+                        && !self.history_task.as_ref().is_some_and(|task| !task.is_finished())
+                    {
+                        // Garante sobreposição entre o snapshot pré-assinatura e o hub de eventos (`backfill=16`).
+                        self.revalidate_after_online = false;
+                        self.load_history_kind(HistoryKind::Revalidate, cx);
                     }
                     if self.held_history.is_some() { self.arm_history_hold(window, cx); }
                     // O evento `visual` não volta no retrato: o par feito com o stream fora só aparece relendo a lista.
@@ -3120,31 +3167,44 @@ impl Hangar {
                 else { visible = false; true };
                 let _ = frame.applied.send(applied);
             }
-            Payload::History(revision, limit, result) if revision == self.revision && limit == self.history_limit
-                && result.is_ok() && !self.history_installed && !self.stream_caught_up && self.held_history.is_none() => {
+            Payload::History(revision, limit, kind, result) if revision == self.revision && limit == self.history_limit
+                && !self.stream_caught_up && self.held_history.is_none()
+                && match &result {
+                    Ok(_) if !self.history_installed => true,
+                    Ok(history) => !self.replace_on_history
+                        && history.events.as_ref().is_some_and(|events| {
+                            !events.is_empty() && !self.chat.events.is_empty() && !self.chat.overlaps_history(events)
+                        }),
+                    Err(_) => false,
+                } => {
                 api::open_trace(|| "history held".into());
                 self.held_history = Some(Envelope { connection: envelope.connection, selection: envelope.selection,
-                    payload: Payload::History(revision, limit, result) });
+                    payload: Payload::History(revision, limit, kind, result) });
                 // Antes do stream conectar o prazo não corre: ele mede a entrega inicial, que ainda não começou.
                 if self.chat_online { self.arm_history_hold(window, cx); }
                 visible = false;
             }
-            Payload::History(revision, limit, result) if revision == self.revision && limit == self.history_limit => {
+            Payload::History(revision, limit, kind, result) if revision == self.revision && limit == self.history_limit => {
                 let was_installed = self.history_installed;
                 self.history_task = None;
                 self.loading = false;
                 api::open_trace(|| "history on ui thread".into());
                 match result {
                     Ok(history) => {
+                        self.history_fallback = None;
                         self.etag = history.etag;
                         // 304 Not Modified em conversa já restaurada do cache: nada mudou, zero retrabalho de UI.
                         if history.events.is_none() && was_installed && !self.replace_on_history && self.pending_chat.is_empty() {
                             if self.chat_online { self.error = None; }
                             if limit < HISTORY_PAGE && self.has_older {
+                                self.history_fallback = Some((limit, self.has_older));
                                 self.history_limit = HISTORY_PAGE;
                                 self.etag = None;
-                                self.load_history_silent(cx);
+                                self.load_history_kind(HistoryKind::Expand, cx);
                                 self.has_older = false;
+                            } else if self.revalidate_after_online && self.chat_online {
+                                self.revalidate_after_online = false;
+                                self.load_history_kind(HistoryKind::Revalidate, cx);
                             }
                             visible = false;
                         } else {
@@ -3176,6 +3236,14 @@ impl Hangar {
                                             self.follow_reset();
                                         }
                                     }
+                                } else if was_installed
+                                    && !self.chat.events.is_empty()
+                                    && !events.is_empty()
+                                    && !self.chat.overlaps_history(&events)
+                                {
+                                    // Mesmo após o replay do SSE, o snapshot do cache ficou atrás da janela nova: substitui sem inverter a ordem.
+                                    replaced = true;
+                                    self.chat.replace_stale_history(events);
                                 } else {
                                     self.chat.merge_history(events);
                                 }
@@ -3208,20 +3276,29 @@ impl Hangar {
                             // Primeira página cheia: a janela inteira vem por baixo, sem aviso de carregando e sem o
                             // "Carregar anteriores" de uma janela que já está crescendo.
                             if first && limit < HISTORY_PAGE && self.has_older {
+                                self.history_fallback = Some((limit, self.has_older));
                                 self.history_limit = HISTORY_PAGE;
                                 self.etag = None;
-                                self.load_history_silent(cx);
+                                self.load_history_kind(HistoryKind::Expand, cx);
                                 self.has_older = false;
+                            } else if self.revalidate_after_online && self.chat_online {
+                                // Página curta lida antes do `Online` do SSE: revalida com ETag após a assinatura para fechar qualquer lacuna.
+                                self.revalidate_after_online = false;
+                                self.load_history_kind(HistoryKind::Revalidate, cx);
                             }
                         }
                     }
                     Err(error) => {
-                        rows = true;
-                        notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE);
-                        // O histórico inteiro (busca) falhou: volta à janela normal, e a busca e o "Carregar anteriores"
-                        // podem pedir de novo em vez de ficarem presos ao que já veio.
-                        if limit == 0 {
+                        let restored_window = if let Some((prev_limit, prev_has_older)) = self.history_fallback.take() {
+                            (self.history_limit, self.has_older) = (prev_limit, prev_has_older);
+                            true
+                        } else if limit == 0 {
                             (self.history_limit, self.has_older) = (HISTORY_PAGE, true);
+                            true
+                        } else {
+                            false
+                        };
+                        if limit == 0 {
                             let owner = self.selected_key().map(|key| (key, self.revision));
                             self.media_panel.full_history_failed(owner, Self::failure(&error));
                         }
@@ -3241,21 +3318,39 @@ impl Hangar {
                                 });
                             }
                         }
-                        // Substituição de histórico que falhou: mantém `replace_on_history` e `pending_chat` retidos
-                        // (para nunca aplicar quadros do novo harness sobre as mensagens antigas) e lê de novo.
-                        if self.replace_on_history {
-                            self.history_started = false;
-                            self.schedule_replace_retry(window, cx);
-                        } else if !self.chat_online && !self.history_installed {
-                            // Primeira página que falhou antes do stream conectar: o `Online` pede de novo.
-                            self.history_started = false;
-                        } else {
-                            self.history_installed = true;
-                            for (update, received_at) in std::mem::take(&mut self.pending_chat) {
-                                self.apply_chat_update(update, received_at, window, cx);
+                        // Falha transitória de revalidação/expansão em segundo plano com a conversa já visível e SSE ativo
+                        // vai só para o log (não exibe faixa de erro bloqueante na tela).
+                        let quiet_bg = matches!(kind, HistoryKind::Revalidate | HistoryKind::Expand)
+                            && was_installed
+                            && self.chat_online
+                            && !self.replace_on_history;
+                        if quiet_bg {
+                            crate::log_line(&format!("history em segundo plano (limit={limit}) falhou: {}", Self::failure(&error)));
+                            if restored_window {
+                                rows = true;
+                                notify_areas = Some(panes::AreaSet::CONVERSATION);
+                            } else {
+                                visible = false;
                             }
+                        } else {
+                            rows = true;
+                            notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE);
+                            // Substituição de histórico que falhou: mantém `replace_on_history` e `pending_chat` retidos
+                            // (para nunca aplicar quadros do novo harness sobre as mensagens antigas) e lê de novo.
+                            if self.replace_on_history {
+                                self.history_started = false;
+                                self.schedule_replace_retry(window, cx);
+                            } else if !self.chat_online && !self.history_installed {
+                                // Primeira página que falhou antes do stream conectar: o `Online` pede de novo.
+                                self.history_started = false;
+                            } else {
+                                self.history_installed = true;
+                                for (update, received_at) in std::mem::take(&mut self.pending_chat) {
+                                    self.apply_chat_update(update, received_at, window, cx);
+                                }
+                            }
+                            self.error = Some(Self::failure(&error));
                         }
-                        self.error = Some(Self::failure(&error));
                     }
                 }
             }
@@ -6003,6 +6098,7 @@ impl Hangar {
         if self.cites.owner != owner { self.cites = CiteCheck { owner: owner.clone(), ..Default::default() }; stable = 0; }
         let (Some(owner), Some(api)) = (owner, self.session_api()) else { return };
         let mut fresh = Vec::new();
+        let mut pending_events = Vec::new();
         let mut revived = false;
         for event in &self.chat.events[stable..] {
             if !(event.kind == "assistant_msg" || peer_of(event).is_some()) { continue; }
@@ -6013,15 +6109,37 @@ impl Hangar {
                 body.hash(&mut h);
                 h.finish()
             };
-            if self.cites.scanned.insert(event.id.clone(), digest) == Some(digest) { continue; }
+            if self.cites.scanned.get(&event.id) == Some(&digest) { continue; }
+            let mut event_paths = Vec::new();
+            let mut waits_response = false;
             for path in composer::citation_paths(&composer::citation_markdown(&body)) {
                 // Mensagem nova citando um que não abria ("vou criar x.rs" e depois "criei x.rs"): confere de novo.
-                if self.cites.dead.remove(&path) { revived = true; fresh.push(path); }
-                else if self.cites.checked.insert(path.clone()) { fresh.push(path); }
+                if self.cites.dead.remove(&path) {
+                    revived = true;
+                    if self.cites.pending.insert(path.clone()) { fresh.push(path.clone()); }
+                    event_paths.push(path);
+                    waits_response = true;
+                } else if self.cites.checked.contains(&path) {
+                    continue;
+                } else if self.cites.pending.contains(&path) {
+                    event_paths.push(path);
+                    waits_response = true;
+                } else {
+                    self.cites.pending.insert(path.clone());
+                    fresh.push(path.clone());
+                    event_paths.push(path);
+                    waits_response = true;
+                }
+            }
+            if !waits_response {
+                self.cites.scanned.insert(event.id.clone(), digest);
+            } else if !event_paths.is_empty() {
+                pending_events.push((event.id.clone(), digest, event_paths));
             }
         }
         if revived { self.refresh_cites(cx); }
         if fresh.is_empty() { return; }
+        let sent_paths = fresh.clone();
         let job = self.runtime.spawn(async move {
             // Cada lote vale sozinho: a falha de um não joga fora o que os outros já responderam.
             let (mut dead, mut failed, mut error) = (Vec::new(), Vec::new(), None);
@@ -6034,16 +6152,27 @@ impl Hangar {
                     Err(e) => { failed.extend_from_slice(batch); error = Some(e); }
                 }
             }
-            (owner, dead, failed, error)
+            (owner, sent_paths, dead, failed, error)
         });
         cx.spawn(async move |this, cx| {
-            let Ok((owner, dead, failed, error)) = job.await else { return };
+            let Ok((owner, sent_paths, dead, failed, error)) = job.await else { return };
             let _ = this.update(cx, |this, cx| {
                 if this.selected_key().as_ref() != Some(&owner) || this.cites.owner.as_ref() != Some(&owner) { return; }
-                // Falhou: sai do conferido e entra no próximo `sync_rows`. O chip fica clicável até lá.
+                let failed_set: HashSet<&str> = failed.iter().map(String::as_str).collect();
+                for path in &sent_paths {
+                    this.cites.pending.remove(path);
+                    if !failed_set.contains(path.as_str()) {
+                        this.cites.checked.insert(path.clone());
+                    }
+                }
+                for (event_id, digest, paths) in pending_events {
+                    if paths.iter().all(|p| this.cites.checked.contains(p)) {
+                        this.cites.scanned.insert(event_id, digest);
+                    }
+                }
+                // Falhou: permanece fora de `checked` e entra no próximo `sync_rows`. O chip fica clicável até lá.
                 if let Some(error) = error {
                     eprintln!("conferir {} arquivos citados falhou: {}", failed.len(), Self::fetch_failure(&error));
-                    for path in &failed { this.cites.checked.remove(path); }
                 }
                 if !dead.is_empty() {
                     this.cites.dead.extend(dead);

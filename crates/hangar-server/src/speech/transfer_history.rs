@@ -1017,62 +1017,97 @@ fn source_events_tagged(source: &Value, id: &str, tag: &str, limit: usize) -> io
     } else {
         limit.max(SOURCE_CACHE_DEFAULT_CAP)
     };
-    let (events, previous, start, complete, verified_sig) = stable_read(path, |reader, length| {
-        let verified_sig = signature(&reader.get_ref().metadata()?);
-        let (_, offsets, selected) = selected_chain(reader, length, source)?;
-        let mut line = Vec::new();
-        let mut old = VecDeque::new();
-        let mut seen = HashSet::new();
-        let mut repl = crate::transcript::ReplLinks::default();
-        let mut previous = 0.;
-        let mut start = 0.;
-        let mut dropped = false;
-        let mut cursor = reader.stream_position()?;
-        for index in selected {
-            let target = offsets[index];
-            seek_buffered(reader, &mut cursor, target)?;
-            line.clear();
-            let end = offsets.get(index + 1).copied().unwrap_or(length);
-            let read_n = (&mut *reader)
-                .take(end - target)
-                .read_until(b'\n', &mut line)?;
-            cursor += read_n as u64;
-            let row = object(&line, "O snapshot possui uma linha inválida.")?;
-            let clock = super::timestamp(&row);
-            if clock != 0. {
-                previous = clock;
-            }
-            if start == 0. {
-                start = previous;
-            }
-            let mut events = if let Some(value) = row.get("hangar_handoff") {
-                let handoff:HandoffDivider = serde_json::from_value(value.clone()).map_err(|_|invalid("A fronteira histórica está inválida."))?;
-                vec![ChatEvent {kind:ChatKind::Other("handoff".into()),id:required(&row,"uuid")?.into(),handoff:Some(handoff),..ChatEvent::default()}]
-            } else {crate::transcript::parse_claude_object(row.as_object().unwrap())};
-            repl.apply(&mut events, None, 0);
-            for mut event in events {
-                if (event.id.starts_with("held:") || event.id.starts_with("delivery:"))
-                    && !seen.insert(event.id.clone())
-                {
-                    continue;
+    let (events, previous, start, complete, verified_sig, approx_bytes, over_budget) =
+        stable_read(path, |reader, length| {
+            let verified_sig = signature(&reader.get_ref().metadata()?);
+            let (_, offsets, selected) = selected_chain(reader, length, source)?;
+            let mut line = Vec::new();
+            let mut old = VecDeque::new();
+            let mut seen = HashSet::new();
+            let mut repl = crate::transcript::ReplLinks::default();
+            let mut previous = 0.;
+            let mut start = 0.;
+            let mut dropped = false;
+            let mut old_bytes = 0usize;
+            let mut effective_limit = cache_limit;
+            let mut over_budget = false;
+            let mut cursor = reader.stream_position()?;
+            for index in selected {
+                let target = offsets[index];
+                seek_buffered(reader, &mut cursor, target)?;
+                line.clear();
+                let end = offsets.get(index + 1).copied().unwrap_or(length);
+                let read_n = (&mut *reader)
+                    .take(end - target)
+                    .read_until(b'\n', &mut line)?;
+                cursor += read_n as u64;
+                let row = object(&line, "O snapshot possui uma linha inválida.")?;
+                let clock = super::timestamp(&row);
+                if clock != 0. {
+                    previous = clock;
                 }
-                event.ts = Some(event.ts.filter(|t| *t != 0.).unwrap_or(previous));
-                prefix_event(&mut event, id, tag);
-                old.push_back(event);
-                if old.len() > cache_limit {
-                    old.pop_front();
-                    dropped = true;
+                if start == 0. {
+                    start = previous;
+                }
+                let mut events = if let Some(value) = row.get("hangar_handoff") {
+                    let handoff: HandoffDivider = serde_json::from_value(value.clone())
+                        .map_err(|_| invalid("A fronteira histórica está inválida."))?;
+                    vec![ChatEvent {
+                        kind: ChatKind::Other("handoff".into()),
+                        id: required(&row, "uuid")?.into(),
+                        handoff: Some(handoff),
+                        ..ChatEvent::default()
+                    }]
+                } else {
+                    crate::transcript::parse_claude_object(row.as_object().unwrap())
+                };
+                repl.apply(&mut events, None, 0);
+                for mut event in events {
+                    if (event.id.starts_with("held:") || event.id.starts_with("delivery:"))
+                        && !seen.insert(event.id.clone())
+                    {
+                        continue;
+                    }
+                    event.ts = Some(event.ts.filter(|t| *t != 0.).unwrap_or(previous));
+                    prefix_event(&mut event, id, tag);
+                    let ev_bytes = if use_cache && !over_budget {
+                        approx_event_bytes(&event)
+                    } else {
+                        0
+                    };
+                    old_bytes = old_bytes.saturating_add(ev_bytes);
+                    old.push_back(event);
+                    // Se a expansão especulativa passar do orçamento do cache, volta imediatamente para a janela pedida.
+                    if use_cache && !over_budget && old_bytes > SOURCE_CACHE_MAX_BYTES && effective_limit > limit {
+                        effective_limit = limit;
+                        over_budget = true;
+                    }
+                    while old.len() > effective_limit {
+                        if let Some(ev) = old.pop_front()
+                            && use_cache
+                            && !over_budget
+                        {
+                            old_bytes = old_bytes.saturating_sub(approx_event_bytes(&ev));
+                        }
+                        dropped = true;
+                    }
                 }
             }
-        }
-        Ok((old.into_iter().collect::<Vec<_>>(), previous, start, !dropped, verified_sig))
-    })?;
+            Ok((
+                old.into_iter().collect::<Vec<_>>(),
+                previous,
+                start,
+                !dropped,
+                verified_sig,
+                old_bytes,
+                over_budget,
+            ))
+        })?;
 
-    if !use_cache {
+    if !use_cache || over_budget {
         return Ok((events, previous, start));
     }
 
-    let approx_bytes: usize = events.iter().map(approx_event_bytes).sum();
     if let Some(sel_digest) = selected_digest
         && approx_bytes <= SOURCE_CACHE_MAX_BYTES
     {
