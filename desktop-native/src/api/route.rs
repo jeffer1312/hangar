@@ -123,6 +123,12 @@ struct Known {
     connect_origins: Vec<url::Origin>,
     /// Id da máquina com que o `/api/alcance` já foi lido nesta execução: ele varre o alcance inteiro no servidor.
     connect_checked: Option<String>,
+    /// Avisa a lista e as conversas da máquina que a rota vai ser decidida de novo.
+    rerouted: tokio::sync::watch::Sender<u64>,
+    /// O último `host` do evento `connect`: `None` antes do primeiro, `Some(None)` com o túnel fora.
+    connect_host: Option<Option<String>>,
+    /// O evento `connect` pediu a credencial: guardada, ela decide a rota de novo.
+    reroute_on_store: bool,
 }
 
 /// Quem leva a credencial a uma URL da máquina.
@@ -269,6 +275,59 @@ impl Api {
     }
 }
 
+/// Muda quando a rota da máquina vai ser decidida de novo: quem conecta por ela reconecta.
+pub(crate) fn rerouted(api: &Api) -> tokio::sync::watch::Receiver<u64> {
+    with(|t| t.entry(api.identity()).or_default().rerouted.subscribe())
+}
+
+/// Evento `connect` da lista da máquina, com o host do Connect já conferido de fora (`None`: túnel fora ou desligado).
+/// Sem credencial para esse host, relê o endereço e pede uma, e a guardada decide a rota de novo. Com ela, só a volta do
+/// túnel pede nova decisão: o evento chega a cada abertura da lista.
+pub(crate) async fn connect_event(api: Api, host: Option<String>) {
+    // Esta própria máquina não passa pelo Connect (`ensure`).
+    if api.is_loopback() { return; }
+    let identity = api.identity();
+    let host = host.map(|host| host.trim().to_ascii_lowercase()).filter(|host| !host.is_empty());
+    let step = with(|t| {
+        let known = t.entry(identity.clone()).or_default();
+        let before = known.connect_host.replace(host.clone());
+        // Convite é máquina de outra pessoa: a credencial de aparelho é do dono.
+        let Some(host) = host.as_deref().filter(|_| !known.invite) else { return Step::Stay };
+        match &known.connect {
+            ConnectState::Refused => Step::Stay,
+            ConnectState::Active(c, ..) if host_of(&c.url).as_deref() == Some(host) => {
+                if before.is_some_and(|before| before.as_deref() != Some(host)) { Step::Reroute } else { Step::Stay }
+            }
+            _ => {
+                (known.reroute_on_store, known.connect_checked) = (true, None);
+                Step::Refresh
+            }
+        }
+    });
+    match step {
+        Step::Reroute => reroute(&identity),
+        Step::Refresh => refresh(api, true).await,
+        Step::Stay => {}
+    }
+}
+
+enum Step { Stay, Reroute, Refresh }
+
+fn host_of(url: &str) -> Option<String> { Url::parse(url).ok().map(|url| url.authority().to_ascii_lowercase()) }
+
+/// A rota é decidida de novo e quem conecta por ela reconecta. A rede local em uso fica: ela já vence o Connect.
+pub fn reroute(address: &str) {
+    let Some(identity) = key(address) else { return };
+    let moved = with(|t| t.get_mut(&identity)
+        .filter(|k| k.route.as_ref().is_none_or(|(route, _)| k.lan.as_ref().and_then(lan_url).as_ref() != Some(route)))
+        .map(|k| {
+            (k.route, k.saved_answered) = (None, false);
+            k.rerouted.send_modify(|n| *n = n.wrapping_add(1));
+        })
+        .is_some());
+    if moved { notify(identity, Learned::Route); }
+}
+
 /// Só para os testes de quem monta URL pela rota (sockets).
 #[cfg(test)]
 pub(crate) fn route_to(api: &Api, route: Url) { set_route(&api.identity(), route); }
@@ -295,11 +354,13 @@ pub async fn ensure(api: &Api) {
     }
     // Lista e conversas da mesma máquina reconectam juntas: uma decide, as outras aproveitam.
     let _turn = gate.lock().await;
-    let Some((saved, connect)) = with(|t| t.get(&key).filter(|k| k.route.is_none()).map(|k| {
+    let Some((saved, connect, generation)) = with(|t| t.get(&key).filter(|k| k.route.is_none()).map(|k| {
         let connect = match &k.connect { ConnectState::Active(c, ..) => Some(c.clone()), _ => None };
-        (k.lan.clone(), connect)
+        (k.lan.clone(), connect, *k.rerouted.borrow())
     })) else { return };
     let route = decide(api, saved, connect).await;
+    // Credencial nova durante a decisão: quem reconecta pelo aviso decide de novo, já com ela.
+    if with(|t| t.get(&key).is_some_and(|k| *k.rerouted.borrow() != generation)) { return; }
     set_route(&key, route);
     notify(key, Learned::Route);
     // Máquina com Connect ganha a credencial de aparelho; endereço novo do Connect fica guardado.
@@ -447,6 +508,14 @@ async fn learn(api: &Api) -> Option<Lan> {
     Some(lan)
 }
 
+/// Identificador da máquina lido no endereço do Connect com a credencial de aparelho que ela acabou de dar. `None` sem
+/// resposta.
+pub async fn machine_id_at(address: &str, token: &str) -> Option<String> {
+    let api = Api::new(address, token).ok()?;
+    let answer = ask(&api, api.base.clone(), SAVED_TIMEOUT).await?;
+    answer.get("identificador").and_then(Value::as_str).filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
 /// Endereço que a máquina anuncia para o Connect (`/api/alcance`); `Ok(None)` sem Connect ou em máquina antiga, `Err`
 /// quando a máquina não respondeu (rede ou 5xx), que vale uma nova leitura.
 async fn announced(api: &Api) -> Result<Option<String>, ()> {
@@ -471,14 +540,17 @@ fn connect_announced(raw: &str) -> Option<String> {
 /// Depois de decidir: máquina que anuncia o Connect e ainda não deu credencial a este app emite uma; a que já deu e
 /// mudou de identificador tem o endereço relido (o `decide` prova antes de usar). Uma leitura por execução e por
 /// identificador.
-async fn refresh_connect(api: Api) {
+async fn refresh_connect(api: Api) { refresh(api, false).await }
+
+/// `force`: o evento `connect` trouxe outro host, que a credencial em uso passa a seguir.
+async fn refresh(api: Api, force: bool) {
     let identity = api.identity();
     let Some((id, current)) = with(|t| t.get_mut(&identity).and_then(|k| {
         let id = k.lan.as_ref().map(|l| l.id.clone()).filter(|id| !id.is_empty())?;
         if k.connect_checked.as_ref() == Some(&id) { return None; }
         let current = match &k.connect {
             ConnectState::Idle => None,
-            ConnectState::Active(c, ..) if c.id != id => Some(c.clone()),
+            ConnectState::Active(c, ..) if force || c.id != id => Some(c.clone()),
             _ => return None,
         };
         k.connect_checked = Some(id.clone());
@@ -506,12 +578,15 @@ fn store(identity: &str, connect: ConnectRoute) {
     let stored = with(|t| {
         let known = t.entry(identity.to_owned()).or_default();
         // Pedido que terminou depois do 401 não desfaz a recusa.
-        if matches!(known.connect, ConnectState::Refused) { return false; }
+        if matches!(known.connect, ConnectState::Refused) { return None; }
         set_connect(known, active(connect.clone(), client));
-        true
+        Some(std::mem::take(&mut known.reroute_on_store))
     });
-    if stored { notify(identity.to_owned(), Learned::Connect(connect)); }
-    else { crate::log_line(&format!("connect: credencial de aparelho de {identity} chegou depois da recusa e foi descartada")); }
+    let Some(rerouted) = stored else {
+        return crate::log_line(&format!("connect: credencial de aparelho de {identity} chegou depois da recusa e foi descartada"));
+    };
+    notify(identity.to_owned(), Learned::Connect(connect));
+    if rerouted { reroute(identity); }
 }
 
 /// `POST /api/connect/devices/self` com a senha do dono, como o `upgradeToDevice` do Expo. Recusa não é tentada de novo
@@ -644,6 +719,82 @@ mod tests {
             ConnectState::Active(..) => "active",
             ConnectState::Refused => "refused",
         }))
+    }
+
+    fn authority(url: &str) -> String { Url::parse(url).unwrap().authority().to_owned() }
+
+    /// Endereço salvo de outra máquina (fora de `is_loopback`) que recusa na hora, sem sair para a rede.
+    async fn elsewhere() -> String { closed().await.replace("127.0.0.1", "0.0.0.0") }
+
+    #[tokio::test]
+    async fn connect_event_issues_the_credential_and_asks_for_a_new_decision() {
+        let (saved, server) = serve(|req| match (req.method.as_str(), req.path()) {
+            ("GET", "/api/alcance") => (200, json!({"connect": "https://casa-event.jeff.hangar.dev.br"}), None),
+            ("POST", "/api/connect/devices/self") if req.bearer() == Some("owner") => (200, json!({"device_id": "dev-ev", "token": "ev-token"}), None),
+            _ => (404, json!({}), None),
+        }).await;
+        let api = Api::new(&elsewhere().await, "owner").unwrap();
+        let identity = api.identity();
+        seed(&identity, false, Some(&Lan { url: String::new(), id: "casa".into() }), None, false);
+        // A decisão de antes do Connect, com o alcance já lido sem ele.
+        set_route(&identity, route_of(&saved));
+        with(|t| t.get_mut(&identity).unwrap().connect_checked = Some("casa".into()));
+        let rerouted = rerouted(&api);
+        connect_event(api.clone(), Some("casa-event.jeff.hangar.dev.br".into())).await;
+        server.abort();
+        assert_eq!(connect_known(&identity).0.map(|c| (c.url, c.token)), Some(("https://casa-event.jeff.hangar.dev.br".into(), "ev-token".into())));
+        assert_eq!(route_kind(&identity), None, "a rota é decidida de novo, já com a credencial");
+        assert!(rerouted.has_changed().unwrap(), "lista e conversas reconectam");
+    }
+
+    #[tokio::test]
+    async fn connect_back_from_the_event_wins_the_next_decision_without_lan() {
+        let (connect, server) = serve(|req| match req.path() {
+            "/api/peers/prova" => prova(req, "casa", "owner", Some(("dev-1", "device-secret"))),
+            _ => (404, json!({}), None),
+        }).await;
+        let api = Api::new(&elsewhere().await, "owner").unwrap();
+        let identity = api.identity();
+        seed(&identity, false, Some(&Lan { url: closed().await, id: "casa".into() }), Some(&connect_route(&connect)), false);
+        // Decidida com o túnel fora: ficou o endereço salvo.
+        set_route(&identity, api.base.clone());
+        connect_event(api.clone(), None).await;
+        let rerouted = rerouted(&api);
+        connect_event(api.clone(), Some(authority(&connect))).await;
+        assert!(rerouted.has_changed().unwrap(), "lista e conversas reconectam");
+        ensure(&api).await;
+        server.abort();
+        assert_eq!(api.route(), route_of(&connect));
+    }
+
+    #[tokio::test]
+    async fn machine_id_is_read_at_the_connect_address_with_the_device_credential() {
+        let (connect, server) = serve(|req| match (req.path(), req.bearer()) {
+            ("/api/peers/identificador", Some("device-tok")) => (200, json!({"identificador": "casa", "lan_url": ""}), None),
+            _ => (401, json!({}), None),
+        }).await;
+        assert_eq!(machine_id_at(&connect, "device-tok").await.as_deref(), Some("casa"));
+        assert_eq!(machine_id_at(&connect, "outro").await, None);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_proven_lan_stays_when_the_connect_event_arrives() {
+        let (lan, lan_server) = serve(|req| prova(req, "casa", "owner", None)).await;
+        let (connect, connect_server) = serve(|req| prova(req, "casa", "owner", Some(("dev-1", "device-secret")))).await;
+        let api = Api::new(&elsewhere().await, "owner").unwrap();
+        let identity = api.identity();
+        let lan_url = lan.clone();
+        seed(&identity, false, Some(&Lan { url: lan, id: "casa".into() }), Some(&connect_route(&connect)), false);
+        ensure(&api).await;
+        assert_eq!(api.route(), route_of(&lan_url));
+        let rerouted = rerouted(&api);
+        connect_event(api.clone(), None).await;
+        connect_event(api.clone(), Some(authority(&connect))).await;
+        lan_server.abort();
+        connect_server.abort();
+        assert_eq!(api.route(), route_of(&lan_url));
+        assert!(!rerouted.has_changed().unwrap(), "a rede local em uso não reconecta");
     }
 
     #[tokio::test]
