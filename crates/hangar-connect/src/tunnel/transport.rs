@@ -1,9 +1,10 @@
-//! Transporte até o `frps`: TCP (direto ou pelo proxy HTTP do ambiente), TLS verificado, WebSocket
+//! Transporte até o `frps`: TCP (direto ou pelo proxy HTTP/SOCKS5 do ambiente), TLS verificado, WebSocket
 //! em `/~!frp` e yamux por cima, como o `frpc` 0.71.0 com `protocol = "wss"`.
 
 use std::collections::VecDeque;
 use std::fmt;
 use std::io;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{ready, Context, Poll};
@@ -68,6 +69,10 @@ const MAX_RECEIVE_WINDOW: usize = MAX_STREAMS * yamux::DEFAULT_CREDIT as usize +
 const MAX_PROXY_HEAD: usize = 8192;
 /// Mesma ordem de busca dos clientes HTTP; o `frpc` só lia `http_proxy`.
 const PROXY_VARS: [&str; 4] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"];
+const NO_PROXY_VARS: [&str; 2] = ["NO_PROXY", "no_proxy"];
+const SOCKS_VERSION: u8 = 5;
+const SOCKS_NO_AUTH: u8 = 0;
+const SOCKS_USER_PASS: u8 = 2;
 
 /// Onde fica o `frps` e como chegar nele.
 #[derive(Clone)]
@@ -77,12 +82,21 @@ pub struct Endpoint {
     pub port: u16,
     /// Raiz aceita além das do sistema; só os testes, com certificado do `rcgen`.
     pub extra_root: Option<CertificateDer<'static>>,
-    pub proxy: Option<HttpProxy>,
+    pub proxy: Option<Proxy>,
 }
 
-/// Proxy HTTP que abre o caminho por `CONNECT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyKind {
+    /// `CONNECT` por HTTP.
+    Http,
+    /// RFC 1928, com usuário e senha pela RFC 1929.
+    Socks5,
+}
+
+/// Proxy do ambiente que abre o caminho até o `frps`.
 #[derive(Clone, PartialEq)]
-pub struct HttpProxy {
+pub struct Proxy {
+    pub kind: ProxyKind,
     pub host: String,
     pub port: u16,
     /// Usuário e senha da URL, já decodificados.
@@ -90,9 +104,10 @@ pub struct HttpProxy {
 }
 
 // Sem a senha: o proxy aparece em log e em erro.
-impl fmt::Debug for HttpProxy {
+impl fmt::Debug for Proxy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("HttpProxy")
+        f.debug_struct("Proxy")
+            .field("kind", &self.kind)
             .field("host", &self.host)
             .field("port", &self.port)
             .field("user", &self.auth.as_ref().map(|(user, _)| user))
@@ -127,39 +142,65 @@ impl fmt::Display for TransportError {
 
 impl std::error::Error for TransportError {}
 
-/// Primeiro proxy definido no ambiente; valor que não é `http://` vira erro, não conexão direta.
-pub fn proxy_from_env(get: impl Fn(&str) -> Option<String>) -> Result<Option<HttpProxy>, TransportError> {
+/// Primeiro proxy do ambiente para chegar a `target`. Nunca impede a subida: o que não dá para usar
+/// vira aviso e conexão direta.
+pub fn proxy_from_env(get: impl Fn(&str) -> Option<String>, target: &str) -> Option<Proxy> {
+    if NO_PROXY_VARS.iter().filter_map(|var| get(var)).any(|list| no_proxy_matches(&list, target)) {
+        return None;
+    }
     for var in PROXY_VARS {
         let Some(raw) = get(var) else { continue };
         let raw = raw.trim();
         if raw.is_empty() {
             continue;
         }
-        // O valor pode ter senha: o erro cita só a variável.
-        return HttpProxy::parse(raw)
-            .map(Some)
-            .ok_or_else(|| TransportError::Proxy(format!("{var} não é um proxy http:// válido")));
+        // O valor pode ter senha: o aviso cita só a variável e o motivo.
+        return Proxy::parse(raw)
+            .inspect_err(|reason| tracing::warn!(var, %reason, "proxy do ambiente sem uso no túnel do Connect; conexão direta"))
+            .ok();
     }
-    Ok(None)
+    None
 }
 
-impl HttpProxy {
-    fn parse(raw: &str) -> Option<Self> {
-        let rest = match raw.split_once("://") {
-            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => rest,
-            Some(_) => return None,
-            None => raw,
+/// Lista separada por vírgula: o domínio vale para ele e os subdomínios, com ou sem ponto inicial;
+/// `*` vale para todos.
+fn no_proxy_matches(list: &str, host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    list.split(',').map(str::trim).filter(|entry| !entry.is_empty()).any(|entry| {
+        let domain = entry.trim_start_matches('*').trim_start_matches('.').to_ascii_lowercase();
+        entry == "*"
+            || (!domain.is_empty()
+                && (host == domain || host.strip_suffix(domain.as_str()).is_some_and(|rest| rest.ends_with('.'))))
+    })
+}
+
+impl Proxy {
+    /// O motivo do erro não traz o valor: a URL pode ter senha.
+    fn parse(raw: &str) -> Result<Self, String> {
+        let (kind, rest) = match raw.split_once("://") {
+            None => (ProxyKind::Http, raw),
+            Some((scheme, rest)) => match scheme.to_ascii_lowercase().as_str() {
+                "http" => (ProxyKind::Http, rest),
+                // Nos dois o nome vai ao proxy, que resolve, como no `frpc`.
+                "socks5" | "socks5h" => (ProxyKind::Socks5, rest),
+                other => return Err(format!("esquema {other}:// sem suporte")),
+            },
         };
         let authority = rest.split('/').next().unwrap_or(rest);
         let (auth, host_port) = match authority.rsplit_once('@') {
             Some((userinfo, host_port)) => {
                 let (user, pass) = userinfo.split_once(':').unwrap_or((userinfo, ""));
-                (Some((decode(user)?, decode(pass)?)), host_port)
+                let decoded = decode(user).zip(decode(pass));
+                (Some(decoded.ok_or("usuário ou senha com codificação inválida")?), host_port)
             }
             None => (None, authority),
         };
-        let (host, port) = split_host_port(host_port)?;
-        Some(Self { host, port, auth })
+        let default_port = match kind {
+            ProxyKind::Http => 80,
+            ProxyKind::Socks5 => 1080,
+        };
+        let (host, port) = split_host_port(host_port, default_port).ok_or("endereço do proxy inválido")?;
+        Ok(Self { kind, host, port, auth })
     }
 }
 
@@ -167,26 +208,114 @@ fn decode(part: &str) -> Option<String> {
     percent_encoding::percent_decode_str(part).decode_utf8().ok().map(Into::into)
 }
 
-fn split_host_port(host_port: &str) -> Option<(String, u16)> {
-    const HTTP_PORT: u16 = 80;
+fn split_host_port(host_port: &str, default_port: u16) -> Option<(String, u16)> {
     if let Some(rest) = host_port.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
         let port = match after {
-            "" => HTTP_PORT,
+            "" => default_port,
             _ => after.strip_prefix(':')?.parse().ok()?,
         };
         return (!host.is_empty()).then(|| (host.to_owned(), port));
     }
     let (host, port) = match host_port.rsplit_once(':') {
         Some((host, port)) => (host, port.parse().ok()?),
-        None => (host_port, HTTP_PORT),
+        None => (host_port, default_port),
     };
     (!host.is_empty() && !host.contains(':')).then(|| (host.to_owned(), port))
 }
 
-/// Pede ao proxy o caminho até `host:port`. Lê a resposta byte a byte para não engolir nada do
-/// que vem depois dela.
-pub async fn proxy_connect<S>(io: &mut S, proxy: &HttpProxy, host: &str, port: u16) -> Result<(), TransportError>
+/// Pede ao proxy o caminho até `host:port`. Lê só a resposta dele: o que vem depois é do TLS.
+pub async fn proxy_connect<S>(io: &mut S, proxy: &Proxy, host: &str, port: u16) -> Result<(), TransportError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    match proxy.kind {
+        ProxyKind::Http => http_connect(io, proxy, host, port).await,
+        ProxyKind::Socks5 => socks5_connect(io, proxy, host, port).await,
+    }
+}
+
+async fn socks5_connect<S>(io: &mut S, proxy: &Proxy, host: &str, port: u16) -> Result<(), TransportError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let fail = |e: io::Error| TransportError::Proxy(format!("conversa com o proxy SOCKS5 falhou: {e}"));
+    let refused = |msg: &str| TransportError::Proxy(msg.to_owned());
+    // Com senha oferece os dois métodos, como o `frpc`; o proxy escolhe.
+    let hello: &[u8] = match proxy.auth {
+        Some(_) => &[SOCKS_VERSION, 2, SOCKS_NO_AUTH, SOCKS_USER_PASS],
+        None => &[SOCKS_VERSION, 1, SOCKS_NO_AUTH],
+    };
+    io.write_all(hello).await.map_err(fail)?;
+    io.flush().await.map_err(fail)?;
+    let mut chosen = [0u8; 2];
+    io.read_exact(&mut chosen).await.map_err(fail)?;
+    if chosen[0] != SOCKS_VERSION {
+        return Err(refused("o proxy não respondeu como SOCKS5"));
+    }
+    match (chosen[1], &proxy.auth) {
+        (SOCKS_NO_AUTH, _) => {}
+        (SOCKS_USER_PASS, Some((user, pass))) => {
+            let (Ok(user_len), Ok(pass_len)) = (u8::try_from(user.len()), u8::try_from(pass.len())) else {
+                return Err(refused("usuário ou senha do proxy SOCKS5 com mais de 255 bytes"));
+            };
+            let mut auth = vec![1, user_len];
+            auth.extend_from_slice(user.as_bytes());
+            auth.push(pass_len);
+            auth.extend_from_slice(pass.as_bytes());
+            io.write_all(&auth).await.map_err(fail)?;
+            io.flush().await.map_err(fail)?;
+            let mut status = [0u8; 2];
+            io.read_exact(&mut status).await.map_err(fail)?;
+            if status[1] != 0 {
+                return Err(refused("o proxy SOCKS5 recusou o usuário e a senha"));
+            }
+        }
+        _ => return Err(refused("o proxy SOCKS5 não aceitou nenhum dos métodos de autenticação")),
+    }
+
+    let mut request = vec![SOCKS_VERSION, 1, 0];
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            request.push(1);
+            request.extend_from_slice(&ip.octets());
+        }
+        Ok(IpAddr::V6(ip)) => {
+            request.push(4);
+            request.extend_from_slice(&ip.octets());
+        }
+        Err(_) => {
+            let len = u8::try_from(host.len()).map_err(|_| refused("nome do servidor longo demais para o SOCKS5"))?;
+            request.extend_from_slice(&[3, len]);
+            request.extend_from_slice(host.as_bytes());
+        }
+    }
+    request.extend_from_slice(&port.to_be_bytes());
+    io.write_all(&request).await.map_err(fail)?;
+    io.flush().await.map_err(fail)?;
+
+    // Lida até o fim, endereço de saída incluído, para não sobrar nada antes do TLS.
+    let mut head = [0u8; 4];
+    io.read_exact(&mut head).await.map_err(fail)?;
+    if head[0] != SOCKS_VERSION {
+        return Err(refused("o proxy não respondeu como SOCKS5"));
+    }
+    if head[1] != 0 {
+        return Err(TransportError::Proxy(format!("o proxy SOCKS5 recusou o CONNECT (código {})", head[1])));
+    }
+    let addr_len = match head[3] {
+        1 => 4,
+        4 => 16,
+        3 => usize::from(io.read_u8().await.map_err(fail)?),
+        _ => return Err(refused("o proxy SOCKS5 respondeu com endereço de tipo desconhecido")),
+    };
+    let mut bound = vec![0u8; addr_len + 2];
+    io.read_exact(&mut bound).await.map_err(fail)?;
+    Ok(())
+}
+
+/// A resposta é lida byte a byte para não engolir nada do que vem depois dela.
+async fn http_connect<S>(io: &mut S, proxy: &Proxy, host: &str, port: u16) -> Result<(), TransportError>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -787,7 +916,7 @@ mod tests {
 
     #[tokio::test]
     async fn connect_pelo_proxy_do_ambiente() {
-        let proxy = proxy_from_env(proxy_env).unwrap().unwrap();
+        let proxy = proxy_from_env(proxy_env, "connect.example").unwrap();
         assert_eq!((proxy.host.as_str(), proxy.port), ("proxy.local", 3128));
         let (mut client, server) = tokio::io::duplex(4096);
         let fake = fake_proxy(server, "HTTP/1.1 200 Connection established\r\n\r\n", b"depois");
@@ -806,11 +935,119 @@ mod tests {
 
     #[tokio::test]
     async fn proxy_que_recusa_vira_erro() {
-        let proxy = proxy_from_env(proxy_env).unwrap().unwrap();
+        let proxy = proxy_from_env(proxy_env, "connect.example").unwrap();
         let (mut client, server) = tokio::io::duplex(4096);
         let fake = fake_proxy(server, "HTTP/1.1 407 Proxy Authentication Required\r\n\r\n", b"");
         let err = timeout(CEILING, proxy_connect(&mut client, &proxy, "connect.example", 443)).await.unwrap().unwrap_err();
         fake.await.unwrap();
         assert!(matches!(&err, TransportError::Proxy(msg) if msg.contains("407")), "{err:?}");
+    }
+
+    fn vars(vars: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {
+        move |name| vars.iter().find(|(var, _)| *var == name).map(|(_, value)| value.clone())
+    }
+
+    /// O `frpc` aceitava esses e o túnel não: viram conexão direta, nunca erro.
+    #[test]
+    fn proxy_sem_suporte_vira_conexao_direta() {
+        for raw in ["https://proxy.local:3129", "ntlm://proxy.local:3128", "http://proxy.local:porta"] {
+            let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", raw.to_owned())]), "connect.example");
+            assert!(proxy.is_none(), "{raw}: {proxy:?}");
+        }
+    }
+
+    #[test]
+    fn no_proxy_por_sufixo_de_dominio() {
+        let target = "connect.hangar.dev.br";
+        let with = |no_proxy: &str| {
+            proxy_from_env(
+                vars(vec![("HTTPS_PROXY", "http://corp.local:3128".into()), ("no_proxy", no_proxy.into())]),
+                target,
+            )
+        };
+        for direct in ["*", "hangar.dev.br", ".hangar.dev.br", "*.hangar.dev.br", "x.local, CONNECT.Hangar.dev.br"] {
+            assert!(with(direct).is_none(), "{direct}");
+        }
+        for proxied in ["evilhangar.dev.br", "outro.hangar.dev.br", "", " , "] {
+            assert!(with(proxied).is_some(), "{proxied:?}");
+        }
+    }
+
+    /// Lado do proxy SOCKS5: confere cada pedido contra os bytes esperados e responde o que o teste manda.
+    fn fake_socks5(mut io: DuplexStream, script: Vec<(Vec<u8>, Vec<u8>)>) -> JoinHandle<()> {
+        tokio::spawn(async move {
+            for (expected, reply) in script {
+                let mut got = vec![0u8; expected.len()];
+                io.read_exact(&mut got).await.unwrap();
+                assert_eq!(got, expected);
+                io.write_all(&reply).await.unwrap();
+            }
+        })
+    }
+
+    /// CONNECT do SOCKS5 para `connect.example:443`, pelo nome.
+    fn socks5_connect_request() -> Vec<u8> {
+        let mut request = vec![5, 1, 0, 3, 15];
+        request.extend_from_slice(b"connect.example");
+        request.extend_from_slice(&[0x01, 0xBB]);
+        request
+    }
+
+    #[tokio::test]
+    async fn socks5_sem_senha_abre_o_caminho() {
+        let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", "socks5://proxy.local".into())]), "connect.example").unwrap();
+        assert_eq!((proxy.kind, proxy.host.as_str(), proxy.port), (ProxyKind::Socks5, "proxy.local", 1080));
+        let (mut client, server) = tokio::io::duplex(4096);
+        let mut reply = vec![5, 0, 0, 1, 10, 0, 0, 1, 0x1F, 0x90];
+        reply.extend_from_slice(b"depois");
+        let fake = fake_socks5(server, vec![(vec![5, 1, 0], vec![5, 0]), (socks5_connect_request(), reply)]);
+
+        timeout(CEILING, proxy_connect(&mut client, &proxy, "connect.example", 443)).await.unwrap().unwrap();
+        timeout(CEILING, fake).await.unwrap().unwrap();
+        // O que vem depois da resposta fica para o TLS.
+        let mut rest = [0u8; 6];
+        client.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"depois");
+    }
+
+    #[tokio::test]
+    async fn socks5_com_usuario_e_senha() {
+        let url = format!("socks5h://{}@proxy.local:1081", "ana:s%40nha");
+        let proxy = proxy_from_env(vars(vec![("http_proxy", url)]), "connect.example").unwrap();
+        assert_eq!((proxy.kind, proxy.port), (ProxyKind::Socks5, 1081));
+        let (mut client, server) = tokio::io::duplex(4096);
+        let mut auth = vec![1, 3];
+        auth.extend_from_slice(b"ana");
+        auth.push(5);
+        auth.extend_from_slice(b"s@nha");
+        // Endereço de saída pelo nome: o tamanho vem no primeiro byte.
+        let mut reply = vec![5, 0, 0, 3, 4];
+        reply.extend_from_slice(b"prxy");
+        reply.extend_from_slice(&[0, 80]);
+        reply.extend_from_slice(b"depois");
+        let fake = fake_socks5(
+            server,
+            vec![(vec![5, 2, 0, 2], vec![5, 2]), (auth, vec![1, 0]), (socks5_connect_request(), reply)],
+        );
+
+        timeout(CEILING, proxy_connect(&mut client, &proxy, "connect.example", 443)).await.unwrap().unwrap();
+        timeout(CEILING, fake).await.unwrap().unwrap();
+        let mut rest = [0u8; 6];
+        client.read_exact(&mut rest).await.unwrap();
+        assert_eq!(&rest, b"depois");
+    }
+
+    #[tokio::test]
+    async fn socks5_que_recusa_vira_erro() {
+        let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", "socks5://proxy.local".into())]), "connect.example").unwrap();
+        let (mut client, server) = tokio::io::duplex(4096);
+        // Código 5: conexão recusada pelo destino.
+        let fake = fake_socks5(
+            server,
+            vec![(vec![5, 1, 0], vec![5, 0]), (socks5_connect_request(), vec![5, 5, 0, 1, 0, 0, 0, 0, 0, 0])],
+        );
+        let err = timeout(CEILING, proxy_connect(&mut client, &proxy, "connect.example", 443)).await.unwrap().unwrap_err();
+        timeout(CEILING, fake).await.unwrap().unwrap();
+        assert!(matches!(&err, TransportError::Proxy(msg) if msg.contains("CONNECT")), "{err:?}");
     }
 }
