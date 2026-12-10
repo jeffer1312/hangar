@@ -776,6 +776,54 @@ test.each([
   }
 });
 
+test('volta do segundo plano: a segunda prova do Connect, mais lenta, ainda chega antes de a lista desistir da rota', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const controller = new AbortController();
+    timers.push(setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms));
+    return controller.signal;
+  });
+  const registrar = vi.fn();
+  configureDiag({ registrar, novoReq: () => 'route-test' });
+  const connect = 'https://home.acme.hangar.dev.br';
+  const target = {
+    id: 'srv1', label: 'srv1', baseUrl: 'https://home.tail.ts.net', token: 'device-token',
+    credential: 'device' as const, deviceId: 'dev1', lan: { url: '', id: 'home' }, connect: { url: connect, id: 'home' },
+  };
+  useServers.setState({ servers: [target], activeId: target.id });
+  const key = createHash('sha256').update('device-token').digest('hex');
+  let provas = 0;
+  fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+    const parsed = new URL(url);
+    if (parsed.origin !== connect) return Promise.reject(new TypeError('Network request failed'));
+    if (parsed.pathname === '/api/peers/prova') {
+      // A primeira fica sem resposta até o prazo; a segunda leva 1,5 s, a rede ainda acordando.
+      if (++provas === 1) return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
+      const desafio = parsed.searchParams.get('desafio');
+      const prova = createHmac('sha256', key).update(`${desafio}|home|${parsed.host}`).digest('hex');
+      return new Promise((resolve) => { timers.push(setTimeout(() => resolve(response({ identificador: 'home', prova })), 1500)); });
+    }
+    if (parsed.pathname === '/api/sessions') return Promise.resolve(response([{ name: 'principal', state: 'working', jsonl: '/j/principal.jsonl' }]));
+    return Promise.reject(new Error(`unexpected_request: ${url}`));
+  });
+  const release = useSessions.getState().retain();
+  try {
+    await settle();
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(provas).toBe(2);
+    expect(baseOf(target)).toBe(connect);
+    expect(useSessions.getState().rows.map((row) => row.name)).toEqual(['principal']);
+    expect(registrar).not.toHaveBeenCalledWith(expect.objectContaining({ evento: 'rota.falhou' }), expect.anything());
+  } finally {
+    release();
+    for (const timer of timers) clearTimeout(timer);
+    timeout.mockRestore();
+    _resetRotasForTests();
+  }
+});
+
 test('prova LAN tardia do token antigo não autoriza rota do token novo', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-10-17T12:00:00Z'));
@@ -1333,14 +1381,20 @@ describe('recusas e recuperação da lista', () => {
 
   test('só para o servidor depois de o Connect também falhar', async () => {
     const proofs = serverBehindConnect(false);
+    // O Connect sem resposta ganha uma segunda prova 1 s depois, antes de a decisão desistir dele.
+    const connectRetried = async () => {
+      for (let i = 0; i < 4; i++) await settle();
+      await advance(1000);
+      for (let i = 0; i < 4; i++) await settle();
+    };
     const rel = useSessions.getState().retain();
-    for (let i = 0; i < 4; i++) await settle();
+    await connectRetried();
     created.find((es) => es.url.includes('8765'))!.trigger('sessions', '[]');
     for (const delay of [2000, 5000, 30000]) {
       expect(isServerParked('srv2')).toBe(false);
       created.filter((es) => es.url.includes('8766')).at(-1)!.onerror?.({});
       await advance(delay);
-      for (let i = 0; i < 4; i++) await settle();
+      await connectRetried();
     }
 
     expect(isServerParked('srv2')).toBe(true);

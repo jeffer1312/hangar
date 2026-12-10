@@ -540,6 +540,69 @@ describe('rota do Connect', () => {
     expect(baseOf(device())).toBe(TS);
   });
 
+  // Prazo pelo relógio falso: `AbortSignal.timeout` corre no relógio real.
+  function prazosNoRelogioFalso() {
+    return vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+  }
+
+  // Rede do aparelho ainda acordando: as primeiras `vezes` provas em `origin` ficam sem resposta até o prazo.
+  function provaMuda(origin: string, vezes: number) {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let mudas = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      const u = new URL(url);
+      if (u.origin !== origin || u.pathname !== '/api/peers/prova' || mudas++ >= vezes) return answer(url, init);
+      return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
+    }));
+    return () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith(`${CONNECT}/api/peers/prova`)).length;
+  }
+
+  it('repete uma vez a prova do Connect que estourou o prazo e entra por ele', async () => {
+    vi.useFakeTimers();
+    const prazos = prazosNoRelogioFalso();
+    env(null);
+    try {
+      rede({ [CONNECT]: maqDevice });
+      const provas = provaMuda(CONNECT, 1);
+      const decided = decidirRota(device());
+      await vi.advanceTimersByTimeAsync(10_000);
+      await decided;
+      expect(baseOf(device())).toBe(CONNECT);
+      expect(provas()).toBe(2);
+    } finally { prazos.mockRestore(); }
+  });
+
+  it('as duas provas do Connect sem resposta: fica sem rota provada, sem terceira tentativa', async () => {
+    vi.useFakeTimers();
+    const prazos = prazosNoRelogioFalso();
+    env(null);
+    try {
+      rede({ [CONNECT]: maqDevice });
+      const provas = provaMuda(CONNECT, Infinity);
+      const decided = decidirRota(device());
+      await vi.advanceTimersByTimeAsync(10_000);
+      await decided;
+      expect(baseOf(device())).toBe(TS);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(provas()).toBe(2);
+    } finally { prazos.mockRestore(); }
+  });
+
+  it('o Connect que responde com a prova errada não é repetido', async () => {
+    vi.useFakeTimers();
+    env(null);
+    rede({ [CONNECT]: { ...maqDevice, proofKey: 'outra-chave' } });
+    const decided = decidirRota(device());
+    await vi.advanceTimersByTimeAsync(10_000);
+    await decided;
+    expect(baseOf(device())).toBe(TS);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith(`${CONNECT}/api/peers/prova`))).toHaveLength(1);
+  });
+
   it('a rede local provada continua vencendo com credencial de aparelho', async () => {
     env(null);
     rede({ [TS]: { ...maqDevice, lan_url: LAN }, [LAN]: { ...maqDevice, atraso: 50 }, [CONNECT]: maqDevice });

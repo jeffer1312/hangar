@@ -11,6 +11,11 @@ const PRAZO_LAN_MS = 800;
 export const PRAZO_PRINCIPAL_MS = 4000;
 // Quanto o Connect mudo ainda segura a decisão depois de outra rota responder.
 const CONNECT_GRACE_MS = 1500;
+// Na volta do segundo plano a rede do aparelho ainda acorda: a prova do Connect sem resposta vale uma
+// segunda tentativa, logo depois.
+const CONNECT_RETRY_MS = 1000;
+// Teto de quem espera a decisão sem confiar no abort do fetch; com Connect, cabe a segunda prova.
+const ROUTE_WAIT_MS = 6000;
 
 const rotas = new Map<string, { base: string; connection: string }>();
 const emCurso = new Map<string, { promise: Promise<void>; connection: string }>();
@@ -219,10 +224,20 @@ function desafio(): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+/** Quanto esperar a decisão de rota de `s` antes de seguir sem ela (o fetch pode ignorar o abort). */
+export function routeWaitMs(s: Server): number {
+  return ROUTE_WAIT_MS + (connectCandidate(s) ? CONNECT_RETRY_MS + PRAZO_PRINCIPAL_MS : 0);
+}
+
 // Mesmo IP em outra rede pode ser outra máquina: o token só vai ao destino depois de ele
 // provar que conhece o token (HMAC do desafio) e dizer o mesmo nome.
 export async function verifyServerIdentity(s: Server, target: LanInfo | null | undefined, signal?: AbortSignal): Promise<boolean> {
-  if (!target?.url || !target.id || !lanPermitida(target.url)) return false;
+  return await proveIdentity(s, target, signal) === 'proven';
+}
+
+// `unreachable`: nenhuma resposta (rede ou prazo), o único caso que vale tentar de novo.
+async function proveIdentity(s: Server, target: LanInfo | null | undefined, signal?: AbortSignal): Promise<'proven' | 'refused' | 'unreachable'> {
+  if (!target?.url || !target.id || !lanPermitida(target.url)) return 'refused';
   const d = desafio();
   // A máquina guarda só o hash do token do aparelho, e ele é a chave da prova.
   const device = s.credential === 'device' ? s.deviceId : undefined;
@@ -233,14 +248,18 @@ export async function verifyServerIdentity(s: Server, target: LanInfo | null | u
   try {
     // A prova de aparelho é pública: sem o host, uma rede hostil a repassaria do endereço do Connect.
     if (device) bound = `|${new URL(target.url).host}`;
+  } catch {
+    return 'refused';
+  }
+  try {
     const res = await fetch(`${target.url}/api/peers/prova?desafio=${d}${query}`, {
       signal: signal ?? AbortSignal.timeout(PRAZO_LAN_MS), credentials: 'omit',
     });
     r = res.ok ? (await res.json()) as { identificador?: string; prova?: string } : null;
-  } catch {
-    return false;
+  } catch (error) {
+    return error instanceof SyntaxError ? 'refused' : 'unreachable';
   }
-  return r?.identificador === target.id && r.prova === hmacSha256Hex(key, `${d}|${target.id}${bound}`);
+  return r?.identificador === target.id && r.prova === hmacSha256Hex(key, `${d}|${target.id}${bound}`) ? 'proven' : 'refused';
 }
 
 // Com Connect: rede local provada, Connect provado, o resto. Sem ele, o endereço local ganha só se
@@ -297,8 +316,16 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     });
   });
   let preferred: string | null = null;
+  let settled = false;
   if (connect) {
-    const connectProof = verifyServerIdentity(s, connect, AbortSignal.timeout(PRAZO_PRINCIPAL_MS));
+    const connectProof = (async () => {
+      const first = await proveIdentity(s, connect, AbortSignal.timeout(PRAZO_PRINCIPAL_MS));
+      if (first !== 'unreachable') return first === 'proven';
+      await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_MS));
+      // Decisão já tomada por outra rota (ou trocada): a segunda prova não mudaria nada.
+      if (settled || !current()) return false;
+      return await verifyServerIdentity(s, connect, AbortSignal.timeout(PRAZO_PRINCIPAL_MS));
+    })();
     const giveUp = others.then((route) => new Promise<boolean>((resolve) => {
       if (route) setTimeout(() => resolve(false), CONNECT_GRACE_MS);
     }));
@@ -309,6 +336,7 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     }
   }
   const chosen = preferred ?? await others ?? (primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);
+  settled = true;
   if (!current()) return;
   setRoute(s.id, { base: chosen, connection: connectionKey(s) });
   if (chosen !== anterior) {

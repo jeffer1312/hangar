@@ -367,6 +367,8 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   local via VPN é mais lento). No nativo, o que o Connect recusa ou atende só como aparelho (bilhete de
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
+  desistir: o celular voltando do fundo perde a primeira com a rede ainda acordando (`routeWaitMs`).
   Connect que liga vira rota sem reiniciar: com o `stage` em `ready` (conferido de fora), a lista manda o
   evento `connect` (`{"host"}` em `/api/sessions/events`, ao abrir e a cada mudança, `null` quando cai) e
   cada máquina do `peers.json` recebe `POST /api/peers/connect-linked`, que refaz a rota do Connect só

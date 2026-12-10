@@ -53,6 +53,7 @@ import {
   parseLivePage,
   unseenLivePages,
   type LivePage,
+  routeWaitMs,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -85,8 +86,6 @@ let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
-// Mesmo teto da lista de sessões para esperar a decisão de rota.
-const ROUTE_WAIT_MS = 6_000;
 
 // Edição da fila com as citações da mensagem: o campo mostra só o texto digitado e elas voltam na
 // frente ao gravar (com elas o Atualizar vale mesmo com o campo vazio).
@@ -765,7 +764,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (baseOf(target) === UNCONFIRMED_BASE) {
       // O fetch pode ignorar o abort: sem prazo, uma decisão presa pararia a reconexão do mesmo jeito.
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), ROUTE_WAIT_MS); });
+      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), routeWaitMs(target)); });
       void Promise.race([decidirRota(target).then(() => false), late]).then((timedOut) => {
         clearTimeout(timer);
         if (attempt !== sseAttempt || !alive || !foreground) return;

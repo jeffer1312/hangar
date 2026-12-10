@@ -15,6 +15,8 @@ const LAN_TIMEOUT: Duration = Duration::from_millis(800);
 const SAVED_TIMEOUT: Duration = Duration::from_secs(4);
 /// Quanto um caminho mudo (o Connect, ou o salvo na primeira vez) ainda segura a decisão.
 const CONNECT_GRACE: Duration = Duration::from_millis(1500);
+/// Na volta da suspensão a rede ainda acorda: a prova do Connect sem resposta ganha uma segunda tentativa, logo depois.
+const CONNECT_RETRY: Duration = Duration::from_secs(1);
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// O endereço da rede local que o servidor informou e o nome com que ele se apresentou. `url` vazio: sem acesso local.
@@ -380,7 +382,7 @@ async fn decide_by(api: &Api, saved: Option<Lan>, connect: Option<ConnectRoute>,
     // Prova em paralelo para não somar ao prazo da rede local.
     let connect_proof = connect.as_ref().map(|(url, c)| {
         let (api, url, c) = (api.clone(), url.clone(), c.clone());
-        tokio::spawn(async move { same_machine(&api, &url, &c.id, Some(&c), SAVED_TIMEOUT).await })
+        tokio::spawn(async move { prove_connect(|| prove(&api, &url, &c.id, Some(&c), SAVED_TIMEOUT)).await })
     });
     // Sem Connect, o local ganha só se provar a identidade ANTES de o salvo responder: o mesmo IP alcançado por
     // VPN de outra rede responde, mas mais devagar que o Tailscale.
@@ -458,24 +460,52 @@ fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x}")).collec
 // provar que conhece o token (HMAC do desafio) e dizer o mesmo nome. Por isso o cliente sem token.
 // Com `device`, a prova é a do aparelho: a máquina só guarda o hash do token dele.
 async fn same_machine(api: &Api, route: &Url, id: &str, device: Option<&ConnectRoute>, timeout: Duration) -> bool {
+    prove(api, route, id, device, timeout).await == Proof::Proven
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    Proven,
+    Refused,
+    /// Sem resposta (rede ou prazo): o único caso que vale tentar de novo.
+    Unreachable,
+}
+
+/// Prova do Connect: sem resposta, tenta de novo uma vez, depois de `CONNECT_RETRY`.
+async fn prove_connect<F: Future<Output = Proof>>(attempt: impl Fn() -> F) -> bool {
+    match attempt().await {
+        Proof::Unreachable => {
+            tokio::time::sleep(CONNECT_RETRY).await;
+            attempt().await == Proof::Proven
+        }
+        proof => proof == Proof::Proven,
+    }
+}
+
+async fn prove(api: &Api, route: &Url, id: &str, device: Option<&ConnectRoute>, timeout: Duration) -> Proof {
     let mut raw = [0u8; 16];
-    if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).is_err() { return false; }
+    if ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut raw).is_err() { return Proof::Refused; }
     let challenge = hex(&raw);
     let mut url = route.clone();
-    let Ok(mut segments) = url.path_segments_mut() else { return false };
+    let Ok(mut segments) = url.path_segments_mut() else { return Proof::Refused };
     segments.pop_if_empty().extend(["api", "peers", "prova"]);
     drop(segments);
     url.query_pairs_mut().append_pair("desafio", &challenge);
     if let Some(device) = device { url.query_pairs_mut().append_pair("device", &device.device_id); }
-    let Ok(r) = api.plain.get(url).timeout(timeout).send().await else { return false };
-    let Ok(v) = r.error_for_status().map(|r| r.json::<Value>()) else { return false };
-    let Ok(v) = v.await else { return false };
+    let Ok(r) = api.plain.get(url).timeout(timeout).send().await else { return Proof::Unreachable };
+    let Ok(r) = r.error_for_status() else { return Proof::Refused };
+    let v = match r.json::<Value>().await {
+        Ok(v) => v,
+        Err(e) if e.is_decode() => return Proof::Refused,
+        Err(_) => return Proof::Unreachable,
+    };
     let secret = match device {
         Some(device) => hex(ring::digest::digest(&ring::digest::SHA256, device.token.as_bytes()).as_ref()),
         None => api.token.clone(),
     };
-    v.get("identificador").and_then(Value::as_str) == Some(id)
-        && v.get("prova").and_then(Value::as_str) == Some(proof(&secret, &challenge, id, device.map(|_| route)).as_str())
+    let proven = v.get("identificador").and_then(Value::as_str) == Some(id)
+        && v.get("prova").and_then(Value::as_str) == Some(proof(&secret, &challenge, id, device.map(|_| route)).as_str());
+    if proven { Proof::Proven } else { Proof::Refused }
 }
 
 /// HMAC do desafio. `bound`: o endereço chamado, que só a prova de aparelho assina.
@@ -666,7 +696,8 @@ mod tests {
     /// Segura a resposta até o teste soltar.
     type Hold = Option<Arc<tokio::sync::Notify>>;
 
-    /// Servidor HTTP mínimo: `handler` devolve status, corpo e o que segura a resposta.
+    /// Servidor HTTP mínimo: `handler` devolve status, corpo e o que segura a resposta. Status 0 fecha a conexão
+    /// sem responder, como a rede que caiu no meio.
     async fn serve(handler: impl Fn(&Req) -> (u16, Value, Hold) + Send + Sync + 'static) -> (String, tokio::task::JoinHandle<()>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
@@ -691,6 +722,7 @@ mod tests {
                     if stream.read_exact(&mut body).await.is_err() { return; }
                     let req = Req { method, target, headers, body: String::from_utf8_lossy(&body).into_owned() };
                     let (status, reply, hold) = (*handler)(&req);
+                    if status == 0 { return; }
                     if let Some(hold) = hold { hold.notified().await; }
                     let reply = reply.to_string();
                     let _ = stream.get_mut().write_all(format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).as_bytes()).await;
@@ -862,6 +894,58 @@ mod tests {
         let chosen = decide(&api, Some(lan), Some(connect_route(&connect))).await;
         server.abort();
         assert_eq!(chosen, route_of(&connect));
+    }
+
+    /// Connect cujas primeiras `drops` provas ficam sem resposta; o contador diz quantas provas chegaram.
+    async fn connect_that_drops(drops: usize) -> (String, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
+        let tries = Arc::new(AtomicUsize::new(0));
+        let counted = tries.clone();
+        let (connect, server) = serve(move |req| match req.path() {
+            "/api/peers/prova" if counted.fetch_add(1, Ordering::SeqCst) < drops => (0, json!({}), None),
+            "/api/peers/prova" => prova(req, "casa", "owner", Some(("dev-1", "device-secret"))),
+            _ => (404, json!({}), None),
+        }).await;
+        (connect, server, tries)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_connect_proof_is_tried_again_once_and_only_when_nothing_answered() {
+        let run = async |answers: Vec<Proof>| {
+            let answers = Mutex::new(answers.into_iter());
+            let calls = Mutex::new(Vec::new());
+            let started = tokio::time::Instant::now();
+            let proven = prove_connect(|| {
+                calls.lock().unwrap().push(started.elapsed());
+                let next = answers.lock().unwrap().next().expect("no máximo duas tentativas");
+                async move { next }
+            }).await;
+            (proven, calls.into_inner().unwrap())
+        };
+        let retry = Duration::from_secs(1);
+        assert_eq!(run(vec![Proof::Unreachable, Proof::Proven]).await, (true, vec![Duration::ZERO, retry]));
+        assert_eq!(run(vec![Proof::Unreachable, Proof::Unreachable]).await, (false, vec![Duration::ZERO, retry]));
+        assert_eq!(run(vec![Proof::Refused]).await, (false, vec![Duration::ZERO]), "prova errada não é repetida");
+        assert_eq!(run(vec![Proof::Proven]).await, (true, vec![Duration::ZERO]));
+    }
+
+    #[tokio::test]
+    async fn a_connect_proof_without_answer_is_tried_once_more() {
+        let (connect, server, tries) = connect_that_drops(1).await;
+        let api = Api::new(&closed().await, "owner").unwrap();
+        let chosen = decide(&api, None, Some(connect_route(&connect))).await;
+        server.abort();
+        assert_eq!(chosen, route_of(&connect));
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_connect_that_never_answers_is_tried_only_twice() {
+        let (connect, server, tries) = connect_that_drops(usize::MAX).await;
+        let api = Api::new(&closed().await, "owner").unwrap();
+        let chosen = decide(&api, None, Some(connect_route(&connect))).await;
+        server.abort();
+        assert_eq!(chosen, api.base);
+        assert_eq!(tries.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
