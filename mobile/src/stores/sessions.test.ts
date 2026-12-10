@@ -282,7 +282,52 @@ describe('credencial de aparelho e rota do Connect', () => {
 
     expect(useServers.getState().servers[0]).toMatchObject({ token: 'device-token', deviceId: 'dev1', ownerToken: 'owner-password', remote });
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/connect/devices/self'))).toHaveLength(1);
-    expect(created).toHaveLength(2);
+    // A rota aprendida reabre a lista já por ela.
+    await vi.waitFor(() => expect(created).toHaveLength(3));
+    expect(created[2].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
+    release();
+  });
+
+  test('Connect que liga com o app aberto pelo Tailscale troca a senha e reabre a lista pelo Connect', async () => {
+    machine(connectUrl);
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let connect: string | null = null;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/api/alcance' ? response({ enderecos: [], connect }) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('connect', JSON.stringify({ host: null }));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/alcance'))).toBe(true));
+    await settle();
+    expect(useServers.getState().servers[0].credential).toBeUndefined();
+
+    // Mesmo dentro dos 30 s em que a leitura de `/api/alcance` fica guardada.
+    connect = connectUrl;
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(useServers.getState().servers[0].credential).toBe('device'));
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    created[1].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(created).toHaveLength(3));
+
+    expect(useServers.getState().servers[0]).toMatchObject({ token: 'device-token', connect: { url: connectUrl, id: 'home' }, remote });
+    expect(created[2].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
+    release();
+  });
+
+  test('evento connect repetido não troca a credencial de novo nem reabre a lista', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    created[0].trigger('sessions', '[]');
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await settle();
+    await settle();
+
+    expect(created).toHaveLength(1);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/connect/devices/self'))).toBe(false);
     release();
   });
 

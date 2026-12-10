@@ -119,6 +119,11 @@ function readReach(server: Server, base: string): Promise<unknown> {
   return promise;
 }
 
+/** A máquina avisou que o Connect mudou: a próxima leitura de `/api/alcance` vai à rede, sem a guardada. */
+export function forgetReach(id: string): void {
+  for (const key of reachReads.keys()) if ((JSON.parse(key) as unknown[])[0] === id) reachReads.delete(key);
+}
+
 /** Descobre uma alternativa remota depois de uma conexão autenticada. */
 export function discoverRemoteRoute(server: Server): Promise<LanInfo | null> {
   if (server.invite || server.removed || server.ephemeral || !server.lan?.id) return Promise.resolve(null);

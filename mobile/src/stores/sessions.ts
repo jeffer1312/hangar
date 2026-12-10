@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
 import type { SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
 import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
@@ -61,6 +61,8 @@ const vaultRaw = new Map<string, string>();
 const integrationApprovalsRaw = new Map<string, string>();
 const whatsappOutboxRaw = new Map<string, string>();
 const workReviewsRaw = new Map<string, string>();
+// Último host do Connect que cada máquina anunciou: só a troca dispara a leitura de novo.
+const connectHosts = new Map<string, string | null>();
 const VAULT_STATES = new Set(['open', 'locked', 'absent', 'offline', 'key_lost']);
 /** Campos guardados por máquina a partir de um evento da lista. */
 type KeyedField = 'vault' | 'integrationApprovals' | 'whatsappOutbox';
@@ -635,7 +637,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       });
     }
   };
-  // Trocar o token reconecta o servidor; a rota do Connect é aprendida na conexão seguinte.
+  // Trocar o token reconecta o servidor; a rota do Connect é aprendida na conexão seguinte e reabre a lista por ela.
   const refreshConnect = () => {
     const current = useServers.getState().servers.find((server) => server.id === s.id);
     if (!current?.lan?.id) return;
@@ -645,7 +647,10 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         return;
       }
       const route = await discoverConnectRoute(server);
-      if (route && isCurrent(attempt)) useServers.getState().rememberConnect(server.id, route, server);
+      if (route && isCurrent(attempt) && useServers.getState().rememberConnect(server.id, route, server)) {
+        disconnect(s.id);
+        connect(serversCache, get, set, s.id);
+      }
     }).catch(() => {
       registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed' });
     });
@@ -897,6 +902,20 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const keys = parseNoticeIgnores(e.data);
       if (keys) setNoticeIgnores(s.id, keys);
     });
+    // Connect conferido de fora: chega na conexão e a cada troca. Host novo relê o alcance já, sem esperar a guardada.
+    es.addEventListener('connect', (e) => {
+      if (!active()) return;
+      answered();
+      const event = parseConnectEvent(e.data);
+      if (!event) return;
+      const known = connectHosts.has(s.id);
+      const previous = connectHosts.get(s.id);
+      connectHosts.set(s.id, event.host);
+      if (!event.host || (known && previous === event.host)) return;
+      forgetReach(s.id);
+      connectChecked = true;
+      refreshConnect();
+    });
     // Revisões do trabalho da máquina: o mapa inteiro a cada troca. Repetido ou torto mantém o último.
     es.addEventListener('work_reviews', (e) => {
       if (!active()) return;
@@ -985,6 +1004,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       vaultRaw.delete(s.id);
       integrationApprovalsRaw.delete(s.id);
       whatsappOutboxRaw.delete(s.id);
+      connectHosts.delete(s.id);
       const { [s.id]: _dropped, ...vault } = get().vault;
       const { [s.id]: _droppedApproval, ...integrationApprovals } = get().integrationApprovals;
       const { [s.id]: _droppedDrafts, ...whatsappOutbox } = get().whatsappOutbox;
@@ -1189,6 +1209,7 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   integrationApprovalsRaw.clear();
   whatsappOutboxRaw.clear();
   workReviewsRaw.clear();
+  connectHosts.clear();
   clearWorkReviewSummaries();
   clearKeptRowSummaries();
   hidden = new Map<string, string | null>();
