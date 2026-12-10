@@ -15,7 +15,7 @@ pub(crate) enum FileSource {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Entry { pub name: String, pub path: String, pub dir: bool, pub mark: Option<char> }
+pub(crate) struct Entry { pub name: String, pub path: String, pub dir: bool, pub mark: Option<char>, pub ignored: bool }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Listing { pub entries: Vec<Entry>, pub truncated: bool }
@@ -33,7 +33,9 @@ impl FileSource {
     /// lista: um túnel para outra máquina também responde em 127.0.0.1. Qualquer dúvida fica com o servidor.
     pub async fn pick(api: Api, name: String, cwd: Option<String>) -> Self {
         let remote = FileSource::Remote { api: api.clone(), name: name.clone() };
-        let Some(root) = cwd.filter(|_| api.is_loopback()).and_then(|cwd| std::fs::canonicalize(cwd).ok()) else { return remote };
+        let Some(root) = cwd.filter(|_| api.is_loopback())
+            .and_then(|cwd| std::fs::canonicalize(cwd).ok())
+            .map(crate::app::disk::plain_path_buf) else { return remote };
         let local = FileSource::Local { root };
         match (local.list(vec![String::new()]).await.pop(), remote.list(vec![String::new()]).await.pop()) {
             (Some((_, Ok(mine))), Some((_, Ok(theirs)))) if names(&mine) == names(&theirs) => local,
@@ -134,6 +136,7 @@ fn remote_listing(value: &Value) -> Listing {
         path: entry.get("path")?.as_str()?.to_owned(),
         dir: entry.get("is_dir").and_then(Value::as_bool).unwrap_or(false),
         mark: entry.get("changed").and_then(Value::as_str).and_then(|mark| mark.chars().next()),
+        ignored: entry.get("ignored").and_then(Value::as_bool).unwrap_or(false),
     })).collect()).unwrap_or_default();
     Listing { entries, truncated: value.get("truncated").and_then(Value::as_bool).unwrap_or(false) }
 }

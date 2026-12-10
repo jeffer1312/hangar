@@ -648,16 +648,51 @@ pub fn search_all_folders() -> Result<bool, String> {
 }
 
 fn read_search_all(file: &std::path::Path) -> Result<bool, String> {
-    match std::fs::read(file) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", file.display())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(true),
-        Err(error) => Err(format!("{}: {error}", file.display())),
-    }
+    read_bool_file(file, true)
 }
 
 pub fn set_search_all_folders(value: bool) -> Result<(), String> {
     let dir = dir().ok_or_else(|| "sem pasta de configuração".to_owned())?;
     write_search_all(&dir.join("create-search-all.json"), value)
+}
+
+/// Preferência local da árvore de arquivos: mostrar (true) ou ocultar (false, padrão) itens ignorados pelo Git.
+/// Fica fora de `Appearance` para alternar o filtro sem marcar o tema como personalizado.
+static TREE_SHOW_IGNORED: std::sync::OnceLock<std::sync::atomic::AtomicBool> = std::sync::OnceLock::new();
+static TREE_SHOW_IGNORED_IO: Mutex<()> = Mutex::new(());
+
+fn tree_show_ignored_cell() -> &'static std::sync::atomic::AtomicBool {
+    TREE_SHOW_IGNORED.get_or_init(|| {
+        let initial = dir()
+            .and_then(|d| read_bool_file(&d.join("tree-show-ignored.json"), false).ok())
+            .unwrap_or(false);
+        std::sync::atomic::AtomicBool::new(initial)
+    })
+}
+
+pub fn tree_show_ignored() -> bool {
+    tree_show_ignored_cell().load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn set_tree_show_ignored(value: bool) {
+    tree_show_ignored_cell().store(value, std::sync::atomic::Ordering::Relaxed);
+    let Some(dir) = dir() else { return };
+    std::thread::spawn(move || {
+        // Serializa a escrita e relê o valor mais recente para cliques rápidos não gravarem fora de ordem.
+        let _guard = TREE_SHOW_IGNORED_IO.lock().unwrap_or_else(|e| e.into_inner());
+        let latest = tree_show_ignored();
+        if let Err(error) = write_search_all(&dir.join("tree-show-ignored.json"), latest) {
+            crate::log_line(&format!("preferência de ignorados da árvore não gravou: {error}"));
+        }
+    });
+}
+
+fn read_bool_file(file: &std::path::Path, default: bool) -> Result<bool, String> {
+    match std::fs::read(file) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", file.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(default),
+        Err(error) => Err(format!("{}: {error}", file.display())),
+    }
 }
 
 fn write_search_all(file: &std::path::Path, value: bool) -> Result<(), String> {

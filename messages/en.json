@@ -6216,6 +6216,13 @@
   "native_tree_watch_failed": "Could not follow the disk. Use Reload to see changes.",
   "native_tree_other_folder": "View another folder",
   "native_tree_session_folder": "Session folder",
+  "native_tree_search_mode_name": "Name",
+  "native_tree_search_mode_text": "Text",
+  "native_tree_more_actions": "More options",
+  "native_tree_hide_ignored": "Hide Git-ignored files",
+  "native_tree_open_file_manager": "Open in file manager",
+  "native_tree_open_vscode": "Open in VS Code",
+  "native_tree_open_zed": "Open in Zed",
   "native_side_diff_truncated": "Diff cut; the file changed more than fits here.",
   "native_git_open": "Open the session's git",
   "native_news_notice_sample_detail": "PostToolUse:Bash: ~/.claude/hooks/format.sh: file not found",
@@ -14572,5 +14579,7 @@
   "native_news_plugin_float_news_body": "The plugin tells you what is new in it, without leaving Hangar.",
   "native_news_plugin_float_news_open": "See in the plugin",
   "native_tour_tip_ext_float_mark_title": "The alert is kept here",
-  "native_tour_tip_ext_float_mark_body": "The plugin warning you left for later stays in this mark; one click brings it back."
+  "native_tour_tip_ext_float_mark_body": "The plugin warning you left for later stays in this mark; one click brings it back.",
+  "native_tour_tip_tree_actions_title": "Folder actions and ignored files",
+  "native_tour_tip_tree_actions_body": "Hide Git-ignored files or, for local folders, open in your file manager and installed editors (VS Code or Zed)."
 }
