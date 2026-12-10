@@ -143,7 +143,7 @@ pub(crate) async fn public_as(st: Arc<AppState>, request: Request, root: Option<
     let success = response.status() == StatusCode::OK;
     if success || size >= 1024 {
         response.headers_mut().insert(axum::http::header::VARY,axum::http::HeaderValue::from_static("Accept-Encoding"));
-        let wants = headers.get(axum::http::header::ACCEPT_ENCODING).and_then(|v|v.to_str().ok()).is_some_and(|v|v.contains("gzip"));
+        let wants = hangar_core::http::accepts_compressed(&headers);
         if wants {
             let (mut parts,body) = response.into_parts();
             let bytes = match axum::body::to_bytes(body,usize::MAX).await { Ok(bytes)=>bytes,Err(_)=>return internal_error() };
