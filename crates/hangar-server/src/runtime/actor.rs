@@ -114,13 +114,18 @@ struct Respawn {
 }
 const RESPAWN_MAX:u8 = 3;
 
-struct Relaunched { target:RuntimeTarget, spawned:bool, connection:CanoConnection, patch:Value }
+struct Relaunched { target:RuntimeTarget, spawned:bool, connection:RuntimeConnection, patch:Value }
 
-/// Transporte do ator. Só o cano é de processo que o Rust sobe, religa e mata; o WebSocket fala com
-/// o app-server adotado, que sobrevive ao ator.
-pub enum RuntimeConnection { Cano(CanoConnection), WebSocket(WebSocketConnection) }
+/// Transporte do ator. Só o cano é de processo que o Rust sobe, religa e mata; `PooledCodex`
+/// multiplexa sessões sobre um `codex app-server` compartilhado; o WebSocket fala com o adotado.
+pub enum RuntimeConnection {
+    Cano(CanoConnection),
+    PooledCodex(super::codex_pool::PooledCodexConnection),
+    WebSocket(WebSocketConnection),
+}
 
 impl From<CanoConnection> for RuntimeConnection { fn from(connection:CanoConnection) -> Self { Self::Cano(connection) } }
+impl From<super::codex_pool::PooledCodexConnection> for RuntimeConnection { fn from(connection:super::codex_pool::PooledCodexConnection) -> Self { Self::PooledCodex(connection) } }
 impl From<WebSocketConnection> for RuntimeConnection { fn from(connection:WebSocketConnection) -> Self { Self::WebSocket(connection) } }
 
 type WriteSources = BTreeMap<String,(crate::interactions::ExpectedInteraction,Option<crate::interactions::ExpectedInteraction>,Arc<futures_util::task::AtomicWaker>)>;
@@ -258,6 +263,9 @@ impl RuntimeEngine {
     /// `conversation` e `deliverable` da vista, lidos a cada volta do laço: montar a vista inteira para
     /// isso copiava o catálogo de comandos todas as vezes.
     fn conversation(&self) -> &str { match &self.core { Core::Claude(core)=>core.conversation(),Core::Codex(core)=>core.conversation(),Core::Antigravity(core)=>core.conversation() } }
+    fn codex_known_threads(&self) -> std::collections::HashSet<String> {
+        match &self.core { Core::Codex(core)=>core.known_threads(), _=>std::collections::HashSet::new() }
+    }
     fn deliverable(&self) -> bool { match &self.core { Core::Claude(core)=>core.deliverable(),Core::Codex(core)=>core.deliverable(),Core::Antigravity(core)=>core.deliverable() } }
     /// Caminho do transcript sem clonar `engine.view()` (e o catálogo de comandos) no caminho quente do Claude.
     fn transcript_of(&self, target: &RuntimeTarget) -> std::path::PathBuf {
@@ -905,6 +913,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
     let unconnected = connection.is_none();
     let (snapshot,io) = match connection {
         Some(RuntimeConnection::Cano(connection)) => (Some(connection.snapshot.clone()),connection.start(target.generation,128)),
+        Some(RuntimeConnection::PooledCodex(connection)) => (Some(connection.snapshot().clone()),connection.start(target.generation,128)),
         Some(RuntimeConnection::WebSocket(connection)) => {
             // Sem `launch`, religar e matar recusam: o app-server adotado não é do ator.
             engine.launch = None;
@@ -1954,7 +1963,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         // Vista que esperava o intervalo, ou cuja gravação o `abort_all` cortou: a parada a leva
                         // ao disco. Sem diferença para o que já está gravado, nada é escrito.
                         if !sid_transition { flush_view_on_stop(&queue,&target,clock(start),&state_gate).await; }
-                        io.stop().await;
+                        if kill { io.stop().await; } else { io.stop_preserving_threads().await; }
                         let killed = if kill { kill_process(&engine,&target).await } else { Ok(()) };
                         let result = queue.exec(target.generation,&format!("stop-repair:{}",unique()),clock(start),Action::EnsureProjection).await
                             .and_then(|_|Ok(())).map_err(io_failure);
@@ -1988,7 +1997,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 // agora prova, nas tentativas, que o pid segue sendo este processo.
                 let codex_cano_alive = matches!(target.provider.as_str(),"codex" | "antigravity") && adoption.is_none() && respawn.task.is_none()
                     && matches!(event,None | Some(IoEvent::End { code:None })) && engine.view()["alive"] != false && {
-                    let (pid,key) = (target.binding.pid,target.key.clone());
+                    let (pid,key) = (target.binding.pid,cano_key_of(&target));
                     let birth = tokio::task::spawn_blocking(move||(super::process::liveness(pid,&key) == super::process::Liveness::Ours)
                         .then(||crate::terminal_facts::agent_birth(pid)).flatten()).await.unwrap_or_else(|join| {
                         tracing::warn!(key=%target.key,session=%target.name,reason=%join,"prova do cano vivo falhou; segue como queda");
@@ -2098,8 +2107,12 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 match relaunched.unwrap_or_else(|_|Err((failure("respawn_panic"),Value::Null))) {
                     Ok(Relaunched { target:next,spawned,connection,patch }) => {
                         io.stop().await;
-                        let snapshot = connection.snapshot.clone();
-                        io = connection.start(next.generation,128).hold_lease(queue.lease());
+                        let (snapshot,next_io) = match connection {
+                            RuntimeConnection::Cano(connection) => (connection.snapshot.clone(),connection.start(next.generation,128)),
+                            RuntimeConnection::PooledCodex(connection) => (connection.snapshot().clone(),connection.start(next.generation,128)),
+                            RuntimeConnection::WebSocket(_) => unreachable!("relaunch só usa cano ou pool"),
+                        };
+                        io = next_io.hold_lease(queue.lease());
                         io_open = true;
                         // Subida pedida no meio da queda do socket: o processo e o socket agora são estes.
                         reconnect.cancel();
@@ -2226,12 +2239,16 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     }
                     // Daqui para baixo, o cano do Claude e do Codex sem terminal.
                     _ if adoption.is_some() || !current || !cano_lost => {},
-                    Reconnection::Connected(RuntimeConnection::Cano(connection)) => {
-                        let snapshot = connection.snapshot.clone();
+                    Reconnection::Connected(connection @ (RuntimeConnection::Cano(_) | RuntimeConnection::PooledCodex(_))) => {
+                        let (snapshot,next_io) = match connection {
+                            RuntimeConnection::Cano(connection) => (connection.snapshot.clone(),connection.start(target.generation,128)),
+                            RuntimeConnection::PooledCodex(connection) => (connection.snapshot().clone(),connection.start(target.generation,128)),
+                            RuntimeConnection::WebSocket(_) => unreachable!(),
+                        };
                         // Saiu entre a queda e a volta: é queda, com o código que o cano guardou.
-                        if let Some(rc) = snapshot.saiu { cano_gone = Some(Some(rc)); continue; }
+                        if let Some(rc) = snapshot.saiu { next_io.stop().await; cano_gone = Some(Some(rc)); continue; }
                         transport_epoch += 1;
-                        std::mem::replace(&mut io,connection.start(target.generation,128).hold_lease(queue.lease())).stop().await;
+                        std::mem::replace(&mut io,next_io.hold_lease(queue.lease())).stop().await;
                         io_open = true;
                         reconnect.connected();
                         (cano_lost,cano_check_at,stall_due) = (false,None,None);
@@ -2870,10 +2887,23 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 if cano_lost && respawn.task.is_none() && reconnect.task.is_none() && reconnect.next_at.is_some_and(|at|sample.monotonic_s >= at) {
                     reconnect.next_at = None;
                     reconnect.epoch = transport_epoch;
-                    reconnect.task = Some(tokio::spawn(super::cano_reconnect::attempt(target.binding.clone(),target.key.clone(),engine.cano_birth)));
+                    if target.provider == "codex"
+                        && super::codex_pool::is_shared_cano(&target.metadata["cano"])
+                        && let (Some(registry),Some(launch)) = (engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade),&engine.launch)
+                    {
+                        let target_owned = target.clone();
+                        let sidecar_dir = launch.sidecar_dir.clone();
+                        let threads = engine.codex_known_threads();
+                        let birth = engine.cano_birth;
+                        reconnect.task = Some(tokio::spawn(async move {
+                            registry.reconnect_codex_pool(target_owned,sidecar_dir,threads,birth).await
+                        }));
+                    } else {
+                        reconnect.task = Some(tokio::spawn(super::cano_reconnect::attempt(target.binding.clone(),cano_key_of(&target),engine.cano_birth)));
+                    }
                 }
                 if cano_lost && respawn.task.is_none() && cano_check_at.is_some_and(|at|sample.monotonic_s >= at) {
-                    let (pid,key,birth) = (target.binding.pid,target.key.clone(),engine.cano_birth);
+                    let (pid,key,birth) = (target.binding.pid,cano_key_of(&target),engine.cano_birth);
                     let life = tokio::task::spawn_blocking(move||super::cano_reconnect::cano_life(pid,&key,birth)).await;
                     if matches!(life,Ok(super::cano_reconnect::CanoLife::Gone)) { cano_gone = Some(None); }
                     else { cano_check_at = Some(sample.monotonic_s + engine.reconnect_waits.check.as_secs_f64()); }
@@ -2917,8 +2947,10 @@ fn start_respawn(respawn:&mut Respawn,engine:&RuntimeEngine,target:&RuntimeTarge
     let (Some(launch),Some(policy)) = (&engine.launch,&engine.policy) else {
         return Err(RuntimeError::new("lifecycle_required","esta sessão não sobe o próprio processo"));
     };
+    let registry = engine.lifecycle.as_ref().and_then(std::sync::Weak::upgrade);
+    let known_threads = engine.codex_known_threads();
     respawn.swallowed = false;
-    respawn.task = Some(tokio::spawn(relaunch(policy.clone(),target.clone(),launch.sidecar_dir.clone(),kill,patch,saved)));
+    respawn.task = Some(tokio::spawn(relaunch(policy.clone(),registry,target.clone(),launch.sidecar_dir.clone(),kill,patch,saved,known_threads)));
     Ok(())
 }
 
@@ -2926,7 +2958,10 @@ fn start_respawn(respawn:&mut Respawn,engine:&RuntimeEngine,target:&RuntimeTarge
 /// conhece. O que ela subiu fica gravado no arquivo da sessão e é o que um `kill` encerra.
 async fn finish_respawn(respawn:&mut Respawn,target:&mut RuntimeTarget) {
     if let Some(task) = respawn.task.take() {
-        if let Ok(Ok(relaunched)) = task.await { target.binding = relaunched.target.binding; }
+        if let Ok(Ok(mut relaunched)) = task.await {
+            target.binding = relaunched.target.binding;
+            target.metadata["cano"] = relaunched.target.metadata["cano"].take();
+        }
     }
 }
 
@@ -2962,6 +2997,10 @@ async fn sidecar_left(launch:Option<&LaunchConfig>,target:&RuntimeTarget) -> boo
     }).await.unwrap_or(false)
 }
 
+fn cano_key_of(target:&RuntimeTarget) -> String {
+    super::codex_pool::cano_liveness_key(&target.metadata["cano"],&target.key).to_owned()
+}
+
 fn cano_of(binding:&CanoBinding) -> super::process::Cano {
     super::process::Cano { pid:binding.pid,escuta:binding.escuta.clone(),token:binding.token.clone(),ts:0.0,versao:binding.versao,extra:Default::default() }
 }
@@ -2970,8 +3009,19 @@ fn cano_of(binding:&CanoBinding) -> super::process::Cano {
 /// pela regra 1: cano vivo e da sessão é reaproveitado, nunca dois.
 /// O erro leva o que já foi gravado no arquivo: o processo antigo morre ANTES da gravação, então falha
 /// no kill ou na gravação deixa tudo no modo de antes, e só a falha da subida deixa o modo novo gravado.
-async fn relaunch(policy:PolicyClient,mut target:RuntimeTarget,sidecar_dir:std::path::PathBuf,kill:bool,patch:Value,saved:Option<SavedState>) -> Result<Relaunched,(RuntimeError,Value)> {
-    if kill && target.binding.pid != 0 {
+#[allow(clippy::too_many_arguments)]
+async fn relaunch(
+    policy:PolicyClient,
+    registry:Option<Arc<super::gateway::RuntimeRegistry>>,
+    mut target:RuntimeTarget,
+    sidecar_dir:std::path::PathBuf,
+    kill:bool,
+    patch:Value,
+    saved:Option<SavedState>,
+    known_threads:std::collections::HashSet<String>,
+) -> Result<Relaunched,(RuntimeError,Value)> {
+    let shared = target.provider == "codex" && super::codex_pool::is_shared_cano(&target.metadata["cano"]);
+    if kill && target.binding.pid != 0 && !shared {
         super::process::kill(&cano_of(&target.binding),&target.key,&sidecar_dir).await
             .map_err(|error|(RuntimeError::new(error.code(),"o processo antigo da sessão não encerrou"),Value::Null))?;
     }
@@ -2984,9 +3034,21 @@ async fn relaunch(policy:PolicyClient,mut target:RuntimeTarget,sidecar_dir:std::
             for (key,value) in fields { meta.insert(key.clone(),value.clone()); }
         }
     }
+    if target.provider == "codex" && super::codex_pool::enabled() && let Some(registry) = registry {
+        let outcome = registry
+            .acquire_codex_pool(&mut target,&sidecar_dir,&known_threads,kill,false)
+            .await
+            .map_err(|error|(error,patch.clone()))?;
+        return Ok(Relaunched {
+            target,
+            spawned:outcome.fresh_thread,
+            connection:RuntimeConnection::PooledCodex(outcome.connection),
+            patch,
+        });
+    }
     let spawned = super::gateway::launch_if_needed(&policy,&mut target,&sidecar_dir).await.map_err(|error|(error,patch.clone()))?;
     match super::cano::connect(&target.binding).await {
-        Ok(connection)=>Ok(Relaunched { target,spawned:spawned.is_some(),connection,patch }),
+        Ok(connection)=>Ok(Relaunched { target,spawned:spawned.is_some(),connection:RuntimeConnection::Cano(connection),patch }),
         Err(error)=>{
             if let Some(cano) = spawned { super::gateway::discard(&target,&cano,&sidecar_dir).await; }
             Err((error,patch))
@@ -2997,6 +3059,10 @@ async fn relaunch(policy:PolicyClient,mut target:RuntimeTarget,sidecar_dir:std::
 async fn kill_process(engine:&RuntimeEngine,target:&RuntimeTarget) -> Result<(),RuntimeError> {
     let Some(launch) = &engine.launch else { return Err(RuntimeError::new("close_kill","esta sessão não sobe o próprio processo")) };
     if target.binding.pid == 0 { return Ok(()); }
+    if target.provider == "codex" && super::codex_pool::is_shared_cano(&target.metadata["cano"]) {
+        // O `io.stop()` já enviou `thread/unsubscribe` e liberou a lease; o processo pertence ao pool da conta.
+        return Ok(());
+    }
     super::process::kill(&cano_of(&target.binding),&target.key,&launch.sidecar_dir).await
         .map_err(|error|RuntimeError::new(error.code(),"o processo da sessão não encerrou; arquivo e fila conservados"))
 }

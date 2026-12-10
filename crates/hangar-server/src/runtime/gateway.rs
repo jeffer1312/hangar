@@ -147,6 +147,8 @@ pub struct RuntimeRegistry {
     rewake:std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// A última linha da tela do Claude que não confirmou a subida, por nome, até o acordar levá-la ao diário.
     start_screens:std::sync::Mutex<BTreeMap<String,String>>,
+    /// Pool compartilhado de `codex app-server --stdio` por conta Codex.
+    codex_pool:Arc<super::codex_pool::CodexSharedPool>,
 }
 
 /// A vaga de acordar de uma sessão (nome e chave), solta ao sair (também em pânico).
@@ -497,7 +499,91 @@ impl RuntimeRegistry {
         Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,terminal_pool:None,events:broadcast::channel(1024).0,
             policy:PolicyClient::new().with_preparation(preparation),instance,lifecycle:Mutex::new(BTreeMap::new()),revisions:Mutex::new(BTreeMap::new()),mods:None,plugin:None,ingress:Default::default(),
             respawn_base:Duration::from_secs(5),reconnect_waits:Default::default(),permissions:None,processes:Arc::new(crate::list::procs::SystemProcs::default()),live:Default::default(),codex_owned:Default::default(),hubs:std::sync::OnceLock::new(),self_ref:std::sync::OnceLock::new(),
-            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default(),start_screens:Default::default() }
+            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default(),start_screens:Default::default(),codex_pool:Arc::new(super::codex_pool::CodexSharedPool::new()) }
+    }
+    /// Encerra imediatamente slots aquecidos sem sessões ativas do pool compartilhado de uma conta Codex.
+    pub async fn drain_codex_pool(&self, account_home: &std::path::Path) {
+        let dir = super::codex_sidecar::dir(&self.policy.codex_environment().home);
+        self.codex_pool.drain_account(account_home, Some(&dir)).await;
+    }
+    /// Adquire uma conexão multiplexada no pool compartilhado da conta Codex, grava `cano` no sidecar
+    /// quando muda e atualiza `target.binding`/`target.metadata`.
+    pub(super) async fn acquire_codex_pool(
+        &self,
+        target: &mut RuntimeTarget,
+        sidecar_dir: &std::path::Path,
+        known_threads: &std::collections::HashSet<String>,
+        force_reload: bool,
+        allow_surviving: bool,
+    ) -> Result<super::codex_pool::AcquireOutcome, RuntimeError> {
+        let (base, dir, mut meta) = (self.policy.codex_environment(), sidecar_dir.to_owned(), target.metadata.clone());
+        let home = base.home.clone();
+        if let Value::Object(fields) = &mut meta {
+            fields.insert("name".into(), json!(target.name));
+            fields.insert("key".into(), json!(target.key));
+        }
+        let (cwd, pool_key, launch) = tokio::task::spawn_blocking(move || {
+            let cwd = super::launch_cwd::resolve(&home, &meta)?;
+            let (pool_key, launch) = super::codex_launch::pool_launch_env(&base, &dir, &meta)?;
+            Ok::<_, RuntimeError>((cwd, pool_key, launch))
+        })
+        .await
+        .map_err(|_| failure("launch_job"))??;
+        use_cwd(target, &cwd);
+        self.policy
+            .prepare_codex(launch.env.get("CODEX_HOME").ok_or_else(|| failure("codex_account_invalid"))?)
+            .await?;
+        if force_reload && !known_threads.is_empty() {
+            self.codex_pool.unsubscribe_threads(&pool_key, known_threads).await;
+        }
+        let recorded_pid = (allow_surviving && target.binding.pid != 0).then_some(target.binding.pid);
+        let recorded_pool = allow_surviving
+            .then(|| super::codex_pool::shared_pool_key(&target.metadata["cano"]).map(str::to_owned))
+            .flatten();
+        let outcome = self
+            .codex_pool
+            .acquire(pool_key, launch, sidecar_dir, known_threads, recorded_pid, recorded_pool.as_deref())
+            .await?;
+        let cano_value = serde_json::to_value(&outcome.cano).map_err(|_| failure("cano_json"))?;
+        let needs_patch = target.binding.pid != outcome.cano.pid
+            || target.binding.escuta != outcome.cano.escuta
+            || !super::codex_pool::is_shared_cano(&target.metadata["cano"]);
+        if needs_patch
+            && let Err(error) = cano_recorded(launch_sidecar(target, sidecar_dir, "session.patch_meta", json!({"cano": cano_value})).await)
+        {
+            drop(outcome.connection);
+            return Err(error);
+        }
+        target.binding = CanoBinding {
+            pid: outcome.cano.pid,
+            escuta: outcome.cano.escuta.clone(),
+            token: outcome.cano.token.clone(),
+            versao: outcome.cano.versao,
+        };
+        target.metadata["cano"] = cano_value;
+        Ok(outcome)
+    }
+    /// Coalesce a reconexão de uma sessão Codex ao mesmo `hangar-cano` compartilhado após queda de socket.
+    pub(super) async fn reconnect_codex_pool(
+        &self,
+        target: RuntimeTarget,
+        sidecar_dir: std::path::PathBuf,
+        known_threads: std::collections::HashSet<String>,
+        birth: Option<f64>,
+    ) -> super::cano_reconnect::Attempt {
+        let (base, dir, mut meta) = (self.policy.codex_environment(), sidecar_dir.clone(), target.metadata.clone());
+        if let Value::Object(fields) = &mut meta {
+            fields.insert("name".into(), json!(target.name));
+            fields.insert("key".into(), json!(target.key));
+        }
+        let pool_key = match tokio::task::spawn_blocking(move || super::codex_launch::pool_launch_env(&base, &dir, &meta)).await {
+            Ok(Ok((pool_key, _))) => pool_key,
+            Ok(Err(error)) => return super::cano_reconnect::Attempt::Stopped(error),
+            Err(_) => return super::cano_reconnect::Attempt::Retry(failure("launch_job")),
+        };
+        self.codex_pool
+            .reconnect_slot(pool_key, target.binding, birth, sidecar_dir, known_threads)
+            .await
     }
     /// Prova de vida para o watchdog do systemd: o mapa das entradas não está preso por ninguém.
     pub async fn responsive(&self) {
@@ -2197,39 +2283,63 @@ impl RuntimeRegistry {
             }
         }
         let queue = QueueActor::start(store,lease);
-        // Depois da fila: o `session.patch_meta` do Python lê o estado dela.
-        let launched = match &launch {
-            Some(sidecar_dir)=>launch_if_needed_with_prepared(&self.policy,&mut target,sidecar_dir,prepared).await,
-            None=>Ok(None),
-        };
-        let connection = match &launched {
-            Err(error)=>Err(error.clone()),
-            Ok(_)=>cano::connect(&target.binding).await,
-        };
-        // Cano vivo da chave (não o subido aqui) que não atendeu: o ator nasce religando a ele, nunca sem ator.
-        let adopted_live = adopt_unreachable && connection.is_err() && target.provider == "claude" && matches!(launched,Ok(None)) && {
-            let (pid,key) = (target.binding.pid,target.key.clone());
-            tokio::task::spawn_blocking(move||process::liveness(pid,&key)==process::Liveness::Ours).await.unwrap_or(false)
-        };
-        let connection = match connection {
-            Ok(connection)=>Some(connection),
-            Err(error) if adopted_live=>{
-                tracing::info!(key=%target.key,session=%target.name,code=%error.code,"cano vivo não atendeu a abertura; o ator nasce religando");
-                None
-            },
-            Err(error)=>{
-                if let Err(stop) = queue.shutdown().await {
-                    tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao conectar no cano");
+        let use_codex_pool = target.provider == "codex"
+            && launch.is_some()
+            && super::codex_pool::enabled()
+            && !(target.binding.pid != 0
+                && !super::codex_pool::is_shared_cano(&target.metadata["cano"])
+                && {
+                    let (pid,key) = (target.binding.pid,target.key.clone());
+                    tokio::task::spawn_blocking(move||process::liveness(pid,&key)==process::Liveness::Ours).await.unwrap_or(false)
+                });
+        let (launched, connection, fresh): (Result<Option<process::Cano>,RuntimeError>, Option<super::actor::RuntimeConnection>, bool) = if let Some(sidecar_dir) = launch.filter(|_| use_codex_pool) {
+            let known_threads = super::codex_pool::known_threads_from_meta(&metadata);
+            match self.acquire_codex_pool(&mut target,sidecar_dir,&known_threads,false,true).await {
+                Ok(outcome) => (Ok(None), Some(super::actor::RuntimeConnection::PooledCodex(outcome.connection)), outcome.fresh_thread),
+                Err(error) => {
+                    if let Err(stop) = queue.shutdown().await {
+                        tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao adquirir pool Codex");
+                    }
+                    return Err(error);
                 }
-                // Só o cano subido nesta chamada morre: um vivo de antes pode estar no meio de um turno.
-                if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched,launch) { discard(&target,&cano,sidecar_dir).await; }
-                return Err(error);
-            },
+            }
+        } else {
+            // Depois da fila: o `session.patch_meta` do Python lê o estado dela.
+            let launched = match &launch {
+                Some(sidecar_dir)=>launch_if_needed_with_prepared(&self.policy,&mut target,sidecar_dir,prepared).await,
+                None=>Ok(None),
+            };
+            let connection = match &launched {
+                Err(error)=>Err(error.clone()),
+                Ok(_)=>cano::connect(&target.binding).await,
+            };
+            // Cano vivo da chave (não o subido aqui) que não atendeu: o ator nasce religando a ele, nunca sem ator.
+            let adopted_live = adopt_unreachable && connection.is_err() && target.provider == "claude" && matches!(launched,Ok(None)) && {
+                let (pid,key) = (target.binding.pid,target.key.clone());
+                tokio::task::spawn_blocking(move||process::liveness(pid,&key)==process::Liveness::Ours).await.unwrap_or(false)
+            };
+            let connection = match connection {
+                Ok(connection)=>Some(super::actor::RuntimeConnection::Cano(connection)),
+                Err(error) if adopted_live=>{
+                    tracing::info!(key=%target.key,session=%target.name,code=%error.code,"cano vivo não atendeu a abertura; o ator nasce religando");
+                    None
+                },
+                Err(error)=>{
+                    if let Err(stop) = queue.shutdown().await {
+                        tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao conectar no cano");
+                    }
+                    // Só o cano subido nesta chamada morre: um vivo de antes pode estar no meio de um turno.
+                    if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched,launch) { discard(&target,&cano,sidecar_dir).await; }
+                    return Err(error);
+                },
+            };
+            let fresh = matches!(launched,Ok(Some(_)));
+            (launched, connection, fresh)
         };
-        let fresh = matches!(launched,Ok(Some(_)));
         // A vista gravada é do processo anterior: com ela o novo nunca recebe o `initialize`.
         if fresh { metadata["initialized"] = json!(false); metadata["ready"] = json!(false); }
         metadata["cwd"] = target.metadata["cwd"].clone();
+        metadata["cano"] = target.metadata["cano"].clone();
         let epoch_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs_f64()).unwrap_or(0.0);
         let revision = self.revisions.lock().await.entry(target.key.clone()).or_insert_with(||Arc::new(AtomicU64::new(0))).clone();
         let mut engine = RuntimeEngine::new(&target.provider,metadata,target.generation,ClockSample { monotonic_s:0.0,epoch_s })?
@@ -2260,7 +2370,7 @@ impl RuntimeRegistry {
             let process=procs.recipe(pid).map_err(|_|failure("lifecycle_process_read"))?;
             let argv_sid=super::claude_relaunch::Recipe::argument_conversation(&process)?;
             // Sem conexão não há retrato para conferir; a conversa que ele trouxer ao religar passa pela troca de conversa do ator.
-            if argv_sid!=sid && connection.as_ref().is_some_and(|connection|!connection.snapshot.init.as_ref().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).is_some_and(|event|event["session_id"]==sid)) {return Err(failure("relaunch_conversation"));}
+            if argv_sid!=sid && matches!(&connection, Some(super::actor::RuntimeConnection::Cano(connection)) if !connection.snapshot.init.as_ref().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).is_some_and(|event|event["session_id"]==sid)) {return Err(failure("relaunch_conversation"));}
             let mut recipe=super::claude_relaunch::Recipe::capture(procs.as_ref(),i64::from(target.binding.pid),pid,birth,&argv_sid,false)?;
             recipe.preserve_settings(target.state_path.parent().ok_or_else(||failure("relaunch_settings_copy"))?)?;
             Some(Arc::new(recipe))

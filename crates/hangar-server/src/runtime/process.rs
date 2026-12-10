@@ -641,9 +641,14 @@ pub fn sweep_orphans(claude_dir: &Path, codex_dir: &Path, antigravity_dir: &Path
             };
             if codex && meta["headless"] != true { continue; }
             if let Some(key) = meta["key"].as_str().filter(|key| !key.is_empty()) { live.insert(key.to_owned()); }
+            if codex && let Some(pool_key) = super::codex_pool::shared_pool_key(&meta["cano"]) {
+                live.insert(pool_key.to_owned());
+            }
         }
     }
-    Some(kill_orphans(&live, owner))
+    let killed = kill_orphans(&live, owner);
+    super::codex_pool::prune_orphaned_records(codex_dir, &live);
+    Some(killed)
 }
 
 #[cfg(target_os = "linux")]

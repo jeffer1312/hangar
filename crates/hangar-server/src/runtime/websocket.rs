@@ -125,7 +125,7 @@ impl WebSocketConnection {
             };
             tokio::select! { _ = work => {}, _ = stop.changed() => {} }
         });
-        IoTasks { writer, ui_writer, events, stop, reader_task, writer_task }
+        IoTasks { writer, ui_writer, events, stop, preserve_threads: None, reader_task, writer_task }
     }
 }
 

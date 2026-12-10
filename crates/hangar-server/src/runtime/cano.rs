@@ -47,6 +47,16 @@ pub struct CanoConnection {
     stream: BufReader<Socket>,
 }
 
+#[cfg(test)]
+impl CanoConnection {
+    pub(crate) fn from_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        snapshot: CanoSnapshot,
+        stream: S,
+    ) -> Self {
+        Self { snapshot, stream: BufReader::new(Box::new(stream) as Socket) }
+    }
+}
+
 pub struct IoTasks {
     pub writer: mpsc::Sender<WireFrame>,
     /// Canal próprio dos pedidos `ui_*`: o escritor sempre tira antes a conversa (`writer`).
@@ -54,6 +64,7 @@ pub struct IoTasks {
     pub events: mpsc::Receiver<IoEvent>,
     // Visíveis no runtime: o transporte WebSocket monta as mesmas tarefas.
     pub(super) stop: watch::Sender<bool>,
+    pub(super) preserve_threads: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub(super) reader_task: JoinHandle<()>,
     pub(super) writer_task: JoinHandle<()>,
 }
@@ -78,6 +89,14 @@ impl IoTasks {
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         let _ = tokio::join!(self.reader_task, self.writer_task);
+    }
+
+    /// Desconecta do pool compartilhado sem enviar `thread/unsubscribe` (reinício do servidor ou rename).
+    pub async fn stop_preserving_threads(self) {
+        if let Some(flag) = &self.preserve_threads {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.stop().await;
     }
 }
 
@@ -655,7 +674,7 @@ impl CanoConnection {
             tokio::select! { _ = work => {}, _ = stop.changed() => {}, _ = lost.notified() => {} }
             let _ = write.shutdown().await;
         });
-        IoTasks { writer, ui_writer, events, stop, reader_task, writer_task }
+        IoTasks { writer, ui_writer, events, stop, preserve_threads: None, reader_task, writer_task }
     }
 }
 
