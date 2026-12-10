@@ -126,41 +126,19 @@ impl RuntimeRegistry {
                     .map_err(|_| error("session_transfer_queue_unavailable"))?;
             }
 
-            self.capture_transfer_source(store, &mut record, &source, &current)
+            let context = self
+                .prepare_portable_context(store, &mut record, &source, &current)
                 .await?;
-            let header = crate::session_open::baton::collect_dossier_header(
-                &current.spec.cwd,
-                current.spec.provider.name(),
-                &source.to_string_lossy(),
-            );
-            let snapshot_path = record
-                .source
-                .as_ref()
-                .ok_or_else(|| error("session_transfer_invalid_record"))?
-                .path
-                .clone();
-            let context = hangar_conversation_transfer::portable_dossier_snapshot(
-                Path::new(&snapshot_path),
-                &header,
-                hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET,
-            )?;
-            if record
-                .source
-                .as_ref()
-                .is_none_or(|src| src.digest != context.source_digest)
-            {
-                return Err(error("session_transfer_source_changed"));
-            }
-            hangar_conversation_transfer::verify_source(record.source.as_ref().unwrap())?;
-            record.source.as_mut().unwrap().selected_uuids =
-                context.selected_uuids.iter().cloned().collect();
-            if context.omitted_images > 0
+            let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
+            if omitted_images > 0
                 && let Some(meta) = record.destination_meta.as_mut()
             {
                 meta["images_omitted"] = json!(true);
             }
-            let inline = hangar_conversation_transfer::render_inline_dossier(&id, &context);
-            record.inline_pending = Some(inline);
+            if let Some(context) = &context {
+                let inline = hangar_conversation_transfer::render_inline_dossier(&id, context);
+                record.inline_pending = Some(inline);
+            }
             record.phase = TransferPhase::Imported;
             store.save(&record)?;
 
@@ -215,13 +193,15 @@ impl RuntimeRegistry {
                         .join(".system_generated/logs/transcript_full.jsonl");
                     next.conversation = Some(conv.to_owned());
                     let _ = crate::session_open::record::write(&env.home, &next);
-                    record.boundary = Some(ImportBoundary {
-                        thread_id: conv.to_owned(),
-                        rollout_path: transcript.to_string_lossy().into_owned(),
-                        min_offset: 0,
-                        imported_item_ids: Vec::new(),
-                        prefix_digest: None,
-                    });
+                    if context.is_some() {
+                        record.boundary = Some(ImportBoundary {
+                            thread_id: conv.to_owned(),
+                            rollout_path: transcript.to_string_lossy().into_owned(),
+                            min_offset: 0,
+                            imported_item_ids: Vec::new(),
+                            prefix_digest: None,
+                        });
+                    }
                 }
             } else {
                 let watcher = self
@@ -280,7 +260,8 @@ impl RuntimeRegistry {
                             {
                                 meta["lifecycle_id"] = json!(life);
                             }
-                            if !info.session_key.is_empty()
+                            if context.is_some()
+                                && !info.session_key.is_empty()
                                 && let Some(jsonl) = info.jsonl.as_deref()
                             {
                                 record.boundary = Some(ImportBoundary {
@@ -295,19 +276,24 @@ impl RuntimeRegistry {
                         break;
                     }
                     if self.other_opening_key(name).await.as_deref() == Some(next.key.as_str()) {
-                        if desired_mode == PermissionMode::Manual {
-                            let applied = self
-                                .apply_other_opening_permission_mode(
-                                    name,
-                                    &next.key,
-                                    PermissionMode::Manual.name(),
-                                )
-                                .await
-                                .unwrap_or(false);
-                            if applied {
-                                break;
-                            }
+                        let ready = if desired_mode == PermissionMode::Manual {
+                            self.apply_other_opening_permission_mode(
+                                name,
+                                &next.key,
+                                PermissionMode::Manual.name(),
+                            )
+                            .await
+                            .unwrap_or(false)
                         } else {
+                            true
+                        };
+                        if ready {
+                            if let Some(info) = self.other_info(name).await
+                                && let Some(meta) = record.destination_meta.as_mut()
+                                && let Some(life) = info.lifecycle_id.as_deref()
+                            {
+                                meta["lifecycle_id"] = json!(life);
+                            }
                             break;
                         }
                     }
@@ -319,7 +305,7 @@ impl RuntimeRegistry {
             }
 
             // Só injeta o dossiê na fila retida depois de confirmar o destino, evitando contaminar a origem em rollback.
-            if held {
+            if held && context.is_some() {
                 // Sem a injeção o dossiê segue pendente e vai na próxima mensagem direta; a falha fica no log.
                 if let Err(cause) = self.inject_inline_pending_into_queue(name, &next.key, &id).await {
                     tracing::warn!(session = %name, code = %cause.code, "dossiê não entrou na fila retida");
@@ -340,7 +326,7 @@ impl RuntimeRegistry {
                 "model": next.model,
                 "effort": next.effort,
                 "transfer_id": id,
-                "images_omitted": context.omitted_images > 0,
+                "images_omitted": omitted_images > 0,
             }))
         }
         .await;
@@ -453,41 +439,19 @@ impl RuntimeRegistry {
                     .map_err(|_| error("session_transfer_queue_unavailable"))?;
             }
 
-            self.capture_transfer_source(store, &mut record, &source, &current)
+            let context = self
+                .prepare_portable_context(store, &mut record, &source, &current)
                 .await?;
-            let header = crate::session_open::baton::collect_dossier_header(
-                &current.spec.cwd,
-                current.spec.provider.name(),
-                &source.to_string_lossy(),
-            );
-            let snapshot_path = record
-                .source
-                .as_ref()
-                .ok_or_else(|| error("session_transfer_invalid_record"))?
-                .path
-                .clone();
-            let context = hangar_conversation_transfer::portable_dossier_snapshot(
-                Path::new(&snapshot_path),
-                &header,
-                hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET,
-            )?;
-            if record
-                .source
-                .as_ref()
-                .is_none_or(|src| src.digest != context.source_digest)
-            {
-                return Err(error("session_transfer_source_changed"));
-            }
-            hangar_conversation_transfer::verify_source(record.source.as_ref().unwrap())?;
-            record.source.as_mut().unwrap().selected_uuids =
-                context.selected_uuids.iter().cloned().collect();
-            if context.omitted_images > 0
+            let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
+            if omitted_images > 0
                 && let Some(meta) = record.destination_meta.as_mut()
             {
                 meta["images_omitted"] = json!(true);
             }
-            let inline = hangar_conversation_transfer::render_inline_dossier(&id, &context);
-            record.inline_pending = Some(inline);
+            if let Some(context) = &context {
+                let inline = hangar_conversation_transfer::render_inline_dossier(&id, context);
+                record.inline_pending = Some(inline);
+            }
             record.phase = TransferPhase::Imported;
             store.save(&record)?;
 
@@ -536,7 +500,8 @@ impl RuntimeRegistry {
                         {
                             meta["lifecycle_id"] = json!(life);
                         }
-                        if !info.session_key.is_empty()
+                        if context.is_some()
+                            && !info.session_key.is_empty()
                             && let Some(jsonl) = info.jsonl.as_deref()
                         {
                             record.boundary = Some(ImportBoundary {
@@ -551,6 +516,12 @@ impl RuntimeRegistry {
                     break;
                 }
                 if self.other_opening_key(name).await.as_deref() == Some(next.key.as_str()) {
+                    if let Some(info) = self.other_info(name).await
+                        && let Some(meta) = record.destination_meta.as_mut()
+                        && let Some(life) = info.lifecycle_id.as_deref()
+                    {
+                        meta["lifecycle_id"] = json!(life);
+                    }
                     break;
                 }
                 if tokio::time::Instant::now() >= deadline {
@@ -559,7 +530,7 @@ impl RuntimeRegistry {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
 
-            if held {
+            if held && context.is_some() {
                 // Sem a injeção o dossiê segue pendente e vai na próxima mensagem direta; a falha fica no log.
                 if let Err(cause) = self.inject_inline_pending_into_queue(name, &next.key, &id).await {
                     tracing::warn!(session = %name, code = %cause.code, "dossiê não entrou na fila retida");
@@ -579,7 +550,7 @@ impl RuntimeRegistry {
                 "model": next.model,
                 "effort": Value::Null,
                 "transfer_id": id,
-                "images_omitted": context.omitted_images > 0,
+                "images_omitted": omitted_images > 0,
             }))
         }
         .await;

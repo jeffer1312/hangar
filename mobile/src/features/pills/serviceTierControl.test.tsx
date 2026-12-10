@@ -509,6 +509,15 @@ describe('Troca de conta na folha de ajustes real', () => {
     expect(container.querySelector('[aria-label="native_close"]')).not.toBeNull();
   });
 
+  it('aba Modelo oferece troca de agente mesmo em sessão nova ainda sem jsonl', async () => {
+    state.rows[0] = { ...state.rows[0], provider: 'antigravity', lifecycle_id: 'k:agy-new', jsonl: null };
+    const { container } = await mount('antigravity', 'a', { which: 'model', n: 1 });
+    const link = container.querySelector<HTMLButtonElement>('[aria-label="accounts_switch_title"]');
+    expect(link).not.toBeNull();
+    await act(async () => link!.click());
+    expect(container.textContent).toContain(m.native_session_transfer_help());
+  });
+
   it('resposta da transferência que volta depois de reabrir o detalhe não fecha o painel novo', async () => {
     const source = { lifecycle_id: 'k:codex', jsonl: '/example/conversation.jsonl' };
     state.rows[0] = { ...state.rows[0], provider: 'codex', ...source };

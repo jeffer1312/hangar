@@ -56,8 +56,8 @@ pub struct PreparedCodexThread {
     pub model: String,
     pub effort: Option<String>,
     pub mode: String,
-    pub tool_output_token_limit: usize,
-    pub boundary: ImportBoundary,
+    pub tool_output_token_limit: Option<usize>,
+    pub boundary: Option<ImportBoundary>,
 }
 
 struct ModelLimits {
@@ -81,6 +81,25 @@ pub async fn prepare_import(
     options: &ImportOptions,
     context: &ImportedContext,
 ) -> Result<PreparedCodexThread, TransferError> {
+    prepare_thread(client, options, Some(context)).await
+}
+
+/// Abre uma thread Codex pronta para uma sessão nova sem histórico para importar.
+///
+/// # Errors
+/// Recusa modo/permissão inválidos ou divergência entre as escolhas pedidas e a thread aberta.
+pub async fn prepare_empty_thread(
+    client: &mut impl NativeImport,
+    options: &ImportOptions,
+) -> Result<PreparedCodexThread, TransferError> {
+    prepare_thread(client, options, None).await
+}
+
+async fn prepare_thread(
+    client: &mut impl NativeImport,
+    options: &ImportOptions,
+    context: Option<&ImportedContext>,
+) -> Result<PreparedCodexThread, TransferError> {
     if !matches!(options.collaboration_mode.as_str(), "default" | "plan") {
         return Err(error("session_transfer_invalid_mode"));
     }
@@ -90,22 +109,27 @@ pub async fn prepare_import(
         "Full Access" => ("never", "danger-full-access"),
         _ => return Err(error("session_transfer_invalid_permission_mode")),
     };
-    let mut items = context.items.clone();
-    let mut ids = HashSet::new();
-    for (index, item) in items.iter_mut().enumerate() {
-        if item
-            .get("id")
-            .is_none_or(|value| value.as_str().is_none_or(str::is_empty))
-        {
-            item["id"] = json!(format!(
-                "import_{}",
-                digest(format!("{}:{index}", options.transfer_id).as_bytes())
-            ));
+    let items = if let Some(context) = context {
+        let mut items = context.items.clone();
+        let mut ids = HashSet::new();
+        for (index, item) in items.iter_mut().enumerate() {
+            if item
+                .get("id")
+                .is_none_or(|value| value.as_str().is_none_or(str::is_empty))
+            {
+                item["id"] = json!(format!(
+                    "import_{}",
+                    digest(format!("{}:{index}", options.transfer_id).as_bytes())
+                ));
+            }
+            if !ids.insert(item["id"].clone().to_string()) {
+                return Err(error("session_transfer_invalid_source_schema"));
+            }
         }
-        if !ids.insert(item["id"].clone().to_string()) {
-            return Err(error("session_transfer_invalid_source_schema"));
-        }
-    }
+        Some(items)
+    } else {
+        None
+    };
     let config = client
         .request(
             "config/read",
@@ -116,15 +140,18 @@ pub async fn prepare_import(
     if !config.is_object() {
         return Err(unknown());
     }
-    let instructions = match config["developer_instructions"]
-        .as_str()
-        .filter(|text| !text.is_empty())
-    {
-        Some(text) => format!("{text}\n\n{IMPORT_NOTICE}"),
-        None => IMPORT_NOTICE.to_owned(),
-    };
     // O processo já nasce na pasta correta; cwd no RPC pode promover confiança.
-    let mut params = json!({"approvalPolicy": approval, "sandbox": sandbox, "developerInstructions": instructions});
+    let mut params = json!({"approvalPolicy": approval, "sandbox": sandbox});
+    if context.is_some() {
+        let instructions = match config["developer_instructions"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+        {
+            Some(text) => format!("{text}\n\n{IMPORT_NOTICE}"),
+            None => IMPORT_NOTICE.to_owned(),
+        };
+        params["developerInstructions"] = json!(instructions);
+    }
     if let Some(model) = &options.model {
         params["model"] = json!(model);
     }
@@ -139,7 +166,7 @@ pub async fn prepare_import(
         "session_transfer_invalid_native_thread",
     )?
     .to_owned();
-    let budget = import_output_limit(context);
+    let budget = context.map(import_output_limit);
     let mut destination = json!({"thread_id":thread_id,"rollout_path":rollout,"codex_home":options.account_home,
         "codex_account":options.account_id,"tool_output_token_limit":budget,"cwd":options.cwd,
         "permission_mode":options.permission_mode,"transfer_id":options.transfer_id});
@@ -203,7 +230,9 @@ pub async fn prepare_import(
     let effort = resolved["thread"]["reasoningEffort"]
         .as_str()
         .map(str::to_owned);
-    if resolved["thread"]["model"] != model
+    if resolved["thread"]["id"] != thread_id
+        || resolved["thread"]["path"] != rollout
+        || resolved["thread"]["model"] != model
         || options
             .effort
             .as_ref()
@@ -219,35 +248,39 @@ pub async fn prepare_import(
             return Err(mismatch());
         }
     }
-    let raw = match client.raw_model(&config, &model).await {
-        Ok(value) => value,
-        Err(err) if err.code == "session_transfer_model_capacity_unknown" => json!({}),
-        Err(err) => return Err(err),
+    let boundary = if let Some(items) = items {
+        let raw = match client.raw_model(&config, &model).await {
+            Ok(value) => value,
+            Err(err) if err.code == "session_transfer_model_capacity_unknown" => json!({}),
+            Err(err) => return Err(err),
+        };
+        let limits = resolve_limits(&raw, &config, options.extended_context)?;
+        let instructions =
+            instruction_bytes(client, &started, &config, &raw, &options.cwd, &thread_id).await?;
+        check_budget(&items, &limits, instructions)?;
+        inject(client, &thread_id, &items).await?;
+        let resolved = client
+            .request(
+                "thread/read",
+                json!({"threadId":thread_id,"includeTurns":false}),
+            )
+            .await?;
+        let thread = &resolved["thread"];
+        if thread["id"] != thread_id
+            || thread["path"] != rollout
+            || thread["model"] != model
+            || thread["reasoningEffort"] != json!(effort)
+        {
+            return Err(mismatch());
+        }
+        Some(wait_persisted(Path::new(&rollout), &thread_id, &items).await?)
+    } else {
+        None
     };
-    let limits = resolve_limits(&raw, &config, options.extended_context)?;
-    let instructions =
-        instruction_bytes(client, &started, &config, &raw, &options.cwd, &thread_id).await?;
-    check_budget(&items, &limits, instructions)?;
-    inject(client, &thread_id, &items).await?;
-    let resolved = client
-        .request(
-            "thread/read",
-            json!({"threadId":thread_id,"includeTurns":false}),
-        )
-        .await?;
-    let thread = &resolved["thread"];
-    if thread["id"] != thread_id
-        || thread["path"] != rollout
-        || thread["model"] != model
-        || thread["reasoningEffort"] != json!(effort)
-    {
-        return Err(mismatch());
-    }
-    let boundary = wait_persisted(Path::new(&rollout), &thread_id, &items).await?;
     destination["model"] = json!(model);
     destination["effort"] = json!(effort);
     client
-        .save_destination(destination, Some(boundary.clone()))
+        .save_destination(destination, boundary.clone())
         .await?;
     Ok(PreparedCodexThread {
         thread_id,
@@ -811,7 +844,7 @@ mod tests {
                 let prepared = result.unwrap();
                 assert_eq!(prepared.mode, "plan");
                 assert_eq!(probe.saved.len(), 2);
-                assert_eq!(probe.saved[1].1, Some(prepared.boundary));
+                assert_eq!(probe.saved[1].1, prepared.boundary);
                 assert_eq!(probe.saved[1].0["model"], "test-model");
             }
             assert!(!probe.calls.iter().any(|call| call.starts_with("turn/")));
@@ -1056,5 +1089,53 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[tokio::test]
+    async fn prepare_empty_thread_starts_clean_thread_without_injection_or_import_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let mut probe = ImportProbe {
+            cwd: cwd.clone(),
+            rollout: dir
+                .path()
+                .join("rollout-empty.jsonl")
+                .to_string_lossy()
+                .into_owned(),
+            calls: vec![],
+            saved: vec![],
+            corrupt: false,
+            ignores_mode: false,
+            mode: None,
+            model_name: "gpt-6".into(),
+            raw_model_response: Err(TransferError::new("session_transfer_native_unavailable")),
+            omit_instruction_sources: true,
+        };
+        let options = ImportOptions {
+            cwd,
+            account_home: dir.path().join("account").to_string_lossy().into_owned(),
+            account_id: "account".into(),
+            transfer_id: "transfer-empty".into(),
+            model: Some("gpt-6".into()),
+            effort: Some("medium".into()),
+            permission_mode: "Ask for approval".into(),
+            collaboration_mode: "plan".into(),
+            extended_context: false,
+        };
+        let prepared = prepare_empty_thread(&mut probe, &options)
+            .await
+            .expect("sessão nova deve abrir thread limpa sem injetar itens");
+        assert_eq!(prepared.thread_id, "thread");
+        assert_eq!(prepared.model, "gpt-6");
+        assert_eq!(prepared.effort.as_deref(), Some("medium"));
+        assert_eq!(prepared.mode, "plan");
+        assert_eq!(prepared.tool_output_token_limit, None);
+        assert_eq!(prepared.boundary, None);
+        assert!(!probe.calls.iter().any(|c| c == "thread/inject_items"));
+        assert!(!probe.calls.iter().any(|c| c == "skills/list"));
+        assert!(!probe.calls.iter().any(|c| c == "mcpServerStatus/list"));
+        assert_eq!(probe.saved.len(), 2);
+        assert!(probe.saved[1].0["tool_output_token_limit"].is_null());
+        assert!(probe.saved[1].1.is_none());
     }
 }

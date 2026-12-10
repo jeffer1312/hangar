@@ -1008,4 +1008,72 @@ describe('Transferência multi-harness e agendamento when_idle', () => {
       effort: null,
     });
   });
+
+  it('permite trocar de agente em sessão totalmente nova ainda sem jsonl (Antigravity e Claude)', async () => {
+    const agySession: AccountSession = {
+      ...source,
+      provider: 'antigravity',
+      conta: 'antigravity:/home/u/.gemini',
+      lifecycle_id: 'k:agy:new',
+      jsonl: null,
+      state: 'idle',
+    };
+    setSession(agySession);
+    sessionReply = async () => json([agySession]);
+    credentialsReply = async () => json([
+      claudeCredential('/home/u/.claude-beta', 'beta'),
+      agyCredential('/home/u/.gemini', 'padrão'),
+    ]);
+    postReply = async () => json({
+      ok: true, provider: 'claude', conta: 'claude:/home/u/.claude-beta', model: 'fixture-model', effort: 'high', transfer_id: 'tr-new',
+    });
+
+    const { container } = await mount();
+    const claudeBtn = container.querySelector<HTMLButtonElement>('[aria-label="Claude · beta"]');
+    expect(claudeBtn).not.toBeNull();
+    await act(async () => claudeBtn!.click());
+    await click(container, m.provider_transfer_confirm({ agent: 'Claude' }));
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({
+      credential_id: 'claude:/home/u/.claude-beta',
+      source_life: 'k:agy:new',
+      source_jsonl: '',
+      model: 'fixture-model',
+      effort: 'high',
+    });
+
+    network.mockClear();
+    const claudeSession: AccountSession = {
+      ...source,
+      provider: 'claude',
+      lifecycle_id: 'k:cl:new',
+      jsonl: null,
+      state: 'idle',
+    };
+    setSession(claudeSession);
+    sessionReply = async () => json([claudeSession]);
+    credentialsReply = async () => json([
+      claudeCredential('/home/u/.claude-alpha', 'alpha'),
+      agyCredential('/home/u/.gemini', 'Google padrão'),
+    ]);
+    postReply = async () => json({
+      ok: true, provider: 'antigravity', conta: 'antigravity:/home/u/.gemini', model: 'fixture-model', effort: null, transfer_id: 'tr-cl-new',
+    });
+
+    const { container: claudeContainer } = await mount();
+    const agyBtn = claudeContainer.querySelector<HTMLButtonElement>('[aria-label="Antigravity · Google padrão"]');
+    expect(agyBtn).not.toBeNull();
+    await act(async () => agyBtn!.click());
+    await click(claudeContainer, m.provider_transfer_confirm({ agent: 'Antigravity' }));
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    expect(JSON.parse(posts()[0][1].body)).toEqual({
+      credential_id: 'antigravity:/home/u/.gemini',
+      source_life: 'k:cl:new',
+      source_jsonl: '',
+      model: 'fixture-model',
+      effort: null,
+    });
+  });
 });

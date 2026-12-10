@@ -5487,7 +5487,7 @@ export function saveLimitSwitchConfigForServer(
 export type TransferConversationRequest = {
   credential_id: string;
   source_life: string;
-  source_jsonl: string;
+  source_jsonl?: string | null;
   model: string;
   effort?: string | null;
   when_idle?: boolean;

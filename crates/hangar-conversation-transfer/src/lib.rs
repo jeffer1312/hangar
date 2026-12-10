@@ -13,9 +13,9 @@ pub use conversion::{
 };
 pub use error::TransferError;
 pub use portable::{
-    DEFAULT_HISTORY_BUDGET, DossierHeader, MAX_HISTORY_BYTES, claude_history, dossier_text, portable_context,
-    portable_dossier, portable_dossier_snapshot, portable_snapshot, render_inline_dossier,
-    render_machine_move_note,
+    DEFAULT_HISTORY_BUDGET, DossierHeader, MAX_HISTORY_BYTES, claude_has_context, claude_history,
+    dossier_text, portable_context, portable_dossier, portable_dossier_snapshot, portable_snapshot,
+    render_inline_dossier, render_machine_move_note,
 };
 pub use hangar_core::handoff::strip_inline_dossier;
 pub use sources::{SourceProvider, compose_snapshot, normalize_source};
