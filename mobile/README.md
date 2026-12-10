@@ -86,6 +86,21 @@ OTA não renova o perfil Apple gratuito de 7 dias: a assinatura ainda precisa se
 
 ## Gerar os binários
 
+### Quando gerar um build (cota do EAS)
+
+O plano gratuito do EAS dá 30 builds por mês, no máximo 15 de iOS. Todo build que termina conta,
+inclusive o que depois se mostra errado: cancele cedo o que saiu por engano.
+
+- **Sem build:** mudança só de JS/TS, tela, texto ou imagem. Os binários `preview` e `production`
+  recebem pelo OTA do canal `preview`, que o workflow `Mobile OTA` publica a cada merge na `main`
+  que mexe em `mobile/`. Confira essa mudança no aparelho pelo OTA ou pelo development client.
+- **Com build:** mudou plugin, SDK, dependência nativa, `app.json`, `app.config.ts`, `modules/` ou
+  permissão (aí sobe o `native-N`), ou a loja precisa de um binário novo (revisão da Apple ou do
+  Google, Xcode exigido).
+- **Antes do build de loja:** revisão e testes do diff concluídos, o fluxo alterado conferido no
+  aparelho e as correções juntas num build só. Nunca dispare com a revisão do diff ainda rodando.
+- Saldo do mês: `(cd mobile && eas account:usage jeffer1312 --non-interactive)`.
+
 CLI: `eas-cli` 23.2.0 (o `eas.json` exige `>= 12.0.0`). Rode sempre em subshell dentro de
 `mobile/`, nunca na raiz: na raiz o CLI não acha o projeto e pode deixar um `app.json` vazio.
 O EAS empacota a árvore de trabalho, incluindo alterações em arquivos rastreados ainda
