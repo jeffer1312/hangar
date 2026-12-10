@@ -30,6 +30,28 @@ pub fn run(cwd: &Path, args: &[&str], timeout: Duration) -> Result<Output> {
     run_program(git_command(None).arg("-C").arg(cwd).args(args), timeout)
 }
 
+/// Executa o git com entrada padrão e devolve os bytes brutos de `stdout` (sem trocar `\r` por `\n`),
+/// necessário para saídas delimitadas por NUL (`-z`) onde nomes no Unix podem conter `\r`.
+pub fn run_raw_with_stdin(
+    cwd: &Path,
+    args: &[&str],
+    stdin_bytes: &[u8],
+    timeout: Duration,
+) -> Result<(i32, Vec<u8>)> {
+    let raw = run_raw_with_deadline(
+        git_command(None).arg("-C").arg(cwd).args(args),
+        Some(stdin_bytes),
+        Some(timeout),
+    )?;
+    Ok((raw.code, raw.stdout))
+}
+
+struct RawOutput {
+    code: i32,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
 /// O `git` do PATH, com `env` (se houver) como ambiente inteiro do filho.
 pub fn git_command(env: Option<&std::collections::BTreeMap<String, String>>) -> Command {
     #[cfg(windows)]
@@ -89,14 +111,35 @@ fn launcher_target(env: Option<&std::collections::BTreeMap<String, String>>) -> 
 }
 
 pub fn run_program_to_completion(command: &mut Command) -> Result<Output> {
-    run_with_deadline(command, None)
+    run_with_deadline(command, None, None)
 }
 
 pub fn run_program(command: &mut Command, timeout: Duration) -> Result<Output> {
-    run_with_deadline(command, Some(timeout))
+    run_with_deadline(command, None, Some(timeout))
 }
 
-fn run_with_deadline(command: &mut Command, timeout: Option<Duration>) -> Result<Output> {
+fn run_with_deadline(
+    command: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> Result<Output> {
+    let raw = run_raw_with_deadline(command, stdin_bytes, timeout)?;
+    Ok(Output {
+        code: raw.code,
+        stdout: String::from_utf8_lossy(&raw.stdout)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n"),
+        stderr: String::from_utf8_lossy(&raw.stderr)
+            .replace("\r\n", "\n")
+            .replace('\r', "\n"),
+    })
+}
+
+fn run_raw_with_deadline(
+    command: &mut Command,
+    stdin_bytes: Option<&[u8]>,
+    timeout: Option<Duration>,
+) -> Result<RawOutput> {
     let guard = crate::process_lifetime::Guard::new()
         .map_err(|_| unavailable("não foi possível proteger a árvore do comando"))?;
     guard.configure(command);
@@ -105,7 +148,11 @@ fn run_with_deadline(command: &mut Command, timeout: Option<Duration>) -> Result
         .env("LANGUAGE", "C")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(if stdin_bytes.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -120,6 +167,14 @@ fn run_with_deadline(command: &mut Command, timeout: Option<Duration>) -> Result
         guard.kill();
         kill_tree(&mut child);
         return Err(unavailable("não foi possível proteger a árvore do comando"));
+    }
+    if let Some(bytes) = stdin_bytes.map(ToOwned::to_owned)
+        && let Some(mut pipe) = child.stdin.take()
+    {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(&bytes);
+        });
     }
     let (tx, rx) = mpsc::channel();
     let drain = |mut pipe: Box<dyn Read + Send>, which: bool, tx: mpsc::Sender<_>| {
@@ -164,17 +219,9 @@ fn run_with_deadline(command: &mut Command, timeout: Option<Duration>) -> Result
                 }
             };
             if which {
-                stdout = Some(
-                    String::from_utf8_lossy(&bytes)
-                        .replace("\r\n", "\n")
-                        .replace('\r', "\n"),
-                );
+                stdout = Some(bytes);
             } else {
-                stderr = Some(
-                    String::from_utf8_lossy(&bytes)
-                        .replace("\r\n", "\n")
-                        .replace('\r', "\n"),
-                );
+                stderr = Some(bytes);
             }
             continue;
         }
@@ -196,7 +243,7 @@ fn run_with_deadline(command: &mut Command, timeout: Option<Duration>) -> Result
         std::thread::sleep(Duration::from_millis(5));
     };
     guard.disarm();
-    Ok(Output {
+    Ok(RawOutput {
         code: status.code().unwrap_or(-1),
         stdout: stdout.unwrap(),
         stderr: stderr.unwrap(),
