@@ -2437,7 +2437,7 @@ pub struct CodeBlock {
 
 struct CachedCodeBlockHighlights {
     highlighter: Arc<CodeBlockHighlighterFn>,
-    styles: Vec<(Range<usize>, HighlightStyle)>,
+    styles: Arc<[(Range<usize>, HighlightStyle)]>,
 }
 
 impl std::fmt::Debug for CachedCodeBlockHighlights {
@@ -2547,10 +2547,12 @@ impl CodeBlock {
             .unwrap_or(SourceRangeSelection::Unmapped)
     }
 
-    fn highlighted_styles(
+    // Modified for Hangar: reutiliza o cache inline do bloco e o cache LRU global de highlights
+    // para evitar re-executar tree-sitter em blocos de código fechados após re-parses ou trocas.
+    pub fn highlighted_styles(
         &self,
         highlighter: &Arc<CodeBlockHighlighterFn>,
-    ) -> Vec<(Range<usize>, HighlightStyle)> {
+    ) -> Arc<[(Range<usize>, HighlightStyle)]> {
         if let Ok(cache) = self.highlight_cache.lock()
             && let Some(cache) = cache.as_ref()
             && Arc::ptr_eq(&cache.highlighter, highlighter)
@@ -2558,11 +2560,36 @@ impl CodeBlock {
             return cache.styles.clone();
         }
 
-        let code_len = self.code().len();
-        let styles = highlighter(self)
+        let code = self.code();
+        if self.lang.is_some()
+            && let Some(cached) =
+                super::streaming::lookup_code_highlight(highlighter, self.lang.as_ref(), &code)
+        {
+            if let Ok(mut cache) = self.highlight_cache.lock() {
+                *cache = Some(CachedCodeBlockHighlights {
+                    highlighter: highlighter.clone(),
+                    styles: cached.clone(),
+                });
+            }
+            return cached;
+        }
+
+        let code_len = code.len();
+        let styles: Arc<[(Range<usize>, HighlightStyle)]> = highlighter(self)
             .into_iter()
             .filter(|(range, _)| range.start <= range.end && range.end <= code_len)
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+            .into();
+        // Blocos sem linguagem e sem destaque não entram no LRU global para não expulsar
+        // destaques reais de tree-sitter com blocos grandes de log/saída crua.
+        if self.lang.is_some() || !styles.is_empty() {
+            super::streaming::store_code_highlight(
+                highlighter,
+                self.lang.clone(),
+                code,
+                styles.clone(),
+            );
+        }
         if let Ok(mut cache) = self.highlight_cache.lock() {
             *cache = Some(CachedCodeBlockHighlights {
                 highlighter: highlighter.clone(),
@@ -2661,11 +2688,13 @@ impl CodeBlock {
                 node_cx
                     .code_block_highlighter
                     .as_ref()
-                    .map(|highlighter| self.highlighted_styles(highlighter))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|(range, style)| (range, InlineHighlight::from(style)))
-                    .collect(),
+                    .map(|highlighter| {
+                        self.highlighted_styles(highlighter)
+                            .iter()
+                            .map(|(range, style)| (range.clone(), InlineHighlight::from(*style)))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
                 node_cx.stream_fades(leaf_key),
             ),
             node_cx.link_click_handler.clone(),
@@ -2805,6 +2834,8 @@ pub(crate) struct NodeContext {
     /// Used for incremental updates.
     pub(crate) offset: usize,
     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
+    // Modified for Hangar: indica presença de `Node::FootnoteDefinition` no AST parseado.
+    pub(crate) has_footnote_defs: bool,
     pub(crate) style: Arc<TextViewStyle>,
     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,

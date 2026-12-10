@@ -35,6 +35,7 @@ use crate::{
         },
         selection_adapter::TextViewSelectionAdapter,
         stream_fade::{StreamFadeTracker, TextViewMotion},
+        streaming::{self, BlockScannerState, StreamingParseStats},
     },
     touch_selection::caret_line_box,
     v_flex,
@@ -176,6 +177,8 @@ pub struct TextViewState {
     compatible_layout_update: bool,
     layout_text_style: Option<(gpui::TextStyle, Pixels)>,
     parsed_error: Option<SharedString>,
+    // Modified for Hangar: métricas acumuladas do parser incremental de Markdown.
+    streaming_stats: Arc<Mutex<StreamingParseStats>>,
     tx: Sender<UpdateOptions>,
     _parse_task: Task<()>,
     _receive_task: Task<()>,
@@ -241,7 +244,13 @@ impl TextViewState {
             }
         });
 
-        let _parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
+        let streaming_stats = Arc::new(Mutex::new(StreamingParseStats::default()));
+        let _parse_task = cx.background_spawn(UpdateFuture::new(
+            format,
+            rx,
+            tx_result,
+            streaming_stats.clone(),
+        ));
 
         let mut this = Self {
             entity_id: cx.entity_id(),
@@ -294,6 +303,7 @@ impl TextViewState {
             selection_revision: 0,
             compatible_layout_update: false,
             layout_text_style: None,
+            streaming_stats,
             tx,
             _parse_task,
             _receive_task,
@@ -408,6 +418,90 @@ impl TextViewState {
         self.stream_fade.note_extend(self.text.len());
         self.text.push_str(new_text);
         self.increment_update(new_text, true, cx);
+    }
+
+    // Modified for Hangar: atualiza Markdown em streaming preservando o prefixo estável mesmo
+    // quando fechamentos provisórios (`close_hanging`) ou citações alteram o final da cauda.
+    /// Atualiza o conteúdo durante streaming preservando blocos estáveis já parseados.
+    pub fn set_streaming_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.text.as_str() == text {
+            return;
+        }
+        if self.format == TextViewFormat::Markdown
+            && self.parsed_error.is_none()
+            && !self.text.is_empty()
+        {
+            if let Some(delta) = text.strip_prefix(self.text.as_str()) {
+                self.push_str(delta, cx);
+                return;
+            }
+            let common = streaming::common_prefix_len(&self.text, text);
+            // Só usa reescrita incremental de cauda quando há prefixo estrutural compartilhado;
+            // uma troca para resposta diferente que por acaso começa igual cai em `set_text`.
+            let keeps_prefix = self.text[..common].contains('\n')
+                || (common >= 4 && common * 2 >= self.text.len());
+            if keeps_prefix {
+                self.stream_fade.note_extend(common);
+                self.text.truncate(common);
+                self.text.push_str(&text[common..]);
+                self.tail_replace_update(common, &text[common..], cx);
+                return;
+            }
+        }
+        self.set_text(text, cx);
+    }
+
+    // Modified for Hangar: estatísticas do parser incremental desta view.
+    /// Retorna os contadores de parses incrementais, completos e blocos reaproveitados.
+    pub fn streaming_parse_stats(&self) -> StreamingParseStats {
+        self.streaming_stats
+            .lock()
+            .map(|stats| *stats)
+            .unwrap_or_default()
+    }
+
+    // Modified for Hangar: retrato estrutural dos blocos parseados (texto, markdown e span).
+    /// Retorna `(texto_plano, markdown_reconstruido, span)` de cada bloco top-level atual.
+    pub fn parsed_blocks_snapshot(&self) -> Vec<(String, String, Option<Range<usize>>)> {
+        self.parsed_content
+            .document
+            .blocks
+            .iter()
+            .map(|block| {
+                (
+                    block.text(),
+                    block.to_markdown(),
+                    block.span().map(|span| span.start..span.end),
+                )
+            })
+            .collect()
+    }
+
+    // Modified for Hangar: aplica `highlighter` aos blocos de código do documento atual
+    // (inclusive aninhados), exercitando o cache de syntax highlighting por bloco e LRU.
+    /// Executa `highlighter` nos blocos de código já parseados e retorna quantos existem.
+    pub fn highlight_code_blocks(&self, highlighter: &Arc<CodeBlockHighlighterFn>) -> usize {
+        fn visit(blocks: &[node::BlockNode], highlighter: &Arc<CodeBlockHighlighterFn>) -> usize {
+            let mut count = 0;
+            for block in blocks {
+                match block {
+                    node::BlockNode::CodeBlock(code) => {
+                        let _ = code.highlighted_styles(highlighter);
+                        count += 1;
+                    }
+                    node::BlockNode::Blockquote { children, .. }
+                    | node::BlockNode::Surface { children, .. }
+                    | node::BlockNode::List { children, .. }
+                    | node::BlockNode::ListItem { children, .. }
+                    | node::BlockNode::Root { children, .. } => {
+                        count += visit(children, highlighter);
+                    }
+                    _ => {}
+                }
+            }
+            count
+        }
+        visit(&self.parsed_content.document.blocks, highlighter)
     }
 
     /// Set the motion policy; see [`TextViewMotion`].
@@ -570,6 +664,8 @@ impl TextViewState {
         let update_options = UpdateOptions {
             revision: self.revision,
             append,
+            tail_prefix_len: None,
+            baseline: None,
             mode: if append {
                 ParseMode::Compatible
             } else if parse_synchronously {
@@ -585,8 +681,25 @@ impl TextViewState {
         // the exact content height. Larger replacements use the existing
         // background parser, bounding synchronous parser input on the UI thread.
         if parse_synchronously {
-            match parse_content(self.format, ParsedContent::default(), &update_options) {
+            let mut scanner = BlockScannerState::default();
+            let mut delta_stats = StreamingParseStats::default();
+            let mut synced_baseline = None;
+            match parse_content_with_state(
+                self.format,
+                ParsedContent::default(),
+                &update_options,
+                &mut scanner,
+                Some(&mut delta_stats),
+            ) {
                 Ok(content) => {
+                    if let Ok(mut stats) = self.streaming_stats.lock() {
+                        stats.total_parses += delta_stats.total_parses;
+                        stats.incremental_parses += delta_stats.incremental_parses;
+                        stats.full_parses += delta_stats.full_parses;
+                        stats.reused_blocks += delta_stats.reused_blocks;
+                        stats.reparsed_blocks += delta_stats.reparsed_blocks;
+                    }
+                    synced_baseline = Some(content.clone());
                     self.reconcile_range_highlights(&content.document, self.revision, false);
                     self.stream_fade.record(
                         &self.parsed_content.document,
@@ -608,11 +721,34 @@ impl TextViewState {
             // Keep the background parser's accumulated document in sync so a
             // later append extends this baseline instead of parsing the delta
             // as a standalone document.
-            _ = self.tx.try_send(update_options);
+            let mut ack_options = update_options;
+            ack_options.baseline = synced_baseline;
+            _ = self.tx.try_send(ack_options);
             cx.notify();
             return;
         }
 
+        _ = self.tx.try_send(update_options);
+    }
+
+    // Modified for Hangar: envia reescrita só da cauda para o parser em background, mantendo
+    // a seleção, o fade e os blocos assentados no prefixo comum.
+    fn tail_replace_update(
+        &mut self,
+        prefix_len: usize,
+        tail: &str,
+        _cx: &mut Context<Self>,
+    ) {
+        self.revision += 1;
+        let update_options = UpdateOptions {
+            revision: self.revision,
+            append: true,
+            tail_prefix_len: Some(prefix_len),
+            baseline: None,
+            mode: ParseMode::Compatible,
+            pending_text: tail.to_string(),
+            markdown_extensions: self.markdown_extensions.clone(),
+        };
         _ = self.tx.try_send(update_options);
     }
 
@@ -648,7 +784,11 @@ impl TextViewState {
                 if append && self.full_update_revision <= self.committed_revision {
                     self.splice_appended_blocks(&content.document);
                 }
-                self.reconcile_range_highlights(&content.document, parsed_update.revision, append);
+                self.reconcile_range_highlights(
+                    &content.document,
+                    parsed_update.revision,
+                    append && parsed_update.pure_append,
+                );
                 self.stream_fade.record(
                     &self.parsed_content.document,
                     &content.document,
@@ -811,12 +951,12 @@ impl TextViewState {
     fn splice_appended_blocks(&self, new: &ParsedDocument) {
         let old = &self.parsed_content.document.blocks;
         let (old_count, new_count) = (old.len(), new.blocks.len());
-        if old_count == 0 || new_count <= old_count || self.list_state.item_count() != old_count {
+        if old_count == 0 || new_count < old_count || self.list_state.item_count() != old_count {
             return;
         }
 
         // The last block is always measured again: it was parsed again, and
-        // it is no longer the last one.
+        // its height can change even when the block count stays the same.
         let unchanged = old
             .iter()
             .zip(new.blocks.iter())
@@ -831,8 +971,10 @@ impl TextViewState {
         // inside them, and has the next layout measure only the blocks that
         // are not measured.
         self.list_state.remeasure_items(unchanged..old_count);
-        self.list_state
-            .splice(old_count..old_count, new_count - old_count);
+        if new_count > old_count {
+            self.list_state
+                .splice(old_count..old_count, new_count - old_count);
+        }
     }
 
     /// Save bounds and unselect if bounds changed.
@@ -1172,6 +1314,7 @@ impl Render for TextViewState {
         let node_cx = NodeContext {
             offset: self.parsed_content.node_cx.offset,
             link_refs: self.parsed_content.node_cx.link_refs.clone(),
+            has_footnote_defs: self.parsed_content.node_cx.has_footnote_defs,
             style: self.text_view_style.clone(),
             code_block_actions: self.code_block_actions.clone(),
             code_block_highlighter: self.code_block_highlighter.clone(),
@@ -1279,6 +1422,9 @@ pub(crate) struct ParsedContent {
 struct UpdateFuture {
     format: TextViewFormat,
     content: ParsedContent,
+    scanner: BlockScannerState,
+    peeked: Option<UpdateOptions>,
+    streaming_stats: Arc<Mutex<StreamingParseStats>>,
     rx: Pin<Box<Receiver<UpdateOptions>>>,
     tx_result: Sender<ParsedUpdate>,
 }
@@ -1288,10 +1434,14 @@ impl UpdateFuture {
         format: TextViewFormat,
         rx: Receiver<UpdateOptions>,
         tx_result: Sender<ParsedUpdate>,
+        streaming_stats: Arc<Mutex<StreamingParseStats>>,
     ) -> Self {
         Self {
             format,
             content: Default::default(),
+            scanner: BlockScannerState::default(),
+            peeked: None,
+            streaming_stats,
             rx: Box::pin(rx),
             tx_result,
         }
@@ -1303,23 +1453,55 @@ impl Future for UpdateFuture {
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
         loop {
-            match self.rx.as_mut().poll_next(cx) {
+            let next_options = if let Some(peeked) = self.peeked.take() {
+                Poll::Ready(Some(peeked))
+            } else {
+                self.rx.as_mut().poll_next(cx)
+            };
+            match next_options {
                 Poll::Ready(Some(mut options)) => {
-                    let hit_coalesce_budget =
+                    let (hit_coalesce_budget, deferred) =
                         merge_pending_options(&mut options, self.rx.as_ref().get_ref());
+                    self.peeked = deferred;
 
-                    let res = parse_content(self.format, self.content.clone(), &options);
+                    let mut delta_stats = StreamingParseStats::default();
+                    let record_stats = options.mode != ParseMode::BaselineAck;
+                    let this = self.as_mut().get_mut();
+                    // Reaproveita o resultado já parseado sincronamente na UI sem duplicar o
+                    // parse no background nem descartar caches inline de `CodeBlock`/`InlineState`.
+                    let res = if options.mode == ParseMode::BaselineAck
+                        && let Some(baseline) = options.baseline.take()
+                    {
+                        this.scanner.reset();
+                        Ok(baseline)
+                    } else {
+                        parse_content_with_state(
+                            this.format,
+                            this.content.clone(),
+                            &options,
+                            &mut this.scanner,
+                            record_stats.then_some(&mut delta_stats),
+                        )
+                    };
                     if let Ok(content) = &res {
-                        self.content = content.clone();
+                        this.content = content.clone();
+                        if record_stats && let Ok(mut stats) = this.streaming_stats.lock() {
+                            stats.total_parses += delta_stats.total_parses;
+                            stats.incremental_parses += delta_stats.incremental_parses;
+                            stats.full_parses += delta_stats.full_parses;
+                            stats.reused_blocks += delta_stats.reused_blocks;
+                            stats.reparsed_blocks += delta_stats.reparsed_blocks;
+                        }
                     }
-                    _ = self.tx_result.try_send(ParsedUpdate {
+                    _ = this.tx_result.try_send(ParsedUpdate {
                         revision: options.revision,
                         full_parse: !options.append,
+                        pure_append: options.append && options.tail_prefix_len.is_none(),
                         selection_compatible: options.mode == ParseMode::Compatible,
                         baseline_ack: options.mode == ParseMode::BaselineAck,
                         result: res,
                     });
-                    if hit_coalesce_budget {
+                    if hit_coalesce_budget || this.peeked.is_some() {
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
                     }
@@ -1337,27 +1519,77 @@ struct UpdateOptions {
     revision: usize,
     pending_text: String,
     append: bool,
+    // Modified for Hangar: quando presente, `pending_text` substitui apenas a cauda a partir
+    // deste byte offset, permitindo reuso incremental mesmo quando o fim do texto muda.
+    tail_prefix_len: Option<usize>,
+    // Modified for Hangar: resultado do parse síncrono entregue no `BaselineAck` para o
+    // `UpdateFuture` reutilizar os mesmos nós sem re-parsear o texto inicial no background.
+    baseline: Option<ParsedContent>,
     mode: ParseMode,
     markdown_extensions: Arc<MarkdownExtensions>,
 }
 
 impl UpdateOptions {
+    #[cfg(test)]
     fn merge(&mut self, next: UpdateOptions) {
-        if next.append {
+        if let Err(unmerged) = self.try_merge(next) {
+            *self = unmerged;
+        }
+    }
+
+    fn try_merge(&mut self, next: UpdateOptions) -> Result<(), UpdateOptions> {
+        if !next.append {
+            *self = next;
+            return Ok(());
+        }
+        let Some(next_prefix) = next.tail_prefix_len else {
             self.pending_text.push_str(&next.pending_text);
+            self.baseline = None;
             self.revision = next.revision;
             if self.mode != ParseMode::Replace {
                 self.mode = ParseMode::Compatible;
             }
-        } else {
-            *self = next;
+            return Ok(());
+        };
+
+        if !self.append {
+            if next_prefix <= self.pending_text.len()
+                && self.pending_text.is_char_boundary(next_prefix)
+            {
+                self.pending_text.truncate(next_prefix);
+                self.pending_text.push_str(&next.pending_text);
+                self.baseline = None;
+                self.revision = next.revision;
+                if self.mode != ParseMode::Replace {
+                    self.mode = ParseMode::Compatible;
+                }
+                return Ok(());
+            }
+            return Err(next);
         }
+
+        if let Some(self_prefix) = self.tail_prefix_len
+            && next_prefix >= self_prefix
+        {
+            let rel = next_prefix - self_prefix;
+            if rel <= self.pending_text.len() && self.pending_text.is_char_boundary(rel) {
+                self.pending_text.truncate(rel);
+                self.pending_text.push_str(&next.pending_text);
+                self.revision = next.revision;
+                return Ok(());
+            }
+        }
+
+        // Quando um `TailReplace` recua além do trecho pendente atual, adia para o próximo
+        // ciclo do `UpdateFuture` onde `self.content.document.source` já estará atualizado.
+        Err(next)
     }
 }
 
 struct ParsedUpdate {
     revision: usize,
     full_parse: bool,
+    pure_append: bool,
     selection_compatible: bool,
     baseline_ack: bool,
     result: Result<ParsedContent, SharedString>,
@@ -1370,37 +1602,152 @@ enum ParseMode {
     Compatible,
 }
 
-fn merge_pending_options(options: &mut UpdateOptions, rx: &Receiver<UpdateOptions>) -> bool {
+fn merge_pending_options(
+    options: &mut UpdateOptions,
+    rx: &Receiver<UpdateOptions>,
+) -> (bool, Option<UpdateOptions>) {
     let mut update_count = 1;
 
     while update_count < MAX_COALESCED_UPDATES_PER_PARSE {
         match rx.try_recv() {
             Ok(next_options) => {
-                options.merge(next_options);
+                if let Err(deferred) = options.try_merge(next_options) {
+                    return (false, Some(deferred));
+                }
                 update_count += 1;
             }
-            Err(_) => return false,
+            Err(_) => return (false, None),
         }
     }
 
-    true
+    (true, None)
 }
 
+#[cfg(test)]
 fn parse_content(
+    format: TextViewFormat,
+    content: ParsedContent,
+    options: &UpdateOptions,
+) -> Result<ParsedContent, SharedString> {
+    let mut scanner = BlockScannerState::default();
+    parse_content_with_state(format, content, options, &mut scanner, None)
+}
+
+// Modified for Hangar: parsing incremental por bloco estável para Markdown com fallback seguro
+// para parse completo quando há definições de referência/footnote ou fronteira ambígua.
+fn parse_content_with_state(
     format: TextViewFormat,
     mut content: ParsedContent,
     options: &UpdateOptions,
+    scanner: &mut BlockScannerState,
+    mut stats: Option<&mut StreamingParseStats>,
 ) -> Result<ParsedContent, SharedString> {
+    if format == TextViewFormat::Markdown {
+        let full_source: std::borrow::Cow<'_, str> = if options.append {
+            if let Some(prefix_len) = options.tail_prefix_len {
+                let mut prefix = prefix_len.min(content.document.source.len());
+                while prefix > 0 && !content.document.source.is_char_boundary(prefix) {
+                    prefix -= 1;
+                }
+                let mut combined = String::with_capacity(prefix + options.pending_text.len());
+                combined.push_str(&content.document.source[..prefix]);
+                combined.push_str(&options.pending_text);
+                std::borrow::Cow::Owned(combined)
+            } else {
+                let mut combined =
+                    String::with_capacity(content.document.source.len() + options.pending_text.len());
+                combined.push_str(&content.document.source);
+                combined.push_str(&options.pending_text);
+                std::borrow::Cow::Owned(combined)
+            }
+        } else {
+            std::borrow::Cow::Borrowed(options.pending_text.as_str())
+        };
+
+        let can_incremental = !content.document.blocks.is_empty()
+            && content.node_cx.link_refs.is_empty()
+            && !content.node_cx.has_footnote_defs
+            && !options.markdown_extensions.mdx_enabled()
+            && content
+                .node_cx
+                .markdown_extensions
+                .has_same_parser_configuration(&options.markdown_extensions);
+
+        if can_incremental {
+            let common_prefix = if options.append {
+                options
+                    .tail_prefix_len
+                    .map_or(content.document.source.len(), |prefix_len| {
+                        let mut p = prefix_len.min(content.document.source.len());
+                        while p > 0 && !content.document.source.is_char_boundary(p) {
+                            p -= 1;
+                        }
+                        p
+                    })
+            } else {
+                streaming::common_prefix_len(&content.document.source, &full_source)
+            };
+
+            if let Some((keep, tail_start)) = streaming::find_stable_prefix(
+                &content.document.source,
+                &content.document.blocks,
+                &full_source,
+                common_prefix,
+                options.markdown_extensions.frontmatter_enabled(),
+                scanner,
+            ) {
+                let mut tail_cx = NodeContext {
+                    offset: tail_start,
+                    markdown_extensions: options.markdown_extensions.clone(),
+                    ..NodeContext::default()
+                };
+                let tail_doc = format::markdown::parse(&full_source[tail_start..], &mut tail_cx)?;
+                // Se a cauda introduziu definições de link ou nota de rodapé, cai no parse
+                // completo para resolver eventuais referências em blocos anteriores.
+                if tail_cx.link_refs.is_empty() && !tail_cx.has_footnote_defs {
+                    let tail_blocks = Arc::unwrap_or_clone(tail_doc.blocks);
+                    let reparsed_count = tail_blocks.len();
+                    let blocks = Arc::make_mut(&mut content.document.blocks);
+                    blocks.truncate(keep);
+                    blocks.extend(tail_blocks);
+                    content.document.source = full_source.into_owned().into();
+                    content.node_cx.markdown_extensions = options.markdown_extensions.clone();
+                    if let Some(stats) = stats.as_deref_mut() {
+                        stats.total_parses += 1;
+                        stats.incremental_parses += 1;
+                        stats.reused_blocks += keep;
+                        stats.reparsed_blocks += reparsed_count;
+                    }
+                    return Ok(content);
+                }
+            }
+        }
+
+        // Fallback seguro: parse completo do documento inteiro.
+        scanner.reset();
+        let mut node_cx = NodeContext {
+            markdown_extensions: options.markdown_extensions.clone(),
+            ..NodeContext::default()
+        };
+        let new_document = format::markdown::parse(&full_source, &mut node_cx)?;
+        let reparsed_count = new_document.blocks.len();
+        content.document = new_document;
+        content.node_cx.link_refs = node_cx.link_refs;
+        content.node_cx.has_footnote_defs = node_cx.has_footnote_defs;
+        content.node_cx.markdown_extensions = options.markdown_extensions.clone();
+        if let Some(stats) = stats.as_deref_mut() {
+            stats.total_parses += 1;
+            stats.full_parses += 1;
+            stats.reparsed_blocks += reparsed_count;
+        }
+        return Ok(content);
+    }
+
     let mut node_cx = NodeContext {
         markdown_extensions: options.markdown_extensions.clone(),
         ..NodeContext::default()
     };
 
-    // Re-parse the last block together with the appended text, so a block the
-    // new text continues (an unclosed list, a fenced code block) is not split
-    // in two. A block without a span cannot be located in `source` — the HTML
-    // parser never records spans — so it is left in place and only the
-    // appended text is parsed, positioned at the end of the current source.
     let last_span = options
         .append
         .then(|| {
@@ -1425,10 +1772,7 @@ fn parse_content(
         source.push_str(&options.pending_text);
     }
 
-    let new_document = match format {
-        TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
-        TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
-    }?;
+    let new_document = format::html::parse(&source, &mut node_cx)?;
 
     if options.append {
         content.document.source =
@@ -1440,13 +1784,13 @@ fn parse_content(
     }
 
     if options.append {
-        // A first definition wins, as in a full parse.
         for (identifier, link) in node_cx.link_refs {
             content.node_cx.link_refs.entry(identifier).or_insert(link);
         }
     } else {
         content.node_cx.link_refs = node_cx.link_refs;
     }
+    content.node_cx.markdown_extensions = options.markdown_extensions.clone();
     Ok(content)
 }
 
@@ -1929,12 +2273,15 @@ mod tests {
             revision,
             pending_text: chunk.to_string(),
             append: true,
+            tail_prefix_len: None,
+            baseline: None,
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
         };
         ParsedUpdate {
             revision,
             full_parse: false,
+            pure_append: true,
             selection_compatible: true,
             baseline_ack: false,
             result: parse_content(TextViewFormat::Markdown, baseline, &options),
@@ -2211,6 +2558,8 @@ mod tests {
             revision: 1,
             pending_text: "old".to_string(),
             append: true,
+            tail_prefix_len: None,
+            baseline: None,
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
         };
@@ -2219,6 +2568,8 @@ mod tests {
             revision: 2,
             pending_text: "new".to_string(),
             append: false,
+            tail_prefix_len: None,
+            baseline: None,
             mode: ParseMode::BaselineAck,
             markdown_extensions: Arc::default(),
         });
@@ -2226,6 +2577,8 @@ mod tests {
             revision: 3,
             pending_text: " text".to_string(),
             append: true,
+            tail_prefix_len: None,
+            baseline: None,
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
         });
@@ -2241,6 +2594,8 @@ mod tests {
             revision: 1,
             pending_text: "new".to_string(),
             append: false,
+            tail_prefix_len: None,
+            baseline: None,
             mode: ParseMode::Replace,
             markdown_extensions: Arc::default(),
         };
@@ -2249,6 +2604,8 @@ mod tests {
             revision: 2,
             pending_text: " text".to_string(),
             append: true,
+            tail_prefix_len: None,
+            baseline: None,
             mode: ParseMode::Compatible,
             markdown_extensions: Arc::default(),
         });
@@ -2270,6 +2627,8 @@ mod tests {
                 revision,
                 pending_text: format!("{revision}\n"),
                 append: revision != 1,
+                tail_prefix_len: None,
+                baseline: None,
                 mode: if revision == 1 {
                     ParseMode::BaselineAck
                 } else {
@@ -2280,7 +2639,12 @@ mod tests {
             .unwrap();
         }
 
-        let mut future = Box::pin(UpdateFuture::new(TextViewFormat::Markdown, rx, tx_result));
+        let mut future = Box::pin(UpdateFuture::new(
+            TextViewFormat::Markdown,
+            rx,
+            tx_result,
+            Arc::default(),
+        ));
         let waker = futures::task::noop_waker();
         let mut task_cx = std::task::Context::from_waker(&waker);
 
@@ -2386,6 +2750,8 @@ mod tests {
             revision: 1,
             pending_text: "first\n\nsecond".to_string(),
             append: false,
+            tail_prefix_len: None,
+            baseline: None,
             mode: ParseMode::Replace,
             markdown_extensions: Arc::default(),
         };
@@ -2398,6 +2764,8 @@ mod tests {
                 revision: 2,
                 pending_text: "\n\n**écho**".to_string(),
                 append: true,
+                tail_prefix_len: None,
+                baseline: None,
                 mode: ParseMode::Compatible,
                 markdown_extensions: Arc::default(),
             },
@@ -2423,6 +2791,8 @@ mod tests {
                 revision: 1,
                 pending_text: "3. three".to_string(),
                 append: false,
+                tail_prefix_len: None,
+                baseline: None,
                 mode: ParseMode::Replace,
                 markdown_extensions: Arc::default(),
             },
@@ -2435,6 +2805,8 @@ mod tests {
                 revision: 2,
                 pending_text: "\n4. four".to_string(),
                 append: true,
+                tail_prefix_len: None,
+                baseline: None,
                 mode: ParseMode::Compatible,
                 markdown_extensions: Arc::default(),
             },
@@ -2851,6 +3223,8 @@ mod tests {
                 revision: 0,
                 pending_text: "FIRST\n\nsecond".to_string(),
                 append: false,
+                tail_prefix_len: None,
+                baseline: None,
                 mode: ParseMode::Replace,
                 markdown_extensions: Arc::default(),
             };

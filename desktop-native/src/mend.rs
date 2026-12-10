@@ -13,9 +13,56 @@ use std::borrow::Cow;
 /// Destino do link cuja URL ainda está chegando: não é http(s), então o clique não abre nada.
 pub const PENDING_LINK: &str = "hangar-pending:";
 
+/// Estado de varredura linha-a-linha de [`close_hanging`] até um prefixo estável em fim de linha.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct TailScanState {
+    fence: Option<(char, usize)>,
+    block_start: usize,
+}
+
+impl TailScanState {
+    /// Avança o estado apenas sobre o novo trecho `slice` (que começa no byte `base_offset` do texto).
+    pub fn advance(&mut self, slice: &str, base_offset: usize) {
+        let mut offset = base_offset;
+        for line in slice.split_inclusive('\n') {
+            self.feed_line(line, offset);
+            offset += line.len();
+        }
+    }
+
+    fn feed_line(&mut self, line: &str, offset: usize) {
+        let trimmed = line.trim_start();
+        let run = |ch: char| trimmed.chars().take_while(|&c| c == ch).count();
+        match self.fence {
+            Some((ch, len)) => {
+                if run(ch) >= len && trimmed.trim_start_matches(ch).trim().is_empty() {
+                    self.fence = None;
+                    self.block_start = offset + line.len();
+                }
+            }
+            None => {
+                if let Some(ch) = ['`', '~'].into_iter().find(|&ch| run(ch) >= 3) {
+                    self.fence = Some((ch, run(ch)));
+                } else if line.trim().is_empty() {
+                    self.block_start = offset + line.len();
+                }
+            }
+        }
+    }
+}
+
 /// O texto com a marcação aberta do último bloco fechada; o próprio texto quando nada está aberto.
 pub fn close_hanging(text: &str) -> Cow<'_, str> {
-    let Some(start) = tail_start(text) else { return Cow::Borrowed(text) };
+    close_hanging_from(text, 0, TailScanState::default())
+}
+
+/// Como [`close_hanging`], retomando a varredura de bloco a partir de `from` com o estado
+/// já calculado até essa fronteira de linha.
+pub fn close_hanging_from(text: &str, from: usize, mut state: TailScanState) -> Cow<'_, str> {
+    if from > text.len() || !text.is_char_boundary(from) || state.block_start > from {
+        return close_hanging(text);
+    }
+    let Some(start) = tail_start_from(text, from, &mut state) else { return Cow::Borrowed(text) };
     match mend_block(&text[start..]) {
         Some(block) => Cow::Owned(format!("{}{block}", &text[..start])),
         None => Cow::Borrowed(text),
@@ -25,26 +72,15 @@ pub fn close_hanging(text: &str) -> Cow<'_, str> {
 /// Início do último bloco, onde a marcação pode estar aberta: uma linha em branco encerra o bloco e a
 /// marcação dele fica literal. `None` quando o fim está num bloco que não tem o que fechar: cerca de
 /// código aberta (já desenha como código), tabela ou código recuado.
-fn tail_start(text: &str) -> Option<usize> {
-    let mut fence: Option<(char, usize)> = None;
-    let mut start = 0;
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let run = |ch: char| trimmed.chars().take_while(|&c| c == ch).count();
-        match fence {
-            Some((ch, len)) => if run(ch) >= len && trimmed.trim_start_matches(ch).trim().is_empty() { fence = None; start = offset + line.len(); },
-            None => {
-                if let Some(ch) = ['`', '~'].into_iter().find(|&ch| run(ch) >= 3) { fence = Some((ch, run(ch))); }
-                else if line.trim().is_empty() { start = offset + line.len(); }
-            }
-        }
-        offset += line.len();
+fn tail_start_from(text: &str, from: usize, state: &mut TailScanState) -> Option<usize> {
+    if from < text.len() {
+        state.advance(&text[from..], from);
     }
+    let start = state.block_start.min(text.len());
     let block = &text[start..];
     let first = block.lines().next().unwrap_or("");
     let indented = first.starts_with("    ") || first.starts_with('\t');
-    (fence.is_none() && !first.trim_start().starts_with('|') && !indented).then_some(start)
+    (state.fence.is_none() && !first.trim_start().starts_with('|') && !indented).then_some(start)
 }
 
 /// Um marcador de ênfase ainda sem par: o caractere, quantos restam e onde o conteúdo dele começa.

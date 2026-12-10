@@ -49,6 +49,8 @@ mod a11y_snapshot_tests {
     use gpui_kit::accesskit;
     include!("../vendor/gpui-pre-0.3.12/src/window/a11y/snapshot.rs");
 }
+#[cfg(test)]
+mod markdown_streaming_tests;
 use gpui_kit::{component::{Root, Theme, ThemeMode}, *};
 use std::{borrow::Cow, sync::{Arc, LazyLock}, time::Instant};
 
