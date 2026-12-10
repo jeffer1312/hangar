@@ -25,22 +25,25 @@ export function ComposerViewport({ children }: { children: ReactNode }) {
   </View>;
 }
 
+const dockCap = (available: number) => Math.max(96, available - 96);
+
 export function ComposerDock({ style, ...props }: ViewProps) {
   const availableHeight = useContext(ComposerSpace);
   const { height } = useWindowDimensions();
   // Fila e anexos também crescem: o teto do campo sozinho não preserva a conversa.
-  return <View {...props} testID="chat-dock" style={[style, { maxHeight: Math.max(96, (availableHeight ?? height) - 96), flexShrink: 1 }]} />;
+  return <View {...props} testID="chat-dock" style={[style, { maxHeight: dockCap(availableHeight ?? height), flexShrink: 1 }]} />;
 }
 
 // Cabe um anexo inteiro: o trecho com conteúdo nunca encolhe abaixo disso; quem cede é o campo, que rola por dentro.
 const SECTION_MIN_HEIGHT = 96;
 const FIELD_MIN_HEIGHT = 40;
+const RECORDING_MIN_HEIGHT = 92;
 
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
 // `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
 // sair do recorte; o que vem acima (`children`) e abaixo (`below`) dele rola no próprio trecho.
-export function ComposerBox({ focused, children, field, below, footer }: {
-  focused: boolean; children?: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode;
+export function ComposerBox({ focused, children, field, below, footer, recording = false }: {
+  focused: boolean; children?: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode; recording?: boolean;
 }) {
   const { theme } = useUnistyles();
   const accent = hexParaRgb(theme.tokens.accent.base);
@@ -55,9 +58,10 @@ export function ComposerBox({ focused, children, field, below, footer }: {
     const aboveMin = Math.min(aboveHeight, sectionMin);
     const belowMin = Math.min(belowHeight, sectionMin);
     // Sem piso o Yoga espreme a caixa e o recorte do vidro come o Enviar; com ele, quem cede altura são os mods.
+    // Nunca acima do teto da doca: numa tela baixa a caixa passaria da doca e o Enviar iria para baixo do teclado.
     const gap = theme.base.space[1];
-    const minHeight = theme.base.space[3] + aboveMin + (aboveHeight > 0 ? gap : 0) + FIELD_MIN_HEIGHT
-      + (belowHeight > 0 ? gap : 0) + belowMin + footerHeight + 2;
+    const minHeight = Math.min(dockCap(availableHeight ?? Infinity), theme.base.space[3] + aboveMin + (aboveHeight > 0 ? gap : 0)
+      + (recording ? RECORDING_MIN_HEIGHT : FIELD_MIN_HEIGHT) + (belowHeight > 0 ? gap : 0) + belowMin + footerHeight + 2);
     return <Glass variant="chrome" style={[styles.box, styles.splitBox, { minHeight }, border]}>
       <ScrollView testID="composer-above" style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
@@ -231,7 +235,7 @@ const styles = StyleSheet.create((theme) => ({
   measureText: { position: 'absolute', top: 0, left: theme.base.space[1], right: theme.base.space[1], opacity: 0 },
   // Montado e sem altura: com display none o Fabric desmonta o campo nativo e ele perde o foco.
   hidden: { height: 0, paddingVertical: 0, opacity: 0 },
-  recordingWrap: { minHeight: 92 },
+  recordingWrap: { minHeight: RECORDING_MIN_HEIGHT },
   wave: { justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   spacer: { flex: 1, minWidth: 0 },
