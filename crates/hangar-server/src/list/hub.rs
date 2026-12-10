@@ -321,7 +321,8 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         publish_vault(&hub.tx, &mut last, vault.borrow_and_update().clone());
         publish_integrations_approvals(&hub.tx, &mut last, integrations_approvals.borrow_and_update().clone());
         publish_whatsapp_outbox(&hub.tx, &mut last, current_outbox(&mut outbox));
-        publish_connect(&hub.tx, &mut last, connect_host(&mut connect));
+        // Sem o supervisor ligado o produtor não sabe do Connect: um `null` aqui seria falso para a lista que chega já.
+        if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
         // Só a lista do dono recebe: sem ela (convidado, assinatura interna) nada é lido.
         if clients > 0 {
             publish_tags(&hub.tx, &mut last, list.tags.read().await, &diag);
@@ -358,7 +359,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
                     continue;
                 }
                 () = connect_changed(&mut connect) => {
-                    publish_connect(&hub.tx, &mut last, connect_host(&mut connect));
+                    if let Some(host) = connect_host(&mut connect) { publish_connect(&hub.tx, &mut last, host); }
                     continue;
                 }
                 () = list.tags.changed.notified(), if clients > 0 => {
@@ -817,10 +818,11 @@ fn bind_connect(hub: &ListHub, connect: &mut Option<ConnectFeed>) {
     if connect.is_none() { *connect = hub.connect.get().map(|supervisor| (supervisor.clone(), supervisor.stages())); }
 }
 
-fn connect_host(connect: &mut Option<ConnectFeed>) -> Option<String> {
+/// `None` enquanto o supervisor não foi ligado ao hub; `Some(None)` é "sem Connect pronto".
+fn connect_host(connect: &mut Option<ConnectFeed>) -> Option<Option<String>> {
     let (supervisor, stages) = connect.as_mut()?;
     stages.borrow_and_update();
-    ready_host(&supervisor.status())
+    Some(ready_host(&supervisor.status()))
 }
 
 /// O passo mudou; sem Connect ligado ao hub, nunca.
@@ -1532,6 +1534,11 @@ mod tests {
     }
 
     /// Os hosts dos quadros `connect`, em ordem.
+    #[test]
+    fn without_the_supervisor_bound_the_producer_says_nothing_about_connect() {
+        assert_eq!(connect_host(&mut None), None, "um null aqui chegaria à lista do dono antes do host de verdade");
+    }
+
     fn connect_hosts(frames: Vec<Bytes>) -> Vec<Value> {
         frames.iter().filter_map(|f| std::str::from_utf8(f).ok()?.strip_prefix("event: connect\r\ndata: ")?.split("\r\n").next()
             .and_then(|data| serde_json::from_str::<Value>(data).ok())).map(|data| data["host"].clone()).collect()
