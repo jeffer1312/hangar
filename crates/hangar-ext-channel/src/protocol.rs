@@ -25,6 +25,8 @@ pub const SERVER_CAPABILITIES: &[&str] = &[
     "ui.tasks.v1",
     "ui.toast",
     "ui.float.v1",
+    // `session` nas ações da janela flutuante: o clique abre a sessão no app, sem `float.action` ao cliente.
+    "ui.float.session.v1",
 ];
 
 /// Classificação do aviso enviado por plugin externo: apenas `action_error` e `blocked` chegam à tela;

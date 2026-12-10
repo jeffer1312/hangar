@@ -741,6 +741,13 @@ impl Hangar {
             cx.notify();
             return;
         }
+        self.close_pages(window, cx);
+        self.open_target(target, window, cx);
+    }
+
+    /// Fecha as páginas que tomam o lugar da conversa (busca, custos, worktrees, revisões, missão, Configurações), para
+    /// a conversa aberta de fora da lista aparecer. O foco vai à conversa, não ao que estava antes da busca.
+    pub(super) fn close_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.previous_focus = None;
         self.close_search(window, cx);
         self.close_costs(window, cx);
@@ -748,7 +755,6 @@ impl Hangar {
         self.close_reviews(window, cx);
         self.close_mission(window, cx);
         self.close_settings(window, cx);
-        self.open_target(target, window, cx);
     }
 
     /// Conversa arquivada: sobe uma sessão nova com `--resume` na conta dona dela, pela rota do Arquivo do web, na máquina

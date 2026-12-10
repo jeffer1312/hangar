@@ -41,13 +41,16 @@ pub struct Item {
     pub severity: Severity,
 }
 
-/// Botão da janela: o clique volta ao cliente que publicou como evento `float.action`.
+/// Botão da janela: o clique volta ao cliente que publicou como evento `float.action`, ou, com `session`, abre a sessão.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
     pub id: String,
     pub label: String,
     #[serde(default)]
     pub variant: Variant,
+    /// Sessão da máquina que publicou: o clique a abre no app, sem voltar ao cliente.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
 }
 
 /// Janela publicada por um cliente do canal; vale para a máquina, não para uma sessão.
@@ -148,5 +151,19 @@ mod tests {
         assert_eq!((float.plugin.as_str(), float.spec.id.as_str(), float.spec.kind, float.spec.severity), ("p", "x", Kind::Alert, Severity::Warn));
         assert!(float.dismissed && float.spec.dismissible);
         assert!(board.absent.is_empty());
+    }
+
+    #[test]
+    fn action_reads_the_session_it_opens() {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "id": "x", "kind": "alert", "title": "Corrigindo",
+            "actions": [
+                {"id": "sessao", "label": "Ver sessão", "variant": "primary", "session": "pmedico-ajuda-1234"},
+                {"id": "abrir", "label": "Abrir painel"},
+            ],
+        })).unwrap();
+        assert_eq!(spec.actions[0].session.as_deref(), Some("pmedico-ajuda-1234"));
+        assert_eq!(spec.actions[1].session, None);
+        assert!(serde_json::to_value(&spec.actions[1]).unwrap().get("session").is_none());
     }
 }
