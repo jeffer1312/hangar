@@ -687,7 +687,9 @@ async fn relaunch_registry(fx:&Fixture) -> Arc<RuntimeRegistry> {
     std::fs::create_dir_all(&bin).unwrap();
     let map = [("HOME",fx.home.to_string_lossy().into_owned()),("PATH",bin.to_string_lossy().into_owned())]
         .into_iter().map(|(k,v)|(k.to_owned(),v)).collect();
-    crate::runtime_open::registry_with(|registry|registry.with_codex_environment(AccountEnvironment::from_map(map))).await
+    crate::runtime_open::registry_with(|registry|registry
+        .with_codex_environment(AccountEnvironment::from_map(map))
+        .with_codex_pool_idle_ttl(Duration::from_millis(80))).await
 }
 
 /// Sidecar adotável com o rollout no disco e a conta padrão do ambiente do teste.
@@ -1697,7 +1699,9 @@ async fn sleep_registry(fx:&Fixture) -> Arc<RuntimeRegistry> {
     if !bin.join("codex").exists() { crate::write_executable(&bin.join("codex"),"#!/bin/sh\nexit 1\n"); }
     let map = [("HOME",fx.home.clone()),("PATH",bin),("CLAUDE_CONFIG_DIR",fx.root.join("claude"))]
         .into_iter().map(|(k,v)|(k.to_owned(),v.to_string_lossy().into_owned())).collect();
-    crate::runtime_open::registry_with(|registry|registry.with_codex_environment(AccountEnvironment::from_map(map))).await
+    crate::runtime_open::registry_with(|registry|registry
+        .with_codex_environment(AccountEnvironment::from_map(map))
+        .with_codex_pool_idle_ttl(Duration::from_millis(80))).await
 }
 
 /// tmux falso do adormecer: o da troca, sem cliente olhando, e um `new-session` no papel do lançador: sobe

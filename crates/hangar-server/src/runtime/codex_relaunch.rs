@@ -362,15 +362,30 @@ impl Watcher {
         let Some(meta)=tokio::task::spawn_blocking(move||codex_sidecar::read(&path)).await.map_err(|_|job())?.map_err(|_|job())? else {return Ok(())};
         if terminal::text(&meta,"transfer_id")!=Some(id) {return Err(busy());}
         let key=terminal::text(&meta,"key").ok_or_else(gone)?;
+        let shared_pool = meta.get("headless") == Some(&Value::Bool(true))
+            && meta.get("cano").is_some_and(super::codex_pool::is_shared_cano);
+        let mut had_actor = false;
         // O ator vivo segura a lease da fila; a geração vem da entrada, sem tentar adquiri-la.
         // Após reinício pode haver só o processo: nesse caso não existe ator para fechar.
         if registry.has_entry(Some(key),name).await {
+            had_actor = true;
             let snapshots=registry.list_snapshots_readonly().await;
             let generation=snapshots.get(key).and_then(|s|s["generation"].as_u64()).ok_or_else(gone)?;
-            registry.close(key,generation).await?;
+            if shared_pool {
+                registry.close_with_kill(key,generation).await?;
+            } else {
+                registry.close(key,generation).await?;
+            }
         }
         if meta.get("headless")==Some(&Value::Bool(true)) {
-            if let Some(cano)=meta.get("cano").cloned().and_then(|v|serde_json::from_value::<super::process::Cano>(v).ok()) {
+            if shared_pool {
+                if !had_actor {
+                    let meta_val = Value::Object(meta.clone());
+                    registry.unsubscribe_shared_codex_meta(&meta_val).await?;
+                }
+            } else if let Some(cano_val)=meta.get("cano")
+                && let Some(cano)=serde_json::from_value::<super::process::Cano>(cano_val.clone()).ok()
+            {
                 let lives=births(vec![i64::from(cano.pid)]).await.map_err(|_|job())?;
                 super::process::kill(&cano,key,&codex_sidecar::dir(&self.cfg.home)).await.map_err(|_|job())?;
                 ensure_absent(lives,&[i64::from(cano.pid)]).await.map_err(|_|job())?;
@@ -434,8 +449,8 @@ impl Watcher {
             crate::list::discover_other::sidecars(&dir,"sidecar Codex ilegível ou torto",&mut problems).iter().filter_map(|(_,meta)|{
                 if !meta.get("headless").is_some_and(truthy) {return None;}
                 let (name,key)=(terminal::text(&meta,"name")?.to_owned(),terminal::text(&meta,"key")?.to_owned());
-                let alive=meta.get("cano").and_then(|cano|cano["pid"].as_u64()).and_then(|pid|u32::try_from(pid).ok())
-                    .is_some_and(|pid|super::process::liveness(pid,&key)==super::process::Liveness::Ours);
+                let alive=meta.get("cano").and_then(|cano|cano["pid"].as_u64().and_then(|pid|u32::try_from(pid).ok()).map(|pid|(pid,cano)))
+                    .is_some_and(|(pid,cano)|super::process::liveness(pid,super::codex_pool::cano_liveness_key(cano,&key))==super::process::Liveness::Ours);
                 (alive || super::gateway::pending(&terminal::queue_files(&queue,&key).0)).then_some(name)
             }).collect::<Vec<_>>()
         }).await.unwrap_or_default();
@@ -1010,7 +1025,8 @@ impl Watcher {
             Err(_)=>return Err(refuse("Espere a sessão ficar ociosa antes de abrir o terminal.")),
         };
         let mode = collaboration(&view);
-        let cano = meta.get("cano").and_then(|cano|cano.get("pid")).and_then(Value::as_i64);
+        let shared_pool = meta.get("cano").is_some_and(super::codex_pool::is_shared_cano);
+        let cano = (!shared_pool).then(||meta.get("cano").and_then(|cano|cano.get("pid")).and_then(Value::as_i64)).flatten();
         let roots:Vec<i64> = cano.into_iter().collect();
         let lives = births(roots.clone()).await.map_err(|()|unread())?;
         registry.close_with_kill(&key,generation).await?;
@@ -1048,8 +1064,9 @@ impl Watcher {
         let Err(error) = result else { return result };
         // A subida que falhou pode deixar o cano vivo (o `open` que fecha o ator sem matar): o que ela gravou
         // no sidecar morre aqui, e a saída é conferida antes de qualquer volta subir outro processo ao lado.
-        let cano = self.load(name).await.and_then(|meta|meta.get("cano").cloned())
-            .and_then(|cano|serde_json::from_value::<super::process::Cano>(cano).ok());
+        let cano_val = self.load(name).await.and_then(|meta|meta.get("cano").cloned());
+        let shared_pool = cano_val.as_ref().is_some_and(super::codex_pool::is_shared_cano);
+        let cano = (!shared_pool).then(||cano_val.and_then(|cano|serde_json::from_value::<super::process::Cano>(cano).ok())).flatten();
         let roots:Vec<i64> = cano.iter().map(|cano|i64::from(cano.pid)).collect();
         let Ok(lives) = births(roots.clone()).await else {
             return Err(RuntimeError::new("relaunch_kill_read",&format!("{} Não consegui conferir se o Codex sem terminal desta tentativa saiu; não abri outro processo.",error.message)));

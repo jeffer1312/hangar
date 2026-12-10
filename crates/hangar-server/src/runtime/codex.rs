@@ -1561,10 +1561,25 @@ impl Engine {
     /// Modo para lançar/retomar sem terminal (sempre conhecido ali); desconhecido cai no mais restrito, nunca em Full Access.
     fn launch_mode(&self) -> &str { self.permission_mode.as_deref().unwrap_or("Ask for approval") }
 
+    /// Thread principal e subagentes conhecidos desta sessão para roteamento no pool compartilhado.
+    pub fn known_threads(&self) -> std::collections::HashSet<String> {
+        let mut threads = std::collections::HashSet::new();
+        if !self.thread_id.is_empty() { threads.insert(self.thread_id.clone()); }
+        for id in self.subagents.keys() {
+            if !id.is_empty() { threads.insert(id.clone()); }
+        }
+        threads
+    }
+
+    /// Overrides por thread sem terminal: no pool compartilhado cada sessão leva sua identidade e limite próprio.
+    fn thread_config(&self) -> Option<serde_json::Map<String,Value>> {
+        self.headless.then(||super::codex_launch::thread_config(&self.metadata)).flatten()
+    }
+
     fn bootstrap_start(&self) -> ClientRequest {
         ClientRequest::ThreadStart(wire::ThreadStartParams { cwd:string(&self.metadata["cwd"]),model:self.model.clone(),
             approval_policy:Some(approval(self.launch_mode()).into()),sandbox:Some(sandbox(self.launch_mode()).into()),
-            service_tier:self.service_tier.clone() })
+            service_tier:self.service_tier.clone(),config:self.thread_config() })
     }
 
     fn thread_opened(&mut self,parent:&str,effects:&mut Vec<Effect>) {
@@ -2572,7 +2587,7 @@ impl Engine {
                         let params = if self.fresh_process {
                             wire::ThreadResumeParams { thread_id:self.thread_id.clone(),cwd:string(&self.metadata["cwd"]),
                                 approval_policy:Some(approval(self.launch_mode()).into()),sandbox:Some(sandbox(self.launch_mode()).into()),
-                                service_tier:self.service_tier.clone(),..Default::default() }
+                                service_tier:self.service_tier.clone(),config:self.thread_config(),..Default::default() }
                         } else { wire::ThreadResumeParams { thread_id:self.thread_id.clone(),..Default::default() } };
                         ClientRequest::ThreadResume(self.paged(params))
                     } else { self.bootstrap_start() };
