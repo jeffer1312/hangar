@@ -2731,6 +2731,16 @@ impl RuntimeRegistry {
         Some(handle.view().await.map(|view| (metadata,view)))
     }
 
+    /// Sessão já aberta no runtime fora de `OtherTerminal` (Claude/Codex/Antigravity headless ou terminal próprio):
+    /// evita disparar `ensure_other` (descoberta completa de tmux + processos) a cada `/history` e `/events`.
+    pub async fn has_non_other_entry(&self, name: &str) -> bool {
+        let entries = self.entries.lock().await;
+        let mut matches = entries.values().filter(|entry| entry.name == name);
+        matches.next().is_some_and(|entry| {
+            matches.next().is_none() && !matches!(entry.handle, EntryHandle::OtherTerminal { .. })
+        })
+    }
+
     /// `session_key` é a conversa, como na descoberta: o hub a compara com o `conversation` do vínculo.
     pub async fn claude_info(&self,name:&str)->Option<crate::transcript::InternalInfo> {
         let entries=self.entries.lock().await;

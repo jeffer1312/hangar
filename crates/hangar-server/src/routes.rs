@@ -294,6 +294,7 @@ impl AppState {
             queue_dir: list.env().dirs.as_ref().map(|dirs| dirs.claude.join(".hangar-queue")),
             problem_hold: crate::problem_gate::HOLD,
             shown_problems: list.shown_problems(),
+            hub_idle_ttl: crate::side::HUB_IDLE_TTL,
             diag: crate::diag::DiagClient::new(),
         };
         mods.bind_hubs(side.hubs.downgrade());
@@ -2670,6 +2671,7 @@ mod tests {
             queue_dir: None,
             problem_hold: std::time::Duration::ZERO,
             shown_problems: Default::default(),
+            hub_idle_ttl: std::time::Duration::ZERO,
             diag: crate::diag::DiagClient::new(),
         };
         let jsonl = dir.join("t.jsonl");
