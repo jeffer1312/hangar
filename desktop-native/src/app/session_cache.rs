@@ -120,6 +120,7 @@ pub(super) struct CachedConversation {
     pub plugin_caps: Vec<String>,
     pub viewport_width: f32,
     pub appearance: AppearanceStamp,
+    pub chat_bytes: usize,
     pub approx_bytes: usize,
     pub touched: u64,
 }
@@ -170,14 +171,16 @@ fn approx_json_bytes(value: &Value) -> usize {
 }
 
 impl CachedConversation {
-    pub(super) fn estimate_bytes(
-        chat: &Chat,
+    pub(super) fn estimate_chat_bytes(chat: &Chat) -> usize {
+        chat.events.iter().map(approx_event_bytes).sum()
+    }
+
+    pub(super) fn estimate_aux_bytes(
         prepared: &HashMap<String, Prepared>,
         tables: &HashMap<String, (String, std::rc::Rc<[crate::tables::Table]>)>,
         plugin_band: &Value,
         plugin_panes: &[Value],
     ) -> usize {
-        let events_bytes: usize = chat.events.iter().map(approx_event_bytes).sum();
         let prep_bytes: usize = prepared.values().map(|p| match p {
             Prepared::Message { markdown, .. } => 96 + markdown.len(),
             Prepared::Lines(_) => 16,
@@ -186,8 +189,7 @@ impl CachedConversation {
         let tables_bytes: usize = tables.values().map(|(src, _)| 64 + src.len()).sum();
         let plugin_bytes = approx_json_bytes(plugin_band)
             + plugin_panes.iter().map(approx_json_bytes).sum::<usize>();
-        events_bytes
-            .saturating_add(prep_bytes)
+        prep_bytes
             .saturating_add(tables_bytes)
             .saturating_add(plugin_bytes)
     }
@@ -389,10 +391,13 @@ impl Hangar {
         let mut tree_parts = std::mem::take(&mut self.tree_parts);
         let plugin_band = std::mem::replace(&mut self.plugin_band, Value::Null);
         let plugin_panes = std::mem::take(&mut self.plugin_panes);
-        let mut approx_bytes = match self.cached_bytes.take() {
+        let mut chat_bytes = match self.cached_bytes.take() {
             Some((ver, bytes)) if ver == chat.version() => bytes,
-            _ => CachedConversation::estimate_bytes(&chat, &prepared, &tables, &plugin_band, &plugin_panes),
+            _ => CachedConversation::estimate_chat_bytes(&chat),
         };
+        let mut approx_bytes = chat_bytes.saturating_add(
+            CachedConversation::estimate_aux_bytes(&prepared, &tables, &plugin_band, &plugin_panes),
+        );
         let mut conversation = std::mem::take(&mut self.conversation);
         let mut row_ids = std::mem::take(&mut self.row_ids);
         let mut row_signatures = std::mem::take(&mut self.row_signatures);
@@ -406,6 +411,8 @@ impl Hangar {
         // Conversa gigante acima do teto (ex.: `Ctrl+F` carregando 50k+ eventos): em vez de descartá-la e
         // causar reload frio com tela preta na volta, retém a cauda quente (`HISTORY_PAGE`) e os `TextViewState`.
         if approx_bytes > MAX_BYTES && chat.events.len() > HISTORY_PAGE {
+            // Remove bolhas transitórias antes do corte para que os 400 eventos retidos batam com `tail_etag`.
+            chat.clear_transient();
             chat.trim_to_tail(HISTORY_PAGE);
             conversation = Default::default();
             row_ids.clear();
@@ -421,7 +428,10 @@ impl Hangar {
             history_limit = HISTORY_PAGE;
             has_older = true;
             force_resync = true;
-            approx_bytes = CachedConversation::estimate_bytes(&chat, &prepared, &tables, &plugin_band, &plugin_panes);
+            chat_bytes = CachedConversation::estimate_chat_bytes(&chat);
+            approx_bytes = chat_bytes.saturating_add(
+                CachedConversation::estimate_aux_bytes(&prepared, &tables, &plugin_band, &plugin_panes),
+            );
         }
         let cites = self.cites.take_confirmed();
         let entry = CachedConversation {
@@ -457,6 +467,7 @@ impl Hangar {
             plugin_caps: std::mem::take(&mut self.plugin_caps),
             viewport_width: f32::from(window.viewport_size().width),
             appearance: AppearanceStamp::current(),
+            chat_bytes,
             approx_bytes,
             touched: 0,
         };
@@ -571,6 +582,7 @@ mod tests {
                 column: 100,
                 theme_id: None,
             },
+            chat_bytes: bytes,
             approx_bytes: bytes,
             touched: 0,
         }

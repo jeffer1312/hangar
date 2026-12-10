@@ -349,7 +349,8 @@ fn find_dispatch(path: &Path, at: u64, n: &str) -> Option<String> {
         entry.touched = DISPATCH_TICK.fetch_add(1, Ordering::Relaxed);
         Some(Arc::clone(&entry.scan))
     });
-    if cached.is_none()
+    let needs_extend = cached.as_ref().is_none_or(|existing| existing.to < at);
+    if needs_extend
         && let Some((found, reached_start)) = find_dispatch_local(path, at, n, LOCAL_DISPATCH_WINDOW)
         && (found.is_some() || reached_start)
     {

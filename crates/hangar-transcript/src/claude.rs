@@ -174,6 +174,7 @@ pub(crate) fn silent_line_timestamp(line: &str, notices: bool) -> Option<Option<
         | "derived-from"
         | "data-flow-incomplete" => Some(None),
         // Tipos com `"timestamp"` no prefixo raiz: só lê antes de qualquer objeto/array aninhado.
+        // Quando não encontra no prefixo, retorna `None` para cair no parsing JSON completo.
         "api-request" | "api-request-shape" | "file-history-delta" => {
             let after_type = &rest[end + 1..];
             let prefix_limit = after_type.floor_char_boundary(
@@ -186,7 +187,7 @@ pub(crate) fn silent_line_timestamp(line: &str, notices: bool) -> Option<Option<
                 let candidate = &after[..close];
                 (!candidate.contains('\\')).then_some(candidate)
             });
-            Some(ts)
+            ts.map(Some)
         }
         _ => None,
     }
@@ -237,8 +238,18 @@ pub(crate) struct NoticeFold {
     hooks_known: bool,
     /// Semeadura preguiçosa de `[0, to)`: só varre o arquivo se aparecer um `hook_non_blocking_error` na janela lida.
     pending_seed: Option<(std::path::PathBuf, u64)>,
+    /// Falhas recebidas enquanto a semeadura adiada falhou por I/O transitório; processadas assim que ela concluir.
+    deferred_failures: Vec<DeferredHookFailure>,
     /// Maior tentativa do grupo aberto pela `retryAttempt == 1`.
     retries: Option<u64>,
+}
+
+struct DeferredHookFailure {
+    uid: String,
+    name: String,
+    detail: String,
+    command: Option<String>,
+    at: Option<f64>,
 }
 
 struct HookFails {
@@ -334,6 +345,7 @@ impl NoticeFold {
         self.synced = true;
         self.hooks_known = true;
         self.pending_seed = None;
+        self.deferred_failures.clear();
     }
 
     /// Adia a varredura de `[0, to)` até que a janela realmente encontre um `hook_non_blocking_error`.
@@ -449,6 +461,10 @@ impl NoticeFold {
     /// Executa a semeadura adiada de `[0, to)` quando necessária (ex.: ao encontrar um `hook_non_blocking_error`
     /// ou ao carimbar `(falhou N vezes)` em `assemble_chunks`). Em erro transitório, mantém `pending_seed`.
     pub(crate) fn ensure_hooks_seeded(&mut self) {
+        self.ensure_hooks_seeded_into(None);
+    }
+
+    fn ensure_hooks_seeded_into(&mut self, mut events: Option<&mut Vec<ChatEvent>>) {
         if self.hooks_known {
             return;
         }
@@ -458,6 +474,15 @@ impl NoticeFold {
             if hangar_core::warn_limit::allow(None, "transcript_notice_seed") {
                 tracing::warn!(code = "transcript_notice_seed", path = %path.display(), "notas: falhas de hook anteriores não lidas: {e}");
             }
+            return;
+        }
+        let deferred = std::mem::take(&mut self.deferred_failures);
+        for item in deferred {
+            if let Some(ev) = self.record_hook_failure(&item.uid, item.name, item.detail, item.command.as_deref(), item.at)
+                && let Some(out) = events.as_deref_mut()
+            {
+                out.push(ev);
+            }
         }
     }
 
@@ -466,9 +491,17 @@ impl NoticeFold {
         match obj.get("attachment").and_then(|att| att.get("type")).and_then(Value::as_str) {
             Some("queued_command") if !self.turn_open => self.wake(),
             Some(HOOK_FAILURE) => {
-                self.ensure_hooks_seeded();
+                self.ensure_hooks_seeded_into(Some(events));
                 if self.hooks_known {
                     events.extend(self.hook_failure(obj, uid, at));
+                } else if let Some((att, name, detail)) = hook_fields(obj) {
+                    self.deferred_failures.push(DeferredHookFailure {
+                        uid: uid.to_owned(),
+                        name,
+                        detail,
+                        command: att.get("command").and_then(Value::as_str).map(str::to_owned),
+                        at,
+                    });
                 }
             }
             _ => {}
@@ -478,12 +511,16 @@ impl NoticeFold {
     /// A primeira falha de cada hook no arquivo vira nota; as seguintes só somam nela.
     fn hook_failure(&mut self, obj: &Map<String, Value>, uid: &str, at: Option<f64>) -> Option<ChatEvent> {
         let (att, name, detail) = hook_fields(obj)?;
+        let command = att.get("command").and_then(Value::as_str);
+        self.record_hook_failure(uid, name, detail, command, at)
+    }
+
+    fn record_hook_failure(&mut self, uid: &str, name: String, detail: String, command: Option<&str>, at: Option<f64>) -> Option<ChatEvent> {
         if let Some(fails) = self.hooks.get_mut(&name) {
             fails.count += 1;
             return None;
         }
         let id = format!("hookfail:{uid}");
-        let command = att.get("command").and_then(Value::as_str);
         let event = hook_note(id.clone(), &name, detail.clone(), command, at);
         self.hooks.insert(name, HookFails { id, detail, count: 1 });
         Some(event)
@@ -1226,9 +1263,13 @@ mod tests {
             super::silent_line_timestamp("{\"type\":\"api-request\",\"sessionId\":\"s\",\"timestamp\":\"2026-12-10T00:00:00Z\"}\n", true),
             Some(Some("2026-12-10T00:00:00Z"))
         );
-        // Prefixo longo com UTF-8 multibyte cruzando o byte 384 não pode entrar em pânico.
+        // Prefixo longo com UTF-8 multibyte cruzando o byte 384 não pode entrar em pânico e cai no parsing completo (`None`).
         let utf8_line = format!("{{\"type\":\"file-history-delta\",\"trackingPath\":\"{}\",\"timestamp\":\"2026-12-10T00:00:00Z\"}}\n", "á".repeat(220));
-        assert_eq!(super::silent_line_timestamp(&utf8_line, true), Some(None));
+        assert_eq!(super::silent_line_timestamp(&utf8_line, true), None);
+        assert_eq!(
+            super::silent_line_timestamp("{\"type\":\"api-request\",\"request\":{},\"timestamp\":\"2026-12-10T00:00:02Z\"}\n", true),
+            None
+        );
         assert_eq!(super::silent_line_timestamp("{\"type\":\"api-request-blob\",\"message\":{\"timestamp\":\"2020-01-01\"}}\n", true), Some(None));
         assert_eq!(super::silent_line_timestamp("{\"type\":\"unknown-corrupted\"}\n", true), None);
         assert_eq!(super::silent_line_timestamp("{\"type\":\"user\",\"message\":{}}\n", true), None);

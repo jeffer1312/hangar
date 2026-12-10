@@ -62,6 +62,17 @@ static VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 
 fn next_version() -> u64 { VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
 
+/// Resultado da mesclagem incremental de uma página de `/history`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeResult {
+    /// Nem os eventos nem o estado ao vivo mudaram (zero trabalho de UI).
+    Unchanged,
+    /// Os eventos ficaram intactos, mas a reconciliação limpou prévia ou pensamento encerrado.
+    LiveOnly,
+    /// `self.events` foi alterado (o chamador deve sincronizar as linhas a partir de `take_unsynced()`).
+    Events,
+}
+
 impl Chat {
     fn reindex(&mut self) {
         self.index = self.events.iter().enumerate().map(|(i, e)| (e.id.clone(), i)).collect();
@@ -331,8 +342,8 @@ impl Chat {
     }
 
     /// Mescla uma página de `/history` preservando o prefixo já sincronizado e eventos ao vivo.
-    /// Retorna `true` somente quando `self.events` realmente mudou (evita `sync_rows` e redesenho à toa).
-    pub fn merge_history(&mut self, history: Vec<ChatEvent>) -> bool {
+    /// Distingue alteração em `self.events` de mudança só no estado ao vivo para evitar `sync_rows` à toa.
+    pub fn merge_history(&mut self, history: Vec<ChatEvent>) -> MergeResult {
         // Mantém os eventos ao vivo e as baixas que chegaram enquanto o HTTP estava em voo.
         // Reaplicar o histórico não é evento novo: o que está em voo continua como estava.
         let live = (self.preview.clone(), self.live_thinking.clone(), self.live_tool.clone(),
@@ -342,8 +353,8 @@ impl Chat {
         // O(history.len()) pelo índice já mantido, sem clonar nem varrer os eventos antigos.
         let first = history.iter().filter_map(|e| self.index.get(&e.id).copied()).min();
         let Some(first) = first else {
-            if history.is_empty() && self.events.is_empty() {
-                return false;
+            if history.is_empty() {
+                return if self.reconcile_live() { MergeResult::LiveOnly } else { MergeResult::Unchanged };
             }
             self.unsynced = 0;
             let current = std::mem::take(&mut self.events);
@@ -377,7 +388,7 @@ impl Chat {
             }
             for event in current { self.apply_inner(event, true); }
             self.restore_live(live);
-            return true;
+            return MergeResult::Events;
         };
         // Caminho incremental: preserva `self.events[..first + same]` no lugar sem clonar nem zerar `self.unsynced`.
         let mut cursor = first;
@@ -417,7 +428,7 @@ impl Chat {
         let diff_at = first + same;
         let Some(tail) = diverged else {
             if diff_at == self.events.len() {
-                return false;
+                return if self.reconcile_live() { MergeResult::LiveOnly } else { MergeResult::Unchanged };
             }
             // Apenas reduziu a cauda (caso raro de dedup): trunca só a partir de `diff_at`.
             for removed in self.events.drain(diff_at..) {
@@ -425,7 +436,7 @@ impl Chat {
             }
             self.changed_at(diff_at);
             self.restore_live(live);
-            return true;
+            return MergeResult::Events;
         };
         if diff_at < self.events.len() {
             for removed in self.events.drain(diff_at..) {
@@ -437,7 +448,7 @@ impl Chat {
             self.apply_inner(event, true);
         }
         self.restore_live(live);
-        true
+        MergeResult::Events
     }
 
     /// Retém apenas os últimos `keep` eventos (mais bolhas locais/da fila) para conversas gigantes caberem no cache.
@@ -540,14 +551,28 @@ impl Chat {
         for event in queued { self.apply_inner(event, true); }
     }
 
+    fn reconcile_live(&mut self) -> bool {
+        let mut changed = false;
+        // Pensamento já fechado quando o histórico chega: o registro dele está no histórico.
+        if self.thinking_ended {
+            if !self.live_thinking.is_empty() { changed = true; }
+            self.live_thinking.clear();
+            self.thinking_ended = false;
+        }
+        let had_preview = !self.preview.text.is_empty() || self.preview.vivo;
+        self.drop_recorded_preview();
+        if had_preview && self.preview.text.is_empty() && !self.preview.vivo {
+            changed = true;
+        }
+        changed
+    }
+
     #[allow(clippy::type_complexity)]
     fn restore_live(&mut self, live: (Preview, String, Option<LiveTool>, String, Option<(LiveTool, Option<String>)>, (bool, bool, bool, bool))) {
         let marks;
         (self.preview, self.live_thinking, self.live_tool, self.settled_thinking, self.settled_tool, marks) = live;
         (self.preview_ended, self.preview_seen, self.thinking_ended, self.thinking_seen) = marks;
-        // Pensamento já fechado quando o histórico chega: o registro dele está no histórico.
-        if self.thinking_ended { self.live_thinking.clear(); self.thinking_ended = false; }
-        self.drop_recorded_preview();
+        self.reconcile_live();
     }
 
     // O histórico recarregado pode trazer gravada a resposta que a prévia ainda mostra.
@@ -907,7 +932,11 @@ mod tests {
         assert_eq!(chat.take_unsynced(), 1);
         chat.retire("a");
         assert_eq!(chat.take_unsynced(), 0);
-        chat.merge_history(vec![event("assistant_msg", "b", "b2")]);
+        // Mesclar evento já presente no prefixo sem mudança preserva `unsynced` no fim (no-op incremental).
+        assert_eq!(chat.merge_history(vec![event("assistant_msg", "b", "b2")]), MergeResult::Unchanged);
+        assert_eq!(chat.take_unsynced(), 4);
+        // Mesclar página sem sobreposição com evento novo remarca a partir de 0.
+        assert_eq!(chat.merge_history(vec![event("assistant_msg", "z", "z")]), MergeResult::Events);
         assert_eq!(chat.take_unsynced(), 0);
         chat.invalidate();
         assert_eq!(chat.take_unsynced(), 0);
@@ -1514,7 +1543,12 @@ mod tests {
         // Mesma cauda: no-op sem mexer em `unsynced` nem `version`.
         let ver_before = chat.version();
         let same_tail: Vec<_> = (400..500).map(|i| event("user_msg", &format!("e-{i}"), &format!("msg {i}"))).collect();
-        assert!(!chat.merge_history(same_tail));
+        assert_eq!(chat.merge_history(same_tail), MergeResult::Unchanged);
+        assert_eq!(chat.version(), ver_before);
+        assert_eq!(chat.peek_unsynced(), 500);
+
+        // Página vazia também é no-op sobre os eventos já carregados.
+        assert_eq!(chat.merge_history(Vec::new()), MergeResult::Unchanged);
         assert_eq!(chat.version(), ver_before);
         assert_eq!(chat.peek_unsynced(), 500);
 
@@ -1522,7 +1556,7 @@ mod tests {
         let mut extended: Vec<_> = (400..500).map(|i| event("user_msg", &format!("e-{i}"), &format!("msg {i}"))).collect();
         extended.push(event("assistant_msg", "e-500", "nova 1"));
         extended.push(event("assistant_msg", "e-501", "nova 2"));
-        assert!(chat.merge_history(extended));
+        assert_eq!(chat.merge_history(extended), MergeResult::Events);
         assert_eq!(chat.events.len(), 502);
         assert_eq!(chat.peek_unsynced(), 500);
         assert_eq!(chat.take_unsynced(), 500);
