@@ -151,7 +151,9 @@ impl LocalWhisper {
             audio::normalize(provider, content, name),
             self.ensure_ready(&mut current, provider, &program, &model, state_path, deadline),
         )?;
-        let running = current.as_mut().unwrap();
+        let Some(running) = current.as_mut() else {
+            return Err(AttemptFailure::unavailable("whisper_start_failed", "O processo Whisper não permaneceu disponível."));
+        };
         self.publish(provider, "ready", None);
         let request = ProviderConfig { kind: "openai".into(), model: "local".into(), language: running.key.language.clone(), ..Default::default() };
         cloud::transcribe_to(&self.client, &request, &format!("{}/inference", running.address), content,
@@ -184,7 +186,6 @@ impl LocalWhisper {
                 .env("HANGAR_TRANSCRIPTION_OWNER", &owner);
             drop(listener);
             let process = ManagedChild::spawn(command, "whisper_start_failed", "Não foi possível iniciar o whisper-server. Confira o executável e o modelo.").await?;
-            // Mantido em variável local até `wait_ready`: se `try_join!` cancelar antes, o Drop encerra o filho.
             let mut running = Running { process, key, address: format!("http://127.0.0.1:{port}"), record: None };
             if let Some(path) = record {
                 if let Err(error) = record_process(&path, running.process.child.id().unwrap_or_default(), owner).await {
@@ -196,19 +197,16 @@ impl LocalWhisper {
                 }
                 running.record = Some(path);
             }
-            match wait_ready(&mut running, deadline, &self.client).await {
-                Ok(()) => {
-                    *current = Some(running);
-                    return Ok(());
-                }
+            // Registra em `*current` antes de `wait_ready` para que `shutdown()`/`reconcile()` sempre executem `stop().await`.
+            *current = Some(running);
+            let running = current.as_mut().expect("processo recém-registrado em current");
+            match wait_ready(running, deadline, &self.client).await {
+                Ok(()) => return Ok(()),
                 Err(error) if matches!(error.error.code.as_str(), "whisper_start_failed" | "whisper_port_not_owned") && starts < 2 => {
                     starts += 1;
-                    running.stop().await;
+                    if let Some(mut dead) = current.take() { dead.stop().await; }
                 }
-                Err(error) => {
-                    running.stop().await;
-                    return Err(error);
-                }
+                Err(error) => return Err(error),
             }
         }
     }
@@ -234,21 +232,40 @@ async fn wait_ready(running: &mut Running, deadline: tokio::time::Instant, clien
     }
 }
 
+struct CancelOnDrop(std::sync::Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
 async fn record_process(path: &Path, pid: u32, owner: String) -> Result<(), AttemptFailure> {
     let path = path.to_owned();
-    tokio::task::spawn_blocking(move || {
+    let cancelled = std::sync::Arc::new(AtomicBool::new(false));
+    let guard = CancelOnDrop(cancelled.clone());
+    let result = tokio::task::spawn_blocking(move || {
         let view = SystemProcs::default();
         let parent = std::process::id();
         view.prefetch(&[pid as i64, parent as i64]);
         let record = Record { pid, owner, parent, birth: view.start_time(pid as i64).ok_or(())?,
             parent_birth: view.start_time(parent as i64).ok_or(())? };
+        if cancelled.load(Ordering::SeqCst) { return Err(()); }
         let directory = path.parent().ok_or(())?;
         std::fs::create_dir_all(directory).map_err(|_| ())?;
         let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|_| ())?;
         serde_json::to_writer(&mut file, &record).map_err(|_| ())?;
-        file.persist(path).map_err(|_| ())?;
+        if cancelled.load(Ordering::SeqCst) { return Err(()); }
+        file.persist(&path).map_err(|_| ())?;
+        if cancelled.load(Ordering::SeqCst) {
+            let _ = std::fs::remove_file(&path);
+            return Err(());
+        }
         Ok::<_, ()>(())
-    }).await.ok().and_then(Result::ok).ok_or_else(|| AttemptFailure::unavailable("whisper_identity_failed", "Não foi possível registrar a propriedade do processo Whisper."))
+    }).await;
+    // Só desarma o cancelamento depois de concluído o `spawn_blocking`.
+    std::mem::forget(guard);
+    result.ok().and_then(Result::ok).ok_or_else(|| AttemptFailure::unavailable("whisper_identity_failed", "Não foi possível registrar a propriedade do processo Whisper."))
 }
 
 async fn recover(path: &Path) -> Result<(), AttemptFailure> {

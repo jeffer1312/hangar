@@ -1246,12 +1246,22 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                             (key, entry, resume, result)
                         }
                     };
-                    // Sem servidor tmux no ar, a primeira sessão sobe o servidor antes de paralelizar as demais.
+                    // Sem servidor tmux no ar, restaura em série até que o servidor suba antes de paralelizar as demais.
                     let outcomes = if matches!(current, MuxStart::NoServer) && pending.len() > 1 {
                         let mut items = pending.into_iter();
-                        let first = restore_entry(items.next().unwrap()).await;
-                        let mut all = vec![first];
-                        all.extend(run_bounded_async(items.collect(), RESTORE_CONCURRENCY, restore_entry).await);
+                        let mut all = Vec::new();
+                        while let Some(item) = items.next() {
+                            let outcome = restore_entry(item).await;
+                            let started = outcome.3.is_ok() || server_pid(&program).await.is_some();
+                            all.push(outcome);
+                            if started {
+                                break;
+                            }
+                        }
+                        let rest: Vec<_> = items.collect();
+                        if !rest.is_empty() {
+                            all.extend(run_bounded_async(rest, RESTORE_CONCURRENCY, restore_entry).await);
+                        }
                         all
                     } else {
                         run_bounded_async(pending, RESTORE_CONCURRENCY, restore_entry).await

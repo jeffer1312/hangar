@@ -159,43 +159,40 @@ pub async fn prepare_sessions_with(
         if has_runtime {
             let _ = tokio::task::spawn_blocking(move || crate::runtime::claude_reopen::settle_switches(&env)).await;
         }
-        let clean_prewarm = async {
-            if let Some(store) = prewarm {
-                store.clean_receipts().await;
-            }
-        };
-        let sweep_orphans = async move {
-            // Órfãos do cano têm dono só: com o runtime ligado, o Rust varre uma vez, antes de anunciar o
-            // gateway (o Python só abre sessões depois do anúncio). Só aqui, pelo mesmo motivo do tmux acima.
-            // `CP_RUST_NO_ORPHAN_SWEEP=1`: o teste que sobe este binário de verdade nunca varre processos da máquina.
-            if !has_runtime || !allow_sweep {
-                return;
-            }
-            // A mesma pasta que o lançamento grava em `HANGAR_CANO_OWNER`: no Windows o `HOME` falta ou vem com `/`.
-            // Pasta vazia viraria `.hangar` relativa: as sessões vivas sumiriam do conjunto e o cano delas morreria.
-            if sweep_home.as_os_str().is_empty() {
-                tracing::warn!("pasta da conta vazia: varredura de canos órfãos pulada");
-                return;
-            }
-            let swept = tokio::task::spawn_blocking(move || {
-                let base = sweep_home.join(".hangar");
-                crate::runtime::process::sweep_orphans(
-                    &base.join("claude-headless"),
-                    &base.join("codex-sessions"),
-                    &base.join("antigravity-sessions"),
-                    &sweep_home.to_string_lossy(),
-                )
-            })
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "varredura de canos órfãos falhou");
-                None
-            });
-            if let Some(count) = swept.filter(|count| *count > 0) {
-                tracing::info!(count, "canos de sessão já encerrada finalizados");
-            }
-        };
-        tokio::join!(clean_prewarm, sweep_orphans);
+        // `clean_receipts` encerra processos e limpa rastros de reservas antes de `sweep_orphans` varrer `/proc`,
+        // evitando que o cano morra antes de `remove_traces` encerrar o grupo de processos da reserva.
+        if let Some(store) = prewarm {
+            store.clean_receipts().await;
+        }
+        // Órfãos do cano têm dono só: com o runtime ligado, o Rust varre uma vez, antes de anunciar o
+        // gateway (o Python só abre sessões depois do anúncio). Só aqui, pelo mesmo motivo do tmux acima.
+        // `CP_RUST_NO_ORPHAN_SWEEP=1`: o teste que sobe este binário de verdade nunca varre processos da máquina.
+        if !has_runtime || !allow_sweep {
+            return;
+        }
+        // A mesma pasta que o lançamento grava em `HANGAR_CANO_OWNER`: no Windows o `HOME` falta ou vem com `/`.
+        // Pasta vazia viraria `.hangar` relativa: as sessões vivas sumiriam do conjunto e o cano delas morreria.
+        if sweep_home.as_os_str().is_empty() {
+            tracing::warn!("pasta da conta vazia: varredura de canos órfãos pulada");
+            return;
+        }
+        let swept = tokio::task::spawn_blocking(move || {
+            let base = sweep_home.join(".hangar");
+            crate::runtime::process::sweep_orphans(
+                &base.join("claude-headless"),
+                &base.join("codex-sessions"),
+                &base.join("antigravity-sessions"),
+                &sweep_home.to_string_lossy(),
+            )
+        })
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "varredura de canos órfãos falhou");
+            None
+        });
+        if let Some(count) = swept.filter(|count| *count > 0) {
+            tracing::info!(count, "canos de sessão já encerrada finalizados");
+        }
     };
 
     tokio::join!(record_arrived, sessions_and_prewarm);

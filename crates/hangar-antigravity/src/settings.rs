@@ -10,6 +10,7 @@ use crate::hooks::Error;
 
 const TRUSTED: &str = "trustedWorkspaces";
 const STATUS_LINE: &str = "statusLine";
+static SETTINGS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// O que coube ao `statusLine` da conta.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub const HANGAR_RULES: [&str; 9] = [
 
 /// `true` quando gravou. Arquivo ilegível não é regravado.
 pub fn trust_workspace(path: &Path, cwd: &Path) -> Result<bool, Error> {
+    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut doc = read(path)?;
     let wanted = Value::String(cwd.to_string_lossy().into_owned());
     let list = doc.entry(TRUSTED).or_insert_with(|| Value::Array(Vec::new()));
@@ -49,6 +51,7 @@ pub fn trust_workspace(path: &Path, cwd: &Path) -> Result<bool, Error> {
 
 /// Acrescenta em `permissions.allow` as regras que faltam; as da pessoa ficam. `true` quando gravou.
 pub fn allow(path: &Path, rules: &[&str]) -> Result<bool, Error> {
+    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut doc = read(path)?;
     let Value::Object(permissions) = doc.entry("permissions").or_insert_with(|| Value::Object(Map::new())) else {
         return Err(Error::Unreadable("permissions não é um objeto".into()));
@@ -66,6 +69,7 @@ pub fn allow(path: &Path, rules: &[&str]) -> Result<bool, Error> {
 /// Põe `command` no `statusLine` vazio ou já do Hangar (`ours` reconhece o comando antigo, de outra versão).
 /// `stack_with_default` mantém a barra padrão do `agy`, de onde o pane lê modo e modelo.
 pub fn status_line(path: &Path, command: &str, ours: impl Fn(&str) -> bool) -> Result<StatusLine, Error> {
+    let _guard = SETTINGS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut doc = read(path)?;
     let mut line = match doc.get(STATUS_LINE) {
         None => Map::new(),
