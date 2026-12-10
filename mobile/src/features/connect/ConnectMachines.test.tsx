@@ -32,6 +32,7 @@ import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectMachines } from './ConnectMachines';
 import { useAnchors } from '../tour/anchors';
+import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -53,6 +54,8 @@ let devicesFail = false;
 const ACCOUNT_PASSWORD = 'senha-da-conta';
 let deletedWith: string | null = null;
 let deleteSessionDead = false;
+// Segura a resposta do DELETE até o teste soltar: abre a janela de trocar de conta no meio.
+let deleteGate: Promise<void> | null = null;
 // Relógio fixo: a linha calcula "pediu há" a partir dele; o pedido chegou dois minutos antes.
 const CREATED_AT = 1_794_000_000;
 const NOW = new Date((CREATED_AT + 120) * 1000);
@@ -87,6 +90,7 @@ beforeEach(async () => {
   devicesFail = false;
   deletedWith = null;
   deleteSessionDead = false;
+  deleteGate = null;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
     if (url.origin !== CONNECT_SERVICE_URL) return json({});
@@ -113,6 +117,7 @@ beforeEach(async () => {
     }
     if (url.pathname === '/v1/accounts' && init?.method === 'DELETE') {
       const { password } = JSON.parse(String(init.body));
+      if (deleteGate) await deleteGate;
       if (deleteSessionDead) return json({ error: 'não autorizado', reason: null }, 401);
       if (password !== ACCOUNT_PASSWORD) return json({ error: 'senha incorreta', reason: 'wrong_password' }, 401);
       deletedWith = password;
@@ -459,6 +464,7 @@ describe('excluir conta', () => {
   const confirmButton = () => button(m.connect_delete_account_confirm());
 
   it('pede a senha, exclui a conta no serviço e sai dela com o aviso', async () => {
+    const success = vi.spyOn(haptic, 'success');
     await open();
     expect(el.textContent).toContain(m.connect_delete_account_body({ name: 'acme' }));
     const before = confirmButton()!;
@@ -469,6 +475,8 @@ describe('excluir conta', () => {
     expect(deletedWith).toBe(ACCOUNT_PASSWORD);
     expect(useConnect.getState().notice).toBe(m.connect_account_deleted());
     expect(mocks.vault.has('cp_connect_account_v1')).toBe(false);
+    expect(success).toHaveBeenCalled();
+    success.mockRestore();
   });
 
   it('senha errada mantém a conta e a folha aberta com o erro', async () => {
@@ -482,6 +490,7 @@ describe('excluir conta', () => {
   });
 
   it('sessão já vencida no serviço sai da conta com o aviso de sessão encerrada, sem dizer senha errada', async () => {
+    const success = vi.spyOn(haptic, 'success');
     await open();
     deleteSessionDead = true;
     await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
@@ -489,5 +498,25 @@ describe('excluir conta', () => {
     await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
     expect(useConnect.getState().notice).toBe(m.connect_session_ended());
     expect(deletedWith).toBeNull();
+    expect(success).not.toHaveBeenCalled();
+    success.mockRestore();
+  });
+
+  it.each([['excluída', false], ['com a sessão vencida', true]])('conta trocada enquanto a exclusão de outra corria fica aberta (%s)', async (_, dead) => {
+    await open();
+    deleteSessionDead = dead;
+    let release = () => {};
+    deleteGate = new Promise<void>((resolve) => { release = resolve; });
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(serviceCalls().some((call) => call.method === 'DELETE' && call.url.pathname === '/v1/accounts')).toBe(true));
+    const other = { name: 'beta', token: 'beta-token', serviceUrl: CONNECT_SERVICE_URL };
+    mocks.vault.set('cp_connect_account_v1', JSON.stringify(other));
+    useConnect.setState({ account: other });
+    release();
+    await vi.waitFor(() => expect(useConnect.getState().account).toEqual(other));
+    await act(async () => { await Promise.resolve(); });
+    expect(useConnect.getState().account).toEqual(other);
+    expect(mocks.vault.get('cp_connect_account_v1')).toBe(JSON.stringify(other));
   });
 });

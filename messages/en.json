@@ -8245,6 +8245,8 @@
   "mobile_tour_tip_connect_email_title": "Recovery email",
   "mobile_tour_tip_connect_phones_title": "Who can access it",
   "mobile_tour_tip_connect_phones_body": "Each phone shows its city, when it was last used and when it was approved. Don't recognize one? Tap it to remove its access.",
+  "mobile_tour_tip_connect_delete_account_title": "Delete the account",
+  "mobile_tour_tip_connect_delete_account_body": "Done with Hangar Connect? Delete the account here with its password: phones lose access and your conversations stay on your computers.",
   "mobile_tour_tip_connect_email_body": "Add an email to your account: if you forget the password, a code sent there lets you set a new one.",
   "mobile_tour_tips_desc": "Balloons that point at a feature once, when it shows up on screen.",
   "mobile_tour_sessions_title": "Your sessions",

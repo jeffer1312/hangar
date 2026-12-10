@@ -414,7 +414,9 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
       <MachineRow title={m.connect_password_title()} disabled={action.busy} onPress={() => setChanging(true)} />
       <MachineRow title={m.connect_sign_out()} action disabled={action.busy} onPress={() => { void action.run(() => useConnect.getState().signOut(), () => {}); }} />
       <MachineRow title={m.connect_end_sessions()} danger action disabled={action.busy} onPress={endSessions} />
-      <MachineRow title={m.connect_delete_account()} danger action disabled={action.busy} onPress={() => setDeleting(true)} />
+      <TourAnchor id="connect-delete-account">
+        <MachineRow title={m.connect_delete_account()} danger action disabled={action.busy} onPress={() => setDeleting(true)} />
+      </TourAnchor>
     </MachineGroup>
     <MachineHelp>{m.connect_sign_out_help()}</MachineHelp>
     <Notice text={emailError} error />
@@ -433,9 +435,10 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
     if (!ready) return;
     // Deu certo, a conta some e a tela volta para a entrada: a folha fecha junto.
     void action.run(async () => {
-      try { await useConnect.getState().deleteAccount(password); }
+      let result;
+      try { result = await useConnect.getState().deleteAccount(password); }
       catch (error) { haptic.error(); throw error; }
-      haptic.success();
+      if (result === 'deleted') haptic.success();
     }, () => {});
   };
   return <MachineSheet title={m.connect_delete_account()} onClose={onClose}>

@@ -1,7 +1,6 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon, type IconName } from '../../ui/Icon';
-import { INK } from '../../theme/scale';
 import { useSettingsColors, withAlpha } from './colors';
 
 export interface PageAction {
@@ -34,7 +33,7 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
 export function Pill({ label, icon, onPress, disabled = false, danger = false }: PageAction) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const tone = danger ? INK.onAccent : c.text;
+  const tone = danger ? theme.ink.onAccent : c.text;
   return (
     <Pressable
       onPress={onPress}
