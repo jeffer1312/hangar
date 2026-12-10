@@ -32,8 +32,8 @@ export function ComposerDock({ style, ...props }: ViewProps) {
   return <View {...props} testID="chat-dock" style={[style, { maxHeight: Math.max(96, (availableHeight ?? height) - 96), flexShrink: 1 }]} />;
 }
 
-// Uma linha de toque: o trecho com conteúdo nunca encolhe a zero, senão some e deixa de rolar.
-const SECTION_MIN_HEIGHT = 48;
+// Cabe um anexo inteiro: o trecho com conteúdo nunca encolhe abaixo disso; quem cede é o campo, que rola por dentro.
+const SECTION_MIN_HEIGHT = 96;
 
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
 // `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
