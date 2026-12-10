@@ -3257,7 +3257,7 @@ impl Hangar {
                                     && !events.is_empty()
                                     && !self.chat.overlaps_history(&events)
                                 {
-                                    if self.revalidate_after_online {
+                                    if self.revalidate_after_online && self.chat_online {
                                         // Página lida antes de o hub assinar não prova que o que o stream entregou é velho:
                                         // fica de fora, e a releitura depois do `CaughtUp` (sem ETag) traz a janela certa.
                                         self.etag = None;
