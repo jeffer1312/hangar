@@ -24,7 +24,18 @@ const REPLY_QUIET_LIMIT:f64 = 120.0;
 const COMMAND_HOLD_LIMIT:f64 = 30.0 * 60.0;
 
 #[derive(Clone,Debug,PartialEq)]
-enum Call { Initialize, Authenticate, Open { resumed:bool }, BootMode, BootModel(String), Prompt, SetModel(String), SetMode(PermissionMode) }
+enum Call { Initialize, Authenticate, Open { resumed:bool }, BootMode, BootModel(String), ClearOpen, ClearMode, ClearModel(String), Prompt, SetModel(String), SetMode(PermissionMode) }
+
+struct ClearState {
+    operation_id:String,
+    previous_conversation:String,
+    wanted_permission:PermissionMode,
+    wanted_model:Option<String>,
+    opened:bool,
+    mode_tried:bool,
+    model_tried:bool,
+    replied:bool,
+}
 
 struct Rpc { operation_id:Option<String>, parent:Option<String>, call:Call, deadline:Option<f64>, timed_out:bool }
 
@@ -118,6 +129,9 @@ pub struct Engine {
     initialized:bool,
     ready:bool,
     booting:Option<String>,
+    clearing:Option<ClearState>,
+    /// Conversas encerradas por `/clear` nesta vida do processo: notificações atrasadas delas são ignoradas.
+    closed_conversations:BTreeSet<String>,
     in_progress:bool,
     turn_id:Option<String>,
     conversation:String,
@@ -184,7 +198,7 @@ impl Engine {
     fn new(metadata:Value,generation:u64,clock:ClockSample,permission_mode:PermissionMode) -> Self {
         let conversation = metadata["conversation_id"].as_str().filter(|id|hangar_antigravity::paths::valid_conversation_id(id)).unwrap_or("").to_owned();
         Self { interactions:None,generation,clock,counter:metadata["runtime_counter"].as_u64().unwrap_or(0),
-            alive:true,initialized:metadata["initialized"] == true,ready:metadata["ready"] == true,booting:None,in_progress:false,turn_id:None,
+            alive:true,initialized:metadata["initialized"] == true,ready:metadata["ready"] == true,booting:None,clearing:None,closed_conversations:BTreeSet::new(),in_progress:false,turn_id:None,
             cwd:metadata["cwd"].as_str().unwrap_or("").into(),brain_dir:text(&metadata["brain_dir"]),
             model:text(&metadata["current_model"]),wanted_model:text(&metadata["model"]),mode:text(&metadata["mode"]),permission_mode,
             models:Vec::new(),modes:Vec::new(),tier:None,token_usage:Value::Null,
@@ -211,11 +225,11 @@ impl Engine {
 
     /// Um prompt por vez: o agy trata o segundo como orientação do turno, e a fila só manda turno novo.
     pub(super) fn deliverable(&self) -> bool {
-        self.alive && self.ready && self.booting.is_none() && !self.in_progress && !self.prompt_open() && self.server_requests.is_empty()
+        self.alive && self.ready && self.booting.is_none() && self.clearing.is_none() && !self.in_progress && !self.prompt_open() && self.server_requests.is_empty()
     }
 
     pub fn park_idle(&self,now:f64) -> Option<f64> {
-        let open = !self.alive || self.in_progress || self.held || self.booting.is_some() || !self.server_requests.is_empty()
+        let open = !self.alive || self.in_progress || self.held || self.booting.is_some() || self.clearing.is_some() || !self.server_requests.is_empty()
             || self.rpc.values().any(|rpc|!rpc.timed_out);
         (!open).then(||now - self.last_event)
     }
@@ -517,12 +531,140 @@ impl Engine {
         }
     }
 
+    fn clear_parent(&self) -> Option<&str> { self.clearing.as_ref().map(|c| c.operation_id.as_str()) }
+
+    /// Aplica os campos comuns de `session/new` ou `session/resume` na abertura ou no `/clear`.
+    fn apply_session_caps(&mut self,result:&Value) {
+        let models:Vec<acp::Choice> = result["models"]["availableModels"].as_array().into_iter().flatten()
+            .filter_map(|c|Some(acp::Choice { id:c["modelId"].as_str()?.into(),name:c["name"].as_str().unwrap_or_default().into() })).collect();
+        let modes:Vec<acp::Choice> = result["modes"]["availableModes"].as_array().into_iter().flatten()
+            .filter_map(|c|Some(acp::Choice { id:c["id"].as_str()?.into(),name:c["name"].as_str().unwrap_or_default().into() })).collect();
+        if !models.is_empty() { self.models = models; }
+        if !modes.is_empty() { self.modes = modes; }
+        if let Some(model) = text(&result["models"]["currentModelId"]) { self.model = Some(model); }
+        if let Some(mode) = text(&result["modes"]["currentModeId"]) { self.mode = Some(mode); }
+    }
+
+    /// Reaplica modo e modelo na conversa aberta pelo `/clear` e libera o envio ao terminar.
+    fn clear_next(&mut self,effects:&mut Vec<Effect>) {
+        let Some((parent,wanted_permission,mode_tried,model_tried,wanted_model)) = self.clearing.as_ref().map(|c| (
+            c.operation_id.clone(),c.wanted_permission,c.mode_tried,c.model_tried,c.wanted_model.clone(),
+        )) else { return };
+        let wanted_mode = super::antigravity_launch::acp_mode(wanted_permission);
+        let needs_mode = !mode_tried
+            && wanted_mode.is_some_and(|m| self.mode.as_deref() != Some(m) && (self.modes.is_empty() || self.modes.iter().any(|c| c.id == m)));
+        if needs_mode && let Some(mode) = wanted_mode {
+            if let Some(c) = self.clearing.as_mut() { c.mode_tried = true; }
+            let params = json!({"sessionId":self.conversation,"modeId":mode});
+            self.send(Some(format!("{parent}:mode")),Some(parent),Call::ClearMode,"session/set_mode",params,effects);
+            return;
+        }
+        if wanted_permission == PermissionMode::Plan && self.mode.as_deref() != Some("plan") {
+            return self.fail_clear_plan("o Antigravity não ofereceu o modo Plan na conversa nova".into(),effects);
+        }
+        let next_model = (!model_tried).then_some(wanted_model).flatten()
+            .filter(|m| self.model.as_deref() != Some(m.as_str()) && (self.models.is_empty() || self.models.iter().any(|c| c.id == *m)));
+        if let Some(model) = next_model {
+            if let Some(c) = self.clearing.as_mut() { c.model_tried = true; }
+            let params = json!({"sessionId":self.conversation,"modelId":model});
+            self.send(Some(format!("{parent}:model")),Some(parent),Call::ClearModel(model),"session/set_model",params,effects);
+            return;
+        }
+        let state = self.clearing.take();
+        self.permission_mode = wanted_permission;
+        self.ready = true;
+        self.clear_problem_codes();
+        if state.is_some_and(|c| !c.replied) {
+            effects.push(Effect::Reply { operation_id:parent,disposition:Disposition::Accepted,payload:json!({"conversation_id":self.conversation}) });
+        }
+        effects.push(Effect::WakeQueue);
+        effects.push(Effect::StateChanged);
+    }
+
+    /// Falha ao abrir a conversa nova no `/clear`: a conversa anterior permanece intacta e pronta.
+    fn fail_clear_open(&mut self,detail:String,effects:&mut Vec<Effect>) {
+        let state = self.clearing.take();
+        self.ready = true;
+        if let Some(state) = state && !state.replied {
+            effects.push(Effect::Reply { operation_id:state.operation_id,disposition:Disposition::Rejected,payload:json!({"error":detail}) });
+        }
+        effects.push(Effect::WakeQueue);
+        effects.push(Effect::StateChanged);
+    }
+
+    /// Trava o envio quando `plan` não pôde ser confirmado na conversa nova, mantendo o sidecar no modo real.
+    fn lock_clear_plan(&mut self,effects:&mut Vec<Effect>) {
+        self.ready = false;
+        let actual = self.mode.as_deref().and_then(super::antigravity_launch::from_acp_mode).unwrap_or(PermissionMode::Manual);
+        self.permission_mode = actual;
+        self.policy("session.patch_meta",json!({"permission_mode":actual.name()}),effects);
+        self.put_problem("antigravity_clear_settings_failed",
+            Some("A conversa nova abriu, mas não consegui restaurar o modo Plan. Recarregue e confira o modo antes de enviar.".into()));
+    }
+
+    /// Falha ao restaurar o modo `plan` na conversa nova: não libera o envio silenciosamente em outro modo.
+    fn fail_clear_plan(&mut self,detail:String,effects:&mut Vec<Effect>) {
+        let state = self.clearing.take();
+        self.lock_clear_plan(effects);
+        if let Some(state) = state && !state.replied {
+            effects.push(Effect::Reply { operation_id:state.operation_id,disposition:Disposition::Rejected,payload:json!({"error":detail}) });
+        }
+        effects.push(Effect::StateChanged);
+    }
+
+    fn clear_opened(&mut self,result:&Value,effects:&mut Vec<Effect>) {
+        let Some(new_id) = text(&result["sessionId"]) else {
+            return self.fail_clear_open("o agy não devolveu a conversa nova".into(),effects);
+        };
+        if !hangar_antigravity::paths::valid_conversation_id(&new_id) {
+            return self.fail_clear_open(format!("o agy devolveu uma conversa fora do formato: {new_id}"),effects);
+        }
+        let old_id = self.clearing.as_ref().map(|c| c.previous_conversation.clone()).unwrap_or_default();
+        if let Some(state) = self.clearing.as_mut() { state.opened = true; }
+        // Cancela pedidos de permissão/pergunta que chegaram da conversa antiga enquanto `session/new` estava em voo.
+        for (id,_) in std::mem::take(&mut self.server_requests) {
+            self.request_epochs.remove(&id); self.answering.remove(&id);
+            effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),operation_id:None });
+        }
+        if !old_id.is_empty() && old_id != new_id {
+            self.closed_conversations.insert(old_id.clone());
+            self.counter += 1;
+            let close_id = format!("agy:{}:{}",self.generation,self.counter);
+            effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":close_id,"method":"session/close","params":{"sessionId":old_id}}),operation_id:None });
+        }
+        self.conversation = new_id;
+        self.token_usage = Value::Null;
+        self.turn_failure = None;
+        self.turn_output = false;
+        self.resumed = false;
+        self.stopping = false;
+        self.open_tools.clear();
+        self.held = false;
+        self.reply_open = false;
+        self.settle_at = None;
+        self.clear_live(effects);
+        if self.state.problema.as_deref() == Some("headless_turno_erro") {
+            self.state.problema = None;
+            self.state.problema_detalhe = None;
+        }
+        // Zera antes de ler a resposta do `session/new` para não herdar modo/modelo da conversa antiga quando omitidos.
+        self.mode = None;
+        self.model = None;
+        self.apply_session_caps(result);
+        if let Err(error) = self.bind_interactions() { tracing::warn!(session=%self.state.session,code=%error.code,"antigravity: cartões sem vínculo"); }
+        self.policy("session.patch_meta",json!({"conversation_id":self.conversation}),effects);
+        self.clear_next(effects);
+    }
+
     pub fn command(&mut self,command:RuntimeCommand,clock:ClockSample) -> Result<Vec<Effect>,RuntimeError> {
         self.clock = clock;
         let mut effects = Vec::new();
         let RuntimeCommand { operation_id,kind,payload } = command;
         let reply = |disposition,payload| Effect::Reply { operation_id:operation_id.clone(),disposition,payload };
         type K = OperationKind;
+        if self.clearing.is_some() && matches!(kind,K::Clear | K::SetModel | K::SetPermissionMode | K::Compact) {
+            return Err(error("antigravity_clear_busy","Espere o /clear terminar antes de mudar a configuração da conversa."));
+        }
         match kind {
             K::Input | K::Steer => {
                 let steer = kind == K::Steer;
@@ -641,6 +783,26 @@ impl Engine {
                 if !self.commands.iter().any(|c|c == "compact") { return Err(unsupported()); }
                 return self.command(RuntimeCommand { operation_id:operation_id.clone(),kind:K::Input,payload:json!({"text":"/compact"}) },clock);
             }
+            K::Clear => {
+                if !self.alive { return Err(error("antigravity_not_ready","o Antigravity sem terminal não está disponível")); }
+                if !self.deliverable() || self.held {
+                    return Err(error("antigravity_clear_busy","Espere o Antigravity terminar e responda às perguntas antes de limpar a conversa."));
+                }
+                let wanted_model = self.wanted_model.clone().or_else(|| self.model.clone());
+                self.clearing = Some(ClearState {
+                    operation_id:operation_id.clone(),
+                    previous_conversation:self.conversation.clone(),
+                    wanted_permission:self.permission_mode,
+                    wanted_model,
+                    opened:false,
+                    mode_tried:false,
+                    model_tried:false,
+                    replied:false,
+                });
+                self.ready = false;
+                self.send(Some(format!("{operation_id}:clear")),Some(operation_id),Call::ClearOpen,"session/new",json!({"cwd":self.cwd,"mcpServers":[]}),&mut effects);
+                effects.push(Effect::StateChanged);
+            }
             K::ListModels => effects.push(reply(Disposition::Accepted,json!({"models":self.models.iter().map(|m|json!({"id":m.id,"name":m.name})).collect::<Vec<_>>(),
                 "current":self.model}))),
             K::ReadSettings => effects.push(reply(Disposition::Accepted,json!({"model":self.model,"mode":self.mode,"permission_mode":self.permission_mode.name()}))),
@@ -658,6 +820,9 @@ impl Engine {
                     // A ferramenta que segue depois do fim do prompt (`held`) é trabalho em curso, como a tela mostra.
                     super::actor::report_crash("headless_caiu",&self.state.session,&line,self.in_progress || self.held);
                     self.alive = false; self.in_progress = false; self.ready = false; self.initialized = false; self.turn_id = None;
+                    if let Some(state) = self.clearing.take() && !state.replied {
+                        effects.push(Effect::Reply { operation_id:state.operation_id,disposition:Disposition::Unknown,payload:json!({"error":"o Antigravity encerrou durante o /clear"}) });
+                    }
                     self.open_tools.clear(); self.active_prompt_op = None; self.held = false; self.reply_open = false; self.settle_at = None;
                     self.clear_live(&mut effects);
                     self.state.problema = Some("headless_caiu".into());
@@ -692,6 +857,11 @@ impl Engine {
             let (op,parent) = (rpc.operation_id.clone(),rpc.parent.clone());
             if parent.is_some() && parent == self.booting {
                 self.boot_failed("antigravity_conversa_nao_abriu","o agy não respondeu a abertura da conversa".into(),effects);
+            } else if parent.is_some() && parent.as_deref() == self.clear_parent() {
+                if let Some(state) = self.clearing.as_mut() && !state.replied {
+                    state.replied = true;
+                    effects.push(Effect::Reply { operation_id:state.operation_id.clone(),disposition:Disposition::Unknown,payload:json!({"error":"o Antigravity não respondeu ao /clear"}) });
+                }
             } else if let Some(op) = op {
                 effects.push(Effect::Reply { operation_id:op,disposition:Disposition::Unknown,payload:json!({"error":"o Antigravity não respondeu"}) });
             }
@@ -735,6 +905,18 @@ impl Engine {
     /// Notificação ou pedido do agente, lido pelo decodificador do crate.
     fn agent_line(&mut self,line:&Value,effects:&mut Vec<Effect>) {
         self.last_event = self.clock.monotonic_s;
+        if let Some(sid) = line["params"]["sessionId"].as_str() && self.closed_conversations.contains(sid) {
+            // Pedido atrasado com `id` precisa de resposta para sair da fila `pending` do cano.
+            if let Some(id) = line.get("id").filter(|id| !id.is_null()) {
+                let frame = if line["method"] == "session/request_permission" {
+                    json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
+                } else {
+                    json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"session closed"}})
+                };
+                effects.push(Effect::Write { frame,operation_id:None });
+            }
+            return;
+        }
         let now = self.clock.monotonic_s;
         let raw = line.to_string();
         for out in self.decoder.feed(&raw) {
@@ -805,6 +987,7 @@ impl Engine {
                         self.arm_settle(now);
                     },
                     acp::Event::ModeChanged(mode) => {
+                        if self.clearing.is_some() { continue; }
                         // O agy sai do plano sozinho: a pílula e o sidecar seguem o modo dele (o bypass é flag e fica).
                         if let Some(wanted) = super::antigravity_launch::from_acp_mode(&mode)
                             && wanted != self.permission_mode && self.permission_mode != PermissionMode::BypassPermissions {
@@ -814,7 +997,11 @@ impl Engine {
                         self.mode = Some(mode);
                         effects.push(Effect::StateChanged);
                     }
-                    acp::Event::ModelChanged(model) => { self.model = Some(model); effects.push(Effect::StateChanged); }
+                    acp::Event::ModelChanged(model) => {
+                        if self.clearing.is_some() { continue; }
+                        self.model = Some(model);
+                        effects.push(Effect::StateChanged);
+                    }
                     acp::Event::Commands(commands) => self.commands = commands,
                     acp::Event::ContextUsage { used,size } => {
                         self.token_usage = json!({"used":used,"size":size});
@@ -842,10 +1029,12 @@ impl Engine {
         let failure = line.get("error").filter(|e|!e.is_null()).map(|e|e["message"].as_str().unwrap_or("o Antigravity recusou").to_owned());
         let result = &line["result"];
         let booting = rpc.parent.is_some() && rpc.parent == self.booting;
+        let clearing = rpc.parent.is_some() && rpc.parent.as_deref() == self.clear_parent();
         match rpc.call {
             Call::Prompt => self.turn_ended(line,effects),
-            _ if rpc.timed_out && !booting => {}
+            _ if rpc.timed_out && !booting && !clearing => {}
             Call::Initialize | Call::Authenticate | Call::Open { .. } if !booting => {}
+            Call::ClearOpen | Call::ClearMode | Call::ClearModel(_) if !clearing => {}
             Call::Initialize => match failure {
                 Some(detail) => self.boot_failed("antigravity_conversa_nao_abriu",detail,effects),
                 None => {
@@ -887,6 +1076,26 @@ impl Engine {
                 }
                 self.boot_next(effects);
             }
+            Call::ClearOpen => match failure {
+                Some(detail) => self.fail_clear_open(detail,effects),
+                None => self.clear_opened(result,effects),
+            },
+            Call::ClearMode => {
+                let wanted_permission = self.clearing.as_ref().map_or(self.permission_mode,|c| c.wanted_permission);
+                match failure {
+                    Some(detail) if wanted_permission == PermissionMode::Plan => { self.fail_clear_plan(detail,effects); return; }
+                    Some(detail) => self.note(format!("O Antigravity não aceitou o modo de permissão pedido: {detail}"),effects),
+                    None => self.mode = super::antigravity_launch::acp_mode(wanted_permission).map(str::to_owned),
+                }
+                self.clear_next(effects);
+            }
+            Call::ClearModel(model) => {
+                match failure {
+                    Some(detail) => self.note(format!("O Antigravity não aceitou o modelo pedido: {detail}"),effects),
+                    None => self.model = Some(model),
+                }
+                self.clear_next(effects);
+            }
             Call::SetModel(model) => {
                 let Some(op) = rpc.operation_id else { return };
                 match failure {
@@ -922,14 +1131,7 @@ impl Engine {
             }
             self.conversation = id;
         }
-        let models:Vec<acp::Choice> = result["models"]["availableModels"].as_array().into_iter().flatten()
-            .filter_map(|c|Some(acp::Choice { id:c["modelId"].as_str()?.into(),name:c["name"].as_str().unwrap_or_default().into() })).collect();
-        let modes:Vec<acp::Choice> = result["modes"]["availableModes"].as_array().into_iter().flatten()
-            .filter_map(|c|Some(acp::Choice { id:c["id"].as_str()?.into(),name:c["name"].as_str().unwrap_or_default().into() })).collect();
-        if !models.is_empty() { self.models = models; }
-        if !modes.is_empty() { self.modes = modes; }
-        if let Some(model) = text(&result["models"]["currentModelId"]) { self.model = Some(model); }
-        if let Some(mode) = text(&result["modes"]["currentModeId"]) { self.mode = Some(mode); }
+        self.apply_session_caps(result);
         if let Err(error) = self.bind_interactions() { tracing::warn!(session=%self.state.session,code=%error.code,"antigravity: cartões sem vínculo"); }
         self.policy("session.patch_meta",json!({"conversation_id":self.conversation}),effects);
         self.boot_next(effects);
@@ -1001,8 +1203,24 @@ impl Engine {
                 if outcome != WriteOutcome::NotWritten { return; }
                 self.finalize(operation_id,true);
                 let rpc = request_id.and_then(|id|self.rpc.remove(&id));
-                if let Some(rpc) = rpc && rpc.parent.is_some() && rpc.parent == self.booting {
+                if let Some(ref rpc) = rpc && rpc.parent.is_some() && rpc.parent == self.booting {
                     self.boot_failed("antigravity_conversa_nao_abriu","o pedido de abertura não foi escrito".into(),effects);
+                } else if let Some(rpc) = rpc && rpc.parent.is_some() && rpc.parent.as_deref() == self.clear_parent() {
+                    let wanted_permission = self.clearing.as_ref().map_or(self.permission_mode,|c| c.wanted_permission);
+                    match rpc.call {
+                        Call::ClearOpen => self.fail_clear_open("o pedido de /clear não foi escrito".into(),effects),
+                        Call::ClearMode if wanted_permission == PermissionMode::Plan =>
+                            self.fail_clear_plan("o modo Plan não pôde ser escrito após o /clear".into(),effects),
+                        Call::ClearMode => {
+                            self.note("O Antigravity não recebeu o modo de permissão após o /clear.".into(),effects);
+                            self.clear_next(effects);
+                        }
+                        Call::ClearModel(_) => {
+                            self.note("O Antigravity não recebeu o modelo após o /clear.".into(),effects);
+                            self.clear_next(effects);
+                        }
+                        _ => effects.push(reply(Disposition::Rejected,json!({"write_outcome":outcome}))),
+                    }
                 } else {
                     effects.push(reply(Disposition::Rejected,json!({"write_outcome":outcome})));
                 }
@@ -1063,10 +1281,17 @@ impl Engine {
         let opened = snapshot.init.as_deref().and_then(|raw|serde_json::from_str::<Value>(raw).ok());
         match opened.as_ref().and_then(|init|text(&init["result"]["sessionId"])) {
             Some(id) if self.conversation.is_empty() && hangar_antigravity::paths::valid_conversation_id(&id) => self.conversation = id,
+            // Queda durante `session/new` do `/clear`: fecha a conversa órfã que ficou no cano e segue na gravada.
+            Some(id) if !self.conversation.is_empty() && id != self.conversation && hangar_antigravity::paths::valid_conversation_id(&id)
+                && self.closed_conversations.insert(id.clone()) => {
+                self.counter += 1;
+                let close_id = format!("agy:{}:{}",self.generation,self.counter);
+                effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":close_id,"method":"session/close","params":{"sessionId":id}}),operation_id:None });
+            }
             _ => {}
         }
         if opened.is_none() { self.initialized = false; self.ready = false; }
-        else if self.initialized { self.ready = true; }
+        else if self.initialized && self.state.problema.as_deref() != Some("antigravity_clear_settings_failed") { self.ready = true; }
         for raw in &snapshot.pendentes {
             let line:Value = serde_json::from_str(raw).map_err(|_|error("antigravity_snapshot","pedido do retrato inválido"))?;
             if line["method"] == "session/request_permission" { self.agent_line(&line,&mut effects); }
@@ -1107,6 +1332,30 @@ impl Engine {
     /// Só o socket com o cano caiu: o que não saiu volta não escrito, o que saiu fica incerto.
     pub fn transport_lost(&mut self,handed:&BTreeSet<String>) -> Vec<Effect> {
         let mut effects = Vec::new();
+        // Encerra o `/clear` antes dos `write_ack` para não enfileirar `clear_next` num socket já morto.
+        if let Some(state) = self.clearing.take() {
+            let mut clear_open_handed = false;
+            let clear_rpcs:Vec<String> = self.rpc.iter()
+                .filter(|(_,rpc)| rpc.parent.as_deref() == Some(state.operation_id.as_str()))
+                .map(|(id,_)| id.clone()).collect();
+            for id in clear_rpcs {
+                if let Some(rpc) = self.rpc.remove(&id) && let Some(op) = rpc.operation_id {
+                    if rpc.call == Call::ClearOpen && handed.contains(&op) { clear_open_handed = true; }
+                    self.finalize(&op,true);
+                }
+            }
+            if state.opened && state.wanted_permission == PermissionMode::Plan && self.mode.as_deref() != Some("plan") {
+                self.lock_clear_plan(&mut effects);
+            }
+            if !state.replied {
+                let (disposition,msg) = if !state.opened && !clear_open_handed {
+                    (Disposition::Rejected,"a conexão com o cano caiu antes de enviar o /clear")
+                } else {
+                    (Disposition::Unknown,"a conexão com o cano caiu durante o /clear")
+                };
+                effects.push(Effect::Reply { operation_id:state.operation_id,disposition,payload:json!({"error":msg}) });
+            }
+        }
         let pending:Vec<(String,bool)> = self.wires.iter().filter(|(_,wire)|!wire.final_result).map(|(id,_)|(id.clone(),handed.contains(id))).collect();
         for (operation_id,sent) in pending {
             let outcome = if sent { WriteOutcome::Unknown } else { WriteOutcome::NotWritten };
@@ -1930,5 +2179,231 @@ mod tests {
         let chunk2 = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"mais"}}}});
         let third = feed(&mut engine, chunk2, 4.0);
         assert!(!third.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "steer não infere consumo de deltas do turno aberto: {third:?}");
+    }
+
+    const CLEARED: &str = "b0838963-037e-41e1-a9e3-e90b7b791bbc";
+
+    #[test]
+    fn clear_opens_a_new_conversation_closes_the_old_one_and_restores_mode_and_model() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "m0", OperationKind::SetPermissionMode, json!({"mode":"plan"})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 1.1);
+        command(&mut engine, "mod0", OperationKind::SetModel, json!({"model":"gemini-4-neon-low"})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 1.2);
+        feed(&mut engine, update(json!({"sessionUpdate":"usage_update","used":12000,"size":1048576})), 1.3);
+        assert_eq!(engine.control_view()["token_usage"]["used"], 12000);
+
+        let started = command(&mut engine, "clear-1", OperationKind::Clear, json!({})).unwrap();
+        let req = &frames(&started)[0];
+        assert_eq!(req["method"], "session/new");
+        assert!(!engine.deliverable());
+        assert!(engine.park_idle(2.0).is_none());
+
+        let opened_new = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{
+            "sessionId": CLEARED,
+            "models": {"availableModels": [{"modelId":"gemini-4-neon-high","name":"High"}, {"modelId":"gemini-4-neon-low","name":"Low"}], "currentModelId": "gemini-4-neon-high"},
+            "modes": {"availableModes": [{"id":"default","name":"Default"}, {"id":"plan","name":"Plan"}], "currentModeId": "default"}
+        }}), 2.0);
+        let sent_frames = frames(&opened_new);
+        assert!(sent_frames.iter().any(|f| f["method"] == "session/close" && f["params"]["sessionId"] == OPENED), "deve fechar a conversa antiga: {sent_frames:?}");
+        assert!(sent_frames.iter().any(|f| f["method"] == "session/set_mode" && f["params"]["sessionId"] == CLEARED && f["params"]["modeId"] == "plan"), "deve restaurar o modo: {sent_frames:?}");
+        assert!(opened_new.iter().any(|e| matches!(e, Effect::Policy { kind, payload, .. } if kind == "session.patch_meta" && payload["conversation_id"] == CLEARED)));
+        assert!(engine.control_view()["token_usage"].is_null());
+        assert!(replies(&opened_new).is_empty(), "só responde depois de restaurar modo e modelo");
+
+        let after_mode = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 2.1);
+        let model_req = &frames(&after_mode)[0];
+        assert_eq!((model_req["method"].as_str(), model_req["params"]["sessionId"].as_str(), model_req["params"]["modelId"].as_str()),
+            (Some("session/set_model"), Some(CLEARED), Some("gemini-4-neon-low")));
+
+        let done = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 2.2);
+        assert_eq!(replies(&done), [("clear-1".to_owned(), Disposition::Accepted)]);
+        assert!(done.contains(&Effect::WakeQueue));
+        assert_eq!(engine.control_view()["conversation_id"], CLEARED);
+        assert_eq!(engine.control_view()["current_model"], "gemini-4-neon-low");
+        assert_eq!(engine.control_view()["mode"], "plan");
+        assert!(engine.deliverable());
+
+        // Notificação atrasada da conversa fechada não altera o estado da nova.
+        feed(&mut engine, json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"usage_update","used":99999,"size":1048576}}}), 2.3);
+        assert!(engine.control_view()["token_usage"].is_null());
+
+        let prompt = &frames(&command(&mut engine, "in-after", OperationKind::Input, json!({"text":"olá"})).unwrap())[0];
+        assert_eq!(prompt["params"]["sessionId"], CLEARED);
+    }
+
+    #[test]
+    fn clear_refused_by_antigravity_keeps_the_original_conversation_usable() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "clear-err", OperationKind::Clear, json!({})).unwrap();
+        let failed = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"error":{"code":-32000,"message":"não abriu"}}), 2.0);
+        assert_eq!(replies(&failed), [("clear-err".to_owned(), Disposition::Rejected)]);
+        assert_eq!(engine.control_view()["conversation_id"], OPENED);
+        assert!(engine.deliverable());
+
+        // Escrita recusada no fio também preserva a conversa original.
+        command(&mut engine, "clear-nw", OperationKind::Clear, json!({})).unwrap();
+        let nw = engine.apply(EngineInput::WriteAck { operation_id: "clear-nw:clear".into(), outcome: WriteOutcome::NotWritten }, at(3.0)).unwrap();
+        assert_eq!(replies(&nw), [("clear-nw".to_owned(), Disposition::Rejected)]);
+        assert_eq!(engine.control_view()["conversation_id"], OPENED);
+        assert!(engine.deliverable());
+    }
+
+    #[test]
+    fn clear_late_replies_still_finish_the_conversation_and_release_input() {
+        let mut engine = opened(json!({}));
+        let model = engine.control_view()["current_model"].as_str().unwrap().to_owned();
+        command(&mut engine, "clear-slow", OperationKind::Clear, json!({})).unwrap();
+        let timed_out = engine.apply(EngineInput::Tick, at(40.0)).unwrap();
+        assert_eq!(replies(&timed_out), [("clear-slow".to_owned(), Disposition::Unknown)]);
+        assert!(!engine.deliverable());
+
+        // Resposta tardia do `session/new` sem `models` ainda dispara `session/set_model` para restaurar o modelo.
+        let opened_new = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"sessionId":CLEARED,"modes":{"currentModeId":"default"}}}), 41.0);
+        assert!(frames(&opened_new).iter().any(|f| f["method"] == "session/set_model" && f["params"]["modelId"] == model), "deve restaurar modelo omitido: {opened_new:?}");
+        let timed_out2 = engine.apply(EngineInput::Tick, at(80.0)).unwrap();
+        assert!(replies(&timed_out2).is_empty(), "não duplica resposta em segundo timeout");
+        let done = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 81.0);
+        assert!(replies(&done).is_empty(), "não duplica resposta após timeout");
+        assert!(done.contains(&Effect::WakeQueue));
+        assert_eq!(engine.control_view()["conversation_id"], CLEARED);
+        assert_eq!(engine.control_view()["current_model"], model);
+        assert!(engine.deliverable());
+    }
+
+    #[test]
+    fn clear_blocks_concurrent_changes_and_refuses_busy_held_or_question() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "clear-1", OperationKind::Clear, json!({})).unwrap();
+        for (kind, payload) in [
+            (OperationKind::Clear, json!({})),
+            (OperationKind::SetModel, json!({"model":"gemini-4-neon-low"})),
+            (OperationKind::SetPermissionMode, json!({"mode":"plan"})),
+            (OperationKind::Compact, json!({})),
+        ] {
+            assert!(command(&mut engine, "dup", kind, payload).is_err());
+        }
+        let deferred = command(&mut engine, "in1", OperationKind::Input, json!({"text":"oi"})).unwrap();
+        assert_eq!(replies(&deferred), [("in1".to_owned(), Disposition::Deferred)]);
+
+        // Turno em andamento.
+        let mut busy = opened(json!({}));
+        command(&mut busy, "in1", OperationKind::Input, json!({"text":"a"})).unwrap();
+        assert!(command(&mut busy, "c-busy", OperationKind::Clear, json!({})).is_err());
+        assert_eq!(busy.control_view()["conversation_id"], OPENED);
+
+        // Comando de fundo segurando o turno (`held`).
+        let mut held = opened(json!({}));
+        held_by_a_command(&mut held);
+        assert!(command(&mut held, "c-held", OperationKind::Clear, json!({})).is_err());
+        assert_eq!(held.control_view()["conversation_id"], OPENED);
+
+        // Pergunta/permissão aberta.
+        let mut asked = opened(json!({}));
+        feed(&mut asked, permission(json!({"toolCallId":"call_1","title":"x"}), json!([{"optionId":"a","name":"Allow","kind":"allow_once"}])), 2.0);
+        assert!(command(&mut asked, "c-ask", OperationKind::Clear, json!({})).is_err());
+        assert_eq!(asked.control_view()["conversation_id"], OPENED);
+    }
+
+    #[test]
+    fn clear_does_not_release_input_if_restoring_plan_fails() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "m0", OperationKind::SetPermissionMode, json!({"mode":"plan"})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 1.1);
+        command(&mut engine, "clear-plan", OperationKind::Clear, json!({})).unwrap();
+        let opened_new = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{
+            "sessionId": CLEARED,
+            "modes": {"availableModes": [{"id":"default","name":"Default"}, {"id":"plan","name":"Plan"}], "currentModeId": "default"}
+        }}), 2.0);
+        assert!(frames(&opened_new).iter().any(|f| f["method"] == "session/set_mode" && f["params"]["modeId"] == "plan"));
+        let failed = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"error":{"code":-32000,"message":"modo recusado"}}), 2.1);
+        assert_eq!(replies(&failed), [("clear-plan".to_owned(), Disposition::Rejected)]);
+        assert!(!engine.deliverable());
+        assert_eq!(engine.view()["problema"], "antigravity_clear_settings_failed");
+        assert_eq!(engine.control_view()["permission_mode"], "manual");
+        assert!(failed.iter().any(|e| matches!(e, Effect::Policy { kind, payload, .. } if kind == "session.patch_meta" && payload["permission_mode"] == "manual")));
+
+        // `reattach` ao mesmo cano não pode desfazer a trava de `Plan`.
+        let init = json!({"jsonrpc":"2.0","id":"agy:1:9","result":{"sessionId":CLEARED}}).to_string();
+        engine.reattach(CanoSnapshot { kind:"cano_snapshot".into(),versao:2,pid:9,init:Some(init),aberto:false,pendentes:vec![],ultimo_result:None,
+            rate_limit:None,stderr_tail:vec![],saiu:None,inflight:json!({}) }).unwrap();
+        assert!(!engine.deliverable());
+        assert_eq!(engine.view()["problema"], "antigravity_clear_settings_failed");
+    }
+
+    #[test]
+    fn clear_ignores_mode_update_in_flight_and_locks_when_plan_is_missing_from_modes() {
+        // `current_mode_update: "default"` no meio do `/clear` não burla a trava de `Plan`.
+        let mut engine = opened(json!({}));
+        command(&mut engine, "m0", OperationKind::SetPermissionMode, json!({"mode":"plan"})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 1.1);
+        command(&mut engine, "clear-1", OperationKind::Clear, json!({})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{
+            "sessionId": CLEARED,
+            "modes": {"availableModes": [{"id":"default","name":"Default"}, {"id":"plan","name":"Plan"}], "currentModeId": "default"}
+        }}), 2.0);
+        feed(&mut engine, json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":CLEARED,"update":{"sessionUpdate":"current_mode_update","currentModeId":"default"}}}), 2.05);
+        let failed = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"error":{"code":-32000,"message":"recusado"}}), 2.1);
+        assert_eq!(replies(&failed), [("clear-1".to_owned(), Disposition::Rejected)]);
+        assert!(!engine.deliverable());
+        assert_eq!(engine.view()["problema"], "antigravity_clear_settings_failed");
+
+        // `availableModes` sem `plan`: não libera envio silenciosamente em `default`.
+        let mut engine2 = opened(json!({}));
+        command(&mut engine2, "m0", OperationKind::SetPermissionMode, json!({"mode":"plan"})).unwrap();
+        feed(&mut engine2, json!({"jsonrpc":"2.0","id":0,"result":{}}), 1.1);
+        command(&mut engine2, "clear-2", OperationKind::Clear, json!({})).unwrap();
+        let opened_no_plan = feed(&mut engine2, json!({"jsonrpc":"2.0","id":0,"result":{
+            "sessionId": CLEARED,
+            "modes": {"availableModes": [{"id":"default","name":"Default"}], "currentModeId": "default"}
+        }}), 2.0);
+        assert_eq!(replies(&opened_no_plan), [("clear-2".to_owned(), Disposition::Rejected)]);
+        assert!(!engine2.deliverable());
+        assert_eq!(engine2.view()["problema"], "antigravity_clear_settings_failed");
+    }
+
+    #[test]
+    fn clear_transport_lost_stops_without_emitting_writes_and_locks_unconfirmed_plan() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "m0", OperationKind::SetPermissionMode, json!({"mode":"plan"})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 1.1);
+        command(&mut engine, "mod0", OperationKind::SetModel, json!({"model":"gemini-4-neon-low"})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 1.2);
+        command(&mut engine, "clear-drop", OperationKind::Clear, json!({})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{
+            "sessionId": CLEARED,
+            "models": {"availableModels": [{"modelId":"gemini-4-neon-high","name":"High"}, {"modelId":"gemini-4-neon-low","name":"Low"}], "currentModelId": "gemini-4-neon-high"},
+            "modes": {"availableModes": [{"id":"default","name":"Default"}, {"id":"plan","name":"Plan"}], "currentModeId": "default"}
+        }}), 2.0);
+        // Queda do socket enquanto `ClearMode` ainda nem saiu no fio: nenhum `Effect::Write` novo e `Plan` travado.
+        let lost = engine.transport_lost(&BTreeSet::new());
+        assert!(frames(&lost).is_empty(), "queda do transporte não pode enfileirar novos RPCs: {lost:?}");
+        assert_eq!(replies(&lost), [("clear-drop".to_owned(), Disposition::Unknown)]);
+        assert_eq!(engine.view()["problema"], "antigravity_clear_settings_failed");
+        let init = json!({"jsonrpc":"2.0","id":"agy:1:9","result":{"sessionId":CLEARED}}).to_string();
+        engine.reattach(CanoSnapshot { kind:"cano_snapshot".into(),versao:2,pid:9,init:Some(init),aberto:false,pendentes:vec![],ultimo_result:None,
+            rate_limit:None,stderr_tail:vec![],saiu:None,inflight:json!({}) }).unwrap();
+        assert!(!engine.deliverable());
+    }
+
+    #[test]
+    fn clear_cancels_inflight_and_late_permissions_from_closed_conversation() {
+        let mut engine = opened(json!({}));
+        let model = engine.control_view()["current_model"].as_str().unwrap().to_owned();
+        command(&mut engine, "clear-p", OperationKind::Clear, json!({})).unwrap();
+        // Permissão da conversa antiga chega enquanto `session/new` está em voo.
+        feed(&mut engine, permission(json!({"toolCallId":"call_old","title":"rm"}), json!([{"optionId":"a","name":"Allow","kind":"allow_once"}])), 1.5);
+        assert_eq!(state(&engine), "awaiting_input");
+        let opened_new = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"sessionId":CLEARED,"models":{"currentModelId":model},"modes":{"currentModeId":"default"}}}), 2.0);
+        assert!(frames(&opened_new).iter().any(|f| f["id"] == "7" && f["result"]["outcome"]["outcome"] == "cancelled"), "deve cancelar permissão em voo: {opened_new:?}");
+        assert_eq!(state(&engine), "idle");
+        assert!(engine.deliverable());
+
+        // Pedido atrasado da conversa fechada recebe `cancelled` (limpando `cano.pending`) e não cria cartão.
+        let mut late = permission(json!({"toolCallId":"call_late","title":"ls"}), json!([{"optionId":"a","name":"Allow","kind":"allow_once"}]));
+        late["id"] = json!("8");
+        let late_out = feed(&mut engine, late, 2.5);
+        assert!(frames(&late_out).iter().any(|f| f["id"] == "8" && f["result"]["outcome"]["outcome"] == "cancelled"), "deve responder cancelled ao pedido atrasado: {late_out:?}");
+        assert_eq!(state(&engine), "idle");
     }
 }

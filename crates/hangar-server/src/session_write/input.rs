@@ -246,6 +246,34 @@ async fn try_claude_reload_plugins(target: &WriteTarget) -> Option<(StatusCode, 
 
 pub fn is_codex_clear(provider: &str, text: &str) -> bool { provider == "codex" && text.split_whitespace().next() == Some("/clear") }
 
+/// No Antigravity sem terminal (`agy acp`), `/clear` abre conversa nova pelo protocolo (`session/new`).
+pub fn is_antigravity_headless_clear(provider: &str, terminal: bool, text: &str) -> bool {
+    provider == "antigravity" && !terminal && text.split_whitespace().next() == Some("/clear")
+}
+
+async fn clear_antigravity_headless_sent(st: &AppState, name: &str, target: &WriteTarget, text: &str) -> Result<RuntimeReply, RuntimeError> {
+    let failed = |message: &str| RuntimeError::new("antigravity_clear", message);
+    if text.trim() != "/clear" { return Err(failed("O /clear do Antigravity não aceita argumentos.")); }
+    let handle = match &target.handle {
+        crate::runtime::gateway::EntryHandle::Headless(handle) => handle,
+        _ => return Err(failed("Esta sessão não é do Antigravity sem terminal.")),
+    };
+    let _turns = handle.hold_turns().await?;
+    let before = handle.view().await?;
+    if before["deliverable"] != true || before["public_state"]["state"] != "idle" {
+        return Err(failed("Espere o Antigravity terminar e responda às perguntas antes de limpar a conversa."));
+    }
+    let rows = handle.queue(random_hex(16), crate::runtime::queue::Action::Load).await?;
+    if rows.as_array().is_some_and(|rows| rows.iter().any(crate::runtime::queue::row_waits)) {
+        return Err(failed("Há mensagens na fila esperando entrega. Envie ou descarte antes de limpar a conversa."));
+    }
+    let (_, inline_action) = prepare_inline_delivery_async(&st.accounts.env.home, name, &target.provider, &target.key, text).await;
+    let sent = handle.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::Clear, payload: json!({}) }).await;
+    let succeeded = matches!(&sent, Ok(reply) if reply.disposition == Disposition::Accepted);
+    finish_inline_delivery_async(&st.accounts.env.home, inline_action, succeeded, false).await;
+    sent
+}
+
 /// Emoji cortado no ditado ou na colagem chega como `\ud83d` solto, que o serde recusa: vira U+FFFD e a
 /// mensagem sai, como no Python. Par completo e `\\u` literal ficam como estão.
 pub(crate) fn scrub_lone_surrogates(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
@@ -661,6 +689,14 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     if is_codex_clear(&ctx.target.provider, &text) {
         return answer(&ctx, super::codex::clear(&ctx.target, &text, Some(ctx.st.term.clone())).await);
     }
+    if is_antigravity_headless_clear(&ctx.target.provider, ctx.target.terminal, &text) {
+        let sent = clear_antigravity_headless_sent(&ctx.st, &ctx.name, &ctx.target, &text).await;
+        let mut result = super::codex::compact_answer(&sent);
+        if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
+        if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text); }
+        crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
+        return answer(&ctx, result);
+    }
     if is_codex_compact(&ctx.target.provider, &text) {
         let result = super::codex::compact(&ctx.st, &ctx.name, &ctx.target, &text).await;
         return answer(&ctx, result);
@@ -951,6 +987,10 @@ async fn send_bound_target(st:&AppState,name:&str,key:&str,conversation:Option<&
         let sent=super::codex::clear_conversation(target,text,Some(st.term.clone())).await;
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
     }
+    else if is_antigravity_headless_clear(&target.provider, target.terminal, text) {
+        let sent = clear_antigravity_headless_sent(st, name, target, text).await;
+        with_receipt(super::codex::compact_answer(&sent), unproven(&sent))
+    }
     else if is_codex_compact(&target.provider,text) {
         let sent=super::codex::compact_sent(st,name,target,text).await;
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
@@ -1023,6 +1063,11 @@ async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -
             let result = super::codex::clear(&target, text, Some(st.term.clone())).await;
             drop(held);
             result
+        }
+        Write::Rust(held, target) if is_antigravity_headless_clear(&target.provider, target.terminal, text) => {
+            let sent = clear_antigravity_headless_sent(st, name, &target, text).await;
+            drop(held);
+            super::codex::compact_answer(&sent)
         }
         // O /compact do Codex é do motor, como no handler.
         Write::Rust(held, target) if is_codex_compact(&target.provider, text) => {
@@ -1694,5 +1739,16 @@ mod broadcast_tests {
         assert!(!is_claude_reload_plugins("claude", false, "/reload-plugins --force"));
         assert!(!is_claude_reload_plugins("claude", true, "/reload-plugins"));
         assert!(!is_claude_reload_plugins("codex", false, "/reload-plugins"));
+    }
+
+    #[test]
+    fn antigravity_headless_clear_only_matches_headless_antigravity() {
+        assert!(is_antigravity_headless_clear("antigravity", false, "/clear"));
+        assert!(is_antigravity_headless_clear("antigravity", false, "  /clear  "));
+        assert!(is_antigravity_headless_clear("antigravity", false, "/clear extra"));
+        assert!(!is_antigravity_headless_clear("antigravity", true, "/clear"));
+        assert!(!is_antigravity_headless_clear("codex", false, "/clear"));
+        assert!(!is_antigravity_headless_clear("claude", false, "/clear"));
+        assert!(!is_antigravity_headless_clear("antigravity", false, "/compact"));
     }
 }

@@ -1448,7 +1448,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     let target = target.clone(); let policy = engine.policy.clone();
                     // O Python recusa como velho o campo que difere da vista salva (thread nova, modo, Fast,
                     // modelo): ela vai antes de todo patch. Sem mudança durável a gravação não toca o disco.
-                    let conversation = (kind == "session.patch_meta").then(||payload.get("thread_id").or_else(||payload.get("session_id")).cloned()).flatten();
+                    let conversation = (kind == "session.patch_meta").then(||payload.get("thread_id").or_else(||payload.get("session_id")).or_else(||payload.get("conversation_id")).cloned()).flatten();
                     let save = if kind == "session.patch_meta" {
                         state_version += 1;
                         Some((state_version,engine.view()))
