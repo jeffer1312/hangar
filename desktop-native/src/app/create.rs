@@ -1202,6 +1202,7 @@ impl NewSession {
             self.menu.set(None);
             self.reset_git();
             self.load_branches(window, cx);
+            self.nudge_prewarm(cx);
             cx.notify();
             return;
         }
@@ -1211,6 +1212,7 @@ impl NewSession {
         self.load_branches(window, cx);
         self.load_archive(window, cx);
         self.sync_customizations(window, cx);
+        self.nudge_prewarm(cx);
         cx.notify();
     }
 
@@ -1588,9 +1590,16 @@ impl NewSession {
                 }
             },
         };
-        // A reserva deste mesmo pedido vai no POST; sem nome digitado pela pessoa, o nome é o dela. A reserva é desta máquina.
-        let reserve = self.prewarm_want(cx).and_then(|want| self.prewarm.adoptable(&want)).filter(|_| there.is_none());
-        let named = reserve.as_ref().filter(|_| self.compact || name == self.suggested_name).map(|(_, reserved)| reserved.clone());
+        // A reserva deste mesmo pedido vai no POST (pronta ou ainda subindo no servidor); sem nome digitado pela pessoa, o nome é o dela. A reserva é desta máquina.
+        let prewarm_want = self.prewarm_want(cx).filter(|_| there.is_none());
+        let reserve = prewarm_want.as_ref().and_then(|want| self.prewarm.adoptable(want));
+        let inflight_client = if reserve.is_none() {
+            prewarm_want.as_ref().and_then(|want| self.prewarm.inflight_client(want))
+        } else {
+            None
+        };
+        let default_name = self.compact || name == self.suggested_name;
+        let named = reserve.as_ref().filter(|_| default_name).map(|(_, reserved)| reserved.clone());
         if let Some(reserved) = &named { name = reserved.clone(); }
         let provider = self.provider;
         let typed_empty = self.new_branch_name.read(cx).value().trim().is_empty();
@@ -1624,7 +1633,14 @@ impl NewSession {
             body["remember_provider"] = json!(true);
         }
         // Nome digitado diferente do da reserva: o servidor a descartaria, então ela fica para a próxima.
-        if let Some((id, _)) = reserve.as_ref().filter(|_| named.is_some()) { body["prewarm"] = json!(id); }
+        let adopting_inflight = inflight_client.is_some() && default_name && baton.is_none();
+        if let Some((id, _)) = reserve.as_ref().filter(|_| named.is_some()) {
+            body["prewarm"] = json!(id);
+        } else if adopting_inflight && let Some(client) = inflight_client {
+            body["prewarm"] = json!(format!("client:{client}"));
+            // Sem nome fixado pelo cliente: o servidor adota o nome da reserva em voo ou deriva um livre se ela falhar.
+            if let Some(obj) = body.as_object_mut() { obj.remove("name"); }
+        }
         if let Some((server, _)) = &there { super::placement::elsewhere(&mut body, server); }
         self.born_on = there.as_ref().map(|(_, api)| api.identity());
         let there = there.map(|(_, api)| api);
@@ -1640,7 +1656,7 @@ impl NewSession {
         self.request(cx, move |api, send| Box::pin(async move {
             // Onde a sessão nasce: lá ficam o nome livre, a etapa da criação, a lista e a primeira mensagem.
             let born = there.unwrap_or_else(|| api.clone());
-            if first.is_some() && named.is_none() {
+            if first.is_some() && named.is_none() && !adopting_inflight {
                 let sessions = match born.sessions().await {
                     Ok(sessions) => sessions,
                     Err(error) => { send(CreateReply::Created(seq, Err(Hangar::fetch_failure(&error)))).await; return; }
@@ -1677,7 +1693,8 @@ impl NewSession {
                     let wait = if body.get("machine").and_then(|m| m.as_str()).is_some_and(|s| !s.is_empty()) { 900 } else { 120 };
                     let result = api.server_send(reqwest::Method::POST, &["sessions"], Some(body), wait).await;
                     poll.abort();
-                    opened(&born, result, &name, &cwd, requested_branch.as_deref()).await
+                    // Na adoção em voo o nome é o da reserva, que o cliente não sabe: achar pelo nome local pegaria outra sessão.
+                    opened(&born, result, &name, &cwd, requested_branch.as_deref(), !adopting_inflight).await
                 }
             };
             match (first, opened) {
@@ -1927,6 +1944,7 @@ impl NewSession {
             }
         }
         self.sync_customizations(window, cx);
+        self.nudge_prewarm(cx);
         cx.notify();
         None
     }
@@ -1936,7 +1954,7 @@ type Sender = Arc<dyn Fn(CreateReply) -> Pin<Box<dyn Future<Output = ()> + Send>
 
 /// A resposta do POST vira a sessão a abrir. Queda depois de mandar, ou resposta boa ilegível, não diz se ela nasceu: a lista
 /// responde, pelo nome que o backend dá (a mesma limpeza) e pela pasta, e o aviso diz que foi achada assim.
-pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str, cwd: &str, branch: Option<&str>) -> Result<Opened, String> {
+pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str, cwd: &str, branch: Option<&str>, by_name: bool) -> Result<Opened, String> {
     match result {
         Ok(value) => {
             let accounts: Vec<&str> = value.get("avisos").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect())
@@ -1944,10 +1962,11 @@ pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str
             let notes = if accounts.is_empty() { Vec::new() } else { vec![tr("create_account_notes").replace("{n}", &accounts.join(" · "))] };
             match serde_json::from_value(value.clone()) {
                 Ok(session) => Ok(Opened { session, notes, warning: None }),
-                Err(_) => found(api, name, cwd, branch, tr("invalid_response")).await,
+                Err(_) if by_name => found(api, name, cwd, branch, tr("invalid_response")).await,
+                Err(_) => Err(tr("invalid_response")),
             }
         }
-        Err(error) if error.uncertain && error.status.is_none() => found(api, name, cwd, branch, tr("connection_failed")).await,
+        Err(error) if by_name && error.uncertain && error.status.is_none() => found(api, name, cwd, branch, tr("connection_failed")).await,
         Err(error) => Err(Hangar::fetch_failure(&error)),
     }
 }

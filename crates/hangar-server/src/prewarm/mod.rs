@@ -21,6 +21,10 @@ use crate::session_open::{Account, AgentProvider, OpenCaller, OpenError, Session
 
 pub use store::{Reserve, Store, Ticket};
 
+/// Prefixo no campo `prewarm` do `POST /api/sessions` quando o cliente envia enquanto o `PUT` ainda está
+/// em voo: o servidor espera esse `client_id` concluir e adota a reserva se o spec bater.
+pub const CLIENT_PREFIX: &str = "client:";
+
 /// Variáveis que mudam a cada reserva (nome, chave e o token da ponte, que é HMAC dos dois): fora da impressão.
 const IDENTITY: [&str; 4] = ["CP_SESSION_NAME", "CP_SESSION_KEY", "HANGAR_CANO_KEY", "HANGAR_PLUGIN_TOKEN"];
 

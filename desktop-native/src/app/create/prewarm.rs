@@ -4,11 +4,11 @@
 use super::*;
 
 /// Espera depois da última troca de escolha antes de pedir a reserva.
-const DEBOUNCE: Duration = Duration::from_millis(600);
+const DEBOUNCE: Duration = Duration::from_millis(150);
 /// O servidor solta a reserva sem renovação em 90 s.
 const RENEW: Duration = Duration::from_secs(30);
-const TICK: Duration = Duration::from_millis(200);
-/// Quando a tela não está visível (ex.: bandeja ou conversa fechada), não acorda 5×/s.
+const TICK: Duration = Duration::from_millis(100);
+/// Quando a tela não está visível (ex.: bandeja ou conversa fechada), reduz o ritmo de verificação.
 const HIDDEN_TICK: Duration = Duration::from_secs(2);
 /// Conta recusada por falta de login: confere de novo devagar, porque o login pode acontecer no terminal.
 const RECHECK: Duration = Duration::from_secs(300);
@@ -69,6 +69,8 @@ pub(super) struct Reserve {
     held: Option<Api>,
     /// A última reserva confirmada (pedido, id, nome).
     got: Option<(Want, String, String)>,
+    /// O pedido de um `PUT` ainda em voo: se a pessoa enviar antes da resposta, o servidor pode esperá-lo e adotá-lo.
+    pending: Option<Want>,
     seq: u64,
     /// O diálogo fechou (a entidade pode durar um pouco mais).
     pub(super) closed: bool,
@@ -86,12 +88,13 @@ impl Reserve {
             raw.copy_from_slice(&ring::digest::digest(&ring::digest::SHA256, seed.as_bytes()).as_ref()[..16]);
         }
         let client = raw.iter().map(|b| format!("{b:02x}")).collect();
-        Self { plan: Plan::default(), born: Instant::now(), client, runtime, held: None, got: None, seq: 0, closed: false, host: None }
+        Self { plan: Plan::default(), born: Instant::now(), client, runtime, held: None, got: None, pending: None, seq: 0, closed: false, host: None }
     }
 
     /// Solta a reserva deste cliente, inclusive a que ainda está subindo; a resposta de um PUT em voo deixa de valer.
     pub(super) fn release(&mut self) -> Option<JoinHandle<()>> {
         self.seq += 1;
+        self.pending = None;
         let id = self.got.take().map(|(_, id, _)| id).unwrap_or_else(|| "-".into());
         let api = self.held.take()?;
         let client = self.client.clone();
@@ -107,9 +110,14 @@ impl Reserve {
         self.got.as_ref().filter(|(w, ..)| w == want).map(|(_, id, name)| (id.clone(), name.clone()))
     }
 
+    /// O `client_id` do `PUT` ainda em voo para este mesmo pedido, quando a resposta ainda não voltou.
+    pub(super) fn inflight_client(&self, want: &Want) -> Option<String> {
+        self.pending.as_ref().filter(|w| *w == want).map(|_| self.client.clone())
+    }
+
     /// A reserva foi (ou não) neste POST: a repetição não reenvia um id já adotado nem força o nome dele, e a resposta de
     /// um PUT em voo deixa de valer. A próxima confirmação chega depois da pausa.
-    pub(super) fn stop(&mut self) { self.plan.stop(); self.got = None; self.seq += 1; }
+    pub(super) fn stop(&mut self) { self.plan.stop(); self.got = None; self.pending = None; self.seq += 1; }
 }
 
 impl Drop for Reserve {
@@ -120,9 +128,10 @@ impl Drop for Reserve {
 impl NewSession {
     pub(super) fn start_prewarm(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let mut wait = TICK;
+            // Primeira verificação imediata na abertura da tela: não soma um tique inteiro antes do debounce.
+            let mut wait = Duration::ZERO;
             loop {
-                cx.background_executor().timer(wait).await;
+                if !wait.is_zero() { cx.background_executor().timer(wait).await; }
                 let Ok(next) = this.update(cx, |this, cx| this.prewarm_tick(cx)) else { break };
                 wait = match next {
                     TickNext::Stop => break,
@@ -136,6 +145,13 @@ impl NewSession {
             async move { if let Some(task) = task { let _ = task.await; } }
         });
         self._subscriptions.push(quit);
+    }
+
+    /// Assim que as escolhas iniciais ficam prontas para criar, dispara a marcação do debounce sem esperar o próximo tique.
+    pub(super) fn nudge_prewarm(&mut self, cx: &mut Context<Self>) {
+        if !self.creating && !self.prewarm.closed && self.prewarm.plan.want.is_none() && self.can_create(cx) {
+            let _ = self.prewarm_tick(cx);
+        }
     }
 
     /// O pedido de reserva das escolhas atuais, ou `None` quando elas não admitem reserva (só Claude sem terminal, sem motor e
@@ -186,13 +202,16 @@ impl NewSession {
         body["client_id"] = json!(self.prewarm.client);
         self.prewarm.seq += 1;
         let seq = self.prewarm.seq;
+        self.prewarm.pending = Some(want.clone());
         let api = self.link.api.clone();
         self.prewarm.held = Some(api.clone());
         let task = self.link.runtime.spawn(async move { api.server_send(reqwest::Method::PUT, &["sessions", "prewarm"], Some(body), 30).await });
         cx.spawn(async move |this, cx| {
-            let Ok(result) = task.await else { return };
+            let result = task.await;
             let _ = this.update(cx, |this, _| {
                 if seq != this.prewarm.seq { return; }
+                this.prewarm.pending = None;
+                let Ok(result) = result else { return };
                 let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
                 this.prewarm.got = match result {
                     Ok(value) => text(&value, "id").zip(text(&value, "name")).map(|(id, name)| (want, id, name)),
@@ -218,12 +237,12 @@ mod tests {
     fn asks_only_after_the_choices_stay_still() {
         let (mut plan, t) = (Plan::default(), Duration::ZERO);
         assert_eq!(plan.step(want("m", "/a"), t), Step::Idle);
-        assert_eq!(plan.step(want("m", "/a"), t + Duration::from_millis(599)), Step::Idle);
+        assert_eq!(plan.step(want("m", "/a"), t + Duration::from_millis(149)), Step::Idle);
         // Outra pasta recomeça a espera.
-        assert_eq!(plan.step(want("m", "/b"), t + Duration::from_millis(500)), Step::Idle);
-        assert_eq!(plan.step(want("m", "/b"), t + Duration::from_millis(1099)), Step::Idle);
-        assert_eq!(plan.step(want("m", "/b"), t + Duration::from_millis(1100)), Step::Put);
-        assert_eq!(plan.step(want("m", "/b"), t + Duration::from_millis(1300)), Step::Idle);
+        assert_eq!(plan.step(want("m", "/b"), t + Duration::from_millis(100)), Step::Idle);
+        assert_eq!(plan.step(want("m", "/b"), t + Duration::from_millis(249)), Step::Idle);
+        assert_eq!(plan.step(want("m", "/b"), t + Duration::from_millis(250)), Step::Put);
+        assert_eq!(plan.step(want("m", "/b"), t + Duration::from_millis(400)), Step::Idle);
     }
 
     #[test]
@@ -322,5 +341,18 @@ mod tests {
         assert_eq!(reserve.adoptable(&asked), None);
         // A resposta de um PUT pedido antes não repõe o id já levado.
         assert_ne!(reserve.seq, seq);
+    }
+
+    #[test]
+    fn inflight_client_matches_only_same_want_and_clears_on_stop() {
+        let mut reserve = Reserve::new(Arc::new(Runtime::new().unwrap()));
+        let asked = want("m", "/a").unwrap();
+        let other = want("m", "/b").unwrap();
+        assert_eq!(reserve.inflight_client(&asked), None);
+        reserve.pending = Some(asked.clone());
+        assert_eq!(reserve.inflight_client(&asked), Some(reserve.client.clone()));
+        assert_eq!(reserve.inflight_client(&other), None, "outra pasta não adota o PUT em voo");
+        reserve.stop();
+        assert_eq!(reserve.inflight_client(&asked), None, "stop limpa a marca em voo");
     }
 }

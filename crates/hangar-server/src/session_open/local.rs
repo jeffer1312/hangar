@@ -88,14 +88,8 @@ impl OpenHost for LocalHost {
     }
     fn release_name<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<(), OpenError>> { Box::pin(async { Ok(()) }) }
     fn born<'a>(&'a self, _born: &'a Born) -> BoxFuture<'a, Vec<String>> { Box::pin(async { Vec::new() }) }
-    /// O servidor sobe o Codex sem terminal na primeira escrita depois de voltar; a primeira
-    /// mensagem não tem quem a guarde até lá.
-    fn warm_codex<'a>(&'a self, _name: &'a str, initial_prompt: Option<&'a str>) -> BoxFuture<'a, Vec<String>> {
-        Box::pin(async move {
-            initial_prompt.filter(|t| !t.is_empty()).map(|_| "A sessão foi criada com o servidor fora do ar; a primeira mensagem não foi \
-                entregue: envie de novo quando ele voltar.".to_owned()).into_iter().collect()
-        })
-    }
+    /// O servidor sobe o Codex sem terminal e entrega a fila durável quando voltar.
+    fn warm_codex(&self, _name: &str) {}
     fn diary(&self, _events: Vec<Value>) {}
     /// No arquivo dos comandos de conta, numa thread própria: a trava do diário pode esperar até 5 s. O
     /// `Drop` espera a thread, então o evento chega ao disco antes de o comando sair.
@@ -110,7 +104,7 @@ impl OpenHost for LocalHost {
     fn new_session_id(&self) -> String { super::open::uuid4(&crate::mods::state::random_hex(16)) }
     fn new_bridge_key(&self) -> String { crate::mods::state::random_hex(16) }
     // O comando local só abre sessão com terminal.
-    fn wake(&self, _name: &str) {}
+    fn wake(&self, _spec: &super::SessionSpec) {}
     /// As reservas são do servidor; fora dele não há nenhuma.
     fn prewarm(&self) -> Option<&crate::prewarm::Store> { None }
     // Com o servidor parado a abertura não conta.

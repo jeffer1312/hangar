@@ -269,6 +269,11 @@ fn new_listen(key: &str, dir: &Path) -> String {
 
 /// Sobe o cano e só devolve quando ele escuta; sem escuta em 10 s, mata o que subiu.
 pub async fn spawn(spec: &LaunchSpec) -> Result<Cano, ProcessError> {
+    spawn_with_connection(spec).await.map(|(cano, _)| cano)
+}
+
+/// Como [`spawn`], mantendo a primeira conexão aberta ao cano para o ator reutilizá-la sem reconectar.
+pub(crate) async fn spawn_with_connection(spec: &LaunchSpec) -> Result<(Cano, super::cano::CanoConnection), ProcessError> {
     let bin = tokio::task::spawn_blocking(cano_binary).await.map_err(|_| ProcessError::NoCano)??;
     #[cfg(unix)]
     let prefix: &[std::ffi::OsString] = tokio::task::spawn_blocking(scope_prefix).await.unwrap_or_else(|e| {
@@ -277,7 +282,7 @@ pub async fn spawn(spec: &LaunchSpec) -> Result<Cano, ProcessError> {
     });
     #[cfg(not(unix))]
     let prefix: &[std::ffi::OsString] = &[];
-    spawn_recipe(prepared(spec, bin, prefix.to_vec(), Map::new())?).await
+    spawn_recipe_connected(prepared(spec, bin, prefix.to_vec(), Map::new())?).await
 }
 
 fn prepared(spec: &LaunchSpec, bin: PathBuf, prefix: Vec<std::ffi::OsString>, extra: Map<String, Value>) -> Result<PreparedRecipe, ProcessError> {
@@ -327,10 +332,14 @@ impl Drop for RelaunchGuard {
 }
 
 pub async fn spawn_recipe(spec:PreparedRecipe)->Result<Cano,ProcessError> {
+    spawn_recipe_connected(spec).await.map(|(cano, _)| cano)
+}
+
+pub(crate) async fn spawn_recipe_connected(spec:PreparedRecipe)->Result<(Cano, super::cano::CanoConnection),ProcessError> {
     let mut waits = scope_retry_waits().iter();
     loop {
         match spawn_once(&spec).await {
-            Ok(cano) => return Ok(cano),
+            Ok(started) => return Ok(started),
             Err(Started::Failed(error)) => return Err(error),
             Err(Started::UnitMissing(refusal)) => {
                 let Some(wait) = waits.next() else {
@@ -366,7 +375,7 @@ fn spawn_outside_job(cmd: &mut tokio::process::Command) -> std::io::Result<tokio
     }
 }
 
-async fn spawn_once(spec:&PreparedRecipe)->Result<Cano,Started> {
+async fn spawn_once(spec:&PreparedRecipe)->Result<(Cano, super::cano::CanoConnection),Started> {
     use std::io::{Read,Seek};
     let escuta = new_listen(&spec.key, &spec.sidecar_dir);
     let token = crate::mods::state::random_hex(16);
@@ -429,7 +438,7 @@ async fn spawn_once(spec:&PreparedRecipe)->Result<Cano,Started> {
         // Só para não deixar zumbi.
         tokio::spawn(async move { let _ = child.wait().await; });
         cano.versao = connection.snapshot.versao;
-        return Ok(cano);
+        return Ok((cano, connection));
     }
     let stderr = scope_err.map(|mut file| {
         let mut text = Vec::new();

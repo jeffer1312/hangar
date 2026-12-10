@@ -2164,11 +2164,11 @@ fn the_codex_open_follows_the_cases() {
             && at("sessao.criar_etapa:criar_terminal") < at("sessao.criada:terminal_criado"), "{name}: {order:?}");
     }
 
-    // A primeira mensagem entregue depois de a sessão nascer tem passo próprio (`recado`).
+    // A primeira mensagem entra na fila durável com passo próprio (`recado`) antes do sidecar; o aquecimento sobe em segundo plano.
     let progress = open::Progress::track("cx");
     let (fixture, raw, specs, root, _dir) = run("create_codex_headless_default", json!({"initial_prompt": "comece"}));
     drop(progress);
-    assert_eq!(raw["progress_seen"], json!(["recado"]), "o passo quando o aquecimento leva a mensagem");
+    assert_eq!(raw["progress_seen"], json!(["recado"]), "o passo quando a abertura enfileira a primeira mensagem");
     let place = |text: &str| placed(&root, text);
     let expected = &fixture["result"];
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
@@ -2178,14 +2178,24 @@ fn the_codex_open_follows_the_cases() {
     assert_eq!(sidecar["key"], spec["key"], "a chave do sidecar é a do spec");
     for field in ["permission_mode", "headless", "thread_id", "jev", "cano"] { assert_eq!(sidecar[field], python[field], "{field}"); }
     assert_eq!(sidecar["codex_home"].as_str().map(&place), python["codex_home"].as_str().map(&place));
+    let key = spec["key"].as_str().unwrap();
+    let queue_dir = root.join("home/.claude/.hangar-queue");
+    let (state_path, _) = crate::runtime::codex_terminal::queue_files(&queue_dir, key);
+    let store = crate::runtime::queue::Store::open(&state_path, &queue_dir, crate::runtime::queue::State::new(key, 1, "cx", Vec::new())).unwrap();
+    let rows = &store.state().rows;
+    assert_eq!(rows.len(), 1, "a primeira mensagem fica na fila durável antes da subida em segundo plano");
+    assert_eq!((&rows[0]["text"], &rows[0]["delivered"], &rows[0]["pre_transcript"]), (&json!("comece"), &json!(false), &json!(true)));
     let warmed = raw["runtime_requests"].as_array().unwrap();
     assert_eq!(warmed.len(), 1);
     assert_eq!((warmed[0]["op"].as_str(), warmed[0]["name"].as_str()), (Some("codex.aquecer_sem_terminal"), Some("cx")));
-    assert_eq!(warmed[0]["initial_prompt"], "comece", "a primeira mensagem vai pela escrita, depois de subir");
     let body = &raw["steps"][0]["body"];
     for field in ["provider", "headless", "tracked"] { assert_eq!(body[field], expected["steps"][0]["body"][field], "{field}"); }
     assert_eq!(body["conta"].as_str().map(&place), expected["steps"][0]["body"]["conta"].as_str().map(&place));
-    assert!(events(&raw).contains(&"sessao.criada:sidecar_gravado".to_owned()));
+    let order = events(&raw);
+    let at = |e: &str| order.iter().position(|x| x == e).unwrap_or_else(|| panic!("{e} em {order:?}"));
+    assert!(at("sessao.criar_etapa:confiar_pasta") < at("sessao.criar_etapa:gravar_sidecar")
+        && at("sessao.criar_etapa:gravar_sidecar") < at("sessao.criada:sidecar_gravado"),
+        "confiar_pasta deve encerrar antes de gravar sidecar e anunciar: {order:?}");
 }
 
 /// Com o servidor fora, `hangar-server open` não tem como limpar o que o nome reusado deixou (grupo, `then`,
@@ -2631,6 +2641,46 @@ fn two_opens_with_the_same_reserve_only_one_takes_it() {
     let (taker, other) = if a.reserve().is_some() { (a, b) } else { (b, a) };
     assert_eq!(runtime.block_on(other.finish("proj", None))["resultado"], "descartada:ausente");
     assert_eq!(runtime.block_on(taker.finish("proj", None))["resultado"], "descartada:nao_adotada", "tirada e não adotada, sai");
+    assert_eq!(world.killed(), vec![world.pid]);
+}
+
+/// `POST` com `prewarm: "client:<id>"` enquanto a reserva ainda está subindo ou recém-pronta adota a
+/// reserva desse cliente sem exigir o id dela antes; pedido fora do escopo falha rápido sem esperar.
+#[cfg(target_os = "linux")]
+#[test]
+fn adopting_client_prefix_takes_matching_reserve_and_rejects_out_of_scope_fast() {
+    let (scenario, _dir, root, env) = contract_setup("create_claude_headless_default", |_| {});
+    let runtime = test_runtime();
+    let cwd = contract::place(scenario["steps"][0]["json"]["cwd"].as_str().unwrap(), &root);
+    let world = ReserveWorld::new(&runtime, &root, "proj", &cwd, &scenario, &env);
+    // Fora do escopo (worktree) falha imediatamente sem consumir a reserva.
+    let mut out_of_scope = SessionOpenRequest { cwd: cwd.clone(), branch: Some("feat".into()), ..Default::default() };
+    let rejected = runtime.block_on(adopt::Adopting::take(world.store.clone(), "client:tela-1", &mut out_of_scope));
+    assert!(rejected.reserve().is_none());
+    assert_eq!(runtime.block_on(rejected.finish("proj", None))["resultado"], "descartada:fora_do_escopo");
+    assert!(!world.store.is_empty(), "reserva não foi tocada pelo pedido fora do escopo");
+    // Dentro do escopo sem nome: adota pela identificação do cliente e herda o nome da reserva.
+    let mut matching = SessionOpenRequest { cwd: cwd.clone(), ..Default::default() };
+    let adopting = runtime.block_on(adopt::Adopting::take(world.store.clone(), "client:tela-1", &mut matching));
+    assert!(adopting.reserve().is_some());
+    assert_eq!(matching.name.as_deref(), Some("proj"));
+    assert_eq!(runtime.block_on(adopting.finish("proj", None))["resultado"], "descartada:nao_adotada");
+    assert_eq!(world.killed(), vec![world.pid]);
+}
+
+/// `POST` com `prewarm: "client:<id>"` para outra pasta descarta a reserva sem herdar o nome da pasta anterior.
+#[cfg(target_os = "linux")]
+#[test]
+fn adopting_client_prefix_with_other_cwd_discards_without_stealing_name() {
+    let (scenario, _dir, root, env) = contract_setup("create_claude_headless_default", |_| {});
+    let runtime = test_runtime();
+    let cwd = contract::place(scenario["steps"][0]["json"]["cwd"].as_str().unwrap(), &root);
+    let world = ReserveWorld::new(&runtime, &root, "proj", &cwd, &scenario, &env);
+    let mut other_folder = SessionOpenRequest { cwd: root.join("outro-repo").to_string_lossy().into_owned(), ..Default::default() };
+    let adopting = runtime.block_on(adopt::Adopting::take(world.store.clone(), "client:tela-1", &mut other_folder));
+    assert!(adopting.reserve().is_none());
+    assert!(other_folder.name.is_none(), "abertura fria em outra pasta não pode herdar o nome da reserva antiga");
+    assert_eq!(runtime.block_on(adopting.finish("outro-repo", None))["resultado"], "descartada:pasta_diferente");
     assert_eq!(world.killed(), vec![world.pid]);
 }
 

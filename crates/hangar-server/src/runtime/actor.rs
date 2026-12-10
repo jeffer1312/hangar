@@ -3073,12 +3073,12 @@ async fn relaunch(
         target.binding.pid = 0;
     }
     let spawned = super::gateway::launch_if_needed(&policy,&mut target,&sidecar_dir).await.map_err(|error|(error,patch.clone()))?;
-    match super::cano::connect(&target.binding).await {
-        Ok(connection)=>Ok(Relaunched { target,spawned:spawned.is_some(),connection:RuntimeConnection::Cano(connection),patch }),
-        Err(error)=>{
-            if let Some(cano) = spawned { super::gateway::discard(&target,&cano,&sidecar_dir).await; }
-            Err((error,patch))
-        }
+    match spawned {
+        Some((_cano, connection))=>Ok(Relaunched { target,spawned:true,connection:RuntimeConnection::Cano(connection),patch }),
+        None=>match super::cano::connect(&target.binding).await {
+            Ok(connection)=>Ok(Relaunched { target,spawned:false,connection:RuntimeConnection::Cano(connection),patch }),
+            Err(error)=>Err((error,patch)),
+        },
     }
 }
 
