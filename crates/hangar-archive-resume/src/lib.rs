@@ -233,17 +233,34 @@ fn codex_jsonl(accounts: &[Account], sid: &str, asked: Option<&str>) -> Result<(
     found.into_iter().max_by_key(|(p, _)| mtime(p)).ok_or(Miss::Absent)
 }
 
-/// O rollout que veio de uma transferência Claude→Codex: retomá-lo exige conferir a fronteira dela, que
-/// é da transferência (no Python). Índice ilegível também recusa: não se sabe se é dela.
+/// O rollout que veio de uma transferência com histórico composto: retomá-lo exige conferir a fronteira
+/// dela. Índice ou registro ilegível também recusa; troca de sessão nova sem histórico (`source` e
+/// `boundary` nulos) é uma thread Codex nativa e pode ser retomada normalmente.
 fn from_transfer(home: &Path, codex_home: &Path, thread: &str) -> bool {
     let home_text = codex_home.canonicalize().unwrap_or_else(|_| codex_home.to_owned()).to_string_lossy().into_owned();
     let key = format!("[{}, {}]", serde_json::to_string(&home_text).unwrap_or_default(), serde_json::to_string(thread).unwrap_or_default());
     let digest: String = ring::digest::digest(&ring::digest::SHA256, key.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    match std::fs::read(home.join(".hangar").join("conversation-transfers").join("indexes").join(format!("thread-{digest}.json"))) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
-        Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().and_then(|v| v.as_array().map(|a| !a.is_empty())).unwrap_or(true),
+    let base = home.join(".hangar").join("conversation-transfers");
+    let ids = match std::fs::read(base.join("indexes").join(format!("thread-{digest}.json"))) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+        Ok(raw) => match serde_json::from_slice::<Value>(&raw).ok().and_then(|v| v.as_array().cloned()) {
+            Some(ids) => ids,
+            None => return true,
+        },
+    };
+    for id in ids {
+        let Some(id) = id.as_str().filter(|s| s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')) else {
+            return true;
+        };
+        let Ok(raw) = std::fs::read(base.join(format!("{id}.json"))) else { return true };
+        let Ok(record) = serde_json::from_slice::<Value>(&raw) else { return true };
+        let empty_complete = record["phase"] == "complete" && record["source"].is_null() && record["boundary"].is_null();
+        if !empty_complete {
+            return true;
+        }
     }
+    false
 }
 
 /// A raiz das conversas do Pi ou do omp.
@@ -588,5 +605,41 @@ mod tests {
         super::remember_folder(&file, "s1", "/outra");
         assert_eq!(super::chosen_folder(&file, "s1").as_deref(), Some("/outra"));
         assert_eq!(super::chosen_folder(&file, "s2").as_deref(), Some("/segunda"));
+    }
+
+    #[test]
+    fn empty_context_transfer_does_not_block_codex_archive_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let codex_home = home.join(".codex");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        let base = home.join(".hangar/conversation-transfers");
+        std::fs::create_dir_all(base.join("indexes")).unwrap();
+
+        let write_index = |thread: &str, id: &str| {
+            let home_text = codex_home.canonicalize().unwrap().to_string_lossy().into_owned();
+            let key = format!("[{}, {}]", serde_json::to_string(&home_text).unwrap(), serde_json::to_string(thread).unwrap());
+            let digest: String = ring::digest::digest(&ring::digest::SHA256, key.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            std::fs::write(base.join("indexes").join(format!("thread-{digest}.json")), format!("[\"{id}\"]")).unwrap();
+        };
+
+        let empty_id = "11111111-1111-4111-8111-111111111111";
+        write_index("thread-empty", empty_id);
+        std::fs::write(
+            base.join(format!("{empty_id}.json")),
+            r#"{"id":"11111111-1111-4111-8111-111111111111","phase":"complete","source":null,"boundary":null}"#,
+        ).unwrap();
+        assert!(!super::from_transfer(home, &codex_home, "thread-empty"));
+
+        let with_source_id = "22222222-2222-4222-8222-222222222222";
+        write_index("thread-imported", with_source_id);
+        std::fs::write(
+            base.join(format!("{with_source_id}.json")),
+            r#"{"id":"22222222-2222-4222-8222-222222222222","phase":"complete","source":{"path":"/s"},"boundary":null}"#,
+        ).unwrap();
+        assert!(super::from_transfer(home, &codex_home, "thread-imported"));
+
+        write_index("thread-orphan", "33333333-3333-4333-8333-333333333333");
+        assert!(super::from_transfer(home, &codex_home, "thread-orphan"));
     }
 }

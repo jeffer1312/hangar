@@ -3472,7 +3472,7 @@ impl Hangar {
                     // O mesmo nome recriado durante o pedido não recebe a resposta da vida anterior.
                     let current = self.sessions_of(&request.target.server).iter().find(|s| s.name == request.target.name);
                     if current.is_some_and(|s| !(s.lifecycle_id.as_deref() == Some(request.source_life.as_str())
-                        && s.jsonl.as_deref() == Some(request.source_jsonl.as_str())) && s.transfer_id != session.transfer_id) {
+                        && s.jsonl.as_deref().unwrap_or("") == request.source_jsonl.as_str()) && s.transfer_id != session.transfer_id) {
                         return Err(Failure::local("session_transfer_source_changed"));
                     }
                     Ok(session)
