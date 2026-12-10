@@ -10,9 +10,9 @@ import { useSettingsColors } from '../config/colors';
 import { ensureActive, reason, type Directions } from './api';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-export function MachineSheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function MachineSheet({ title, onClose, children, open = true }: { title: string; onClose: () => void; children: ReactNode; open?: boolean }) {
   const insets = useSafeAreaInsets();
-  return <Sheet open sizes={['large']} scrollable onDismiss={onClose}>
+  return <Sheet open={open} sizes={['large']} scrollable onDismiss={onClose}>
     <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
         <MachineSheetHeading title={title} onClose={onClose} />

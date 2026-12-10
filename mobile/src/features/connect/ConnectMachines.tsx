@@ -429,19 +429,27 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
 function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
   const name = useConnect((s) => s.account?.name ?? '');
   const [password, setPassword] = useState('');
+  const [open, setOpen] = useState(true);
+  const dismissed = useRef<(() => void) | null>(null);
   const action = useMachineAction();
   const ready = !action.busy && !!password;
+  // A folha nativa desmontada ainda aberta fica presa na tela: ela fecha antes de a conta sair e a tela trocar.
+  const closeFirst = () => new Promise<void>((resolve) => {
+    const ceiling = setTimeout(resolve, 5000);
+    dismissed.current = () => { clearTimeout(ceiling); resolve(); };
+    setOpen(false);
+  });
+  const onDismiss = () => { dismissed.current?.(); onClose(); };
   const submit = () => {
     if (!ready) return;
-    // Deu certo, a conta some e a tela volta para a entrada: a folha fecha junto.
     void action.run(async () => {
       let result;
-      try { result = await useConnect.getState().deleteAccount(password); }
+      try { result = await useConnect.getState().deleteAccount(password, closeFirst); }
       catch (error) { haptic.error(); throw error; }
       if (result === 'deleted') haptic.success();
     }, () => {});
   };
-  return <MachineSheet title={m.connect_delete_account()} onClose={onClose}>
+  return <MachineSheet title={m.connect_delete_account()} onClose={onDismiss} open={open}>
     <View style={machineStyles.content}>
       <InfoNotice text={m.connect_delete_account_body({ name })} />
       <Field label={m.connect_delete_account_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry
