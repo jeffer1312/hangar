@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -276,7 +277,25 @@ fn spawn_finish(st: &Arc<AppState>, linking: Linking) {
     let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
     tokio::spawn(async move {
         // Connect ligado agora: as máquinas já salvas ganham o caminho por ele.
-        if supervisor.finish_link(linking).await.is_ok() { crate::machine_peers::connect_route::spawn(&state, None); }
+        if supervisor.finish_link(linking).await.is_ok() {
+            crate::machine_peers::connect_route::spawn(&state, None);
+            announce_when_ready(&state);
+        }
+    });
+}
+
+/// Só a ligação mais recente avisa: a espera de uma anterior que não chegou a `ready` desiste quando outra começa.
+static ANNOUNCE_TURN: AtomicU64 = AtomicU64::new(0);
+
+/// Conferido de fora (`ready`), as máquinas do `peers.json` são avisadas uma vez; parado ou desligado antes, nada.
+fn announce_when_ready(st: &Arc<AppState>) {
+    let turn = ANNOUNCE_TURN.fetch_add(1, Ordering::SeqCst) + 1;
+    let (mut stages, state) = (st.connect_supervisor.stages(), st.clone());
+    tokio::spawn(async move {
+        let current = || ANNOUNCE_TURN.load(Ordering::SeqCst) == turn;
+        let ready = stages.wait_for(|stage| !current() || stage.as_ref().is_none_or(|stage| stage.step == ConnectStep::Ready)).await
+            .is_ok_and(|stage| stage.as_ref().is_some_and(|stage| stage.step == ConnectStep::Ready));
+        if ready && current() { crate::machine_peers::connect_route::announce_linked(&state); }
     });
 }
 

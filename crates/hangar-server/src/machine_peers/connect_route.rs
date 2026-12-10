@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::Service;
+use super::{Error, Service};
 use super::network::revoke_device;
 use super::store::{Book, is_device_entry};
 use crate::connect::peers::{AccountMachine, account_machines, on_connect_host};
@@ -22,10 +22,11 @@ const COOLDOWN: Duration = Duration::from_secs(600);
 /// Connect ligado nesta máquina, máquina gravada pelo dono ou a tela que acabou de ler a lista da conta
 /// (`machines`). Sem ela, a lista só é lida se houver o que fazer.
 pub fn spawn(st: &Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
-    tokio::spawn(run(st.clone(), machines));
+    tokio::spawn(run(st.clone(), machines, None));
 }
 
-async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
+/// `only`: só essa entrada do `peers.json` é conferida.
+async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>, only: Option<String>) {
     let service = match Service::from_state(&st) {
         Ok(service) => service,
         Err(failure) => return report(&st, "", failure.code, "a configuração das máquinas não foi lida"),
@@ -39,7 +40,7 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
         Err(_) => return report(&st, "", "peers_read_failed", "a lista de máquinas não foi lida"),
     };
     let now = Instant::now();
-    ids.retain(|id| !busy(&key(&service.store.path, id), now));
+    ids.retain(|id| only.as_ref().is_none_or(|only| only == id) && !busy(&key(&service.store.path, id), now));
     if ids.is_empty() {
         return;
     }
@@ -57,11 +58,11 @@ async fn run(st: Arc<AppState>, machines: Option<Vec<AccountMachine>>) {
         tokio::spawn(async move {
             match enroll(&service, &id, &link, &machines).await {
                 Ok(Enrolled::Done) => slot.end(None),
-                Ok(Enrolled::Absent) => slot.end(Some(Instant::now())),
+                Ok(Enrolled::Absent) => slot.fail(),
                 // Sem espera: a vez solta, e a entrada nova passa pelo mesmo caminho de um evento.
                 Ok(Enrolled::Changed) => { slot.end(None); spawn(&st, Some(machines.to_vec())); }
                 Err((code, detail)) => {
-                    slot.end(Some(Instant::now()));
+                    slot.fail();
                     tracing::warn!(code = "connect.peer_route_failed", reason = code, peer = %id, "o Connect não virou caminho de '{id}': {detail}");
                     report(&st, &id, code, "o Connect não virou caminho da máquina");
                 }
@@ -132,6 +133,11 @@ impl Slot {
         }
         states.insert(key.clone(), State::Running);
         Some(Self(key))
+    }
+
+    /// A máquina espera o `COOLDOWN` a partir de agora.
+    fn fail(self) {
+        self.end(Some(Instant::now()));
     }
 
     /// `failed_at`: a máquina espera o `COOLDOWN` a partir dali.
@@ -217,6 +223,57 @@ async fn enroll(service: &Service, id: &str, link: &str, machines: &[AccountMach
     Err(failure)
 }
 
+/// C5: outra máquina avisa que o Connect dela ficou pronto. A chave do `peers.json` é o id da máquina; só a entrada
+/// dela roda, sem a espera de uma falha anterior, que era de quando lá ainda não havia Connect.
+pub async fn linked_notice(st: &Arc<AppState>, service: &Service, body: &Value) -> Result<Value, Error> {
+    let Some(id) = body["server_id"].as_str().filter(|id| !id.is_empty()) else {
+        return Err(Error { status: 400, code: "peers_server_id_obrigatorio", msg: "server_id obrigatório".into() });
+    };
+    let (store, key) = (service.store.clone(), id.to_owned());
+    let known = tokio::task::spawn_blocking(move || store.read().map(|book| book.contains_key(&key))).await.map_err(|_| Error::unavailable())??;
+    if !known {
+        return Err(Error::missing(format!("a máquina '{id}' não está no peers.json")));
+    }
+    forget_failure(&service.store.path, id);
+    tokio::spawn(run(st.clone(), None, Some(id.to_owned())));
+    Ok(json!({"ok": true}))
+}
+
+/// C5 de quem avisa: o Connect desta máquina acabou de ficar pronto, e cada máquina salva soma o caminho até aqui sem
+/// esperar um evento de lá. Pelo endereço salvo e sem redirect (`pairs::call`): a chamada leva a senha de lá.
+pub fn announce_linked(st: &Arc<AppState>) {
+    tokio::spawn(announce(st.clone()));
+}
+
+async fn announce(st: Arc<AppState>) {
+    let service = match Service::from_state(&st) {
+        Ok(service) => service,
+        Err(failure) => return report(&st, "", failure.code, "a configuração das máquinas não foi lida"),
+    };
+    let id = service.identity();
+    if id.is_empty() {
+        tracing::info!(code = "connect.peer_notice_skipped", "sem CP_SERVER_ID: as outras máquinas não acham esta no peers.json delas");
+        return;
+    }
+    let store = service.store.clone();
+    let Ok(book) = tokio::task::spawn_blocking(move || store.tolerant()).await else {
+        return report(&st, "", "peers_read_failed", "a lista de máquinas não foi lida");
+    };
+    let body = json!({"server_id": id});
+    let filled = |value: &Value| value.as_str().filter(|text| !text.is_empty()).map(str::to_owned);
+    for (peer, entry) in &book {
+        if !entry.is_object() || entry["enabled"] == false { continue }
+        let (Some(base), Some(token)) = (filled(&entry["base_url"]), filled(&entry["token"])) else { continue };
+        let (peer, body) = (peer.clone(), body.clone());
+        tokio::spawn(async move {
+            let base = base.trim_end_matches('/');
+            if let Err(e) = crate::share::pairs::call(base, Some(&token), Method::POST, "/api/peers/connect-linked", Some(&body)).await {
+                tracing::warn!(code = "connect.peer_notice_failed", reason = code_of(&e), peer = %peer, "'{peer}' não soube do Connect daqui: {}", e.text(&peer));
+            }
+        });
+    }
+}
+
 fn code_of(error: &PeerError) -> &'static str {
     match error {
         PeerError::Transport(_) => "connect_peer_unreachable",
@@ -299,6 +356,72 @@ mod tests {
         assert!(!busy(&note, failed_at));
         Slot::claim(path, "note").unwrap().end(None);
         assert!(!busy(&note, Instant::now()), "a vez que terminou bem não deixa espera");
+    }
+
+    /// C5: o aviso de uma máquina que ligou o Connect roda o caminho só para ela, mesmo na espera de uma falha
+    /// anterior; quem não está no `peers.json` leva 404.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_connect_linked_notice_runs_the_route_for_that_machine_even_in_the_cooldown() {
+        use axum::extract::{ConnectInfo, State};
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::routing::get;
+        use base64::Engine as _;
+        use crate::session_write::json_response;
+        // O serviço da conta e as duas máquinas no mesmo dublê: cada `GET /api/connect` leva a senha da entrada que o pediu.
+        let (asked_tx, mut asked) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let app = axum::Router::new()
+            .route("/v1/machines", get(|| async { json_response(StatusCode::OK,
+                json!([{"machine_id": "note", "name": "note", "host": "note.ana.hangar.dev.br", "online": true}])) }))
+            .route("/api/connect", get(move |headers: HeaderMap| {
+                let bearer = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_owned();
+                let _ = asked_tx.send(bearer);
+                async { json_response(StatusCode::OK, json!({"host": null})) }
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join(".hangar/config");
+        std::fs::create_dir_all(&config).unwrap();
+        // Sem o `.env` no lugar novo e sem máquina migrada, o serviço não acha onde ler a configuração.
+        std::fs::write(config.join(".env"), "").unwrap();
+        std::fs::write(config.join("peers.json"), json!({
+            "note": {"base_url": format!("http://{addr}"), "token": "senha-note"},
+            "casa": {"base_url": format!("http://{addr}"), "token": "senha-casa"},
+        }).to_string()).unwrap();
+        let mut app = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        let home_text = home.path().to_string_lossy().into_owned();
+        app.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home_text.clone()), ("USERPROFILE".into(), home_text)].into()));
+        let connect_dir = home.path().join("connect");
+        let linked = hangar_connect::state::Linked {
+            service_url: format!("http://{addr}"), account: "ana".into(), machine_id: "pc1".into(),
+            machine_key: "chave-de-maquina-de-teste".into(), host: "pc1.ana.hangar.dev.br".into(),
+            guest_host: "pc1--guest.ana.hangar.dev.br".into(), preview_host: "pc1--preview.ana.hangar.dev.br".into(),
+            hook_host: None, frps_addr: "frps.hangar.dev.br:443".into(), frps_token: "token-do-frps-de-teste".into(),
+            service_public_key: base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
+            guest_published: false, preview_published: false, hook_published: false,
+        };
+        hangar_connect::state::write(&connect_dir, &linked).unwrap();
+        let devices = Arc::new(crate::connect::devices::Store::new(connect_dir.clone(), None));
+        app.connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(connect_dir, home.path().join("logs"), devices, 0));
+        let st = Arc::new(app);
+        let path = Service::from_state(&st).unwrap().store.path;
+        Slot::claim(&path, "note").unwrap().fail();
+        assert!(Slot::claim(&path, "note").is_none(), "a máquina está na espera de uma falha");
+        let notice = |server_id: &str| {
+            let req = axum::http::Request::builder().method("POST").uri("/api/peers/connect-linked")
+                .header("x-forwarded-for", "198.51.100.77").header("authorization", "Bearer dono")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(json!({"server_id": server_id}).to_string())).unwrap();
+            super::super::handle(State(st.clone()), ConnectInfo("127.0.0.1:5000".parse().unwrap()), req)
+        };
+        assert_eq!(notice("outra").await.status(), StatusCode::NOT_FOUND, "máquina fora do peers.json");
+        assert_eq!(notice("note").await.status(), StatusCode::OK);
+        let bearer = tokio::time::timeout(Duration::from_secs(10), asked.recv()).await.expect("o aviso não chamou a máquina").unwrap();
+        server.abort();
+        assert_eq!(bearer, "Bearer senha-note", "só a máquina que avisou");
     }
 
     #[test]
