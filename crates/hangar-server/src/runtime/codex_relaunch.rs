@@ -1179,11 +1179,16 @@ impl Watcher {
 /// Geração em que a fila da chave está agora, sem adquirir a trava da fila.
 async fn read_queue_generation(queue_dir: &Path, key: &str) -> Result<u64, RuntimeError> {
     let (state_path, _) = terminal::queue_files(queue_dir, key);
-    tokio::task::spawn_blocking(move || super::queue::state_generation(&state_path))
-        .await
-        .map_err(|_| job())?
-        .map(|generation| generation.unwrap_or(1))
-        .map_err(terminal::io_failure)
+    // Sem a trava, a migração da fila legada pode apagar o JSON entre a consulta ao SQLite e a leitura dele:
+    // a segunda consulta acha a geração migrada, e a fila que não existe continua na 1.
+    tokio::task::spawn_blocking(move || match super::queue::state_generation(&state_path)? {
+        Some(generation) => Ok(Some(generation)),
+        None => super::queue::state_generation(&state_path),
+    })
+    .await
+    .map_err(|_| job())?
+    .map(|generation| generation.unwrap_or(1))
+    .map_err(terminal::io_failure)
 }
 
 #[cfg(test)]

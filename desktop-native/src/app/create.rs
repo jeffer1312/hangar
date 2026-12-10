@@ -1693,7 +1693,8 @@ impl NewSession {
                     let wait = if body.get("machine").and_then(|m| m.as_str()).is_some_and(|s| !s.is_empty()) { 900 } else { 120 };
                     let result = api.server_send(reqwest::Method::POST, &["sessions"], Some(body), wait).await;
                     poll.abort();
-                    opened(&born, result, &name, &cwd, requested_branch.as_deref()).await
+                    // Na adoção em voo o nome é o da reserva, que o cliente não sabe: achar pelo nome local pegaria outra sessão.
+                    opened(&born, result, &name, &cwd, requested_branch.as_deref(), !adopting_inflight).await
                 }
             };
             match (first, opened) {
@@ -1953,7 +1954,7 @@ type Sender = Arc<dyn Fn(CreateReply) -> Pin<Box<dyn Future<Output = ()> + Send>
 
 /// A resposta do POST vira a sessão a abrir. Queda depois de mandar, ou resposta boa ilegível, não diz se ela nasceu: a lista
 /// responde, pelo nome que o backend dá (a mesma limpeza) e pela pasta, e o aviso diz que foi achada assim.
-pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str, cwd: &str, branch: Option<&str>) -> Result<Opened, String> {
+pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str, cwd: &str, branch: Option<&str>, by_name: bool) -> Result<Opened, String> {
     match result {
         Ok(value) => {
             let accounts: Vec<&str> = value.get("avisos").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect())
@@ -1961,10 +1962,11 @@ pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str
             let notes = if accounts.is_empty() { Vec::new() } else { vec![tr("create_account_notes").replace("{n}", &accounts.join(" · "))] };
             match serde_json::from_value(value.clone()) {
                 Ok(session) => Ok(Opened { session, notes, warning: None }),
-                Err(_) => found(api, name, cwd, branch, tr("invalid_response")).await,
+                Err(_) if by_name => found(api, name, cwd, branch, tr("invalid_response")).await,
+                Err(_) => Err(tr("invalid_response")),
             }
         }
-        Err(error) if error.uncertain && error.status.is_none() => found(api, name, cwd, branch, tr("connection_failed")).await,
+        Err(error) if by_name && error.uncertain && error.status.is_none() => found(api, name, cwd, branch, tr("connection_failed")).await,
         Err(error) => Err(Hangar::fetch_failure(&error)),
     }
 }

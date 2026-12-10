@@ -257,6 +257,9 @@ pub(super) fn launched_agent_recipe(procs:&dyn ProcessView,root:i64,_conversatio
     let mut owners:Vec<_>=found.into_iter().filter(|(at,_,_)|*at==depth).collect();
     if owners.len()!=1 {return Err(failure("relaunch_agent_identity"));}
     let (_,recipe,sid)=owners.remove(0);
+    // A árvore lida antes dos processos não vê um pid que morreu e foi reaproveitado: relê-a para o escolhido.
+    let (pid,birth)=recipe.agent_identity();
+    let recipe=super::claude_relaunch::Recipe::capture(procs,root,pid,birth,&sid,false)?;
     Ok((recipe,sid))
 }
 pub async fn permission_mode(io:&dyn TerminalIo,binding:&TerminalBinding)->Result<String,RuntimeError> {
