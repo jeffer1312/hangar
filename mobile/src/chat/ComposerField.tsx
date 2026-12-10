@@ -44,18 +44,21 @@ export function ComposerBox({ focused, children, field, below, footer }: {
   const { theme } = useUnistyles();
   const accent = hexParaRgb(theme.tokens.accent.base);
   const [aboveHeight, setAboveHeight] = useState(0);
+  // Numa tela baixa (deitado, com teclado) o mínimo cede, senão empurra os botões para fora da caixa.
+  const availableHeight = useContext(ComposerSpace);
+  const sectionMin = Math.min(SECTION_MIN_HEIGHT, (availableHeight ?? Infinity) / 4);
   const [belowHeight, setBelowHeight] = useState(0);
   const border = focused && accent ? { borderColor: `rgba(${accent.join(',')},0.45)` } : null;
   if (field !== undefined) {
     return <Glass variant="chrome" style={[styles.box, styles.splitBox, border]}>
-      <ScrollView testID="composer-above" style={[styles.boxScroll, { minHeight: Math.min(aboveHeight, SECTION_MIN_HEIGHT) }]} contentContainerStyle={styles.section}
+      <ScrollView testID="composer-above" style={[styles.boxScroll, { minHeight: Math.min(aboveHeight, sectionMin) }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
         {children}
       </ScrollView>
       {aboveHeight > 0 ? <View style={styles.sectionGap} /> : null}
       {field}
       {belowHeight > 0 ? <View style={styles.sectionGap} /> : null}
-      <ScrollView testID="composer-below" style={[styles.boxScroll, { minHeight: Math.min(belowHeight, SECTION_MIN_HEIGHT) }]} contentContainerStyle={styles.section}
+      <ScrollView testID="composer-below" style={[styles.boxScroll, { minHeight: Math.min(belowHeight, sectionMin) }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setBelowHeight(h)}>
         {below}
       </ScrollView>
