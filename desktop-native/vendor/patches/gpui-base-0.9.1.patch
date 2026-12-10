@@ -1121,17 +1121,19 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          if let Ok(cache) = self.highlight_cache.lock()
              && let Some(cache) = cache.as_ref()
              && Arc::ptr_eq(&cache.highlighter, highlighter)
-@@ -2552,11 +2560,36 @@
+@@ -2552,11 +2560,39 @@
              return cache.styles.clone();
          }
  
 -        let code_len = self.code().len();
 -        let styles = highlighter(self)
 +        let code = self.code();
-+        if self.lang.is_some()
-+            && let Some(cached) =
-+                super::streaming::lookup_code_highlight(highlighter, self.lang.as_ref(), &code)
-+        {
++        if let Some(cached) = super::streaming::lookup_code_highlight(
++            highlighter,
++            self.lang.as_ref(),
++            self.meta.as_ref(),
++            &code,
++        ) {
 +            if let Ok(mut cache) = self.highlight_cache.lock() {
 +                *cache = Some(CachedCodeBlockHighlights {
 +                    highlighter: highlighter.clone(),
@@ -1154,6 +1156,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +            super::streaming::store_code_highlight(
 +                highlighter,
 +                self.lang.clone(),
++                self.meta.clone(),
 +                code,
 +                styles.clone(),
 +            );
@@ -1161,7 +1164,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          if let Ok(mut cache) = self.highlight_cache.lock() {
              *cache = Some(CachedCodeBlockHighlights {
                  highlighter: highlighter.clone(),
-@@ -2643,6 +2676,81 @@
+@@ -2643,6 +2679,81 @@
                      .text_color(style.muted_foreground())
                      .child(lang)
              });
@@ -1243,7 +1246,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          let block = div()
              .w_full()
-@@ -2662,26 +2770,7 @@
+@@ -2662,26 +2773,7 @@
              .line_height(relative(1.6))
              .relative()
              .refine_style(&style.code_block())
@@ -1271,7 +1274,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let actions = node_cx.code_block_actions.clone().map(|actions| {
              div()
                  .id("actions")
-@@ -2734,14 +2823,7 @@
+@@ -2734,14 +2826,7 @@
              }
          };
  
@@ -1287,7 +1290,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  }
  
-@@ -2752,11 +2834,14 @@
+@@ -2752,11 +2837,14 @@
      /// Used for incremental updates.
      pub(crate) offset: usize,
      pub(crate) link_refs: HashMap<SharedString, LinkMark>,
@@ -1302,7 +1305,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
      pub(crate) task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
      pub(crate) markdown_extensions: Arc<MarkdownExtensions>,
-@@ -2782,12 +2867,12 @@
+@@ -2782,12 +2870,12 @@
      fn image_source(&self, image: &ImageNode) -> ImageSource {
          match &self.image_source {
              Some(resolve) => resolve(&image.url),
@@ -1317,7 +1320,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  
      /// The fade ranges of the text leaf `key`, in its rendered byte space.
-@@ -2877,11 +2962,13 @@
+@@ -2877,11 +2965,13 @@
              strikethrough: style.text.strikethrough,
              ..Default::default()
          });
@@ -1335,7 +1338,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  .unwrap_or_else(|| cx.theme().tokens.typography.mono.clone()),
          );
      }
-@@ -3510,6 +3597,9 @@
+@@ -3510,6 +3600,9 @@
  /// shaped with the runs the cell renders with, plus the cell's padding and
  /// border. Never capped: a cap would clip overflowing text *and* leave it
  /// outside the scrollable width, making it unreachable.
@@ -1345,7 +1348,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  fn measure_table_columns(
      table: &Table,
      col_count: usize,
-@@ -3517,10 +3607,22 @@
+@@ -3517,10 +3610,22 @@
      window: &mut Window,
      cx: &mut App,
  ) -> Vec<f32> {
@@ -1368,7 +1371,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      let cached = table.column_widths_cache.0.lock().ok().and_then(|cache| {
          cache
              .as_ref()
-@@ -3530,12 +3632,13 @@
+@@ -3530,12 +3635,13 @@
                      && cached.rem_size == rem_size
                      && cached.mono_family == mono_family
                      && cached.inline_code == inline_code
@@ -1383,7 +1386,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              measure_table_text_columns(table, col_count, &text_styles, node_cx, window, cx);
          let measured = Arc::new(TableColumnWidths {
              text_system: text_system_id(window),
-@@ -3543,7 +3646,9 @@
+@@ -3543,7 +3649,9 @@
              rem_size,
              mono_family,
              inline_code,
@@ -1393,7 +1396,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              custom_cells,
          });
          if let Ok(mut cache) = table.column_widths_cache.0.lock() {
-@@ -3556,6 +3661,7 @@
+@@ -3556,6 +3664,7 @@
      // unchanged. Keep callbacks outside the cache lock and do not retain their
      // widths: a loaded image or a plugin can get narrower as well as wider.
      let mut col_w = measured.widths.clone();
@@ -1401,7 +1404,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      for &(row_ix, ix) in &measured.custom_cells {
          let cell = &table.children[row_ix].children[ix];
          let items = cell.children.inline_flow_items(None, &[], &[], node_cx, cx);
-@@ -3569,8 +3675,9 @@
+@@ -3569,8 +3678,9 @@
              0.
          };
          col_w[ix] = col_w[ix].max(f32::from(width) + CELL_PAD_PX + border);
@@ -1412,7 +1415,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  }
  
  // The first measurement still visits all ordinary cells. This cache avoids
-@@ -3582,14 +3689,16 @@
+@@ -3582,14 +3692,16 @@
      node_cx: &NodeContext,
      window: &mut Window,
      cx: &mut App,
@@ -1431,7 +1434,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  continue;
              };
              if cell
-@@ -3604,6 +3713,7 @@
+@@ -3604,6 +3716,7 @@
              let text = cell.children.text();
              let highlights = cell.children.inline_highlights(node_cx, cx);
              let mut w = 0.0_f32;
@@ -1439,7 +1442,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              let mut line_start = 0;
              for line in text.split('\n') {
                  let start = line_start + (line.len() - line.trim_start().len());
-@@ -3641,8 +3751,29 @@
+@@ -3641,8 +3754,29 @@
                      let runs = text_runs(range.len(), text_style, &highlights);
                      line_w += window
                          .text_system()
@@ -1470,7 +1473,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }
                  w = w.max(f32::from(line_w));
              }
-@@ -3654,9 +3785,10 @@
+@@ -3654,9 +3788,10 @@
                  0.
              };
              *slot = slot.max(w + CELL_PAD_PX + border);
@@ -1482,7 +1485,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  }
  
  impl Paragraph {
-@@ -3771,8 +3903,12 @@
+@@ -3771,8 +3906,12 @@
                  .iter()
                  .enumerate()
                  .map(|(i, child)| {
@@ -1496,7 +1499,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      } else {
                          "- ".to_string()
                      };
-@@ -3841,6 +3977,7 @@
+@@ -3841,6 +3980,7 @@
      fn render_list_item_row(
          content: AnyElement,
          ix: usize,
@@ -1504,7 +1507,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          options: NodeRenderOptions,
          checked: Option<bool>,
          task_toggle: Option<(Arc<TaskToggleHandlerFn>, TaskToggleEvent)>,
-@@ -3868,6 +4005,7 @@
+@@ -3868,6 +4008,7 @@
                          .refine_style(style.list_style())
                          .child(
                              list_item_prefix(
@@ -1512,7 +1515,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                  ix,
                                  options.list_start,
                                  options.ordered,
-@@ -3960,10 +4098,12 @@
+@@ -3960,10 +4101,12 @@
                  spread,
                  checked,
                  task_marker,
@@ -1526,7 +1529,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  let task_toggle = match (&node_cx.task_toggle_handler, checked, span, task_marker) {
                      (Some(handler), Some(checked), Some(item), Some(marker)) => Some((
                          handler.clone(),
-@@ -4026,6 +4166,7 @@
+@@ -4026,6 +4169,7 @@
                                      items.push(Self::render_list_item_row(
                                          text,
                                          ix,
@@ -1534,7 +1537,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                          options,
                                          *checked,
                                          task_toggle.clone(),
-@@ -4071,6 +4212,7 @@
+@@ -4071,6 +4215,7 @@
                                          items.push(Self::render_list_item_row(
                                              block,
                                              ix,
@@ -1542,7 +1545,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                              options,
                                              *checked,
                                              task_toggle.clone(),
-@@ -4135,14 +4277,10 @@
+@@ -4135,14 +4280,10 @@
          window: &mut Window,
          cx: &mut App,
      ) -> impl IntoElement {
@@ -1561,7 +1564,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          const TABLE_BORDER_PX: f32 = 2.0; // the frame's border_1, left + right
  
          let table = match item {
-@@ -4157,7 +4295,8 @@
+@@ -4157,7 +4298,8 @@
              .map(|row| row.children.len())
              .max()
              .unwrap_or(0);
@@ -1571,7 +1574,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let scroll = matches!(style.table().overflow.x, Some(Overflow::Scroll));
          let nowrap = style.table_cell().text.white_space == Some(WhiteSpace::Nowrap);
          let rem_size = window.rem_size();
-@@ -4177,8 +4316,8 @@
+@@ -4177,8 +4319,8 @@
                  let floor = if scroll && nowrap {
                      w
                  } else if scroll {
@@ -1582,7 +1585,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                          .min(w)
                  } else {
                      w.min(wrap_min_px)
-@@ -4238,7 +4377,12 @@
+@@ -4238,7 +4380,12 @@
                  // shrink-to-fit (their text wrapping), the definite
                  // `w(min_total_w)` keeps the floors once they are reached,
                  // letting the track exceed the viewport and scroll.
@@ -1596,7 +1599,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              )
              .into_any_element()
          } else {
-@@ -4672,7 +4816,9 @@
+@@ -4672,7 +4819,9 @@
                  // columns are measured while rendering, so they are measured
                  // at the same size the cells are laid out with; the actions
                  // row below keeps the body size.
@@ -1607,7 +1610,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  window.with_text_style(
                      Some(TextStyleRefinement {
                          font_size: Some(text_size.into()),
-@@ -6009,6 +6155,7 @@
+@@ -6009,6 +6158,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1615,7 +1618,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let unselected_item = BlockNode::ListItem {
-@@ -6018,6 +6165,7 @@
+@@ -6018,6 +6168,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1623,7 +1626,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let list = BlockNode::List {
-@@ -6036,6 +6184,7 @@
+@@ -6036,6 +6187,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1631,7 +1634,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let list = BlockNode::List {
-@@ -6102,6 +6251,7 @@
+@@ -6102,6 +6254,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1639,7 +1642,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6109,6 +6259,7 @@
+@@ -6109,6 +6262,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1647,7 +1650,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6131,6 +6282,7 @@
+@@ -6131,6 +6285,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1655,7 +1658,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6138,6 +6290,7 @@
+@@ -6138,6 +6293,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1663,7 +1666,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6161,6 +6314,7 @@
+@@ -6161,6 +6317,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1671,7 +1674,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6168,6 +6322,7 @@
+@@ -6168,6 +6325,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1679,7 +1682,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6182,6 +6337,7 @@
+@@ -6182,6 +6340,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1687,7 +1690,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6189,6 +6345,7 @@
+@@ -6189,6 +6348,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1695,7 +1698,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6211,6 +6368,7 @@
+@@ -6211,6 +6371,7 @@
                      spread: true,
                      checked: None,
                      task_marker: None,
@@ -1703,7 +1706,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6218,6 +6376,7 @@
+@@ -6218,6 +6379,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1711,7 +1714,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6242,6 +6401,7 @@
+@@ -6242,6 +6404,7 @@
                  spread: false,
                  checked: None,
                  task_marker: None,
@@ -1719,7 +1722,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  span: None,
              }],
          };
-@@ -6255,6 +6415,7 @@
+@@ -6255,6 +6418,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1727,7 +1730,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6262,6 +6423,7 @@
+@@ -6262,6 +6426,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1735,7 +1738,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6284,6 +6446,7 @@
+@@ -6284,6 +6449,7 @@
                      spread: false,
                      checked: Some(true),
                      task_marker: None,
@@ -1743,7 +1746,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6291,6 +6454,7 @@
+@@ -6291,6 +6457,7 @@
                      spread: false,
                      checked: Some(false),
                      task_marker: None,
@@ -1751,7 +1754,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6747,6 +6911,7 @@
+@@ -6747,6 +6914,7 @@
                              spread: false,
                              checked: None,
                              task_marker: None,
@@ -1759,7 +1762,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                              span: None,
                          },
                          BlockNode::ListItem {
-@@ -6754,6 +6919,7 @@
+@@ -6754,6 +6922,7 @@
                              spread: false,
                              checked: None,
                              task_marker: None,
@@ -2111,6 +2114,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          // background parser, bounding synchronous parser input on the UI thread.
          if parse_synchronously {
 -            match parse_content(self.format, ParsedContent::default(), &update_options) {
+-                Ok(content) => {
 +            let mut scanner = BlockScannerState::default();
 +            let mut delta_stats = StreamingParseStats::default();
 +            let mut synced_baseline = None;
@@ -2121,7 +2125,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                &mut scanner,
 +                Some(&mut delta_stats),
 +            ) {
-                 Ok(content) => {
++                Ok((content, _)) => {
 +                    if let Ok(mut stats) = self.streaming_stats.lock() {
 +                        stats.total_parses += delta_stats.total_parses;
 +                        stats.incremental_parses += delta_stats.incremental_parses;
@@ -2172,21 +2176,53 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Whether [`Self::commit_parsed_update`] commits `parsed_update`: it is
      /// not older than what is committed or than the last replacement, nor
      /// the background parser acknowledging a synchronous parse.
-@@ -620,7 +784,11 @@
+@@ -598,7 +762,19 @@
+             return false;
+         }
+         debug_assert!(!parsed_update.baseline_ack || parsed_update.full_parse);
+-        !parsed_update.baseline_ack
++        if parsed_update.baseline_ack {
++            return false;
++        }
++        // Modified for Hangar: rejeita resultados em trânsito cuja cauda já foi reescrita por
++        // uma revisão mais nova e deixou de ser prefixo da fonte atual, evitando publicar texto
++        // intermediário divergente sem precisar avançar `full_update_revision`.
++        if parsed_update.revision < self.revision
++            && let Ok(content) = &parsed_update.result
++            && !self.text.starts_with(content.document.source.as_str())
++        {
++            return false;
++        }
++        true
+     }
+ 
+     /// Commit a result of the background parser.
+@@ -618,9 +794,17 @@
+             Ok(content) => {
+                 let append = parsed_update.selection_compatible && !parsed_update.full_parse;
                  if append && self.full_update_revision <= self.committed_revision {
-                     self.splice_appended_blocks(&content.document);
+-                    self.splice_appended_blocks(&content.document);
++                    self.splice_appended_blocks(&content.document, parsed_update.preserved_blocks);
                  }
 -                self.reconcile_range_highlights(&content.document, parsed_update.revision, append);
-+                self.reconcile_range_highlights(
-+                    &content.document,
-+                    parsed_update.revision,
-+                    append && parsed_update.pure_append,
-+                );
++                // Só usa o atalho `tail_only` de `range_highlight` quando o append puro garantiu
++                // que todos os blocos anteriores ao último permaneceram intactos (sem fallback).
++                let old_blocks_len = self.parsed_content.document.blocks.len();
++                let tail_only = append
++                    && parsed_update.pure_append
++                    && parsed_update
++                        .preserved_blocks
++                        .is_some_and(|keep| keep + 1 >= old_blocks_len);
++                self.reconcile_range_highlights(&content.document, parsed_update.revision, tail_only);
                  self.stream_fade.record(
                      &self.parsed_content.document,
                      &content.document,
-@@ -783,12 +951,12 @@
-     fn splice_appended_blocks(&self, new: &ParsedDocument) {
+@@ -780,19 +964,21 @@
+     /// which scrolled a streaming view back to the top and measured every
+     /// block again on each new block. Only a grown block count is handled
+     /// here; anything else is left to that reset.
+-    fn splice_appended_blocks(&self, new: &ParsedDocument) {
++    fn splice_appended_blocks(&self, new: &ParsedDocument, preserved_blocks: Option<usize>) {
          let old = &self.parsed_content.document.blocks;
          let (old_count, new_count) = (old.len(), new.blocks.len());
 -        if old_count == 0 || new_count <= old_count || self.list_state.item_count() != old_count {
@@ -2194,13 +2230,21 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              return;
          }
  
-         // The last block is always measured again: it was parsed again, and
+-        // The last block is always measured again: it was parsed again, and
 -        // it is no longer the last one.
-+        // its height can change even when the block count stays the same.
++        // Limita o reuso de alturas aos blocos comprovadamente preservados pelo parser; quando
++        // um fallback exigiu parse completo (ex.: definição de link), invalida os blocos antigos
++        // sem perder a posição de rolagem da lista.
++        let preserved_limit = preserved_blocks.unwrap_or(0).min(old_count - 1);
          let unchanged = old
              .iter()
              .zip(new.blocks.iter())
-@@ -803,8 +971,10 @@
+-            .take(old_count - 1)
++            .take(preserved_limit)
+             .take_while(|(old_block, new_block)| {
+                 old_block
+                     .span()
+@@ -803,8 +989,10 @@
          // inside them, and has the next layout measure only the blocks that
          // are not measured.
          self.list_state.remeasure_items(unchanged..old_count);
@@ -2213,7 +2257,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  
      /// Save bounds and unselect if bounds changed.
-@@ -1135,10 +1305,16 @@
+@@ -1135,10 +1323,16 @@
              }));
          }
          let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
@@ -2230,7 +2274,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              style: self.text_view_style.clone(),
              code_block_actions: self.code_block_actions.clone(),
              code_block_highlighter: self.code_block_highlighter.clone(),
-@@ -1146,6 +1322,7 @@
+@@ -1146,6 +1340,7 @@
              link_click_handler: self.link_click_handler.clone(),
              task_toggle_handler: self.task_toggle_handler.clone(),
              image_source: self.image_source.clone(),
@@ -2238,7 +2282,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              markdown_extensions: self.markdown_extensions.clone(),
              stream_fade,
              range_highlights: self.range_highlights.clone(),
-@@ -1166,6 +1343,9 @@
+@@ -1166,6 +1361,9 @@
                      } else {
                          None
                      },
@@ -2248,7 +2292,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      &node_cx,
                      window,
                      cx,
-@@ -1242,6 +1422,9 @@
+@@ -1242,6 +1440,9 @@
  struct UpdateFuture {
      format: TextViewFormat,
      content: ParsedContent,
@@ -2258,7 +2302,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      rx: Pin<Box<Receiver<UpdateOptions>>>,
      tx_result: Sender<ParsedUpdate>,
  }
-@@ -1251,10 +1434,14 @@
+@@ -1251,10 +1452,14 @@
          format: TextViewFormat,
          rx: Receiver<UpdateOptions>,
          tx_result: Sender<ParsedUpdate>,
@@ -2273,7 +2317,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              rx: Box::pin(rx),
              tx_result,
          }
-@@ -1266,23 +1453,55 @@
+@@ -1266,23 +1471,59 @@
  
      fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
          loop {
@@ -2296,19 +2340,22 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                    let this = self.as_mut().get_mut();
 +                    // Reaproveita o resultado já parseado sincronamente na UI sem duplicar o
 +                    // parse no background nem descartar caches inline de `CodeBlock`/`InlineState`.
-+                    let res = if options.mode == ParseMode::BaselineAck
++                    let (res, preserved_blocks) = if options.mode == ParseMode::BaselineAck
 +                        && let Some(baseline) = options.baseline.take()
 +                    {
 +                        this.scanner.reset();
-+                        Ok(baseline)
++                        (Ok(baseline), None)
 +                    } else {
-+                        parse_content_with_state(
++                        match parse_content_with_state(
 +                            this.format,
 +                            this.content.clone(),
 +                            &options,
 +                            &mut this.scanner,
 +                            record_stats.then_some(&mut delta_stats),
-+                        )
++                        ) {
++                            Ok((content, preserved)) => (Ok(content), preserved),
++                            Err(err) => (Err(err), None),
++                        }
 +                    };
                      if let Ok(content) = &res {
 -                        self.content = content.clone();
@@ -2326,6 +2373,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                          revision: options.revision,
                          full_parse: !options.append,
 +                        pure_append: options.append && options.tail_prefix_len.is_none(),
++                        preserved_blocks,
                          selection_compatible: options.mode == ParseMode::Compatible,
                          baseline_ack: options.mode == ParseMode::BaselineAck,
                          result: res,
@@ -2335,7 +2383,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                          cx.waker().wake_by_ref();
                          return Poll::Pending;
                      }
-@@ -1300,27 +1519,77 @@
+@@ -1300,27 +1541,80 @@
      revision: usize,
      pending_text: String,
      append: bool,
@@ -2389,7 +2437,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                return Ok(());
 +            }
 +            return Err(next);
-         }
++        }
 +
 +        if let Some(self_prefix) = self.tail_prefix_len
 +            && next_prefix >= self_prefix
@@ -2401,7 +2449,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                self.revision = next.revision;
 +                return Ok(());
 +            }
-+        }
+         }
 +
 +        // Quando um `TailReplace` recua além do trecho pendente atual, adia para o próximo
 +        // ciclo do `UpdateFuture` onde `self.content.document.source` já estará atualizado.
@@ -2413,10 +2461,13 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      revision: usize,
      full_parse: bool,
 +    pure_append: bool,
++    // Modified for Hangar: quantos blocos iniciais do documento anterior foram preservados
++    // literalmente sem re-parse (`None` indica que houve parse completo).
++    preserved_blocks: Option<usize>,
      selection_compatible: bool,
      baseline_ack: bool,
      result: Result<ParsedContent, SharedString>,
-@@ -1333,37 +1602,152 @@
+@@ -1333,37 +1627,153 @@
      Compatible,
  }
  
@@ -2448,22 +2499,24 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +#[cfg(test)]
  fn parse_content(
      format: TextViewFormat,
+-    mut content: ParsedContent,
 +    content: ParsedContent,
-+    options: &UpdateOptions,
-+) -> Result<ParsedContent, SharedString> {
+     options: &UpdateOptions,
+ ) -> Result<ParsedContent, SharedString> {
 +    let mut scanner = BlockScannerState::default();
 +    parse_content_with_state(format, content, options, &mut scanner, None)
++        .map(|(parsed, _)| parsed)
 +}
 +
 +// Modified for Hangar: parsing incremental por bloco estável para Markdown com fallback seguro
 +// para parse completo quando há definições de referência/footnote ou fronteira ambígua.
 +fn parse_content_with_state(
 +    format: TextViewFormat,
-     mut content: ParsedContent,
-     options: &UpdateOptions,
++    mut content: ParsedContent,
++    options: &UpdateOptions,
 +    scanner: &mut BlockScannerState,
 +    mut stats: Option<&mut StreamingParseStats>,
- ) -> Result<ParsedContent, SharedString> {
++) -> Result<(ParsedContent, Option<usize>), SharedString> {
 +    if format == TextViewFormat::Markdown {
 +        let full_source: std::borrow::Cow<'_, str> = if options.append {
 +            if let Some(prefix_len) = options.tail_prefix_len {
@@ -2540,7 +2593,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                        stats.reused_blocks += keep;
 +                        stats.reparsed_blocks += reparsed_count;
 +                    }
-+                    return Ok(content);
++                    return Ok((content, Some(keep)));
 +                }
 +            }
 +        }
@@ -2562,7 +2615,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +            stats.full_parses += 1;
 +            stats.reparsed_blocks += reparsed_count;
 +        }
-+        return Ok(content);
++        return Ok((content, None));
 +    }
 +
      let mut node_cx = NodeContext {
@@ -2578,7 +2631,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      let last_span = options
          .append
          .then(|| {
-@@ -1388,10 +1772,7 @@
+@@ -1388,10 +1798,7 @@
          source.push_str(&options.pending_text);
      }
  
@@ -2590,10 +2643,11 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
      if options.append {
          content.document.source =
-@@ -1402,6 +1783,14 @@
+@@ -1402,7 +1809,15 @@
          content.document = new_document;
      }
  
+-    Ok(content)
 +    if options.append {
 +        for (identifier, link) in node_cx.link_refs {
 +            content.node_cx.link_refs.entry(identifier).or_insert(link);
@@ -2602,10 +2656,11 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +        content.node_cx.link_refs = node_cx.link_refs;
 +    }
 +    content.node_cx.markdown_extensions = options.markdown_extensions.clone();
-     Ok(content)
++    Ok((content, None))
  }
  
-@@ -1884,12 +2273,15 @@
+ #[cfg(test)]
+@@ -1884,12 +2299,16 @@
              revision,
              pending_text: chunk.to_string(),
              append: true,
@@ -2618,10 +2673,11 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              revision,
              full_parse: false,
 +            pure_append: true,
++            preserved_blocks: None,
              selection_compatible: true,
              baseline_ack: false,
              result: parse_content(TextViewFormat::Markdown, baseline, &options),
-@@ -2166,6 +2558,8 @@
+@@ -2166,6 +2585,8 @@
              revision: 1,
              pending_text: "old".to_string(),
              append: true,
@@ -2630,7 +2686,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              mode: ParseMode::Compatible,
              markdown_extensions: Arc::default(),
          };
-@@ -2174,6 +2568,8 @@
+@@ -2174,6 +2595,8 @@
              revision: 2,
              pending_text: "new".to_string(),
              append: false,
@@ -2639,7 +2695,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              mode: ParseMode::BaselineAck,
              markdown_extensions: Arc::default(),
          });
-@@ -2181,6 +2577,8 @@
+@@ -2181,6 +2604,8 @@
              revision: 3,
              pending_text: " text".to_string(),
              append: true,
@@ -2648,7 +2704,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              mode: ParseMode::Compatible,
              markdown_extensions: Arc::default(),
          });
-@@ -2196,6 +2594,8 @@
+@@ -2196,6 +2621,8 @@
              revision: 1,
              pending_text: "new".to_string(),
              append: false,
@@ -2657,7 +2713,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              mode: ParseMode::Replace,
              markdown_extensions: Arc::default(),
          };
-@@ -2204,6 +2604,8 @@
+@@ -2204,6 +2631,8 @@
              revision: 2,
              pending_text: " text".to_string(),
              append: true,
@@ -2666,7 +2722,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              mode: ParseMode::Compatible,
              markdown_extensions: Arc::default(),
          });
-@@ -2225,6 +2627,8 @@
+@@ -2225,6 +2654,8 @@
                  revision,
                  pending_text: format!("{revision}\n"),
                  append: revision != 1,
@@ -2675,7 +2731,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  mode: if revision == 1 {
                      ParseMode::BaselineAck
                  } else {
-@@ -2235,7 +2639,12 @@
+@@ -2235,7 +2666,12 @@
              .unwrap();
          }
  
@@ -2689,7 +2745,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let waker = futures::task::noop_waker();
          let mut task_cx = std::task::Context::from_waker(&waker);
  
-@@ -2341,6 +2750,8 @@
+@@ -2341,6 +2777,8 @@
              revision: 1,
              pending_text: "first\n\nsecond".to_string(),
              append: false,
@@ -2698,7 +2754,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              mode: ParseMode::Replace,
              markdown_extensions: Arc::default(),
          };
-@@ -2353,6 +2764,8 @@
+@@ -2353,6 +2791,8 @@
                  revision: 2,
                  pending_text: "\n\n**écho**".to_string(),
                  append: true,
@@ -2707,7 +2763,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  mode: ParseMode::Compatible,
                  markdown_extensions: Arc::default(),
              },
-@@ -2378,6 +2791,8 @@
+@@ -2378,6 +2818,8 @@
                  revision: 1,
                  pending_text: "3. three".to_string(),
                  append: false,
@@ -2716,7 +2772,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  mode: ParseMode::Replace,
                  markdown_extensions: Arc::default(),
              },
-@@ -2390,6 +2805,8 @@
+@@ -2390,6 +2832,8 @@
                  revision: 2,
                  pending_text: "\n4. four".to_string(),
                  append: true,
@@ -2725,7 +2781,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  mode: ParseMode::Compatible,
                  markdown_extensions: Arc::default(),
              },
-@@ -2806,6 +3223,8 @@
+@@ -2806,6 +3250,8 @@
                  revision: 0,
                  pending_text: "FIRST\n\nsecond".to_string(),
                  append: false,
@@ -2737,7 +2793,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/streaming.rs gpui-base-0.9.1/src/text/streaming.rs
 --- gpui-base-0.9.1/src/text/streaming.rs
 +++ gpui-base-0.9.1/src/text/streaming.rs
-@@ -0,0 +1,737 @@
+@@ -0,0 +1,756 @@
 +//! Incremental block-level Markdown splitting and bounded LRU syntax-highlight cache
 +//! for streaming responses in `TextViewState`.
 +
@@ -2816,6 +2872,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +struct HighlightCacheEntry {
 +    highlighter: Weak<CodeBlockHighlighterFn>,
 +    lang: Option<SharedString>,
++    meta: Option<SharedString>,
 +    code: SharedString,
 +    styles: Arc<[(Range<usize>, HighlightStyle)]>,
 +    approx_bytes: usize,
@@ -2983,14 +3040,14 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +            continue;
 +        };
 +
-+        // Confirma que nenhum container multi-bloco (fence, math, HTML multi-linha, frontmatter)
-+        // ficou aberto no ponto de corte.
++        // Valida containers abertos apenas uma vez no primeiro candidato com separador limpo;
++        // se estiver aberto (ex.: cerca dentro de lista interpretada como abertura), cai direto
++        // no parse completo em vez de re-escanear desde o byte 0 a cada bloco anterior.
 +        scanner.advance_to(new_source, tail_start, frontmatter_enabled);
 +        if !scanner.is_open() {
 +            return Some((limit, tail_start));
 +        }
-+
-+        limit -= 1;
++        return None;
 +    }
 +
 +    None
@@ -3000,12 +3057,18 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +pub(crate) fn lookup_code_highlight(
 +    highlighter: &Arc<CodeBlockHighlighterFn>,
 +    lang: Option<&SharedString>,
++    meta: Option<&SharedString>,
 +    code: &SharedString,
 +) -> Option<Arc<[(Range<usize>, HighlightStyle)]>> {
 +    if code.len() > CODE_HIGHLIGHT_MAX_SINGLE_CODE_BYTES {
 +        return None;
 +    }
-+    let key = highlight_key_hash(highlighter, lang.map(SharedString::as_ref), code.as_ref());
++    let key = highlight_key_hash(
++        highlighter,
++        lang.map(SharedString::as_ref),
++        meta.map(SharedString::as_ref),
++        code.as_ref(),
++    );
 +    let mut cache = cache_mutex().lock().unwrap_or_else(|e| e.into_inner());
 +    cache.tick = cache.tick.wrapping_add(1);
 +    let tick = cache.tick;
@@ -3025,6 +3088,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +            };
 +            if Arc::ptr_eq(&live, highlighter)
 +                && bucket[idx].lang.as_ref() == lang
++                && bucket[idx].meta.as_ref() == meta
 +                && bucket[idx].code == *code
 +            {
 +                bucket[idx].last_used = tick;
@@ -3053,6 +3117,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +pub(crate) fn store_code_highlight(
 +    highlighter: &Arc<CodeBlockHighlighterFn>,
 +    lang: Option<SharedString>,
++    meta: Option<SharedString>,
 +    code: SharedString,
 +    styles: Arc<[(Range<usize>, HighlightStyle)]>,
 +) {
@@ -3061,12 +3126,18 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +    }
 +    let approx_bytes = code.len()
 +        + lang.as_ref().map_or(0, |l| l.len())
++        + meta.as_ref().map_or(0, |m| m.len())
 +        + styles.len() * std::mem::size_of::<(Range<usize>, HighlightStyle)>();
 +    if approx_bytes > CODE_HIGHLIGHT_CACHE_MAX_BYTES {
 +        return;
 +    }
 +
-+    let key = highlight_key_hash(highlighter, lang.as_ref().map(SharedString::as_ref), code.as_ref());
++    let key = highlight_key_hash(
++        highlighter,
++        lang.as_ref().map(SharedString::as_ref),
++        meta.as_ref().map(SharedString::as_ref),
++        code.as_ref(),
++    );
 +    let mut cache = cache_mutex().lock().unwrap_or_else(|e| e.into_inner());
 +    cache.tick = cache.tick.wrapping_add(1);
 +    let tick = cache.tick;
@@ -3086,6 +3157,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +            };
 +            if Arc::ptr_eq(&live, highlighter)
 +                && bucket[idx].lang == lang
++                && bucket[idx].meta == meta
 +                && bucket[idx].code == code
 +            {
 +                updated_old_bytes = Some(bucket[idx].approx_bytes);
@@ -3115,6 +3187,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +        .push(HighlightCacheEntry {
 +            highlighter: Arc::downgrade(highlighter),
 +            lang,
++            meta,
 +            code,
 +            styles,
 +            approx_bytes,
@@ -3157,12 +3230,14 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +fn highlight_key_hash(
 +    highlighter: &Arc<CodeBlockHighlighterFn>,
 +    lang: Option<&str>,
++    meta: Option<&str>,
 +    code: &str,
 +) -> u64 {
 +    let mut hasher = DefaultHasher::new();
 +    let ptr = Arc::as_ptr(highlighter) as *const () as usize;
 +    ptr.hash(&mut hasher);
 +    lang.hash(&mut hasher);
++    meta.hash(&mut hasher);
 +    code.hash(&mut hasher);
 +    hasher.finish()
 +}

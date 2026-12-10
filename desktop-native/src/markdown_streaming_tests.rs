@@ -522,7 +522,7 @@ fn code_highlight_cache_reuses_settled_blocks_and_respects_lru_limit(cx: &mut Te
 fn streaming_large_response_reuses_settled_blocks(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
 
-    // ~32 KB de resposta estruturada chegando em ~160 chunks (com close_hanging ativo na cauda).
+    // Resposta estruturada extensa chegando em partes, com close_hanging ativo na cauda.
     let document = build_large_streaming_markdown(45);
     assert!(
         document.len() >= 25_000,
@@ -616,4 +616,109 @@ fn plan_display_cow_avoids_allocation_without_markers_and_matches_plan_display()
     let with_markers = "<oai-mem-citation>id</oai-mem-citation>\n<proposed_plan>\n# Plano\n</proposed_plan>\nFim.\n";
     let stripped = crate::interaction::plan_display_cow(with_markers);
     assert_eq!(stripped.as_ref(), crate::interaction::plan_display(with_markers));
+}
+
+#[gpui::test]
+fn code_highlight_cache_distinguishes_fence_meta_and_hits_styled_plain_blocks(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_counter = calls.clone();
+    let highlighter: Arc<CodeBlockHighlighterFn> = Arc::new(move |block| {
+        calls_counter.fetch_add(1, Ordering::Relaxed);
+        let len = block.code().len();
+        if len == 0 {
+            return Vec::new();
+        }
+        // Destaca blocos com meta `focus` ou blocos sem linguagem para testar diferenciação por meta
+        // e consistência de consulta/gravação para `lang: None`.
+        if block.meta().as_deref() == Some("focus") || block.lang().is_none() {
+            vec![(0..len, HighlightStyle::default())]
+        } else {
+            Vec::new()
+        }
+    });
+
+    let doc = concat!(
+        "```rust focus\nlet v = 1;\n```\n\n",
+        "```rust plain\nlet v = 1;\n```\n\n",
+        "```\nbloco sem linguagem destacado\n```\n",
+    );
+    let first = cx.update(|cx| cx.new(|cx| TextViewState::markdown(doc, cx)));
+    cx.run_until_parked();
+    assert_eq!(first.read_with(cx, |s, _| s.highlight_code_blocks(&highlighter)), 3);
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+
+    // Segunda view com os mesmos três blocos: os dois `rust` (com metas distintos) e o bloco sem
+    // linguagem (que retornou estilo não vazio) devem gerar hit no cache LRU global.
+    let second = cx.update(|cx| cx.new(|cx| TextViewState::markdown(doc, cx)));
+    cx.run_until_parked();
+    assert_eq!(second.read_with(cx, |s, _| s.highlight_code_blocks(&highlighter)), 3);
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        3,
+        "meta distinto deve separar chaves e bloco sem linguagem com estilos deve dar hit no LRU"
+    );
+}
+
+#[gpui::test]
+fn list_with_nested_fence_and_many_paragraphs_matches_full_parse(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let mut doc = String::from("- ```\n  x\n  ```\n\n");
+    for idx in 0..80 {
+        doc.push_str(&format!("Parágrafo {idx}\n\n"));
+    }
+    let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&doc, cx)));
+    cx.run_until_parked();
+
+    doc.push_str("Parágrafo final");
+    state.update(cx, |state, cx| state.set_streaming_text(&doc, cx));
+    cx.run_until_parked();
+
+    let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown(&doc, cx)));
+    cx.run_until_parked();
+
+    state.read_with(cx, |streamed, _| {
+        full.read_with(cx, |full, _| {
+            assert_eq!(streamed.rendered_text().as_str(), full.rendered_text().as_str());
+            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
+        });
+    });
+}
+
+#[gpui::test]
+fn late_reference_definition_remaps_rendered_text_and_highlights(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+
+    let state = cx.update(|cx| cx.new(|cx| TextViewState::markdown("[x]\n\nFim", cx)));
+    cx.run_until_parked();
+    state
+        .update(cx, |state, cx| {
+            state.set_range_highlights(
+                [gpui_kit::base::text::RangeHighlight::new(
+                    0..1,
+                    gpui::hsla(0.0, 0.5, 0.5, 0.5),
+                )],
+                cx,
+            )
+        })
+        .expect("destaque inicial válido");
+
+    // Ao receber a definição `[x]: /dest`, o primeiro parágrafo encurta de `[x]` para `x`;
+    // o fallback precisa rodar o remapeamento completo (sem atalho `tail_only`).
+    state.update(cx, |state, cx| state.push_str("\n\n[x]: /dest", cx));
+    cx.run_until_parked();
+
+    let full = cx.update(|cx| cx.new(|cx| TextViewState::markdown("[x]\n\nFim\n\n[x]: /dest", cx)));
+    cx.run_until_parked();
+
+    state.read_with(cx, |streamed, _| {
+        full.read_with(cx, |full, _| {
+            assert_eq!(streamed.rendered_text().as_str(), full.rendered_text().as_str());
+            assert_eq!(streamed.parsed_blocks_snapshot(), full.parsed_blocks_snapshot());
+        });
+    });
 }

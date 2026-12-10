@@ -2561,10 +2561,12 @@ impl CodeBlock {
         }
 
         let code = self.code();
-        if self.lang.is_some()
-            && let Some(cached) =
-                super::streaming::lookup_code_highlight(highlighter, self.lang.as_ref(), &code)
-        {
+        if let Some(cached) = super::streaming::lookup_code_highlight(
+            highlighter,
+            self.lang.as_ref(),
+            self.meta.as_ref(),
+            &code,
+        ) {
             if let Ok(mut cache) = self.highlight_cache.lock() {
                 *cache = Some(CachedCodeBlockHighlights {
                     highlighter: highlighter.clone(),
@@ -2586,6 +2588,7 @@ impl CodeBlock {
             super::streaming::store_code_highlight(
                 highlighter,
                 self.lang.clone(),
+                self.meta.clone(),
                 code,
                 styles.clone(),
             );

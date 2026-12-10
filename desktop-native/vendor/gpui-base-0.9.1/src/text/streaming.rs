@@ -76,6 +76,7 @@ enum HtmlBlockEnd {
 struct HighlightCacheEntry {
     highlighter: Weak<CodeBlockHighlighterFn>,
     lang: Option<SharedString>,
+    meta: Option<SharedString>,
     code: SharedString,
     styles: Arc<[(Range<usize>, HighlightStyle)]>,
     approx_bytes: usize,
@@ -243,14 +244,14 @@ pub(crate) fn find_stable_prefix(
             continue;
         };
 
-        // Confirma que nenhum container multi-bloco (fence, math, HTML multi-linha, frontmatter)
-        // ficou aberto no ponto de corte.
+        // Valida containers abertos apenas uma vez no primeiro candidato com separador limpo;
+        // se estiver aberto (ex.: cerca dentro de lista interpretada como abertura), cai direto
+        // no parse completo em vez de re-escanear desde o byte 0 a cada bloco anterior.
         scanner.advance_to(new_source, tail_start, frontmatter_enabled);
         if !scanner.is_open() {
             return Some((limit, tail_start));
         }
-
-        limit -= 1;
+        return None;
     }
 
     None
@@ -260,12 +261,18 @@ pub(crate) fn find_stable_prefix(
 pub(crate) fn lookup_code_highlight(
     highlighter: &Arc<CodeBlockHighlighterFn>,
     lang: Option<&SharedString>,
+    meta: Option<&SharedString>,
     code: &SharedString,
 ) -> Option<Arc<[(Range<usize>, HighlightStyle)]>> {
     if code.len() > CODE_HIGHLIGHT_MAX_SINGLE_CODE_BYTES {
         return None;
     }
-    let key = highlight_key_hash(highlighter, lang.map(SharedString::as_ref), code.as_ref());
+    let key = highlight_key_hash(
+        highlighter,
+        lang.map(SharedString::as_ref),
+        meta.map(SharedString::as_ref),
+        code.as_ref(),
+    );
     let mut cache = cache_mutex().lock().unwrap_or_else(|e| e.into_inner());
     cache.tick = cache.tick.wrapping_add(1);
     let tick = cache.tick;
@@ -285,6 +292,7 @@ pub(crate) fn lookup_code_highlight(
             };
             if Arc::ptr_eq(&live, highlighter)
                 && bucket[idx].lang.as_ref() == lang
+                && bucket[idx].meta.as_ref() == meta
                 && bucket[idx].code == *code
             {
                 bucket[idx].last_used = tick;
@@ -313,6 +321,7 @@ pub(crate) fn lookup_code_highlight(
 pub(crate) fn store_code_highlight(
     highlighter: &Arc<CodeBlockHighlighterFn>,
     lang: Option<SharedString>,
+    meta: Option<SharedString>,
     code: SharedString,
     styles: Arc<[(Range<usize>, HighlightStyle)]>,
 ) {
@@ -321,12 +330,18 @@ pub(crate) fn store_code_highlight(
     }
     let approx_bytes = code.len()
         + lang.as_ref().map_or(0, |l| l.len())
+        + meta.as_ref().map_or(0, |m| m.len())
         + styles.len() * std::mem::size_of::<(Range<usize>, HighlightStyle)>();
     if approx_bytes > CODE_HIGHLIGHT_CACHE_MAX_BYTES {
         return;
     }
 
-    let key = highlight_key_hash(highlighter, lang.as_ref().map(SharedString::as_ref), code.as_ref());
+    let key = highlight_key_hash(
+        highlighter,
+        lang.as_ref().map(SharedString::as_ref),
+        meta.as_ref().map(SharedString::as_ref),
+        code.as_ref(),
+    );
     let mut cache = cache_mutex().lock().unwrap_or_else(|e| e.into_inner());
     cache.tick = cache.tick.wrapping_add(1);
     let tick = cache.tick;
@@ -346,6 +361,7 @@ pub(crate) fn store_code_highlight(
             };
             if Arc::ptr_eq(&live, highlighter)
                 && bucket[idx].lang == lang
+                && bucket[idx].meta == meta
                 && bucket[idx].code == code
             {
                 updated_old_bytes = Some(bucket[idx].approx_bytes);
@@ -375,6 +391,7 @@ pub(crate) fn store_code_highlight(
         .push(HighlightCacheEntry {
             highlighter: Arc::downgrade(highlighter),
             lang,
+            meta,
             code,
             styles,
             approx_bytes,
@@ -417,12 +434,14 @@ fn cache_mutex() -> &'static Mutex<CodeHighlightCache> {
 fn highlight_key_hash(
     highlighter: &Arc<CodeBlockHighlighterFn>,
     lang: Option<&str>,
+    meta: Option<&str>,
     code: &str,
 ) -> u64 {
     let mut hasher = DefaultHasher::new();
     let ptr = Arc::as_ptr(highlighter) as *const () as usize;
     ptr.hash(&mut hasher);
     lang.hash(&mut hasher);
+    meta.hash(&mut hasher);
     code.hash(&mut hasher);
     hasher.finish()
 }

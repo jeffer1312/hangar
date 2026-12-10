@@ -691,7 +691,7 @@ impl TextViewState {
                 &mut scanner,
                 Some(&mut delta_stats),
             ) {
-                Ok(content) => {
+                Ok((content, _)) => {
                     if let Ok(mut stats) = self.streaming_stats.lock() {
                         stats.total_parses += delta_stats.total_parses;
                         stats.incremental_parses += delta_stats.incremental_parses;
@@ -762,7 +762,19 @@ impl TextViewState {
             return false;
         }
         debug_assert!(!parsed_update.baseline_ack || parsed_update.full_parse);
-        !parsed_update.baseline_ack
+        if parsed_update.baseline_ack {
+            return false;
+        }
+        // Modified for Hangar: rejeita resultados em trânsito cuja cauda já foi reescrita por
+        // uma revisão mais nova e deixou de ser prefixo da fonte atual, evitando publicar texto
+        // intermediário divergente sem precisar avançar `full_update_revision`.
+        if parsed_update.revision < self.revision
+            && let Ok(content) = &parsed_update.result
+            && !self.text.starts_with(content.document.source.as_str())
+        {
+            return false;
+        }
+        true
     }
 
     /// Commit a result of the background parser.
@@ -782,13 +794,17 @@ impl TextViewState {
             Ok(content) => {
                 let append = parsed_update.selection_compatible && !parsed_update.full_parse;
                 if append && self.full_update_revision <= self.committed_revision {
-                    self.splice_appended_blocks(&content.document);
+                    self.splice_appended_blocks(&content.document, parsed_update.preserved_blocks);
                 }
-                self.reconcile_range_highlights(
-                    &content.document,
-                    parsed_update.revision,
-                    append && parsed_update.pure_append,
-                );
+                // Só usa o atalho `tail_only` de `range_highlight` quando o append puro garantiu
+                // que todos os blocos anteriores ao último permaneceram intactos (sem fallback).
+                let old_blocks_len = self.parsed_content.document.blocks.len();
+                let tail_only = append
+                    && parsed_update.pure_append
+                    && parsed_update
+                        .preserved_blocks
+                        .is_some_and(|keep| keep + 1 >= old_blocks_len);
+                self.reconcile_range_highlights(&content.document, parsed_update.revision, tail_only);
                 self.stream_fade.record(
                     &self.parsed_content.document,
                     &content.document,
@@ -948,19 +964,21 @@ impl TextViewState {
     /// which scrolled a streaming view back to the top and measured every
     /// block again on each new block. Only a grown block count is handled
     /// here; anything else is left to that reset.
-    fn splice_appended_blocks(&self, new: &ParsedDocument) {
+    fn splice_appended_blocks(&self, new: &ParsedDocument, preserved_blocks: Option<usize>) {
         let old = &self.parsed_content.document.blocks;
         let (old_count, new_count) = (old.len(), new.blocks.len());
         if old_count == 0 || new_count < old_count || self.list_state.item_count() != old_count {
             return;
         }
 
-        // The last block is always measured again: it was parsed again, and
-        // its height can change even when the block count stays the same.
+        // Limita o reuso de alturas aos blocos comprovadamente preservados pelo parser; quando
+        // um fallback exigiu parse completo (ex.: definição de link), invalida os blocos antigos
+        // sem perder a posição de rolagem da lista.
+        let preserved_limit = preserved_blocks.unwrap_or(0).min(old_count - 1);
         let unchanged = old
             .iter()
             .zip(new.blocks.iter())
-            .take(old_count - 1)
+            .take(preserved_limit)
             .take_while(|(old_block, new_block)| {
                 old_block
                     .span()
@@ -1469,19 +1487,22 @@ impl Future for UpdateFuture {
                     let this = self.as_mut().get_mut();
                     // Reaproveita o resultado já parseado sincronamente na UI sem duplicar o
                     // parse no background nem descartar caches inline de `CodeBlock`/`InlineState`.
-                    let res = if options.mode == ParseMode::BaselineAck
+                    let (res, preserved_blocks) = if options.mode == ParseMode::BaselineAck
                         && let Some(baseline) = options.baseline.take()
                     {
                         this.scanner.reset();
-                        Ok(baseline)
+                        (Ok(baseline), None)
                     } else {
-                        parse_content_with_state(
+                        match parse_content_with_state(
                             this.format,
                             this.content.clone(),
                             &options,
                             &mut this.scanner,
                             record_stats.then_some(&mut delta_stats),
-                        )
+                        ) {
+                            Ok((content, preserved)) => (Ok(content), preserved),
+                            Err(err) => (Err(err), None),
+                        }
                     };
                     if let Ok(content) = &res {
                         this.content = content.clone();
@@ -1497,6 +1518,7 @@ impl Future for UpdateFuture {
                         revision: options.revision,
                         full_parse: !options.append,
                         pure_append: options.append && options.tail_prefix_len.is_none(),
+                        preserved_blocks,
                         selection_compatible: options.mode == ParseMode::Compatible,
                         baseline_ack: options.mode == ParseMode::BaselineAck,
                         result: res,
@@ -1590,6 +1612,9 @@ struct ParsedUpdate {
     revision: usize,
     full_parse: bool,
     pure_append: bool,
+    // Modified for Hangar: quantos blocos iniciais do documento anterior foram preservados
+    // literalmente sem re-parse (`None` indica que houve parse completo).
+    preserved_blocks: Option<usize>,
     selection_compatible: bool,
     baseline_ack: bool,
     result: Result<ParsedContent, SharedString>,
@@ -1631,6 +1656,7 @@ fn parse_content(
 ) -> Result<ParsedContent, SharedString> {
     let mut scanner = BlockScannerState::default();
     parse_content_with_state(format, content, options, &mut scanner, None)
+        .map(|(parsed, _)| parsed)
 }
 
 // Modified for Hangar: parsing incremental por bloco estável para Markdown com fallback seguro
@@ -1641,7 +1667,7 @@ fn parse_content_with_state(
     options: &UpdateOptions,
     scanner: &mut BlockScannerState,
     mut stats: Option<&mut StreamingParseStats>,
-) -> Result<ParsedContent, SharedString> {
+) -> Result<(ParsedContent, Option<usize>), SharedString> {
     if format == TextViewFormat::Markdown {
         let full_source: std::borrow::Cow<'_, str> = if options.append {
             if let Some(prefix_len) = options.tail_prefix_len {
@@ -1718,7 +1744,7 @@ fn parse_content_with_state(
                         stats.reused_blocks += keep;
                         stats.reparsed_blocks += reparsed_count;
                     }
-                    return Ok(content);
+                    return Ok((content, Some(keep)));
                 }
             }
         }
@@ -1740,7 +1766,7 @@ fn parse_content_with_state(
             stats.full_parses += 1;
             stats.reparsed_blocks += reparsed_count;
         }
-        return Ok(content);
+        return Ok((content, None));
     }
 
     let mut node_cx = NodeContext {
@@ -1791,7 +1817,7 @@ fn parse_content_with_state(
         content.node_cx.link_refs = node_cx.link_refs;
     }
     content.node_cx.markdown_extensions = options.markdown_extensions.clone();
-    Ok(content)
+    Ok((content, None))
 }
 
 #[cfg(test)]
@@ -2282,6 +2308,7 @@ mod tests {
             revision,
             full_parse: false,
             pure_append: true,
+            preserved_blocks: None,
             selection_compatible: true,
             baseline_ack: false,
             result: parse_content(TextViewFormat::Markdown, baseline, &options),
