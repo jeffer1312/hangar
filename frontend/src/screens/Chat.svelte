@@ -1977,7 +1977,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   // Varre a conversa inteira: só quando há agente rodando para casar.
   const agentIds = $derived(isCodex || !activity.agents.some(agent => agent.running) ? new Map<string, string>() : agentIdentities(events));
   const runningAgents = $derived(activity.agents.filter(agent => agent.running && (!isCodex
-    ? !(subagentsLoaded && subagentEnded(matchAgentSubagent(subagentRuns, agent, agentIds)))
+    ? !(subagentsLoaded && subagentEnded(matchAgentSubagent(subagentRuns, agent, agentIds), agent.waiting))
     : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
       || (subagentsLoaded && matchAgentSubagent(subagentRuns, agent)?.state === 'running'))));
   let activityConversation = $state(0);

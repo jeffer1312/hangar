@@ -141,7 +141,10 @@ export function parseNotifications(text: string): { id: string; status: string }
   const out: { id: string; status: string }[] = [];
   // Uma notificação por vez: sem isto, uma sem <status> levaria o status da seguinte.
   for (const envelope of text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
-    const m = /<task-id>([^<]+)<\/task-id>[\s\S]*?<status>([^<]+)<\/status>/.exec(envelope[1] ?? "");
+    const body = envelope[1] ?? "";
+    // Subagente parado esperando o próprio trabalho de fundo segue vivo.
+    if (/<summary>[^<]*is waiting on its own background work[^<]*<\/summary>/.test(body)) continue;
+    const m = /<task-id>([^<]+)<\/task-id>[\s\S]*?<status>([^<]+)<\/status>/.exec(body);
     if (!m) continue;
     out.push({ id: (m[1] ?? "").trim(), status: (m[2] ?? "").trim() });
   }

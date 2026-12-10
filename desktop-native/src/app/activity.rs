@@ -51,8 +51,11 @@ fn native_running(agent: &AgentRun, subs: &[SubRun], states: Option<&NativeAgent
 /// o interrompido não manda aviso ao pai e ficaria "rodando" para sempre.
 pub(super) fn pinned_running(codex: bool, agent: &AgentRun, subs: &[SubRun], states: Option<&NativeAgents>, loaded: bool) -> bool {
     if codex { return native_running(agent, subs, states, loaded); }
-    // Só a interrupção (`failed`): o plugin grava `finished` também em quem só espera o próprio trabalho de fundo.
-    !(loaded && match_agent(subs, agent).is_some_and(|sub| sub.state.as_deref() == Some("failed")))
+    // `failed` sempre encerra; `finished` encerra fora de espera pelo próprio trabalho de fundo.
+    !(loaded && match_agent(subs, agent).is_some_and(|sub| {
+        sub.state.as_deref() == Some("failed")
+            || (!agent.waiting && (sub.state.as_deref() == Some("finished") || sub.finished))
+    }))
 }
 
 fn project_native_detail(value: &mut Value, states: Option<&NativeAgents>, id: &str) {
@@ -2363,14 +2366,18 @@ mod tests {
             prompt_key: Some(prompt_key(prompt)), running, waiting: false, agent_id: agent_id.map(Into::into), agent_path: None, started_at: None, finished_at: None, background: false }
     }
 
-    /// Interrompido não manda aviso ao pai: fora do Codex, a faixa de rodando aceita o fim que o servidor leu.
+    /// Fora do Codex, a faixa de rodando aceita `failed` e `finished` do servidor, preservando `waiting`.
     #[test]
     fn claude_agent_the_server_reports_ended_leaves_the_running_strip() {
         use super::pinned_running;
         let agent = parent("t1", "tarefa um", Some("a"), true);
+        let mut waiting = agent.clone();
+        waiting.waiting = true;
         let with = |state: Option<&str>| vec![SubRun { state: state.map(Into::into), ..sub("a", "tarefa um") }];
         assert!(!pinned_running(false, &agent, &with(Some("failed")), None, true));
-        assert!(pinned_running(false, &agent, &with(Some("finished")), None, true), "aviso de quem espera o próprio trabalho");
+        assert!(!pinned_running(false, &agent, &with(Some("finished")), None, true), "subagente concluído sai da faixa");
+        assert!(pinned_running(false, &waiting, &with(Some("finished")), None, true), "aviso de quem espera o próprio trabalho");
+        assert!(!pinned_running(false, &waiting, &with(Some("failed")), None, true));
         assert!(pinned_running(false, &agent, &with(Some("failed")), None, false), "lista ainda não carregada");
         assert!(pinned_running(false, &agent, &with(None), None, true));
         assert!(pinned_running(false, &agent, &[], None, false));

@@ -25,6 +25,7 @@ pub const MAIN_SENDER: &str = "principal";
 const SUBAGENT_CREATED: &str = "Created the following subagent:";
 const BACKGROUND_TASK: &str = "Tool is running as a background task with task id: ";
 const SUBAGENTS_KILLED: &str = "Successfully killed ";
+const FORCE_CANCELLED: &str = "All your subagents and background tasks have been stopped due to user force cancellation";
 
 /// Recado entre conversas do `agy` (relatório de subagente, pedido do principal, fim de tarefa de fundo), dentro de
 /// um `SYSTEM_MESSAGE`.
@@ -42,12 +43,24 @@ pub struct AgyStream {
     pending: VecDeque<(String, Option<String>, Vec<String>)>,
     /// A pasta `brain` e o id desta conversa: dizem se quem manda um recado é subagente dela ou o principal.
     place: Option<(PathBuf, String)>,
+    /// Subagentes e tarefas de fundo abertos nesta conversa: encerrados em bloco se houver cancelamento forçado.
+    active_bg: Vec<String>,
 }
 
 impl AgyStream {
     /// O leitor de uma conversa conhecida: o caminho do transcript diz qual é a conversa e onde estão os subagentes.
     pub fn for_transcript(path: Option<&Path>) -> Self {
-        Self { pending: VecDeque::new(), place: path.and_then(hangar_antigravity::paths::place_of_transcript) }
+        Self { pending: VecDeque::new(), place: path.and_then(hangar_antigravity::paths::place_of_transcript), active_bg: Vec::new() }
+    }
+
+    fn track_bg(&mut self, id: &str) {
+        if !self.active_bg.iter().any(|known| known == id) {
+            self.active_bg.push(id.to_owned());
+        }
+    }
+
+    fn clear_bg(&mut self, id: &str) {
+        self.active_bg.retain(|known| known != id);
     }
 
     /// Semeia apenas a fila de chamadas pendentes a partir de uma linha anterior ao corte de leitura, sem
@@ -121,6 +134,7 @@ impl AgyStream {
                     }
                     launched
                 });
+                if let Some(id) = launched.as_deref() { self.track_bg(id); }
                 let result_text = if tool.as_deref() == Some("call_mcp_tool") {
                     strip_agy_timestamps(content)
                 } else {
@@ -133,11 +147,13 @@ impl AgyStream {
                 let count = content.split(SUBAGENTS_KILLED).nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok());
                 if count == Some(killed.len()) {
                     for (n, id) in killed.iter().enumerate() {
+                        self.clear_bg(id);
                         events.push(ChatEvent { ts, ..crate::claude::task_result(format!("agy:{step}:kill:{n}"), id) });
                     }
                 }
                 // O comando foi para o fundo depois de chamado: os clientes só acompanham um `Bash` de fundo.
                 if let Some((task, command)) = tool.as_deref().filter(|t| *t == "run_command").and_then(|_| background_task(content)) {
+                    self.track_bg(&task);
                     let id = format!("agy:{step}:bg");
                     let input = Map::from_iter([("command".to_owned(), command.into()), ("run_in_background".to_owned(), true.into())]);
                     events.push(ChatEvent { ts, tool_name: Some("Bash".into()), tool_input: Some(input), tool_use_id: Some(id.clone()),
@@ -162,7 +178,13 @@ impl AgyStream {
 impl AgyStream {
     /// Relatório de subagente vira recado com o nome dele e encerra o subagente; fim de tarefa de fundo encerra o
     /// comando; o pedido do principal, dentro do subagente, vira recado do principal. Os outros avisos ficam fora.
-    fn message(&self, step: u64, ts: Option<f64>, content: &str, events: &mut Vec<ChatEvent>) {
+    fn message(&mut self, step: u64, ts: Option<f64>, content: &str, events: &mut Vec<ChatEvent>) {
+        if content.contains(FORCE_CANCELLED) {
+            for (n, id) in std::mem::take(&mut self.active_bg).into_iter().enumerate() {
+                events.push(ChatEvent { ts, ..crate::claude::task_result(format!("agy:{step}:cancel:{n}"), &id) });
+            }
+            return;
+        }
         let Some(found) = MESSAGE.captures(content) else { return };
         let sender = &found[1];
         let text = found[2].trim_end().trim_end_matches("</SYSTEM_MESSAGE>").trim().to_owned();
@@ -173,12 +195,18 @@ impl AgyStream {
             if code.is_none() && task.starts_with("task-") && !EXIT_UNREAD.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!(code = "agy_task_exit_unread", "fim de tarefa de fundo sem o código de saída");
             }
-            if task.starts_with("task-") { events.push(ChatEvent { is_error: code.map(|code| code != 0), ..finish(task) }); }
+            if task.starts_with("task-") {
+                self.clear_bg(task);
+                events.push(ChatEvent { is_error: code.map(|code| code != 0), ..finish(task) });
+            }
             return;
         }
         // Subagente que morreu (cota, rede) não manda relatório: só o sistema avisa o principal.
         if sender == "system" {
-            if let Some(id) = failed_subagent_in(&text) { events.push(ChatEvent { is_error: Some(true), ..finish(&id) }); }
+            if let Some(id) = failed_subagent_in(&text) {
+                self.clear_bg(&id);
+                events.push(ChatEvent { is_error: Some(true), ..finish(&id) });
+            }
             return;
         }
         if !hangar_antigravity::paths::valid_conversation_id(sender) { return; }
@@ -194,7 +222,10 @@ impl AgyStream {
         if !text.is_empty() {
             events.push(ChatEvent { ts, text: Some(format!("[de: {name}] {text}")), ..event(ChatKind::UserMsg, format!("agy:{step}")) });
         }
-        if !parent { events.push(finish(sender)); }
+        if !parent {
+            self.clear_bg(sender);
+            events.push(finish(sender));
+        }
     }
 }
 
@@ -656,5 +687,42 @@ mod tests {
         assert_eq!(events[0].tool_input.as_ref().unwrap()["title"], "Mock");
         assert_eq!(events[1].tool_use_id.as_deref(), Some("agy:75:0"));
         assert_eq!(events[1].result.as_deref(), Some("{\"hangar_page\":{\"id\":\"abc\",\"title\":\"Mock\"}}"));
+    }
+
+    #[test]
+    fn force_cancellation_closes_open_subagents_and_background_tasks() {
+        let sub_id = "d5194f5d-0b70-49c7-9c27-566b54db74d5";
+        let events = feed_all(&[
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "invoke_subagent", "args": {"Role": "Worker", "TypeName": "self", "Prompt": "x"}},
+                    {"name": "run_command", "args": {"CommandLine": "sleep 60"}}
+                ]
+            }),
+            json!({
+                "step_index": 2,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": format!("Created the following subagent: {{\"conversationId\":\"{sub_id}\"}}")
+            }),
+            json!({
+                "step_index": 3,
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Tool is running as a background task with task id: parent/task-9\nTask Description: sleep 60"
+            }),
+            json!({
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "created_at": "2026-12-10T10:00:00Z",
+                "content": "<SYSTEM_MESSAGE>\nAll your subagents and background tasks have been stopped due to user force cancellation.\n</SYSTEM_MESSAGE>"
+            }),
+        ]);
+        assert!(task_end(&events, sub_id), "cancelamento forçado fecha subagente aberto");
+        assert!(task_end(&events, "task-9"), "cancelamento forçado fecha tarefa de fundo aberta");
     }
 }

@@ -70,10 +70,13 @@ export function matchAgentSubagent(subs: SubagentRun[], agent: Pick<AgentRun, 'i
   return only(prompt => prompt === full) ?? only(prompt => prompt.startsWith(full.slice(0, 400)));
 }
 
-/** O servidor deu o agente como interrompido, que não manda aviso ao transcript do pai. `finished` não conta:
- *  o plugin o grava também no aviso de quem só espera o próprio trabalho de fundo, e esse segue vivo. */
-export function subagentEnded(sub: SubagentRun | undefined): boolean {
-  return sub?.state === 'failed';
+/** O servidor deu o subagente como encerrado (ou falho), mesmo sem notificação de fim no pai.
+ *  Quando `waiting` está ativo, um `finished` legado do plugin sobre espera de trabalho próprio não encerra. */
+export function subagentEnded(sub: SubagentRun | undefined, waiting = false): boolean {
+  if (!sub) return false;
+  if (sub.state === 'failed') return true;
+  if (waiting) return false;
+  return sub.state === 'finished' || sub.finished === true;
 }
 
 /** tool_use_id do lançamento -> agentId, pelo campo estruturado ou pelo texto "agentId: …" do resultado. */
@@ -96,6 +99,7 @@ export function projectSubagentActivity(activity: Activity, subs: SubagentRun[],
     const sub = matchAgentSubagent(subs, agent, ids);
     const native = codexSubagentState(states, agent.agentId ?? ids?.get(agent.id), agent.agentPath);
     const running = native?.state ? native.state === 'running'
+      : agent.waiting && sub?.state === 'finished' ? true
       : sub?.state ? sub.state === 'running' : sub?.finished === undefined ? agent.running : !sub.finished;
     if (running === agent.running) return agent;
     changed = true;
@@ -224,6 +228,7 @@ export function createActivityFolder(): ActivityFolder {
 
   function push(e: ChatEvent): void {
     if (semResultado.size && (e.kind === 'assistant_msg' || e.kind === 'thinking'
+        || (e.kind === 'notice' && (e.text === 'interrupted' || e.text === 'turn_aborted'))
         || (e.kind === 'user_msg' && !e.id.startsWith('queued-')
             && !e.text?.includes('<task-notification>')))) {
       for (const id of semResultado) resulted.add(id);

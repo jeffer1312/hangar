@@ -446,6 +446,8 @@ pub fn fold_activity(events: &[ChatEvent]) -> Activity {
     // agentId parado esperando o próprio trabalho de fundo; sai no fim ou na retomada.
     let mut waiting: HashSet<String> = HashSet::new();
     let mut agent_calls: HashSet<&str> = HashSet::new();
+    // Agent/AgentSwarm sem tool_result ainda: em primeiro plano bloqueia o pai; se o pai seguiu ou foi interrompido, acabou.
+    let mut foreground_pending: HashSet<&str> = HashSet::new();
     let mut codex_calls: HashSet<&str> = HashSet::new();
     let mut agent_ids: HashMap<&str, &str> = HashMap::new();
     let mut agent_descs: HashMap<&str, String> = HashMap::new();
@@ -460,9 +462,17 @@ pub fn fold_activity(events: &[ChatEvent]) -> Activity {
         match background.get(&id) { Some(&call) => { record_completion(resulted, call, at); } None => { record_completion(early, id, at); } }
     }
     for (i, event) in events.iter().enumerate() {
+        let clears_foreground = matches!(event.kind.as_str(), "assistant_msg" | "thinking")
+            || (event.kind == "notice" && matches!(event.text.as_deref(), Some("interrupted" | "turn_aborted")))
+            || (event.kind == "user_msg" && !event.id.starts_with("queued-")
+                && !event.text.as_deref().is_some_and(|t| t.contains("<task-notification>")));
+        if clears_foreground && !foreground_pending.is_empty() {
+            for call in foreground_pending.drain() { record_completion(&mut resulted, call, event.ts); }
+        }
         match event.kind.as_str() {
             "tool_result" => {
                 let Some(id) = tool_key(event) else { continue };
+                foreground_pending.remove(id);
                 if let Some(keys) = resume_pending.remove(id) {
                     if event.is_error != Some(true) {
                         for (key, at) in keys {
@@ -600,7 +610,7 @@ pub fn fold_activity(events: &[ChatEvent]) -> Activity {
                     Some("REPL") => { script_start = event.ts; }
                     name if is_agent_call(name) => {
                         agent_calls.insert(id);
-                        if is_codex_agent_spawn(name) { codex_calls.insert(id); }
+                        if is_codex_agent_spawn(name) { codex_calls.insert(id); } else { foreground_pending.insert(id); }
                         if let Some(raw) = text("description") { agent_descs.insert(id, raw); }
                         let mut run = agent_run(event, i, id);
                         // Lançado de dentro de um script: a linha tem a hora do fim do script, e o começo de verdade é
@@ -1341,5 +1351,19 @@ mod tests {
             inc.update(&events, events.len(), view);
             assert_eq!(inc.items, with_call, "builder incremental precisa bater com build em {look:?}");
         }
+    }
+
+    #[test]
+    fn foreground_agent_without_result_closes_on_interrupt_or_parent_progress() {
+        let spawn = with_input(call("u1", "a1", "Agent"), json!({"description": "explorar"}));
+        let interrupted = ChatEvent { kind: "notice".into(), id: "n1".into(), text: Some("interrupted".into()), ts: Some(12.0), ..Default::default() };
+        assert!(fold_activity(std::slice::from_ref(&spawn)).agents[0].running);
+        let after_interrupt = fold_activity(&[spawn.clone(), interrupted]);
+        assert!(!after_interrupt.agents[0].running);
+        assert_eq!(after_interrupt.agents[0].finished_at, Some(12.0));
+
+        let reply = ChatEvent { kind: "assistant_msg".into(), id: "m1".into(), text: Some("ok".into()), ts: Some(15.0), ..Default::default() };
+        let after_reply = fold_activity(&[spawn, reply]);
+        assert!(!after_reply.agents[0].running);
     }
 }
