@@ -9,6 +9,8 @@ export function criarTransporteDiag(addressFor: (destino: string) => string | { 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timerAt = 0;
   let enviando: Promise<void> | undefined;
+  // Quem pede envio durante uma passagem espera a fila sair agora (fim de retenção), não no próximo reenvio.
+  let requestedWhileSending = false;
 
   function agendar(ms: number) {
     const at = Date.now() + ms;
@@ -32,7 +34,10 @@ export function criarTransporteDiag(addressFor: (destino: string) => string | { 
   }
 
   function enviar(): Promise<void> {
-    if (enviando) return enviando;
+    if (enviando) {
+      requestedWhileSending = true;
+      return enviando;
+    }
     clearTimeout(timer); timer = undefined;
     enviando = (async () => {
       const now = Date.now();
@@ -74,7 +79,11 @@ export function criarTransporteDiag(addressFor: (destino: string) => string | { 
       }));
     })().finally(() => {
       enviando = undefined;
-      if (fila.length) agendar(nextSendDelay());
+      const again = requestedWhileSending;
+      requestedWhileSending = false;
+      if (!fila.length) return;
+      if (again) void enviar();
+      else agendar(nextSendDelay());
     });
     return enviando;
   }

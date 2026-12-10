@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useContext, useEffect, useMemo } from 'react';
 import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useKeyboardState } from 'react-native-keyboard-controller';
@@ -18,6 +18,7 @@ import { useNoticeClock } from '../sessions/useNoticeClock';
 import { Glass } from '../../ui/Glass';
 import { Icon } from '../../ui/Icon';
 import { StateDot } from '../../ui/StateDot';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { superficie } from '../../theme/superficie';
 import { SessionChip } from './SessionChip';
 import { barRows, type BarItem } from './barRows';
@@ -34,6 +35,7 @@ const keyOf = (s: AggSession) => `${s.serverId}::${s.name}`;
 
 export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }: Props) {
   const { theme } = useUnistyles();
+  const paused = useContext(WorkingMarkPaused);
   const rows = useSessions(s => s.rows);
   const loading = useSessions(s => s.loading);
   const byServer = useSessions(s => s.byServer);
@@ -108,7 +110,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
         renderItem={renderItem} showsHorizontalScrollIndicator={false} showsVerticalScrollIndicator={false}
         ListEmptyComponent={<View style={styles.emptyState}>
           {/* Todas fora com aviso vermelho na tela: o aviso já explica a lista vazia. */}
-          {loading ? <ActivityIndicator accessibilityLabel={m.lista_carregando()} /> : allDown && notices.length ? null :
+          {loading ? <ActivityIndicator animating={!paused} accessibilityLabel={m.lista_carregando()} /> : allDown && notices.length ? null :
             <Text style={[styles.empty, { color: theme.tokens.text.muted }]}>
               {allDown ? m.home_machines_offline() : m.tablet_sessions_empty()}
             </Text>}

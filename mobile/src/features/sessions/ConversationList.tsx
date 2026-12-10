@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ActivityIndicator, AppState, FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
@@ -22,6 +22,8 @@ import { pickKey } from '../pair/groupPairs';
 import { useRowOptions } from '../../stores/rowOptions';
 import { groupHex } from './SessionSection';
 import type { ListGroup } from './sessionSections';
+import { createForegroundReturnTracker } from '../../net/foregroundTracker';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PILL_DO_ESTADO: Record<State, 'working' | 'idle' | 'input' | 'dead'> = {
@@ -41,6 +43,7 @@ const chave = (r: ConversationRow) =>
 // `looks`: o grupo de cada linha, calculado pela lista (`groupLooks`).
 export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header: ReactElement; onClose: () => void; looks?: ReadonlyMap<string, ListGroup> }) {
   const { theme } = useUnistyles();
+  const paused = useContext(WorkingMarkPaused);
   const router = useRouter();
   const servers = useServers((s) => s.servers);
   const rows = useSessions((s) => s.rows);
@@ -97,7 +100,10 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
 
   useEffect(() => {
     void load();
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') void load(); });
+    const tracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
+    const sub = AppState.addEventListener('change', (s) => {
+      if (tracker.onChange(s).returnedFromBackground) void load();
+    });
     return () => {
       seq.current++;
       sub.remove();
@@ -193,7 +199,7 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
       ListEmptyComponent={
         !loaded ? (
           <View style={styles.empty}>
-            <ActivityIndicator />
+            <ActivityIndicator animating={!paused} />
             <Text style={[styles.emptyTxt, { color: muted }]}>{m.comum_carregando()}</Text>
           </View>
         ) : failed.length === 0 ? (
