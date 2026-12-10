@@ -93,7 +93,7 @@ inclusive o que depois se mostra errado: cancele cedo o que saiu por engano.
 
 - **Sem build:** mudança só de JS/TS, tela, texto ou imagem usada dentro do app. Os binários `preview` e `production`
   recebem pelo OTA do canal `preview`, que o workflow `Mobile OTA` publica a cada merge na `main`
-  que mexe em `mobile/`, `packages/core/` ou `messages/` (salvo commit com `[skip ota]`). Confira essa mudança no aparelho pelo OTA ou pelo development client.
+  que mexe em `mobile/`, `packages/core/` ou `messages/` (salvo commit com `[skip ota]`). Sem o segredo `EXPO_TOKEN` o workflow termina verde sem publicar: confira a publicação em `eas update:list` antes de dar a mudança como entregue, e a tela no aparelho pelo OTA ou pelo development client.
 - **Com build:** mudou plugin, SDK, dependência nativa, `app.json`, `app.config.ts`, `modules/`,
   permissão ou imagem que o `app.json` aponta (ícone, tela de abertura) (aí sobe o `native-N`), ou a loja precisa de um binário novo (revisão da Apple ou do
   Google, Xcode exigido).
