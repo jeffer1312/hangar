@@ -6,6 +6,7 @@ pub mod crypto;
 #[cfg(any(test, feature = "test-frps"))]
 pub mod fake_frps;
 pub mod transport;
+pub mod work;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -14,8 +15,8 @@ use futures_util::future::BoxFuture;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use control::WorkRequest;
 use transport::{Endpoint, Mux, TransportError};
+use work::LocalDialer;
 
 /// O que o supervisor vê do túnel. Depois da primeira tentativa o último erro fica até o próximo
 /// login dar certo, sem voltar a `Connecting`.
@@ -83,23 +84,25 @@ pub struct Tunnel;
 
 impl Tunnel {
     /// Sobe a sessão de controle e a mantém de pé, refazendo o login a cada queda, até `stop`.
+    /// Os visitantes vão para o Caddy desta máquina.
     pub fn start(config: TunnelConfig) -> TunnelHandle {
+        Self::start_with_local(config, LocalDialer::caddy())
+    }
+
+    /// Como `start`, entregando os visitantes em `local`.
+    pub fn start_with_local(config: TunnelConfig, local: LocalDialer) -> TunnelHandle {
         let (state_tx, state) = watch::channel(TunnelState::Connecting);
         let (sites, sites_rx) = watch::channel(config.sites.clone());
         let (stop, stop_rx) = watch::channel(false);
         let (work_tx, work_rx) = mpsc::unbounded_channel();
+        let work_sites = sites_rx.clone();
         let task = tokio::spawn(async move {
-            tokio::join!(control::run(config, state_tx, sites_rx, stop_rx, work_tx), serve_work(work_rx));
+            tokio::join!(
+                control::run(config, state_tx, sites_rx, stop_rx, work_tx),
+                work::serve(work_rx, work_sites, local),
+            );
         });
         TunnelHandle { state, sites, stop, task }
-    }
-}
-
-/// Conexões de trabalho pedidas pelo `frps`; quem as atende é o `work.rs`, que ainda não existe:
-/// até lá o pedido é solto e o `frps` desiste da conexão do visitante.
-async fn serve_work(mut requests: mpsc::UnboundedReceiver<WorkRequest>) {
-    while let Some(request) = requests.recv().await {
-        drop(request);
     }
 }
 
