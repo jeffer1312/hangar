@@ -70,12 +70,18 @@ export function matchAgentSubagent(subs: SubagentRun[], agent: Pick<AgentRun, 'i
   return only(prompt => prompt === full) ?? only(prompt => prompt.startsWith(full.slice(0, 400)));
 }
 
+/** Indica se o Agent já tem identidade explícita (`agentId` ou `agentPath`) para não confundir com execução anterior de mesmo prompt. */
+export function hasAgentIdentity(agent: Pick<AgentRun, 'id' | 'agentId' | 'agentPath'>, ids?: Map<string, string>): boolean {
+  return Boolean(agent.agentId ?? ids?.get(agent.id) ?? agent.agentPath);
+}
+
 /** O servidor deu o subagente como encerrado (ou falho), mesmo sem notificação de fim no pai.
- *  Quando `waiting` está ativo, um `finished` legado do plugin sobre espera de trabalho próprio não encerra. */
-export function subagentEnded(sub: SubagentRun | undefined, waiting = false): boolean {
+ *  Quando `waiting` está ativo, um `finished` legado do plugin sobre espera de trabalho próprio não encerra.
+ *  Sem identidade explícita (`identified = false`), um `finished` casado só pelo prompt pode ser de execução anterior. */
+export function subagentEnded(sub: SubagentRun | undefined, waiting = false, identified = true): boolean {
   if (!sub) return false;
   if (sub.state === 'failed') return true;
-  if (waiting) return false;
+  if (waiting || !identified) return false;
   return sub.state === 'finished' || sub.finished === true;
 }
 

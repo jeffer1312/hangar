@@ -38,7 +38,7 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
 import type { LivePage, Provider, SessionInfo, VisualPair } from '@hangar/core';
@@ -312,7 +312,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     [provider, transcriptActivity, agentSubagents.subs, stateEvent?.codex_subagents]);
   const agentIds = useMemo(() => agentIdentities(events), [events, eventsRevision]);
   const agentesRodando = useMemo(() => activity.agents.filter(agent => agent.running && (provider !== 'codex'
-    ? !(agentSubagents.loaded && subagentEnded(matchAgentSubagent(agentSubagents.subs, agent, agentIds), agent.waiting))
+    ? !(agentSubagents.loaded && subagentEnded(matchAgentSubagent(agentSubagents.subs, agent, agentIds), agent.waiting, hasAgentIdentity(agent, agentIds)))
     : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
       || (agentSubagents.loaded && matchAgentSubagent(agentSubagents.subs, agent)?.state === 'running'))),
   [activity, provider, agentSubagents.loaded, agentSubagents.subs, stateEvent?.codex_subagents, agentIds]);

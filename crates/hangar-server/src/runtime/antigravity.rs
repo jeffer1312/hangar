@@ -161,6 +161,7 @@ pub struct Engine {
     cancel_due:Option<f64>,
     /// Consulta assíncrona de atividade recente em subagentes antes de cancelar o turno por silêncio.
     subagent_probe:Option<RequestId>,
+    subagent_probe_started:Option<f64>,
     subagent_probe_due:Option<f64>,
     /// Ferramentas do turno (do agy ou de subagente) ainda sem fim: seguram o relógio do silêncio.
     /// `true` = continua depois do prompt (comando que não é servidor, agendamento) e avisa sozinha quando acaba.
@@ -209,7 +210,7 @@ impl Engine {
             state:StateEvent { session:metadata["name"].as_str().unwrap_or("").into(),state:"idle".into(),headless:true,..StateEvent::default() },
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool:None,current_tool:None,
             rpc:BTreeMap::new(),server_requests:Vec::new(),request_epochs:BTreeMap::new(),answering:BTreeSet::new(),
-            wires:BTreeMap::new(),policies:BTreeMap::new(),cancel_due:None,subagent_probe:None,subagent_probe_due:None,open_tools:BTreeMap::new(),held:false,reply_open:false,settle_at:None,progress_at:clock.monotonic_s,turn_output:false,commands:Vec::new(),resumed:false,stopping:false,
+            wires:BTreeMap::new(),policies:BTreeMap::new(),cancel_due:None,subagent_probe:None,subagent_probe_started:None,subagent_probe_due:None,open_tools:BTreeMap::new(),held:false,reply_open:false,settle_at:None,progress_at:clock.monotonic_s,turn_output:false,commands:Vec::new(),resumed:false,stopping:false,
             turn_failure:None,boot_mode_tried:false,active_prompt_op:None,last_event:clock.monotonic_s,
             decoder:acp::Session::new(String::new(),None),conversation }
     }
@@ -413,6 +414,7 @@ impl Engine {
         self.policies.remove(request_id);
         if self.subagent_probe.as_ref() == Some(request_id) {
             self.subagent_probe = None;
+            self.subagent_probe_started = None;
             self.subagent_probe_due = None;
         }
     }
@@ -421,6 +423,7 @@ impl Engine {
         if let Some(id) = self.subagent_probe.take() {
             self.policies.remove(&id);
         }
+        self.subagent_probe_started = None;
         self.subagent_probe_due = None;
     }
 
@@ -913,18 +916,27 @@ impl Engine {
                         tracing::warn!(session=%self.state.session,code=%code,"antigravity: o arquivo da sessão não aceitou a gravação");
                         effects.push(Effect::Diag { event:DiagEvent::AntigravitySidecarPatch,code });
                     } else if kind == "agy_subagents_active" && self.subagent_probe.as_ref() == Some(&request_id) {
+                        let started = self.subagent_probe_started.take();
+                        let due = self.subagent_probe_due.take();
                         self.subagent_probe = None;
-                        self.subagent_probe_due = None;
                         if !self.in_progress || self.cancel_due.is_some() || self.stopping { return Ok(effects); }
                         let Some(limit) = self.silence_limit() else { return Ok(effects); };
                         let now = self.clock.monotonic_s;
                         if now < self.progress_at + limit { return Ok(effects); }
+                        if due.is_some_and(|due| now >= due) {
+                            self.cancel_for_inactivity(limit,&mut effects);
+                            return Ok(effects);
+                        }
                         if payload["active"] == true {
                             let age_s = payload.get("age_s").and_then(Value::as_f64).unwrap_or(0.0);
+                            let reference = started.unwrap_or(now);
                             if age_s.is_finite() && age_s >= 0.0 && age_s < INACTIVITY_LIMIT {
-                                // Adia o cancelamento contando a partir da última escrita real do subagente.
-                                self.progress_at = (now - age_s).max(self.progress_at + 1.0).min(now);
-                                return Ok(effects);
+                                // Adia o cancelamento contando a partir da última escrita medida no despacho da sonda.
+                                let activity_at = (reference - age_s).min(reference);
+                                if now < activity_at + limit {
+                                    self.progress_at = activity_at.max(self.progress_at);
+                                    return Ok(effects);
+                                }
                             }
                         }
                         self.cancel_for_inactivity(limit,&mut effects);
@@ -990,6 +1002,7 @@ impl Engine {
                         "window_s":INACTIVITY_LIMIT,
                     }),effects);
                     self.subagent_probe = Some(request_id);
+                    self.subagent_probe_started = Some(now);
                     self.subagent_probe_due = Some(now + RPC_LIMIT);
                 } else {
                     self.cancel_for_inactivity(limit,effects);
@@ -1842,6 +1855,27 @@ mod tests {
         feed(&mut engine,update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"voltei"}})),t0 + 1.0);
         let stale = engine.apply(EngineInput::PolicyResult { request_id:req_id,payload:json!({"active":false}) },at(t0 + 2.0)).unwrap();
         assert!(!cancelled(&stale),"resposta tardia da sonda não pode cancelar turno que voltou a responder");
+
+        // Resposta da sonda que chega depois de `subagent_probe_due` (sem Tick intermediário) cai no fallback de cancelamento.
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
+        let req_id = subagent_probe_id(&probe).unwrap();
+        let expired_reply = engine.apply(EngineInput::PolicyResult { request_id:req_id,payload:json!({"active":true,"age_s":120.0}) },at(t0 + RPC_LIMIT + 1.0)).unwrap();
+        assert!(cancelled(&expired_reply),"resposta após o prazo da sonda deve disparar o mesmo fallback do Tick");
+
+        // Resposta dentro do prazo com latência preserva a referência temporal do despacho (não soma o atraso da sonda).
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
+        let req_id = subagent_probe_id(&probe).unwrap();
+        let delayed = engine.apply(EngineInput::PolicyResult { request_id:req_id,payload:json!({"active":true,"age_s":120.0}) },at(t0 + 20.0)).unwrap();
+        assert!(!cancelled(&delayed));
+        let expected_next = t0 - 120.0 + INACTIVITY_LIMIT;
+        assert!(!cancelled(&engine.apply(EngineInput::Tick,at(expected_next - 1.0)).unwrap()));
+        assert!(cancelled(&tick_with_subagents(&mut engine,expected_next,json!({"active":false}))),"próximo prazo conta do despacho, não da chegada da resposta");
     }
 
     #[test]

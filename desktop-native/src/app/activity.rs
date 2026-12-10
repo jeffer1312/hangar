@@ -51,10 +51,13 @@ fn native_running(agent: &AgentRun, subs: &[SubRun], states: Option<&NativeAgent
 /// o interrompido não manda aviso ao pai e ficaria "rodando" para sempre.
 pub(super) fn pinned_running(codex: bool, agent: &AgentRun, subs: &[SubRun], states: Option<&NativeAgents>, loaded: bool) -> bool {
     if codex { return native_running(agent, subs, states, loaded); }
-    // `failed` sempre encerra; `finished` encerra fora de espera pelo próprio trabalho de fundo.
+    let identified = agent.agent_id.is_some() || agent.agent_path.is_some();
+    // `failed` sempre encerra; `finished` exige identidade ou evidência temporal da execução atual, fora de espera.
     !(loaded && match_agent(subs, agent).is_some_and(|sub| {
+        let same_run = identified
+            || agent.started_at.zip(sub.ended.or(sub.updated)).is_some_and(|(started, ended)| ended >= started);
         sub.state.as_deref() == Some("failed")
-            || (!agent.waiting && (sub.state.as_deref() == Some("finished") || sub.finished))
+            || (!agent.waiting && same_run && (sub.state.as_deref() == Some("finished") || sub.finished))
     }))
 }
 
@@ -2381,6 +2384,16 @@ mod tests {
         assert!(pinned_running(false, &agent, &with(Some("failed")), None, false), "lista ainda não carregada");
         assert!(pinned_running(false, &agent, &with(None), None, true));
         assert!(pinned_running(false, &agent, &[], None, false));
+
+        // Novo Agent com mesmo prompt e sem agent_id não é encerrado pelo `finished` de execução anterior.
+        let mut fresh = parent("t2", "tarefa um", None, true);
+        fresh.started_at = Some(200.0);
+        let old_done = vec![SubRun { state: Some("finished".into()), finished: true, ended: Some(150.0), updated: Some(150.0), ..sub("a", "tarefa um") }];
+        assert!(pinned_running(false, &fresh, &old_done, None, true), "finished anterior pelo prompt não remove Agent novo");
+        let fresh_no_ts = parent("t3", "tarefa um", None, true);
+        assert!(pinned_running(false, &fresh_no_ts, &old_done, None, true), "sem identidade nem timestamp, finished pelo prompt não remove Agent novo");
+        let current_done = vec![SubRun { state: Some("finished".into()), finished: true, ended: Some(250.0), updated: Some(250.0), ..sub("b", "tarefa um") }];
+        assert!(!pinned_running(false, &fresh, &current_done, None, true), "finished com evidência temporal da execução atual encerra");
     }
 
     #[test]

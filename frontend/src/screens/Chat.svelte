@@ -120,7 +120,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   import { parentSessionServerId, provideSessionServer } from '../lib/sessionServer';
   import { getIdentificador } from '../lib/peers';
   import { destinoDoRemetente } from '../lib/remetente';
-  import { agentIdentities, createActivityFolder, matchAgentSubagent, projectSubagentActivity, subagentEnded } from '@hangar/core';
+  import { agentIdentities, createActivityFolder, hasAgentIdentity, matchAgentSubagent, projectSubagentActivity, subagentEnded } from '@hangar/core';
   import type { ChatEvent, StateEvent, StatsEvent, State, SessionInfo, AskQuestionPayload, AnswerItem, Provider, PlanDetail, UploadFile, SessionOpeningExtras, SubagentRun } from '@hangar/core';
   import type { WorkspaceAction } from '../lib/workspaceCommands';
   import { workspaceSessionKey } from '../lib/workspaceCommands';
@@ -1977,7 +1977,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   // Varre a conversa inteira: só quando há agente rodando para casar.
   const agentIds = $derived(isCodex || !activity.agents.some(agent => agent.running) ? new Map<string, string>() : agentIdentities(events));
   const runningAgents = $derived(activity.agents.filter(agent => agent.running && (!isCodex
-    ? !(subagentsLoaded && subagentEnded(matchAgentSubagent(subagentRuns, agent, agentIds), agent.waiting))
+    ? !(subagentsLoaded && subagentEnded(matchAgentSubagent(subagentRuns, agent, agentIds), agent.waiting, hasAgentIdentity(agent, agentIds)))
     : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
       || (subagentsLoaded && matchAgentSubagent(subagentRuns, agent)?.state === 'running'))));
   let activityConversation = $state(0);
@@ -2483,9 +2483,9 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
           // assistant_msg (replaces do replay não passam aqui -> não contam dobrado).
           if (ev.kind === 'thinking' && pensamentoVivo) limparPensamento();
           if (ev.kind === 'tool_use' && ferramentaViva) limparFerramenta();
-          // Fala do pai e mensagem do usuário também entram: são elas que dão por terminado o
+          // Fala do pai, mensagem do usuário e avisos de interrupção também entram: encerram o
           // subagente em primeiro plano cujo tool_result o harness não gravou.
-          if (ev.kind !== 'notice') {
+          if (ev.kind !== 'notice' || ev.text === 'interrupted' || ev.text === 'turn_aborted') {
             actFolder.push(ev);
             transcriptActivity = actFolder.snapshot();
           }

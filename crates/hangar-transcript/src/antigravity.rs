@@ -1,7 +1,9 @@
 //! Conversa do Antigravity (`agy`): o `transcript_full.jsonl` que o próprio CLI grava, uma linha por passo.
 //! O arquivo só cresce e cada linha entra já concluída; a saída de ferramenta (`GENERIC`) não traz o id da
 //! chamada e chega na ordem das chamadas da resposta anterior, então o pareamento guarda estado entre linhas.
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -36,24 +38,65 @@ static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=(.*)").unwrap()
 });
 
+struct PendingCall {
+    id: String,
+    tool: Option<String>,
+    killed: Vec<String>,
+    /// Subagente alvo de `send_message`: volta a `active_bg` quando o envio é aceito sem erro.
+    resumed: Option<String>,
+}
+
 /// Pareia saída de ferramenta com a chamada pela ordem. Leitor que começa no meio do arquivo pode ver uma saída
 /// sem chamada: ela sai sem `tool_use_id`, nunca ligada à chamada errada.
 pub struct AgyStream {
-    /// Id e nome no `agy` de cada chamada da última resposta ainda sem saída, e os subagentes que ela encerra.
-    pending: VecDeque<(String, Option<String>, Vec<String>)>,
+    /// Chamadas da última resposta ainda sem saída, na ordem em que o `agy` entrega os `GENERIC`.
+    pending: VecDeque<PendingCall>,
     /// A pasta `brain` e o id desta conversa: dizem se quem manda um recado é subagente dela ou o principal.
     place: Option<(PathBuf, String)>,
     /// Subagentes e tarefas de fundo abertos nesta conversa: encerrados em bloco se houver cancelamento forçado.
     active_bg: Vec<String>,
+    /// Corte inicial quando a leitura começou no meio do arquivo: reconstruído sob demanda num cancelamento forçado.
+    deferred_bg: Option<(PathBuf, u64)>,
+    /// IDs encerrados depois do corte: não voltam ao materializar `deferred_bg`.
+    closed_since_defer: HashSet<String>,
+    /// `true` quando a leitura começou do byte 0.
+    from_start: bool,
 }
 
 impl AgyStream {
     /// O leitor de uma conversa conhecida: o caminho do transcript diz qual é a conversa e onde estão os subagentes.
     pub fn for_transcript(path: Option<&Path>) -> Self {
-        Self { pending: VecDeque::new(), place: path.and_then(hangar_antigravity::paths::place_of_transcript), active_bg: Vec::new() }
+        Self {
+            pending: VecDeque::new(),
+            place: path.and_then(hangar_antigravity::paths::place_of_transcript),
+            active_bg: Vec::new(),
+            deferred_bg: None,
+            closed_since_defer: HashSet::new(),
+            from_start: false,
+        }
+    }
+
+    pub(crate) fn file_start(&mut self) {
+        self.from_start = true;
+        self.deferred_bg = None;
+        self.closed_since_defer.clear();
+    }
+
+    /// Registra o ponto onde a leitura começou no meio do arquivo para reconstruir `active_bg` sob demanda.
+    pub(crate) fn defer_seed_bg(&mut self, path: &Path, before: u64) {
+        if !self.from_start && before > 0 && self.deferred_bg.is_none() {
+            self.deferred_bg = Some((path.to_path_buf(), before));
+        }
+    }
+
+    fn is_parent(&self, sender: &str) -> bool {
+        use hangar_antigravity::paths::subagent_descriptor;
+        let mine = self.place.as_ref().and_then(|(brain, me)| subagent_descriptor(brain, me, sender));
+        mine.is_none() && self.place.as_ref().is_some_and(|(brain, me)| subagent_descriptor(brain, sender, me).is_some())
     }
 
     fn track_bg(&mut self, id: &str) {
+        self.closed_since_defer.remove(id);
         if !self.active_bg.iter().any(|known| known == id) {
             self.active_bg.push(id.to_owned());
         }
@@ -61,23 +104,89 @@ impl AgyStream {
 
     fn clear_bg(&mut self, id: &str) {
         self.active_bg.retain(|known| known != id);
+        if self.deferred_bg.is_some() {
+            self.closed_since_defer.insert(id.to_owned());
+        }
     }
 
-    /// Semeia apenas a fila de chamadas pendentes a partir de uma linha anterior ao corte de leitura, sem
-    /// emitir eventos: garante o pareamento dos `GENERIC` quando o leitor começa no meio de um lote paralelo.
-    pub fn seed(&mut self, value: &Value) {
-        let Some(step) = value["step_index"].as_u64() else { return };
-        match value["type"].as_str() {
-            Some("USER_INPUT" | "CHECKPOINT") => self.pending.clear(),
-            Some("PLANNER_RESPONSE") => {
-                self.pending.clear();
-                for (n, call) in value["tool_calls"].as_array().into_iter().flatten().enumerate() {
-                    let id = format!("agy:{step}:{n}");
-                    self.pending.push_back((id, call["name"].as_str().map(str::to_owned), killed_subagents(call)));
+    fn drain_force_cancelled(&mut self) -> Vec<String> {
+        let mut all = Vec::new();
+        if let Some((path, before)) = self.deferred_bg.take() {
+            for id in scan_active_bg_before(&path, before, self.place.as_ref()) {
+                if !self.closed_since_defer.contains(&id) && !self.active_bg.iter().any(|known| known == &id) {
+                    all.push(id);
                 }
             }
+        }
+        self.closed_since_defer.clear();
+        all.append(&mut self.active_bg);
+        all
+    }
+
+    fn push_pending_calls(&mut self, step: u64, value: &Value) {
+        self.pending.clear();
+        for (n, call) in value["tool_calls"].as_array().into_iter().flatten().enumerate() {
+            self.pending.push_back(PendingCall {
+                id: format!("agy:{step}:{n}"),
+                tool: call["name"].as_str().map(str::to_owned),
+                killed: killed_subagents(call),
+                resumed: resumed_subagent(call),
+            });
+        }
+    }
+
+    /// Semeia a fila de chamadas pendentes e os IDs de fundo abertos a partir de uma linha anterior ao corte de leitura,
+    /// sem emitir eventos: garante pareamento dos `GENERIC` e o encerramento em bloco no cancelamento forçado.
+    pub fn seed(&mut self, value: &Value) {
+        let Some(step) = value["step_index"].as_u64() else { return };
+        let content = value["content"].as_str().unwrap_or("");
+        match value["type"].as_str() {
+            Some("USER_INPUT" | "CHECKPOINT") => self.pending.clear(),
+            Some("PLANNER_RESPONSE") => self.push_pending_calls(step, value),
             Some("GENERIC" | "RUN_COMMAND") => {
-                self.pending.pop_front();
+                let Some(call) = self.pending.pop_front() else { return };
+                let failed = value["status"] == "ERROR" || value["exit_code"].as_i64().is_some_and(|code| code != 0);
+                if call.tool.as_deref() == Some("invoke_subagent")
+                    && let Some(id) = launched_subagent(content)
+                {
+                    self.track_bg(&id);
+                }
+                if !failed && let Some(recipient) = call.resumed.as_deref() && !self.is_parent(recipient) {
+                    self.track_bg(recipient);
+                }
+                let count = content.split(SUBAGENTS_KILLED).nth(1)
+                    .and_then(|rest| rest.split_whitespace().next())
+                    .and_then(|n| n.parse::<usize>().ok());
+                if count == Some(call.killed.len()) {
+                    for id in &call.killed { self.clear_bg(id); }
+                }
+                if call.tool.as_deref() == Some("run_command")
+                    && let Some((task, _)) = background_task(content)
+                {
+                    self.track_bg(&task);
+                }
+            }
+            Some("SYSTEM_MESSAGE") => {
+                if is_force_cancellation(content) {
+                    self.active_bg.clear();
+                    self.deferred_bg = None;
+                    self.closed_since_defer.clear();
+                    return;
+                }
+                let Some(found) = MESSAGE.captures(content) else { return };
+                let sender = &found[1];
+                let text = found[2].trim_end().trim_end_matches("</SYSTEM_MESSAGE>").trim();
+                if let Some((_, task)) = sender.rsplit_once('/') {
+                    if task.starts_with("task-") { self.clear_bg(task); }
+                    return;
+                }
+                if sender == "system" {
+                    if let Some(id) = failed_subagent_in(text) { self.clear_bg(&id); }
+                    return;
+                }
+                if hangar_antigravity::paths::valid_conversation_id(sender) && !self.is_parent(sender) {
+                    self.clear_bg(sender);
+                }
             }
             _ => {}
         }
@@ -109,7 +218,12 @@ impl AgyStream {
                 }
                 for (n, call) in value["tool_calls"].as_array().into_iter().flatten().enumerate() {
                     let id = format!("agy:{step}:{n}");
-                    self.pending.push_back((id.clone(), call["name"].as_str().map(str::to_owned), killed_subagents(call)));
+                    self.pending.push_back(PendingCall {
+                        id: id.clone(),
+                        tool: call["name"].as_str().map(str::to_owned),
+                        killed: killed_subagents(call),
+                        resumed: resumed_subagent(call),
+                    });
                     let (tool_name, tool_input) = match call["name"].as_str() {
                         Some(name) => { let (name, input) = tools::canonical(name, args(&call["args"])); (Some(name), input) }
                         None => (None, args(&call["args"])),
@@ -120,9 +234,9 @@ impl AgyStream {
             }
             // Versão do agy que grava a saída do comando em passo próprio, com o código de saída.
             Some("GENERIC" | "RUN_COMMAND") => {
-                let (call, tool, killed) = match self.pending.pop_front() {
-                    Some((call, tool, killed)) => (Some(call), tool, killed),
-                    None => (None, None, Vec::new()),
+                let (call, tool, killed, resumed) = match self.pending.pop_front() {
+                    Some(pending) => (Some(pending.id), pending.tool, pending.killed, pending.resumed),
+                    None => (None, None, Vec::new(), None),
                 };
                 let failed = value["status"] == "ERROR" || value["exit_code"].as_i64().is_some_and(|code| code != 0);
                 // Só a saída da própria chamada vale: um `cat` de arquivo com o mesmo texto não lança nada.
@@ -135,6 +249,10 @@ impl AgyStream {
                     launched
                 });
                 if let Some(id) = launched.as_deref() { self.track_bg(id); }
+                // SendMessage aceito sem erro reabre o subagente: precisa voltar para o bloco de cancelamento.
+                if !failed && let Some(recipient) = resumed.as_deref() && !self.is_parent(recipient) {
+                    self.track_bg(recipient);
+                }
                 let result_text = if tool.as_deref() == Some("call_mcp_tool") {
                     strip_agy_timestamps(content)
                 } else {
@@ -179,8 +297,8 @@ impl AgyStream {
     /// Relatório de subagente vira recado com o nome dele e encerra o subagente; fim de tarefa de fundo encerra o
     /// comando; o pedido do principal, dentro do subagente, vira recado do principal. Os outros avisos ficam fora.
     fn message(&mut self, step: u64, ts: Option<f64>, content: &str, events: &mut Vec<ChatEvent>) {
-        if content.contains(FORCE_CANCELLED) {
-            for (n, id) in std::mem::take(&mut self.active_bg).into_iter().enumerate() {
+        if is_force_cancellation(content) {
+            for (n, id) in self.drain_force_cancelled().into_iter().enumerate() {
                 events.push(ChatEvent { ts, ..crate::claude::task_result(format!("agy:{step}:cancel:{n}"), &id) });
             }
             return;
@@ -238,6 +356,64 @@ pub fn failed_subagent(content: &str) -> Option<String> {
     let found = MESSAGE.captures(content)?;
     if &found[1] != "system" { return None; }
     failed_subagent_in(found[2].trim())
+}
+
+/// Confere o aviso de controle real do `agy` sobre cancelamento forçado, sem confundir com recados
+/// de subagentes que apenas citem a frase no corpo.
+pub fn is_force_cancellation(content: &str) -> bool {
+    if let Some(found) = MESSAGE.captures(content) {
+        return &found[1] == "system"
+            && found[2].trim().trim_end_matches("</SYSTEM_MESSAGE>").trim().starts_with(FORCE_CANCELLED);
+    }
+    let trimmed = content.trim();
+    let inner = trimmed.strip_prefix("<SYSTEM_MESSAGE>").unwrap_or(trimmed).trim();
+    let inner = inner.strip_suffix("</SYSTEM_MESSAGE>").unwrap_or(inner).trim();
+    inner.starts_with(FORCE_CANCELLED)
+}
+
+/// Reconstrói os IDs de fundo ainda abertos antes de `before` sem republicar eventos antigos.
+fn scan_active_bg_before(path: &Path, before: u64, place: Option<&(PathBuf, String)>) -> Vec<String> {
+    let Ok(file) = File::open(path) else { return Vec::new() };
+    let mut rd = BufReader::new(file);
+    let mut prior = AgyStream {
+        pending: VecDeque::new(),
+        place: place.cloned(),
+        active_bg: Vec::new(),
+        deferred_bg: None,
+        closed_since_defer: HashSet::new(),
+        from_start: true,
+    };
+    let mut at = 0u64;
+    let mut raw = Vec::new();
+    while at < before {
+        raw.clear();
+        let n = match rd.read_until(b'\n', &mut raw) {
+            Ok(n) if n > 0 && raw.last() == Some(&b'\n') => n as u64,
+            _ => break,
+        };
+        at += n;
+        let line = String::from_utf8_lossy(&raw);
+        let relevant = !prior.pending.is_empty()
+            || line.contains("\"SYSTEM_MESSAGE\"")
+            || (line.contains("\"PLANNER_RESPONSE\"")
+                && (line.contains("invoke_subagent")
+                    || line.contains("run_command")
+                    || line.contains("send_message")
+                    || line.contains("manage_subagents")));
+        if !relevant { continue; }
+        if let Some(value) = crate::pyjson::loads_lossless(py::strip(&line)) {
+            prior.seed(&value);
+        }
+    }
+    prior.active_bg
+}
+
+/// O subagente que uma chamada `send_message` retoma, quando o destinatário é um id de conversa válido.
+fn resumed_subagent(call: &Value) -> Option<String> {
+    if call["name"] != "send_message" { return None; }
+    call["args"]["Recipient"].as_str()
+        .filter(|id| hangar_antigravity::paths::valid_conversation_id(id))
+        .map(str::to_owned)
 }
 
 /// Os subagentes que uma chamada `manage_subagents` com `kill` encerra.
@@ -724,5 +900,123 @@ mod tests {
         ]);
         assert!(task_end(&events, sub_id), "cancelamento forçado fecha subagente aberto");
         assert!(task_end(&events, "task-9"), "cancelamento forçado fecha tarefa de fundo aberta");
+    }
+
+    #[test]
+    fn subagent_message_quoting_force_cancellation_publishes_report_and_keeps_siblings_open() {
+        let sub_a = "d5194f5d-0b70-49c7-9c27-566b54db74d5";
+        let sub_b = "e6205f6e-1c81-50d8-ad38-677c65ec85e6";
+        let events = feed_all(&[
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "invoke_subagent", "args": {"Role": "A", "TypeName": "self", "Prompt": "a"}},
+                    {"name": "invoke_subagent", "args": {"Role": "B", "TypeName": "self", "Prompt": "b"}}
+                ]
+            }),
+            json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": format!("Created the following subagent: {{\"conversationId\":\"{sub_a}\"}}")}),
+            json!({"step_index": 3, "type": "GENERIC", "status": "DONE", "content": format!("Created the following subagent: {{\"conversationId\":\"{sub_b}\"}}")}),
+            json!({
+                "step_index": 4,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-10T10:00:00Z sender={sub_a} priority=NORMAL content=Texto citado: All your subagents and background tasks have been stopped due to user force cancellation.\n</SYSTEM_MESSAGE>")
+            }),
+        ]);
+        assert!(events.iter().any(|ev| ev.kind == ChatKind::UserMsg && ev.text.as_deref().is_some_and(|t| t.contains("Texto citado:"))),
+            "recado citando a frase continua sendo publicado");
+        assert!(task_end(&events, sub_a), "relatório fecha apenas o remetente");
+        assert!(!task_end(&events, sub_b), "citação em recado não encerra os demais subagentes");
+    }
+
+    #[test]
+    fn send_message_retracks_resumed_subagent_only_when_accepted() {
+        let sub_ok = "d5194f5d-0b70-49c7-9c27-566b54db74d5";
+        let sub_err = "e6205f6e-1c81-50d8-ad38-677c65ec85e6";
+        let events = feed_all(&[
+            json!({
+                "step_index": 1,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "invoke_subagent", "args": {"Role": "Ok", "TypeName": "self", "Prompt": "a"}},
+                    {"name": "invoke_subagent", "args": {"Role": "Err", "TypeName": "self", "Prompt": "b"}}
+                ]
+            }),
+            json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": format!("Created the following subagent: {{\"conversationId\":\"{sub_ok}\"}}")}),
+            json!({"step_index": 3, "type": "GENERIC", "status": "DONE", "content": format!("Created the following subagent: {{\"conversationId\":\"{sub_err}\"}}")}),
+            json!({"step_index": 4, "type": "SYSTEM_MESSAGE", "status": "DONE", "content": format!("[Message] timestamp=2026-12-10T10:00:00Z sender={sub_ok} priority=NORMAL content=pronto")}),
+            json!({"step_index": 5, "type": "SYSTEM_MESSAGE", "status": "DONE", "content": format!("[Message] timestamp=2026-12-10T10:00:01Z sender={sub_err} priority=NORMAL content=pronto")}),
+            json!({
+                "step_index": 6,
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "tool_calls": [
+                    {"name": "send_message", "args": {"Recipient": sub_ok, "Message": "continua"}},
+                    {"name": "send_message", "args": {"Recipient": sub_err, "Message": "continua"}}
+                ]
+            }),
+            json!({"step_index": 7, "type": "GENERIC", "status": "DONE", "content": "Message sent."}),
+            json!({"step_index": 8, "type": "GENERIC", "status": "ERROR", "content": "subagent not found"}),
+            json!({
+                "step_index": 9,
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "<SYSTEM_MESSAGE>\nAll your subagents and background tasks have been stopped due to user force cancellation.\n</SYSTEM_MESSAGE>"
+            }),
+        ]);
+        let cancel_ends: Vec<&str> = events.iter()
+            .filter(|ev| ev.id.starts_with("agy:9:cancel:"))
+            .filter_map(|ev| ev.tool_use_id.as_deref())
+            .collect();
+        assert!(cancel_ends.contains(&format!("task:{sub_ok}").as_str()), "send_message aceito reinsere o subagente");
+        assert!(!cancel_ends.contains(&format!("task:{sub_err}").as_str()), "send_message recusado não reinsere o subagente");
+    }
+
+    #[test]
+    fn incremental_seed_reconstructs_active_bg_across_prior_planner_turns() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript_full.jsonl");
+        let sub_open = "d5194f5d-0b70-49c7-9c27-566b54db74d5";
+        let sub_closed = "e6205f6e-1c81-50d8-ad38-677c65ec85e6";
+        let lines = [
+            json!({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [
+                {"name": "invoke_subagent", "args": {"Role": "Open", "TypeName": "self", "Prompt": "a"}},
+                {"name": "invoke_subagent", "args": {"Role": "Closed", "TypeName": "self", "Prompt": "b"}}
+            ]}),
+            json!({"step_index": 2, "type": "GENERIC", "status": "DONE", "content": format!("Created the following subagent: {{\"conversationId\":\"{sub_open}\"}}")}),
+            json!({"step_index": 3, "type": "GENERIC", "status": "DONE", "content": format!("Created the following subagent: {{\"conversationId\":\"{sub_closed}\"}}")}),
+            // Novo turno intermediário antes do corte: agy_seed_start vai apontar para o passo 4, não para o passo 1.
+            json!({"step_index": 4, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Aguardando subagentes."}),
+            json!({"step_index": 5, "type": "SYSTEM_MESSAGE", "status": "DONE", "content": format!("[Message] timestamp=2026-12-10T10:00:01Z sender={sub_closed} priority=NORMAL content=concluido")}),
+        ];
+        let mut raw = String::new();
+        let mut offsets = Vec::new();
+        for l in &lines {
+            offsets.push(raw.len() as u64);
+            raw.push_str(&format!("{l}\n"));
+        }
+        let cut = raw.len() as u64;
+        let cancel_line = format!("{}\n", json!({
+            "step_index": 6,
+            "type": "SYSTEM_MESSAGE",
+            "status": "DONE",
+            "content": "<SYSTEM_MESSAGE>\nAll your subagents and background tasks have been stopped due to user force cancellation.\n</SYSTEM_MESSAGE>"
+        }));
+        raw.push_str(&cancel_line);
+        std::fs::write(&path, &raw).unwrap();
+
+        let mut parser = crate::LineParser::new(crate::Provider::Antigravity).with_path(&path);
+        let from = crate::agy_seed_start(&path, cut);
+        assert_eq!(from, offsets[3], "semeadura começa no último PLANNER_RESPONSE");
+        for i in 3..lines.len() {
+            let line_raw = format!("{}\n", lines[i]);
+            parser.seed(line_raw.as_bytes(), offsets[i]);
+        }
+        let events = parser.feed(cancel_line.as_bytes(), cut);
+        assert!(task_end(&events, sub_open), "subagente lançado antes do corte fecha no cancelamento");
+        assert!(!task_end(&events, sub_closed), "subagente encerrado antes do cancelamento não reemite fim");
     }
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { createActivityFolder, rotuloDeComando, matchAgentSubagent, projectSubagentActivity, subagentEnded } from './activity';
+import { createActivityFolder, hasAgentIdentity, rotuloDeComando, matchAgentSubagent, projectSubagentActivity, subagentEnded } from './activity';
 import type { ChatEvent, SubagentRun } from './types';
 
 let seq = 0;
@@ -373,6 +373,12 @@ describe('subagentEnded', () => {
     expect(subagentEnded({ ...base, state: 'finished' }, false)).toBe(true);
     // Plugin antigo grava finished no aviso "is waiting on its own background work": com waiting ativo segue vivo.
     expect(subagentEnded({ ...base, state: 'finished' }, true)).toBe(false);
+    // Sem identidade explícita, finished casado só pelo prompt pode ser de execução anterior.
+    expect(subagentEnded({ ...base, state: 'finished' }, false, false)).toBe(false);
+    expect(subagentEnded({ ...base, state: null, finished: true }, false, false)).toBe(false);
+    expect(hasAgentIdentity({ id: 't1' })).toBe(false);
+    expect(hasAgentIdentity({ id: 't1', agentId: 'a1' })).toBe(true);
+    expect(hasAgentIdentity({ id: 't1' }, new Map([['t1', 'a1']]))).toBe(true);
     expect(subagentEnded({ ...base, state: null, finished: true })).toBe(true);
     expect(subagentEnded({ ...base, state: 'running' })).toBe(false);
     expect(subagentEnded({ ...base, state: null })).toBe(false);

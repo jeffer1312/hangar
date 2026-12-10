@@ -1659,8 +1659,7 @@ impl ClaudeEngine {
         if task["task_type"] != "local_agent" { return; }
         let (Some(id),run) = (task["task_id"].as_str(),task["run_id"].as_str().unwrap_or("")) else { return };
         let entry = self.subagents.entry(id.into()).or_insert(Value::Null);
-        let start_time = (self.clock.epoch_s * 1000.0).round() as i64;
-        if entry["run_id"] != run { *entry = json!({"state":"running","run_id":run,"start_time":start_time,"end_time":null}); }
+        if entry["run_id"] != run { *entry = json!({"state":"running","run_id":run,"end_time":null}); }
     }
 
     /// Desfecho da execução atual (`task_updated` com `patch`, `task_notification`); de outra execução, ignorado.
@@ -2971,7 +2970,7 @@ mod tests {
     }
 
     #[test]
-    fn background_tasks_changed_marks_missing_local_agent_as_completed_and_records_start_time() {
+    fn background_tasks_changed_marks_missing_local_agent_as_completed() {
         let mut engine = turn();
         engine.apply(EngineInput::Line(json!({
             "type": "system",
@@ -2980,7 +2979,7 @@ mod tests {
         })), clock(10.0)).unwrap();
         let running = &engine.view()["subagents"]["ag-1"];
         assert_eq!(running["state"], "running");
-        assert!(running["start_time"].is_i64(), "start_time permite vencer endedAt antigo na retomada");
+        assert!(running.get("start_time").is_none(), "primeira observação não fabrica início sintético");
 
         // Subagente sumiu do conjunto vivo sem task_notification: marca completed em vez de ficar running para sempre.
         engine.apply(EngineInput::Line(json!({
