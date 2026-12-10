@@ -50,18 +50,23 @@ export function ComposerBox({ focused, children, field, below, footer, recording
   const [aboveHeight, setAboveHeight] = useState(0);
   // Numa tela baixa (deitado, com teclado) o mínimo cede, senão empurra os botões para fora da caixa.
   const availableHeight = useContext(ComposerSpace);
+  const { height } = useWindowDimensions();
   const sectionMin = Math.min(SECTION_MIN_HEIGHT, (availableHeight ?? Infinity) / 4);
   const [belowHeight, setBelowHeight] = useState(0);
   const [footerHeight, setFooterHeight] = useState(0);
   const border = focused && accent ? { borderColor: `rgba(${accent.join(',')},0.45)` } : null;
   if (field !== undefined) {
-    const aboveMin = Math.min(aboveHeight, sectionMin);
-    const belowMin = Math.min(belowHeight, sectionMin);
     // Sem piso o Yoga espreme a caixa e o recorte do vidro come o Enviar; com ele, quem cede altura são os mods.
-    // Nunca acima do teto da doca: numa tela baixa a caixa passaria da doca e o Enviar iria para baixo do teclado.
+    // O piso cabe no teto da doca: o que falta sai dos trechos de cima e de baixo, nunca do campo nem dos botões.
     const gap = theme.base.space[1];
-    const minHeight = Math.min(dockCap(availableHeight ?? Infinity), theme.base.space[3] + aboveMin + (aboveHeight > 0 ? gap : 0)
-      + (recording ? RECORDING_MIN_HEIGHT : FIELD_MIN_HEIGHT) + (belowHeight > 0 ? gap : 0) + belowMin + footerHeight + 2);
+    const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + (recording ? RECORDING_MIN_HEIGHT : FIELD_MIN_HEIGHT)
+      + (belowHeight > 0 ? gap : 0) + footerHeight + 2;
+    const wanted = Math.min(aboveHeight, sectionMin) + Math.min(belowHeight, sectionMin);
+    const room = Math.max(0, dockCap(availableHeight ?? height) - fixed);
+    const scale = wanted > room ? room / wanted : 1;
+    const aboveMin = Math.min(aboveHeight, sectionMin) * scale;
+    const belowMin = Math.min(belowHeight, sectionMin) * scale;
+    const minHeight = fixed + aboveMin + belowMin;
     return <Glass variant="chrome" style={[styles.box, styles.splitBox, { minHeight }, border]}>
       <ScrollView testID="composer-above" style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
         keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>

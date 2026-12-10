@@ -206,7 +206,7 @@ export function PluginUi({ serverId, name, readOnly = false }: { serverId: strin
     onInput={surface?.source === 'surface' && !readOnly && !streamError && server
       ? (control, kind, value) => inputPluginField(name, site, control, kind, value, server) : undefined} />;
   return <>
-    {visible && surface ? <View style={[styles.wrap, (pane || !isEmptyBand(surface.above)) && styles.wrapFloor, { maxHeight: availableHeight * 0.4 }]}>
+    {visible && surface ? <View style={[styles.wrap, { maxHeight: availableHeight * 0.4 }]}>
       {pane ? <View style={styles.pane} accessibilityLabel={m.plugin_painel_label({ titulo: pane.title })}>
         <View style={styles.header}>
           <ScrollView horizontal style={styles.tabs} contentContainerStyle={styles.tabRow} accessibilityLabel={m.plugin_abas_label()}>
@@ -239,8 +239,6 @@ export function PluginUi({ serverId, name, readOnly = false }: { serverId: strin
 
 const styles = StyleSheet.create(theme => ({
   wrap: { flexShrink: 1, overflow: 'hidden', gap: theme.base.space[1], paddingHorizontal: theme.base.space[3] },
-  // Espremido pela caixa de mensagem, o painel para na altura da aba: ela continua tocável e a doca nunca mede 0.
-  wrapFloor: { minHeight: 44 },
   pane: { flexShrink: 1, borderColor: theme.tokens.border.subtle, borderWidth: 1, borderRadius: theme.base.radius.md, overflow: 'hidden' },
   header: { flexDirection: 'row', alignItems: 'center', borderBottomColor: theme.tokens.border.subtle, borderBottomWidth: 1 },
   tabs: { flex: 1 },
