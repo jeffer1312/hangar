@@ -153,6 +153,7 @@ vi.mock('./RecarregarPill', () => ({ RecarregarPill: () => null }));
 vi.mock('./MoreSheet', () => ({ MoreSheet: () => null }));
 vi.mock('./DescriptionSheet', () => ({ DescriptionSheet: () => null }));
 vi.mock('./PluginUi', () => ({ PluginUi: () => null }));
+vi.mock('../stores/mods', () => ({ useMods: (select: (s: { visible: boolean }) => unknown) => select({ visible: false }) }));
 vi.mock('../features/vault/VaultRequests', () => ({ SessionVaultRequests: () => null, VaultRequestSheet: () => null }));
 vi.mock('../features/integrations/IntegrationRequests', () => ({ SessionIntegrationRequests: () => null, IntegrationRequestSheet: () => null }));
 vi.mock('../features/whatsapp/OutboxRequests', () => ({ SessionOutboxRequests: () => null, OutboxRequestSheet: () => null }));
