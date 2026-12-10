@@ -21,7 +21,8 @@ rustls.workspace = true
 rustls-platform-verifier.workspace = true
 tokio-rustls.workspace = true
 tokio-tungstenite.workspace = true
-tokio-yamux.workspace = true
+tokio-util = { workspace = true, features = ["compat"] }
+yamux.workspace = true
 axum = { workspace = true }
 base64 = "=0.23.1"
 flate2 = { workspace = true }
@@ -42,6 +43,10 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-
 tracing = { workspace = true }
 # Pacotes do frp e do Caddy no Windows (`binaries.rs`); versão e features do isideload.
 zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
+
+# `frps` falso em memória (`tunnel/fake_frps.rs`) para os testes de integração do `hangar-server`.
+[features]
+test-frps = []
 
 # Relógio parado no teste do laço que relê a conta (`supervisor.rs`).
 [dev-dependencies]

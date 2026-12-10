@@ -1,0 +1,594 @@
+//! Sessão de controle com o `frps`: login, batimento e proxies, refeita a cada queda como no `frpc`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use ring::rand::{SecureRandom, SystemRandom};
+use tokio::io::{AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
+use tokio::sync::{mpsc, watch};
+use tokio::time::{sleep, sleep_until, timeout, Instant, MissedTickBehavior};
+
+use super::codec::{self, CloseProxy, Decoder, Login, Msg, NewProxy, Ping};
+use super::crypto::{self, CryptoReader, CryptoWriter, KEY_LEN};
+use super::transport::{Mux, MuxStream, Opener};
+use super::{Site, TunnelConfig, TunnelState};
+
+pub const FRP_VERSION: &str = "0.71.0";
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_EVERY: Duration = Duration::from_secs(30);
+/// Sem Pong por este tempo o link está morto mesmo com o TCP de pé.
+const PONG_DEADLINE: Duration = Duration::from_secs(90);
+const PROXY_ANSWER: Duration = Duration::from_secs(20);
+const PROXY_RETRY: Duration = Duration::from_secs(30);
+const BACKOFF_FIRST: Duration = Duration::from_secs(1);
+const BACKOFF_MAX: Duration = Duration::from_secs(20);
+
+/// Pedido de conexão de trabalho, com a sessão em que ele chegou.
+pub struct WorkRequest {
+    pub opener: Opener,
+    pub run_id: String,
+}
+
+type ControlReader = Decoder<CryptoReader<ReadHalf<MuxStream>>>;
+type ControlWriter = CryptoWriter<WriteHalf<MuxStream>>;
+
+enum Ended {
+    Stopped,
+    Refused(String),
+    Down { cause: String, logged_in: bool },
+}
+
+impl Ended {
+    fn down(cause: impl Into<String>) -> Self {
+        Self::Down { cause: cause.into(), logged_in: false }
+    }
+}
+
+pub(super) async fn run(
+    config: TunnelConfig,
+    state: watch::Sender<TunnelState>,
+    mut sites: watch::Receiver<Vec<Site>>,
+    mut stop: watch::Receiver<bool>,
+    work: mpsc::UnboundedSender<WorkRequest>,
+) {
+    let key = crypto::channel_key(&config.token);
+    let mut run_id = String::new();
+    let mut backoff = BACKOFF_FIRST;
+    loop {
+        // A cópia vê o pedido de parada durante a sessão; a original, também na conexão e no login.
+        let mut session_stop = stop.clone();
+        let ended = tokio::select! {
+            ended = session(&config, &key, &mut run_id, &state, &mut sites, &mut session_stop, &work) => ended,
+            () = stopped(&mut stop) => Ended::Stopped,
+        };
+        let next = match ended {
+            Ended::Stopped => return,
+            Ended::Refused(reason) => TunnelState::LoginRefused { reason },
+            Ended::Down { cause, logged_in } => {
+                if logged_in {
+                    backoff = BACKOFF_FIRST;
+                }
+                TunnelState::Down { cause }
+            }
+        };
+        tracing::warn!(state = ?next, "túnel do Connect fora; nova tentativa");
+        state.send_replace(next);
+        tokio::select! {
+            () = sleep(jitter(backoff)) => {}
+            () = stopped(&mut stop) => return,
+        }
+        backoff = (backoff * 2).min(BACKOFF_MAX);
+    }
+}
+
+async fn session(
+    config: &TunnelConfig,
+    key: &[u8; KEY_LEN],
+    run_id: &mut String,
+    state: &watch::Sender<TunnelState>,
+    sites: &mut watch::Receiver<Vec<Site>>,
+    stop: &mut watch::Receiver<bool>,
+    work: &mpsc::UnboundedSender<WorkRequest>,
+) -> Ended {
+    let mux = match config.dialer.dial().await {
+        Ok(mux) => mux,
+        Err(e) => return Ended::down(e.to_string()),
+    };
+    // Soltar o `Mux` fecha a conexão; esperar o GoAway não adianta, o `frps` não responde a ele.
+    let (reader, writer) = match login(config, key, run_id, &mux).await {
+        Ok(channel) => channel,
+        Err(ended) => return ended,
+    };
+    let mut control = Control { mux: &mux, writer, run_id: run_id.as_str(), proxies: BTreeMap::new(), state };
+    match control.serve(reader, sites, stop, work).await {
+        Ended::Down { cause, .. } => Ended::Down { cause, logged_in: true },
+        other => other,
+    }
+}
+
+/// Login em claro no primeiro stream; a cifra começa logo depois do LoginResp.
+async fn login(
+    config: &TunnelConfig,
+    key: &[u8; KEY_LEN],
+    run_id: &mut String,
+    mux: &Mux,
+) -> Result<(ControlReader, ControlWriter), Ended> {
+    let stream = match timeout(LOGIN_TIMEOUT, mux.open_stream()).await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(e)) => return Err(Ended::down(e.to_string())),
+        Err(_) => return Err(Ended::down("o servidor do túnel não abriu o canal de controle a tempo")),
+    };
+    let (read, mut write) = tokio::io::split(stream);
+    let timestamp = unix_now();
+    let login = Login {
+        version: FRP_VERSION.to_owned(),
+        hostname: config.hostname.clone(),
+        os: go_os().to_owned(),
+        arch: go_arch().to_owned(),
+        privilege_key: crypto::privilege_key(&config.token, timestamp),
+        timestamp,
+        run_id: run_id.clone(),
+        metas: BTreeMap::from([("key".to_owned(), config.machine_key.clone())]),
+        pool_count: 1,
+        ..Login::default()
+    };
+    send(&mut write, &Msg::Login(login)).await.map_err(Ended::down)?;
+    let mut decoder = Decoder::new(read);
+    let resp = match timeout(LOGIN_TIMEOUT, decoder.next()).await {
+        Ok(Ok(Some(Msg::LoginResp(resp)))) => resp,
+        Ok(Ok(Some(_))) => return Err(Ended::down("o servidor do túnel respondeu o login com outra mensagem")),
+        Ok(Ok(None)) => return Err(Ended::down("o servidor do túnel fechou a conexão sem responder ao login")),
+        Ok(Err(e)) => return Err(Ended::down(e.to_string())),
+        Err(_) => return Err(Ended::down("o servidor do túnel não respondeu ao login em 10 s")),
+    };
+    if !resp.error.is_empty() {
+        return Err(Ended::Refused(resp.error));
+    }
+    *run_id = resp.run_id;
+    let reader = Decoder::new(CryptoReader::new(decoder.into_inner(), key));
+    let writer = CryptoWriter::new(write, key).map_err(|e| Ended::down(e.to_string()))?;
+    Ok((reader, writer))
+}
+
+enum Proxy {
+    /// Mandado; sem resposta até o prazo, vai de novo.
+    Waiting(Instant),
+    Up,
+    Refused { retry: Instant, reason: String },
+}
+
+impl Proxy {
+    fn due(&self) -> Option<Instant> {
+        match self {
+            Self::Waiting(at) | Self::Refused { retry: at, .. } => Some(*at),
+            Self::Up => None,
+        }
+    }
+}
+
+struct Control<'a> {
+    mux: &'a Mux,
+    writer: ControlWriter,
+    run_id: &'a str,
+    proxies: BTreeMap<String, Proxy>,
+    state: &'a watch::Sender<TunnelState>,
+}
+
+impl Control<'_> {
+    async fn serve(
+        &mut self,
+        mut reader: ControlReader,
+        sites: &mut watch::Receiver<Vec<Site>>,
+        stop: &mut watch::Receiver<bool>,
+        work: &mpsc::UnboundedSender<WorkRequest>,
+    ) -> Ended {
+        // Logado antes de qualquer proxy: o Caddy pode subir enquanto o `frps` responde.
+        self.publish_state();
+        let wanted = hosts(&sites.borrow_and_update());
+        if let Err(cause) = self.apply_sites(wanted).await {
+            return Ended::down(cause);
+        }
+        let mut ping = tokio::time::interval(PING_EVERY);
+        ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut last_pong = Instant::now();
+        loop {
+            let due = self.proxies.values().filter_map(Proxy::due).min();
+            let step = tokio::select! {
+                msg = reader.next() => match msg {
+                    Ok(Some(msg)) => self.on_message(msg, &mut last_pong, work).await,
+                    Ok(None) => Err("o servidor do túnel fechou o canal de controle".to_owned()),
+                    Err(e) => Err(e.to_string()),
+                },
+                _ = ping.tick() => {
+                    if last_pong.elapsed() > PONG_DEADLINE {
+                        Err("o servidor do túnel parou de responder ao batimento".to_owned())
+                    } else {
+                        self.send(&Msg::Ping(Ping::default())).await
+                    }
+                }
+                () = wait_until(due) => self.resend_due().await,
+                changed = sites.changed() => match changed {
+                    Ok(()) => {
+                        let wanted = hosts(&sites.borrow_and_update());
+                        self.apply_sites(wanted).await
+                    }
+                    // Só some junto com o `TunnelHandle`, que também aborta esta tarefa.
+                    Err(_) => return Ended::Stopped,
+                },
+                cause = self.mux.closed() => Err(cause),
+                () = stopped(stop) => return Ended::Stopped,
+            };
+            if let Err(cause) = step {
+                return Ended::down(cause);
+            }
+        }
+    }
+
+    async fn on_message(
+        &mut self,
+        msg: Msg,
+        last_pong: &mut Instant,
+        work: &mpsc::UnboundedSender<WorkRequest>,
+    ) -> Result<(), String> {
+        match msg {
+            Msg::ReqWorkConn(_) => {
+                let _ = work.send(WorkRequest { opener: self.mux.opener(), run_id: self.run_id.to_owned() });
+            }
+            Msg::NewProxyResp(resp) => {
+                let Some(proxy) = self.proxies.get_mut(&resp.proxy_name) else { return Ok(()) };
+                *proxy = if resp.error.is_empty() {
+                    Proxy::Up
+                } else {
+                    tracing::warn!(host = %resp.proxy_name, reason = %resp.error, "frps recusou o proxy");
+                    Proxy::Refused { retry: Instant::now() + PROXY_RETRY, reason: resp.error }
+                };
+                self.publish_state();
+            }
+            // Recusa do plugin (conta vencida, máquina removida): o `frpc` também fecha e refaz o login.
+            Msg::Pong(pong) if !pong.error.is_empty() => return Err(pong.error),
+            Msg::Pong(_) => *last_pong = Instant::now(),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn apply_sites(&mut self, wanted: BTreeSet<String>) -> Result<(), String> {
+        let gone: Vec<String> = self.proxies.keys().filter(|host| !wanted.contains(*host)).cloned().collect();
+        for host in gone {
+            self.proxies.remove(&host);
+            self.send(&Msg::CloseProxy(CloseProxy { proxy_name: host })).await?;
+        }
+        for host in wanted {
+            if !self.proxies.contains_key(&host) {
+                self.open_proxy(host).await?;
+            }
+        }
+        self.publish_state();
+        Ok(())
+    }
+
+    async fn resend_due(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        let due: Vec<String> =
+            self.proxies.iter().filter(|(_, proxy)| proxy.due().is_some_and(|at| at <= now)).map(|(host, _)| host.clone()).collect();
+        for host in due {
+            self.open_proxy(host).await?;
+        }
+        Ok(())
+    }
+
+    async fn open_proxy(&mut self, host: String) -> Result<(), String> {
+        let msg = Msg::NewProxy(NewProxy {
+            proxy_name: host.clone(),
+            proxy_type: "https".to_owned(),
+            custom_domains: vec![host.clone()],
+            ..NewProxy::default()
+        });
+        self.send(&msg).await?;
+        // Fica com a recusa até a resposta nova, para o estado não piscar de volta a logado.
+        self.proxies.entry(host).and_modify(|proxy| match proxy {
+            Proxy::Refused { retry, .. } => *retry = Instant::now() + PROXY_ANSWER,
+            other => *other = Proxy::Waiting(Instant::now() + PROXY_ANSWER),
+        }).or_insert_with(|| Proxy::Waiting(Instant::now() + PROXY_ANSWER));
+        Ok(())
+    }
+
+    /// Logado, ou a primeira recusa de proxy ainda de pé.
+    fn publish_state(&self) {
+        let next = self
+            .proxies
+            .iter()
+            .find_map(|(host, proxy)| match proxy {
+                Proxy::Refused { reason, .. } => Some(TunnelState::ProxyRefused { host: host.clone(), reason: reason.clone() }),
+                _ => None,
+            })
+            .unwrap_or(TunnelState::LoggedIn);
+        self.state.send_if_modified(|state| {
+            let changed = *state != next;
+            *state = next;
+            changed
+        });
+    }
+
+    async fn send(&mut self, msg: &Msg) -> Result<(), String> {
+        send(&mut self.writer, msg).await
+    }
+}
+
+/// Cada mensagem sai inteira: o `CryptoWriter` só entrega o que recebeu no `flush`.
+async fn send<W: AsyncWrite + Unpin>(writer: &mut W, msg: &Msg) -> Result<(), String> {
+    let bytes = codec::encode(msg);
+    let written = timeout(SEND_TIMEOUT, async {
+        writer.write_all(&bytes).await?;
+        writer.flush().await
+    });
+    match written.await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!("envio ao servidor do túnel falhou: {e}")),
+        Err(_) => Err("o servidor do túnel não aceitou a mensagem a tempo".to_owned()),
+    }
+}
+
+/// Sem o `Ref` do `watch`, que não é `Send`, no resultado do `select!`.
+async fn stopped(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stop| *stop).await;
+}
+
+async fn wait_until(due: Option<Instant>) {
+    match due {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn hosts(sites: &[Site]) -> BTreeSet<String> {
+    sites.iter().map(|site| site.host.clone()).collect()
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// ±10% para as máquinas que caíram juntas não voltarem todas no mesmo instante.
+fn jitter(delay: Duration) -> Duration {
+    let mut bytes = [0u8; 2];
+    let _ = SystemRandom::new().fill(&mut bytes);
+    let unit = f64::from(u16::from_le_bytes(bytes)) / f64::from(u16::MAX);
+    delay.mul_f64(0.9 + 0.2 * unit)
+}
+
+/// Nomes do Go (`runtime.GOOS`), que o `frps` e o plugin esperam.
+fn go_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    }
+}
+
+fn go_arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        "x86" => "386",
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    use tokio::time::{timeout, Instant};
+
+    use super::super::codec::{CloseProxy, Login, NewProxy, ReqWorkConn};
+    use super::super::fake_frps::{FakeFrps, Seen};
+    use super::super::{Site, Tunnel, TunnelConfig, TunnelHandle, TunnelState};
+    use super::*;
+
+    const TOKEN: &str = "token-de-teste-123456";
+    const KEY: &str = "chave-da-maquina-123456";
+    /// Teto no relógio parado: bem acima de qualquer espera do controle, só estoura se travar.
+    const CEILING: Duration = Duration::from_secs(300);
+
+    fn site(host: &str) -> Site {
+        Site { host: host.to_owned() }
+    }
+
+    fn start(fake: &FakeFrps, sites: &[&str]) -> TunnelHandle {
+        Tunnel::start(TunnelConfig {
+            dialer: fake.dialer(),
+            token: TOKEN.to_owned(),
+            machine_key: KEY.to_owned(),
+            hostname: "pc-de-teste".to_owned(),
+            sites: sites.iter().map(|host| site(host)).collect(),
+        })
+    }
+
+    async fn wait_state(handle: &TunnelHandle, want: impl Fn(&TunnelState) -> bool) -> TunnelState {
+        let mut events = handle.events();
+        let got = timeout(CEILING, events.wait_for(|state| want(state))).await;
+        got.expect("o estado esperado não chegou").unwrap().clone()
+    }
+
+    async fn next(fake: &mut FakeFrps) -> Seen {
+        timeout(CEILING, fake.next()).await.expect("o frps falso não recebeu nada")
+    }
+
+    async fn next_login(fake: &mut FakeFrps) -> Login {
+        loop {
+            if let Seen::Login(login) = next(fake).await {
+                return login;
+            }
+        }
+    }
+
+    fn new_proxy(host: &str) -> Seen {
+        Seen::Msg(Msg::NewProxy(NewProxy {
+            proxy_name: host.to_owned(),
+            proxy_type: "https".to_owned(),
+            custom_domains: vec![host.to_owned()],
+            ..Default::default()
+        }))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn login_aceito_vira_logged_in() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let handle = start(&fake, &[]);
+        let login = next_login(&mut fake).await;
+        assert_eq!(wait_state(&handle, |s| *s != TunnelState::Connecting).await, TunnelState::LoggedIn);
+        assert_eq!(login.version, "0.71.0");
+        assert_eq!(login.hostname, "pc-de-teste");
+        assert!(["linux", "windows", "darwin"].contains(&login.os.as_str()), "{}", login.os);
+        assert!(["amd64", "arm64"].contains(&login.arch.as_str()), "{}", login.arch);
+        assert_eq!(login.run_id, "");
+        assert_eq!(login.metas, BTreeMap::from([("key".to_owned(), KEY.to_owned())]));
+        assert_eq!(login.pool_count, 1);
+        assert!(login.timestamp > 0);
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn login_recusado_vira_login_refused_com_o_texto() {
+        let fake = FakeFrps::new(TOKEN);
+        fake.refuse_login(Some("conta vencida"));
+        let handle = start(&fake, &[]);
+        let state = wait_state(&handle, |s| *s != TunnelState::Connecting).await;
+        assert_eq!(state, TunnelState::LoginRefused { reason: "conta vencida".to_owned() });
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn token_errado_e_recusado_pelo_frps() {
+        let fake = FakeFrps::new("outro-token-do-servidor");
+        let handle = start(&fake, &[]);
+        let state = wait_state(&handle, |s| *s != TunnelState::Connecting).await;
+        assert!(matches!(&state, TunnelState::LoginRefused { reason } if reason.contains("token")), "{state:?}");
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn segundo_login_manda_o_run_id_do_primeiro() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let handle = start(&fake, &[]);
+        assert_eq!(next_login(&mut fake).await.run_id, "");
+        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        assert!(fake.disconnect());
+        assert!(matches!(wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await, TunnelState::Down { .. }));
+        assert_eq!(next_login(&mut fake).await.run_id, "run-1");
+        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn new_proxy_sem_resposta_e_reenviado_em_20_s() {
+        let mut fake = FakeFrps::new(TOKEN);
+        fake.answer_proxies(false);
+        let handle = start(&fake, &["pc.conta.hangar.dev.br"]);
+        next_login(&mut fake).await;
+        assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
+        let sent = Instant::now();
+        assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
+        let waited = sent.elapsed();
+        assert!(waited >= Duration::from_secs(20) && waited < Duration::from_secs(30), "{waited:?}");
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn proxy_recusado_vira_proxy_refused_e_tenta_de_novo_em_30_s() {
+        let mut fake = FakeFrps::new(TOKEN);
+        fake.refuse_proxy("pc.conta.hangar.dev.br", Some("proxy already exists"));
+        let handle = start(&fake, &["pc.conta.hangar.dev.br"]);
+        next_login(&mut fake).await;
+        assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
+        let state = wait_state(&handle, |s| matches!(s, TunnelState::ProxyRefused { .. })).await;
+        assert_eq!(
+            state,
+            TunnelState::ProxyRefused { host: "pc.conta.hangar.dev.br".to_owned(), reason: "proxy already exists".to_owned() }
+        );
+        let refused = Instant::now();
+        fake.refuse_proxy("pc.conta.hangar.dev.br", None);
+        assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
+        let waited = refused.elapsed();
+        assert!(waited >= Duration::from_secs(30) && waited < Duration::from_secs(40), "{waited:?}");
+        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn set_sites_sem_o_site_manda_close_proxy() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let handle = start(&fake, &["a.conta.hangar.dev.br", "b.conta.hangar.dev.br"]);
+        next_login(&mut fake).await;
+        let mut opened = vec![next(&mut fake).await, next(&mut fake).await];
+        opened.sort_by_key(|seen| format!("{seen:?}"));
+        assert_eq!(opened, vec![new_proxy("a.conta.hangar.dev.br"), new_proxy("b.conta.hangar.dev.br")]);
+        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+
+        handle.set_sites(vec![site("a.conta.hangar.dev.br"), site("c.conta.hangar.dev.br")]);
+        let mut changed = vec![next(&mut fake).await, next(&mut fake).await];
+        changed.sort_by_key(|seen| format!("{seen:?}"));
+        let close = Seen::Msg(Msg::CloseProxy(CloseProxy { proxy_name: "b.conta.hangar.dev.br".to_owned() }));
+        assert_eq!(changed, vec![close, new_proxy("c.conta.hangar.dev.br")]);
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn pong_com_erro_fecha_a_sessao_e_refaz_o_login() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let handle = start(&fake, &[]);
+        next_login(&mut fake).await;
+        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        fake.pong_error(Some("conta vencida"));
+        let state = wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await;
+        assert!(matches!(&state, TunnelState::Down { cause } if cause.contains("conta vencida")), "{state:?}");
+        fake.pong_error(None);
+        assert_eq!(next_login(&mut fake).await.run_id, "run-1");
+        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn sem_pong_por_90_s_derruba_e_refaz_o_login() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let handle = start(&fake, &[]);
+        next_login(&mut fake).await;
+        wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        let logged = Instant::now();
+        fake.answer_pings(false);
+        let state = wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await;
+        let waited = logged.elapsed();
+        assert!(matches!(&state, TunnelState::Down { cause } if cause.contains("batimento")), "{state:?}");
+        assert!(waited > Duration::from_secs(90) && waited <= Duration::from_secs(120), "{waited:?}");
+        fake.answer_pings(true);
+        assert_eq!(next_login(&mut fake).await.run_id, "run-1");
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn req_work_conn_chega_com_o_run_id_da_sessao() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let (state_tx, mut state) = watch::channel(TunnelState::Connecting);
+        let (_sites, sites_rx) = watch::channel(Vec::new());
+        let (stop, stop_rx) = watch::channel(false);
+        let (work_tx, mut work) = mpsc::unbounded_channel();
+        let config = TunnelConfig {
+            dialer: fake.dialer(),
+            token: TOKEN.to_owned(),
+            machine_key: KEY.to_owned(),
+            hostname: "pc-de-teste".to_owned(),
+            sites: Vec::new(),
+        };
+        let task = tokio::spawn(run(config, state_tx, sites_rx, stop_rx, work_tx));
+        next_login(&mut fake).await;
+        timeout(CEILING, state.wait_for(|s| *s == TunnelState::LoggedIn)).await.unwrap().unwrap();
+        assert!(fake.send(Msg::ReqWorkConn(ReqWorkConn {})));
+        let request = timeout(CEILING, work.recv()).await.unwrap().unwrap();
+        assert_eq!(request.run_id, "run-1");
+        stop.send_replace(true);
+        timeout(CEILING, task).await.unwrap().unwrap();
+        assert_eq!(next(&mut fake).await, Seen::Closed);
+    }
+}
