@@ -139,6 +139,59 @@ pub(crate) fn silent_attachment_timestamp(line: &str, notices: bool) -> Option<&
     Some(ATTACHMENT_TAIL_RE.captures(&line[i..])?.get(1)?.as_str())
 }
 
+/// Pula sem parsear JSON linhas do Claude cujo `"type"` de topo nunca gera evento nem entra em
+/// `RewriteFilter`/`NoticeFold` (ex.: `api-request-blob`, `data-flow-records`, `file-history-snapshot`).
+/// Retorna `Some(maybe_timestamp)` quando a linha pode ser ignorada com segurança, sem ler `"timestamp"` aninhado.
+pub(crate) fn silent_line_timestamp(line: &str, notices: bool) -> Option<Option<&str>> {
+    if let Some(ts) = silent_attachment_timestamp(line, notices) {
+        return Some(Some(ts));
+    }
+    if !line.ends_with("}\n") {
+        return None;
+    }
+    let rest = line.strip_prefix("{\"type\":\"")?;
+    let end = rest.find('"')?;
+    let etype = &rest[..end];
+    match etype {
+        // Tipos sem `"timestamp"` na raiz (muitos com blobs de vários MB ou `"timestamp"` aninhado em `snapshot`):
+        // pula em O(1) sem varrer o corpo da linha.
+        "api-request-blob"
+        | "data-flow-records"
+        | "file-history-snapshot"
+        | "last-prompt"
+        | "ai-title"
+        | "custom-title"
+        | "agent-name"
+        | "mode"
+        | "permission-mode"
+        | "repl-mode"
+        | "session-owner"
+        | "atis-latch"
+        | "bridge-session"
+        | "cost-state"
+        | "tools-used"
+        | "api-request-route"
+        | "derived-from"
+        | "data-flow-incomplete" => Some(None),
+        // Tipos com `"timestamp"` no prefixo raiz: só lê antes de qualquer objeto/array aninhado.
+        "api-request" | "api-request-shape" | "file-history-delta" => {
+            let after_type = &rest[end + 1..];
+            let prefix_limit = after_type.floor_char_boundary(
+                after_type.find(['{', '[']).unwrap_or(after_type.len()).min(384),
+            );
+            let head = &after_type[..prefix_limit];
+            let ts = head.find("\"timestamp\":\"").and_then(|pos| {
+                let after = &head[pos + "\"timestamp\":\"".len()..];
+                let close = after.find('"')?;
+                let candidate = &after[..close];
+                (!candidate.contains('\\')).then_some(candidate)
+            });
+            Some(ts)
+        }
+        _ => None,
+    }
+}
+
 /// `parse_obj` (transcript.py:397), já com o `scrub_surrogates` do `ChatEvent`.
 pub(crate) fn parse_obj(obj: &Map<String, Value>, resolve: PeerResolver) -> Vec<ChatEvent> {
     let mut out = parse_raw(obj, resolve);
@@ -182,6 +235,8 @@ pub(crate) struct NoticeFold {
     /// As falhas de antes desta leitura já foram contadas (ou ela começou no byte 0): sem isso a repetição
     /// viraria uma "primeira" com outro id.
     hooks_known: bool,
+    /// Semeadura preguiçosa de `[0, to)`: só varre o arquivo se aparecer um `hook_non_blocking_error` na janela lida.
+    pending_seed: Option<(std::path::PathBuf, u64)>,
     /// Maior tentativa do grupo aberto pela `retryAttempt == 1`.
     retries: Option<u64>,
 }
@@ -278,6 +333,15 @@ impl NoticeFold {
     pub(crate) fn file_start(&mut self) {
         self.synced = true;
         self.hooks_known = true;
+        self.pending_seed = None;
+    }
+
+    /// Adia a varredura de `[0, to)` até que a janela realmente encontre um `hook_non_blocking_error`.
+    /// Em transcripts de centenas de MB sem falhas de hook, evita ler o arquivo inteiro do byte 0.
+    pub(crate) fn defer_seed_hooks(&mut self, path: &std::path::Path, to: u64) {
+        if !self.hooks_known && self.pending_seed.is_none() {
+            self.pending_seed = Some((path.to_owned(), to));
+        }
     }
 
     /// Conta as falhas de hook de `[0, to)` sem gerar nota, uma vez por leitor. As linhas com a marca ficam guardadas
@@ -382,11 +446,31 @@ impl NoticeFold {
         self.retries = None;
     }
 
+    /// Executa a semeadura adiada de `[0, to)` quando necessária (ex.: ao encontrar um `hook_non_blocking_error`
+    /// ou ao carimbar `(falhou N vezes)` em `assemble_chunks`). Em erro transitório, mantém `pending_seed`.
+    pub(crate) fn ensure_hooks_seeded(&mut self) {
+        if self.hooks_known {
+            return;
+        }
+        let Some((path, to)) = self.pending_seed.take() else { return };
+        if let Err(e) = self.seed_hooks(&path, to) {
+            self.pending_seed = Some((path.clone(), to));
+            if hangar_core::warn_limit::allow(None, "transcript_notice_seed") {
+                tracing::warn!(code = "transcript_notice_seed", path = %path.display(), "notas: falhas de hook anteriores não lidas: {e}");
+            }
+        }
+    }
+
     /// Prompt que vem da fila com a sessão parada abre turno; falha de hook (não bloqueio) vira nota.
     fn on_attachment(&mut self, obj: &Map<String, Value>, uid: &str, at: Option<f64>, events: &mut Vec<ChatEvent>) {
         match obj.get("attachment").and_then(|att| att.get("type")).and_then(Value::as_str) {
             Some("queued_command") if !self.turn_open => self.wake(),
-            Some(HOOK_FAILURE) if self.hooks_known => events.extend(self.hook_failure(obj, uid, at)),
+            Some(HOOK_FAILURE) => {
+                self.ensure_hooks_seeded();
+                if self.hooks_known {
+                    events.extend(self.hook_failure(obj, uid, at));
+                }
+            }
             _ => {}
         }
     }
@@ -1109,6 +1193,47 @@ mod tests {
         let rewritten = format!("{other}{}{other}{other}{other}{other}", hook_fail("z"));
         std::fs::write(&path, &rewritten).unwrap();
         assert_eq!(seeded(&path, rewritten.len() as u64), Some(("hookfail:z".into(), 1)));
+    }
+
+    #[test]
+    fn defer_seed_hooks_skips_file_until_hook_failure_and_silent_line_skips_metadata_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lazy.jsonl");
+        let first = hook_fail("a");
+        std::fs::write(&path, &first).unwrap();
+
+        // Sem falha de hook na janela: `defer_seed_hooks` não lê o arquivo nem popula `hooks_known`.
+        let mut fold = super::NoticeFold::new(false);
+        fold.defer_seed_hooks(&path, first.len() as u64);
+        let user_line: serde_json::Map<String, Value> = serde_json::from_str("{\"type\":\"user\",\"entrypoint\":\"cli\"}").unwrap();
+        let mut evs = Vec::new();
+        fold.feed(&user_line, &mut evs);
+        assert!(!fold.hooks_known);
+
+        // Ao chegar um `hook_non_blocking_error`, a semeadura roda na hora e soma corretamente.
+        let second_line: serde_json::Map<String, Value> = serde_json::from_str(hook_fail("b").trim()).unwrap();
+        fold.feed(&second_line, &mut evs);
+        assert!(fold.hooks_known);
+        assert_eq!(fold.hooks.get("Stop").map(|f| (f.id.as_str(), f.count)), Some(("hookfail:a", 2)));
+        assert!(evs.is_empty(), "segunda falha do mesmo hook não abre nota nova");
+
+        // Fast-skip pula linhas de metadados/blob sem ler `"timestamp"` aninhado e preserva os 5 tipos relevantes.
+        assert_eq!(
+            super::silent_line_timestamp("{\"type\":\"file-history-snapshot\",\"snapshot\":{\"timestamp\":\"2020-01-01T00:00:00Z\"}}\n", true),
+            Some(None)
+        );
+        assert_eq!(
+            super::silent_line_timestamp("{\"type\":\"api-request\",\"sessionId\":\"s\",\"timestamp\":\"2026-12-10T00:00:00Z\"}\n", true),
+            Some(Some("2026-12-10T00:00:00Z"))
+        );
+        // Prefixo longo com UTF-8 multibyte cruzando o byte 384 não pode entrar em pânico.
+        let utf8_line = format!("{{\"type\":\"file-history-delta\",\"trackingPath\":\"{}\",\"timestamp\":\"2026-12-10T00:00:00Z\"}}\n", "á".repeat(220));
+        assert_eq!(super::silent_line_timestamp(&utf8_line, true), Some(None));
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"api-request-blob\",\"message\":{\"timestamp\":\"2020-01-01\"}}\n", true), Some(None));
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"unknown-corrupted\"}\n", true), None);
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"user\",\"message\":{}}\n", true), None);
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"assistant\",\"message\":{}}\n", true), None);
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n", true), None);
     }
 
     use super::super::{LineParser, Provider};

@@ -11,7 +11,7 @@ use super::*;
 /// Máximo de conversas completas mantidas em cache na troca de sessão.
 const MAX_SESSIONS: usize = 12;
 /// Teto aproximado de memória para eventos e textos preparados somados no cache.
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Quantas conversas mais recentes do cache preservam `TextViewState` já parseados.
 const MAX_RICH_SESSIONS: usize = 6;
 /// Máximo de `TextViewState` retidos por conversa inativa (cobre a janela visível sem acumular tasks).
@@ -93,6 +93,7 @@ pub(super) struct CachedConversation {
     pub row_ids: Vec<String>,
     pub row_signatures: Vec<String>,
     pub row_assets: Vec<row_patch::RowAssets>,
+    pub rail_rows: Vec<(usize, usize)>,
     pub prepared: HashMap<String, Prepared>,
     pub cites: CiteCheck,
     pub tree_parts: HashSet<String>,
@@ -103,8 +104,10 @@ pub(super) struct CachedConversation {
     pub list_state: ListState,
     pub follow: follow::Follow,
     pub etag: Option<String>,
+    pub tail_etag: Option<String>,
     pub history_limit: usize,
     pub has_older: bool,
+    pub force_resync: bool,
     pub sse_cursor: Option<String>,
     pub stats: Option<Stats>,
     pub plugin_band: Value,
@@ -379,34 +382,69 @@ impl Hangar {
         let fresh_list = ListState::new(0, ListAlignment::Bottom, px(300.));
         Self::watch_user_scroll(&fresh_list, cx);
         let list_state = std::mem::replace(&mut self.list_state, fresh_list);
-        let follow = std::mem::take(&mut self.follow);
-        let chat = std::mem::take(&mut self.chat);
-        let prepared = std::mem::take(&mut self.prepared);
-        let tables = std::mem::take(&mut self.tables);
+        let mut follow = std::mem::take(&mut self.follow);
+        let mut chat = std::mem::take(&mut self.chat);
+        let mut prepared = std::mem::take(&mut self.prepared);
+        let mut tables = std::mem::take(&mut self.tables);
+        let mut tree_parts = std::mem::take(&mut self.tree_parts);
         let plugin_band = std::mem::replace(&mut self.plugin_band, Value::Null);
         let plugin_panes = std::mem::take(&mut self.plugin_panes);
-        let approx_bytes = CachedConversation::estimate_bytes(&chat, &prepared, &tables, &plugin_band, &plugin_panes);
-        let cites = self.cites.take_confirmed();
+        let mut approx_bytes = match self.cached_bytes.take() {
+            Some((ver, bytes)) if ver == chat.version() => bytes,
+            _ => CachedConversation::estimate_bytes(&chat, &prepared, &tables, &plugin_band, &plugin_panes),
+        };
+        let mut conversation = std::mem::take(&mut self.conversation);
+        let mut row_ids = std::mem::take(&mut self.row_ids);
+        let mut row_signatures = std::mem::take(&mut self.row_signatures);
+        let mut row_assets = std::mem::take(&mut self.row_assets);
+        let mut rail_rows = std::mem::take(&mut self.rail_rows);
+        let mut etag = self.etag.take();
+        let tail_etag = self.tail_etag.take();
         // Expansão em voo ainda não instalou a janela pedida: o cache guarda a que está na tela.
-        let (history_limit, has_older) = self.history_fallback.take().unwrap_or((self.history_limit, self.has_older));
+        let (mut history_limit, mut has_older) = self.history_fallback.take().unwrap_or((self.history_limit, self.has_older));
+        let mut force_resync = false;
+        // Conversa gigante acima do teto (ex.: `Ctrl+F` carregando 50k+ eventos): em vez de descartá-la e
+        // causar reload frio com tela preta na volta, retém a cauda quente (`HISTORY_PAGE`) e os `TextViewState`.
+        if approx_bytes > MAX_BYTES && chat.events.len() > HISTORY_PAGE {
+            chat.trim_to_tail(HISTORY_PAGE);
+            conversation = Default::default();
+            row_ids.clear();
+            row_signatures.clear();
+            row_assets.clear();
+            rail_rows.clear();
+            prepared.clear();
+            tables.clear();
+            tree_parts.clear();
+            list_state.reset(0);
+            follow = Default::default();
+            etag = tail_etag.clone();
+            history_limit = HISTORY_PAGE;
+            has_older = true;
+            force_resync = true;
+            approx_bytes = CachedConversation::estimate_bytes(&chat, &prepared, &tables, &plugin_band, &plugin_panes);
+        }
+        let cites = self.cites.take_confirmed();
         let entry = CachedConversation {
             chat,
-            conversation: std::mem::take(&mut self.conversation),
-            row_ids: std::mem::take(&mut self.row_ids),
-            row_signatures: std::mem::take(&mut self.row_signatures),
-            row_assets: std::mem::take(&mut self.row_assets),
+            conversation,
+            row_ids,
+            row_signatures,
+            row_assets,
+            rail_rows,
             prepared,
             cites,
-            tree_parts: std::mem::take(&mut self.tree_parts),
+            tree_parts,
             tables,
             orq_days: std::mem::take(&mut self.orq_days),
             last_message: self.last_message.take(),
             rich: std::mem::take(&mut self.rich),
             list_state,
             follow,
-            etag: self.etag.take(),
+            etag,
+            tail_etag,
             history_limit,
             has_older,
+            force_resync,
             sse_cursor: self.sse_cursor.take(),
             stats: self.stats.take(),
             plugin_band,
@@ -497,6 +535,7 @@ mod tests {
             row_ids: Vec::new(),
             row_signatures: Vec::new(),
             row_assets: Vec::new(),
+            rail_rows: Vec::new(),
             prepared: HashMap::new(),
             cites: CiteCheck::default(),
             tree_parts: HashSet::new(),
@@ -507,8 +546,10 @@ mod tests {
             list_state: ListState::new(0, ListAlignment::Bottom, px(300.)),
             follow: Default::default(),
             etag: Some("\"etag\"".into()),
+            tail_etag: Some("\"tail-etag\"".into()),
             history_limit: HISTORY_PAGE,
             has_older: false,
+            force_resync: false,
             sse_cursor: Some("stem:100".into()),
             stats: None,
             plugin_band: Value::Null,

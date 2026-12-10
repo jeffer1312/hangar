@@ -182,10 +182,8 @@ impl LineParser {
         if offset == 0 {
             fold.file_start();
         } else if let Some(path) = &self.path {
-            // Leitor que começa no meio: as falhas de hook de antes contam, senão a repetição viraria nota nova.
-            if let Err(e) = fold.seed_hooks(path, offset) {
-                tracing::warn!(code = "transcript_notice_seed", path = %path.display(), "notas: falhas de hook anteriores não lidas: {e}");
-            }
+            // Leitor que começa no meio: adia a varredura de `[0, offset)` até surgir uma falha de hook na janela.
+            fold.defer_seed_hooks(path, offset);
         }
     }
 
