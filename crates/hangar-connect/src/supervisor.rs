@@ -1,6 +1,6 @@
-//! `frpc` e Caddy como filhos do servidor: sobem na ordem certa, voltam depois de cair e morrem com ele.
+//! Túnel do Connect e Caddy como filho do servidor: sobem na ordem certa, voltam depois de cair e morrem com ele.
 //!
-//! No Mac nada mata o filho junto com o pai: quem sobrou é encerrado por `kill_leftover` na volta do Hangar.
+//! No Mac nada mata o filho junto com o pai: o Caddy que sobrou é encerrado por `kill_leftover` na volta do Hangar.
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::panic::AssertUnwindSafe;
@@ -15,33 +15,33 @@ use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 
 use super::account_devices;
+use super::binaries::Package;
 use super::devices::Store;
+use super::tunnel::{Dialer, Tunnel, TunnelConfig, TunnelHandle, TunnelState};
 use super::peers::Links;
 use super::preview::PREVIEW_PORT;
 use super::state::{self, LinkRequest, Linked};
 use super::{CONNECT_PORT, ConnectError, GUEST_PORT, WEBHOOK_PORT, binaries, config};
 use hangar_core::terminal_process::{CommandTree, OwnedTree, PRIVATE_ENV_KEYS};
 
-const FRPC_WAITS: [u64; 5] = [1, 2, 5, 10, 30];
 /// Cada subida do Caddy sem certificado pode gastar uma validação do limite semanal, que é de todas as máquinas.
 const CADDY_WAITS: [u64; 5] = [5, 30, 60, 300, 900];
 const HEALTHY: Duration = Duration::from_secs(60);
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// Quanto quem pede um site já publicado espera o túnel e o Caddy de pé.
 const LOGIN_PATIENCE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(250);
-const LOGIN_LINE: &[u8] = b"login to server success";
-/// O serviço aceita o login e recusa o endereço: o `frpc` segue de pé, com o motivo nesta linha.
-const PROXY_REFUSED: &[u8] = b"start error: ";
 /// Prazo para a revogação na conta chegar a esta máquina.
 const ACCOUNT_SYNC_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
-    /// Os dois filhos de pé, sem endereço recusado pelo serviço.
+    /// Túnel logado e Caddy de pé, sem endereço recusado pelo serviço.
     pub enabled: bool,
-    /// A supervisão ligada, mesmo com um filho subindo ou esperando para voltar.
+    /// A supervisão ligada, mesmo com o túnel entrando ou o Caddy esperando para voltar.
     pub running: bool,
     pub host: Option<String>,
     pub error: Option<String>,
@@ -58,13 +58,17 @@ struct ChildState {
 struct Live {
     host: Option<String>,
     active: bool,
-    frpc: ChildState,
+    /// O túnel está logado agora, com ou sem endereço recusado.
+    tunnel: bool,
     caddy: ChildState,
     port_error: Option<String>,
     start_error: Option<String>,
-    login_error: Option<String>,
-    /// O serviço aceitou o login e recusou um endereço: no log do `frpc`, `start error:`.
-    proxy_error: Option<String>,
+    /// O Caddy não abriu: antivírus, permissão ou programa sumido que não voltou.
+    program_error: Option<ConnectError>,
+    /// Túnel fora ou login recusado pelo serviço.
+    login_error: Option<ConnectError>,
+    /// O serviço aceitou o login e recusou um endereço.
+    proxy_error: Option<ConnectError>,
     /// `connect.json` existe e não se leu; sai na próxima leitura que der certo.
     state_error: Option<String>,
     preview_port_error: Option<String>,
@@ -77,13 +81,11 @@ fn lock(live: &Shared) -> MutexGuard<'_, Live> {
     live.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn child_state<'a>(live: &'a mut Live, name: &str) -> &'a mut ChildState {
-    if name == "frpc" { &mut live.frpc } else { &mut live.caddy }
-}
-
 struct Spec {
     name: &'static str,
     program: PathBuf,
+    /// O pacote do programa, baixado de novo para a pasta `cwd` quando ele some.
+    package: Option<Package>,
     args: Vec<OsString>,
     cwd: PathBuf,
     log: PathBuf,
@@ -94,6 +96,20 @@ struct Spec {
 struct Run {
     stop: watch::Sender<bool>,
     done: oneshot::Receiver<()>,
+    tunnel: TunnelHandle,
+    /// Leva o estado do túnel ao `Live` e à porta do Caddy; acaba junto com o túnel.
+    watcher: JoinHandle<()>,
+    /// A ligação que o Caddy serve: mudou, ele volta com os sites novos.
+    linked: watch::Sender<Linked>,
+}
+
+impl Run {
+    /// Site novo entra na sessão viva do túnel, sem login novo; o Caddy volta para ler o site.
+    fn publish(&self, linked: &Linked) -> Result<(), ConnectError> {
+        self.tunnel.set_sites(config::tunnel_sites(linked)?);
+        self.linked.send_replace(linked.clone());
+        Ok(())
+    }
 }
 
 pub struct Supervisor {
@@ -101,7 +117,8 @@ pub struct Supervisor {
     log_dir: PathBuf,
     main_port: u16,
     devices: Arc<Store>,
-    programs: Option<(PathBuf, PathBuf)>,
+    /// Teste: Caddy falso e o caminho até o `frps` falso.
+    programs: Option<(PathBuf, Dialer)>,
     live: Shared,
     /// A entrada do Connect aberta por este servidor.
     bound: watch::Sender<bool>,
@@ -220,10 +237,10 @@ impl Supervisor {
         &self.peer_links
     }
 
-    /// Teste: programas falsos no lugar dos baixados.
+    /// Teste: Caddy falso no lugar do baixado e o túnel até o `frps` falso.
     #[doc(hidden)]
-    pub fn with_programs(mut self, frpc: PathBuf, caddy: PathBuf) -> Self {
-        self.programs = Some((frpc, caddy));
+    pub fn with_programs(mut self, caddy: PathBuf, frps: Dialer) -> Self {
+        self.programs = Some((caddy, frps));
         self
     }
 
@@ -294,17 +311,16 @@ impl Supervisor {
 
     pub fn status(&self) -> Status {
         let live = lock(&self.live);
-        let falling: Vec<String> = [("frpc", &live.frpc), ("caddy", &live.caddy)].into_iter()
-            .filter(|(_, child)| child.restarts >= 3)
-            .map(|(name, child)| {
-                let exit = child.last_exit.map_or_else(|| "desconhecida".to_owned(), |code| code.to_string());
-                format!("{name} caiu {} vezes (saída {exit})", child.restarts)
-            })
-            .collect();
+        let caddy = &live.caddy;
+        let falling = (caddy.restarts >= 3).then(|| {
+            let exit = caddy.last_exit.map_or_else(|| "desconhecida".to_owned(), |code| code.to_string());
+            format!("caddy caiu {} vezes (saída {exit}); veja connect-caddy.log na pasta de logs do Hangar", caddy.restarts)
+        });
+        let coded = |error: &Option<ConnectError>| error.as_ref().map(|error| error.msg.clone());
         let error = live.port_error.clone().or_else(|| live.state_error.clone()).or_else(|| self.devices.fault().map(str::to_owned))
-            .or_else(|| live.start_error.clone()).or_else(|| live.proxy_error.clone()).or_else(|| live.login_error.clone())
-            .or_else(|| (!falling.is_empty()).then(|| format!("{}; veja connect-<nome>.log na pasta de logs do Hangar", falling.join("; "))));
-        Status { enabled: live.frpc.running && live.caddy.running && live.proxy_error.is_none(), running: live.active, host: live.host.clone(), error }
+            .or_else(|| live.start_error.clone()).or_else(|| coded(&live.program_error)).or_else(|| coded(&live.proxy_error))
+            .or_else(|| coded(&live.login_error)).or(falling);
+        Status { enabled: live.tunnel && live.caddy.running && live.proxy_error.is_none(), running: live.active, host: live.host.clone(), error }
     }
 
     /// A máquina está ligada ao Connect ou deveria estar: supervisão de pé, subida já tentada nesta vida (o `host` sai
@@ -315,28 +331,41 @@ impl Supervisor {
     }
 
     async fn halt(&self, run: &mut Option<Run>) {
-        if let Some(Run { stop, done }) = run.take() {
+        if let Some(Run { stop, done, tunnel, watcher, .. }) = run.take() {
             let _ = stop.send(true);
+            tunnel.stop().await;
+            // Depois do túnel parado o vigia não escreve mais: o último estado dele não volta ao `Live`.
+            let _ = watcher.await;
             let _ = done.await;
         }
         let mut live = lock(&self.live);
         live.active = false;
+        live.tunnel = false;
         live.login_error = None;
         live.proxy_error = None;
-        live.frpc = ChildState::default();
+        live.program_error = None;
         live.caddy = ChildState::default();
     }
 
-    async fn programs(&self) -> Result<(PathBuf, PathBuf), ConnectError> {
-        if let Some(programs) = &self.programs {
-            return Ok(programs.clone());
+    /// O Caddy e o pacote dele, para baixar de novo se o programa sumir.
+    async fn caddy(&self) -> Result<(PathBuf, Option<Package>), ConnectError> {
+        if let Some((caddy, _)) = &self.programs {
+            return Ok((caddy.clone(), None));
         }
-        let [frpc, caddy] = binaries::local()?;
-        Ok((binaries::fetch(&frpc, &self.dir).await?, binaries::fetch(&caddy, &self.dir).await?))
+        let package = binaries::local()?;
+        Ok((binaries::fetch(&package, &self.dir).await?, Some(package)))
     }
 
-    fn spec(&self, name: &'static str, program: PathBuf, args: Vec<OsString>, waits: &'static [u64]) -> Spec {
-        Spec { name, program, args, waits, cwd: self.dir.clone(), log: self.log_dir.join(format!("connect-{name}.log")),
+    fn tunnel_config(&self, linked: &Linked) -> Result<TunnelConfig, ConnectError> {
+        let (sites, token, key) = (config::tunnel_sites(linked)?, linked.frps_token.clone(), linked.machine_key.clone());
+        Ok(match &self.programs {
+            Some((_, frps)) => TunnelConfig { dialer: frps.clone(), token, machine_key: key, hostname: "teste".to_owned(), sites },
+            None => TunnelConfig::new(config::frps(linked)?, token, key, sites),
+        })
+    }
+
+    fn spec(&self, name: &'static str, program: PathBuf, package: Option<Package>, args: Vec<OsString>, waits: &'static [u64]) -> Spec {
+        Spec { name, program, package, args, waits, cwd: self.dir.clone(), log: self.log_dir.join(format!("connect-{name}.log")),
             pid_file: pid_file(&self.dir, name) }
     }
 
@@ -346,24 +375,19 @@ impl Supervisor {
         }
         let dir = self.dir.clone();
         off_thread(move || state::protect(&dir)).await?;
-        let (frpc, caddy) = self.programs().await?;
-        for name in ["frpc", "caddy"] {
-            kill_leftover(&self.dir, name).await?;
-        }
-        let (frpc_config, caddyfile) = (self.dir.join("frpc.toml"), self.dir.join("Caddyfile"));
-        let frpc_text = config::render_frpc(linked)?;
+        let tunnel_config = self.tunnel_config(linked)?;
+        // O `frpc` de antes seguraria os mesmos nomes no `frps`, e o túnel novo teria os proxies recusados.
+        retire_frpc(&self.dir).await?;
+        let (caddy, package) = self.caddy().await?;
+        kill_leftover(&self.dir, "caddy").await?;
+        let caddyfile = self.dir.join("Caddyfile");
         let caddy_text = config::render_caddyfile(linked, &self.dir)?;
-        let sites = Sites { file: caddyfile.clone(), owner: caddy_text.clone(),
-            guest: linked.guest_published.then(|| Site::new(self.guest_port.subscribe(), config::render_guest_site(linked))),
-            preview: linked.preview_published.then(|| Site::new(self.preview_port.subscribe(), config::render_preview_site(linked))),
-            hook: linked.hook_published.then(|| config::render_hook_site(linked).map(|text| Site::new(self.hook_port.subscribe(), text))).flatten() };
-        let (toml_path, caddy_path) = (frpc_config.clone(), caddyfile.clone());
-        off_thread(move || {
-            state::write_private(&toml_path, frpc_text.as_bytes())?;
-            state::write_private(&caddy_path, caddy_text.as_bytes())
-        }).await?;
-        let frpc = self.spec("frpc", frpc, vec!["-c".into(), frpc_config.into_os_string()], &FRPC_WAITS);
-        let caddy = self.spec("caddy", caddy, vec!["run".into(), "--config".into(), caddyfile.into_os_string(),
+        let caddy_path = caddyfile.clone();
+        off_thread(move || state::write_private(&caddy_path, caddy_text.as_bytes())).await?;
+        let (linked_tx, linked_rx) = watch::channel(linked.clone());
+        let sites = Sites { file: caddyfile.clone(), dir: self.dir.clone(), linked: linked_rx, guest: Port::new(self.guest_port.subscribe()),
+            preview: Port::new(self.preview_port.subscribe()), hook: Port::new(self.hook_port.subscribe()) };
+        let caddy = self.spec("caddy", caddy, package, vec!["run".into(), "--config".into(), caddyfile.into_os_string(),
             "--adapter".into(), "caddyfile".into()], &CADDY_WAITS);
         let (stop, stop_rx) = watch::channel(false);
         let (sync, synced) = (self.account_sync.clone(), linked.clone());
@@ -371,19 +395,27 @@ impl Supervisor {
             let (sync, linked) = (sync.clone(), synced.clone());
             async move { sync.pass(&linked).await; }
         }));
+        let tunnel = Tunnel::start(tunnel_config);
+        let (logged, logged_rx) = watch::channel(false);
+        let watcher = tokio::spawn(watch_tunnel(tunnel.events(), self.live.clone(), logged));
+        let gate = Gate { logged: logged_rx, bound: self.bound.subscribe(), sites };
         let (done_tx, done) = oneshot::channel();
-        let (live, bound) = (self.live.clone(), self.bound.subscribe());
+        let live = self.live.clone();
         lock(&self.live).active = true;
         // O sinal de morte do Linux segue a thread que criou o filho, e um worker do tokio pode sair antes
-        // (`block_in_place`): esta thread vive tanto quanto os filhos.
-        std::thread::Builder::new().name("connect-supervisor".to_owned()).spawn(move || {
-            supervise_on_thread(frpc, caddy, sites, live, stop_rx, bound);
+        // (`block_in_place`): esta thread vive tanto quanto o Caddy.
+        let spawned = std::thread::Builder::new().name("connect-supervisor".to_owned()).spawn(move || {
+            supervise_on_thread(caddy, gate, live, stop_rx);
             let _ = done_tx.send(());
-        }).map_err(|cause| {
-            lock(&self.live).active = false;
-            start_failed(cause.to_string())
-        })?;
-        Ok(Run { stop, done })
+        });
+        let run = Run { stop, done, tunnel, watcher, linked: linked_tx };
+        match spawned {
+            Ok(_) => Ok(run),
+            Err(cause) => {
+                self.halt(&mut Some(run)).await;
+                Err(start_failed(cause.to_string()))
+            }
+        }
     }
 
     /// Falha fica também em `status().error`: a subida do servidor não tem quem leia o retorno.
@@ -394,7 +426,7 @@ impl Supervisor {
             let mut live = lock(&self.live);
             live.host = Some(linked.host.clone());
             live.start_error = None;
-            // A subida pode baixar o frpc e o Caddy por minutos: nesse tempo a tela não pode mostrar "parado".
+            // A subida pode baixar o Caddy por minutos: nesse tempo a tela não pode mostrar "parado".
             live.active = true;
         }
         // Suspensos antes do túnel e até a primeira leitura, que corre junto com a subida: aparelho revogado na conta
@@ -425,7 +457,14 @@ impl Supervisor {
     pub async fn resume(&self) {
         // Desligar entre a leitura e a subida religaria o que acabou de ser apagado.
         let _linking = self.linking.lock().await;
-        let Ok(Some(linked)) = self.read_linked().await else { return };
+        let read = self.read_linked().await;
+        let Ok(Some(linked)) = read else {
+            // Desligada também guarda o `frpc` de versões antigas, e o antivírus segue avisando dele.
+            if matches!(read, Ok(None)) && let Err(error) = retire_frpc(&self.dir).await {
+                tracing::warn!(code = error.code, "frpc antigo não parou: {}", error.msg);
+            }
+            return;
+        };
         match linked.identity() {
             Ok(identity) => self.devices.set_identity(Some(identity)),
             Err(error) => tracing::warn!(code = error.code, "identidade do Connect ilegível"),
@@ -434,7 +473,7 @@ impl Supervisor {
         let _ = self.start(&linked).await;
     }
 
-    /// Falha ao subir os filhos devolve o erro, mas a ligação fica gravada: o serviço já trocou a chave.
+    /// Falha ao subir o túnel e o Caddy devolve o erro, mas a ligação fica gravada: o serviço já trocou a chave.
     /// Quem pede de novo a mesma ligação com a supervisão parada só tenta subir outra vez.
     pub async fn link(&self, request: LinkRequest) -> Result<(), ConnectError> {
         let _linking = self.linking.lock().await;
@@ -464,9 +503,9 @@ impl Supervisor {
         self.start(&linked).await
     }
 
-    /// Primeiro uso de um site: o `frpc` e o Caddy só leem a configuração ao subir, então os dois voltam uma vez.
-    /// Gravado antes da troca, nada repete isso. Cancelada no meio deixaria o Connect parado: quem chama usa tarefa própria.
-    /// Devolve a ligação e se esta foi a primeira publicação do site.
+    /// Primeiro uso de um site: o proxy entra na sessão viva do túnel e o Caddy, que só lê a configuração ao subir,
+    /// volta uma vez. Gravado antes da troca, nada repete isso. Cancelada no meio deixaria o Connect parado: quem chama
+    /// usa tarefa própria. Devolve a ligação e se esta foi a primeira publicação do site.
     async fn publish(&self, port: &watch::Sender<bool>, closed: ConnectError, published: fn(&mut Linked) -> &mut bool) -> Result<(Linked, bool), ConnectError> {
         let _linking = self.linking.lock().await;
         if !*port.borrow() {
@@ -476,7 +515,7 @@ impl Supervisor {
             return Err(ConnectError::new(StatusCode::CONFLICT, "connect_not_linked", "esta máquina não está ligada ao Connect"));
         };
         if *published(&mut linked) {
-            // Troca anterior que falhou depois de parar os filhos: o pedido do dono é o que religa.
+            // Troca anterior que falhou com o Connect parado: o pedido do dono é o que religa.
             if !lock(&self.live).active {
                 self.start(&linked).await?;
             }
@@ -485,6 +524,14 @@ impl Supervisor {
         *published(&mut linked) = true;
         let (dir, saved) = (self.dir.clone(), linked.clone());
         off_thread(move || state::write(&dir, &saved)).await?;
+        {
+            let run = self.run.lock().await;
+            let active = lock(&self.live).active;
+            if let Some(run) = run.as_ref().filter(|_| active) {
+                run.publish(&linked)?;
+                return Ok((linked, true));
+            }
+        }
         self.start(&linked).await?;
         Ok((linked, true))
     }
@@ -500,7 +547,7 @@ impl Supervisor {
         let cause = lock(&self.live).preview_port_error.clone().map(|error| format!(": {error}")).unwrap_or_default();
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_preview_port_closed", format!("a porta da prévia ({PREVIEW_PORT}) não abriu neste servidor{cause}"));
         let (linked, first) = self.publish(&self.preview_port, closed, |linked| &mut linked.preview_published).await?;
-        // Sem os filhos de pé o link sairia sem abrir para ninguém. Quem acabou de religá-los espera o login.
+        // Sem o túnel e o Caddy de pé o link sairia sem abrir para ninguém. Na primeira publicação quem espera é a conferência de fora.
         if !first && !self.until_enabled().await {
             let cause = self.status().error.map(|error| format!(": {error}")).unwrap_or_default();
             return Err(ConnectError::new(StatusCode::CONFLICT, "connect_not_running", format!("o Connect não está de pé nesta máquina{cause}")));
@@ -554,7 +601,7 @@ impl Supervisor {
     pub async fn forget(&self) -> Result<(), ConnectError> {
         let _linking = self.linking.lock().await;
         let mut run = self.run.lock().await;
-        // Desligado primeiro no disco: se parar os filhos falhar, a próxima subida não religa.
+        // Desligado primeiro no disco: se parar o Caddy falhar, a próxima subida não religa.
         let dir = self.dir.clone();
         off_thread(move || state::remove(&dir)).await?;
         self.preview_reached.store(false, Ordering::Relaxed);
@@ -564,7 +611,7 @@ impl Supervisor {
         self.devices.set_identity(None);
         self.halt(&mut run).await;
         // Subida que falhou antes da supervisão deixa de pé o filho de uma vida anterior.
-        let frpc = kill_leftover(&self.dir, "frpc").await;
+        let frpc = retire_frpc(&self.dir).await;
         let caddy = kill_leftover(&self.dir, "caddy").await;
         let dir = self.dir.clone();
         let removed = off_thread(move || state::remove_files(&dir)).await;
@@ -594,64 +641,85 @@ fn pid_file(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.pid"))
 }
 
-fn supervise_on_thread(frpc: Spec, caddy: Spec, sites: Sites, live: Shared, stop: watch::Receiver<bool>, bound: watch::Receiver<bool>) {
+fn supervise_on_thread(caddy: Spec, gate: Gate, live: Shared, stop: watch::Receiver<bool>) {
     let panicked = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-        Ok(runtime) => std::panic::catch_unwind(AssertUnwindSafe(|| runtime.block_on(supervise(frpc, caddy, sites, live.clone(), stop, bound)))).is_err(),
+        Ok(runtime) => std::panic::catch_unwind(AssertUnwindSafe(|| runtime.block_on(keep(caddy, live.clone(), gate, stop)))).is_err(),
         Err(_) => true,
     };
     let mut live = lock(&live);
     live.active = false;
-    live.frpc.running = false;
     live.caddy.running = false;
     if panicked {
         live.start_error = Some("o supervisor do Connect parou".to_owned());
     }
 }
 
-async fn supervise(frpc: Spec, caddy: Spec, sites: Sites, live: Shared, stop: watch::Receiver<bool>, bound: watch::Receiver<bool>) {
-    let (logged, logged_rx) = watch::channel(false);
-    let (site_stop, site_live) = (stop.clone(), live.clone());
-    tokio::join!(
-        keep(frpc, live, Some(logged), None, stop),
-        keep(caddy, site_live, None, Some(Gate { logged: logged_rx, bound, sites }), site_stop),
-    );
+/// Leva o estado do túnel ao `Live` e à porta do Caddy até o túnel acabar.
+async fn watch_tunnel(mut states: watch::Receiver<TunnelState>, live: Shared, logged: watch::Sender<bool>) {
+    loop {
+        let state = states.borrow_and_update().clone();
+        let on = apply_tunnel(&mut lock(&live), state);
+        logged.send_if_modified(|was| std::mem::replace(was, on) != on);
+        if states.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+/// Devolve se a sessão está logada. Endereço recusado também é sessão logada: o Caddy pode subir.
+fn apply_tunnel(live: &mut Live, state: TunnelState) -> bool {
+    let failed = |code, msg: String| Some(ConnectError::new(StatusCode::BAD_GATEWAY, code, msg));
+    let (logged, login_error, proxy_error) = match state {
+        TunnelState::Connecting => (false, None, None),
+        TunnelState::LoggedIn => (true, None, None),
+        TunnelState::ProxyRefused { host, reason } => (true, None,
+            failed("connect_tunnel_proxy_refused", format!("o serviço do Connect recusou o endereço {host}: {reason}"))),
+        TunnelState::LoginRefused { reason } => (false,
+            failed("connect_tunnel_login_refused", format!("o serviço do Connect recusou a entrada desta máquina: {reason}")), None),
+        TunnelState::Down { cause } => (false, failed("connect_tunnel_down", format!("o túnel do Connect está fora: {cause}")), None),
+    };
+    live.tunnel = logged;
+    live.login_error = login_error;
+    live.proxy_error = proxy_error;
+    logged
 }
 
 /// O que o Caddy espera antes de nascer: pedido sem túnel é validação perdida, e sem a 8768 aberta
 /// por este servidor ele entregaria a internet a quem a segura.
 struct Gate {
+    /// A sessão do túnel logada agora; o Caddy que já está de pé fica quando ela cai.
     logged: watch::Receiver<bool>,
     bound: watch::Receiver<bool>,
     sites: Sites,
 }
 
-/// Site já publicado, que só entra no Caddyfile com a porta dele aberta por este servidor: com ela na
+/// Porta de um site: o site publicado só entra no Caddyfile com ela aberta por este servidor. Com ela na
 /// mão de outro processo, o Caddy entregaria a internet a ele.
-struct Site {
+struct Port {
     open: watch::Receiver<bool>,
+    published: bool,
     served: bool,
-    text: String,
 }
 
-impl Site {
-    fn new(open: watch::Receiver<bool>, text: String) -> Self {
-        Self { open, served: false, text }
+impl Port {
+    fn new(open: watch::Receiver<bool>) -> Self {
+        Self { open, published: false, served: false }
     }
 
-    /// A porta abriu ou caiu desde a escrita do Caddyfile: o Caddy seguinte sobe com ou sem o site.
+    /// Guarda o que vale para esta escrita do Caddyfile e devolve se o site entra.
+    fn take(&mut self, published: bool) -> bool {
+        self.published = published;
+        self.served = published && *self.open.borrow();
+        self.served
+    }
+
+    /// A porta de um site publicado abriu ou caiu desde a escrita: o Caddy seguinte sobe com ou sem o site.
     /// Caída, o site sai, senão outro processo que pegasse a porta receberia a internet.
     async fn until_changed(&mut self) {
         let served = self.served;
-        if self.open.wait_for(|on| *on != served).await.is_err() {
+        if !self.published || self.open.wait_for(|on| *on != served).await.is_err() {
             std::future::pending().await
         }
-    }
-}
-
-async fn until_changed(site: Option<&mut Site>) {
-    match site {
-        Some(site) => site.until_changed().await,
-        None => std::future::pending().await,
     }
 }
 
@@ -659,20 +727,28 @@ async fn until_changed(site: Option<&mut Site>) {
 /// O Caddy não espera por elas: a entrada do dono não fica presa a uma porta que outro processo segura.
 struct Sites {
     file: PathBuf,
-    owner: String,
-    guest: Option<Site>,
-    preview: Option<Site>,
-    hook: Option<Site>,
+    dir: PathBuf,
+    /// Muda quando um site é publicado: o Caddy volta para ler o site novo.
+    linked: watch::Receiver<Linked>,
+    guest: Port,
+    preview: Port,
+    hook: Port,
 }
 
 impl Sites {
     fn write(&mut self) -> Result<(), ConnectError> {
-        let mut text = self.owner.clone();
-        for site in [self.guest.as_mut(), self.preview.as_mut(), self.hook.as_mut()].into_iter().flatten() {
-            site.served = *site.open.borrow();
-            if site.served {
+        let linked = self.linked.borrow_and_update().clone();
+        let mut text = config::render_caddyfile(&linked, &self.dir)?;
+        let hook = config::render_hook_site(&linked);
+        let sites = [
+            (&mut self.guest, linked.guest_published.then(|| config::render_guest_site(&linked))),
+            (&mut self.preview, linked.preview_published.then(|| config::render_preview_site(&linked))),
+            (&mut self.hook, hook.filter(|_| linked.hook_published)),
+        ];
+        for (port, site) in sites {
+            if port.take(site.is_some()) && let Some(site) = site {
                 text.push('\n');
-                text.push_str(&site.text);
+                text.push_str(&site);
             }
         }
         state::write_private(&self.file, text.as_bytes())
@@ -680,9 +756,10 @@ impl Sites {
 
     async fn until_changed(&mut self) {
         tokio::select! {
-            () = until_changed(self.guest.as_mut()) => {}
-            () = until_changed(self.preview.as_mut()) => {}
-            () = until_changed(self.hook.as_mut()) => {}
+            () = self.guest.until_changed() => {}
+            () = self.preview.until_changed() => {}
+            () = self.hook.until_changed() => {}
+            changed = self.linked.changed() => if changed.is_err() { std::future::pending::<()>().await },
         }
     }
 }
@@ -706,18 +783,8 @@ impl Gate {
     }
 }
 
-async fn until_port_lost(bound: Option<&mut watch::Receiver<bool>>) {
-    match bound {
-        Some(bound) => { let _ = bound.wait_for(|on| !*on).await; }
-        None => std::future::pending().await,
-    }
-}
-
-async fn until_site_changed(site: Option<&mut Sites>) {
-    match site {
-        Some(site) => site.until_changed().await,
-        None => std::future::pending().await,
-    }
+async fn until_port_lost(bound: &mut watch::Receiver<bool>) {
+    let _ = bound.wait_for(|on| !*on).await;
 }
 
 enum Ended {
@@ -728,29 +795,21 @@ enum Ended {
     Failed,
 }
 
-async fn keep(spec: Spec, live: Shared, logged: Option<watch::Sender<bool>>, mut gate: Option<Gate>, mut stop: watch::Receiver<bool>) {
+async fn keep(spec: Spec, live: Shared, mut gate: Gate, mut stop: watch::Receiver<bool>) {
     loop {
-        if let Some(gate) = &mut gate && !gate.opened(&mut stop).await {
+        if !gate.opened(&mut stop).await {
             return;
         }
-        let (bound, mut site) = match gate.as_mut() {
-            Some(Gate { bound, sites, .. }) => (Some(bound), Some(sites)),
-            None => (None, None),
-        };
-        let ended = match site.as_mut().map_or(Ok(()), |site| site.write()) {
-            Ok(()) => run_once(&spec, &live, logged.as_ref(), bound, site, &mut stop).await,
+        let ended = match gate.sites.write() {
+            Ok(()) => run_once(&spec, &live, &mut gate.bound, &mut gate.sites, &mut stop).await,
             Err(error) => {
                 tracing::warn!(code = error.code, child = spec.name, "filho do Connect sem configuração: {}", error.msg);
                 Ended::Failed
             }
         };
-        // O próximo Caddy espera um login novo; o que está de pé fica, porque cada subida custa validação.
-        if let Some(logged) = &logged {
-            logged.send_replace(false);
-        }
         let (wait, exit) = {
             let mut live = lock(&live);
-            let child = child_state(&mut live, spec.name);
+            let child = &mut live.caddy;
             child.running = false;
             let exit = match ended {
                 Ended::Stopped => return,
@@ -771,25 +830,36 @@ async fn keep(spec: Spec, live: Shared, logged: Option<watch::Sender<bool>>, mut
     }
 }
 
-async fn run_once(spec: &Spec, live: &Shared, logged: Option<&watch::Sender<bool>>, bound: Option<&mut watch::Receiver<bool>>,
-    site: Option<&mut Sites>, stop: &mut watch::Receiver<bool>) -> Ended {
-    let (mut child, mut tree, mut offset) = match spawn_child(spec) {
+async fn run_once(spec: &Spec, live: &Shared, bound: &mut watch::Receiver<bool>, sites: &mut Sites, stop: &mut watch::Receiver<bool>) -> Ended {
+    // O antivírus pode apagar o programa entre uma subida e outra.
+    if let Some(package) = &spec.package && !spec.program.exists() {
+        tracing::warn!(code = "connect_program_missing", child = spec.name, "programa do Connect sumiu; baixando de novo");
+        if let Err(error) = binaries::fetch(package, &spec.cwd).await {
+            tracing::warn!(code = error.code, child = spec.name, "programa do Connect não voltou: {}", error.msg);
+            lock(live).program_error = Some(error);
+            return Ended::Failed;
+        }
+    }
+    let (mut child, mut tree) = match spawn_child(spec) {
         Ok(started) => started,
-        Err(cause) => {
-            tracing::warn!(code = "connect_child_failed", child = spec.name, "filho do Connect não subiu: {cause}");
+        Err(error) => {
+            tracing::warn!(code = error.code, child = spec.name, "filho do Connect não subiu: {}", error.msg);
+            lock(live).program_error = Some(error);
             return Ended::Failed;
         }
     };
-    child_state(&mut lock(live), spec.name).running = true;
-    let started = Instant::now();
-    let mut waiting = logged.is_some();
-    let mut unread = false;
-    let mut healthy = false;
-    let mut tick = tokio::time::interval(TICK);
+    {
+        let mut live = lock(live);
+        live.caddy.running = true;
+        live.program_error = None;
+    }
+    let healthy = tokio::time::sleep(HEALTHY);
+    tokio::pin!(healthy);
+    let mut counted = false;
     let lost = until_port_lost(bound);
     tokio::pin!(lost);
-    let missing = until_site_changed(site);
-    tokio::pin!(missing);
+    let changed = sites.until_changed();
+    tokio::pin!(changed);
     loop {
         tokio::select! {
             status = child.wait() => return match status {
@@ -808,43 +878,14 @@ async fn run_once(spec: &Spec, live: &Shared, logged: Option<&watch::Sender<bool
                 stop_child(spec.name, &mut child, &mut tree).await;
                 return Ended::PortLost;
             }
-            () = &mut missing => {
-                tracing::info!(code = "connect_site_changed", child = spec.name, "a porta de um site abriu ou caiu; filho volta com o site entrando ou saindo");
+            () = &mut changed => {
+                tracing::info!(code = "connect_site_changed", child = spec.name, "um site entrou ou a porta dele abriu ou caiu; filho volta com o site entrando ou saindo");
                 stop_child(spec.name, &mut child, &mut tree).await;
                 return Ended::SiteChanged;
             }
-            _ = tick.tick() => {
-                // Depois do login também: o endereço é recusado depois dele, e o `frpc` volta a entrar sozinho.
-                if let Some(logged) = logged {
-                    match scan_log(&spec.log, &mut offset) {
-                        Ok(seen) => {
-                            let mut live = lock(live);
-                            if std::mem::take(&mut unread) {
-                                live.login_error = None;
-                            }
-                            if seen.login {
-                                waiting = false;
-                                logged.send_replace(true);
-                                live.login_error = None;
-                                live.proxy_error = None;
-                            }
-                            if let Some(reason) = seen.refused {
-                                live.proxy_error = Some(format!("o serviço do Connect recusou um endereço desta máquina: {reason}"));
-                            }
-                            if waiting && started.elapsed() >= LOGIN_PATIENCE {
-                                live.login_error = Some("o frpc não entrou no serviço do Connect; veja connect-frpc.log na pasta de logs do Hangar".to_owned());
-                            }
-                        }
-                        Err(cause) => {
-                            unread = true;
-                            lock(live).login_error = Some(format!("não consegui ler connect-frpc.log: {cause}"));
-                        }
-                    }
-                }
-                if !healthy && started.elapsed() >= HEALTHY {
-                    healthy = true;
-                    child_state(&mut lock(live), spec.name).restarts = 0;
-                }
+            () = &mut healthy, if !counted => {
+                counted = true;
+                lock(live).caddy.restarts = 0;
             }
         }
     }
@@ -868,56 +909,42 @@ fn open_log(path: &Path) -> io::Result<std::fs::File> {
     Ok(file)
 }
 
-fn spawn_child(spec: &Spec) -> io::Result<(Child, CommandTree, u64)> {
-    let log = open_log(&spec.log)?;
-    let offset = log.metadata()?.len();
+fn spawn_child(spec: &Spec) -> Result<(Child, CommandTree), ConnectError> {
+    let failed = |cause: io::Error| ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_child_failed",
+        format!("o {} do Connect não abriu: {cause}", spec.name));
+    let log = open_log(&spec.log).map_err(failed)?;
     let mut command = Command::new(&spec.program);
     // Pasta própria: no Windows, processo vivo com a pasta da versão como `cwd` impede a poda dela.
-    command.args(&spec.args).current_dir(&spec.cwd).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log).kill_on_drop(true);
+    command.args(&spec.args).current_dir(&spec.cwd).stdin(Stdio::null()).stdout(log.try_clone().map_err(failed)?).stderr(log).kill_on_drop(true);
     for key in PRIVATE_ENV_KEYS {
         command.env_remove(key);
     }
-    let mut tree = CommandTree::configure(&mut command)?;
+    let mut tree = CommandTree::configure(&mut command).map_err(failed)?;
     hangar_core::terminal_process::die_with_parent(&mut command);
-    let mut child = command.spawn()?;
+    let mut child = command.spawn().map_err(|cause| if program_blocked(&cause) {
+        ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_program_blocked",
+            format!("o Windows bloqueou o {} do Connect (antivírus ou permissão): {cause}", spec.name))
+    } else {
+        failed(cause)
+    })?;
     if let Err(error) = tree.attach(&child) {
         let _ = child.start_kill();
-        return Err(error);
+        return Err(failed(error));
     }
     if let Some(pid) = child.id() && let Err(error) = std::fs::write(&spec.pid_file, pid.to_string()) {
         tracing::warn!(code = "connect_pid_not_written", child = spec.name, "pid do filho não gravado: {error}");
     }
-    Ok((child, tree, offset))
+    Ok((child, tree))
 }
 
-
-#[derive(Default)]
-struct Seen {
-    login: bool,
-    refused: Option<String>,
-}
-
-/// Linha pela metade fica para a próxima leitura. Vale a ordem das linhas: login novo apaga a recusa anterior.
-fn scan_log(path: &Path, offset: &mut u64) -> io::Result<Seen> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path)?;
-    file.seek(SeekFrom::Start(*offset))?;
-    let mut text = Vec::new();
-    file.read_to_end(&mut text)?;
-    let whole = text.iter().rposition(|byte| *byte == b'\n').map_or(0, |at| at + 1);
-    *offset += whole as u64;
-    let mut seen = Seen::default();
-    for line in text[..whole].split(|byte| *byte == b'\n') {
-        if memchr::memmem::find(line, LOGIN_LINE).is_some() {
-            seen.login = true;
-            seen.refused = None;
-        } else if let Some(at) = memchr::memmem::find(line, PROXY_REFUSED) {
-            let reason = String::from_utf8_lossy(&line[at + PROXY_REFUSED.len()..]);
-            // O `frp` pinta a linha mesmo fora de um terminal.
-            seen.refused = Some(reason.split('\u{1b}').next().unwrap_or_default().trim().chars().take(200).collect());
-        }
-    }
-    Ok(seen)
+/// O antivírus do Windows recusa abrir o programa que marcou (`ERROR_VIRUS_INFECTED`, `ERROR_VIRUS_DELETED`), e
+/// a permissão negada ao executar costuma ser ele também.
+fn program_blocked(cause: &io::Error) -> bool {
+    #[cfg(windows)]
+    const BLOCKED: [i32; 3] = [5, 225, 226];
+    #[cfg(not(windows))]
+    const BLOCKED: [i32; 0] = [];
+    cause.raw_os_error().is_some_and(|code| BLOCKED.contains(&code))
 }
 
 async fn stop_child(name: &'static str, child: &mut Child, tree: &mut CommandTree) {
@@ -997,6 +1024,38 @@ async fn end_leftover(name: &str, pid: u32, _force: bool) -> Result<(), ConnectE
     }
 }
 
+/// O `frpc` das versões que ainda o usavam: para pelo pid salvo e sai do disco, senão o antivírus segue avisando dele.
+async fn retire_frpc(dir: &Path) -> Result<(), ConnectError> {
+    kill_leftover(dir, "frpc").await?;
+    let dir = dir.to_path_buf();
+    off_thread(move || {
+        remove_frpc_files(&dir);
+        Ok(())
+    }).await
+}
+
+/// Travado ou recusado fica para a próxima subida, sem erro na tela: o túnel novo não depende dele.
+fn remove_frpc_files(dir: &Path) {
+    let mut doomed = vec![dir.join("frpc.toml"), pid_file(dir, "frpc")];
+    let mut versions = Vec::new();
+    for version in std::fs::read_dir(dir.join("bin")).into_iter().flatten().flatten() {
+        let programs = std::fs::read_dir(version.path()).into_iter().flatten().flatten().map(|entry| entry.path());
+        doomed.extend(programs.filter(|path| path.file_name().and_then(OsStr::to_str).is_some_and(|name| name.starts_with("frpc"))));
+        versions.push(version.path());
+    }
+    for path in doomed {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => tracing::warn!(code = "connect_frpc_not_removed", path = %path.display(), "frpc antigo não saiu do disco: {error}"),
+        }
+    }
+    // Só sai a pasta que ficou vazia: a do Caddy segue.
+    for version in versions {
+        let _ = std::fs::remove_dir(version);
+    }
+}
+
 /// Filho de uma vida anterior seguraria a porta local e o nome no `frps`.
 pub async fn kill_leftover(dir: &Path, name: &str) -> Result<(), ConnectError> {
     let Ok(text) = std::fs::read_to_string(pid_file(dir, name)) else { return Ok(()) };
@@ -1026,6 +1085,49 @@ mod tests {
     use super::*;
     use tokio::sync::mpsc;
     use tokio::time::Instant;
+
+    #[test]
+    fn a_refused_address_keeps_the_session_logged_and_says_why() {
+        let mut live = Live::default();
+        let state = TunnelState::ProxyRefused { host: "pc1.acme.hangar.dev.br".into(), reason: "dominio recusado".into() };
+        assert!(apply_tunnel(&mut live, state), "o Caddy sobe com a sessão logada");
+        assert_eq!(live.proxy_error.as_ref().map(|error| error.code), Some("connect_tunnel_proxy_refused"));
+
+        assert!(!apply_tunnel(&mut live, TunnelState::LoginRefused { reason: "conta vencida".into() }));
+        assert_eq!(live.login_error.as_ref().map(|error| (error.code, error.msg.ends_with("conta vencida"))), Some(("connect_tunnel_login_refused", true)));
+        assert!(live.proxy_error.is_none(), "sem sessão não há endereço recusado");
+
+        assert!(!apply_tunnel(&mut live, TunnelState::Down { cause: "rede".into() }));
+        assert_eq!(live.login_error.as_ref().map(|error| error.code), Some("connect_tunnel_down"));
+        assert!(apply_tunnel(&mut live, TunnelState::LoggedIn));
+        assert!(live.tunnel && live.login_error.is_none() && live.proxy_error.is_none());
+    }
+
+    #[test]
+    fn old_frpc_files_leave_and_the_caddy_stays() {
+        let dir = &std::env::temp_dir().join(format!("hangar-connect-old-frpc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(dir);
+        let (frpc, caddy) = (dir.join("bin/0.71.0/frpc.exe"), dir.join("bin/2.11.6/caddy"));
+        for file in [&frpc, &caddy] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "programa").unwrap();
+        }
+        std::fs::write(dir.join("frpc.toml"), "antigo").unwrap();
+        remove_frpc_files(dir);
+        assert!(!frpc.exists() && !dir.join("bin/0.71.0").exists() && !dir.join("frpc.toml").exists());
+        assert!(caddy.exists());
+        remove_frpc_files(dir);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn antivirus_refusal_is_a_blocked_program() {
+        for code in [5, 225, 226] {
+            assert!(program_blocked(&io::Error::from_raw_os_error(code)), "{code}");
+        }
+        assert!(!program_blocked(&io::Error::from_raw_os_error(2)));
+    }
 
     #[tokio::test(start_paused = true)]
     async fn the_account_is_read_again_every_minute_until_the_stop() {

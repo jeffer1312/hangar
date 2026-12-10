@@ -476,7 +476,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     });
     let prewarm = state.prewarm.clone();
     let connect = state.connect_supervisor.clone();
-    // Fora do caminho da subida: baixar `frpc` e Caddy não segura a porta.
+    // Fora do caminho da subida: baixar o Caddy não segura a porta.
     let resuming = connect.clone();
     tokio::spawn(async move { resuming.resume().await });
     // A porta do convidado não entra no bind fatal acima: o filho anterior pode ainda segurá-la.

@@ -1,4 +1,4 @@
-//! `frpc` e Caddy de versão fixa: o pacote só entra em `bin/<versão>/` depois do hash conferido.
+//! Caddy de versão fixa: o pacote só entra em `bin/<versão>/` depois do hash conferido.
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,7 +8,6 @@ use ring::digest;
 
 use super::ConnectError;
 
-const FRP_VERSION: &str = "0.71.0";
 const CADDY_VERSION: &str = "2.11.6";
 const MAX_DOWNLOAD: usize = 200 << 20;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -42,17 +41,6 @@ pub struct Package {
     pub digest: Digest,
 }
 
-fn frp_sha256(system: &str, arch: &str) -> Option<&'static str> {
-    Some(match (system, arch) {
-        ("linux", "amd64") => "84f27e39f11169f7adcef8e8b70c9329de17747b1f14dad9fb95eef5682ea716",
-        ("linux", "arm64") => "f33c293c275d8fc68c654b6fba8f10b2551d6463d09a9fc9cffb7227eae82266",
-        ("darwin", "amd64") => "1b1b4e2f1836e21e8733f1dddaacd4ed9ae67d7dbee39046b9d7b7eda6253637",
-        ("darwin", "arm64") => "45be02b186860d375ed49a8941ae9569628a54bf14e67fc36b29c98c99dabcc6",
-        ("windows", "amd64") => "9e5062e3e5cf07e67144a3a4acf175ef6a2486f3605dd6cf288bae34ab39819f",
-        _ => return None,
-    })
-}
-
 fn caddy_sha512(system: &str, arch: &str) -> Option<&'static str> {
     Some(match (system, arch) {
         ("linux", "amd64") => "422771007d505ea97efd1177a4905b2c1a471cd426668f2ace3bcda3d8e30b11f9b1610bfb02c6ad60f2a795f56124f2f5eec6409c17d5a0dd4c21a11375fb94",
@@ -64,38 +52,28 @@ fn caddy_sha512(system: &str, arch: &str) -> Option<&'static str> {
     })
 }
 
-/// `system` e `arch` nos nomes do frp. O Caddy chama o Mac de `mac`.
-pub fn packages(system: &str, arch: &str) -> Result<[Package; 2], ConnectError> {
-    let (Some(frp_hash), Some(caddy_hash)) = (frp_sha256(system, arch), caddy_sha512(system, arch)) else {
+/// `system` e `arch` nos nomes do Go (`darwin`, `amd64`). O Caddy chama o Mac de `mac`.
+pub fn package(system: &str, arch: &str) -> Result<Package, ConnectError> {
+    let Some(hash) = caddy_sha512(system, arch) else {
         return Err(ConnectError::new(StatusCode::BAD_REQUEST, "connect_platform_unsupported", format!("plataforma sem suporte: {system} {arch}")));
     };
     let (exe, ext) = if system == "windows" { (".exe", "zip") } else { ("", "tar.gz") };
-    let frp = format!("frp_{FRP_VERSION}_{system}_{arch}");
     let caddy_system = if system == "darwin" { "mac" } else { system };
     let caddy = format!("caddy_{CADDY_VERSION}_{caddy_system}_{arch}.{ext}");
-    Ok([
-        Package {
-            version: FRP_VERSION,
-            url: format!("https://github.com/fatedier/frp/releases/download/v{FRP_VERSION}/{frp}.{ext}"),
-            member: format!("{frp}/frpc{exe}"),
-            file: format!("frpc{exe}"),
-            digest: Digest::Sha256(frp_hash.to_owned()),
-        },
-        Package {
-            version: CADDY_VERSION,
-            url: format!("https://github.com/caddyserver/caddy/releases/download/v{CADDY_VERSION}/{caddy}"),
-            member: format!("caddy{exe}"),
-            file: format!("caddy{exe}"),
-            digest: Digest::Sha512(caddy_hash.to_owned()),
-        },
-    ])
+    Ok(Package {
+        version: CADDY_VERSION,
+        url: format!("https://github.com/caddyserver/caddy/releases/download/v{CADDY_VERSION}/{caddy}"),
+        member: format!("caddy{exe}"),
+        file: format!("caddy{exe}"),
+        digest: Digest::Sha512(hash.to_owned()),
+    })
 }
 
-/// Os dois pacotes desta máquina, `frpc` primeiro.
-pub fn local() -> Result<[Package; 2], ConnectError> {
+/// O pacote do Caddy desta máquina.
+pub fn local() -> Result<Package, ConnectError> {
     let system = match std::env::consts::OS { "macos" => "darwin", other => other };
     let arch = match std::env::consts::ARCH { "x86_64" => "amd64", "aarch64" => "arm64", other => other };
-    packages(system, arch)
+    package(system, arch)
 }
 
 async fn download(url: &str) -> Result<Vec<u8>, ConnectError> {

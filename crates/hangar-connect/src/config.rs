@@ -1,10 +1,12 @@
-//! `frpc.toml` e `Caddyfile`. Os valores entram crus nos dois arquivos: a validação é o que impede injeção.
+//! `Caddyfile` e o que o túnel publica. Os valores entram crus no Caddyfile: a validação é o que impede injeção.
 use std::path::Path;
 
 use axum::http::StatusCode;
 
 use super::preview::PREVIEW_PORT;
 use super::state::Linked;
+use super::tunnel::Site;
+use super::tunnel::transport::{self, Endpoint};
 use super::{CONNECT_PORT, ConnectError, GUEST_PORT, WEBHOOK_PORT};
 
 // Fixas: porta sorteada pode ser tomada antes de o Caddy subir, e `kill_leftover` solta justamente estas.
@@ -42,35 +44,29 @@ pub fn frps_endpoint(addr: &str) -> Option<(&str, u16)> {
     valid_host(host).then_some((host, port))
 }
 
-fn frpc_proxy(host: &str) -> String {
-    format!(r#"[[proxies]]
-name = "{host}"
-type = "https"
-localIP = "127.0.0.1"
-localPort = {CADDY_HTTPS_PORT}
-customDomains = ["{host}"]
-transport.proxyProtocolVersion = "v2"
-"#)
+/// Os hosts que o túnel publica: o do dono e os sites já publicados.
+pub fn tunnel_sites(linked: &Linked) -> Result<Vec<Site>, ConnectError> {
+    linked.validate()?;
+    let mut hosts = vec![linked.host.clone()];
+    if linked.guest_published {
+        hosts.push(linked.guest_host.clone());
+    }
+    if linked.preview_published {
+        hosts.push(linked.preview_host.clone());
+    }
+    if linked.hook_published && let Some(hook) = linked.resolved_hook_host() {
+        hosts.push(hook);
+    }
+    Ok(hosts.into_iter().map(|host| Site { host }).collect())
 }
 
-pub fn render_frpc(linked: &Linked) -> Result<String, ConnectError> {
+/// O `frps` da ligação, pelo proxy HTTP do ambiente quando há um. O certificado dele é público.
+pub fn frps(linked: &Linked) -> Result<Endpoint, ConnectError> {
     linked.validate()?;
-    let (server, server_port) = frps_endpoint(&linked.frps_addr).ok_or_else(Linked::invalid)?;
-    let (token, key, proxy) = (&linked.frps_token, &linked.machine_key, frpc_proxy(&linked.host));
-    let extra = |published: bool, host: &str| if published { format!("\n{}", frpc_proxy(host)) } else { String::new() };
-    let (guest, preview) = (extra(linked.guest_published, &linked.guest_host), extra(linked.preview_published, &linked.preview_host));
-    let hook = linked.resolved_hook_host().map_or_else(String::new, |host| extra(linked.hook_published, &host));
-    // heartbeatInterval: com multiplexação o frpc não manda Ping, e conta vencida seguiria no ar.
-    Ok(format!(r#"serverAddr = "{server}"
-serverPort = {server_port}
-transport.protocol = "wss"
-auth.method = "token"
-auth.token = "{token}"
-loginFailExit = false
-metadatas.key = "{key}"
-transport.heartbeatInterval = 30
-
-{proxy}{guest}{preview}{hook}"#))
+    let (server, port) = frps_endpoint(&linked.frps_addr).ok_or_else(Linked::invalid)?;
+    let proxy = transport::proxy_from_env(|name| std::env::var(name).ok())
+        .map_err(|error| ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_proxy_invalid", error.to_string()))?;
+    Ok(Endpoint { server_addr: server.to_owned(), port, extra_root: None, proxy })
 }
 
 fn caddy_site(host: &str, port: u16) -> String {
