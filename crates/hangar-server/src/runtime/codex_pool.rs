@@ -314,7 +314,7 @@ pub fn filter_snapshot(snapshot: &CanoSnapshot, owned_threads: &HashSet<String>)
     filtered
 }
 
-/// Resultado de `CodexSharedPool::acquire`.
+/// Conexão virtual da sessão, o cano compartilhado em uso e se a thread é nova nele.
 pub struct AcquireOutcome {
     pub connection: PooledCodexConnection,
     pub cano: Cano,
@@ -1336,11 +1336,11 @@ async fn send_internal_frame(io: &IoTasks, seq: &mut u64, prefix: &str, frame: V
 
 fn current_snapshot(
     base: &CanoSnapshot,
-    live_pendentes: &BTreeMap<String, String>,
+    live_pending: &BTreeMap<String, String>,
     live_inflight: &serde_json::Map<String, Value>,
 ) -> CanoSnapshot {
     let mut snap = base.clone();
-    snap.pendentes = live_pendentes.values().cloned().collect();
+    snap.pendentes = live_pending.values().cloned().collect();
     snap.inflight = if live_inflight.is_empty() {
         json!({})
     } else {
@@ -1484,12 +1484,12 @@ async fn run_mux(ctx: MuxContext) {
     } = ctx;
 
     let base_snapshot = connection.snapshot.clone();
-    let mut live_pendentes: BTreeMap<String, String> = BTreeMap::new();
+    let mut live_pending: BTreeMap<String, String> = BTreeMap::new();
     for raw in &base_snapshot.pendentes {
         if let Ok(value) = serde_json::from_str::<Value>(raw)
             && let Some(id) = value.get("id").filter(|v| !v.is_null())
         {
-            live_pendentes.insert(req_id_key(id), raw.clone());
+            live_pending.insert(req_id_key(id), raw.clone());
         }
     }
     let mut live_inflight: serde_json::Map<String, Value> = base_snapshot
@@ -1571,7 +1571,7 @@ async fn run_mux(ctx: MuxContext) {
                         }
                         sessions.insert(session_id, slot);
                         leases.store(sessions.len(), Ordering::Release);
-                        let live_snap = current_snapshot(&base_snapshot, &live_pendentes, &live_inflight);
+                        let live_snap = current_snapshot(&base_snapshot, &live_pending, &live_inflight);
                         let snapshot = if adopt_snapshot && !was_unsubscribed {
                             filter_snapshot(&live_snap, &known_threads)
                         } else {
@@ -1759,7 +1759,7 @@ async fn run_mux(ctx: MuxContext) {
                                 if let Some(id) = frame.frame.get("id") {
                                     let key_id = req_id_key(id);
                                     server_req_owners.remove(&key_id);
-                                    live_pendentes.remove(&key_id);
+                                    live_pending.remove(&key_id);
                                 }
                                 seq += 1;
                                 let mux_op_id = format!("muxop:{session_id}:{seq}");
@@ -2217,7 +2217,7 @@ async fn run_mux(ctx: MuxContext) {
                             let tid = extract_thread_id(&method, &line["params"]).map(str::to_owned);
                             let owner = tid.as_deref().and_then(|t| thread_owners.get(t).copied());
                             if let Some(sid) = owner && sessions.contains_key(&sid) {
-                                live_pendentes.insert(key_id.clone(), line.to_string());
+                                live_pending.insert(key_id.clone(), line.to_string());
                                 server_req_owners.insert(key_id, sid);
                                 deliver_reliable(
                                     sid,
@@ -2227,7 +2227,7 @@ async fn run_mux(ctx: MuxContext) {
                                 );
                             } else if let Some(tid) = tid.filter(|t| reconnecting_threads.contains(t)) {
                                 // Thread conhecida ainda religando após queda/reinício: segura no snapshot vivo até o `Attach`.
-                                live_pendentes.insert(key_id.clone(), line.to_string());
+                                live_pending.insert(key_id.clone(), line.to_string());
                                 held_reconnect_reqs.insert(key_id, HeldReconnectRequest { req_id, method, thread_id: tid });
                                 if reconnect_grace_deadline.is_none() {
                                     reconnect_grace_deadline = Some(Instant::now() + RECONNECT_REQUEST_GRACE);
@@ -2305,7 +2305,7 @@ async fn run_mux(ctx: MuxContext) {
                                 && let Some(req_id) = params.get("requestId")
                             {
                                 let key_id = req_id_key(req_id);
-                                live_pendentes.remove(&key_id);
+                                live_pending.remove(&key_id);
                                 held_reconnect_reqs.remove(&key_id);
                                 let from_req = server_req_owners.remove(&key_id);
                                 if target_sid.is_none() {
@@ -2339,7 +2339,7 @@ async fn run_mux(ctx: MuxContext) {
                 reconnect_grace_deadline = None;
                 reconnecting_threads.clear();
                 for (key_id, held) in std::mem::take(&mut held_reconnect_reqs) {
-                    live_pendentes.remove(&key_id);
+                    live_pending.remove(&key_id);
                     let _ = send_internal_frame(
                         &cano_io,
                         &mut seq,
@@ -3612,7 +3612,7 @@ mod tests {
 
         let barrier = next_line(&mut io_a.events).await;
         assert_eq!(barrier["method"], "turn/started");
-        // Sessão B anexa depois de `id: 55` já ter sido retido em `held_reconnect_reqs` e `live_pendentes`.
+        // Sessão B anexa depois de `id: 55` já ter sido retido em `held_reconnect_reqs` e `live_pending`.
         let threads_b: HashSet<String> = ["thr-b".into()].into_iter().collect();
         let res_b = pool
             .acquire(key.clone(), test_launch(), &sidecars, &threads_b, Some(surviving_pid), Some(&cano_key))
