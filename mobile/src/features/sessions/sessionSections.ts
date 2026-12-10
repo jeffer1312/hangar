@@ -1,4 +1,4 @@
-import { agruparSessoes, headerTag, isFallenSession, isOrq, sortSessions, ticketCode, type AggSession, type GlobalGroup, type GroupBy, type GroupTag, type GrupoSessoes } from '@hangar/core';
+import { agruparSessoes, headerTag, isFallenSession, isOrq, shownState, sortSessions, ticketCode, type AggSession, type GlobalGroup, type GroupBy, type GroupTag, type GrupoSessoes } from '@hangar/core';
 import { placeOutside } from './outsideRows';
 import { pickKey } from '../pair/groupPairs';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -94,7 +94,7 @@ function gatherGroups(sections: GrupoSessoes[], groupOf: ReadonlyMap<string, Glo
     const machines = new Set([...list.map((x) => `here:${x.serverId}`), ...g.members.flatMap((mb) => mb.kind === 'missing' ? [`id:${mb.server_id}`] : [])]).size;
     const id = `pair:${g.key}`;
     const collapsed = collapsedGroups.has(id);
-    const awaiting = list.filter((x) => x.state === 'awaiting_input').length;
+    const awaiting = list.filter((x) => shownState(x) === 'awaiting_input').length;
     const { gid, tag, code } = looks?.get(rowKey(r)) ?? groupLookOf(list, identities, g.key);
     const head: GroupHead = { id, label: g.label, machines, size: list.length, awaiting, collapsed, gid, tag, code, members: list };
     heads.set(rowKey(r), head);
@@ -142,12 +142,12 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
   });
   const own = visible.filter((r) => !r.outside);
   const top = order ? [] : [
-    { id: 'state:awaiting_input', label: m.home_sessions_awaiting(), color: null, sessions: sortSessions(own.filter((r) => r.state === 'awaiting_input')) },
+    { id: 'state:awaiting_input', label: m.home_sessions_awaiting(), color: null, sessions: sortSessions(own.filter((r) => shownState(r) === 'awaiting_input')) },
     { id: 'state:working', label: m.home_sessions_working(), color: null, sessions: sortSessions(own.filter((r) => r.state === 'working')) },
   ];
   const rest = order
     ? agruparSessoes(own, mode).map((g) => ({ ...g, sessions: sortByOrder(g.sessions, order) }))
-    : agruparSessoes(own.filter((r) => r.state !== 'awaiting_input' && r.state !== 'working'), mode);
+    : agruparSessoes(own.filter((r) => shownState(r) !== 'awaiting_input' && r.state !== 'working'), mode);
   // Na ordem manual os projetos também ficam pelo nome, como no nativo: o estado de uma sessão não os troca de lugar.
   if (mode === 'server' || (order && mode === 'project')) rest.sort((a, b) => a.label.localeCompare(b.label));
   if (mode === 'none' && top.some((g) => g.sessions.length)) rest[0].label = m.home_sessions_ready();

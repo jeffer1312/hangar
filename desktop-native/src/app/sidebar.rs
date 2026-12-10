@@ -306,6 +306,9 @@ pub(super) struct Sidebar {
     /// A ordem manual das sessões (`manual_order`), de todas as máquinas.
     pub(super) order: Vec<Target>,
     pub(super) order_gen: u64,
+    /// A ordem das máquinas escolhida à mão (`machine_order`): chaves normalizadas, as que faltam vão para o fim.
+    pub(super) machine_order: Vec<String>,
+    pub(super) machine_order_gen: u64,
     /// Fechadas agora: somem da lista na hora e voltam se o servidor recusar.
     deleting: HashSet<Target>,
     /// Caídas dispensadas: a marca só esconde a linha enquanto ela segue caída, nunca a viva que voltar com o nome.
@@ -381,7 +384,7 @@ impl Sidebar {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Hangar>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("sidebar_filter")).clean_on_escape());
         cx.subscribe(&filter, |this, _, _: &InputEvent, cx| this.notify_areas(panes::AreaSet::NAV, cx)).detach();
-        Self { filter, chip: None, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, order: super::manual_order::load(), order_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
+        Self { filter, chip: None, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, order: super::manual_order::load(), order_gen: 0, machine_order: super::machine_order::load(), machine_order_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
             menu: None, menu_seq: 0, rename_seq: 0, chain: None, chain_seq: 0, focus_tab: None, remote_focus: HashMap::new(), collapse_gen: 0, button_menu: None, hover: None, last_sub: Default::default(), press_seq: 0,
             long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), still_avatar: Default::default(),
             list: ListState::new(0, ListAlignment::Top, px(160.)), list_keys: RefCell::new(Vec::new()),
@@ -521,7 +524,7 @@ pub(super) fn layout<'a>(sessions: &'a [SessionInfo], query: &str, by_project: b
         }
         None => {
             shown.sort_by_cached_key(|s| text_key(&s.name));
-            shown.into_iter().partition(|s| s.state == "awaiting_input")
+            shown.into_iter().partition(|s| s.shown_state() == "awaiting_input")
         }
     };
     let groups = if by_project {
@@ -714,23 +717,38 @@ pub(super) fn machine_split<'a>(layout: &Layout<'a>) -> MachineSplit<'a> {
     MachineSplit { waiting: layout.waiting.clone(), working, rest }
 }
 
-/// O que encabeça uma seção da barra; o número é o índice em `machines`. Fora do agrupar por máquina, cada seção é da
-/// última `Machine` antes dela (ou da única máquina).
+/// O que encabeça uma seção da barra; o número é o índice em `machines`. Agrupando por projeto, cada seção é da última
+/// `Machine` antes dela (ou da única máquina); sem agrupar, com mais de uma máquina, as seções juntam todas.
 pub(super) enum Head<'b> {
     /// "Aguardando você" ou "Trabalhando" de todas as máquinas (agrupar por máquina).
     Top(&'static str),
     /// O bloco da máquina: no agrupar por máquina, com as linhas dela; nos outros modos vazio, e as seções seguintes são dela.
     Machine(usize),
-    /// "Aguardando você" de uma máquina.
+    /// "Aguardando você" de uma máquina, ou de todas quando a lista não agrupa.
     Waiting,
     /// Grupo de projeto, ou "Sessões", de uma máquina.
     Group(usize, &'b Group<'b>),
+    /// "Sessões" de todas as máquinas, sem agrupar.
+    Sessions,
 }
 
 pub(super) struct Section<'b> { pub(super) head: Head<'b>, pub(super) rows: Vec<super::grouping::Row<'b>> }
 
-/// As seções da barra na ordem da tela, com as linhas antes de juntar os grupos (`grouping::cluster`).
-pub(super) fn sections<'b>(machines: &'b [MachineList<'_>], by_machine: bool, multi: bool) -> Vec<Section<'b>> {
+/// O que o cabeçalho de uma máquina mostra dela: o id da cor, o nome e se é de convite. Sem entrada salva (servidor só), o
+/// nome da conexão (`host`).
+pub(super) fn machine_head(m: &MachineList, host: &str) -> (String, String, bool) {
+    m.entry.map_or_else(|| (m.key.clone(), host.to_owned(), false), |e| (e.id.clone(), e.label.clone(), e.invite))
+}
+
+/// Sem agrupar não há cabeçalho de máquina: a falha que ele mostraria (`error_of`) vira uma linha no topo da lista, uma por
+/// máquina com falha, na ordem das máquinas, com o id da cor, o nome e o texto.
+pub(super) fn machine_error_rows(machines: &[MachineList], host: &str, error_of: impl Fn(&MachineList) -> Option<String>) -> Vec<(String, String, String)> {
+    machines.iter().filter_map(|m| { let error = error_of(m)?; let (id, label, _) = machine_head(m, host); Some((id, label, error)) }).collect()
+}
+
+/// As seções da barra na ordem da tela, com as linhas antes de juntar os grupos (`grouping::cluster`). `ranks`: as
+/// posições da ordem manual (`order_ranks`), que só a lista sem agrupar de várias máquinas lê para juntar as máquinas.
+pub(super) fn sections<'b>(machines: &'b [MachineList<'_>], by_machine: bool, multi: bool, ranks: Option<&HashMap<Target, usize>>) -> Vec<Section<'b>> {
     let rows = |i: usize, list: &[&'b SessionInfo]| -> Vec<super::grouping::Row<'b>> {
         let m = &machines[i];
         list.iter().map(|session| super::grouping::Row { server: &m.key, session, invite: m.entry.is_some_and(|e| e.invite) }).collect()
@@ -741,6 +759,19 @@ pub(super) fn sections<'b>(machines: &'b [MachineList<'_>], by_machine: bool, mu
         out.push(Section { head: Head::Top("waiting"), rows: split.iter().enumerate().flat_map(|(i, p)| rows(i, &p.waiting)).collect() });
         out.push(Section { head: Head::Top("working"), rows: split.iter().enumerate().flat_map(|(i, p)| rows(i, &p.working)).collect() });
         out.extend(split.iter().enumerate().map(|(i, p)| Section { head: Head::Machine(i), rows: rows(i, &p.rest) }));
+        return out;
+    }
+    if multi && !machines.iter().any(|m| m.layout.by_project) {
+        // Sem agrupar, as máquinas viram uma lista só, na ordem que uma máquina sozinha teria; o empate de nome fica na
+        // ordem das máquinas.
+        let row = |(i, session): (usize, &'b SessionInfo)| super::grouping::Row { server: &machines[i].key, session, invite: machines[i].entry.is_some_and(|e| e.invite) };
+        let mut waiting: Vec<(usize, &'b SessionInfo)> = machines.iter().enumerate().flat_map(|(i, m)| m.layout.waiting.iter().map(move |s| (i, *s))).collect();
+        let mut rest: Vec<(usize, &'b SessionInfo)> = machines.iter().enumerate()
+            .flat_map(|(i, m)| m.layout.groups.iter().flat_map(|g| g.sessions.iter()).map(move |s| (i, *s))).collect();
+        waiting.sort_by_cached_key(|(_, s)| text_key(&s.name));
+        rest.sort_by_cached_key(|(i, s)| (ranks.map_or(0, |r| r.get(&Target::new(&machines[*i].key, &s.name)).copied().unwrap_or(usize::MAX)), text_key(&s.name)));
+        out.push(Section { head: Head::Waiting, rows: waiting.into_iter().map(row).collect() });
+        out.push(Section { head: Head::Sessions, rows: rest.into_iter().map(row).collect() });
         return out;
     }
     for (i, m) in machines.iter().enumerate() {
@@ -778,20 +809,30 @@ impl Hangar {
 
     pub(super) fn by_machine() -> bool { appearance::get().sidebar_group == appearance::SidebarGroup::Machine }
 
-    /// Cada máquina com uma seção na barra e a lista dela como a barra a mostra, na ordem das conexões; com um servidor só,
-    /// a ativa.
+    /// Cada máquina com uma seção na barra e a lista dela como a barra a mostra, na ordem escolhida (`ordered_servers`); com
+    /// um servidor só, a ativa.
     pub(super) fn machine_lists(&self, cx: &App) -> Vec<MachineList<'_>> {
         let active = self.active_key();
         let entry_of = |key: &str| self.servers.iter().find(|s| servers::norm(&s.address) == key);
         if !self.multi_server() {
             return vec![MachineList { entry: entry_of(&active), key: active, remote: None, layout: self.sidebar_layout(cx) }];
         }
-        self.servers.iter().filter(|s| servers::has_section(s)).filter_map(|entry| {
+        self.ordered_servers().into_iter().filter(|s| servers::has_section(s)).filter_map(|entry| {
             let key = servers::norm(&entry.address);
             if key == active { return Some(MachineList { entry: Some(entry), key, remote: None, layout: self.sidebar_layout(cx) }); }
             let list = self.remote.get(&key)?;
             Some(MachineList { entry: Some(entry), layout: self.remote_layout(&key, &list.sessions, cx), remote: Some(key.clone()), key })
         }).collect()
+    }
+
+    /// A falha que o cabeçalho da máquina mostra: a da lista dela, se é de fora; na ativa, o convite encerrado ou a falha da
+    /// lista, e só com várias máquinas (num servidor só ela já aparece embaixo da lista).
+    pub(super) fn machine_head_error(&self, m: &MachineList, multi: bool) -> Option<String> {
+        match &m.remote {
+            Some(key) => self.remote.get(key).and_then(|l| l.error.clone()),
+            None if multi => self.invite_ended.contains(&m.key).then(|| tr_shared("convite_encerrado", &[])).or(self.list_error.clone()),
+            None => None,
+        }
     }
 
     /// Os chips da barra com "Chips de filtro" (`options`, já as da navegação): as etiquetas dos grupos e, com mais de uma
@@ -870,7 +911,7 @@ impl Hangar {
     /// O grupo "Ocultas" do fim da barra: as máquinas com seção, como `machine_lists`, com o filtro que a lista de cada uma usa.
     pub(super) fn hidden_sessions(&self, cx: &App) -> Vec<(String, &SessionInfo)> {
         let keys: Vec<String> = if self.multi_server() {
-            self.servers.iter().filter(|s| servers::has_section(s)).map(|s| servers::norm(&s.address)).collect()
+            self.ordered_servers().into_iter().filter(|s| servers::has_section(s)).map(|s| servers::norm(&s.address)).collect()
         } else { vec![self.active_key()] };
         let query = self.sidebar.filter.read(cx).value();
         let queries: Vec<String> = keys.iter().map(|key| {
@@ -933,8 +974,7 @@ impl Hangar {
         if let Some(session) = self.select_target(target, window, cx) { self.focus_composer_for(&session, window, cx); }
     }
 
-    /// Ordem em que o Ctrl+↓/↑ anda: a das linhas à vista na barra, máquina por máquina (pula filtrada e recolhida), ou a
-    /// das abas.
+    /// Ordem em que o Ctrl+↓/↑ anda: a das linhas à vista na barra (pula filtrada e recolhida), ou a das abas.
     pub(super) fn visible_order(&self, cx: &App) -> Vec<Target> {
         let active = self.active_key();
         if appearance::get().navigation.tabs() {
@@ -944,7 +984,7 @@ impl Hangar {
         use super::grouping::ListRow;
         self.group_key_stale();
         let SidebarLists { machines, hidden: hidden_rows, .. } = self.sidebar_lists(cx);
-        let parts = sections(&machines, Self::by_machine(), self.multi_server());
+        let parts = sections(&machines, Self::by_machine(), self.multi_server(), self.order_ranks().as_ref());
         let clustered = super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &self.identities());
         let mut order = Vec::new();
         let mut hidden = false;
@@ -2523,7 +2563,7 @@ fn rail_label(name: &str) -> (String, String) {
 
 /// O que o avatar mostra de uma sessão: o orquestrador não roda agente, fica com a marca do Hangar.
 pub(super) fn session_look(session: &SessionInfo) -> chrome::AvatarLook {
-    session_look_as(session, &session.state, session.limited == Some(true))
+    session_look_as(session, session.shown_state(), session.limited == Some(true))
 }
 
 /// O mesmo, com o estado de outra fonte (o chat ao vivo no cabeçalho).
@@ -2616,35 +2656,13 @@ impl Hangar {
     pub(super) fn render_nav_rail(&self, selected_name: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let a = appearance::get();
         let fit_content = a.panels == appearance::Panels::Floating && a.sidebar_height == appearance::SidebarHeight::Content;
-        let local = self.sidebar_layout(cx);
-        let mut rows: Vec<AnyElement> = Vec::new();
         // O trilho segue as opções da barra lateral, mesmo no modo Conversas; lidas uma vez por desenho.
         let options = crate::row_layout::shared().sidebar.options;
-        let place = |layout: &Layout, remote: Option<&str>, rows: &mut Vec<AnyElement>, cx: &mut Context<Self>| {
-            for session in layout.waiting.iter().chain(layout.groups.iter().flat_map(|g| g.sessions.iter())) {
-                let selected = selected_name == Some(session.name.as_str()) && self.open_key().as_deref() == remote;
-                rows.push(self.render_rail_row((*session).clone(), selected, remote.map(str::to_owned), options, cx));
-            }
-        };
-        if Self::by_machine() {
-            let machines = self.machine_lists(cx);
-            let split: Vec<MachineSplit> = machines.iter().map(|m| machine_split(&m.layout)).collect();
-            for pick in [0, 1, 2] {
-                for (m, p) in machines.iter().zip(&split) {
-                    let part = match pick { 0 => &p.waiting, 1 => &p.working, _ => &p.rest };
-                    place(&p.only(part), m.remote.as_deref(), &mut rows, cx);
-                }
-            }
-        } else if self.multi_server() {
-            let active = self.active_key();
-            for entry in self.servers.iter().filter(|s| !s.disabled) {
-                let key = servers::norm(&entry.address);
-                if key == active { place(&local, None, &mut rows, cx); }
-                else if let Some(list) = self.remote.get(&key) { place(&self.remote_layout(&key, &list.sessions, cx), Some(&key), &mut rows, cx); }
-            }
-        } else {
-            place(&local, None, &mut rows, cx);
-        }
+        let open = self.open_key();
+        let rows: Vec<AnyElement> = self.rail_rows(cx).into_iter().map(|(remote, session)| {
+            let selected = selected_name == Some(session.name.as_str()) && open == remote;
+            self.render_rail_row(session, selected, remote, options, cx)
+        }).collect();
         let host = self.server_label(cx);
         let (on, enabled) = (self.new_chat_screen() && self.reopen.is_none(), self.api.is_some());
         let mut vault_chips = self.render_vault_chips(true, cx);
@@ -2690,8 +2708,44 @@ impl Hangar {
             .into_any_element()
     }
 
+    /// As sessões do trilho na ordem em que ele as desenha, com a máquina de cada uma (`None` a ativa); o número das
+    /// sessões com o trilho à vista segue a mesma ordem.
+    pub(super) fn rail_rows(&self, cx: &App) -> Vec<(Option<String>, SessionInfo)> {
+        let mut out: Vec<(Option<String>, SessionInfo)> = Vec::new();
+        let rows_of = |layout: &Layout, remote: Option<&str>| layout.waiting.iter().chain(layout.groups.iter().flat_map(|g| g.sessions.iter()))
+            .map(|s| (remote.map(str::to_owned), (*s).clone())).collect::<Vec<_>>();
+        let multi = self.multi_server();
+        if Self::by_machine() {
+            let machines = self.machine_lists(cx);
+            let split: Vec<MachineSplit> = machines.iter().map(|m| machine_split(&m.layout)).collect();
+            for pick in [0, 1, 2] {
+                for (m, p) in machines.iter().zip(&split) {
+                    let part = match pick { 0 => &p.waiting, 1 => &p.working, _ => &p.rest };
+                    out.extend(rows_of(&p.only(part), m.remote.as_deref()));
+                }
+            }
+        } else if multi && !Self::by_project() {
+            // Sem agrupar, a mesma lista corrida da barra, de todas as máquinas.
+            let machines = self.machine_lists(cx);
+            let active = self.active_key();
+            for part in sections(&machines, false, true, self.order_ranks().as_ref()) {
+                out.extend(part.rows.into_iter().map(|row| ((row.server != active).then(|| row.server.to_owned()), row.session.clone())));
+            }
+        } else if multi {
+            let active = self.active_key();
+            for entry in self.ordered_servers().into_iter().filter(|s| !s.disabled) {
+                let key = servers::norm(&entry.address);
+                if key == active { out.extend(rows_of(&self.sidebar_layout(cx), None)); }
+                else if let Some(list) = self.remote.get(&key) { out.extend(rows_of(&self.remote_layout(&key, &list.sessions, cx), Some(&key))); }
+            }
+        } else {
+            out.extend(rows_of(&self.sidebar_layout(cx), None));
+        }
+        out
+    }
+
     fn render_rail_row(&self, session: SessionInfo, selected: bool, remote: Option<String>, options: RowOptions, cx: &mut Context<Self>) -> AnyElement {
-        let state = session.state.as_str();
+        let state = session.shown_state();
         let limited = session.limited == Some(true);
         let awaiting = state == "awaiting_input";
         let (top, bottom) = rail_label(&session.name);
@@ -3087,6 +3141,19 @@ mod tests {
     fn names(list: &[&SessionInfo]) -> Vec<String> { list.iter().map(|s| s.name.clone()).collect() }
 
     #[test]
+    fn a_lettered_reply_goes_to_awaiting_you_while_its_state_stays_idle() {
+        let replied = SessionInfo { awaiting_reply: true, ..s("opcoes", "idle", None) };
+        let stale = SessionInfo { awaiting_reply: true, ..s("voltou", "working", None) };
+        let all = [s("parada", "idle", None), replied, stale, s("pergunta", "awaiting_input", None)];
+        let l = layout(&all, "", false, &HashSet::new(), None);
+        assert_eq!(names(&l.waiting), ["opcoes", "pergunta"], "opções em letras esperam a pessoa, como a pergunta");
+        assert_eq!(names(&l.groups[0].sessions), ["parada", "voltou"]);
+        assert_eq!(l.waiting[0].state, "idle", "a lista não muda o estado de verdade");
+        let split = machine_split(&l);
+        assert!(names(&split.working).contains(&"voltou".to_owned()) && !names(&split.working).contains(&"opcoes".to_owned()));
+    }
+
+    #[test]
     fn machine_split_lifts_working_and_leaves_the_rest_on_the_machine() {
         let mut limited = s("cota", "working", None);
         limited.limited = Some(true);
@@ -3204,7 +3271,7 @@ mod tests {
     fn collapse_all_touches_only_the_group_blocks_and_project_groups() {
         let all = [paired("a", "/x", "b"), paired("b", "/x", "a"), s("c", "idle", Some("/y"))];
         let machines = vec![MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&all, "", true, &HashSet::new(), None) }];
-        let parts = sections(&machines, false, false);
+        let parts = sections(&machines, false, false, None);
         let clustered = super::super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &std::collections::HashMap::new());
         let keys = collapse_all_keys(&parts, &clustered, true);
         assert_eq!(keys.iter().filter(|k| k.starts_with("pair:")).count(), 1, "um bloco de grupo: {keys:?}");
@@ -3223,13 +3290,13 @@ mod tests {
     fn collapse_all_decides_by_the_blocks_in_view() {
         let all = [paired("a", "/x", "b"), paired("b", "/x", "a"), s("c", "idle", Some("/y"))];
         let machines = vec![MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&all, "", true, &HashSet::new(), None) }];
-        let parts = sections(&machines, false, false);
+        let parts = sections(&machines, false, false, None);
         let clustered = super::super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &std::collections::HashMap::new());
         let decide = |shut: &[&str]| collapse_all_collapses(&machines, &parts, &clustered, true, |k| shut.contains(&k));
         assert!(decide(&[]), "tudo aberto: recolhe");
         assert!(!decide(&["/x", "/y"]), "o bloco aberto dentro do projeto recolhido não está à vista: abre todos");
         assert!(decide(&["/y"]), "o projeto aberto conta");
-        let by_machine = sections(&machines, true, false);
+        let by_machine = sections(&machines, true, false, None);
         let clustered_m = super::super::grouping::cluster(&by_machine.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &std::collections::HashMap::new());
         assert!(!collapse_all_collapses(&machines, &by_machine, &clustered_m, false, |k| k == "server:nb"),
             "a máquina recolhida esconde os blocos dela: {:?}", collapse_all_keys(&by_machine, &clustered_m, false));
@@ -3247,6 +3314,86 @@ mod tests {
         assert!(!group_tag_offered(&SessionInfo { guest_kind: Some("pair".into()), ..member.clone() }, false, false), "só leitura");
         let outside = crate::api::dto::OutsideMark { own: "nb".into(), alias: "x".into(), owner: "Ana".into() };
         assert!(!group_tag_offered(&SessionInfo { outside: Some(outside), ..member.clone() }, false, false), "sessão de fora");
+    }
+
+    /// Cada seção como o cabeçalho e as linhas em `máquina:nome`.
+    fn shown(parts: &[super::Section]) -> Vec<(String, Vec<String>)> {
+        use super::Head;
+        parts.iter().map(|p| (match p.head {
+            Head::Top(which) => format!("top:{which}"), Head::Machine(i) => format!("machine:{i}"), Head::Waiting => "waiting".to_owned(),
+            Head::Group(i, g) => format!("group:{i}:{}", g.key), Head::Sessions => "sessions".to_owned(),
+        }, p.rows.iter().map(|r| format!("{}:{}", r.server, r.session.name)).collect())).collect()
+    }
+
+    fn heads(parts: &[super::Section]) -> Vec<String> { shown(parts).into_iter().map(|(head, _)| head).collect() }
+
+    fn strings(list: &[&str]) -> Vec<String> { list.iter().map(|s| (*s).to_owned()).collect() }
+
+    fn two_machines() -> (Vec<SessionInfo>, Vec<SessionInfo>) {
+        (vec![s("zeta", "idle", None), s("beta", "awaiting_input", None), s("api", "working", None)],
+            vec![s("gama", "awaiting_input", None), s("api", "idle", None), s("delta", "idle", None)])
+    }
+
+    #[test]
+    fn no_grouping_with_several_machines_is_one_list_without_machine_headers() {
+        let (nb, dp) = two_machines();
+        let none = HashSet::new();
+        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, None) },
+            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, None) }];
+        assert_eq!(shown(&sections(&machines, false, true, None)), vec![
+            ("waiting".to_owned(), strings(&["nb:beta", "dp:gama"])),
+            ("sessions".to_owned(), strings(&["nb:api", "dp:api", "dp:delta", "nb:zeta"])),
+        ], "um Aguardando e uma lista só, por nome; o mesmo nome segue a ordem das máquinas");
+        assert_eq!(heads(&sections(&machines[..1], false, false, None)), strings(&["waiting", "group:0:*"]), "uma máquina só fica como era");
+    }
+
+    #[test]
+    fn no_grouping_with_several_machines_follows_the_manual_order_across_them() {
+        use super::Target;
+        use std::collections::HashMap;
+        let (nb, dp) = two_machines();
+        let order = [Target::new("dp", "delta"), Target::new("nb", "zeta"), Target::new("nb", "api")];
+        let ranks: HashMap<Target, usize> = order.iter().cloned().enumerate().map(|(at, t)| (t, at)).collect();
+        // A posição de cada máquina é a da ordem inteira, como `machine_ranks`.
+        let of = |key: &str| -> HashMap<String, usize> { order.iter().enumerate().filter(|(_, t)| t.server == key).map(|(at, t)| (t.name.clone(), at)).collect() };
+        let (on_nb, on_dp, none) = (of("nb"), of("dp"), HashSet::new());
+        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb)) },
+            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp)) }];
+        assert_eq!(shown(&sections(&machines, false, true, Some(&ranks))), vec![
+            ("waiting".to_owned(), Vec::new()),
+            ("sessions".to_owned(), strings(&["dp:delta", "nb:zeta", "nb:api", "dp:api", "nb:beta", "dp:gama"])),
+        ], "a ordem guardada entre as máquinas; quem não tem lugar vai para o fim, por nome");
+    }
+
+    #[test]
+    fn grouping_by_project_or_machine_keeps_the_machine_blocks() {
+        let (nb, dp) = two_machines();
+        let none = HashSet::new();
+        let lists = |by_project: bool| [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None) },
+            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None) }];
+        assert_eq!(heads(&sections(&lists(true), false, true, None)),
+            strings(&["machine:0", "waiting", "group:0:no-cwd", "machine:1", "waiting", "group:1:no-cwd"]));
+        assert_eq!(heads(&sections(&lists(false), true, true, None)), strings(&["top:waiting", "top:working", "machine:0", "machine:1"]));
+    }
+
+    #[test]
+    fn without_grouping_each_failing_machine_gets_one_error_row_in_machine_order() {
+        use super::machine_error_rows;
+        use super::super::servers::ServerEntry;
+        let (nb, dp) = two_machines();
+        let none = HashSet::new();
+        let vm: Vec<SessionInfo> = Vec::new();
+        let entry = |id: &str, label: &str| ServerEntry { id: id.into(), label: label.into(), ..Default::default() };
+        let (e_nb, e_dp, e_vm) = (entry("id-nb", "Notebook"), entry("id-dp", "Desktop"), entry("id-vm", "VM"));
+        let machines = [MachineList { entry: Some(&e_vm), key: "vm".into(), remote: Some("vm".into()), layout: layout(&vm, "", false, &none, None) },
+            MachineList { entry: Some(&e_nb), key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, None) },
+            MachineList { entry: Some(&e_dp), key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, None) }];
+        let rows = machine_error_rows(&machines, "host", |m| match m.key.as_str() { "vm" => Some("fora do ar".into()), "dp" => Some("convite encerrado".into()), _ => None });
+        assert_eq!(rows, vec![("id-vm".to_owned(), "VM".to_owned(), "fora do ar".to_owned()), ("id-dp".to_owned(), "Desktop".to_owned(), "convite encerrado".to_owned())],
+            "só as máquinas com falha, na ordem delas, com o nome e o texto do cabeçalho");
+        assert!(machine_error_rows(&machines, "host", |_| None).is_empty(), "sem falha, nenhuma linha");
+        let bare = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, None) }];
+        assert_eq!(machine_error_rows(&bare, "host", |_| Some("x".into())), vec![("nb".to_owned(), "host".to_owned(), "x".to_owned())], "sem entrada salva, o nome da conexão");
     }
 
 }

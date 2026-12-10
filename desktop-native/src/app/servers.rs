@@ -531,11 +531,12 @@ impl Hangar {
     }
 
     /// Cabeçalho do bloco de uma máquina, como o do web: seta, ponto na cor da máquina, nome em caixa alta e a contagem numa
-    /// pílula. Clicar recolhe; a falha vem por extenso embaixo.
+    /// pílula. Clicar recolhe; a falha vem por extenso embaixo. O clique direito e o arrasto mudam a ordem das máquinas.
     pub(super) fn render_server_header(&self, id: &str, key: &str, label: &str, count: usize, invite: bool, error: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let group = format!("server:{key}");
         let open = !self.sidebar.is_collapsed(&group);
-        div().id(SharedString::from(format!("server-header-{key}"))).flex_shrink_0().mt(px(8.)).px(px(8.)).py(px(4.)).rounded(px(8.))
+        let shown = self.sidebar_machine_keys();
+        let header = div().id(SharedString::from(format!("server-header-{key}"))).flex_shrink_0().mt(px(8.)).px(px(8.)).py(px(4.)).rounded(px(8.))
             .flex().flex_col().gap(px(2.)).cursor_pointer().text_color(theme::faint()).hover(|el| el.text_color(theme::muted()))
             .role(Role::Button).aria_expanded(open).aria_label(format!("{label} · {count}"))
             .child(div().flex().items_center().gap(px(8.))
@@ -547,11 +548,13 @@ impl Hangar {
                 .when(count > 0, |el| el.child(div().flex_shrink_0().min_w(px(18.)).px(px(6.)).rounded_full().bg(theme::inset())
                     .flex().justify_center().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(count.to_string()))))
             .when_some(error, |el, text| el.child(div().pl(px(24.)).text_xs().text_color(theme::warning()).truncate().child(text)))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group.clone(), cx)));
+        self.machine_header_drag(header, key, label, shown.clone(), cx)
+            .context_menu(super::machine_order::machine_menu(cx.entity().downgrade(), key.to_owned(), shown))
             .into_any_element()
     }
 
-    /// Com mais de uma máquina, a barra separa por servidor (o "Servidor" padrão do web); a ativa vem na ordem da lista.
+    /// Com mais de uma máquina, a barra separa por servidor (o "Servidor" padrão do web); a ativa vem na ordem escolhida.
     /// Entrada só de par não conta: a sessão dela vai dentro do grupo, não numa seção.
     pub(super) fn multi_server(&self) -> bool {
         self.remote.keys().any(|key| self.servers.iter().any(|s| has_section(s) && norm(&s.address) == *key))

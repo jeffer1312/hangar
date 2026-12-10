@@ -47,6 +47,7 @@ const K_AGRUPAR = 'lista.agrupar';
 const K_ORGANIZAR = 'lista.organizar';
 const K_SESSION_ORDER = 'lista.sessionOrder';
 const K_MANUAL_ORDER = 'lista.manualOrder';
+const K_MACHINE_ORDER = 'lista.machineOrder';
 const SESSION_ORDERS: SessionOrder[] = ['auto', 'manual'];
 const K_FUNDO = 'aparencia.fundo';
 const K_IMAGEM = 'aparencia.imagemUri';
@@ -165,9 +166,13 @@ function conversaValida(v: Partial<Conversa> | null | undefined): Conversa {
   };
 }
 
-function readManualOrder(): string[] {
+function readManualOrder(): string[] { return readKeys(K_MANUAL_ORDER); }
+
+function readMachineOrder(): string[] { return readKeys(K_MACHINE_ORDER); }
+
+function readKeys(key: string): string[] {
   try {
-    const v = JSON.parse(prefs.getString(K_MANUAL_ORDER) ?? '[]');
+    const v = JSON.parse(prefs.getString(key) ?? '[]');
     return Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : [];
   } catch {
     return [];
@@ -203,6 +208,9 @@ interface Aparencia {
   setManualOrder: (v: string[]) => void;
   /** A sessão renomeada mantém o lugar na ordem. */
   renameInOrder: (from: string, to: string) => void;
+  /** Ids das máquinas na ordem escolhida à mão; as que faltam vão para o fim. */
+  machineOrder: string[];
+  setMachineOrder: (v: string[]) => void;
   homeScreen: HomeScreen;
   setHomeScreen: (v: HomeScreen) => void;
   fundo: Fundo;
@@ -285,6 +293,7 @@ function readInitialState() {
     organizar: lerOpcao(K_ORGANIZAR, ORGANIZAR, 'sessions'),
     sessionOrder: lerOpcao(K_SESSION_ORDER, SESSION_ORDERS, 'auto'),
     manualOrder: readManualOrder(),
+    machineOrder: readMachineOrder(),
     homeScreen: lerOpcao(K_HOME_SCREEN, HOME_SCREENS, 'sessions'),
     fundo: lerFundo(),
     imagemUri: papelNaPastaAtual(prefs.getString(K_IMAGEM) ?? null),
@@ -357,6 +366,8 @@ export const useAparencia = create<Aparencia>((set, get) => {
       const next = renamedInOrder(get().manualOrder, from, to);
       if (next) get().setManualOrder(next);
     },
+    machineOrder: readMachineOrder(),
+    setMachineOrder: (v) => { prefs.set(K_MACHINE_ORDER, JSON.stringify(v)); set({ machineOrder: v }); },
     homeScreen: lerOpcao(K_HOME_SCREEN, HOME_SCREENS, 'sessions'),
     setHomeScreen: (v) => { prefs.set(K_HOME_SCREEN, v); set({ homeScreen: v }); },
     fundo: lerFundo(),

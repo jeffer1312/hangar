@@ -2676,6 +2676,16 @@ impl RuntimeRegistry {
         Some(handle.view().await.map(|view|view["subagents"].clone()))
     }
 
+    /// Nascimento (epoch s) do processo atual do Claude sem terminal: subagentes cuja última escrita precede
+    /// essa vida morreram com o processo anterior.
+    pub async fn claude_process_birth(&self,name:&str) -> Option<f64> {
+        let entries=self.entries.lock().await;
+        let mut matches=entries.values().filter(|entry|entry.name==name && entry.provider=="claude");
+        let entry=matches.next()?;
+        if matches.next().is_some() || !matches!(entry.handle,EntryHandle::Headless(_)) { return None; }
+        entry.cano_birth
+    }
+
     async fn codex_agent_handle(&self,name:&str) -> Option<EntryHandle> {
         let entries=self.entries.lock().await;
         let mut matches=entries.values().filter(|entry|entry.name==name && entry.provider=="codex");

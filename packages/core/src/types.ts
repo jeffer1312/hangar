@@ -124,6 +124,8 @@ export interface SessionInfo {
   startup_steps?: string[];    // saída do lançador, em ordem, antes de abrir a conversa
   question?: string | null;    // awaiting_input: a pergunta
   pending_questions?: number;
+  /** A resposta final terminou com opções em letras para a pessoa; o estado segue `idle`. O servidor não manda o falso. */
+  awaiting_reply?: boolean;
   options?: string[] | null;   // awaiting_input: rótulos das opções
   // True quando "working" ha mais de CP_STALL_SECONDS sem avancar (feature #7: watchdog de travada) —
   // so tinge a linha; o servidor (vigia do Rust) e quem decide o push.
