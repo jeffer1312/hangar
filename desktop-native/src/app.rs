@@ -943,7 +943,8 @@ pub struct Hangar {
     replace_on_history: bool,
     replace_retry: u8,
     stream_caught_up: bool,
-    /// O stream contou como assentado pelo prazo `HISTORY_HOLD_MAX`, não pelo `CaughtUp`: o hub pode ainda não ter assinado.
+    /// O stream contou como assentado pelo prazo `HISTORY_HOLD_MAX` ou pela queda, não pelo `CaughtUp`: o hub pode ainda
+    /// não ter assinado.
     hold_expired: bool,
     /// Retido até o stream assentar, para o estado, o mod e a fila não empurrarem a conversa depois.
     held_history: Option<Envelope>,
@@ -2980,7 +2981,10 @@ impl Hangar {
             Payload::Stream(Update::Offline(error)) => {
                 notify_areas = Some(if is_chat { panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE } else { panes::AreaSet::NAV | panes::AreaSet::TOP });
                 // Sem stream, nada mais vem assentar a conversa: o histórico guardado entra já.
-                if is_chat { self.release_held_history(window, cx); }
+                if is_chat {
+                    self.hold_expired = true;
+                    self.release_held_history(window, cx);
+                }
                 if if is_chat { self.chat_auth_lost(&error) } else { self.auth_lost(&error) } {
                     self.open_connection(window, cx);
                     self.error = Some(Self::failure(&error));
