@@ -8,7 +8,7 @@ export interface PageAction {
   icon?: IconName;
   onPress: () => void;
   disabled?: boolean;
-  /** Ação que apaga algo sem volta: texto e borda na cor de erro. */
+  /** Ação que apaga algo sem volta: pílula cheia na cor de erro. */
   danger?: boolean;
 }
 
@@ -33,7 +33,7 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
 export function Pill({ label, icon, onPress, disabled = false, danger = false }: PageAction) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  const tone = danger ? theme.tokens.status.error : c.text;
+  const tone = danger ? '#ffffff' : c.text;
   return (
     <Pressable
       onPress={onPress}
@@ -42,7 +42,7 @@ export function Pill({ label, icon, onPress, disabled = false, danger = false }:
       accessibilityLabel={label}
       accessibilityState={{ disabled }}
       hitSlop={6}
-      style={({ pressed }) => [styles.pill, { borderColor: danger ? withAlpha(tone, 0.45) : c.borderStrong, opacity: disabled ? 0.5 : 1 }, pressed && { backgroundColor: c.hover }]}
+      style={({ pressed }) => [styles.pill, danger ? { borderColor: theme.tokens.status.error, backgroundColor: pressed ? withAlpha(theme.tokens.status.error, 0.8) : theme.tokens.status.error } : { borderColor: c.borderStrong }, { opacity: disabled ? 0.5 : 1 }, !danger && pressed && { backgroundColor: c.hover }]}
     >
       {icon ? <Icon name={icon} size={14} color={tone} /> : null}
       <Text style={[styles.pillText, { color: tone }]} numberOfLines={1}>{label}</Text>
