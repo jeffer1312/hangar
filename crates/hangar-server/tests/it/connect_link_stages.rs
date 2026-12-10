@@ -278,7 +278,7 @@ async fn retry_starts_again_from_the_download_and_keeps_the_saved_link() {
     let (status, body) = retry(&machine).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["host"], json!(HOST));
-    assert!(body["stage"]["step"].is_string(), "{body}");
+    assert_eq!(body["stage"], json!({"step": "downloading_caddy"}), "a resposta traz o passo desta tentativa, não o da anterior");
     until_stage(&mut stages, "a nova tentativa não voltou ao download", |stage| stage.step == ConnectStep::DownloadingCaddy).await;
     until_stage(&mut stages, "a nova tentativa não chegou ao fim", |stage| stage.step == ConnectStep::Ready).await;
     assert_eq!(std::fs::read(dir.join("connect.json")).unwrap(), saved, "a ligação gravada ficou como estava");

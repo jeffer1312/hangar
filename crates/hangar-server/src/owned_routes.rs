@@ -288,7 +288,7 @@ mod tests {
         // Montadas por `connect::routes` e `share::pair_routes`, fora do texto lido acima.
         for (method, path) in [(Method::POST, "/api/connect/redeem"), (Method::POST, "/api/connect/redeem/status"), (Method::GET, "/api/connect/devices"),
             (Method::POST, "/api/connect/devices/self"), (Method::POST, "/api/connect/devices/x/approve"), (Method::DELETE, "/api/connect/devices/x"),
-            (Method::GET, "/api/connect"), (Method::DELETE, "/api/connect"), (Method::POST, "/api/connect/link"),
+            (Method::GET, "/api/connect"), (Method::DELETE, "/api/connect"), (Method::POST, "/api/connect/link"), (Method::POST, "/api/connect/retry"),
             (Method::GET, "/api/connect/peers"), (Method::GET, "/api/connect/machines"), (Method::POST, "/api/connect/peers/x/link"),
             (Method::GET, "/api/connect/preview"), (Method::POST, "/api/connect/preview"), (Method::DELETE, "/api/connect/preview"),
             (Method::GET, "/api/connect/email")] {
