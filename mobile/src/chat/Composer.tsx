@@ -1822,9 +1822,206 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     />
   );
 
+  // Campo em linha própria: dividindo a linha com os botões ele ficava só com a sobra.
+  const field = (
+    <ComposerInput
+      ref={inputRef}
+      accessible
+      accessibilityLabel={m.composer_mensagem()}
+      value={text}
+      onChangeText={handleChangeText}
+      placeholder={busyVoice ? m.composer_transcrevendo_audio()
+        : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
+      onKeyPress={handleKeyPress}
+      selection={selection}
+      onSelectionChange={(e) => {
+        setSelection(undefined);
+        setCaret(e.nativeEvent.selection);
+      }}
+      onFocus={() => setFocado(true)}
+      onBlur={() => setFocado(false)}
+      onPaste={handlePaste}
+      recording={gravando}
+      rms={rms}
+      onCancelRecording={handleCancelRecording}
+    />
+  );
+
+  const below = (
+    <>
+      {bar && barVersions ? (
+        <View style={styles.versionRow}>
+          {barVersions ? (
+            <>
+              <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.composer_ditado_versao()}</Text>
+              {versionOptions().map((o) => {
+                const selected = bar.applied === o.v;
+                return (
+                  <Pressable key={o.v} onPress={() => void handleVersion(o.v)} disabled={revising !== null || busyVoice || gravando}
+                    hitSlop={7} accessibilityRole="button" accessibilityLabel={o.label}
+                    accessibilityState={{ selected, disabled: revising !== null || busyVoice || gravando, busy: revising === o.v }}
+                    style={[styles.versionBtn, selected && { backgroundColor: theme.tokens.fillSubtle }]}>
+                    <Text style={[styles.undoText, { color: selected ? theme.tokens.text.primary : theme.tokens.text.secondary }]}>
+                      {revising === o.v ? m.composer_ditado_trocando() : o.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </>
+          ) : null}
+        </View>
+      ) : null}
+
+      {recordings.length > 0 && !editing ? (
+        <View style={styles.recordings}>
+          {recordings.filter((recording) => !dictationPlayer || recording.serverPath !== dictation?.serverPath).map((recording) => {
+            const player = dictationAudio(originServer, origin.name, null, recording.serverPath);
+            return player ? <AudioChip key={recording.id} {...player} disabled={sending || gravando || busyVoice}
+              onRemove={() => handleRemoveRecording(recording.id)} /> : null;
+          })}
+        </View>
+      ) : null}
+
+      {/* Recuperar ditado, envio ou rascunho mexe no rascunho guardado: espera a edição da fila acabar. */}
+      {dictation && !busyVoice && !editing ? (
+        <View style={styles.dictationRecovery}>
+          <Text style={[styles.dictationMessage, { color: theme.tokens.text.secondary }]}
+            accessibilityRole={dictation.status === 'failed' ? 'alert' : undefined}
+            accessibilityLiveRegion={dictation.status === 'failed' ? 'assertive' : 'polite'}>
+            {dictationMessage}
+          </Text>
+          <View style={styles.errorRow}>
+          {dictationPlayer ? <AudioChip key={dictationPlayer.uri} {...dictationPlayer} onRemove={handleDiscardDictation} /> : null}
+          {dictation.status === 'applied' ? null : dictation.text ? (
+            <Pressable onPress={handleRecoverDictation} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
+            </Pressable>
+          ) : (
+            <Pressable onPress={handleRetry} style={[styles.retryBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+              <Text style={[styles.retryText, { color: theme.tokens.accent.base }]}>{m.composer_transcrever_de_novo()}</Text>
+            </Pressable>
+          )}
+          <Pressable onPress={handleDiscardDictation} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+            <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_draft_discard()}</Text>
+          </Pressable>
+          </View>
+        </View>
+      ) : null}
+
+      {autoN !== null ? (
+        <Pressable onPress={cancelarAuto} hitSlop={7} style={[styles.autoChip, { backgroundColor: theme.tokens.fillSubtle }]} accessibilityRole="button">
+          <Text style={[styles.autoText, { color: theme.tokens.text.primary }]}>{m.composer_enviando_cancelar({ n: autoN })}</Text>
+        </Pressable>
+      ) : null}
+
+      {/* Com as versões à vista, o "Cru" já desfaz a limpeza. */}
+      {undo && !barVersions ? (
+        <View style={styles.undoRow}>
+          <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.composer_ditado_limpo()}</Text>
+          <Pressable onPress={handleUndo} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+            <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_desfazer_limpeza()}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {error && (!dictation || busyVoice || editing || error !== dictationMessage) ? (
+        <View style={styles.errorRow}>
+          <Text style={[styles.error, { color: theme.tokens.status.error }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text>
+          {failed ? (
+            <Pressable onPress={handleRetry} style={[styles.retryBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+              <Text style={[styles.retryText, { color: theme.tokens.accent.base }]}>{m.composer_transcrever_de_novo()}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {draftIssue ? (
+        <View style={styles.errorRow}>
+          <Text style={[styles.error, { color: theme.tokens.status.error }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">{draftIssue}</Text>
+          {readBlocked ? (
+            <Pressable onPress={handleRereadDraft} style={[styles.retryBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+              <Text style={[styles.retryText, { color: theme.tokens.accent.base }]}>{m.composer_draft_read_again()}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Em voo a mensagem já aparece no painel "Na fila": aqui só o resultado que pede ação. */}
+      {submission && submission.status !== 'sending' && !sending && !isSubmitting(origin.serverId, origin.name) && !editing ? (
+        <View style={styles.undoRow}>
+          <Text style={[styles.hint, styles.recoverText, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">
+            {submission.status === 'rejected' ? m.composer_submission_rejected() : m.chat_envio_incerto()}
+          </Text>
+          <Pressable onPress={handleRecoverSubmission} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+            <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
+          </Pressable>
+          {submission.status === 'unknown' ? (
+            <Pressable onPress={chat.retry} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_submission_check()}</Text>
+            </Pressable>
+          ) : null}
+          {submission.status === 'unknown' ? (
+            <Pressable onPress={handleSubmissionArrived} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+              <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_submission_arrived()}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Recuperável sem texto nem anexo não tem o que devolver. */}
+      {recoverable && (recoverable.text.trim() || recoverable.attachments.length) && !editing ? (
+        <View style={styles.undoRow}>
+          <Text style={[styles.hint, styles.recoverText, { color: theme.tokens.text.muted }]} numberOfLines={2}>
+            {m.composer_draft_previous({ text: recoverable.text.trim().slice(0, 80) })}
+          </Text>
+          <Pressable onPress={handleRecoverDraft} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+            <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
+          </Pressable>
+          <Pressable onPress={handleDiscardDraft} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
+            <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_draft_discard()}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <CommandSheet
+        open={commandSheetOpen}
+        onClose={() => setCommandSheetOpen(false)}
+        commands={commands}
+        error={commandsError}
+        onRetry={retryCommands}
+        fillOnly={isCodex}
+        onCommand={(cmd) => void runCommand(cmd)}
+        onFill={fillCommand}
+        onOpenModelEffort={openSelector}
+      />
+
+      {/* Monta só aberta: o histórico da pergunta lateral é lido a cada abertura. */}
+      {sideQuestion !== null ? (
+        <SideQuestionSheet open serverId={serverId} name={name} question={sideQuestion} onClose={() => setSideQuestion(null)} />
+      ) : null}
+
+      <DictationStyleMenu open={styleMenuOpen} onClose={() => setStyleMenuOpen(false)} server={styleServer} />
+
+      <AttachSheet
+        open={attachMenuOpen}
+        onClose={() => setAttachMenuOpen(false)}
+        onPick={handlePicked}
+        multiple
+        onError={setError}
+        onPaste={() => { void handleClipboardPaste(); }}
+        onSessionAttachments={() => router.push(`/s/${origin.serverId}/${origin.name}/attachments` as never)}
+        onCommands={() => setCommandSheetOpen(true)}
+        dictationStyle={{ label: dictationStyle, onPress: () => setStyleMenuOpen(true) }}
+        sendToGroup={pairPeers?.length
+          ? { label: m.composer_mandar_tambem({ n: pairPeers.join(', ') }), on: sendToPair, onPress: () => setSendToPair((c) => !c) }
+          : undefined}
+      />
+    </>
+  );
+
   return (
     <>
-    <ComposerBox focused={focado} footer={actions}>
+    <ComposerBox focused={focado} footer={actions} field={field} below={below}>
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
         <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)}
           editingId={queueEdit?.entryId ?? null} busy={queueBusy}
@@ -1917,198 +2114,6 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
         <SlashSuggest matches={suggestions} onPick={pickSlash}
           error={slashQuery !== null ? commandsError : ''} onRetry={retryCommands} />
-
-        {/* Campo em linha própria: dividindo a linha com os botões ele ficava só com a sobra. */}
-          <ComposerInput
-            ref={inputRef}
-            accessible
-            accessibilityLabel={m.composer_mensagem()}
-            value={text}
-            onChangeText={handleChangeText}
-            placeholder={busyVoice ? m.composer_transcrevendo_audio()
-              : provider ? m.composer_mensagem_para({ nome: providerName(provider as Provider) }) : m.composer_mensagem()}
-            onKeyPress={handleKeyPress}
-            selection={selection}
-            onSelectionChange={(e) => {
-              setSelection(undefined);
-              setCaret(e.nativeEvent.selection);
-            }}
-            onFocus={() => setFocado(true)}
-            onBlur={() => setFocado(false)}
-            onPaste={handlePaste}
-            recording={gravando}
-            rms={rms}
-            onCancelRecording={handleCancelRecording}
-          />
-
-
-        {bar && barVersions ? (
-          <View style={styles.versionRow}>
-            {barVersions ? (
-              <>
-                <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.composer_ditado_versao()}</Text>
-                {versionOptions().map((o) => {
-                  const selected = bar.applied === o.v;
-                  return (
-                    <Pressable key={o.v} onPress={() => void handleVersion(o.v)} disabled={revising !== null || busyVoice || gravando}
-                      hitSlop={7} accessibilityRole="button" accessibilityLabel={o.label}
-                      accessibilityState={{ selected, disabled: revising !== null || busyVoice || gravando, busy: revising === o.v }}
-                      style={[styles.versionBtn, selected && { backgroundColor: theme.tokens.fillSubtle }]}>
-                      <Text style={[styles.undoText, { color: selected ? theme.tokens.text.primary : theme.tokens.text.secondary }]}>
-                        {revising === o.v ? m.composer_ditado_trocando() : o.label}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </>
-            ) : null}
-          </View>
-        ) : null}
-
-        {recordings.length > 0 && !editing ? (
-          <View style={styles.recordings}>
-            {recordings.filter((recording) => !dictationPlayer || recording.serverPath !== dictation?.serverPath).map((recording) => {
-              const player = dictationAudio(originServer, origin.name, null, recording.serverPath);
-              return player ? <AudioChip key={recording.id} {...player} disabled={sending || gravando || busyVoice}
-                onRemove={() => handleRemoveRecording(recording.id)} /> : null;
-            })}
-          </View>
-        ) : null}
-
-        {/* Recuperar ditado, envio ou rascunho mexe no rascunho guardado: espera a edição da fila acabar. */}
-        {dictation && !busyVoice && !editing ? (
-          <View style={styles.dictationRecovery}>
-            <Text style={[styles.dictationMessage, { color: theme.tokens.text.secondary }]}
-              accessibilityRole={dictation.status === 'failed' ? 'alert' : undefined}
-              accessibilityLiveRegion={dictation.status === 'failed' ? 'assertive' : 'polite'}>
-              {dictationMessage}
-            </Text>
-            <View style={styles.errorRow}>
-            {dictationPlayer ? <AudioChip key={dictationPlayer.uri} {...dictationPlayer} onRemove={handleDiscardDictation} /> : null}
-            {dictation.status === 'applied' ? null : dictation.text ? (
-              <Pressable onPress={handleRecoverDictation} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-                <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
-              </Pressable>
-            ) : (
-              <Pressable onPress={handleRetry} style={[styles.retryBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-                <Text style={[styles.retryText, { color: theme.tokens.accent.base }]}>{m.composer_transcrever_de_novo()}</Text>
-              </Pressable>
-            )}
-            <Pressable onPress={handleDiscardDictation} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_draft_discard()}</Text>
-            </Pressable>
-            </View>
-          </View>
-        ) : null}
-
-        {autoN !== null ? (
-          <Pressable onPress={cancelarAuto} hitSlop={7} style={[styles.autoChip, { backgroundColor: theme.tokens.fillSubtle }]} accessibilityRole="button">
-            <Text style={[styles.autoText, { color: theme.tokens.text.primary }]}>{m.composer_enviando_cancelar({ n: autoN })}</Text>
-          </Pressable>
-        ) : null}
-
-        {/* Com as versões à vista, o "Cru" já desfaz a limpeza. */}
-        {undo && !barVersions ? (
-          <View style={styles.undoRow}>
-            <Text style={[styles.hint, { color: theme.tokens.text.muted }]}>{m.composer_ditado_limpo()}</Text>
-            <Pressable onPress={handleUndo} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_desfazer_limpeza()}</Text>
-            </Pressable>
-          </View>
-        ) : null}
-
-        {error && (!dictation || busyVoice || editing || error !== dictationMessage) ? (
-          <View style={styles.errorRow}>
-            <Text style={[styles.error, { color: theme.tokens.status.error }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">{error}</Text>
-            {failed ? (
-              <Pressable onPress={handleRetry} style={[styles.retryBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-                <Text style={[styles.retryText, { color: theme.tokens.accent.base }]}>{m.composer_transcrever_de_novo()}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-
-        {draftIssue ? (
-          <View style={styles.errorRow}>
-            <Text style={[styles.error, { color: theme.tokens.status.error }]} accessibilityRole="alert" accessibilityLiveRegion="assertive">{draftIssue}</Text>
-            {readBlocked ? (
-              <Pressable onPress={handleRereadDraft} style={[styles.retryBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-                <Text style={[styles.retryText, { color: theme.tokens.accent.base }]}>{m.composer_draft_read_again()}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* Em voo a mensagem já aparece no painel "Na fila": aqui só o resultado que pede ação. */}
-        {submission && submission.status !== 'sending' && !sending && !isSubmitting(origin.serverId, origin.name) && !editing ? (
-          <View style={styles.undoRow}>
-            <Text style={[styles.hint, styles.recoverText, { color: theme.tokens.text.muted }]} accessibilityLiveRegion="polite">
-              {submission.status === 'rejected' ? m.composer_submission_rejected() : m.chat_envio_incerto()}
-            </Text>
-            <Pressable onPress={handleRecoverSubmission} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
-            </Pressable>
-            {submission.status === 'unknown' ? (
-              <Pressable onPress={chat.retry} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-                <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_submission_check()}</Text>
-              </Pressable>
-            ) : null}
-            {submission.status === 'unknown' ? (
-              <Pressable onPress={handleSubmissionArrived} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-                <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_submission_arrived()}</Text>
-              </Pressable>
-            ) : null}
-          </View>
-        ) : null}
-
-        {/* Recuperável sem texto nem anexo não tem o que devolver. */}
-        {recoverable && (recoverable.text.trim() || recoverable.attachments.length) && !editing ? (
-          <View style={styles.undoRow}>
-            <Text style={[styles.hint, styles.recoverText, { color: theme.tokens.text.muted }]} numberOfLines={2}>
-              {m.composer_draft_previous({ text: recoverable.text.trim().slice(0, 80) })}
-            </Text>
-            <Pressable onPress={handleRecoverDraft} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.accent.base }]}>{m.composer_draft_recover()}</Text>
-            </Pressable>
-            <Pressable onPress={handleDiscardDraft} style={[styles.undoBtn, { borderColor: theme.tokens.border.subtle }]} accessibilityRole="button">
-              <Text style={[styles.undoText, { color: theme.tokens.text.secondary }]}>{m.composer_draft_discard()}</Text>
-            </Pressable>
-          </View>
-        ) : null}
-
-        <CommandSheet
-          open={commandSheetOpen}
-          onClose={() => setCommandSheetOpen(false)}
-          commands={commands}
-          error={commandsError}
-          onRetry={retryCommands}
-          fillOnly={isCodex}
-          onCommand={(cmd) => void runCommand(cmd)}
-          onFill={fillCommand}
-          onOpenModelEffort={openSelector}
-        />
-
-        {/* Monta só aberta: o histórico da pergunta lateral é lido a cada abertura. */}
-        {sideQuestion !== null ? (
-          <SideQuestionSheet open serverId={serverId} name={name} question={sideQuestion} onClose={() => setSideQuestion(null)} />
-        ) : null}
-
-        <DictationStyleMenu open={styleMenuOpen} onClose={() => setStyleMenuOpen(false)} server={styleServer} />
-
-        <AttachSheet
-          open={attachMenuOpen}
-          onClose={() => setAttachMenuOpen(false)}
-          onPick={handlePicked}
-          multiple
-          onError={setError}
-          onPaste={() => { void handleClipboardPaste(); }}
-          onSessionAttachments={() => router.push(`/s/${origin.serverId}/${origin.name}/attachments` as never)}
-          onCommands={() => setCommandSheetOpen(true)}
-          dictationStyle={{ label: dictationStyle, onPress: () => setStyleMenuOpen(true) }}
-          sendToGroup={pairPeers?.length
-            ? { label: m.composer_mandar_tambem({ n: pairPeers.join(', ') }), on: sendToPair, onPress: () => setSendToPair((c) => !c) }
-            : undefined}
-        />
     </ComposerBox>
     </>
   );

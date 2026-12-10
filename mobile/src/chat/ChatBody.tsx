@@ -760,7 +760,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         {!servidorSumiu ? <SessionVaultRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionIntegrationRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionOutboxRequests serverId={serverId} name={name} /> : null}
-        <View testID="mods-dock" onLayout={(e) => setModsH(e.nativeEvent.layout.height)}>
+        <View testID="mods-dock" style={styles.modsDock} onLayout={(e) => setModsH(e.nativeEvent.layout.height)}>
           {!servidorSumiu && !codexPreThread && !dead && fetchedSession !== null
             ? <PluginUi key={rota} serverId={serverId} name={name} readOnly={soLeitura} /> : null}
         </View>
@@ -816,6 +816,8 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
+  // Na doca apertada pelo teclado, a faixa dos mods cede altura junto com o composer: sem isso o campo saía do recorte.
+  modsDock: { flexShrink: 1 },
   carregando: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2] },
   inner: {
     flex: 1,

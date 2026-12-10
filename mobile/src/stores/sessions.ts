@@ -10,6 +10,7 @@ import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/wo
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { appStartedAt } from '../net/appStart';
+import { holdDiagUploads } from '../net/diagHold';
 import { clearBootSnapshot, loadBootSnapshot, saveBootSnapshot, type BootSnapshot, type SnapshotStorage } from './bootSnapshot';
 import { raceWarmProbe } from './warmResumeProbe';
 
@@ -96,6 +97,13 @@ const PARKED_CHECK_TIMEOUT_MS = 15_000;
 let parkedCheckTimer: ReturnType<typeof setTimeout> | undefined;
 const refused = new Map<string, number>();
 const warmResumePending = new Set<string>();
+// Janela curta de coalescência no warm resume com >1 servidor habilitado: evita N re-renders em cascata da Home.
+export const WARM_RESUME_COALESCE_MS = 350;
+let warmBatchPending = new Set<string>();
+let warmBatchTimer: ReturnType<typeof setTimeout> | undefined;
+let warmBatchDirty = false;
+let warmBatchSet: ((p: Partial<SessionsState>) => void) | null = null;
+let warmBatchGeneration = -1;
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let hidden = new Map<string, string | null>();
 let serversCache: Server[] = [];
@@ -280,6 +288,7 @@ function initialBootState(): Pick<SessionsState, 'rows' | 'byServer' | 'byServer
 }
 
 function pause() {
+  cancelWarmBatch();
   flushSnapshotSave();
   generation++;
   clearTimeout(parkedCheckTimer);
@@ -407,6 +416,51 @@ function stabilizeRows(agg: { rows: AggSession[]; byServer: ServerBucket[] }) {
   return { rows, byServer };
 }
 
+function cancelWarmBatch() {
+  if (warmBatchTimer !== undefined) {
+    clearTimeout(warmBatchTimer);
+    warmBatchTimer = undefined;
+  }
+  warmBatchPending.clear();
+  warmBatchDirty = false;
+  warmBatchSet = null;
+  warmBatchGeneration = -1;
+}
+
+function flushWarmBatch() {
+  const targetSet = warmBatchSet;
+  const dirty = warmBatchDirty;
+  cancelWarmBatch();
+  if (dirty && targetSet) recompute(targetSet);
+}
+
+function startWarmBatch(serverIds: string[], set: (p: Partial<SessionsState>) => void, batchGeneration: number) {
+  cancelWarmBatch();
+  if (serverIds.length <= 1) return;
+  warmBatchPending = new Set(serverIds);
+  warmBatchSet = set;
+  warmBatchDirty = false;
+  warmBatchGeneration = batchGeneration;
+  warmBatchTimer = setTimeout(flushWarmBatch, WARM_RESUME_COALESCE_MS);
+}
+
+function markWarmBatchServerDone(serverId: string, attemptGeneration: number) {
+  if (warmBatchTimer === undefined || attemptGeneration !== warmBatchGeneration) return;
+  warmBatchPending.delete(serverId);
+  if (warmBatchPending.size === 0) flushWarmBatch();
+}
+
+function recomputeFromServer(set: (p: Partial<SessionsState>) => void, serverId: string, settled: boolean, attemptGeneration: number) {
+  if (warmBatchTimer === undefined || attemptGeneration !== warmBatchGeneration) {
+    recompute(set);
+    return;
+  }
+  warmBatchDirty = true;
+  warmBatchSet = set;
+  if (settled) warmBatchPending.delete(serverId);
+  if (warmBatchPending.size === 0) flushWarmBatch();
+}
+
 function recompute(set: (p: Partial<SessionsState>) => void) {
   hidden = sweepHidden(hidden, slots);
   const overlay = snapshotOverlay(useServers.getState().ready);
@@ -507,9 +561,10 @@ export function anchoredPairs(serverId: string, name: string): ExternalPair[] {
   return pairSync.anchored(serverId, name);
 }
 
-function connect(list: Server[], get: () => SessionsState, set: (p: Partial<SessionsState>) => void, onlyId?: string) {
+function connect(list: Server[], get: () => SessionsState, set: (p: Partial<SessionsState>) => void, onlyId?: string): Server[] {
+  const started: Server[] = [];
   for (const id of slots.keys()) if (!list.some((s) => s.id === id)) slots.delete(id);
-  if (!foreground || refs === 0) { recompute(set); return; }
+  if (!foreground || refs === 0) { recompute(set); return started; }
   for (const s of list) {
     if (onlyId !== undefined && s.id !== onlyId) continue;
     // Recusa não muda por insistir; só a pessoa ou uma credencial nova liberam a conexão.
@@ -532,9 +587,12 @@ function connect(list: Server[], get: () => SessionsState, set: (p: Partial<Sess
     if (estaDesligado(s.id)) slots.set(s.id, failedSlot(s.id, 'offline'));
     const attempt = { server: { ...s }, generation, abort: new AbortController(), routing: true };
     connecting.set(s.id, attempt);
+    started.push(s);
     void synchronize(attempt, get, set);
   }
+  if (started.length > 0 && !appReadySettled) holdDiagUploads();
   recompute(set);
+  return started;
 }
 
 async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
@@ -614,7 +672,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     if (s.invite && (status === 401 || status === 410)) {
       useServers.getState().markEnded(s.id);
       slots.delete(s.id);
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
       return true;
     }
     if (!s.invite && status === 401) {
@@ -624,9 +682,10 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         refused.set(s.id, status);
         slots.set(s.id, { sessions: null, error: refusedError(status) });
         dropServerFromSnapshot(s.id);
-        recompute(set);
+        recomputeFromServer(set, s.id, true, attempt.generation);
       } else {
         dropServerFromSnapshot(s.id);
+        markWarmBatchServerDone(s.id, attempt.generation);
       }
       return true;
     }
@@ -634,7 +693,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       refused.set(s.id, status);
       slots.set(s.id, { sessions: null, error: refusedError(status) });
       dropServerFromSnapshot(s.id);
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
       return true;
     }
     return false;
@@ -707,7 +766,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (!Array.isArray(sessions)) throw new Error('invalid_sessions');
       endOutage(s.id);
       slots.set(s.id, patchSlot(slots, s.id, { sessions: reuseUnchanged(slots.get(s.id)?.sessions, sessions), error: null, keyring: undefined }));
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
     } catch (error) {
       if (!isCurrent(attempt)) return;
       lastFailureHttp.set(s.id, httpResponse);
@@ -724,7 +783,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         if (machineLooksOff(s.id) && useServers.getState().activeId !== s.id) httpFailed();
       }
       slots.set(s.id, failedSlot(s.id, httpResponse ? m.sessao_erro_servidor() : 'offline'));
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
       if (countedHttpFailure) {
         esquecerRota(s.id);
         scheduleRetry(s.id, get, set);
@@ -765,7 +824,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         registrarDiag({ evento: 'lista.falhou', nivel: 'erro', tela: 'lista', codigo: 'json_invalido' }, s.baseUrl);
         slots.set(s.id, patchSlot(slots, s.id, { error: m.sessao_erro_servidor() }));
       }
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
     });
     es.addEventListener('list_error', () => {
       if (!active()) return;
@@ -778,7 +837,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const sessions = slot?.sessions ?? null;
       if (sessions?.length && !slot?.error) return;
       slots.set(s.id, patchSlot(slots, s.id, { sessions, error: sessions?.length ? null : m.sessao_erro_servidor() }));
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
     });
     // Chaveiro `login` da máquina: chega na conexão e a cada troca; frame torto mantém o último.
     es.addEventListener('keyring', (e) => {
@@ -790,7 +849,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const slot = slots.get(s.id);
       if (slot?.keyring === state) return;
       slots.set(s.id, patchSlot(slots, s.id, { keyring: state }));
-      recompute(set);
+      recomputeFromServer(set, s.id, false, attempt.generation);
     });
     // Evento guardado por máquina: chega na conexão e a cada troca. Repetido ou torto mantém o último.
     const listenKeyed = <K extends KeyedField>(name: string, raw: Map<string, string>, parse: (data: string) => KeyedEvent<K> | null, field: K) => {
@@ -829,7 +888,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const tags = parseTagsEvent(data);
       if (!tags) return;
       slots.set(s.id, patchSlot(slots, s.id, { tags, tagsRaw: data }));
-      recompute(set);
+      recomputeFromServer(set, s.id, false, attempt.generation);
     });
     // Avisos ignorados da máquina: chegam na conexão e a cada troca. Torto mantém a última lista.
     es.addEventListener('notice_ignores', (e) => {
@@ -862,7 +921,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (http && rejected(status)) return;
       httpFailed();
       slots.set(s.id, failedSlot(s.id, http ? m.sessao_erro_servidor() : 'offline'));
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
       esquecerRota(s.id);
       scheduleRetry(s.id, get, set);
     };
@@ -880,10 +939,11 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     failed();
     httpFailed();
     slots.set(s.id, failedSlot(s.id, 'offline'));
-    recompute(set);
+    recomputeFromServer(set, s.id, true, attempt.generation);
     esquecerRota(s.id);
     scheduleRetry(s.id, get, set);
   } finally {
+    markWarmBatchServerDone(s.id, attempt.generation);
     if (connecting.get(s.id) === attempt) {
       connecting.delete(s.id);
       if (!isCurrent(attempt)) {
@@ -935,6 +995,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
     }
   }
   if (droppedServer) {
+    cancelWarmBatch();
     if (bootSnapshot && Object.keys(bootSnapshot.byServer).length === 0) bootSnapshot = null;
     persistSnapshotNow();
   }
@@ -1057,7 +1118,11 @@ export const useSessions = create<SessionsState>((set, get) => {
         }
         if (listAnswering(s.id)) warmResumePending.add(s.id);
       }
-      connect(serversCache, get, set);
+      if (refs > 0 && serversCache.length > 0) holdDiagUploads();
+      const batchGen = generation;
+      const started = connect(serversCache, get, set);
+      const enabledStarted = started.filter((s) => !s.disabled).map((s) => s.id);
+      if (enabledStarted.length > 1) startWarmBatch(enabledStarted, set, batchGen);
       scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
     }
   },
@@ -1066,10 +1131,12 @@ export const useSessions = create<SessionsState>((set, get) => {
     refresh(get, set);
   },
   markDeleting(serverId: string, name: string) {
+    cancelWarmBatch();
     hidden.set(`${serverId}::${name}`, jsonlDaSessao(slots, serverId, name));
     recompute(set);
   },
   unmarkDeleting(serverId: string, name: string) {
+    cancelWarmBatch();
     hidden.delete(`${serverId}::${name}`);
     recompute(set);
   },

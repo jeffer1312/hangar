@@ -13,8 +13,9 @@ use crate::side::Hub;
 use crate::state::facts::{FactsStore, SNAPSHOT_REFRESH};
 use crate::state::published::Published;
 
-/// Mesma janela da lista: rajada de deltas vira uma publicação.
-pub const COALESCE: Duration = Duration::from_millis(150);
+/// Janela de coalescência para rajadas de deltas: a primeira mudança após silêncio sai sem atraso,
+/// e rajadas contínuas saem no máximo uma vez por janela.
+pub const COALESCE: Duration = Duration::from_millis(50);
 /// Leitura do plugin que falhou: tenta de novo sem martelar o Store.
 const RETRY: Duration = if cfg!(test) { Duration::from_millis(300) } else { Duration::from_secs(5) };
 
@@ -149,8 +150,13 @@ impl RuntimeFeed {
             if !self.round().await {
                 return;
             }
+            let last_round = Instant::now();
             self.wait(pushed, retry_in).await;
-            tokio::time::sleep(COALESCE).await;
+            // Coalescência de cauda: transição após silêncio sai sem atraso; rajada contínua espera só o restante.
+            let remaining = COALESCE.saturating_sub(last_round.elapsed());
+            if !remaining.is_zero() {
+                tokio::time::sleep(remaining).await;
+            }
         }
     }
 
@@ -383,12 +389,14 @@ impl RuntimeFeed {
 
     /// Publica `data` se mudou desde o último deste evento; `false` com o hub fechado.
     async fn emit(&mut self, hub: &Hub, source: &(u64, crate::side::Binding), binding: Option<&crate::interactions::InteractionBinding>,
-        event: &str, data: String, slot: impl FnOnce(&mut Sent) -> &mut Option<String>) -> bool {
+        event: &str, data: String, slot: impl Fn(&mut Sent) -> &mut Option<String>) -> bool {
         self.emit_with(hub, source, binding, event, data, slot, || {}).await
     }
 
     async fn emit_with(&mut self, hub: &Hub, source: &(u64, crate::side::Binding), binding: Option<&crate::interactions::InteractionBinding>,
-        event: &str, data: String, slot: impl FnOnce(&mut Sent) -> &mut Option<String>, published: impl FnOnce()) -> bool {
+        event: &str, data: String, slot: impl Fn(&mut Sent) -> &mut Option<String>, published: impl FnOnce()) -> bool {
+        if hub.source_binding().as_ref() != Some(source) { return false; }
+        if slot(&mut self.sent).as_deref() == Some(data.as_str()) { return true; }
         if let Some(binding) = binding && let Some(registry) = &self.registry {
             match registry.interaction_binding_readonly(&self.name).await {
                 Ok(current) if current == *binding => {},
@@ -397,10 +405,9 @@ impl RuntimeFeed {
                     return false;
                 }
             }
+            if hub.source_binding().as_ref() != Some(source) { return false; }
         }
-        if hub.source_binding().as_ref() != Some(source) { return false; }
         let last = slot(&mut self.sent);
-        if last.as_deref() == Some(data.as_str()) { return true; }
         if !hub.publish_own_bound_with(source, event, &data, published) { return false; }
         *last = Some(data);
         true
@@ -760,18 +767,27 @@ mod tests {
         let mut rx = f.lease.hub.tx.subscribe();
         let (tx, live_rx) = channel(Some(live("working")));
         let _feed = spawn(&f, Some(live_rx));
-        collect(&mut rx, Duration::from_millis(50)).await;
+        // Aguarda passar da janela inicial para validar primeiro envio imediato e coalescência na rajada seguinte.
+        collect(&mut rx, Duration::from_millis(80)).await;
+        let first_at = Instant::now();
+        tx.send_replace(Some(Arc::new(LiveState { preview: "imediato".into(), ..live("working") })));
+        let immediate = collect(&mut rx, Duration::from_millis(10)).await;
+        let imm_previews = of(&immediate, "preview");
+        assert_eq!(imm_previews.len(), 1, "{immediate:?}");
+        assert_eq!(imm_previews[0].2["text"], "imediato");
+        assert!(imm_previews[0].0 - first_at < Duration::from_millis(5), "primeira mudança após silêncio sai sem atraso");
+
         let start = Instant::now();
-        for i in 0..20 {
+        for i in 0..10 {
             tx.send_replace(Some(Arc::new(LiveState { preview: format!("parte {i}"), ..live("working") })));
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(2)).await;
         }
-        let got = collect(&mut rx, Duration::from_millis(400)).await;
+        let got = collect(&mut rx, Duration::from_millis(120)).await;
         let previews = of(&got, "preview");
         assert_eq!(previews.len(), 1, "{got:?}");
-        assert_eq!(previews[0].2["text"], "parte 19");
+        assert_eq!(previews[0].2["text"], "parte 9");
         assert_eq!(previews[0].2["vivo"], true);
-        assert!(previews[0].0 - start >= COALESCE, "sai depois da janela");
+        assert!(previews[0].0 - start >= Duration::from_millis(30), "rajada coalesce dentro da janela");
         assert!(of(&got, "state").is_empty(), "o estado não mudou");
     }
 

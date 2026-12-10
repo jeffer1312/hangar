@@ -42,7 +42,8 @@ const record = (value: unknown): Record<string, unknown> => (value && typeof val
 const filled = (value: unknown): value is string => typeof value === 'string' && !!value;
 const STATUSES: readonly unknown[] = ['pending', 'approved', 'revoked'];
 // Motivos do erro do serviço que a tela explica; qualquer outro vira o genérico.
-const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable'];
+const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable',
+  'wrong_password'];
 
 async function request(base: string, path: string, init: RequestInit): Promise<unknown> {
   // A senha da conta passa por aqui: http só em loopback, que é o caso dos testes.
@@ -284,6 +285,11 @@ export async function endAccountSessions(session: AccountSession): Promise<void>
 export async function changeAccountPassword(session: AccountSession, oldPassword: string, newPassword: string): Promise<void> {
   await post(session.serviceUrl, '/v1/accounts/password', { old_password: oldPassword, new_password: newPassword },
     auth(session));
+}
+
+/** Exclui a conta no serviço; a senha prova que é o dono. */
+export async function deleteAccount(session: AccountSession, password: string): Promise<void> {
+  await request(session.serviceUrl, '/v1/accounts', { method: 'DELETE', body: JSON.stringify({ password }), headers: auth(session) });
 }
 
 // Sem gerador seguro falha: com `Math.random` o serviço, que tem o hash, conseguiria achar o segredo.

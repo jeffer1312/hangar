@@ -59,6 +59,7 @@ import * as m from '@hangar/core/src/paraglide/messages';
 import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMessage, settleQueued, type PendingMsg } from '../chat/pending';
 import { useServers } from './servers';
 import { openingChat } from '../net/chatOpen';
+import { holdDiagUploads } from '../net/diagHold';
 import { clearDraft, deliveredDraft, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
 import { forgetLetteredPicks, parkLetteredPicks, restoreLetteredPicks } from './letteredPicks';
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
@@ -1380,6 +1381,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
       if (releaseTimer !== null) { clearTimeout(releaseTimer); teardown(); }
       if (refs === 1) {
+        holdDiagUploads();
         alive = true;
         openedWarm = useChatStore.getState().events.length > 0;
         retryDelay = SSE_RETRY_MIN_MS;

@@ -274,13 +274,14 @@ impl Hangar {
 
     /// O botão já nasce aceso quando há um run vivo no projeto, como o web ao abrir a conversa.
     pub(super) fn load_run_state(&mut self) {
+        if let Some(task) = self.side.run_task.take() { task.abort(); }
         if self.open_read_only() { return; }
         let (Some(api), Some(key)) = (self.session_api(), self.selected_key()) else { return };
         let (connection, tx) = (self.connection, self.tx.clone());
-        self.runtime.spawn(async move {
+        self.side.run_task = Some(self.runtime.spawn(async move {
             let result = api.read(&key.name, &["runners"], &[], 15).await;
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::RunState, result) }).await;
-        });
+        }));
     }
 
     pub(super) fn receive_run_state(&mut self, key: SessionKey, result: Result<Value, Failure>) {

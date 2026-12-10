@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { expect, it, vi } from 'vitest';
 
-it('instala captura antes de carregar rotas e identifica o bundle OTA', () => {
+it('instala captura antes de carregar rotas, inicia leitura do cofre e identifica o bundle OTA', () => {
   const order: string[] = [];
   const install = vi.fn(() => { order.push('capture'); });
+  const loadServers = vi.fn(() => { order.push('servers-load'); return Promise.resolve(); });
   const errorUtils = { getGlobalHandler: vi.fn(), setGlobalHandler: vi.fn() };
   const listener = vi.fn();
   const exceptions = { unstable_setExceptionDecorator: vi.fn() };
@@ -19,11 +20,13 @@ it('instala captura antes de carregar rotas e identifica o bundle OTA', () => {
       if (path === 'expo-updates') return { updateId: 'ota-one', isEmbeddedLaunch: false };
       if (path === './src/net/fatalErrors') return { installFatalErrorCapture: install };
       if (path === 'react-native/Libraries/Core/ExceptionsManager') return { default: exceptions };
+      if (path === './src/stores/servers') return { useServers: { getState: () => ({ load: loadServers }) } };
       if (path === 'expo-router/entry') { order.push('router'); return {}; }
       throw Error(`unexpected-module:${path}`);
     },
   }));
-  expect(order).toEqual(['start', 'expo', 'capture', 'router']);
+  expect(order).toEqual(['start', 'expo', 'capture', 'servers-load', 'router']);
+  expect(loadServers).toHaveBeenCalledOnce();
   expect(install).toHaveBeenCalledWith({ errorUtils, exceptions, registerExceptionListener: listener,
     metadata: { platform: 'ios', version: '0.1.0', runtime: 'native-2', updateId: 'ota-one', embedded: false } });
 });

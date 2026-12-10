@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { isFallenSession } from '@hangar/core';
 import { BackHandler, Keyboard, PanResponder, Platform, Pressable as NativePressable, Text, View } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
@@ -29,6 +29,7 @@ import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
 export default function Index() {
   const router = useRouter();
   const focused = useIsFocused();
+  const parentPaused = useContext(WorkingMarkPaused);
   const tablet = useTabletLandscape();
   const params = useLocalSearchParams<{ compose?: string | string[]; hidden?: string | string[] }>();
   const compose = Array.isArray(params.compose) ? params.compose[0] : params.compose;
@@ -81,9 +82,9 @@ export default function Index() {
     onPanResponderRelease: (_event, gesture) => { if (gesture.dy > 40) showSessions(); },
   }), [mode, showSessions]);
 
-  // Com o chat por cima, as marcas desta tela param.
+  // Com o chat por cima ou o app em segundo plano, as marcas desta tela param.
   return (
-    <WorkingMarkPaused.Provider value={!focused}>
+    <WorkingMarkPaused.Provider value={parentPaused || !focused}>
     <Screen edges={[]}>
       <SessionsDrawer ref={drawer} home enabled={!tablet} openOnBack={mode === 'sessions'} onClose={closeDrawer} onOpenServers={() => setServersOpen(true)}>
         {!tablet ? <View style={styles.bar} {...swipe.panHandlers}>

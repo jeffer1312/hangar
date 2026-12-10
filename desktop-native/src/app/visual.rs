@@ -56,17 +56,29 @@ pub(super) struct Panel {
     placed: Option<((u64, u64, u64, usize), Placement)>,
     /// A comparação aberta destes prints: fecha junto com a sessão.
     compare: Option<WeakEntity<compare::Compare>>,
+    /// Leitura de `GET visual` em voo: abortada ao trocar ou fechar a sessão.
+    load_handle: Option<tokio::task::AbortHandle>,
 }
 
 impl Default for Panel {
     fn default() -> Self {
         Self { owner: None, read: Remote::default(), reads: 0, round: 0, images: MediaCache::with_budget(IMAGE_BUDGET), failed: HashMap::new(),
             toggling: false, toggle_error: None, saving_masks: false, mask_error: None, dismissed: HashMap::new(), pending_rename: None,
-            dismiss_gen: 0, placed: None, compare: None }
+            dismiss_gen: 0, placed: None, compare: None, load_handle: None }
     }
 }
 
+impl Drop for Panel {
+    fn drop(&mut self) { self.abort_load(); }
+}
+
 impl Panel {
+    pub(super) fn abort_load(&mut self) {
+        if let Some(handle) = self.load_handle.take() {
+            handle.abort();
+        }
+    }
+
     pub(in crate::app) fn listing(&self) -> Option<&Listing> { self.read.ok()?.as_ref() }
 
     pub(in crate::app) fn pair(&self, id: &str) -> Option<&Pair> { self.listing()?.pairs.iter().find(|p| p.id == id) }
@@ -257,7 +269,14 @@ impl Hangar {
         Some((self.session_server()?, session.name.clone()))
     }
 
-    /// Lê a lista uma vez ao abrir outra sessão; chamada ao abrir a conversa e no desenho do painel.
+    /// Limpa prints e aborta leitura da sessão anterior antes de adiar `sync_visual` para após o primeiro quadro.
+    pub(super) fn prepare_visual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.visual.owner != self.visual_owner() {
+            self.reset_visual(None, window, cx);
+        }
+    }
+
+    /// Lê a lista uma vez ao abrir outra sessão; chamada após o primeiro quadro da conversa e no desenho do painel.
     pub(super) fn sync_visual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = self.visual_owner();
         if self.visual.owner == owner { return; }
@@ -273,6 +292,7 @@ impl Hangar {
 
     fn reset_visual(&mut self, owner: Option<(String, String)>, window: &mut Window, cx: &mut Context<Self>) {
         let panel = &mut self.visual;
+        panel.abort_load();
         panel.finish_pending_rename(&owner);
         for image in panel.images.clear() { cx.drop_image(image, Some(window)); }
         panel.failed.clear();
@@ -288,15 +308,30 @@ impl Hangar {
     }
 
     fn load_visual(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.visual.abort_load();
         let Some((server, name)) = self.visual.owner.clone() else { return };
         let Some(api) = self.api_for(&server) else { return };
         let seq = self.visual.read.start();
         let round = self.visual.round;
-        let request = async move {
-            let value = api.read(&name, &["visual"], &[], 20).await?;
-            serde_json::from_value::<Listing>(value).map_err(|_| Failure::local("invalid_response"))
-        };
-        run(&self.runtime, request, window, cx, move |this: &mut Hangar, result, window, cx| this.receive_visual(round, seq, result, window, cx));
+        let (done, result) = tokio::sync::oneshot::channel();
+        let handle = self.runtime.spawn(async move {
+            let outcome = async {
+                let value = api.read(&name, &["visual"], &[], 20).await?;
+                serde_json::from_value::<Listing>(value).map_err(|_| Failure::local("invalid_response"))
+            }.await;
+            let _ = done.send(outcome);
+        }).abort_handle();
+        self.visual.load_handle = Some(handle);
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(result) = result.await else { return };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.visual.round == round && this.visual.read.seq == seq {
+                    this.visual.load_handle = None;
+                }
+                this.receive_visual(round, seq, result, window, cx);
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn receive_visual(&mut self, round: u64, seq: u64, result: Result<Listing, Failure>, window: &mut Window, cx: &mut Context<Self>) {
@@ -458,7 +493,9 @@ impl Hangar {
     /// Painel Contexto › Repositório: "TELAS · N", o interruptor da conversa e os pares, do mais novo para o mais velho.
     /// `None` quando o servidor não tem a rota, enquanto a primeira leitura não chegou, ou sem sessão do dono.
     pub(super) fn render_visual_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        self.sync_visual(window, cx);
+        if !self.loading && !self.deferred_session.visual_deferred(self.selection) {
+            self.sync_visual(window, cx);
+        }
         let Some(value) = self.visual.read.value.clone() else {
             if !self.visual.read.loading { return None }
             let label = tr_shared("visual_section", &[]).to_uppercase();

@@ -1161,6 +1161,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = crate::real(dir.path());
         let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        // O git do Windows recusa `NUL` como core.excludesFile; um arquivo vazio isola as regras globais em todo sistema.
+        let outside = tempfile::tempdir().unwrap();
+        let no_excludes = outside.path().join("excludes");
+        std::fs::write(&no_excludes, "").unwrap();
+        let no_excludes = no_excludes.to_str().unwrap();
         let run_git = |args: &[&str]| {
             let status = std::process::Command::new("git")
                 .arg("-C")
@@ -1175,7 +1180,7 @@ mod tests {
         run_git(&["init", "-q"]);
         run_git(&["config", "user.email", "test@example.com"]);
         run_git(&["config", "user.name", "Test"]);
-        run_git(&["config", "core.excludesFile", null]);
+        run_git(&["config", "core.excludesFile", no_excludes]);
 
         std::fs::create_dir_all(root.join("build")).unwrap();
         std::fs::create_dir_all(root.join("forced")).unwrap();
@@ -1245,7 +1250,7 @@ mod tests {
         run_sub(&["init", "-q"]);
         run_sub(&["config", "user.email", "test@example.com"]);
         run_sub(&["config", "user.name", "Test"]);
-        run_sub(&["config", "core.excludesFile", null]);
+        run_sub(&["config", "core.excludesFile", no_excludes]);
         std::fs::write(sub_repo.join(".gitignore"), "*.tmp\n").unwrap();
         std::fs::write(sub_repo.join("ok.rs"), b"fn f() {}\n").unwrap();
         std::fs::write(sub_repo.join("drop.tmp"), b"x\n").unwrap();
