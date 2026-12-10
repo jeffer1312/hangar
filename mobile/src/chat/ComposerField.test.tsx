@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { ComposerActions, modeMenuHandlers } from './ComposerField';
+import { ComposerActions, ComposerBox, modeMenuHandlers } from './ComposerField';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -21,7 +21,9 @@ vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   // O leitor de tela só alcança elemento acessível: guarda os que se declaram assim.
   const View = (props: A11yProps & { children?: ReactNode }) => { if (props.accessible) a11y.groups.push(props); return createElement(actual.View, props); };
-  return { ...actual, View, Platform: native.platform, ActionSheetIOS: native.sheet };
+  // As duas rolagens da caixa viram um nó com o testID, para o teste saber o que fica dentro de cada uma.
+  const ScrollView = ({ testID, children }: { testID?: string; children?: ReactNode }) => createElement('div', { 'data-testid': testID }, children);
+  return { ...actual, View, ScrollView, Platform: native.platform, ActionSheetIOS: native.sheet };
 });
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
@@ -125,4 +127,24 @@ it.each([['android'], ['ios']])('%s: Enviar desativado deixa os modos num elemen
   } finally {
     native.platform.OS = 'android';
   }
+});
+
+it('o campo fica fora das rolagens da caixa: espremida, ela recorta o que está acima e abaixo dele, nunca o campo', () => {
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  act(() => root.render(createElement(ComposerBox, {
+    focused: false,
+    field: createElement('textarea', { 'aria-label': 'field-fixture' }),
+    below: createElement('span', null, 'below-fixture'),
+    footer: createElement('button', null, 'send-fixture'),
+  }, createElement('span', null, 'above-fixture'))));
+  const above = container.querySelector('[data-testid="composer-above"]')!;
+  const below = container.querySelector('[data-testid="composer-below"]')!;
+  const field = container.querySelector('textarea')!;
+  expect(above.textContent).toContain('above-fixture');
+  expect(below.textContent).toContain('below-fixture');
+  expect(field).not.toBeNull();
+  expect(above.contains(field)).toBe(false);
+  expect(below.contains(field)).toBe(false);
+  act(() => root.unmount());
 });

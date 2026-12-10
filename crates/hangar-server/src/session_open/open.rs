@@ -1016,7 +1016,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
     let mut warnings = host.leave_old_group(&spec.name).await?;
     spec.conversation = resume.map(str::to_owned);
     diary.step("confiar_pasta");
-    agents::agy_pretrust(host.home(), host.env(), &spec.account, &spec.cwd);
+    agents::agy_pretrust_async(host.home(), host.env(), &spec.account, &spec.cwd).await;
     host.release_name(&spec.name).await?;
     if let Some(text) = initial_prompt.filter(|p| !p.is_empty()) {
         progress_step(&spec.name, "recado", json!({}));
@@ -1134,7 +1134,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             agents::kimi_pretrust(&kimi, &spec.cwd, now);
             crate::harness_setup::persona::sync_kimi(host.home(), &kimi);
         }
-        AgentProvider::Antigravity => agents::agy_pretrust(host.home(), host.env(), &spec.account, &spec.cwd),
+        AgentProvider::Antigravity => agents::agy_pretrust_async(host.home(), host.env(), &spec.account, &spec.cwd).await,
         AgentProvider::Codex => {
             super::codex::pretrust(Path::new(codex_home.unwrap_or_default()), &spec.cwd);
         }

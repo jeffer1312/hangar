@@ -1,6 +1,6 @@
 use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::Arc, time::{Duration, Instant}};
 use gpui_kit::{component::{button::*, checkbox::Checkbox, radio::Radio, tab::{Tab, TabBar}, scroll::{Scrollbar, ScrollbarMode}, menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
-    input::{AnyInputState, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState}, text::{TextView, TextViewState}, *}, *};
+    input::{AnyInputState, Escape, IndentInline, Input, InputEvent, InputState, MoveDown, MoveUp, Rope, RopeExt, Textarea, TextareaState}, text::{TextView, TextViewState}, *}, *};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::assets::IconName;
 use tokio::{runtime::Runtime, task::JoinHandle};
@@ -743,6 +743,161 @@ fn delivery_is_current(connection: u64, selection: Option<u64>, current_connecti
 struct RichText { source: String, view: Entity<TextViewState>, _observer: Subscription, touched: u64, row: String, offset: Option<usize> }
 enum ChatUpdate { Message(ChatEvent), NoticeUpdate(ChatEvent), Preview(Preview), State(SessionState), Question(Option<Ask>), Thinking(String), LiveTool(Option<LiveTool>), CommandOutput(HashMap<String, String>), Page(page_card::PageRef, f64), Reset }
 
+/// Coordena tarefas secundárias de `connect()` para rodarem só após a primeira lista da conexão assentar.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PostConnectGate {
+    pending_connection: Option<u64>,
+    scheduled_connection: Option<u64>,
+}
+
+impl PostConnectGate {
+    fn arm(&mut self, connection: u64) {
+        self.pending_connection = Some(connection);
+        self.scheduled_connection = None;
+    }
+
+    fn cancel(&mut self) {
+        self.pending_connection = None;
+        self.scheduled_connection = None;
+    }
+
+    /// Marca o agendamento para o próximo quadro uma única vez por conexão.
+    fn try_schedule(&mut self, connection: u64) -> bool {
+        if self.pending_connection != Some(connection) || self.scheduled_connection == Some(connection) {
+            return false;
+        }
+        self.scheduled_connection = Some(connection);
+        true
+    }
+
+    /// Consome a vez no próximo quadro: conexões anteriores ou já consumidas não rodam.
+    fn consume(&mut self, connection: u64) -> bool {
+        if self.pending_connection != Some(connection) {
+            return false;
+        }
+        self.pending_connection = None;
+        self.scheduled_connection = None;
+        true
+    }
+}
+
+/// Coordena RPCs secundários da sessão aberta (`sync_visual`, `load_run_state`, `load_project_shortcuts`) para
+/// rodarem após o primeiro quadro da conversa e só carregarem os do painel lateral quando ele estiver aberto.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct DeferredSessionWork {
+    selection: Option<u64>,
+    visual_pending: bool,
+    side_pending: bool,
+    scheduled: bool,
+}
+
+impl DeferredSessionWork {
+    fn arm(&mut self, selection: u64) {
+        self.selection = Some(selection);
+        self.visual_pending = true;
+        self.side_pending = true;
+        self.scheduled = false;
+    }
+
+    fn cancel(&mut self) {
+        self.selection = None;
+        self.visual_pending = false;
+        self.side_pending = false;
+        self.scheduled = false;
+    }
+
+    fn try_schedule(&mut self, selection: u64, side_open: bool) -> bool {
+        if self.selection != Some(selection) || self.scheduled {
+            return false;
+        }
+        if !(self.visual_pending || (side_open && self.side_pending)) {
+            return false;
+        }
+        self.scheduled = true;
+        true
+    }
+
+    /// Devolve `(sync_visual, load_side)` no próximo quadro; com o painel lateral fechado, `side_pending` fica guardado.
+    fn take_frame_work(&mut self, selection: u64, side_open: bool) -> (bool, bool) {
+        if self.selection != Some(selection) {
+            return (false, false);
+        }
+        self.scheduled = false;
+        let run_visual = std::mem::take(&mut self.visual_pending);
+        let run_side = if side_open { std::mem::take(&mut self.side_pending) } else { false };
+        (run_visual, run_side)
+    }
+
+    /// Painel lateral aberto depois da conversa: dispara os RPCs do painel se ainda estiverem pendentes.
+    fn take_side_work(&mut self, selection: u64) -> bool {
+        if self.selection != Some(selection) {
+            return false;
+        }
+        std::mem::take(&mut self.side_pending)
+    }
+
+    pub(super) fn visual_deferred(&self, selection: u64) -> bool {
+        self.selection == Some(selection) && self.visual_pending
+    }
+}
+
+fn rope_is_blank(rope: &Rope) -> bool {
+    rope.chunks().all(|chunk| chunk.trim().is_empty())
+}
+
+fn rope_eq_str(rope: &Rope, expected: &str) -> bool {
+    if rope.len() != expected.len() { return false; }
+    let mut rest = expected;
+    for chunk in rope.chunks() {
+        let Some(next) = rest.strip_prefix(chunk) else { return false };
+        rest = next;
+    }
+    rest.is_empty()
+}
+
+/// Detecta `/nome` sob o cursor diretamente no `Rope`, evitando clonar o texto inteiro na digitação comum.
+fn slash_token_open_in_rope(rope: &Rope, selected: std::ops::Range<usize>, dismissed: Option<&str>) -> bool {
+    if !selected.is_empty() || selected.end == 0 || selected.end > rope.len() {
+        return false;
+    }
+    let point = rope.offset_to_point(selected.end);
+    let line = rope.slice_line(point.row);
+    if !line.chunks().any(|chunk| chunk.contains('/')) {
+        return false;
+    }
+    let line_text = line.to_string();
+    let cursor = point.column.min(line_text.len());
+    if composer::slash_token(&line_text, cursor).is_none() {
+        return false;
+    }
+    dismissed.is_none_or(|dismissed_text| !rope_eq_str(rope, dismissed_text))
+}
+
+/// Evita redesenhar toda a área `Bottom` a cada tecla quando nem o popup `/` nem o estado vazio/não-vazio mudaram.
+fn should_redraw_bottom_on_change(
+    prev_slash_open: bool,
+    slash_open: bool,
+    prev_empty: bool,
+    empty: bool,
+    queue_edit_active: bool,
+    central_glow_active: bool,
+    in_tab_preview: bool,
+) -> bool {
+    in_tab_preview
+        || central_glow_active
+        || queue_edit_active
+        || prev_slash_open
+        || slash_open
+        || prev_empty != empty
+}
+
+/// Wrapper leve que aborta o `JoinHandle` ao ser substituído ou descartado, preservando `..Default::default()` nos donos.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) { self.0.abort(); }
+}
+
 #[derive(Default)]
 struct SystemNotifications {
     seq: u64,
@@ -750,6 +905,8 @@ struct SystemNotifications {
     finished: Option<(bool, u64)>,
     state: Option<String>,
     started: Option<Instant>,
+    task: Option<AbortOnDrop>,
+    loaded_for: Option<(u64, String)>,
 }
 
 struct PushPreferences { muted: Vec<String>, quiet: Option<(chrono::NaiveTime, chrono::NaiveTime)> }
@@ -1103,6 +1260,10 @@ pub struct Hangar {
     sent_picks: HashMap<SessionKey, (String, crate::lettered_questions::Picks)>,
     /// Composer vazio na última vez que a conversa decidiu mostrar o "Enviar respostas".
     lettered_send_empty: bool,
+    /// Estado vazio/não-vazio do compositor na última mudança: evita redesenhar `Bottom` a cada caractere.
+    composer_empty: bool,
+    post_connect: PostConnectGate,
+    deferred_session: DeferredSessionWork,
     live_clear_epoch: [u64; 2],
     rich: HashMap<String, RichText>,
     // Texto das linhas já preparado, pela chave da linha ou da parte: esvaziado quando o chat muda, e o desenho
@@ -1650,7 +1811,7 @@ impl Hangar {
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
-            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
+            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, composer_empty: true, post_connect: PostConnectGate::default(), deferred_session: DeferredSessionWork::default(), live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
             preview_last_tick: None, preview_carry: 0., preview_deadline: None,
@@ -1904,6 +2065,73 @@ impl Hangar {
         cx.notify();
     }
 
+    pub(super) fn set_loading(&mut self, loading: bool) {
+        self.loading = loading;
+        api::diary::set_chat_loading(loading);
+    }
+
+    fn schedule_post_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let connection = self.connection;
+        if !self.post_connect.try_schedule(connection) { return; }
+        cx.on_next_frame(window, move |this, window, cx| this.run_post_connect(connection, window, cx));
+    }
+
+    /// Tarefas secundárias de `connect()`: rodam logo após a primeira lista da conexão assentar, sem disputar rede
+    /// com `/api/sessions` nem travar o `app_ready`.
+    fn run_post_connect(&mut self, connection: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connection != connection || !self.post_connect.consume(connection) { return; }
+        self.sync_tour_progress();
+        if self.active_invite() { return; }
+        self.ask_consent(machines::Consent::AutoReport, window, cx);
+        self.ask_consent(machines::Consent::Telemetry, window, cx);
+        self.send_crash_telemetry();
+        self.send_settings_snapshot(false, cx);
+        // Importa na conexão, sem depender de abrir novamente a tela onde o padrão foi marcado.
+        if let Some(defaults_api) = self.api.clone() {
+            self.runtime.spawn(async move {
+                if let Err(error) = defaults_api.import_session_defaults().await {
+                    eprintln!("não foi possível importar os padrões da abertura: {}", Hangar::fetch_failure(&error));
+                }
+            });
+        }
+        self.costs_reconnected(cx);
+        self.worktrees_reconnected(cx);
+        self.reviews_reconnected(cx);
+        self.search_reconnected(cx);
+        let open_server = self.open_server();
+        if self.system_notifications.loaded_for.as_ref() != Some(&(connection, open_server)) {
+            self.load_notification_preferences();
+        }
+    }
+
+    fn schedule_deferred_session_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.loading || self.selected.is_none() || self.in_tab_preview { return; }
+        let selection = self.selection;
+        if !self.deferred_session.try_schedule(selection, self.side.open) { return; }
+        cx.on_next_frame(window, move |this, window, cx| this.run_deferred_session_work(selection, window, cx));
+    }
+
+    fn run_deferred_session_work(&mut self, selection: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection != selection || self.selected.is_none() { return; }
+        let (run_visual, run_side) = self.deferred_session.take_frame_work(selection, self.side.open);
+        if run_side {
+            self.load_run_state();
+            self.load_project_shortcuts();
+        }
+        if run_visual {
+            self.sync_visual(window, cx);
+        }
+    }
+
+    /// Chamado quando o painel lateral é aberto depois da conversa: dispara os RPCs do painel adiados.
+    pub(super) fn flush_deferred_side_loads(&mut self) {
+        if !self.side.open || self.selected.is_none() { return; }
+        if self.deferred_session.take_side_work(self.selection) {
+            self.load_run_state();
+            self.load_project_shortcuts();
+        }
+    }
+
     fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.worktrees.cleanup_connection = None;
         let (address, token) = (self.address.read(cx).value().to_string(), self.token.read(cx).value().to_string());
@@ -1939,20 +2167,8 @@ impl Hangar {
         if let Some((key, sessions, online, error, live_terms)) = previous {
             self.remote.insert(key, servers::RemoteList { loaded: true, online, sessions, error, api: None, live_terms, ..Default::default() });
         }
-        self.start_remote_lists(cx);
-        self.sync_updater(cx);
-        if !self.active_invite() {
-            self.ask_consent(machines::Consent::AutoReport, window, cx);
-            self.ask_consent(machines::Consent::Telemetry, window, cx);
-            // Depois do clique em Conectar, que fecha os diálogos abertos ao voltar.
-            cx.defer_in(window, |this, window, cx| this.offer_new_look(window, cx));
-            self.send_crash_telemetry();
-            self.send_settings_snapshot(false, cx);
-        }
-        self.connection_dialog = false;
-        // Conectado por qualquer caminho: reabrir o cartão mostra endereço + token, não a entrada da primeira abertura.
-        self.entry = None;
-        self.root_focus.focus(window, cx);
+        api::diary::set_connecting(true);
+        // Prioriza o fetch de `/api/sessions` e das listas remotas antes de qualquer tarefa secundária.
         let tx = self.tx.clone();
         let connection = self.connection;
         let ready_sessions = self.ready_sessions.take();
@@ -1963,33 +2179,32 @@ impl Hangar {
             if tx.send(Envelope { connection, selection: None, payload: Payload::Sessions(result) }).await.is_err() || fatal { return; }
             forward_stream(api, None, connection, None, tx).await;
         }));
+        self.start_remote_lists(cx);
+        self.sync_updater(cx);
+        if !self.active_invite() {
+            // Depois do clique em Conectar, que fecha os diálogos abertos ao voltar.
+            cx.defer_in(window, |this, window, cx| this.offer_new_look(window, cx));
+        } else {
+            // Convite não consulta `/api/tour-progress`: o progresso local já vale imediatamente.
+            self.tour.server_read = true;
+        }
+        self.connection_dialog = false;
+        // Conectado por qualquer caminho: reabrir o cartão mostra endereço + token, não a entrada da primeira abertura.
+        self.entry = None;
+        self.root_focus.focus(window, cx);
         self.reset_device(window, cx);
-        self.sync_tour_progress();
         // Convite só enxerga a própria sessão: custos, contas, busca, configuração e avisos do servidor responderiam 403.
         if !self.active_invite() {
-            // Importa na conexão, sem depender de abrir novamente a tela onde o padrão foi marcado.
-            let defaults_api = self.api.clone();
-            self.runtime.spawn(async move {
-                if let Some(api) = defaults_api {
-                    if let Err(error) = api.import_session_defaults().await {
-                        eprintln!("não foi possível importar os padrões da abertura: {}", Hangar::fetch_failure(&error));
-                    }
-                }
-            });
-            self.costs_reconnected(cx);
             #[cfg(debug_assertions)]
             self.open_settings_from_env(cx);
-            self.worktrees_reconnected(cx);
-            self.reviews_reconnected(cx);
-            self.search_reconnected(cx);
             self.refresh_default_account(cx);
             self.schedule_account_refresh(cx);
             // O rascunho é deste servidor: na troca ele morre, no "Reconectar" ao mesmo ele fica.
             self.server_config.reconnected(format!("{}\n{}", self.server.as_deref().unwrap_or(""), self.token.read(cx).value()));
             // Página do servidor aberta na troca: relê do servidor novo.
             if let Some(page) = self.settings { self.settings_opened(page, cx); }
-            self.load_notification_preferences();
         }
+        self.post_connect.arm(connection);
         self.refresh_desktop_palette(cx);
         let a = appearance::get();
         if a.background == appearance::Background::Desktop && a.wallpaper == appearance::Wallpaper::Glass { self.refresh_backdrop(window, cx); }
@@ -2020,16 +2235,18 @@ impl Hangar {
         let server = self.open_server();
         let api = self.machine_api(&server).filter(|_| !self.server_entry(&server).is_some_and(|s| s.invite));
         let n = &mut self.system_notifications;
+        n.task = None;
         n.seq += 1;
         n.prefs = None;
         n.finished = None;
+        n.loaded_for = Some((self.connection, server));
         let Some(api) = api else { return };
         let (seq, connection, tx) = (n.seq, self.connection, self.tx.clone());
-        self.runtime.spawn(async move {
+        n.task = Some(AbortOnDrop(self.runtime.spawn(async move {
             let (config, prefs) = tokio::join!(api.config(), api.server_read(&["push", "settings"], &[], 15));
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Config(seq, config) }).await;
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::PushSettings(seq, prefs) }).await;
-        });
+        })));
     }
 
     /// O que é da conexão atual sai da tela e os pedidos em voo passam a ser descartados. Serve à troca de servidor e ao Sair.
@@ -2078,9 +2295,17 @@ impl Hangar {
         self.error = None;
         self.list_error = None;
         self.list_down_since = None;
+        self.post_connect.cancel();
+        self.deferred_session.cancel();
+        self.visual_closed(window, cx);
+        self.tour.server_read = false;
+        self.reset_costs_connection();
+        self.reset_worktrees_connection();
+        self.reset_reviews_connection();
+        api::diary::set_connecting(false);
         self.list_online = false;
         self.chat_online = false;
-        self.loading = false;
+        self.set_loading(false);
         self.history_started = false;
         self.history_installed = false;
         self.replace_on_history = false;
@@ -2287,7 +2512,7 @@ impl Hangar {
             self.plugin_columns = cached.plugin_columns;
             self.plugin_source = cached.plugin_source;
             self.plugin_caps = cached.plugin_caps;
-            self.loading = false;
+            self.set_loading(false);
             self.history_started = true;
             self.history_installed = true;
             // Mantém o snapshot em tela, mas aguarda o replay do SSE antes de mesclar uma página sem sobreposição.
@@ -2376,7 +2601,7 @@ impl Hangar {
                 }
                 self.seed_input_history(&events, !self.has_older);
                 self.chat.merge_history(events);
-                self.loading = false;
+                self.set_loading(false);
                 self.history_started = true;
                 self.history_installed = true;
                 (self.stream_caught_up, self.held_history) = (false, None);
@@ -2409,7 +2634,7 @@ impl Hangar {
                     }
                 }
             } else {
-                self.loading = opens_chat;
+                self.set_loading(opens_chat);
                 self.chat_open_started(opens_chat, false);
                 self.history_started = false;
                 self.history_installed = false;
@@ -2432,10 +2657,10 @@ impl Hangar {
             }
         }
         self.sync_activity(cx);
-        self.load_run_state();
-        self.load_project_shortcuts();
-        // O cartão dos prints na conversa não espera o painel abrir.
-        self.sync_visual(window, cx);
+        api::diary::bump_upload_grace();
+        // Aborta e limpa prints da sessão anterior; RPCs secundários da sessão rodam após o primeiro quadro do chat.
+        self.prepare_visual(window, cx);
+        self.deferred_session.arm(self.selection);
         self.notify_all(cx);
     }
 
@@ -2513,9 +2738,12 @@ impl Hangar {
         self.cites = CiteCheck::default();
         self.pages.clear(cx);
         self.prune_session_media(None, window, cx);
+        self.deferred_session.cancel();
+        self.side.abort_session_tasks();
+        self.visual_closed(window, cx);
         self.sync_rows(cx);
         self.error = None;
-        self.loading = false;
+        self.set_loading(false);
         self.chat_online = false;
         self.close_popups();
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
@@ -2551,7 +2779,7 @@ impl Hangar {
     }
 
     fn load_history_kind(&mut self, kind: HistoryKind, cx: &mut Context<Self>) {
-        let (Some(api), Some(session)) = (self.session_api(), self.selected.as_ref()) else { return; };
+        let (Some(api), Some(name)) = (self.session_api(), self.selected.as_ref().map(|s| s.name.clone())) else { return; };
         if self.history_task.as_ref().is_some_and(|task| !task.is_finished()) { return; }
         let show_loading = matches!(kind, HistoryKind::Initial | HistoryKind::Manual);
         self.history_started = true;
@@ -2559,7 +2787,7 @@ impl Hangar {
         self.history_req_id = self.history_req_id.wrapping_add(1);
         let req_id = self.history_req_id;
         if self.stream_replayed() { self.revalidate_after_online = false; }
-        if show_loading { self.loading = true; }
+        if show_loading { self.set_loading(true); }
         // Conversas já carregadas além de `HISTORY_PAGE` (ex.: `Ctrl+F` com `limit=0`) revalidam só a cauda
         // para não rebaixar dezenas de milhares de eventos quando chegou 1 mensagem nova.
         let tail_revalidate = kind == HistoryKind::Revalidate
@@ -2567,7 +2795,6 @@ impl Hangar {
         let limit = if tail_revalidate { HISTORY_PAGE } else { self.history_limit };
         let etag = if tail_revalidate { self.tail_etag.clone() } else { self.etag.clone() };
         api::open_trace(|| format!("history request limit={} silent={}", limit, !show_loading));
-        let name = session.name.clone();
         let (connection, selection, revision) = (self.connection, self.selection, self.revision);
         let tx = self.tx.clone();
         self.history_task = Some(self.runtime.spawn(async move {
@@ -2940,6 +3167,7 @@ impl Hangar {
                 if self.selected != selected_before {
                     notify_areas = None;
                 }
+                self.schedule_post_connect(window, cx);
                 // Primeira lista desta conexão: liga a troca de servidor e a abertura do app.
                 self.refresh_voice_gate(cx);
                 if self.voice.open && self.voice.settings_open { self.refresh_voice_memory(); }
@@ -2960,6 +3188,8 @@ impl Hangar {
                     self.set_ext_floats(&key, None, cx);
                     self.open_connection(window, cx);
                     self.error = Some(Self::failure(&error));
+                } else {
+                    self.schedule_post_connect(window, cx);
                 }
                 self.list_error = Some(self.active_failure(&error));
                 self.list_down_since.get_or_insert_with(Instant::now);
@@ -2976,11 +3206,14 @@ impl Hangar {
                     if !self.history_started {
                         let keep_hidden = self.replace_on_history && (!self.chat.events.is_empty() || !self.row_ids.is_empty());
                         self.load_history(cx);
-                        if keep_hidden { self.loading = false; }
+                        if keep_hidden { self.set_loading(false); }
                     }
                     if self.held_history.is_some() { self.arm_history_hold(window, cx); }
-                    // O evento `visual` não volta no retrato: o par feito com o stream fora só aparece relendo a lista.
-                    if !self.in_tab_preview { self.visual_event(window, cx); }
+                    // O evento `visual` não volta no retrato: o par feito com o stream fora só aparece relendo a lista,
+                    // mas sem furar o adiamento inicial da sessão enquanto o histórico ou o primeiro quadro não assentaram.
+                    if !self.in_tab_preview && !self.loading && !self.deferred_session.visual_deferred(self.selection) {
+                        self.visual_event(window, cx);
+                    }
                 } else {
                     let back = !self.list_online;
                     self.list_online = true;
@@ -3249,7 +3482,7 @@ impl Hangar {
                 let prev_has_older = self.has_older;
                 let had_error = self.error.is_some();
                 self.history_task = None;
-                self.loading = false;
+                self.set_loading(false);
                 api::open_trace(|| "history on ui thread".into());
                 match result {
                     Ok(history) => {
@@ -3902,7 +4135,7 @@ impl Hangar {
                 {
                     let has_rows = !this.chat.events.is_empty() || !this.row_ids.is_empty();
                     this.load_history(cx);
-                    if has_rows { this.loading = false; }
+                    if has_rows { this.set_loading(false); }
                 }
             });
         }).detach();
@@ -4001,15 +4234,14 @@ impl Hangar {
                     self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
                 }
                 self.load_history(cx);
-                if has_rows { self.loading = false; }
+                if has_rows { self.set_loading(false); }
             }
         }
         if let Some(from) = moved { self.drafts.remove(&from); }
         self.sync_activity(cx);
-        self.load_run_state();
-        self.load_project_shortcuts();
-        // O cartão dos prints na conversa não espera o painel abrir.
-        self.sync_visual(window, cx);
+        api::diary::bump_upload_grace();
+        self.prepare_visual(window, cx);
+        self.deferred_session.arm(self.selection);
         self.notify_all(cx);
     }
 
@@ -4080,6 +4312,8 @@ impl Hangar {
                 None => {
                     self.close_terminal(false, window, cx);
                     if self.work_review.close_full() { self.root_focus.focus(window, cx); }
+                    self.deferred_session.cancel();
+                    self.side.abort_session_tasks();
                     self.visual_closed(window, cx);
                     self.selection += 1;
                     self.window_tray.session_paused = false;
@@ -4097,7 +4331,7 @@ impl Hangar {
                     self.rich.clear();
                     self.pages.clear(cx);
                     self.prune_session_media(None, window, cx);
-                    self.loading = false;
+                    self.set_loading(false);
                     self.chat_online = false;
                     if !target.is_some_and(|t| self.lost_while_renaming(&t)) { self.error = Some(tr("session_gone")); }
                 }
@@ -4527,7 +4761,7 @@ impl Hangar {
                 self.sse_cursor = None;
                 if let Some(cache_key) = self.current_cache_key() { self.session_cache.evict(&cache_key); }
                 self.load_history(cx);
-                if had_rows { self.loading = false; }
+                if had_rows { self.set_loading(false); }
             }
         }
     }
@@ -4597,26 +4831,35 @@ impl Hangar {
                 self.submit_as(false, false, true, window, cx);
             }
             // A lista de comandos acompanha o que se digita.
-            // Texto e sugestões só aparecem na faixa de baixo.
+            // Texto e sugestões só aparecem na faixa de baixo; fora de `/`, edição de fila ou troca vazio/não-vazio,
+            // o próprio `TextareaState` se redesenha sem reconstruir toda a área `Bottom`.
             InputEvent::Change => {
                 self.suggest_pick = 0;
-                // Abrir as sugestões revalida a lista: plugins e skills mudam com a sessão aberta.
-                // Abertas = há `/nome` sob o cursor e o Esc não as fechou neste texto.
-                let open = self.composer_cursor(cx).is_some_and(|(text, cursor)| composer::slash_token(&text, cursor).is_some()
-                    && self.suggest_dismissed.as_deref() != Some(text.as_str()));
-                if open && !self.slash_open { self.ensure_commands(true, cx); }
+                let (open, empty) = {
+                    let input = self.composer.read(cx);
+                    let rope = input.text();
+                    let open = slash_token_open_in_rope(rope, input.selected_range(), self.suggest_dismissed.as_deref());
+                    let empty = rope_is_blank(rope);
+                    (open, empty)
+                };
+                let prev_slash_open = self.slash_open;
+                if open && !prev_slash_open { self.ensure_commands(true, cx); }
                 self.slash_open = open;
+                let prev_empty = self.composer_empty;
+                if !self.in_tab_preview { self.composer_empty = empty; }
                 // "Enviar respostas" só aparece com texto no composer: a conversa redesenha quando ele esvazia ou volta a
                 // ter texto, não a cada tecla.
-                let empty = self.composer.read(cx).value().trim().is_empty();
                 if empty != self.lettered_send_empty
                     && let Some(message) = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).map(|p| p.message.clone()) {
                     self.lettered_send_empty = empty;
                     if let Some(row) = self.row_of(&message) { self.list_state.remeasure_items(row..row + 1); }
                     self.redraw(panes::Area::Conversation, cx);
                 }
-                // A prévia é desenhada na raiz, fora da área de baixo.
-                if self.in_tab_preview { cx.notify(); } else { self.redraw(panes::Area::Bottom, cx); }
+                let central_glow = self.new_chat_screen() && self.central_enabled();
+                if should_redraw_bottom_on_change(prev_slash_open, open, prev_empty, empty, self.queue_edit_active(), central_glow, self.in_tab_preview) {
+                    // A prévia é desenhada na raiz, fora da área de baixo.
+                    if self.in_tab_preview { cx.notify(); } else { self.redraw(panes::Area::Bottom, cx); }
+                }
             }
             InputEvent::Focus if !self.in_tab_preview && self.provider().0 == "claude" => {
                 if self.offer_tip("slash") { cx.notify(); }
@@ -7780,7 +8023,11 @@ impl Hangar {
         let waiting_first = self.selected.as_ref().is_some_and(SessionInfo::waiting_for_first_input);
         // A tela sem sessão e sessões aguardando o primeiro envio anexam e ditam antes de o transcript existir.
         let attachable = (readable || waiting_first || new_chat) && key.is_some();
-        let text = self.composer.read(cx).value().to_string();
+        let (composer_empty, central_chars) = {
+            let rope = self.composer.read(cx).text();
+            (rope_is_blank(rope), if self.new_chat_screen() && self.central_enabled() { rope.chars().take(121).count() } else { 0 })
+        };
+        if !self.in_tab_preview { self.composer_empty = composer_empty; }
         let uploading = key.as_ref().and_then(|key| self.uploading.get(key)).map(|batch| {
             let done = key.as_ref().and_then(|key| self.attachments.get(key)).map(|list| list.iter()
                 .filter(|a| batch.contains(&a.id) && matches!(a.state, AttachState::Uploaded(_))).count()).unwrap_or(0);
@@ -7789,7 +8036,7 @@ impl Hangar {
         let attached = key.as_ref().is_some_and(|key| self.attachments.get(key).is_some_and(|list| !list.is_empty()));
         let referenced = key.as_ref().is_some_and(|key| self.has_context_refs(key));
         let dictated = self.dictation_here(cx) && (self.dictation.recording() || self.dictation.processing());
-        let has_input = !text.trim().is_empty() || attached || referenced || dictated;
+        let has_input = !composer_empty || attached || referenced || dictated;
         // Pasta ou conta trocada com o `/` aberto: busca a origem nova, e a guardada fica na tela até a resposta.
         if new_chat && self.slash_open && self.commands_key(cx).is_some_and(|key| self.new_chat_commands_seen.as_deref() != Some(key.as_str())) {
             self.ensure_commands(true, cx);
@@ -7965,7 +8212,8 @@ impl Hangar {
         // Conversa nova (ou tema com `composer_button: "pill"`): Parar e Enviar com nome e tecla; em `"circle"`,
         // botão redondo de 30 px unificando Parar (campo vazio) e Enviar.
         let action = if editing {
-            let payload = key.as_ref().map(|key| self.compose_with_refs(key, &text)).unwrap_or_else(|| text.clone());
+            let text = self.composer.read(cx).value().to_string();
+            let payload = key.as_ref().map(|key| self.compose_with_refs(key, &text)).unwrap_or(text);
             let enabled = crate::queue_panel::can_update(&payload) && !busy && self.chat_online && self.history_installed;
             self.queue_update_button(enabled, cx).into_any_element()
         } else if use_pill_button && can_stop {
@@ -8066,7 +8314,7 @@ impl Hangar {
         let panel = chrome::glass_panel(card, px(if beta { 16. } else { 18. }));
         // Na Central, os pontinhos da borda acendem a partir do logo conforme o texto cresce.
         let panel = if central {
-            div().relative().child(panel).children(self.central_composer_glow(text.chars().take(121).count(), focused)).into_any_element()
+            div().relative().child(panel).children(self.central_composer_glow(central_chars, focused)).into_any_element()
         } else { panel };
         div().id("composer").relative().flex_shrink_0().w_full().px(px(if central { 0. } else if landing { 36. } else { 12. }))
             .pb(px(if central { 0. } else { 10. })).flex().justify_center()
@@ -10816,6 +11064,7 @@ impl Hangar {
         api::open_trace(|| format!("conversation render rows={} loading={}", self.row_ids.len(), self.loading));
         if api::open_trace_on() { window.on_next_frame(|_, _| api::open_trace(|| "next frame".into())); }
         self.chat_open_rendered(window);
+        self.schedule_deferred_session_work(window, cx);
         let mut content = div().size_full().flex().flex_col();
         let prethread = self.render_prethread(cx);
         if let Some(selected) = &self.selected {
@@ -13135,5 +13384,89 @@ mod tests {
         assert!(expanded.contains("g-e1"));
         assert!(expanded.contains("g-e1#thought-e3"));
         assert_eq!(filters.get("g-e1"), Some(&CapsuleFilter::Actions));
+    }
+
+    #[test]
+    fn post_connect_gate_schedules_once_per_connection_and_cancels_stale_ones() {
+        let mut gate = super::PostConnectGate::default();
+        assert!(!gate.try_schedule(1));
+        gate.arm(1);
+        assert!(gate.try_schedule(1));
+        assert!(!gate.try_schedule(1), "não agenda duas vezes a mesma conexão");
+        assert!(!gate.consume(2), "outra conexão não consome");
+        assert!(gate.consume(1));
+        assert!(!gate.consume(1), "consome só uma vez");
+
+        // Reconexão rápida cancela o agendamento pendente da conexão anterior.
+        gate.arm(2);
+        assert!(gate.try_schedule(2));
+        gate.arm(3);
+        assert!(!gate.consume(2));
+        assert!(gate.try_schedule(3));
+        gate.cancel();
+        assert!(!gate.consume(3));
+    }
+
+    #[test]
+    fn deferred_session_work_waits_for_side_panel_and_cancels_on_switch() {
+        let mut work = super::DeferredSessionWork::default();
+        work.arm(10);
+        assert!(work.visual_deferred(10));
+        // Com painel lateral fechado, o primeiro quadro dispara apenas `sync_visual` e preserva o trabalho do painel.
+        assert!(work.try_schedule(10, false));
+        assert!(!work.try_schedule(10, false));
+        assert_eq!(work.take_frame_work(10, false), (true, false));
+        assert!(!work.visual_deferred(10));
+        assert!(!work.try_schedule(10, false), "nada mais a rodar enquanto o painel segue fechado");
+        // Abrir o painel lateral depois dispara `load_run_state` e `load_project_shortcuts` uma única vez.
+        assert!(work.take_side_work(10));
+        assert!(!work.take_side_work(10));
+
+        // Com painel lateral aberto, o primeiro quadro dispara visual e painel juntos.
+        work.arm(11);
+        assert!(work.try_schedule(11, true));
+        assert_eq!(work.take_frame_work(11, true), (true, true));
+        assert!(!work.take_side_work(11));
+
+        // Troca rápida de sessão descarta o quadro agendado da seleção anterior.
+        work.arm(12);
+        assert!(work.try_schedule(12, true));
+        work.arm(13);
+        assert_eq!(work.take_frame_work(12, true), (false, false));
+        assert!(work.try_schedule(13, true));
+        work.cancel();
+        assert_eq!(work.take_frame_work(13, true), (false, false));
+    }
+
+    #[test]
+    fn typing_fast_path_checks_rope_without_redrawing_unchanged_bottom_state() {
+        use gpui_kit::component::input::Rope;
+        use super::{rope_is_blank, should_redraw_bottom_on_change, slash_token_open_in_rope};
+
+        assert!(rope_is_blank(&Rope::from("  \n\t ")));
+        assert!(!rope_is_blank(&Rope::from("  olá")));
+
+        let plain = Rope::from("digitando uma mensagem comum");
+        assert!(!slash_token_open_in_rope(&plain, plain.len()..plain.len(), None));
+
+        let slash = Rope::from("linha 1\n/comp");
+        assert!(slash_token_open_in_rope(&slash, slash.len()..slash.len(), None));
+        assert!(!slash_token_open_in_rope(&slash, slash.len()..slash.len(), Some("linha 1\n/comp")));
+        assert!(slash_token_open_in_rope(&slash, slash.len()..slash.len(), Some("outro")));
+        assert!(!slash_token_open_in_rope(&slash, (slash.len() - 2)..slash.len(), None), "seleção não abre /");
+
+        // Digitação contínua (já não-vazio, sem `/`, fora de edição de fila / Central / prévia) não redesenha `Bottom`.
+        assert!(!should_redraw_bottom_on_change(false, false, false, false, false, false, false));
+        // Transição vazio -> não-vazio e não-vazio -> vazio redesenha para atualizar o botão Enviar/Parar.
+        assert!(should_redraw_bottom_on_change(false, false, true, false, false, false, false));
+        assert!(should_redraw_bottom_on_change(false, false, false, true, false, false, false));
+        // Abrir, digitar ou fechar `/` redesenha.
+        assert!(should_redraw_bottom_on_change(false, true, false, false, false, false, false));
+        assert!(should_redraw_bottom_on_change(true, true, false, false, false, false, false));
+        assert!(should_redraw_bottom_on_change(true, false, false, false, false, false, false));
+        // Edição de fila, brilho da Central e prévia da aba seguem redesenhando.
+        assert!(should_redraw_bottom_on_change(false, false, false, false, true, false, false));
+        assert!(should_redraw_bottom_on_change(false, false, false, false, false, true, false));
+        assert!(should_redraw_bottom_on_change(false, false, false, false, false, false, true));
     }
 }

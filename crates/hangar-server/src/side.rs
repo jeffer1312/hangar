@@ -228,6 +228,8 @@ pub struct SideCtx {
     pub problem_hold: std::time::Duration,
     /// O problema que a lista mostra de cada sessão (`ListBridge::gate_problems`): o hub nasce com ele.
     pub shown_problems: Arc<crate::problem_gate::Shown>,
+    /// Tempo que um hub ocioso (0 aparelhos) fica aquecido em memória antes de parar (`ZERO` nos testes).
+    pub hub_idle_ttl: std::time::Duration,
     /// Diário do dono: o aviso de diagnóstico que o portão tira da tela vai para ele.
     pub diag: crate::diag::DiagClient,
 }
@@ -236,11 +238,24 @@ impl SideCtx {
     /// A conversa da sessão: a do runtime daqui quando ele abriu o Claude (ele já confirmou a troca e
     /// religou o hub), senão a descoberta. Sem isso a vigia desfaria o `/clear` que a descoberta ainda não viu.
     pub(crate) async fn info(&self, name: &str) -> Result<Option<InternalInfo>, crate::locate::InfoFailed> {
-        if let Some(runtime) = self.runtime.get() && let Some(info) = runtime.claude_info(name).await { return Ok(Some(info)); }
         if let Some(runtime) = self.runtime.get() {
+            if let Some(info) = runtime.claude_info(name).await { return Ok(Some(info)); }
             // Sessão já adotada com conversa definitiva: lê direto sem disputar `ensure_other`,
             // evitando 503 (`session_transfer_busy`) quando `/history` e `/events` chegam juntos.
             if let Some(info) = runtime.other_ready_info(name).await { return Ok(Some(info)); }
+            // Sessão já registrada no runtime como headless (Antigravity/Codex/Claude) ou Codex/Claude terminal:
+            // nunca é `OtherTerminal`; pula `ensure_other` (que faria descoberta completa de tmux + processos).
+            if runtime.has_non_other_entry(name).await {
+                return self.locate.info(name).await;
+            }
+            // Consulta primeiro o retrato em cache da descoberta: sessões headless (mesmo estacionadas ou
+            // iniciando) e Claude/Codex nunca precisam de `ensure_other`.
+            let located = self.locate.info(name).await;
+            if let Ok(Some(ref info)) = located
+                && (info.headless || matches!(info.provider.as_str(), "claude" | "claude-headless" | "codex"))
+            {
+                return located;
+            }
             if let Some(Err(error)) = runtime.ensure_other(name).await {
                 // Porta de entrada ocupada por outra leitura ou troca: os dados que o registro já tem servem.
                 if error.code == "session_transfer_busy" && let Some(info) = runtime.other_info(name).await {
@@ -252,6 +267,7 @@ impl SideCtx {
                 }
             }
             if let Some(info) = runtime.other_info(name).await { return Ok(Some(info)); }
+            return located;
         }
         self.locate.info(name).await
     }
@@ -1260,8 +1276,21 @@ async fn seed_committed(hub: &Weak<Hub>, only_if_empty: bool) {
     h.mark_seeded(generation);
 }
 
-/// O hub de cada sessão, com a contagem de aparelhos.
-type HubMap = Mutex<HashMap<String, (Arc<Hub>, usize)>>;
+/// Retenção de hubs quentes em produção: evita desmontar `FileTail`, `SideCache` e `RuntimeFeed`
+/// quando o usuário alterna rapidamente entre conversas (A ↔ B).
+pub const HUB_IDLE_TTL: Duration = Duration::from_secs(45);
+const MAX_IDLE_HUBS: usize = 8;
+static IDLE_HUB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+struct HubSlot {
+    hub: Arc<Hub>,
+    leases: usize,
+    idle_seq: u64,
+    idle_ttl: Duration,
+}
+
+/// O hub de cada sessão, com a contagem de aparelhos e retenção quente opcional.
+type HubMap = Mutex<HashMap<String, HubSlot>>;
 /// Por sessão: a conversa das páginas (chave e transcript, que o `/clear` troca mantendo a chave) e os quadros
 /// `page`, do mais velho ao mais novo. Fica fora do hub porque a página pode sair sem ninguém com o chat aberto.
 type RecentPages = Mutex<HashMap<String, VecDeque<(String, PathBuf, Bytes)>>>;
@@ -1306,7 +1335,7 @@ impl Hubs {
     pub fn plugin_rates(&self) -> Arc<crate::plugin::sources::RateStore> { self.1.clone() }
     /// Algum aparelho do dono (direto ou pelo Connect) com uma conversa aberta; convidado não conta, como no Python.
     pub fn app_present(&self) -> bool {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).values().any(|(hub, n)| *n > hub.guests.load(Ordering::Acquire))
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).values().any(|slot| slot.leases > slot.hub.guests.load(Ordering::Acquire))
     }
 
     pub fn acquire(&self, name: &str, binding: Binding, ctx: &SideCtx) -> Lease { self.acquire_as(name, binding, ctx, false) }
@@ -1315,16 +1344,18 @@ impl Hubs {
     pub fn acquire_as(&self, name: &str, binding: Binding, ctx: &SideCtx, guest: bool) -> Lease {
         let mut map = self.0.lock().unwrap();
         let hub = match map.get_mut(name) {
-            Some((hub, n)) => {
-                *n += 1;
-                hub.clone()
+            Some(slot) => {
+                slot.leases += 1;
+                slot.idle_seq = 0;
+                slot.idle_ttl = ctx.hub_idle_ttl;
+                slot.hub.clone()
             }
             None => {
                 let takes_mods = binding.takes_mods();
                 let hub = Hub::start(name, binding, ctx.clone());
                 // O convidado conta sob a mesma trava do `n`: fora dela, `app_present` veria o hub só com ele como do dono.
                 if guest { hub.guests.fetch_add(1, Ordering::AcqRel); }
-                map.insert(name.to_string(), (hub.clone(), 1));
+                map.insert(name.to_string(), HubSlot { hub: hub.clone(), leases: 1, idle_seq: 0, idle_ttl: ctx.hub_idle_ttl });
                 drop(map);
                 // Hub novo começa sem retrato: a faixa e os avisos que o Rust já publicou entram agora. Agente sem o
                 // plugin do Claude não recebe mods nativos/soltos de uma sessão anterior, mas recebe a 3.ª fonte externa.
@@ -1356,7 +1387,7 @@ impl Hubs {
             slot.push_back((key.to_owned(), jsonl.to_owned(), frame.clone()));
             if slot.len() > PAGES_KEPT { slot.pop_front(); }
         }
-        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
         if let Some(hub) = hub {
             // Sob a trava da ligação, como o `rebind`: depois da troca, a página da conversa anterior não sai.
             let bound = hub.bound.lock().unwrap();
@@ -1370,15 +1401,24 @@ impl Hubs {
         pages.get(name).into_iter().flatten().filter(|(k, j, _)| k == key && j == jsonl).map(|(_, _, frame)| frame.clone()).collect()
     }
 
-    /// Remove as páginas recentes guardadas para a sessão encerrada `name`.
+    /// Remove as páginas recentes guardadas para a sessão encerrada `name` e derruba eventual hub ocioso dela.
     pub fn forget_pages(&self, name: &str) {
         self.2.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+        let idle = {
+            let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if map.get(name).is_some_and(|slot| slot.leases == 0) {
+                map.remove(name).map(|slot| slot.hub)
+            } else {
+                None
+            }
+        };
+        if let Some(hub) = idle { hub.stop(); }
     }
 
     /// Evento do próprio Rust (interface dos mods) para o hub da sessão. Sem aparelho não há hub, e o
     /// `Mods` guarda o valor para semear o hub que nascer depois.
     pub fn deliver(&self, name: &str, event: &str, data: &str) {
-        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
         if let Some(hub) = hub {
             hub.deliver(event, data);
         }
@@ -1386,7 +1426,7 @@ impl Hubs {
 
     /// Faixa e avisos dos mods (`Mods`) para o hub da sessão, só se ela é do Claude.
     pub fn deliver_mods(&self, name: &str, event: &str, data: &str) {
-        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
         if let Some(hub) = hub {
             hub.deliver_mods(event, data);
         }
@@ -1394,7 +1434,7 @@ impl Hubs {
 
     /// Faixa, cartões e avisos da 3.ª fonte (`External`, canal IPC) para qualquer sessão com hub aberto.
     pub fn deliver_external_mods(&self, name: &str, event: &str, data: &str) {
-        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
         if let Some(hub) = hub {
             hub.deliver_external_mods(event, data);
         }
@@ -1402,14 +1442,14 @@ impl Hubs {
 
     /// Entrega `plugin_ui` externo escolhendo `with_native` (Claude) ou `ext_only` (demais harnesses) sob a trava do hub.
     pub fn deliver_external_ui(&self, name: &str, with_native: &str, ext_only: &str) {
-        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
         if let Some(hub) = hub {
             hub.deliver_external_ui(with_native, ext_only);
         }
     }
 
     pub fn forget_mods(&self, name: &str, empty_ui: &str) {
-        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
         if let Some(hub) = hub {
             hub.forget_mods(empty_ui);
         }
@@ -1418,7 +1458,7 @@ impl Hubs {
     /// Aviso do registro: o ator do Codex com terminal de `name` abriu (`true`) ou fechou. Sem aparelho não
     /// há hub; o que nascer depois pergunta ao registro.
     pub(crate) fn set_runtime_owned(&self, name: &str, owned: bool) {
-        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone());
         if let Some(hub) = hub {
             hub.set_runtime_owned(owned);
         }
@@ -1429,7 +1469,7 @@ impl Hubs {
     }
     pub(crate) fn rebind_claude_info(&self,name:&str,info:InternalInfo)->Result<(),crate::runtime::protocol::RuntimeError> {
         let binding=Binding::from_info(&info).filter(|b|matches!(b.provider,Provider::Claude|Provider::ClaudeHeadless)).ok_or_else(||crate::runtime::protocol::RuntimeError::new("lifecycle_hub_binding","vínculo do hub inválido"))?;
-        let hub=self.0.lock().map_err(|_|crate::runtime::protocol::RuntimeError::new("lifecycle_hub_unavailable","hub da sessão indisponível"))?.get(name).map(|(hub,_)|hub.clone());
+        let hub=self.0.lock().map_err(|_|crate::runtime::protocol::RuntimeError::new("lifecycle_hub_unavailable","hub da sessão indisponível"))?.get(name).map(|slot|slot.hub.clone());
         if let Some(hub)=hub {
             hub.learn_queue(&info);
             // A mesma conversa (reabertura em bypass): nada a religar; o `reset` faria o chat sumir e voltar
@@ -1444,13 +1484,13 @@ impl Hubs {
 
     /// A ligação do hub vivo da sessão: o transcript que o chat ao vivo segue.
     pub fn bound(&self, name: &str) -> Option<Binding> {
-        let hub = self.0.lock().unwrap().get(name).map(|(h, _)| h.clone())?;
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone())?;
         let bound = hub.bound.lock().unwrap();
         bound.as_ref().map(|b| b.binding.clone())
     }
 
     pub(crate) fn preview_committed(&self, name: &str, life: &str, conversation: &str) -> Option<Option<Arc<str>>> {
-        let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone())?;
+        let hub = self.0.lock().unwrap().get(name).map(|slot| slot.hub.clone())?;
         let source = hub.source_binding()?;
         if source.1.life.as_deref() != Some(life) || source.1.key != conversation
             || !source.1.has_transcript_path() || !hub.committed_known() { return None; }
@@ -1460,7 +1500,7 @@ impl Hubs {
 
     fn evict(&self, name: &str, hub: &Arc<Hub>) {
         let mut map = self.0.lock().unwrap();
-        if map.get(name).is_some_and(|(h, _)| Arc::ptr_eq(h, hub)) {
+        if map.get(name).is_some_and(|slot| Arc::ptr_eq(&slot.hub, hub)) {
             map.remove(name);
         }
     }
@@ -1468,18 +1508,62 @@ impl Hubs {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut map = self.hubs.0.lock().unwrap();
-        let Some((h, n)) = map.get_mut(&self.hub.name) else { return };
-        if !Arc::ptr_eq(h, &self.hub) {
-            return;
+        let mut to_stop: Vec<Arc<Hub>> = Vec::new();
+        let mut schedule: Option<(String, Arc<Hub>, u64, Duration)> = None;
+        {
+            let mut map = self.hubs.0.lock().unwrap();
+            let Some(slot) = map.get_mut(&self.hub.name) else { return };
+            if !Arc::ptr_eq(&slot.hub, &self.hub) {
+                return;
+            }
+            if self.guest { self.hub.guests.fetch_sub(1, Ordering::AcqRel); }
+            slot.leases -= 1;
+            if slot.leases == 0 {
+                let ttl = slot.idle_ttl;
+                if ttl.is_zero() || tokio::runtime::Handle::try_current().is_err() {
+                    if let Some(removed) = map.remove(&self.hub.name) {
+                        to_stop.push(removed.hub);
+                    }
+                } else {
+                    let seq = IDLE_HUB_SEQ.fetch_add(1, Ordering::Relaxed);
+                    slot.idle_seq = seq;
+                    schedule = Some((self.hub.name.clone(), slot.hub.clone(), seq, ttl));
+                    let idle_count = map.values().filter(|s| s.leases == 0).count();
+                    if idle_count > MAX_IDLE_HUBS {
+                        if let Some(victim_name) = map.iter()
+                            .filter(|(k, s)| s.leases == 0 && k.as_str() != self.hub.name.as_str())
+                            .min_by_key(|(_, s)| s.idle_seq)
+                            .map(|(k, _)| k.clone())
+                            && let Some(victim) = map.remove(&victim_name)
+                        {
+                            to_stop.push(victim.hub);
+                        }
+                    }
+                }
+            }
         }
-        if self.guest { self.hub.guests.fetch_sub(1, Ordering::AcqRel); }
-        *n -= 1;
-        if *n == 0 {
-            let (h, _) = map.remove(&self.hub.name).expect("presente acima");
-            drop(map);
-            // Último aparelho saiu: fecha a vigia e o leitor.
+        for h in to_stop {
             h.stop();
+        }
+        if let Some((name, hub, seq, ttl)) = schedule {
+            let hubs = self.hubs.downgrade();
+            tokio::spawn(async move {
+                tokio::time::sleep(ttl).await;
+                let Some(hubs) = hubs.upgrade() else { return };
+                let expired = {
+                    let mut map = hubs.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if map.get(&name).is_some_and(|slot| {
+                        slot.leases == 0 && slot.idle_seq == seq && Arc::ptr_eq(&slot.hub, &hub)
+                    }) {
+                        map.remove(&name).map(|slot| slot.hub)
+                    } else {
+                        None
+                    }
+                };
+                if let Some(h) = expired {
+                    h.stop();
+                }
+            });
         }
     }
 }
@@ -1497,6 +1581,7 @@ pub(crate) fn test_ctx() -> SideCtx {
         queue_dir: None,
         problem_hold: std::time::Duration::ZERO,
         shown_problems: Arc::default(),
+        hub_idle_ttl: std::time::Duration::ZERO,
         diag: crate::diag::DiagClient::new(),
     }
 }
@@ -2785,5 +2870,93 @@ mod tests {
         assert!(!replay(&lease.hub).contains("queued-x"));
         queue_frame(&mut rx, "queued-a1", "queued_delivered").await;
         assert!(replay(&lease.hub).contains("queued-a1"), "a geração nova relê a fila");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn warm_idle_hub_reuses_within_ttl_and_stops_on_expiry_or_forget_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let (spawn, count) = fake_monitors(IDLE_PANE);
+        let ctx = SideCtx {
+            monitors: Some(spawn),
+            hub_idle_ttl: Duration::from_secs(30),
+            ..test_ctx()
+        };
+        let binding = Binding {
+            provider: Provider::Claude,
+            jsonl: dir.path().join("warm.jsonl"),
+            key: "k1".into(),
+            headless: false,
+            life: None,
+        };
+        let lease1 = ctx.hubs.acquire("warm", binding.clone(), &ctx);
+        let hub1 = lease1.hub.clone();
+        assert!(ctx.hubs.app_present());
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        drop(lease1);
+        // Ocioso: não conta como aparelho presente, mas o hub continua aquecido até o TTL.
+        assert!(!ctx.hubs.app_present());
+        assert!(hub1.monitor.lock().unwrap().is_some());
+
+        let lease2 = ctx.hubs.acquire("warm", binding.clone(), &ctx);
+        assert!(Arc::ptr_eq(&hub1, &lease2.hub), "reaproveita o mesmo hub quente");
+        assert_eq!(count.load(Ordering::SeqCst), 1, "não recria o Monitor");
+        drop(lease2);
+
+        // `forget_pages` (encerramento da sessão) derruba o hub ocioso na hora.
+        ctx.hubs.forget_pages("warm");
+        assert!(hub1.monitor.lock().unwrap().is_none(), "forget_pages para o hub ocioso");
+
+        // E se ninguém voltar, o TTL expira e para o hub sozinho.
+        let lease3 = ctx.hubs.acquire("warm", binding, &ctx);
+        let hub3 = lease3.hub.clone();
+        drop(lease3);
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(31)).await;
+        tokio::task::yield_now().await;
+        assert!(hub3.monitor.lock().unwrap().is_none(), "expira e para após hub_idle_ttl");
+    }
+
+    #[tokio::test]
+    async fn side_ctx_info_skips_ensure_other_for_headless_located_sessions() {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = calls.clone();
+        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
+        let mut options = crate::runtime::other_terminal::OtherOptions::new(
+            crate::terminal_control::TerminalPool::new(),
+            crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(crate::interactions::InteractionStore::default()),
+        );
+        options.tick = Duration::from_secs(60);
+        registry.bind_other(
+            options,
+            crate::runtime::other_terminal::OtherDiscovery {
+                find: Arc::new(move |_| {
+                    calls_ref.fetch_add(1, Ordering::SeqCst);
+                    Box::pin(async { None })
+                }),
+                names: Arc::new(|| Box::pin(async { Ok(Vec::new()) })),
+            },
+        ).unwrap();
+        let runtime = Arc::new(std::sync::OnceLock::new());
+        let _ = runtime.set(registry);
+        let info = InternalInfo {
+            provider: "antigravity".into(),
+            jsonl: Some(PathBuf::from("/tmp/agy/transcript_full.jsonl")),
+            session_key: "conv-1".into(),
+            history: serde_json::json!({}),
+            headless: true,
+            lifecycle_id: Some("life-1".into()),
+            cwd: None,
+        };
+        let ctx = SideCtx {
+            locate: Arc::new(crate::locate::Fixed(Some(info.clone()))),
+            runtime,
+            ..test_ctx()
+        };
+        let got = ctx.info("agy-headless").await.unwrap().expect("info");
+        assert_eq!(got.session_key, "conv-1");
+        assert!(got.headless);
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "headless não dispara ensure_other");
     }
 }
