@@ -230,8 +230,12 @@ fn file_response(path: &Path, headers: &HeaderMap, missing: bool) -> io::Result<
     let size = bytes.len() as u64;
     // Range usa a representação original; o gzip conserva o validador próprio já publicado.
     if missing || !headers.contains_key(header::RANGE) { bytes = maybe_gzip(headers,response.headers_mut(),bytes); }
-    let gz = if response.headers().contains_key(header::CONTENT_ENCODING) { "-gz" } else { "" };
-    let etag = format!("\"{:x}-{:x}{gz}\"",modified.as_nanos(),size);
+    let encoded = match response.headers().get(header::CONTENT_ENCODING).and_then(|v|v.to_str().ok()) {
+        Some("gzip") => "-gz",
+        Some(_) => "-zst",
+        None => "",
+    };
+    let etag = format!("\"{:x}-{:x}{encoded}\"",modified.as_nanos(),size);
     response.headers_mut().insert(header::ETAG,etag.parse().unwrap());
     response.headers_mut().insert(header::LAST_MODIFIED,last.parse().unwrap());
     response.headers_mut().insert(header::ACCEPT_RANGES,HeaderValue::from_static("bytes"));
@@ -485,5 +489,29 @@ mod tests {
 
         assert_eq!(dist_dir_in(home.path(), Some(&running)), Some(ui.join(RUNNING)));
         assert_eq!(dist_dir_in(home.path(), None), Some(ui.join(ON_DISK)), "fora de pacote vale o current");
+    }
+
+    /// Bytes diferentes pedem validador forte diferente: o ETag do gzip não pode dar 304 a quem pediu zstd.
+    #[test]
+    fn zstd_and_gzip_get_distinct_etags_that_do_not_validate_each_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.js");
+        std::fs::write(&path, "x".repeat(4096)).unwrap();
+        let request = |encoding: &str, if_none_match: Option<&str>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_str(encoding).unwrap());
+            if let Some(tag) = if_none_match { headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(tag).unwrap()); }
+            file_response(&path, &headers, false).unwrap()
+        };
+        let etag = |response: &Response| response.headers()[header::ETAG].to_str().unwrap().to_owned();
+        let gzip = request("gzip", None);
+        let zstd = request("zstd", None);
+
+        assert_eq!(gzip.headers()[header::CONTENT_ENCODING], "gzip");
+        assert_eq!(zstd.headers()[header::CONTENT_ENCODING], "zstd");
+        assert!(etag(&gzip).ends_with("-gz\""), "o validador gzip já publicado continua o mesmo");
+        assert_ne!(etag(&gzip), etag(&zstd));
+        assert_eq!(request("zstd", Some(&etag(&gzip))).status(), StatusCode::OK);
+        assert_eq!(request("zstd", Some(&etag(&zstd))).status(), StatusCode::NOT_MODIFIED);
     }
 }

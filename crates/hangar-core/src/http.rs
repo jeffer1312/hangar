@@ -115,7 +115,6 @@ fn pick_encoding(req: &HeaderMap) -> Option<ContentEncoding> {
     }
 }
 
-/// Indica se o cliente aceita resposta comprimida (`zstd` ou `gzip`).
 pub fn accepts_compressed(req: &HeaderMap) -> bool {
     pick_encoding(req).is_some()
 }
