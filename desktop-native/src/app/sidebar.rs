@@ -1104,6 +1104,7 @@ impl Hangar {
             self.sidebar.press_seq += 1;
             return;
         }
+        self.maybe_prefetch_hover(&target);
         self.sidebar.hover = Some(target);
         // Só as linhas da lista leem `hover`: basta a área dela.
         self.redraw(panes::Area::Nav, cx);

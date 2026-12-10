@@ -241,7 +241,8 @@ fn hook_scan(path: &std::path::Path, cached: Option<HookScan>, to: u64) -> std::
         return Ok(scan);
     }
     file.seek(SeekFrom::Start(scan.to))?;
-    let mut rd = std::io::BufReader::new(file);
+    let cap = (to - scan.to).clamp(8 * 1024, 256 * 1024) as usize;
+    let mut rd = std::io::BufReader::with_capacity(cap, file);
     let mut seen: std::collections::HashSet<String> = scan.lines.iter().map(|line| line.name.clone()).collect();
     let (mut at, mut raw) = (scan.to, Vec::new());
     while at < to {

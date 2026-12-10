@@ -1115,6 +1115,10 @@ impl Hub {
     /// Assina o canal e lê o ponto do leitor sob a trava dele (que é quem envia): nenhuma linha
     /// cai entre a cauda e o ao vivo. Troca de ligação no meio = tenta de novo.
     pub async fn attach(&self, resume: Option<String>) -> Option<Attach> {
+        self.attach_with_backfill(resume, tail::BACKFILL_LINES).await
+    }
+
+    pub async fn attach_with_backfill(&self, resume: Option<String>, backfill_lines: usize) -> Option<Attach> {
         loop {
             let b = self.bound.lock().unwrap().clone()?;
             let guard = b.tail.state.clone().lock_owned().await;
@@ -1143,7 +1147,8 @@ impl Hub {
                 }
             };
             let transfer = transfer_context(&self.ctx, &self.name, &binding);
-            let tail::Backfill { mut frames, resumed_at, failed: backfill_failed } = tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, tokio::time::sleep, transfer).await;
+            let tail::Backfill { mut frames, resumed_at, failed: backfill_failed } =
+                tail::backfill_guarded_with_transfer(binding.jsonl, binding.key, binding.provider, resume, cut, backfill_lines, tokio::time::sleep, transfer).await;
             if self.bound.lock().unwrap().as_ref().map(|current| current.generation) != Some(b.generation) {
                 continue;
             }

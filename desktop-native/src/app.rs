@@ -11,6 +11,7 @@ use gpui_kit::component::notification::Notification;
 use serde_json::{Value, json};
 
 mod activity;
+mod session_cache;
 mod session_tabs;
 mod manual_order;
 mod row_pieces;
@@ -263,8 +264,8 @@ const COLUMN: f32 = 780.;
 /// Abrir a sessão pede só a cauda que enche a tela: o backend lê o transcript de trás para a frente, e a janela
 /// inteira (`HISTORY_PAGE`) custa muito mais em transcript grande. Ela vem logo depois, por baixo.
 const FIRST_PAGE: usize = 60;
-/// Stream que nunca assenta não segura a conversa além disto.
-const HISTORY_HOLD_MAX: Duration = Duration::from_millis(400);
+/// Stream que nunca assenta não segura a conversa além disto (reserva para servidor sem `caught_up`).
+const HISTORY_HOLD_MAX: Duration = Duration::from_millis(120);
 const HISTORY_PAGE: usize = 400;
 
 /// Conexão, máquina e nome da sessão aberta (`session_owner`).
@@ -669,6 +670,8 @@ enum Payload {
     Mermaid(mermaid::Job, api::MermaidReply),
     // O visto do tour lido do servidor e já juntado lá; `None` = servidor sem a rota.
     TourProgress(Result<Option<crate::tour::state::Seen>, Failure>),
+    // Pré-busca da primeira página no hover: fica pronta para a próxima abertura fria sem redesenhar.
+    PrefetchHistory(session_cache::SessionCacheKey, usize, Result<api::History, Failure>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -926,6 +929,10 @@ pub struct Hangar {
     history_limit: usize,
     has_older: bool,
     etag: Option<String>,
+    /// Último cursor `id:` recebido no SSE da conversa aberta, para retomar sem backfill completo ao voltar do cache.
+    sse_cursor: Option<String>,
+    /// Cache LRU em memória das conversas recentes e pré-busca no hover.
+    session_cache: session_cache::SessionCache,
     error: Option<String>,
     list_error: Option<String>,
     /// Quando a lista do servidor selecionado deixou de responder: a página Status mostra "há N min".
@@ -1601,7 +1608,7 @@ impl Hangar {
             address, token, unsaved_connection: None, connection_focus, root_focus, composer, composer_placeholder: String::new(), _input_subscription: input_subscription, _keyboard_subscription: keyboard_subscription,
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
             history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, held_history: None, pending_chat: Vec::new(),
-            history_limit: 400, has_older: false, etag: None, error: None, list_error: None, list_down_since: None,
+            history_limit: 400, has_older: false, etag: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), ext_floats: HashMap::new(), ext_float_ui: Default::default(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), visual: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
@@ -2026,6 +2033,9 @@ impl Hangar {
         self.cancel_preview_drop();
         self.clear_visible_preview();
         self.rich.clear();
+        self.cites = CiteCheck::default();
+        self.sse_cursor = None;
+        self.session_cache.clear();
         // Resposta de imagem da conexão anterior é descartada no filtro; sem limpar, a prévia ficava em "Carregando".
         for image in self.media.clear() { cx.drop_image(image, Some(window)); }
         for image in self.full_images.borrow_mut().clear() { cx.drop_image(image, Some(window)); }
@@ -2075,7 +2085,12 @@ impl Hangar {
 
     /// A mesma sessão de novo (Tentar de novo), na máquina em que ela já estava.
     fn reselect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(session) = self.selected.clone() { self.open_session(self.open_api.clone(), session, window, cx); }
+        if let Some(cache_key) = self.current_cache_key() { self.session_cache.evict(&cache_key); }
+        if let Some(session) = self.selected.clone() {
+            // Descarta a cópia atual em memória para não re-entrar no cache logo antes de recarregar.
+            self.history_installed = false;
+            self.open_session(self.open_api.clone(), session, window, cx);
+        }
     }
 
     /// Sessão de qualquer máquina da lista, sem trocar o servidor ativo. Sem a conexão da máquina, avisa o motivo e devolve
@@ -2106,6 +2121,8 @@ impl Hangar {
         }
         self.keep_draft(cx);
         self.keep_expanded();
+        // Guarda a conversa que sai da tela no cache LRU antes de trocar `open_api`/`selected`.
+        self.stash_current_session(window, cx);
         self.open_api = open_api;
         // Avisos, atalhos globais e contas passam a ser os da máquina desta conversa.
         if !same_server { self.load_notification_preferences(); }
@@ -2117,44 +2134,25 @@ impl Hangar {
         self.window_tray.session_paused = false;
         if let Some(t) = self.session_task.take() { t.abort(); }
         if let Some(t) = self.history_task.take() { t.abort(); }
-        self.chat = Chat::default();
         self.system_notifications.reset_stream();
         self.turn_seen = None;
-        self.stats = None;
         self.reset_details();
         self.cancel_preview_drop();
         self.clear_visible_preview();
-        self.chat.state.state = session.state.clone();
-        self.chat.state.question = session.question.clone();
-        // O app responde: o formulário que a lista trouxe já abre o passo a passo (`/answer`), antes do stream.
-        if let Some(ask) = list_form(&session) { self.chat.update_ask(Some(ask)); }
         self.error = None;
         let opens_chat = session.readable() || session.waiting_for_first_input();
-        self.loading = opens_chat;
-        self.chat_open_started(opens_chat);
-        self.history_started = false;
-        self.history_installed = false;
         self.replace_on_history = false;
         self.replace_retry = 0;
-        (self.stream_caught_up, self.held_history) = (false, None);
         self.pending_chat.clear();
         self.chat_online = false;
-        self.history_limit = FIRST_PAGE;
-        self.etag = None;
-        self.has_older = false;
-        self.rich.clear();
         self.pages.clear(cx);
         // A busca era da conversa anterior.
         self.find.reset();
-        row_patch::reset_rows(&mut self.row_ids, &mut self.arrived, &mut self.tree_folds);
-        self.row_signatures.clear();
-        self.row_assets.clear();
-        self.prepared.clear();
-        self.tree_parts.clear();
+        self.arrived.clear();
+        self.tree_folds.clear();
         self.part_arrived.clear();
-        self.list_state.reset(0);
-        self.follow_reset();
         let key = self.session_server().and_then(|server| SessionKey::for_open_chat(&server, &session));
+        let cache_key = self.session_server().and_then(|server| session_cache::SessionCacheKey::of(&server, &session));
         // Libera miniaturas e imagens em tela cheia das sessões anteriores, mantendo a sessão atual fluida.
         self.prune_session_media(key.as_ref(), window, cx);
         let draft = key.as_ref().and_then(|key| self.drafts.get(key).cloned()).unwrap_or_default();
@@ -2164,17 +2162,9 @@ impl Hangar {
         self.composer.update(cx, |input, cx| input.set_value(draft, window, cx));
         self.confirm = None;
         self.terminal_suggestion.clear();
-        self.plugin_band = Value::Null;
-        self.plugin_tasks.clear();
-        self.plugin_context_cards.clear();
         self.plugin_expanded = None;
         self.plugin_pane_trees.clear();
         self.footer_dock_hash = 0;
-        self.plugin_panes.clear();
-        self.plugin_shown = None;
-        self.plugin_columns = None;
-        self.plugin_source = None;
-        self.plugin_caps.clear();
         self.plugin_local_tab = None;
         self.plugin_external_tab = None;
         self.plugin_tabs_seen = None;
@@ -2204,7 +2194,70 @@ impl Hangar {
             self.load_session_accounts(cx);
         }
         self.refresh_shortcut_terms(&session.name);
-        if opens_chat {
+
+        let cached = if opens_chat { cache_key.as_ref().and_then(|k| self.session_cache.take(k)) } else { None };
+        let prefetched = if opens_chat && cached.is_none() {
+            cache_key.as_ref().and_then(|k| self.session_cache.take_prefetch(k))
+        } else {
+            None
+        };
+
+        if let Some(cached) = cached {
+            let now_appearance = session_cache::AppearanceStamp::current();
+            let viewport_width = f32::from(window.viewport_size().width);
+            let needs_resync = cached.appearance.needs_resync(&now_appearance);
+            let needs_remeasure = cached.appearance.needs_remeasure(&now_appearance)
+                || (cached.viewport_width - viewport_width).abs() > 1.0;
+            self.chat = cached.chat;
+            self.chat.clear_transient();
+            self.chat.state.state = session.state.clone();
+            self.chat.state.question = session.question.clone();
+            if let Some(ask) = list_form(&session) { self.chat.update_ask(Some(ask)); }
+            self.conversation = cached.conversation;
+            self.row_ids = cached.row_ids;
+            self.row_signatures = cached.row_signatures;
+            self.row_assets = cached.row_assets;
+            self.prepared = cached.prepared;
+            self.cites = cached.cites;
+            self.tree_parts = cached.tree_parts;
+            self.tables = cached.tables;
+            self.orq_days = cached.orq_days;
+            self.last_message = cached.last_message;
+            self.rich = cached.rich;
+            self.list_state = cached.list_state;
+            self.follow = cached.follow;
+            self.etag = cached.etag;
+            self.history_limit = cached.history_limit;
+            self.has_older = cached.has_older;
+            self.sse_cursor = cached.sse_cursor;
+            self.stats = cached.stats;
+            self.plugin_band = cached.plugin_band;
+            self.plugin_tasks = cached.plugin_tasks;
+            self.plugin_context_cards = cached.plugin_context_cards;
+            self.plugin_panes = cached.plugin_panes;
+            self.plugin_shown = cached.plugin_shown;
+            self.plugin_columns = cached.plugin_columns;
+            self.plugin_source = cached.plugin_source;
+            self.plugin_caps = cached.plugin_caps;
+            self.loading = false;
+            self.history_started = true;
+            self.history_installed = true;
+            (self.stream_caught_up, self.held_history) = (true, None);
+            if needs_resync {
+                if cached.appearance.theme_id != now_appearance.theme_id {
+                    self.rich.clear();
+                }
+                self.chat.invalidate();
+                self.sync_rows(cx);
+                if needs_remeasure { self.list_state.remeasure(); }
+            } else {
+                // `clear_transient()` pode ter removido bolhas `pending_confirmed` ou mudado linhas sintéticas da cauda.
+                self.sync_tail_rows(cx);
+                if needs_remeasure { self.list_state.remeasure(); }
+            }
+            self.follow_settle_restored();
+            api::open_trace(|| format!("cache hit rows={} limit={} rich={}", self.row_ids.len(), self.history_limit, self.rich.len()));
+            self.chat_open_started(true, true);
             if self.window_tray.hidden {
                 self.window_tray.session_paused = true;
             } else {
@@ -2212,13 +2265,113 @@ impl Hangar {
                     let tx = self.tx.clone();
                     let connection = self.connection;
                     let selection = self.selection;
-                    self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
+                    let cursor = self.sse_cursor.clone();
+                    self.session_task = Some(self.runtime.spawn(forward_stream_from(api, Some(session.name.clone()), cursor, connection, Some(selection), tx)));
                 }
-                // Junto com o stream, não depois dele: esperar o stream conectar somava uma ida e volta à abertura.
-                self.load_history(cx);
+                // Revalida com ETag em segundo plano sem esconder a conversa nem mostrar esqueleto.
+                self.load_history_silent(cx);
+                self.ensure_commands(false, cx);
+                self.discover_plan();
+                self.restart_subagent_count(cx);
+            }
+        } else {
+            self.chat = Chat::default();
+            self.stats = None;
+            self.chat.state.state = session.state.clone();
+            self.chat.state.question = session.question.clone();
+            // O app responde: o formulário que a lista trouxe já abre o passo a passo (`/answer`), antes do stream.
+            if let Some(ask) = list_form(&session) { self.chat.update_ask(Some(ask)); }
+            self.history_limit = FIRST_PAGE;
+            self.etag = None;
+            self.sse_cursor = None;
+            self.has_older = false;
+            self.rich.clear();
+            row_patch::reset_rows(&mut self.row_ids, &mut self.arrived, &mut self.tree_folds);
+            self.row_signatures.clear();
+            self.row_assets.clear();
+            self.prepared.clear();
+            self.cites = CiteCheck::default();
+            self.tree_parts.clear();
+            self.tables.clear();
+            self.orq_days.clear();
+            self.last_message = None;
+            self.list_state.reset(0);
+            self.follow_reset();
+            self.plugin_band = Value::Null;
+            self.plugin_tasks.clear();
+            self.plugin_context_cards.clear();
+            self.plugin_panes.clear();
+            self.plugin_shown = None;
+            self.plugin_columns = None;
+            self.plugin_source = None;
+            self.plugin_caps.clear();
+            self.conversation = Default::default();
+
+            if let Some(prefetched) = prefetched
+                && let Some(events) = prefetched.history.events
+            {
+                self.etag = prefetched.history.etag;
+                self.history_limit = prefetched.limit;
+                self.has_older = prefetched.limit > 0 && events.len() >= prefetched.limit;
+                if let Some(key) = self.selected_key()
+                    && let Some(arrived) = self.delivery.confirm_history(&key, &events)
+                {
+                    self.uncertain_arrived(&key, arrived, window, cx);
+                }
+                self.seed_input_history(&events, !self.has_older);
+                self.chat.merge_history(events);
+                self.loading = false;
+                self.history_started = true;
+                self.history_installed = true;
+                (self.stream_caught_up, self.held_history) = (true, None);
+                self.sync_rows(cx);
+                api::open_trace(|| format!("prefetch hit rows={} limit={}", self.row_ids.len(), self.history_limit));
+                self.chat_open_started(true, true);
+                if self.window_tray.hidden {
+                    self.window_tray.session_paused = true;
+                } else {
+                    if let Some(api) = self.session_api() {
+                        let tx = self.tx.clone();
+                        let connection = self.connection;
+                        let selection = self.selection;
+                        self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name.clone()), connection, Some(selection), tx)));
+                    }
+                    self.ensure_commands(false, cx);
+                    self.discover_plan();
+                    self.restart_subagent_count(cx);
+                    self.request_name_and_description(true);
+                    if self.history_limit < HISTORY_PAGE && self.has_older {
+                        self.history_limit = HISTORY_PAGE;
+                        self.etag = None;
+                        self.load_history_silent(cx);
+                        self.has_older = false;
+                    } else {
+                        // Mesmo com < FIRST_PAGE eventos, revalida com ETag para fechar eventual lacuna de >16 eventos no TTL do prefetch.
+                        self.load_history_silent(cx);
+                    }
+                }
+            } else {
+                self.loading = opens_chat;
+                self.chat_open_started(opens_chat, false);
+                self.history_started = false;
+                self.history_installed = false;
+                (self.stream_caught_up, self.held_history) = (false, None);
+                if opens_chat {
+                    if self.window_tray.hidden {
+                        self.window_tray.session_paused = true;
+                    } else {
+                        if let Some(api) = self.session_api() {
+                            let tx = self.tx.clone();
+                            let connection = self.connection;
+                            let selection = self.selection;
+                            self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
+                        }
+                        // Junto com o stream, não depois dele: esperar o stream conectar somava uma ida e volta à abertura.
+                        self.load_history(cx);
+                    }
+                }
             }
         }
-        self.conversation = Default::default();
         self.sync_activity(cx);
         self.load_run_state();
         self.load_project_shortcuts();
@@ -2273,6 +2426,8 @@ impl Hangar {
         self.close_terminal(false, window, cx);
         self.keep_draft(cx);
         self.keep_expanded();
+        self.stash_current_session(window, cx);
+        self.sse_cursor = None;
         self.selection += 1;
         self.media_panel.release();
         self.window_tray.session_paused = false;
@@ -2291,6 +2446,7 @@ impl Hangar {
         self.clear_visible_preview();
         // Sem sessão aberta, nada da conversa anterior fica de pé: textos preparados, páginas, mídias e o Chromium delas.
         self.rich.clear();
+        self.cites = CiteCheck::default();
         self.pages.clear(cx);
         self.prune_session_media(None, window, cx);
         self.sync_rows(cx);
@@ -2321,11 +2477,20 @@ impl Hangar {
     }
 
     fn load_history(&mut self, cx: &mut Context<Self>) {
+        self.load_history_inner(true, cx);
+    }
+
+    /// Revalidação em segundo plano (conversa restaurada do cache ou expansão de `FIRST_PAGE`): não acende `loading`.
+    fn load_history_silent(&mut self, cx: &mut Context<Self>) {
+        self.load_history_inner(false, cx);
+    }
+
+    fn load_history_inner(&mut self, show_loading: bool, cx: &mut Context<Self>) {
         let (Some(api), Some(session)) = (self.session_api(), self.selected.as_ref()) else { return; };
         if self.history_task.as_ref().is_some_and(|task| !task.is_finished()) { return; }
         self.history_started = true;
-        self.loading = true;
-        api::open_trace(|| format!("history request limit={}", self.history_limit));
+        if show_loading { self.loading = true; }
+        api::open_trace(|| format!("history request limit={} silent={}", self.history_limit, !show_loading));
         let name = session.name.clone();
         let (connection, selection, revision, limit) = (self.connection, self.selection, self.revision, self.history_limit);
         let etag = self.etag.clone();
@@ -2335,7 +2500,7 @@ impl Hangar {
             let result = api.history(&name, limit, etag.as_deref()).await;
             let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::History(revision, limit, result) }).await;
         }));
-        cx.notify();
+        if show_loading { cx.notify(); }
     }
 
     /// Instala o histórico que esperava o stream assentar; sem nada guardado, não faz nada. Depois do prazo ou da queda
@@ -2376,6 +2541,14 @@ impl Hangar {
             Payload::VoiceModels(seq, result) => { self.receive_organizer_models(seq, result, window, cx); return; }
             // A junção só soma: a resposta de um servidor que já saiu também vale.
             Payload::TourProgress(result) => { self.receive_tour_progress(envelope.connection, result, cx); return; }
+            Payload::PrefetchHistory(key, limit, result) => {
+                if envelope.connection != self.connection { return; }
+                match result {
+                    Ok(history) => self.session_cache.store_prefetch(key, limit, history),
+                    Err(_) => self.session_cache.clear_prefetch_flight(&key),
+                }
+                return;
+            }
             Payload::Files(key, owner, generation, files) => { self.receive_files(key, owner, generation, files, cx); cx.notify(); return; }
             Payload::UploadStep(key, id, result) => { let key = self.delivery.current(key); self.receive_upload(key, id, result); cx.notify(); return; }
             Payload::UploadsDone(key, draft, field, refs, steer, known, group) => {
@@ -2957,79 +3130,94 @@ impl Hangar {
                 visible = false;
             }
             Payload::History(revision, limit, result) if revision == self.revision && limit == self.history_limit => {
-                rows = true;
-                notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE);
+                let was_installed = self.history_installed;
                 self.history_task = None;
                 self.loading = false;
                 api::open_trace(|| "history on ui thread".into());
                 match result {
                     Ok(history) => {
                         self.etag = history.etag;
-                        let mut replaced = false;
-                        if let Some(events) = history.events {
-                            self.has_older = limit > 0 && events.len() >= limit;
-                            if let Some(key) = self.selected_key() && let Some(arrived) = self.delivery.confirm_history(&key, &events) {
-                                self.uncertain_arrived(&key, arrived, window, cx);
+                        // 304 Not Modified em conversa já restaurada do cache: nada mudou, zero retrabalho de UI.
+                        if history.events.is_none() && was_installed && !self.replace_on_history && self.pending_chat.is_empty() {
+                            if self.chat_online { self.error = None; }
+                            if limit < HISTORY_PAGE && self.has_older {
+                                self.history_limit = HISTORY_PAGE;
+                                self.etag = None;
+                                self.load_history_silent(cx);
+                                self.has_older = false;
                             }
-                            // Troca de harness em curso ainda pode devolver lista vazia por um instante: mantém o que está na tela.
-                            let mid_handoff = self.replace_on_history && events.is_empty()
-                                && self.selected.as_ref().is_some_and(in_active_handoff);
-                            if !mid_handoff { self.seed_input_history(&events, !self.has_older); }
-                            if self.replace_on_history {
-                                if mid_handoff {
-                                    self.history_started = false;
-                                    self.schedule_replace_retry(window, cx);
-                                } else {
-                                    self.replace_on_history = false;
-                                    self.replace_retry = 0;
-                                    replaced = true;
-                                    let cleared = events.is_empty();
-                                    self.chat.replace_history(events);
-                                    if cleared {
-                                        self.rich.clear();
-                                        self.pages.clear(cx);
-                                        self.follow_reset();
-                                    }
+                            visible = false;
+                        } else {
+                            rows = true;
+                            notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE);
+                            let mut replaced = false;
+                            if let Some(events) = history.events {
+                                self.has_older = limit > 0 && events.len() >= limit;
+                                if let Some(key) = self.selected_key() && let Some(arrived) = self.delivery.confirm_history(&key, &events) {
+                                    self.uncertain_arrived(&key, arrived, window, cx);
                                 }
-                            } else {
-                                self.chat.merge_history(events);
+                                // Troca de harness em curso ainda pode devolver lista vazia por um instante: mantém o que está na tela.
+                                let mid_handoff = self.replace_on_history && events.is_empty()
+                                    && self.selected.as_ref().is_some_and(in_active_handoff);
+                                if !mid_handoff { self.seed_input_history(&events, !self.has_older); }
+                                if self.replace_on_history {
+                                    if mid_handoff {
+                                        self.history_started = false;
+                                        self.schedule_replace_retry(window, cx);
+                                    } else {
+                                        self.replace_on_history = false;
+                                        self.replace_retry = 0;
+                                        replaced = true;
+                                        let cleared = events.is_empty();
+                                        self.chat.replace_history(events);
+                                        if cleared {
+                                            self.rich.clear();
+                                            self.pages.clear(cx);
+                                            self.follow_reset();
+                                        }
+                                    }
+                                } else {
+                                    self.chat.merge_history(events);
+                                }
+                                api::open_trace(|| "history merged".into());
+                                if self.chat.preview.text.is_empty() {
+                                    self.cancel_preview_drop();
+                                    self.clear_visible_preview();
+                                }
                             }
-                            api::open_trace(|| "history merged".into());
-                            if self.chat.preview.text.is_empty() {
-                                self.cancel_preview_drop();
-                                self.clear_visible_preview();
+                            let first = !self.history_installed;
+                            // A janela inteira que veio por baixo da primeira página.
+                            keep_end = !first && limit == HISTORY_PAGE;
+                            self.history_installed = true;
+                            // Reconstrói a projeção após troca de histórico antes de drenar `pending_chat`, para que
+                            // `sync_tail_rows` nunca leia índices antigos sobre a nova lista de eventos.
+                            if replaced { self.sync_rows(cx); }
+                            if !self.replace_on_history {
+                                for (update, received_at) in std::mem::take(&mut self.pending_chat) {
+                                    self.apply_chat_update(update, received_at, window, cx);
+                                }
                             }
-                        }
-                        let first = !self.history_installed;
-                        // A janela inteira que veio por baixo da primeira página.
-                        keep_end = !first && limit == HISTORY_PAGE;
-                        self.history_installed = true;
-                        // Reconstrói a projeção após troca de histórico antes de drenar `pending_chat`, para que
-                        // `sync_tail_rows` nunca leia índices antigos sobre a nova lista de eventos.
-                        if replaced { self.sync_rows(cx); }
-                        if !self.replace_on_history {
-                            for (update, received_at) in std::mem::take(&mut self.pending_chat) {
-                                self.apply_chat_update(update, received_at, window, cx);
+                            api::open_trace(|| "pending applied".into());
+                            // Stream que caiu enquanto a página vinha: o aviso dele fica.
+                            if self.chat_online { self.error = None; }
+                            self.ensure_commands(false, cx);
+                            self.discover_plan();
+                            // A primeira conta de subagentes espera a conversa chegar, como o `aoAquecer` do web.
+                            if first || replaced { self.restart_subagent_count(cx); }
+                            if first || replaced { self.request_name_and_description(first); }
+                            // Primeira página cheia: a janela inteira vem por baixo, sem aviso de carregando e sem o
+                            // "Carregar anteriores" de uma janela que já está crescendo.
+                            if first && limit < HISTORY_PAGE && self.has_older {
+                                self.history_limit = HISTORY_PAGE;
+                                self.etag = None;
+                                self.load_history_silent(cx);
+                                self.has_older = false;
                             }
-                        }
-                        api::open_trace(|| "pending applied".into());
-                        // Stream que caiu enquanto a página vinha: o aviso dele fica.
-                        if self.chat_online { self.error = None; }
-                        self.ensure_commands(false, cx);
-                        self.discover_plan();
-                        // A primeira conta de subagentes espera a conversa chegar, como o `aoAquecer` do web.
-                        if first || replaced { self.restart_subagent_count(cx); }
-                        if first || replaced { self.request_name_and_description(first); }
-                        // Primeira página cheia: a janela inteira vem por baixo, sem aviso de carregando e sem o
-                        // "Carregar anteriores" de uma janela que já está crescendo.
-                        if first && limit < HISTORY_PAGE && self.has_older {
-                            self.history_limit = HISTORY_PAGE;
-                            self.etag = None;
-                            self.load_history(cx);
-                            (self.loading, self.has_older) = (false, false);
                         }
                     }
                     Err(error) => {
+                        rows = true;
+                        notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE);
                         // O histórico inteiro (busca) falhou: volta à janela normal, e a busca e o "Carregar anteriores"
                         // podem pedir de novo em vez de ficarem presos ao que já veio.
                         if limit == 0 {
@@ -3215,7 +3403,7 @@ impl Hangar {
                 | Payload::UploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
                 | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
-                | Payload::Mermaid(..) | Payload::TourProgress(..) => unreachable!(),
+                | Payload::Mermaid(..) | Payload::TourProgress(..) | Payload::PrefetchHistory(..) => unreachable!(),
         }
         // A queda vale para o ícone com as configurações fechadas: a lista é quem a mostra primeiro.
         if !is_chat && !self.window_tray.hidden && self.status_down_sync() {
@@ -3552,6 +3740,11 @@ impl Hangar {
         self.stream_caught_up = has_rows;
         self.chat_online = false;
         self.etag = None;
+        self.sse_cursor = None;
+        if let Some(server) = self.session_server() {
+            if let Some(old) = &old { self.session_cache.evict_session(&server, &old.name); }
+            self.session_cache.evict_session(&server, &session.name);
+        }
         if has_rows { self.history_limit = self.history_limit.max(HISTORY_PAGE); }
         self.selected = Some(session.clone());
         self.sync_artifacts_owner(cx);
@@ -3624,6 +3817,8 @@ impl Hangar {
                         self.rebind_open_session(new, window, cx);
                     } else {
                         let moved = self.follow_transcript(&old, &new, cx);
+                        if let Some(cache_key) = self.current_cache_key() { self.session_cache.evict(&cache_key); }
+                        self.history_installed = false;
                         self.open_session(self.open_api.clone(), new, window, cx);
                         if let Some(from) = moved { self.drafts.remove(&from); }
                     }
@@ -3770,16 +3965,27 @@ impl Hangar {
                     self.error = Some(tr("invalid_response"));
                     return (false, Changed::Screen);
                 };
-                // O aviso do Jev diz "na fila": com a fila vazia a mensagem já saiu e ele ficaria mentindo.
-                if panel.entries.is_empty() && let Some(key) = self.selected_key()
-                    && self.action_feedback.get(&key).is_some_and(|(text, _)| *text == tr("queue_jev_refused") || *text == tr("queue_jev_queued")) {
-                    self.action_feedback.remove(&key);
-                }
+                let feedback_removed = panel.entries.is_empty() && self.selected_key().is_some_and(|key| {
+                    let remove = self.action_feedback.get(&key).is_some_and(|(text, _)| *text == tr("queue_jev_refused") || *text == tr("queue_jev_queued"));
+                    if remove { self.action_feedback.remove(&key); }
+                    remove
+                });
+                let before_panel = self.chat.queue_panel().into_owned();
+                let before_ver = self.chat.version();
                 self.chat.set_queue_panel(Some(panel));
                 for id in crate::queue_panel::removed(&data) { self.chat.retire(&id); }
-                self.queue_panel_changed(window, cx);
-                // O painel "Na fila" mora na faixa de baixo, que é uma cópia guardada: sem isto só aparecia no próximo envio.
-                self.redraw(panes::Area::Bottom, cx);
+                let panel_changed = self.chat.queue_panel().as_ref() != &before_panel;
+                let events_changed = self.chat.version() != before_ver;
+                if panel_changed {
+                    self.queue_panel_changed(window, cx);
+                }
+                if panel_changed || feedback_removed {
+                    // O painel "Na fila" e o aviso do Jev moram na faixa de baixo, que é uma cópia guardada.
+                    self.redraw(panes::Area::Bottom, cx);
+                }
+                if !panel_changed && !events_changed {
+                    return (true, if feedback_removed { Changed::Bottom } else { Changed::Nothing });
+                }
                 return (true, Changed::Rows);
             }
             "plugin_toast" => {
@@ -3788,7 +3994,8 @@ impl Hangar {
             }
             "stats" => {
                 return match serde_json::from_value::<Option<Stats>>(data) {
-                    // Só o rodapé do compositor lê as estatísticas.
+                    // Só o rodapé do compositor lê as estatísticas; valor igual não redesenha.
+                    Ok(stats) if self.stats == stats => (true, Changed::Nothing),
                     Ok(stats) => { self.stats = stats; (true, Changed::Bottom) }
                     Err(_) => { self.error = Some(tr("invalid_response")); (false, Changed::Screen) }
                 };
@@ -3814,6 +4021,15 @@ impl Hangar {
             Ok(update) => update,
             Err(_) => { self.error = Some(tr("invalid_response")); return (false, Changed::Screen); }
         };
+        if !self.in_tab_preview
+            && event == "message"
+            && !id.is_empty()
+            && matches!(&update, ChatUpdate::Message(msg) if !msg.queued() && !msg.id.starts_with("local-"))
+            && api::sse::cursor_position(id).is_some()
+            && self.sse_cursor.as_deref().is_none_or(|cur| api::sse::advances(cur, id))
+        {
+            self.sse_cursor = Some(id.to_owned());
+        }
         if (!self.history_installed || self.replace_on_history) && !matches!(update, ChatUpdate::Reset) {
             self.hold_chat_update(update);
             return (true, Changed::Nothing);
@@ -3823,7 +4039,7 @@ impl Hangar {
             return (true,Changed::Rows);
         }
         // Estado não mexe nos eventos: redesenha (chip, "em execução") sem refazer a conversa.
-        let changed = match &update {
+        let mut changed = match &update {
             // O mesmo estado repetido não redesenha: a conversa guardada sairia do cache à toa.
             ChatUpdate::State(state) if *state == self.chat.state && self.chat.ask.is_none() => Changed::Nothing,
             ChatUpdate::State(_) => Changed::Screen,
@@ -3831,7 +4047,12 @@ impl Hangar {
             ChatUpdate::Preview(_) | ChatUpdate::Thinking(_) | ChatUpdate::LiveTool(_) => Changed::Tail,
             _ => Changed::Rows,
         };
+        let track_version = matches!(update, ChatUpdate::Message(_) | ChatUpdate::NoticeUpdate(_));
+        let version_before = track_version.then(|| self.chat.version());
         self.apply_chat_update(update, Instant::now(), window, cx);
+        if let Some(before) = version_before && self.chat.version() == before {
+            changed = Changed::Nothing;
+        }
         (true, changed)
     }
 
@@ -4066,6 +4287,8 @@ impl Hangar {
                 self.history_started = false;
                 self.history_installed = had_rows;
                 self.etag = None;
+                self.sse_cursor = None;
+                if let Some(cache_key) = self.current_cache_key() { self.session_cache.evict(&cache_key); }
                 self.load_history(cx);
                 if had_rows { self.loading = false; }
             }
@@ -5816,7 +6039,7 @@ impl Hangar {
         cx.spawn(async move |this, cx| {
             let Ok((owner, dead, failed, error)) = job.await else { return };
             let _ = this.update(cx, |this, cx| {
-                if this.cites.owner.as_ref() != Some(&owner) { return; }
+                if this.selected_key().as_ref() != Some(&owner) || this.cites.owner.as_ref() != Some(&owner) { return; }
                 // Falhou: sai do conferido e entra no próximo `sync_rows`. O chip fica clicável até lá.
                 if let Some(error) = error {
                     eprintln!("conferir {} arquivos citados falhou: {}", failed.len(), Self::fetch_failure(&error));
@@ -5850,6 +6073,17 @@ impl Hangar {
             let Item::Event(i) = item else { self.tables.remove(&item.id(events)); continue };
             let event = &events[*i];
             if event.kind != "assistant_msg" || event.is_error == Some(true) { self.tables.remove(&event.id); continue; }
+            // Reutiliza o markdown já preparado em `self.prepared`; sem `|` é impossível existir tabela GFM.
+            if let Some(Prepared::Message { markdown, .. }) = self.prepared.get(&event.id) {
+                if !markdown.contains('|') {
+                    self.tables.remove(&event.id);
+                    continue;
+                }
+                if self.tables.get(&event.id).is_some_and(|(seen, _)| seen == markdown) { continue; }
+                let tables = crate::tables::read(markdown, decimal).into();
+                self.tables.insert(event.id.clone(), (markdown.clone(), tables));
+                continue;
+            }
             let source = safe_markdown(&composer::citation_markdown_with(&display_body(event), &|p| self.cites.dead.contains(p)));
             if self.tables.get(&event.id).is_some_and(|(seen, _)| seen == &source) { continue; }
             let tables = crate::tables::read(&source, decimal).into();
@@ -5914,7 +6148,12 @@ impl Hangar {
     /// O parse que termina já redesenha quem mostra o texto (o estado é lido no desenho); aqui só a
     /// altura da linha `owner` é refeita, sem um segundo quadro para a janela inteira.
     fn observe_text(&self, view: &Entity<TextViewState>, owner: String, cx: &mut Context<Self>) -> Subscription {
+        let session_key = self.selected_key();
         cx.observe(view, move |this, _, cx| {
+            if this.selected_key() != session_key {
+                this.session_cache.remeasure_row(session_key.as_ref(), &owner);
+                return;
+            }
             api::open_trace(|| format!("markdown parsed {owner}"));
             if let Some(i) = this.row_ids.iter().position(|id| id == &owner) { this.follow_content_changed(cx); this.list_state.remeasure_items(i..i+1); }
         })
@@ -10185,13 +10424,21 @@ fn image_markdown(rest: &str) -> Option<(String, usize)> {
 }
 
 async fn forward_stream(api: Api, name: Option<String>, connection: u64, selection: Option<u64>, target: async_channel::Sender<Envelope>) {
-    forward_stream_to(api,name,connection,selection,target,Payload::Stream).await;
+    forward_stream_to_from(api, name, None, connection, selection, target, Payload::Stream).await;
 }
 
-async fn forward_stream_to(api: Api,name: Option<String>,connection: u64,selection: Option<u64>,target: async_channel::Sender<Envelope>,payload: impl Fn(Update)->Payload+Send+Sync) {
+async fn forward_stream_from(api: Api, name: Option<String>, initial_cursor: Option<String>, connection: u64, selection: Option<u64>, target: async_channel::Sender<Envelope>) {
+    forward_stream_to_from(api, name, initial_cursor, connection, selection, target, Payload::Stream).await;
+}
+
+async fn forward_stream_to(api: Api, name: Option<String>, connection: u64, selection: Option<u64>, target: async_channel::Sender<Envelope>, payload: impl Fn(Update) -> Payload + Send + Sync) {
+    forward_stream_to_from(api, name, None, connection, selection, target, payload).await;
+}
+
+async fn forward_stream_to_from(api: Api, name: Option<String>, initial_cursor: Option<String>, connection: u64, selection: Option<u64>, target: async_channel::Sender<Envelope>, payload: impl Fn(Update) -> Payload + Send + Sync) {
     let (tx, rx) = async_channel::bounded(128);
     let producer = async {
-        api::sse::run(api, name, tx.clone()).await;
+        api::sse::run_from(api, name, initial_cursor, tx.clone()).await;
         tx.close();
     };
     let consumer = async {
