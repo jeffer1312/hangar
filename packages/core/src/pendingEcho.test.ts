@@ -24,4 +24,11 @@ describe('pendingEchoDelivered', () => {
     expect(pendingEchoDelivered(msgs('T14 linhas\n001 a'))('T14 linhas\n001')).toBe(false);
     expect(pendingEchoDelivered(msgs('msg1\nmsg2'))('outra')).toBe(false);
   });
+
+  test('casa prefixo /plan e espaços equivalentes do Antigravity sem colapsar comandos slash', () => {
+    expect(pendingEchoDelivered(msgs('/plan revisar a entrega'))('revisar a entrega')).toBe(true);
+    expect(pendingEchoDelivered(msgs('revisar   a\tentrega'))('revisar a entrega')).toBe(true);
+    expect(pendingEchoDelivered(msgs('/plan revisar\n  a entrega'))('revisar a entrega')).toBe(true);
+    expect(pendingEchoDelivered(msgs('/cmd a b'))('/cmd a\nb')).toBe(false);
+  });
 });

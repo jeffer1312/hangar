@@ -36,13 +36,20 @@ export function attachmentCaption(text: string): string {
   return (i >= 0 ? text.slice(0, tail + i) : text).trim();
 }
 
-function normalizeWhitespace(text: string): string {
+export function normalizeWhitespace(text: string): string {
   return text.trim().split(/\s+/).join(' ');
 }
 
-function especificidadeOnce(at: string, bt: string): number {
-  if (at === bt) return EXATO;
+export function stripPlanPrefix(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('/plan ')) return null;
+  const rest = trimmed.slice('/plan '.length).trim();
+  return rest || null;
+}
+
+function matchSpecificity(at: string, bt: string): number {
   if (!at || !bt) return -1;
+  if (at === bt) return EXATO;
   if (at.split('\n').some((ln) => ln.trim() === bt)) return EXATO;
   if (normalizeWhitespace(at) === normalizeWhitespace(bt)) return EXATO;
   // Msg com imagem: eco/fila carrega "📎 imagem: `path`", o transcript grava so a legenda ->
@@ -55,13 +62,11 @@ function especificidadeOnce(at: string, bt: string): number {
 
 export function especificidade(real: string, fila: string): number {
   const at = real.trim(), bt = fila.trim();
-  const base = especificidadeOnce(at, bt);
+  const base = matchSpecificity(at, bt);
   if (base === EXATO) return base;
   // O `agy` no modo plano grava a mensagem como `/plan <texto>`.
-  if (at.startsWith('/plan ')) {
-    const stripped = at.slice('/plan '.length).trim();
-    if (stripped) return Math.max(base, especificidadeOnce(stripped, bt));
-  }
+  const stripped = stripPlanPrefix(at);
+  if (stripped) return Math.max(base, matchSpecificity(stripped, bt));
   return base;
 }
 

@@ -2647,7 +2647,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             let now = tokio::time::Instant::now();
                             advance_confirm_next(&mut confirm_until, &mut confirm_next, &mut confirm_seen, now);
                             if confirm_until.is_none() && pending_confirmation {
-                                confirm_recheck = Some(now + CONFIRM_RETRY);
+                                let fallback = now + CONFIRM_RETRY;
+                                confirm_recheck = Some(confirm_recheck.map_or(fallback, |existing| existing.min(fallback)));
                             }
                         }
                         if !confirming && std::mem::take(&mut confirm_again) {

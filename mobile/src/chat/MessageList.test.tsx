@@ -564,6 +564,16 @@ it('renderItem mantém identidade no tique da sessão e reage a provider/headles
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
 });
 
+it('stateEvent.headless sobrescreve session.headless ao vivo e oculta native_delivering', () => {
+  const base = props([event({ queued_delivered: true })], { session: { ...session, headless: false } });
+  const { container, root } = mount(createElement(MessageList, base));
+  expect(container.textContent).toContain('native_delivering');
+
+  act(() => root.render(createElement(MessageList, { ...base, stateEvent: { session: 's', state: 'working', headless: true } })));
+  expect(container.textContent).not.toContain('native_delivering');
+  expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
+});
+
 describe('QueuedBubble: mandada "Na conversa"', () => {
   const sendNow = (container: HTMLElement) => container.querySelector<HTMLButtonElement>(`[aria-label="${m.queued_conversation_send_now_message({ text: 'mensagem' })}"]`);
 

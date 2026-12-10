@@ -13,7 +13,7 @@ export function waitsInQueue(e: ChatEvent, provider?: string | null, headless = 
   // Codex e Claude sem terminal: a fila é do processo, entregue não conta mais como espera.
   const filaDoProcesso = provider === 'codex' || headless;
   return e.kind === 'user_msg' && e.id.startsWith('queued-') && !e.desistiu && !e.queued_consumed
-    && !inConversation(e) && (!filaDoProcesso || !e.queued_delivered);
+    && !e.queued_confirmed && !inConversation(e) && (!filaDoProcesso || !e.queued_delivered);
 }
 
 /** "Na conversa" só depois de escrita; antes (limite, escrita incerta, adiada) ela espera como a da Fila, no painel. */

@@ -3512,9 +3512,11 @@ impl Hangar {
                             let mut replaced = false;
                             let mut merge_result = crate::chat::MergeResult::Unchanged;
                             let mut retry_expanded = false;
-                            let had_delivery_badge = self.selected_key().is_some_and(|key| {
-                                self.delivery.outcome(&key).is_some() || self.delivery.has_awaiting_echo(&key)
-                            });
+                            let delivery_before = self.selected_key().map(|key| (
+                                self.delivery.footer_outcome(&key).cloned(),
+                                self.delivery.outcome(&key).cloned(),
+                                self.delivery.awaiting_echo_count(&key),
+                            ));
                             if let Some(events) = history.events {
                                 if !tail_revalidate {
                                     self.has_older = limit > 0 && events.len() >= limit;
@@ -3597,10 +3599,12 @@ impl Hangar {
                                     self.load_history_kind(HistoryKind::Revalidate, cx);
                                 }
                                 let cleared_error = had_error && self.error.is_none();
-                                let delivery_changed = had_delivery_badge
-                                    != self.selected_key().is_some_and(|key| {
-                                        self.delivery.outcome(&key).is_some() || self.delivery.has_awaiting_echo(&key)
-                                    });
+                                let delivery_changed = delivery_before
+                                    != self.selected_key().map(|key| (
+                                        self.delivery.footer_outcome(&key).cloned(),
+                                        self.delivery.outcome(&key).cloned(),
+                                        self.delivery.awaiting_echo_count(&key),
+                                    ));
                                 let media_wake = (kind == HistoryKind::Manual && limit == 0)
                                     || (self.history_settled() && self.media_waiting_history());
                                 let conv_changed = live_changed
@@ -11535,7 +11539,7 @@ impl Hangar {
         let delivery_note = selected_key.as_ref().and_then(|key| {
             // "Enviando…" é da linha de trabalhando, sob a conversa.
             if self.delivery.pending(key) { return None; }
-            self.delivery.outcome(key).and_then(|outcome| delivery_outcome_note(outcome, headless))
+            self.delivery.footer_outcome(key).and_then(|outcome| delivery_outcome_note(outcome, headless))
         });
         let stop_note = selected_key.as_ref().and_then(|key| self.stop_feedback.get(key)).cloned();
         // O que saiu do campo e o backend ainda não respondeu (ou respondeu antes do primeiro SSE) fica à vista até virar mensagem da conversa.

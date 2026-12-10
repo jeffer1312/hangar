@@ -157,4 +157,15 @@ describe('eco que passa pela fila', () => {
     const solid = { ...p('oi'), solid: true, entry: 'queued-2' };
     expect(settleQueued([solid], [], ['queued-2'])).toEqual([]);
   });
+
+  test('casa /plan <texto> e espaços equivalentes do Antigravity sem confundir comandos slash', () => {
+    expect(sameMessage('revisar o plano', '/plan revisar o plano')).toBe(true);
+    expect(sameMessage('revisar o plano', 'revisar   o\tplano')).toBe(true);
+    expect(sameMessage('revisar o plano', '/plan revisar\n  o plano')).toBe(true);
+    expect(sameMessage('/cmd a\nb', '/cmd a b')).toBe(false);
+
+    const list = [p('revisar o plano', 'p-plan')];
+    expect(reconcilePending(list, incoming('/plan revisar o plano', 'agy:1'))).toEqual([]);
+    expect(reconcilePending(list, incoming('revisar   o\tplano', 'agy:2'))).toEqual([]);
+  });
 });
