@@ -943,6 +943,8 @@ pub struct Hangar {
     replace_on_history: bool,
     replace_retry: u8,
     stream_caught_up: bool,
+    /// O stream contou como assentado pelo prazo `HISTORY_HOLD_MAX`, não pelo `CaughtUp`: o hub pode ainda não ter assinado.
+    hold_expired: bool,
     /// Retido até o stream assentar, para o estado, o mod e a fila não empurrarem a conversa depois.
     held_history: Option<Envelope>,
     pending_chat: Vec<(ChatUpdate, Instant)>,
@@ -1631,7 +1633,7 @@ impl Hangar {
             chat: Chat::default(), list_task: None, session_task: None, history_task: None,
             address, token, unsaved_connection: None, connection_focus, root_focus, composer, composer_placeholder: String::new(), _input_subscription: input_subscription, _keyboard_subscription: keyboard_subscription,
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
-            history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, held_history: None, pending_chat: Vec::new(),
+            history_installed: false, replace_on_history: false, replace_retry: 0, stream_caught_up: false, hold_expired: false, held_history: None, pending_chat: Vec::new(),
             history_limit: 400, has_older: false, history_fallback: None, revalidate_after_online: false, etag: None, sse_cursor: None, session_cache: session_cache::SessionCache::default(), error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
@@ -2528,7 +2530,7 @@ impl Hangar {
         if self.history_task.as_ref().is_some_and(|task| !task.is_finished()) { return; }
         let show_loading = matches!(kind, HistoryKind::Initial | HistoryKind::Manual);
         self.history_started = true;
-        if self.chat_online && self.stream_caught_up { self.revalidate_after_online = false; }
+        if self.stream_replayed() { self.revalidate_after_online = false; }
         if show_loading { self.loading = true; }
         api::open_trace(|| format!("history request limit={} silent={}", self.history_limit, !show_loading));
         let name = session.name.clone();
@@ -2543,8 +2545,9 @@ impl Hangar {
         if show_loading { cx.notify(); }
     }
 
-    /// Instala o histórico que esperava o stream assentar; sem nada guardado, não faz nada. Depois do prazo ou da queda
-    /// a espera acabou: o stream conta como assentado, senão a mesma guarda reteria o histórico de novo.
+    /// Instala o histórico que esperava o stream assentar; sem nada guardado, não faz nada. Na abertura sem conversa na
+    /// tela, depois do prazo ou da queda a espera acabou: o stream conta como assentado, senão a mesma guarda reteria o
+    /// histórico de novo.
     fn arm_history_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (selection, revision) = (self.selection, self.revision);
         cx.spawn_in(window, async move |this, cx| {
@@ -2552,10 +2555,15 @@ impl Hangar {
             // Com a conversa já na tela, a página sem sobreposição espera o replay (`CaughtUp` ou queda): soltá-la antes
             // instalaria os eventos novos à frente dos que o replay ainda vai entregar.
             let _ = this.update_in(cx, |this, window, cx| if this.selection == selection && this.revision == revision && !this.history_installed {
+                this.hold_expired = true;
                 this.release_held_history(window, cx)
             });
         }).detach();
     }
+
+    /// O replay do SSE terminou de verdade (`CaughtUp`), com o stream no ar: uma leitura de `/history` agora sobrepõe o
+    /// que o hub entregou.
+    fn stream_replayed(&self) -> bool { self.chat_online && self.stream_caught_up && !self.hold_expired }
 
     fn release_held_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stream_caught_up = true;
@@ -2954,6 +2962,7 @@ impl Hangar {
                 if is_chat {
                     api::open_trace(|| "sse caught up".into());
                     self.stream_caught_up = true;
+                    self.hold_expired = false;
                     self.release_held_history(window, cx);
                     if self.revalidate_after_online
                         && self.history_installed
@@ -3209,7 +3218,7 @@ impl Hangar {
                                 self.etag = None;
                                 self.load_history_kind(HistoryKind::Expand, cx);
                                 self.has_older = false;
-                            } else if self.revalidate_after_online && self.chat_online && self.stream_caught_up {
+                            } else if self.revalidate_after_online && self.stream_replayed() {
                                 self.revalidate_after_online = false;
                                 self.load_history_kind(HistoryKind::Revalidate, cx);
                             }
@@ -3288,7 +3297,7 @@ impl Hangar {
                                 self.etag = None;
                                 self.load_history_kind(HistoryKind::Expand, cx);
                                 self.has_older = false;
-                            } else if self.revalidate_after_online && self.chat_online && self.stream_caught_up {
+                            } else if self.revalidate_after_online && self.stream_replayed() {
                                 // Página curta lida antes do `Online` do SSE: revalida com ETag após a assinatura para fechar qualquer lacuna.
                                 self.revalidate_after_online = false;
                                 self.load_history_kind(HistoryKind::Revalidate, cx);
@@ -3335,7 +3344,11 @@ impl Hangar {
                             crate::log_line(&format!("history em segundo plano (limit={limit}) falhou: {}", Self::failure(&error)));
                             if let Some(api) = self.session_api() {
                                 let _runtime = self.runtime.enter();
-                                let code = error.status.map_or_else(|| error.detail.clone(), |status| status.to_string());
+                                let code = match error.status {
+                                    Some(status) => status.to_string(),
+                                    None if error.detail == "invalid_response" => "json_invalido".into(),
+                                    None => "conexao".into(),
+                                };
                                 crate::api::diary::screen_line(&api, serde_json::json!({"evento": "chat.sincronia_falhou", "nivel": "erro",
                                     "tela": "chat", "codigo": code}));
                             }
