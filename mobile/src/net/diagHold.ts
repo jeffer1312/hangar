@@ -34,13 +34,14 @@ export function holdDiagUploads(ms: number = DIAG_HOLD_GRACE_MS): void {
   holdTimer = setTimeout(scheduleFlush, Math.max(0, holdUntil - Date.now()));
 }
 
-/** Encerra a janela de graça imediatamente (ex.: saída para segundo plano antes da suspensão). */
+/** Encerra a janela de graça imediatamente e drena pendências (ex.: saída para segundo plano). */
 export function releaseDiagHold(): void {
   if (holdTimer !== undefined) {
     clearTimeout(holdTimer);
     holdTimer = undefined;
   }
   holdUntil = 0;
+  flushListener?.();
 }
 
 export function isDiagUploadHeld(): boolean {

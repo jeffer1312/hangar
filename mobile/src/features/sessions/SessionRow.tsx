@@ -1,4 +1,4 @@
-import { memo, useMemo, type ReactNode } from 'react';
+import { memo, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -457,21 +457,33 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   };
   // Mantém o wrapper raiz estável no Android quando o chamador suporta menu de contexto:
   // trocar <Pressable> por <MenuView> quando `acoesMenu.length` passa de 0 para >0 desmontava a subárvore da linha.
+  // Enquanto o popup está aberto no Android, congela `actions` para evitar que encolher `mActions`
+  // em tempo real cause `IndexOutOfBoundsException` no listener nativo do `PopupMenu` ao tocar um item.
   const hasMenuHandlers = Boolean(
     onRenomear || onMove || onGit || onWorktree || onWorkReview || onScheduled
     || onMachineMove || onPair || onAutoContinue || onHidden || onExcluir,
   );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const frozenMenuActions = useRef(acoesMenu);
+  if (!menuOpen) frozenMenuActions.current = acoesMenu;
+  const displayedMenuActions = menuOpen ? frozenMenuActions.current : acoesMenu;
   const comMenu = (linha: ReactNode) =>
     !hasMenuHandlers || Platform.OS === 'ios' ? linha : (
       <MenuView
         shouldOpenOnLongPress
-        actions={acoesMenu}
-        onPressAction={({ nativeEvent }: NativeActionEvent) => acao(nativeEvent.event)}
+        actions={displayedMenuActions}
+        onPressAction={({ nativeEvent }: NativeActionEvent) => {
+          setMenuOpen(false);
+          acao(nativeEvent.event);
+        }}
         onOpenMenu={() => {
           if (acoesMenu.length === 0) return;
+          frozenMenuActions.current = acoesMenu;
+          setMenuOpen(true);
           reportTourAction('menu');
           vibrarAoAbrir?.();
         }}
+        onCloseMenu={() => setMenuOpen(false)}
       >
         {linha}
       </MenuView>

@@ -16,9 +16,11 @@ vi.mock('../../stores/rowLayout', async () => {
 
 // O menu expõe os ids das ações: são o único caminho visível pro Git, Renomear e Excluir.
 vi.mock('@react-native-menu/menu', () => ({
-  MenuView: ({ children, actions, onPressAction }: { children: ReactNode; actions: { id: string; title: string }[];
-    onPressAction: (e: { nativeEvent: { event: string } }) => void }) =>
+  MenuView: ({ children, actions, onPressAction, onOpenMenu, onCloseMenu }: { children: ReactNode; actions: { id: string; title: string }[];
+    onPressAction: (e: { nativeEvent: { event: string } }) => void; onOpenMenu?: () => void; onCloseMenu?: () => void }) =>
     createElement('div', { 'data-menu': actions.map((a) => a.id).join(' ') }, children,
+      onOpenMenu ? createElement('span', { 'data-menu-open': true, onClick: onOpenMenu }) : null,
+      onCloseMenu ? createElement('span', { 'data-menu-close': true, onClick: onCloseMenu }) : null,
       ...actions.map((a) => createElement('button', { key: a.id, 'data-action': a.id,
         onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }, a.title))),
 }));
@@ -473,6 +475,41 @@ describe('SessionRow', () => {
       expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('git');
       expect(buttonAfter).toBe(buttonBefore);
     } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('congela as ações do MenuView enquanto o popup está aberto e sincroniza ao fechar', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onWorkReview = vi.fn();
+    useVisualStore.setState({
+      entries: { [visualKey(base.serverId, base.name)]: { listing: { enabled: true, pairs: [{ id: 'p1', label: 'home', before: null, after: null, updated_at: 1 }] } } as never },
+    });
+    try {
+      await act(async () => root.render(createElement(SessionRow, {
+        session: base, mostrarServidor: true, onPress: vi.fn(), onWorkReview,
+      })));
+      const buttonBefore = container.querySelector('button');
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
+
+      // Abre o popup e remove a ação (chegou um badge de work_reviews) com o menu aberto.
+      await act(async () => { container.querySelector<HTMLElement>('[data-menu-open]')!.click(); });
+      await act(async () => {
+        setWorkReviewSummaries(base.serverId, { [base.name]: { state: 'done', badge: { text: 'OK', tone: 'ok' } } as never });
+      });
+      // Ação permanece congelada enquanto o popup está aberto, sem desmontar a linha.
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
+      expect(container.querySelector('button')).toBe(buttonBefore);
+
+      // Tocar na ação agora obsoleta não dispara onWorkReview e fecha/sincroniza o menu para vazio.
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
+      expect(onWorkReview).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('');
+      expect(container.querySelector('button')).toBe(buttonBefore);
+    } finally {
+      clearWorkReviewSummaries();
+      useVisualStore.setState({ entries: {} });
       act(() => root.unmount());
     }
   });

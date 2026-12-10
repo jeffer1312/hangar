@@ -249,6 +249,40 @@ it('segura envios de diagnóstico e telemetria durante a janela de graça e libe
   expect(fetchMock).not.toHaveBeenCalled();
   await vi.advanceTimersByTimeAsync(1);
   expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/diag'))).toBe(true);
+
+  // Retenção iniciada enquanto GET /api/telemetry está em voo bloqueia o POST automático até o fim da janela.
+  vi.setSystemTime(new Date('2026-12-11T10:00:00Z'));
+  let resolveConsent!: (response: Response) => void;
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).endsWith('/api/telemetry') && init?.method !== 'POST') {
+      return new Promise((resolve) => { resolveConsent = resolve; });
+    }
+    if (String(url).endsWith('/api/telemetry')) {
+      return new Response(JSON.stringify({ snapshot_period: accepted.snapshot_period }));
+    }
+    return new Response(JSON.stringify({ gravadas: JSON.parse(init!.body as string).eventos.length }));
+  });
+  await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+  expect(resolveConsent).toBeDefined();
+  fresh.holdDiagUploads();
+  resolveConsent(new Response(JSON.stringify(accepted)));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/api/telemetry') && init?.method === 'POST')).toHaveLength(0);
+
+  // Entrar em segundo plano durante a retenção libera a janela e drena o POST pendente + diário antes da suspensão.
+  fetchMock.mockClear();
+  fetchMock.mockImplementation(async (url, init) => {
+    if (String(url).endsWith('/api/telemetry')) {
+      return new Response(JSON.stringify(init?.method === 'POST' ? { snapshot_period: accepted.snapshot_period } : accepted));
+    }
+    return new Response(JSON.stringify({ gravadas: JSON.parse(init!.body as string).eventos.length }));
+  });
+  appStateListener?.('background');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fresh.isDiagUploadHeld()).toBe(false);
+  expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/api/telemetry') && init?.method === 'POST')).toHaveLength(1);
+  expect(fetchMock.mock.calls.filter(([url, init]) => String(url).endsWith('/api/diag') && init?.method === 'POST')).toHaveLength(1);
   fresh._resetDiagHoldForTests();
   void holdDiagUploads;
   void isDiagUploadHeld;

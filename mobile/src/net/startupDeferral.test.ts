@@ -29,6 +29,7 @@ describe('startupDeferral', () => {
     expect(hasFirstSessionsSettled([bucket('a', true, null)], 'a')).toBe(true);
     expect(hasFirstSessionsSettled([bucket('a', false, 'offline')], 'a')).toBe(true);
     expect(hasFirstSessionsSettled([bucket('b', true, null)], 'a')).toBe(true);
+    expect(hasFirstSessionsSettled([bucket('a', false, null), bucket('b', true, null)], 'a')).toBe(true);
   });
 
   it('aguarda a primeira lista viva e a folga pós-pintura antes de disparar o trabalho adiado', () => {

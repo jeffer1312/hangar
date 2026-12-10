@@ -16,7 +16,7 @@ export function hasFirstSessionsSettled(
   if (!byServer?.length) return false;
   if (activeId) {
     const active = byServer.find((bucket) => bucket.server.id === activeId);
-    if (active) return active.loaded || active.error !== null;
+    if (active && (active.loaded || active.error !== null)) return true;
   }
   return byServer.some((bucket) => bucket.loaded);
 }

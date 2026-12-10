@@ -182,6 +182,11 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
     const current = () => inFlight.get(key) === flight && sameServer(server, snapshotTarget());
     try {
       const state = saved ?? await getTelemetry(server);
+      // Uma retenção iniciada enquanto o GET de consentimento estava em voo segura o POST automático.
+      if (!saved && isDiagUploadHeld()) {
+        pendingSettings = true;
+        return;
+      }
       const period = state?.snapshot_period;
       const covers = state?.consent_scope === SETTINGS_CONSENT_SCOPE || state?.consent_scope === TELEMETRY_CONSENT_SCOPE;
       if (!current() || !period || !covers || state.disabled_by) return;
@@ -263,10 +268,9 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
       return;
     }
     if (enteredBackground) {
-      // Ao ir para segundo plano, libera qualquer espera e tenta descarregar o diário antes da suspensão.
+      // Ao ir para segundo plano, libera a espera e drena diário/telemetria/replay pendentes antes da suspensão.
+      pendingSend = true;
       releaseDiagHold();
-      pendingSend = false;
-      void transporte.enviar();
     }
   });
 }
