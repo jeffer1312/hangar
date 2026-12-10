@@ -126,7 +126,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Pelo conteúdo, não só pela medida: espremidos pela caixa de mensagem, os mods podem medir 0 e a lista pularia.
   const modsVisible = useMods(s => s.visible);
   const modsShown = chat.use(s => modsVisible && !!s.pluginUi && (s.pluginUi.panes.length > 0 || !isEmptyBand(s.pluginUi.above)));
-  const overlayH = modsH > 0 || modsShown ? 0 : dockH;
   const existe = useServers((s) => s.servers.some((x) => x.id === serverId));
   const ready = useServers((s) => s.ready);
   const retido = useRef(false); // só quem reteve solta; zera nos dois caminhos
@@ -466,6 +465,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const recarregavel = !soLeitura && (currentSession?.provider === 'claude' || (currentSession?.provider === 'codex' && semTerminal));
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
   const dead = stateEvent?.state === 'dead';
+  const modsCanMount = !servidorSumiu && !codexPreThread && !dead && fetchedSession !== null;
+  const overlayH = modsH > 0 || modsShown && modsCanMount ? 0 : dockH;
   useEffect(() => {
     if (servidorSumiu) return;
     return useLiveVoice.getState().registerChat({ serverId, name,
@@ -765,7 +766,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         {!servidorSumiu ? <SessionIntegrationRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionOutboxRequests serverId={serverId} name={name} /> : null}
         <View testID="mods-dock" style={styles.modsDock} onLayout={(e) => setModsH(e.nativeEvent.layout.height)}>
-          {!servidorSumiu && !codexPreThread && !dead && fetchedSession !== null
+          {modsCanMount
             ? <PluginUi key={rota} serverId={serverId} name={name} readOnly={soLeitura} /> : null}
         </View>
         {!servidorSumiu && !codexPreThread && fetchedSession !== null
