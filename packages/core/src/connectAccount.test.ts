@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail, confirmEmail, confirmPasswordReset, deviceStatus,
+import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail, confirmEmail, confirmPasswordReset, deleteAccount, deviceStatus,
   endAccountSessions, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn,
   signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
 import { installCode } from './installCode';
@@ -112,6 +112,13 @@ describe('conta do Connect', () => {
     expect(calls.map((call) => `${call.method} ${call.url.pathname} ${call.auth}`)).toEqual([
       'DELETE /v1/sessions Bearer account-token', 'POST /v1/accounts/password Bearer account-token']);
     expect(calls[1].body).toEqual({ old_password: 'senha-velha', new_password: 'senha-nova' });
+  });
+
+  it('exclui a conta mandando a senha, que o serviço confere', async () => {
+    const calls = network(() => new Response(null, { status: 204 }));
+    await deleteAccount(session, 'senha-da-conta');
+    expect(calls.map((call) => `${call.method} ${call.url.pathname} ${call.auth}`)).toEqual(['DELETE /v1/accounts Bearer account-token']);
+    expect(calls[0].body).toEqual({ password: 'senha-da-conta' });
   });
 
   it('troca a senha com a credencial do aparelho, que o serviço mantém liberado', async () => {

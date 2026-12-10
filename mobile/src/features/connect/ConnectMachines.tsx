@@ -396,6 +396,7 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
   const emailError = useConnect((s) => s.emailError);
   const emailSupported = useConnect((s) => s.emailSupported);
   const [changing, setChanging] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const action = useMachineAction();
   const endSessions = () => confirm(m.connect_end_sessions(), m.connect_end_sessions_body(), m.connect_end_sessions(),
     () => { void action.run(() => useConnect.getState().endSessions(), () => {}); }, true);
@@ -413,12 +414,41 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
       <MachineRow title={m.connect_password_title()} disabled={action.busy} onPress={() => setChanging(true)} />
       <MachineRow title={m.connect_sign_out()} action disabled={action.busy} onPress={() => { void action.run(() => useConnect.getState().signOut(), () => {}); }} />
       <MachineRow title={m.connect_end_sessions()} danger action disabled={action.busy} onPress={endSessions} />
+      <MachineRow title={m.connect_delete_account()} danger action disabled={action.busy} onPress={() => setDeleting(true)} />
     </MachineGroup>
     <MachineHelp>{m.connect_sign_out_help()}</MachineHelp>
     <Notice text={emailError} error />
     <Notice text={action.error} error />
     {changing ? <PasswordSheet onClose={() => setChanging(false)} /> : null}
+    {deleting ? <DeleteAccountSheet onClose={() => setDeleting(false)} /> : null}
   </>;
+}
+
+function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
+  const name = useConnect((s) => s.account?.name ?? '');
+  const [password, setPassword] = useState('');
+  const action = useMachineAction();
+  const ready = !action.busy && !!password;
+  const submit = () => {
+    if (!ready) return;
+    // Deu certo, a conta some e a tela volta para a entrada: a folha fecha junto.
+    void action.run(async () => {
+      try { await useConnect.getState().deleteAccount(password); }
+      catch (error) { haptic.error(); throw error; }
+      haptic.success();
+    }, () => {});
+  };
+  return <MachineSheet title={m.connect_delete_account()} onClose={onClose}>
+    <View style={machineStyles.content}>
+      <InfoNotice text={m.connect_delete_account_body({ name })} />
+      <Field label={m.connect_delete_account_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry
+        textContentType="password" autoComplete="current-password" returnKeyType="go" onSubmitEditing={submit} />
+      <Notice text={action.error} error />
+      <View style={machineStyles.actions}>
+        <Pill danger label={action.busy ? m.mobile_machines_busy() : m.connect_delete_account_confirm()} disabled={!ready} onPress={submit} />
+      </View>
+    </View>
+  </MachineSheet>;
 }
 
 function EmailSheet({ onClose, onConfirmed }: { onClose: () => void; onConfirmed: () => void }) {

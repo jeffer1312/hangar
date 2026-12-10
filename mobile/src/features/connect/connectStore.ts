@@ -3,7 +3,7 @@ import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail as changeAccountEmail, confirmEmail as confirmAccountEmail,
-  confirmPasswordReset, CONNECT_SERVICE_URL, deviceStatus, endAccountSessions, installCode, listAccountDevices, listMachines, lookupName,
+  confirmPasswordReset, CONNECT_SERVICE_URL, deleteAccount as deleteServiceAccount, deviceStatus, endAccountSessions, installCode, listAccountDevices, listMachines, lookupName,
   intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn, signInAnywhere as signInByName, signUp,
   upgradeToDevice } from '@hangar/core';
 import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail, AccountSession, ConnectMachine, Server } from '@hangar/core';
@@ -65,6 +65,8 @@ export interface ConnectState {
   signOut(): Promise<void>;
   endSessions(): Promise<void>;
   changePassword(oldPassword: string, newPassword: string): Promise<void>;
+  /** Exclui a conta no serviço com a senha dela e sai da conta neste aparelho. */
+  deleteAccount(password: string): Promise<void>;
   refreshMachines(): Promise<void>;
   enter(machine: ConnectMachine): Promise<Server | null>;
   /** Pede entrada nas máquinas online ainda fora deste aparelho (só nas de `ids`, quando vem) e devolve as que entraram. */
@@ -559,6 +561,13 @@ export const useConnect = create<ConnectState>((set, get) => {
       if (!account) throw new Error(m.connect_session_ended());
       try { await changeAccountPassword(account, oldPassword, newPassword); }
       catch (error) { throw new Error(failure(error, 'password')); }
+    },
+    async deleteAccount(password) {
+      const { account } = get();
+      if (!account) throw new Error(m.connect_session_ended());
+      try { await deleteServiceAccount(account, password); }
+      catch (error) { throw new Error(failure(error, 'password')); }
+      await dropAccount(m.connect_account_deleted());
     },
     async refreshMachines() {
       const { account } = get();

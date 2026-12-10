@@ -286,6 +286,11 @@ export async function changeAccountPassword(session: AccountSession, oldPassword
     auth(session));
 }
 
+/** Exclui a conta no serviço; a senha prova que é o dono. */
+export async function deleteAccount(session: AccountSession, password: string): Promise<void> {
+  await request(session.serviceUrl, '/v1/accounts', { method: 'DELETE', body: JSON.stringify({ password }), headers: auth(session) });
+}
+
 // Sem gerador seguro falha: com `Math.random` o serviço, que tem o hash, conseguiria achar o segredo.
 function newSecret(): string {
   if (globalThis.crypto?.getRandomValues) {

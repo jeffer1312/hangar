@@ -49,6 +49,9 @@ let emailState: { email: string | null; pending: string | null } | null = { emai
 // Status da remoção de computador no serviço; 204 tira o computador da lista.
 let removeStatus = 204;
 let devicesFail = false;
+// Senha que o serviço aceita para excluir a conta; `deletedWith` guarda a que chegou.
+const ACCOUNT_PASSWORD = 'senha-da-conta';
+let deletedWith: string | null = null;
 // Relógio fixo: a linha calcula "pediu há" a partir dele; o pedido chegou dois minutos antes.
 const CREATED_AT = 1_794_000_000;
 const NOW = new Date((CREATED_AT + 120) * 1000);
@@ -81,6 +84,7 @@ beforeEach(async () => {
   mocks.prefs.clear();
   removeStatus = 204;
   devicesFail = false;
+  deletedWith = null;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
     if (url.origin !== CONNECT_SERVICE_URL) return json({});
@@ -103,6 +107,12 @@ beforeEach(async () => {
     if (removing && init?.method === 'DELETE') {
       if (removeStatus !== 204) return json({ error: 'eco' }, removeStatus);
       machineList = machineList.filter((item) => item.machine_id !== removing);
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/v1/accounts' && init?.method === 'DELETE') {
+      const { password } = JSON.parse(String(init.body));
+      if (password !== ACCOUNT_PASSWORD) return json({ error: 'wrong password', reason: null }, 401);
+      deletedWith = password;
       return new Response(null, { status: 204 });
     }
     if (init?.method === 'DELETE') return new Response(null, { status: 204 });
@@ -434,4 +444,37 @@ it('com um e-mail ainda pendente não mostra o aviso: a linha da conta já diz q
   await render();
   await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_pending({ email: 'ana@example.com' })));
   expect(el.textContent).not.toContain(m.connect_email_banner());
+});
+
+describe('excluir conta', () => {
+  const open = async () => {
+    mocks.vault.set('cp_connect_account_v1', JSON.stringify({ name: 'acme', token: 'account-token', serviceUrl: CONNECT_SERVICE_URL }));
+    machinesFail = false;
+    await render();
+    await act(async () => button(m.connect_delete_account())!.click());
+  };
+  const confirmButton = () => button(m.connect_delete_account_confirm());
+
+  it('pede a senha, exclui a conta no serviço e sai dela com o aviso', async () => {
+    await open();
+    expect(el.textContent).toContain(m.connect_delete_account_body({ name: 'acme' }));
+    const before = confirmButton()!;
+    expect(before.disabled || before.getAttribute('aria-disabled') === 'true').toBe(true);
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
+    expect(deletedWith).toBe(ACCOUNT_PASSWORD);
+    expect(useConnect.getState().notice).toBe(m.connect_account_deleted());
+    expect(mocks.vault.has('cp_connect_account_v1')).toBe(false);
+  });
+
+  it('senha errada mantém a conta e a folha aberta com o erro', async () => {
+    await open();
+    await type(m.connect_delete_account_password(), 'senha-errada');
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_error_wrong_password()));
+    expect(useConnect.getState().account?.name).toBe('acme');
+    expect(deletedWith).toBeNull();
+    expect(confirmButton()).toBeTruthy();
+  });
 });
