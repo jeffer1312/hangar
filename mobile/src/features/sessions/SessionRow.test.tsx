@@ -483,12 +483,13 @@ describe('SessionRow', () => {
     const container = document.createElement('div');
     const root = createRoot(container);
     const onWorkReview = vi.fn();
+    const session: AggSession = { ...base, name: 'api' };
     useVisualStore.setState({
-      entries: { [visualKey(base.serverId, base.name)]: { listing: { enabled: true, pairs: [{ id: 'p1', label: 'home', before: null, after: null, updated_at: 1 }] } } as never },
+      entries: { [visualKey(session.serverId, session.name)]: { listing: { enabled: true, pairs: [{ id: 'p1', label: 'home', before: null, after: null, updated_at: 1 }] } } as never },
     });
     try {
       await act(async () => root.render(createElement(SessionRow, {
-        session: base, mostrarServidor: true, onPress: vi.fn(), onWorkReview,
+        session, mostrarServidor: true, onPress: vi.fn(), onWorkReview,
       })));
       const buttonBefore = container.querySelector('button');
       expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
@@ -496,7 +497,7 @@ describe('SessionRow', () => {
       // Abre o popup e remove a ação (chegou um badge de work_reviews) com o menu aberto.
       await act(async () => { container.querySelector<HTMLElement>('[data-menu-open]')!.click(); });
       await act(async () => {
-        setWorkReviewSummaries(base.serverId, { [base.name]: { state: 'done', badge: { text: 'OK', tone: 'ok' } } as never });
+        setWorkReviewSummaries(session.serverId, { [session.name]: { state: 'done', badge: { text: 'OK', tone: 'ok' } } as never });
       });
       // Ação permanece congelada enquanto o popup está aberto, sem desmontar a linha.
       expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
