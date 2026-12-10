@@ -15,6 +15,7 @@ pub mod state;
 // `prctl` no filho (Linux) e `kill` do grupo (Unix).
 #[allow(unsafe_code)]
 pub mod supervisor;
+pub mod tunnel;
 
 pub const CONNECT_PORT: u16 = 8768;
 pub const GUEST_PORT: u16 = 8766;

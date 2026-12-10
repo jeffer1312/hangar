@@ -107,6 +107,9 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock"] }
 regex = "=1.13.1"
 unicode-normalization = "=0.1.25"
 md-5 = "=0.10.6"
+# Cifra do canal de controle do túnel do Connect (AES-128-CFB do frp), na geração do cipher 0.4.
+aes = "=0.8.4"
+cfb-mode = "=0.8.2"
 sha1_smol = "=1.0.1"
 # Busca de bytes nos transcripts; já vem pelo regex, sem crate novo.
 memchr = "=2.8.3"

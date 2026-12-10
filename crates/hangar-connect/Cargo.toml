@@ -10,6 +10,10 @@ publish = false
 hangar-core.workspace = true
 # Login da conta e registro da máquina no serviço, o mesmo cliente do app nativo.
 hangar-connect-client.workspace = true
+# Túnel próprio (`tunnel/crypto.rs`): cifra do canal de controle e `privilege_key` do frp.
+aes.workspace = true
+cfb-mode.workspace = true
+md-5.workspace = true
 axum = { workspace = true }
 base64 = "=0.23.1"
 flate2 = { workspace = true }

@@ -592,6 +592,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cfb-mode"
+version = "0.8.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "738b8d467867f80a71351933f70461f5b56f24d5c93e0cf216e59229c968d330"
+dependencies = [
+ "cipher 0.4.4",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1882,8 +1891,10 @@ dependencies = [
 name = "hangar-connect"
 version = "0.1.0"
 dependencies = [
+ "aes 0.8.4",
  "axum",
  "base64 0.23.1",
+ "cfb-mode",
  "flate2",
  "form_urlencoded",
  "futures-util",
@@ -1892,6 +1903,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "md-5",
  "memchr",
  "reqwest",
  "ring",
