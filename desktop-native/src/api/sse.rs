@@ -32,12 +32,15 @@ pub enum Update {
     Offline(Failure),
 }
 
-/// O servidor escreve o que guardou de uma vez; o silêncio depois disso marca o fim da entrega inicial.
+/// O servidor escreve o que guardou de uma vez; o silêncio depois disso marca o fim da entrega inicial
+/// quando o servidor ainda não envia `caught_up`.
 const QUIET: Duration = Duration::from_millis(30);
-/// Teto de eventos agrupados num único ciclo da UI durante rajadas (abertura da conversa ou várias ferramentas).
+/// Teto de eventos agrupados num único ciclo da UI durante rajadas ao vivo.
 const BATCH_MAX: usize = 64;
-/// Micro-janela só durante a carga inicial (`!caught_up`) para juntar pacotes TCP consecutivos num mesmo lote.
-const BATCH_COALESCE: Duration = Duration::from_millis(4);
+/// Na carga inicial (`!caught_up`), agrupa o lote inteiro num único roundtrip GPUI.
+const BATCH_MAX_INITIAL: usize = 256;
+/// Micro-janela só durante a carga inicial (`!caught_up`) quando o buffer imediato esvazia.
+const BATCH_COALESCE: Duration = Duration::from_millis(2);
 
 fn parse_item(
     api: &Api,
@@ -67,7 +70,11 @@ fn parse_item(
 }
 
 pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
-    let mut cursor = String::new();
+    run_from(api, name, None, tx).await;
+}
+
+pub async fn run_from(api: Api, name: Option<String>, initial_cursor: Option<String>, tx: Sender<Update>) {
+    let mut cursor = initial_cursor.unwrap_or_default();
     let mut attempt = 0u32;
     loop {
         super::route::ensure(&api).await;
@@ -118,19 +125,32 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                         return Err(Failure::local("network_error"));
                     }
                 };
+                if name.is_some() && item.event == "caught_up" {
+                    if !caught_up {
+                        caught_up = true;
+                        if tx.send(Update::CaughtUp).await.is_err() { return Ok(()); }
+                    }
+                    continue;
+                }
                 let first_event = item.event.clone();
                 let (data, mut batch_cursor) = parse_item(&api, name.as_deref(), &item, &mut wire_id, &mut pinged, &mut started)?;
                 let mut frames = vec![Wire { event: first_event.clone(), data, id: item.id.clone() }];
+                let mut saw_caught_up = false;
                 // Na conversa, agrupa eventos já prontos no stream num único roundtrip GPUI; `reset` sempre vai só.
                 if name.is_some() && first_event != "reset" {
-                    while frames.len() < BATCH_MAX {
-                        let polled = if !caught_up {
-                            tokio::time::timeout(BATCH_COALESCE, events.next()).await.ok()
-                        } else {
-                            events.next().now_or_never()
+                    let cap = if !caught_up { BATCH_MAX_INITIAL } else { BATCH_MAX };
+                    while frames.len() < cap {
+                        let polled = match events.next().now_or_never() {
+                            Some(ready) => Some(ready),
+                            None if !caught_up => tokio::time::timeout(BATCH_COALESCE, events.next()).await.ok(),
+                            None => None,
                         };
                         let Some(next_res) = polled else { break };
                         match next_res {
+                            Some(Ok(next_item)) if next_item.event == "caught_up" => {
+                                saw_caught_up = true;
+                                break;
+                            }
                             Some(Ok(next_item)) if next_item.event != "reset" => {
                                 let (next_data, next_cursor) = parse_item(&api, name.as_deref(), &next_item, &mut wire_id, &mut pinged, &mut started)?;
                                 if next_cursor.is_some() { batch_cursor = next_cursor; }
@@ -157,6 +177,10 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                 }
                 if first_event == "reset" { cursor.clear(); }
                 else if let Some(next) = batch_cursor.filter(|next| advances(&cursor, next)) { cursor = next; }
+                if saw_caught_up && !caught_up {
+                    caught_up = true;
+                    if tx.send(Update::CaughtUp).await.is_err() { return Ok(()); }
+                }
             }
         }.await;
         if tx.is_closed() { return; }
@@ -179,7 +203,7 @@ fn valid_cursor(id: &str) -> bool {
 }
 
 /// O cursor não recua: quadro de posição menor no mesmo transcript é reenvio, e voltar a ele repetiria o reenvio.
-fn advances(current: &str, next: &str) -> bool {
+pub fn advances(current: &str, next: &str) -> bool {
     match (cursor_position(current), cursor_position(next)) {
         (Some((stem, at)), Some((next_stem, next_at))) => stem != next_stem || next_at >= at,
         _ => true,

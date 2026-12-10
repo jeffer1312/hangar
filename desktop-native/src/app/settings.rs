@@ -752,6 +752,7 @@ impl Hangar {
 
     /// Limpa o cache de markdown/código e remede a conversa quando tema, cores ou tipografia mudam.
     pub(super) fn restyle_conversation(&mut self, cx: &mut Context<Self>) {
+        self.session_cache.clear();
         self.rich.clear();
         self.chat.invalidate();
         self.sync_rows(cx);
