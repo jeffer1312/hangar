@@ -52,6 +52,7 @@ let devicesFail = false;
 // Senha que o serviço aceita para excluir a conta; `deletedWith` guarda a que chegou.
 const ACCOUNT_PASSWORD = 'senha-da-conta';
 let deletedWith: string | null = null;
+let deleteSessionDead = false;
 // Relógio fixo: a linha calcula "pediu há" a partir dele; o pedido chegou dois minutos antes.
 const CREATED_AT = 1_794_000_000;
 const NOW = new Date((CREATED_AT + 120) * 1000);
@@ -85,6 +86,7 @@ beforeEach(async () => {
   removeStatus = 204;
   devicesFail = false;
   deletedWith = null;
+  deleteSessionDead = false;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
     if (url.origin !== CONNECT_SERVICE_URL) return json({});
@@ -111,7 +113,8 @@ beforeEach(async () => {
     }
     if (url.pathname === '/v1/accounts' && init?.method === 'DELETE') {
       const { password } = JSON.parse(String(init.body));
-      if (password !== ACCOUNT_PASSWORD) return json({ error: 'wrong password', reason: null }, 401);
+      if (deleteSessionDead) return json({ error: 'não autorizado', reason: null }, 401);
+      if (password !== ACCOUNT_PASSWORD) return json({ error: 'senha incorreta', reason: 'wrong_password' }, 401);
       deletedWith = password;
       return new Response(null, { status: 204 });
     }
@@ -476,5 +479,15 @@ describe('excluir conta', () => {
     expect(useConnect.getState().account?.name).toBe('acme');
     expect(deletedWith).toBeNull();
     expect(confirmButton()).toBeTruthy();
+  });
+
+  it('sessão já vencida no serviço sai da conta com o aviso de sessão encerrada, sem dizer senha errada', async () => {
+    await open();
+    deleteSessionDead = true;
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
+    expect(useConnect.getState().notice).toBe(m.connect_session_ended());
+    expect(deletedWith).toBeNull();
   });
 });

@@ -42,7 +42,8 @@ const record = (value: unknown): Record<string, unknown> => (value && typeof val
 const filled = (value: unknown): value is string => typeof value === 'string' && !!value;
 const STATUSES: readonly unknown[] = ['pending', 'approved', 'revoked'];
 // Motivos do erro do serviço que a tela explica; qualquer outro vira o genérico.
-const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable'];
+const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable',
+  'wrong_password'];
 
 async function request(base: string, path: string, init: RequestInit): Promise<unknown> {
   // A senha da conta passa por aqui: http só em loopback, que é o caso dos testes.

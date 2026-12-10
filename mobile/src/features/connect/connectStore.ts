@@ -87,6 +87,7 @@ export interface ConnectState {
 
 const CODES: Record<string, () => string> = {
   connect_device_pending: m.connect_error_device_pending,
+  connect_wrong_password: m.connect_error_wrong_password,
   connect_device_revoked: m.connect_error_device_revoked,
   connect_device_required: m.connect_error_device_required,
   connect_vault_failed: m.connect_error_vault,
@@ -566,7 +567,14 @@ export const useConnect = create<ConnectState>((set, get) => {
       const { account } = get();
       if (!account) throw new Error(m.connect_session_ended());
       try { await deleteServiceAccount(account, password); }
-      catch (error) { throw new Error(failure(error, 'password')); }
+      catch (error) {
+        // 401 sem o motivo de senha errada é a sessão deste aparelho que já acabou: sai como nos outros 401.
+        if (statusOf(error) === 401 && (error as { code?: string }).code !== 'connect_wrong_password') {
+          await dropAccount(m.connect_session_ended());
+          return;
+        }
+        throw new Error(failure(error, 'password'));
+      }
       await dropAccount(m.connect_account_deleted());
     },
     async refreshMachines() {
