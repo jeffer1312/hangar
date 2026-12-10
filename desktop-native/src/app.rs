@@ -6115,6 +6115,7 @@ impl Hangar {
             for path in composer::citation_paths(&composer::citation_markdown(&body)) {
                 // Mensagem nova citando um que não abria ("vou criar x.rs" e depois "criei x.rs"): confere de novo.
                 if self.cites.dead.remove(&path) {
+                    self.cites.checked.remove(&path);
                     revived = true;
                     if self.cites.pending.insert(path.clone()) { fresh.push(path.clone()); }
                     event_paths.push(path);
