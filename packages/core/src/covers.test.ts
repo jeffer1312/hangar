@@ -76,5 +76,6 @@ describe('donoDaLinha — quem a linha do transcript confirma', () => {
     expect(covers('revisar   o\tplano', 'revisar o plano')).toBe(true);
     expect(covers('/plan revisar\n  o plano', 'revisar o plano')).toBe(true);
     expect(donoDaLinha('/plan revisar o plano', ['outra', 'revisar o plano'])).toBe(1);
+    expect(covers('/cmd a b', '/cmd a\nb')).toBe(false);
   });
 });

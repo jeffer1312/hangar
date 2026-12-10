@@ -598,6 +598,9 @@ impl Store {
                 } else {
                     wal.seed_live_cache(&slot, disk_revision, Arc::clone(&state));
                 }
+                // O commit do caminho comum é `NORMAL`: sem a barreira, a queda de energia levaria o estado
+                // migrado depois de os arquivos legados já terem sumido.
+                wal.flush_slot(&slot)?;
                 cleanup_legacy_files(state_path, true);
                 state
             }
@@ -608,6 +611,7 @@ impl Store {
                     let had_commands = decode(&mut state, state_path, None).is_some();
                     let state = Arc::new(state);
                     wal.persist(&slot, Arc::clone(&state), crate::wal::DirtyMask::ALL, true, crate::wal::Urgency::Immediate)?;
+                    wal.flush_slot(&slot)?;
                     cleanup_legacy_files(state_path, had_commands);
                     state
                 }

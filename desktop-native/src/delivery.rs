@@ -310,6 +310,10 @@ impl DeliveryTracker {
         self.echo_bridges.get(key).map_or(0, Vec::len)
     }
 
+    pub fn note_suppressed(&self, key: &SessionKey) -> bool {
+        self.records.get(key).is_some_and(|record| record.note_suppressed)
+    }
+
     /// Oculta a nota provisória `Delivered` após `DELIVERED_TTL`, preservando o registro para Parar/Esc e tela vazia.
     pub fn expire_delivered(&mut self, key: &SessionKey) -> bool {
         self.expire_delivered_at(key, now_secs())

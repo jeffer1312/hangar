@@ -31,4 +31,9 @@ describe('pendingEchoDelivered', () => {
     expect(pendingEchoDelivered(msgs('/plan revisar\n  a entrega'))('revisar a entrega')).toBe(true);
     expect(pendingEchoDelivered(msgs('/cmd a b'))('/cmd a\nb')).toBe(false);
   });
+
+  test('várias linhas só casam por espaços equivalentes em mensagem posterior ao envio', () => {
+    expect(pendingEchoDelivered(msgs('a b'))('a\nb', 'u0')).toBe(false);
+    expect(pendingEchoDelivered(msgs('x', 'a b'))('a\nb', 'u0')).toBe(true);
+  });
 });

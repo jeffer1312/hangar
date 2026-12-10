@@ -107,7 +107,8 @@ export function appendTail(tail: ChatEvent[], current: ChatEvent[]): ChatEvent[]
   return fresh.length ? [...current, ...fresh] : current;
 }
 
-/** Folga de relógio entre o carimbo do transcript (segundos inteiros no Antigravity) e `queued_ts`. */
+/** Folga de relógio entre o carimbo do transcript (segundos inteiros no Antigravity) e `queued_ts`; só a entrada já
+ *  entregue tem eco a arredondar, a não entregue não se confunde com uma real de antes dela. */
 const QUEUED_CLOCK_SLACK_S = 2;
 
 /** Mensagem real que chegou pelo REST aposenta a bolha da fila dona da linha, como o caminho do SSE
@@ -124,7 +125,7 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
     if (consumed >= 0) { pending = pending.filter((_, i) => i !== consumed); continue; }
     const filas = out.flatMap((e, i) => (e.kind === 'user_msg' && e.id.startsWith('queued-') && e.text
       && (!eligibleQueued || eligibleQueued.has(e.id))
-      && (real.ts == null || e.queued_ts == null || real.ts + QUEUED_CLOCK_SLACK_S >= e.queued_ts) ? [{ i, text: e.text }] : []));
+      && (real.ts == null || e.queued_ts == null || real.ts + (e.queued_delivered === true ? QUEUED_CLOCK_SLACK_S : 0) >= e.queued_ts) ? [{ i, text: e.text }] : []));
     const dono = donoDaLinha(real.text, filas.map((f) => f.text));
     if (dono < 0) continue;
     retired.push(out[filas[dono].i].id);

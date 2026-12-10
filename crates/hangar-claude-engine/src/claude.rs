@@ -176,7 +176,7 @@ const HOOK_SLOW_S: f64 = 3.0;
 /// O mesmo teto por tipo do diário (`local_policy::UNKNOWN_PER_KIND`): cada pedido ao diário redesenha a vista.
 const DIARY_PER_KIND: u32 = 30;
 
-struct RunningHook { name:String, started:f64, shown:bool }
+struct RunningHook { name:String, started:f64, shown:bool, prompt_submit:bool }
 
 /// `id`: a linha da nota na fila; `shown`: o total que ela já mostra.
 /// `blocking`: `exit 2`, o hook decidindo; bloqueio não ganha chave de ignorar, nem quando a nota é regravada.
@@ -1882,18 +1882,21 @@ impl ClaudeEngine {
                 return;
             }
             "hook_started" => {
+                let prompt_submit = event["hook_event"] == "UserPromptSubmit";
+                // Hooks do mesmo envio rodam juntos: um irmão de um envio ainda em curso não prova que a orientação entrou.
+                let sibling = prompt_submit && self.hooks_running.values().any(|hook|hook.prompt_submit);
                 if let Some(id) = event["hook_id"].as_str() {
                     let name = event["hook_name"].as_str().or_else(||event["hook_event"].as_str()).unwrap_or("hook").to_owned();
-                    self.hooks_running.insert(id.to_owned(),RunningHook { name,started:self.clock.monotonic_s,shown:false });
+                    self.hooks_running.insert(id.to_owned(),RunningHook { name,started:self.clock.monotonic_s,shown:false,prompt_submit });
                 }
-                if event["hook_event"] == "UserPromptSubmit"
+                if prompt_submit
                     && (self.active_input.is_some() || self.steer_now.is_some())
                 {
                     self.turn_cli_active = true;
                     self.idle_closed = None;
                     let op = self.active_input.as_ref()
                         .filter(|op| self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed))
-                        .or_else(|| self.steer_now.as_ref().filter(|op| self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed)))
+                        .or_else(|| self.steer_now.as_ref().filter(|op| !sibling && self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed)))
                         .cloned();
                     if let Some(op) = op {
                         self.mark_input_consumed(&op, effects);
@@ -2621,6 +2624,12 @@ mod tests {
         assert!(hook1.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-1")));
         // Envia steer imediato (`priority: "now"`) durante o turno em andamento.
         engine.command(RuntimeCommand { operation_id:"op-steer".into(), kind:OperationKind::Steer, payload:json!({"text":"muda o plano","now":true}) }, clock(12.0)).unwrap();
+        // Irmão do envio anterior, com o hook dele ainda rodando: a orientação continua na fila da CLI.
+        let sibling = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h1b","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 12.05);
+        assert!(!sibling.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "irmão do envio anterior não consome o steer: {sibling:?}");
+        for id in ["h1","h1b"] {
+            line(&mut engine, json!({"type":"system","subtype":"hook_response","hook_id":id,"hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit","outcome":"success"}), 12.08);
+        }
         let hook2 = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h2","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 12.1);
         assert!(
             hook2.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-steer")),

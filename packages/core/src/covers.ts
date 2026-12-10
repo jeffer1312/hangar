@@ -51,7 +51,7 @@ function matchSpecificity(at: string, bt: string): number {
   if (!at || !bt) return -1;
   if (at === bt) return EXATO;
   if (at.split('\n').some((ln) => ln.trim() === bt)) return EXATO;
-  if (normalizeWhitespace(at) === normalizeWhitespace(bt)) return EXATO;
+  if (!bt.startsWith('/') && normalizeWhitespace(at) === normalizeWhitespace(bt)) return EXATO;
   // Msg com imagem: eco/fila carrega "📎 imagem: `path`", o transcript grava so a legenda ->
   // casa pela legenda canonica (senao a bolha com foto fica pendente eterna).
   const ac = attachmentCaption(at), bc = attachmentCaption(bt);

@@ -193,7 +193,8 @@ describe('mergeHistoryWithLive', () => {
 });
 
 describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
-  const user = (id: string, text: string, ts?: number, queued_ts?: number) => ({ kind: 'user_msg', id, text, ts, queued_ts }) as ChatEvent;
+  const user = (id: string, text: string, ts?: number, queued_ts?: number, queued_delivered?: boolean) =>
+    ({ kind: 'user_msg', id, text, ts, queued_ts, queued_delivered }) as ChatEvent;
   it('aposenta só a bolha da fila dona do texto', () => {
     const current = [user('a', 'oi'), user('queued-1', 'ok', undefined, 100), user('queued-2', 'ok', undefined, 101)];
     const r = mergeHistoryWithLiveRetiring([user('a', 'oi'), user('r1', 'ok', 102)], current);
@@ -209,15 +210,23 @@ describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
   it('aceita folga de 2 s entre carimbo inteiro do transcript (Antigravity) e queued_ts fracionário', () => {
     const r = mergeHistoryWithLiveRetiring(
       [user('a', 'oi'), user('r1', 'ok', 100)],
-      [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7)],
+      [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7, true)],
     );
     expect(r.events.map((e) => e.id)).toEqual(['a', 'r1']);
     expect(r.retired).toEqual(['queued-1']);
 
+    // A entrada ainda não entregue não tem eco: a real de antes dela é outra mensagem.
+    const undelivered = mergeHistoryWithLiveRetiring(
+      [user('a', 'oi'), user('r1', 'ok', 100)],
+      [user('a', 'oi'), user('queued-1', 'ok', undefined, 101.5, false)],
+    );
+    expect(undelivered.events.map((e) => e.id)).toContain('queued-1');
+    expect(undelivered.retired).toEqual([]);
+
     // Fora da folga de 2 s continua sem aposentar.
     const tooOld = mergeHistoryWithLiveRetiring(
       [user('a', 'oi'), user('r0', 'ok', 97)],
-      [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7)],
+      [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7, true)],
     );
     expect(tooOld.events.map((e) => e.id)).toContain('queued-1');
     expect(tooOld.retired).toEqual([]);

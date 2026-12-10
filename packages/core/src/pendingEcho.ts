@@ -12,7 +12,7 @@ export function userMessages(events: ChatEvent[]): { id: string; text: string }[
  */
 export function pendingEchoDelivered(userMsgs: { id: string; text: string }[]): (sent: string, afterId?: string) => boolean {
   const forms = new Set<string>();
-  const normalized = new Set<string>();
+  const normalized = new Map<string, number>();
   const blocks: { at: number; text: string }[] = [];
   const position = new Map<string, number>();
   const addForms = (raw: string, at: number) => {
@@ -21,7 +21,7 @@ export function pendingEchoDelivered(userMsgs: { id: string; text: string }[]): 
     forms.add(t);
     const caption = attachmentCaption(t);
     if (caption) forms.add(caption);
-    if (!t.startsWith('/')) normalized.add(normalizeWhitespace(t));
+    if (!t.startsWith('/')) normalized.set(normalizeWhitespace(t), at);
     for (const line of t.split('\n')) {
       const trimmed = line.trim();
       if (trimmed) forms.add(trimmed);
@@ -40,10 +40,12 @@ export function pendingEchoDelivered(userMsgs: { id: string; text: string }[]): 
     if (!s) return false;
     const cap = attachmentCaption(sent);
     if (forms.has(s) || (!!cap && forms.has(cap))) return true;
-    if (!s.startsWith('/') && normalized.has(normalizeWhitespace(s))) return true;
+    const spaced = s.startsWith('/') ? undefined : normalized.get(normalizeWhitespace(s));
+    if (spaced !== undefined && !s.includes('\n')) return true;
     if (!s.includes('\n')) return false;
     // Mensagens que chegam no meio do turno o Claude grava num `user` só, separadas por quebra de linha.
     const from = afterId === undefined ? -1 : position.get(afterId) ?? -1;
+    if (spaced !== undefined && spaced > from) return true;
     return blocks.some((b) => b.at > from && b.text.includes(`\n${s}\n`));
   };
 }

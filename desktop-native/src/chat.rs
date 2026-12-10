@@ -754,7 +754,7 @@ fn tool_matches(live: &LiveTool, durable: &LiveTool) -> bool {
 fn claim_text(text: &str, needle: &str, size: usize) -> Option<(u8, usize)> {
     if text == needle
         || text.lines().any(|line| line.trim() == needle)
-        || text.split_whitespace().eq(needle.split_whitespace())
+        || (!needle.starts_with('/') && text.split_whitespace().eq(needle.split_whitespace()))
     {
         return Some((3, size));
     }
@@ -861,6 +861,7 @@ mod tests {
         assert!(claim(&real("revisar   a\tconfirmação"), &queued("revisar a confirmação")).is_some());
         assert!(claim(&real("/plan revisar\n  a confirmação"), &queued("revisar a confirmação")).is_some());
         assert!(claim(&real("outra mensagem"), &queued("revisar a confirmação")).is_none());
+        assert!(claim(&real("/cmd a b"), &queued("/cmd a\nb")).is_none());
     }
 
     #[test]

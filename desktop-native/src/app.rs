@@ -3546,6 +3546,7 @@ impl Hangar {
                                 self.delivery.footer_outcome(&key).cloned(),
                                 self.delivery.outcome(&key).cloned(),
                                 self.delivery.awaiting_echo_count(&key),
+                                self.delivery.note_suppressed(&key),
                             ));
                             if let Some(events) = history.events {
                                 if !tail_revalidate {
@@ -3634,6 +3635,7 @@ impl Hangar {
                                         self.delivery.footer_outcome(&key).cloned(),
                                         self.delivery.outcome(&key).cloned(),
                                         self.delivery.awaiting_echo_count(&key),
+                                        self.delivery.note_suppressed(&key),
                                     ));
                                 let media_wake = (kind == HistoryKind::Manual && limit == 0)
                                     || (self.history_settled() && self.media_waiting_history());
