@@ -9,7 +9,7 @@ import { useSessions } from '../stores/sessions';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { accountOptions, isCurrentAccount, sessionCredential, type AccountSession, type SwitchTarget } from './sessionAccountOptions';
 import { SessionAccountCard } from './SessionAccountCard';
-import { ConversationTransfer } from './ConversationTransfer';
+import { ConversationTransfer, canTransferSession } from './ConversationTransfer';
 import { Icon } from '../ui/Icon';
 import * as m from '@hangar/core/src/paraglide/messages';
 
@@ -215,7 +215,9 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
         context={displayedSession?.engine ? label : null} credential={activeCredential} path={displayedSession?.conta?.replace(/^(claude|codex):/, '')} />
       {!session ? sessionError ? failure(sessionError) : listed ? <Text style={styles.error}>{m.chat_sessao_encerrada()}</Text> : bucket?.error ? failure(bucket.error) : loading
         : (session.provider === 'antigravity' || session.provider === 'codex' || session.provider === 'kimi') && session.guest_kind !== 'pair' && server
-          ? <ConversationTransfer server={server} source={session} idle={idle} />
+          ? canTransferSession(session)
+            ? <ConversationTransfer server={server} source={session} idle={idle} />
+            : <Text style={styles.text}>{m.native_session_transfer_unavailable()}</Text>
         : session.provider !== 'claude' || session.guest_kind === 'pair' ? <Text style={styles.text}>{m.conta_mesma_so_claude()}</Text>
           : <>
             <View style={styles.explanation}><Icon name="ArrowLeftRight" size={18} color={theme.tokens.text.muted} /><Text style={[styles.text, styles.grow]}>{m.conta_mesma_conversa_sub()}</Text></View>
@@ -232,7 +234,7 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
                     pct={target.pct} full={target.full} unconfirmed={target.unconfirmed} noLogin={target.login === false}
                     disabled={target.full || target.login === false || !idle || applying || confirming} onPress={() => requestSwitch(target)} />)}
                 </>}
-            {!session.engine && session.lifecycle_id && server && !current.loading
+            {!session.engine && canTransferSession(session) && server && !current.loading
               ? <ConversationTransfer server={server} source={session} idle={idle} excludeSameHarness initialCredentials={current.credentials} />
               : null}
           </>}

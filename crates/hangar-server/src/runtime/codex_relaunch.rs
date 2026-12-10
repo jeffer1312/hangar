@@ -185,17 +185,67 @@ pub(super) async fn wait_absent(lives:Vec<(i64,f64)>) -> Vec<i64> {
     }).await.unwrap_or(all)
 }
 
-/// O motor novo assentou (`field`) na conversa de antes; só então o modo de colaboração volta.
-async fn settled(handle:&RuntimeHandle,field:&str,thread:&str) -> Result<(),RuntimeError> {
+/// Identidade efetiva da conversa Codex adotada pelo ator definitivo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AdoptedCodex {
+    pub thread_id: String,
+    pub rollout_path: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+}
+
+fn adopted_from_view(view:&Value,sidecar:&Meta) -> Result<AdoptedCodex,RuntimeError> {
+    let field = |name:&str| {
+        view.get(name)
+            .and_then(Value::as_str)
+            .filter(|s|!s.is_empty())
+            .or_else(||terminal::text(sidecar,name))
+            .map(str::to_owned)
+    };
+    let thread_id = field("thread_id")
+        .ok_or_else(||RuntimeError::new("relaunch_thread","O Codex não informou a conversa aberta."))?;
+    Ok(AdoptedCodex {
+        thread_id,
+        rollout_path: field("rollout_path"),
+        model: field("model"),
+        effort: field("effort"),
+    })
+}
+
+/// O motor novo assentou (`field`) na conversa esperada (ou numa thread nova quando `thread` é `None`);
+/// só então o modo de colaboração volta.
+async fn settled(handle:&RuntimeHandle,field:&str,thread:Option<&str>) -> Result<Value,RuntimeError> {
     let deadline = tokio::time::Instant::now() + SETTLE_WAIT;
     loop {
         let view = handle.view().await?;
         if view[field] == true {
-            if view["thread_id"].as_str() == Some(thread) { return Ok(()); }
+            let live = view["thread_id"].as_str().filter(|id|!id.is_empty());
+            let matches = match thread {
+                Some(expected) => live == Some(expected),
+                None => live.is_some(),
+            };
+            if matches { return Ok(view); }
             return Err(RuntimeError::new("relaunch_thread","O Codex não retomou a conversa original."));
         }
         if field == "ready" && view["alive"] == false { return Err(RuntimeError::new("relaunch_engine_exited","O Codex não respondeu.")); }
         if tokio::time::Instant::now() >= deadline { return Err(RuntimeError::new("relaunch_settle_timeout","o Codex não retomou a conversa em 45 segundos")); }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// Terminal novo sem rollout em disco ainda: a assinatura `thread/resume` recebe `no rollout found`
+/// até o primeiro envio, mas `connected` + `deliverable` já comprovam que a TUI e o app-server estão
+/// prontos na thread recém-criada.
+async fn settled_new_terminal(handle:&RuntimeHandle,thread:&str) -> Result<Value,RuntimeError> {
+    let deadline = tokio::time::Instant::now() + SETTLE_WAIT;
+    loop {
+        let view = handle.view().await?;
+        if view["subscribed"] == true || (view["connected"] == true && view["deliverable"] == true) {
+            if view["thread_id"].as_str() == Some(thread) { return Ok(view); }
+            return Err(RuntimeError::new("relaunch_thread","O Codex não abriu a conversa esperada."));
+        }
+        if view["alive"] == false { return Err(RuntimeError::new("relaunch_engine_exited","O Codex não respondeu.")); }
+        if tokio::time::Instant::now() >= deadline { return Err(RuntimeError::new("relaunch_settle_timeout","o Codex não abriu a conversa em 45 segundos")); }
         tokio::time::sleep(POLL).await;
     }
 }
@@ -294,8 +344,9 @@ fn headless_target(queue_dir:&Path,name:&str,key:&str,generation:u64,meta:&Meta)
 }
 
 impl Watcher {
-    /// Adota uma conversa já importada sob a porta retida pelo coordenador.
-    pub(crate) async fn adopt_transfer(&self, registry:&RuntimeRegistry, name:&str, meta:&Meta) -> Result<(),RuntimeError> {
+    /// Adota uma conversa já importada (ou abre uma thread nova limpa quando `thread_id` está ausente)
+    /// sob a porta retida pelo coordenador.
+    pub(crate) async fn adopt_transfer(&self, registry:&RuntimeRegistry, name:&str, meta:&Meta) -> Result<AdoptedCodex,RuntimeError> {
         let key=terminal::text(meta,"key").ok_or_else(gone)?;
         let mode=terminal::text(meta,"collaboration_mode");
         if meta.get("headless")==Some(&Value::Bool(true)) {
@@ -555,7 +606,7 @@ impl Watcher {
         if let Err(error) = self.sidecar_put(name,&asleep).await {
             // Sem o arquivo adormecido a sessão ficaria parada sem dono: o terminal volta como estava.
             return Err(match self.open_terminal(registry,name,&target.key,&back,mode.as_deref(),&back_pane).await {
-                Ok(())=>error,
+                Ok(_)=>error,
                 Err(restore)=>RuntimeError::new(&restore.code,&format!("{} (e o terminal não voltou: {})",error.message,restore.message)),
             });
         }
@@ -633,7 +684,7 @@ impl Watcher {
             let wanted = cleared(terminal_settings(meta,&json!({}),&key)?,false);
             launched = true;
             let pane = self.terminal_pane(registry,name,&key,&wanted).await?;
-            self.open_terminal(registry,name,&key,&wanted,None,&pane).await
+            self.open_terminal(registry,name,&key,&wanted,None,&pane).await.map(|_|())
         }.await;
         let mut failures = self.legacy_failures.lock().await;
         match &result {
@@ -775,10 +826,11 @@ impl Watcher {
         let cwd = text("cwd").ok_or_else(||refuse("A pasta da sessão não é um caminho absoluto; a sessão foi mantida."))?;
         let account = text("codex_account").unwrap_or_else(||"default".into());
         let codex_home = match text("codex_home") { Some(home)=>home, None=>codex::home(&base.base,&account).map_err(refused)? };
-        let launch = codex::Launch { cwd:cwd.clone(),codex_home,account,service_tier:text("service_tier"),resume:text("thread_id"),
+        let resume = text("thread_id");
+        let launch = codex::Launch { cwd:cwd.clone(),codex_home,account,service_tier:text("service_tier"),
+            imported_resume: resume.is_some() && meta.get("transfer_id").is_some_and(truthy), resume,
             model:text("model"),effort:text("effort"),mode:super::codex_launch::stored_mode(&Value::Object(meta.clone()))?.into(),
-            tool_output_token_limit:meta.get("tool_output_token_limit").and_then(Value::as_u64),prompt:None,
-            imported_resume: meta.get("transfer_id").is_some_and(truthy), launcher };
+            tool_output_token_limit:meta.get("tool_output_token_limit").and_then(Value::as_u64),prompt:None, launcher };
         let read_only = if self.read_only(key).await? {
             let run = |argv:Vec<String>,timeout:Duration|->futures_util::future::BoxFuture<'_,crate::session_open::terminal::MuxOutput> {
                 Box::pin(crate::session_open::server::run_program(&base.base,argv,timeout)) };
@@ -819,7 +871,7 @@ impl Watcher {
         if kill_phase(&error) { return Err(error); }
         tracing::warn!(session=%name,code=%error.code,"troca para sem terminal falhou; voltando ao terminal");
         match self.open_terminal(registry,name,&target.key,&back,mode.as_deref(),&back_pane).await {
-            Ok(())=>Err(refuse(&format!("A troca falhou; a conversa continua no terminal: {}",error.message))),
+            Ok(_)=>Err(refuse(&format!("A troca falhou; a conversa continua no terminal: {}",error.message))),
             Err(restore)=>Err(restored_failure(&format!("A troca falhou ({}) e o terminal não voltou: {}",error.message,restore.message),&restore)),
         }
     }
@@ -972,27 +1024,28 @@ impl Watcher {
         if kill_phase(&error) { return Err(error); }
         tracing::warn!(session=%name,code=%error.code,"troca para terminal falhou; voltando ao sem terminal");
         match self.open_headless(registry,name,&key,&back,mode.as_deref()).await {
-            Ok(())=>Err(refuse(&format!("A troca falhou; a conversa continua sem terminal: {}",error.message))),
+            Ok(_)=>Err(refuse(&format!("A troca falhou; a conversa continua sem terminal: {}",error.message))),
             Err(restore)=>Err(restored_failure(&format!("A troca falhou ({}) e a sessão não reiniciou: {}",error.message,restore.message),&restore)),
         }
     }
 
     /// Grava o sidecar sem terminal, abre a vida nova na fila e sobe o cano (`open_with_launch`, políticas
     /// locais da U1). Falhou: o que subiu morre aqui.
-    async fn open_headless(&self,registry:&RuntimeRegistry,name:&str,key:&str,meta:&Meta,mode:Option<&str>) -> Result<(),RuntimeError> {
+    async fn open_headless(&self,registry:&RuntimeRegistry,name:&str,key:&str,meta:&Meta,mode:Option<&str>) -> Result<AdoptedCodex,RuntimeError> {
         self.sidecar_put(name,meta).await?;
         let generation = self.advance(key,name).await?;
-        let thread = terminal::text(meta,"thread_id").unwrap_or_default().to_owned();
+        let expected = terminal::text(meta,"thread_id").map(str::to_owned);
         let target = headless_target(&self.cfg.queue_dir,name,key,generation,meta);
         let result = async {
             registry.open_with_launch(target,codex_sidecar::dir(&self.cfg.home)).await?;
             let handle = registry.handle(key,generation).await?;
-            settled(&handle,"ready",&thread).await?;
-            same_permission(&self.load(name).await.unwrap_or_default(),meta)?;
-            if let Some(mode) = mode { set_mode(&handle,mode).await?; }
-            Ok::<(),RuntimeError>(())
+            let view = settled(&handle,"ready",expected.as_deref()).await?;
+            let sidecar = self.load(name).await.unwrap_or_default();
+            same_permission(&sidecar,meta)?;
+            if let Some(mode) = mode && (expected.is_some() || mode != "default") { set_mode(&handle,mode).await?; }
+            adopted_from_view(&view,&sidecar)
         }.await;
-        let Err(error) = result else { return Ok(()) };
+        let Err(error) = result else { return result };
         // A subida que falhou pode deixar o cano vivo (o `open` que fecha o ator sem matar): o que ela gravou
         // no sidecar morre aqui, e a saída é conferida antes de qualquer volta subir outro processo ao lado.
         let cano = self.load(name).await.and_then(|meta|meta.get("cano").cloned())
@@ -1017,10 +1070,10 @@ impl Watcher {
     /// Grava o sidecar de terminal, cria o pane pelo lançador único (`session_open::terminal`, o mesmo da
     /// criação, com o ambiente da sessão e as variáveis de tela), espera a TUI, adota e restaura o modo
     /// depois da assinatura. Falhou: pane, ator e processos desta tentativa saem.
-    async fn open_terminal(&self,registry:&RuntimeRegistry,name:&str,key:&str,meta:&Meta,mode:Option<&str>,pane:&PaneSpec) -> Result<(),RuntimeError> {
+    async fn open_terminal(&self,registry:&RuntimeRegistry,name:&str,key:&str,meta:&Meta,mode:Option<&str>,pane:&PaneSpec) -> Result<AdoptedCodex,RuntimeError> {
         self.sidecar_put(name,meta).await?;
         self.advance(key,name).await?;
-        let thread = terminal::text(meta,"thread_id").unwrap_or_default().to_owned();
+        let expected = terminal::text(meta,"thread_id").map(str::to_owned);
         let mux = MuxProcess::new(&self.cfg.mux_program,TIMEOUT);
         let result = async {
             let (base,program) = (registry.codex_environment(),self.cfg.mux_program.to_string_lossy().into_owned());
@@ -1028,8 +1081,9 @@ impl Watcher {
                 program,..crate::session_open::terminal::TerminalEnv::local(&base.home,&base.base) }).await.map_err(|_|job())?;
             crate::session_open::terminal::spawn(&crate::session_open::terminal::ProcessMux::default(),&env,pane).await
                 .map_err(|error|RuntimeError::new(error.code,&format!("o terminal não abriu: {}",error.stderr)))?;
-            let up = super::codex_pane::wait_terminal(&mux,&codex_sidecar::dir(&self.cfg.home),name,key,&thread,super::codex_pane::TERMINAL_WAIT).await?;
+            let up = super::codex_pane::wait_terminal(&mux,&codex_sidecar::dir(&self.cfg.home),name,key,expected.as_deref(),super::codex_pane::TERMINAL_WAIT).await?;
             same_permission(&up,meta)?;
+            let thread = expected.as_deref().or_else(||terminal::text(&up,"thread_id")).ok_or_else(gone)?.to_owned();
             match self.adopt_locked(registry,name).await {
                 Some(Ok(()))=>{},
                 Some(Err(error))=>return Err(error),
@@ -1038,12 +1092,18 @@ impl Watcher {
             let adopted = registry.codex_terminals().await.into_iter().find(|t|t.name == name)
                 .ok_or_else(||RuntimeError::new("codex_terminal_unadopted","o terminal foi adotado e fechou em seguida"))?;
             let handle = registry.handle(&adopted.key,adopted.generation).await?;
-            // `wait_terminal` não confere a thread carregada: o modo só vale depois da assinatura.
-            settled(&handle,"subscribed",&thread).await?;
-            if let Some(mode) = mode { set_mode(&handle,mode).await?; }
-            Ok::<(),RuntimeError>(())
+            // `wait_terminal` não confere a thread carregada: o modo só vale depois da assinatura
+            // (ou da conexão entregável numa conversa nova sem rollout em disco ainda).
+            let view = if expected.is_some() {
+                settled(&handle,"subscribed",Some(&thread)).await?
+            } else {
+                settled_new_terminal(&handle,&thread).await?
+            };
+            if let Some(mode) = mode && (expected.is_some() || mode != "default") { set_mode(&handle,mode).await?; }
+            let sidecar = self.load(name).await.unwrap_or(up);
+            adopted_from_view(&view,&sidecar)
         }.await;
-        let Err(error) = result else { return Ok(()) };
+        let Err(error) = result else { return result };
         if let Err(dropped) = self.drop_terminal(registry,name,&mux).await {
             // As duas falhas aparecem: a da tentativa e a de não ter conseguido desfazê-la.
             tracing::warn!(session=%name,code=%error.code,drop=%dropped.code,"tentativa de terminal falhou e não foi desfeita");

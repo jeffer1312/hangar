@@ -150,7 +150,6 @@ fn latest_inline_for_session(
         let record = record?;
         if !matches!(record.phase, TransferPhase::Imported | TransferPhase::Publishing | TransferPhase::Complete)
             || record.is_machine_move()
-            || record.source.is_none()
             || record.destination_meta.as_ref().and_then(|meta| meta["provider"].as_str()) != Some(provider)
         {
             continue;
@@ -158,6 +157,14 @@ fn latest_inline_for_session(
         let id = record.id.clone();
         let mut record = record_value(record)?;
         if !inline_life_matches(&record["destination_meta"], lifecycle_id) {
+            continue;
+        }
+        // Transferência vazia mais recente neste destino encerra a busca: não pode alcançar
+        // uma transferência anterior da mesma chave e ressuscitar histórico antigo.
+        if is_empty_published(&record) {
+            return Ok(None);
+        }
+        if record["source"].is_null() {
             continue;
         }
         if let Some(thread) = record["boundary"]["thread_id"].as_str().filter(|s| !s.is_empty()) {

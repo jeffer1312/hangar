@@ -21,6 +21,20 @@ import { SessionAccountCard } from './SessionAccountCard';
 import type { AccountSession } from './sessionAccountOptions';
 import * as m from '@hangar/core/src/paraglide/messages';
 
+export function canTransferWithoutJsonl(session: { provider?: string | null; headless?: boolean | null }): boolean {
+  return (session.provider === 'antigravity' || session.provider === 'kimi') && !session.headless;
+}
+
+export function canTransferSession(
+  session: { provider?: string | null; headless?: boolean | null; lifecycle_id?: string | null; jsonl?: string | null; tracked?: boolean | null } | null | undefined,
+): boolean {
+  if (!session?.lifecycle_id) return false;
+  const managedKey = session.lifecycle_id.startsWith('k:') && session.lifecycle_id.length > 2;
+  const waitingFirstInput = canTransferWithoutJsonl(session) && !session.jsonl && managedKey;
+  if (session.tracked === false && !waitingFirstInput) return false;
+  return !!session.jsonl || waitingFirstInput;
+}
+
 type DestinationAccount = { credential: Credencial; harness: LimitSwitchHarness };
 type Catalog = { account: string; models: ModelOption[]; loading: boolean; error: string };
 
@@ -103,10 +117,11 @@ export function ConversationTransfer({
   const [busy, setBusy] = useState(false);
   const mounted = useRef(false);
   const locked = useRef(false);
-  const identity = JSON.stringify([server.id, server.baseUrl, server.token, source.lifecycle_id, source.jsonl, excludeSameHarness]);
+  const sourceJsonl = source.jsonl ?? '';
+  const identity = JSON.stringify([server.id, server.baseUrl, server.token, source.lifecycle_id, sourceJsonl, excludeSameHarness]);
   const latest = useRef(identity);
   latest.current = identity;
-  const threadScope = JSON.stringify([server.id, server.baseUrl, server.token, source.name, source.provider, source.conta, source.jsonl]);
+  const threadScope = JSON.stringify([server.id, server.baseUrl, server.token, source.name, source.provider, source.conta, sourceJsonl]);
   const latestThread = useRef(threadScope);
   latestThread.current = threadScope;
   const visibleError = transferFailure?.scope === threadScope ? transferFailure.message : error;
@@ -171,7 +186,7 @@ export function ConversationTransfer({
     && !!selectedModel
     && source.state !== 'dead'
     && !busy
-    && !!source.lifecycle_id;
+    && canTransferSession(source);
 
   const execute = async () => {
     if (!ready || !chosen || locked.current) return;

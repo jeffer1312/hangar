@@ -76,8 +76,13 @@ fn transfer_identity<'a>(session: &'a SessionInfo, phases_ok: &[&str]) -> Option
         || (session.provider == "claude" && !session.conta.as_deref().is_some_and(|c| c.starts_with("claude:")))
         || session.transfer_phase.as_deref().is_some_and(|p| !phases_ok.contains(&p)) { return None; }
     let life = session.lifecycle_id.as_deref().filter(|s| s.len() > 2 && (s.starts_with("k:") || s.starts_with("t:")))?;
-    // Sessão nova ainda sem transcript (ex.: Antigravity/Kimi antes do 1º turno) envia vazio.
-    let jsonl = session.jsonl.as_deref().unwrap_or("");
+    // Sessão nova ainda sem transcript só é aceita quando está aguardando o 1º envio
+    // (Antigravity/Kimi de terminal em Opening); Codex/Claude/headless exigem `jsonl` preenchido.
+    let jsonl = match session.jsonl.as_deref().filter(|s| !s.is_empty()) {
+        Some(path) => path,
+        None if session.waiting_for_first_input() => "",
+        None => return None,
+    };
     Some((life, jsonl))
 }
 
@@ -2959,7 +2964,22 @@ mod tests {
         assert!(super::transfer_source(&source).is_none());
         source.lifecycle_id = Some("t:original".into());
         source.jsonl = None;
-        assert_eq!(super::transfer_source(&source), Some(("t:original", "")));
+        assert!(super::transfer_source(&source).is_none(), "Claude sem jsonl não entra em transferência");
+
+        // Codex ou Antigravity headless ainda abrindo (tracked=true, jsonl=None) ficam bloqueados.
+        for (provider, headless) in [("codex", false), ("codex", true), ("antigravity", true)] {
+            let opening_other = SessionInfo {
+                provider: provider.into(),
+                name: format!("abrindo-{provider}"),
+                state: "working".into(),
+                tracked: Some(true),
+                jsonl: None,
+                headless,
+                lifecycle_id: Some("k:open".into()),
+                ..Default::default()
+            };
+            assert!(super::handoff_source(&opening_other).is_none(), "{provider}/headless={headless} sem jsonl deve bloquear");
+        }
 
         // Sessão nova de Antigravity/Kimi com terminal sai da lista com tracked=false e jsonl=None.
         for provider in ["antigravity", "kimi"] {

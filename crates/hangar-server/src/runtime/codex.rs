@@ -2374,8 +2374,34 @@ impl Engine {
                 self.changed(effects,false);
                 return Ok(());
             }
+            // Thread recém-aberta ainda sem turno não tem rollout em disco: `thread/read` devolve
+            // `no rollout found`, mas o modelo já conhecido (ou o padrão de `model/list`) permite
+            // aplicar `collaboration_mode` direto.
+            if !rpc.timed_out
+                && rpc.method == "thread/read"
+                && line["error"]["message"].as_str().is_some_and(missing_rollout)
+                && let Some(next) = rpc.continuation.as_ref().filter(|next| next["kind"] == "set_mode")
+            {
+                let parent = next["parent"].as_str().unwrap_or("");
+                if let Some(model) = self.model.clone() {
+                    let mode = wire::CollaborationMode { mode:next["mode"].as_str().unwrap_or("").into(),
+                        settings:wire::CollaborationSettings { model,reasoning_effort:self.effort.clone(),developer_instructions:None } };
+                    let request = ClientRequest::ThreadSettingsUpdate(wire::ThreadSettingsUpdateParams { thread_id:self.thread_id.clone(),
+                        collaboration_mode:Some(mode),..Default::default() });
+                    self.send(parent.into(),request,None,effects);
+                } else {
+                    self.send(
+                        format!("{parent}:mode-model"),
+                        ClientRequest::ModelList(Default::default()),
+                        Some(json!({"kind":"set_mode_default_model","parent":parent,"mode":next["mode"]})),
+                        effects,
+                    );
+                }
+                self.changed(effects,false);
+                return Ok(());
+            }
             // A leitura que antecede a troca de modo, o Stop ou a orientação falhou: quem espera é a operação de cima.
-            let operation_id = rpc.continuation.as_ref().filter(|next|matches!(next["kind"].as_str(),Some("set_mode" | "interrupt" | "steer")))
+            let operation_id = rpc.continuation.as_ref().filter(|next|matches!(next["kind"].as_str(),Some("set_mode" | "set_mode_default_model" | "interrupt" | "steer")))
                 .and_then(|next|next["parent"].as_str()).map_or(rpc.operation_id.clone(),str::to_owned);
             // `turn/start` recusado não começou nada: a mensagem volta à fila e sai no próximo ocioso, como no Python.
             let disposition = if input_turn(&rpc) { Disposition::Deferred } else { Disposition::Rejected };
@@ -2573,6 +2599,30 @@ impl Engine {
                     let request = ClientRequest::ThreadSettingsUpdate(wire::ThreadSettingsUpdateParams { thread_id:self.thread_id.clone(),
                         collaboration_mode:Some(mode),..Default::default() });
                     self.send(next["parent"].as_str().unwrap_or("").into(),request,None,effects);
+                }
+                Some("set_mode_default_model") => {
+                    let parent = next["parent"].as_str().unwrap_or("");
+                    let from_default = result.get("data").and_then(Value::as_array).and_then(|items| {
+                        items.iter()
+                            .find(|item| item["isDefault"] == true && item["hidden"] != true)
+                            .and_then(|item| item["model"].as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    });
+                    let catalog:wire::ModelListResponse = self.decode_reply("model/list",&result,effects);
+                    let model = self.model.clone()
+                        .or(from_default)
+                        .or_else(|| catalog.data.into_iter().find(|m| !m.hidden && !m.model.is_empty()).map(|m| m.model));
+                    let Some(model) = model else {
+                        effects.push(Effect::Reply { operation_id:parent.into(),disposition:Disposition::Rejected,payload:json!({"error":"modelo atual indisponível"}) });
+                        self.changed(effects,false);
+                        return Ok(());
+                    };
+                    let mode = wire::CollaborationMode { mode:next["mode"].as_str().unwrap_or("").into(),
+                        settings:wire::CollaborationSettings { model,reasoning_effort:self.effort.clone(),developer_instructions:None } };
+                    let request = ClientRequest::ThreadSettingsUpdate(wire::ThreadSettingsUpdateParams { thread_id:self.thread_id.clone(),
+                        collaboration_mode:Some(mode),..Default::default() });
+                    self.send(parent.into(),request,None,effects);
                 }
                 Some("steer") => {
                     let mut command:RuntimeCommand = serde_json::from_value(next["command"].clone()).map_err(|_|error("orientação inválida"))?;
