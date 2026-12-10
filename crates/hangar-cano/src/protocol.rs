@@ -205,12 +205,12 @@ impl Tracker {
         let Some(at) = self.acp_calls.iter().position(|(k, _)| *k == key) else { return };
         let (_, method) = self.acp_calls.remove(at);
         if method == "session/prompt" {
+            self.inflight.acp = AcpPrefix::default();
             if self.acp_calls.iter().any(|(_, m)| m == "session/prompt") { return; }
             self.result_revision = self.child_revision;
             self.turn_open = false;
             self.last_result = Some(line.to_owned());
             self.pending.clear();
-            self.inflight.acp = AcpPrefix::default();
         } else if ev.contains_key("result") {
             self.init = Some(line.to_owned());
         }
@@ -307,6 +307,9 @@ impl Tracker {
         let piece = update["content"]["text"].as_str().unwrap_or("");
         match update["sessionUpdate"].as_str() {
             Some(kind @ ("agent_message_chunk" | "agent_thought_chunk")) => {
+                if !piece.trim().is_empty() {
+                    if kind == "agent_message_chunk" { prefix.thinking.clear(); } else { prefix.text.clear(); }
+                }
                 if prefix.text.len() + prefix.thinking.len() + piece.len() > MAX_FRAME / 2 {
                     *prefix = AcpPrefix { overflowed:true,..AcpPrefix::default() };
                     return;
@@ -316,8 +319,8 @@ impl Tracker {
                 prefix.complete = true;
                 if kind == "agent_message_chunk" { prefix.text.push_str(piece) } else { prefix.thinking.push_str(piece) }
             }
-            // Texto depois de uma ferramenta é outra mensagem: a prévia recomeça.
-            Some("tool_call") => *prefix = AcpPrefix::default(),
+            // Toda resposta do agy termina em `usage_update`, e texto depois de ferramenta é outra mensagem.
+            Some("tool_call" | "usage_update") => *prefix = AcpPrefix::default(),
             _ => {}
         }
     }
@@ -357,7 +360,10 @@ impl Tracker {
             None | Some(Value::Null) if ev.get("method").and_then(Value::as_str).is_some_and(|m| ACP_TRACKED.contains(&m)) => {
                 let Some(id) = ev.get("id").filter(|v| !v.is_null()) else { return };
                 let method = str_field(&ev, "method").unwrap_or_default().to_owned();
-                if method == "session/prompt" { self.turn_open = true; }
+                if method == "session/prompt" {
+                    if !self.turn_open { self.inflight.acp = AcpPrefix::default(); }
+                    self.turn_open = true;
+                }
                 self.acp_calls.push((py_str(Some(id)), method));
             }
             // Resposta JSON-RPC a um pedido do servidor.
@@ -946,5 +952,44 @@ mod tests {
         assert_eq!(s["aberto"], true);
         assert_eq!(s["ultimo_result"], prev_result);
         assert_eq!(pending_ids(&t), vec![Value::from("r1")]);
+    }
+
+    #[test]
+    fn acp_inflight_resets_between_replies_on_usage_thought_and_new_prompt() {
+        let mut t = Tracker::default();
+        t.observe_client(r#"{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{}}"#);
+        t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Primeira."}}}}"#);
+        assert_eq!(snap(&t)["inflight"]["acp"]["text"], "Primeira.");
+        // `usage_update` fecha a resposta em voo no snapshot de religação.
+        t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"usage_update","used":100,"size":1000}}}"#);
+        assert_eq!(snap(&t)["inflight"]["acp"]["text"], "");
+        assert_eq!(snap(&t)["inflight"]["acp"]["thinking"], "");
+
+        // Transição texto -> pensamento -> texto limpa o buffer anterior.
+        t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Antes."}}}}"#);
+        t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Pensando"}}}}"#);
+        assert_eq!(snap(&t)["inflight"]["acp"]["text"], "");
+        assert_eq!(snap(&t)["inflight"]["acp"]["thinking"], "Pensando");
+        t.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Depois."}}}}"#);
+        assert_eq!(snap(&t)["inflight"]["acp"]["thinking"], "");
+        assert_eq!(snap(&t)["inflight"]["acp"]["text"], "Depois.");
+
+        // Novo `session/prompt` com turno fechado zera prévia residual de saída espontânea.
+        let mut t2 = Tracker::default();
+        t2.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Avulso."}}}}"#);
+        assert_eq!(snap(&t2)["inflight"]["acp"]["text"], "Avulso.");
+        t2.observe_client(r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{}}"#);
+        assert_eq!(snap(&t2)["inflight"]["acp"]["text"], "");
+
+        // Resposta de prompt anterior enquanto um segundo prompt (`Steer`) segue aberto zera `inflight.acp`.
+        let mut t3 = Tracker::default();
+        t3.observe_client(r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{}}"#);
+        t3.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Cancelado."}}}}"#);
+        t3.observe_client(r#"{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{}}"#);
+        t3.observe_child(r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"cancelled"}}"#);
+        assert_eq!(snap(&t3)["aberto"], true);
+        assert_eq!(snap(&t3)["inflight"]["acp"]["text"], "");
+        t3.observe_child(r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Novo."}}}}"#);
+        assert_eq!(snap(&t3)["inflight"]["acp"]["text"], "Novo.");
     }
 }
