@@ -248,16 +248,35 @@ fn find_previous_transfer(
         return Ok(Some(record));
     }
     if matches!(provider, P::Antigravity | P::Kimi) {
-        let base_life = hangar_api::session::runtime_key(Some(lifecycle_id))
-            .map(|key| format!("k:{key}"));
+        let wanted_key = hangar_api::session::runtime_key(Some(lifecycle_id));
         let mut transcript: Option<String> = None;
-        for candidate in [Some(lifecycle_id), base_life.as_deref()] {
-            let Some(life) = candidate.filter(|s| !s.is_empty()) else {
+        for id in store.session_ids(name)?.into_iter().rev() {
+            let Some(record) = store.load(&id)? else {
                 continue;
             };
-            let Some(record) = store.for_session(name, Some(life), None, None, false)? else {
+            if record.phase != TransferPhase::Complete || record.is_machine_move() {
+                continue;
+            }
+            let Some(dest) = record.destination_meta.as_ref() else {
                 continue;
             };
+            if dest["provider"].as_str() != Some(provider_name) {
+                continue;
+            }
+            let dest_life = dest["lifecycle_id"].as_str();
+            let same_life = dest_life == Some(lifecycle_id)
+                || wanted_key.is_some_and(|key| {
+                    hangar_api::session::runtime_key(dest_life) == Some(key)
+                        || dest["key"].as_str() == Some(key)
+                });
+            if !same_life {
+                continue;
+            }
+            // Transferência vazia mais recente neste destino encerra a busca: não pode alcançar
+            // um registro anterior com `inline_pending` da mesma chave.
+            if record.source.is_none() && record.boundary.is_none() {
+                return Ok(None);
+            }
             if !eligible(&record) {
                 continue;
             }
@@ -873,7 +892,7 @@ impl ImportClient {
         models: Arc<crate::dictation::catalog::Models>,
         account: &crate::accounts::catalog::Account,
         record: &TransferRecord,
-        limit: Option<usize>,
+        limit: usize,
         codex_version: String,
         context_overrides: &[String],
     ) -> Result<Self, TransferError> {
@@ -886,11 +905,13 @@ impl ImportClient {
             .iter()
             .flat_map(|value| ["-c".to_owned(), value.clone()])
             .collect();
-        command.args(["app-server", "--stdio"]);
-        if let Some(limit) = limit {
-            command.args(["-c", &format!("tool_output_token_limit={limit}")]);
-        }
         command
+            .args([
+                "app-server",
+                "--stdio",
+                "-c",
+                &format!("tool_output_token_limit={limit}"),
+            ])
             .args(&context_args)
             .env_clear()
             .envs(service.env.codex(account))
@@ -1367,6 +1388,9 @@ impl RuntimeRegistry {
         private["settings"] = current.settings.clone().unwrap_or(Value::Null);
         private["source_provider"] = json!(current.spec.provider.name());
         private["source_path"] = json!(source);
+        if source.as_os_str().is_empty() || !source.is_file() {
+            private["source_empty"] = json!(true);
+        }
         if root > 0 {
             private["root_pid"] = json!(root);
         }
@@ -1384,29 +1408,99 @@ impl RuntimeRegistry {
             }
             let context = self.prepare_portable_context(store, &mut record, &source, &current).await?;
             let omitted_images = context.as_ref().map_or(0, |c| c.omitted_images);
-            let context_overrides=crate::runtime::codex_launch::context_overrides(&account.home,&crate::runtime::codex_launch::runtime_config(&service.env));
-            let options=ImportOptions{cwd:current.spec.cwd.clone(),account_home:account.home.to_string_lossy().into_owned(),account_id:account.id.clone(),transfer_id:record.id.clone(),model:request.model,effort:request.effort,permission_mode:permission.into(),collaboration_mode:collaboration.into(),extended_context:!context_overrides.is_empty()};
-            let limit = context.as_ref().map(hangar_codex_transfer::import_output_limit);
-            let mut client=ImportClient::open(service,models,&account,&record,limit,codex_version,&context_overrides).await?;
-            let imported=async {
-                client.request("initialize",json!({"clientInfo":{"name":"hangar","title":null,"version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await?;
-                client.client.notify("initialized",json!({})).await.map_err(|_|error("session_transfer_native_unavailable"))?;
-                match &context {
-                    Some(context) => hangar_codex_transfer::prepare_import(&mut client,&options,context).await,
-                    None => hangar_codex_transfer::prepare_empty_thread(&mut client,&options).await,
+            let watcher = self.watcher_ref().ok_or_else(|| error("session_transfer_native_unavailable"))?;
+            let (thread_id, rollout_path, effective_model, effective_effort) = if let Some(context) = context {
+                let context_overrides = crate::runtime::codex_launch::context_overrides(
+                    &account.home,
+                    &crate::runtime::codex_launch::runtime_config(&service.env),
+                );
+                let options = ImportOptions {
+                    cwd: current.spec.cwd.clone(),
+                    account_home: account.home.to_string_lossy().into_owned(),
+                    account_id: account.id.clone(),
+                    transfer_id: record.id.clone(),
+                    model: request.model,
+                    effort: request.effort,
+                    permission_mode: permission.into(),
+                    collaboration_mode: collaboration.into(),
+                    extended_context: !context_overrides.is_empty(),
+                };
+                let limit = hangar_codex_transfer::import_output_limit(&context);
+                let mut client = ImportClient::open(service, models, &account, &record, limit, codex_version, &context_overrides).await?;
+                let imported = async {
+                    client.request("initialize", json!({"clientInfo":{"name":"hangar","title":null,"version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await?;
+                    client.client.notify("initialized", json!({})).await.map_err(|_| error("session_transfer_native_unavailable"))?;
+                    hangar_codex_transfer::prepare_import(&mut client, &options, &context).await
+                }.await;
+                let cleanup = client.close().await;
+                let prepared = imported?;
+                cleanup?;
+                record = store.load(&record.id)?.ok_or_else(|| error("session_transfer_invalid_record"))?;
+                let mut meta = record.destination_meta.clone().ok_or_else(|| error("session_transfer_invalid_record"))?;
+                for (key, value) in [
+                    ("name", json!(name)),
+                    ("provider", json!("codex")),
+                    ("key", json!(current.spec.key)),
+                    ("headless", json!(current.spec.surface == Surface::Headless)),
+                    ("jev", json!(current.spec.jev)),
+                    ("lifecycle_id", json!(format!("k:{}", current.spec.key))),
+                    ("previous_non_plan", if collaboration == "plan" { json!(permission) } else { Value::Null }),
+                ] {
+                    meta[key] = value;
                 }
-            }.await;
-            let cleanup=client.close().await;
-            let prepared=imported?;cleanup?;
-            record=store.load(&record.id)?.ok_or_else(||error("session_transfer_invalid_record"))?;
-            let mut meta=record.destination_meta.clone().ok_or_else(||error("session_transfer_invalid_record"))?;
-            for (key,value) in [("name",json!(name)),("provider",json!("codex")),("key",json!(current.spec.key)),("headless",json!(current.spec.surface==Surface::Headless)),("jev",json!(current.spec.jev)),("lifecycle_id",json!(format!("k:{}",current.spec.key))),("previous_non_plan",if collaboration=="plan" {json!(permission)} else {Value::Null})] {meta[key]=value;}
-            if omitted_images > 0 {meta["images_omitted"]=json!(true);}
-            record.destination_meta=Some(meta.clone());record.phase=TransferPhase::Imported;store.save(&record)?;
-            meta["collaboration_mode"]=json!(collaboration);
-            let watcher=self.watcher_ref().ok_or_else(||error("session_transfer_native_unavailable"))?;
-            let _round=watcher.misses.lock().await;
-            watcher.adopt_transfer(self,name,meta.as_object().ok_or_else(||error("session_transfer_invalid_record"))?).await.map_err(|_|error("session_transfer_native_import_failed"))?;
+                if omitted_images > 0 { meta["images_omitted"] = json!(true); }
+                record.destination_meta = Some(meta.clone());
+                record.phase = TransferPhase::Imported;
+                store.save(&record)?;
+                meta["collaboration_mode"] = json!(collaboration);
+                let _round = watcher.misses.lock().await;
+                watcher.adopt_transfer(self, name, meta.as_object().ok_or_else(|| error("session_transfer_invalid_record"))?)
+                    .await
+                    .map_err(|_| error("session_transfer_native_import_failed"))?;
+                (prepared.thread_id, prepared.rollout_path, Some(prepared.model), prepared.effort)
+            } else {
+                // Sessão vazia: abre a thread nova direto no ator definitivo sem passar pelo ImportClient
+                // temporário (thread/start sem turno nem itens não cria rollout em disco para posterior resume).
+                let mut meta = json!({
+                    "name": name,
+                    "provider": "codex",
+                    "thread_id": Value::Null,
+                    "rollout_path": "",
+                    "cwd": current.spec.cwd,
+                    "codex_home": account.home.to_string_lossy().into_owned(),
+                    "codex_account": account.id,
+                    "model": request.model,
+                    "effort": request.effort,
+                    "permission_mode": permission,
+                    "tool_output_token_limit": Value::Null,
+                    "transfer_id": record.id,
+                    "key": current.spec.key,
+                    "headless": current.spec.surface == Surface::Headless,
+                    "jev": current.spec.jev,
+                    "lifecycle_id": format!("k:{}", current.spec.key),
+                    "previous_non_plan": if collaboration == "plan" { json!(permission) } else { Value::Null },
+                });
+                record.destination_meta = Some(meta.clone());
+                record.phase = TransferPhase::Imported;
+                store.save(&record)?;
+                meta["collaboration_mode"] = json!(collaboration);
+                let adopted = {
+                    let _round = watcher.misses.lock().await;
+                    watcher.adopt_transfer(self, name, meta.as_object().ok_or_else(|| error("session_transfer_invalid_record"))?)
+                        .await
+                        .map_err(|_| error("session_transfer_native_import_failed"))?
+                };
+                let resolved_model = adopted.model.or(request.model);
+                let resolved_effort = adopted.effort.or(request.effort);
+                let rollout = adopted.rollout_path.unwrap_or_default();
+                if let Some(saved_meta) = record.destination_meta.as_mut() {
+                    saved_meta["thread_id"] = json!(adopted.thread_id);
+                    saved_meta["rollout_path"] = json!(rollout);
+                    saved_meta["model"] = json!(resolved_model);
+                    saved_meta["effort"] = json!(resolved_effort);
+                }
+                (adopted.thread_id, rollout, resolved_model, resolved_effort)
+            };
             record.phase=TransferPhase::Publishing;store.save(&record)?;
             if let Some(snapshot)=&record.source {
                 hangar_conversation_transfer::verify_source(snapshot)?;
@@ -1422,7 +1516,7 @@ impl RuntimeRegistry {
                     return Err(error("session_transfer_source_changed"));
                 }
             }
-            let mut next=current.spec.clone();next.provider=crate::session_open::AgentProvider::Codex;next.account=Account::Codex{account_id:account.id.clone()};next.account_source=crate::session_open::AccountSource::Explicit;next.model=Some(prepared.model.clone());next.effort=prepared.effort.clone();next.conversation=Some(prepared.thread_id.clone());next.permission_mode=PermissionMode::codex(permission);next.subagent_model=None;next.customizations=None;
+            let mut next=current.spec.clone();next.provider=crate::session_open::AgentProvider::Codex;next.account=Account::Codex{account_id:account.id.clone()};next.account_source=crate::session_open::AccountSource::Explicit;next.model=effective_model.clone();next.effort=effective_effort.clone();next.conversation=Some(thread_id);next.permission_mode=PermissionMode::codex(permission);next.subagent_model=None;next.customizations=None;
             crate::session_open::record::write(&env.home,&next).map_err(|_|error("session_transfer_publish_failed"))?;
             self.cleanup_origin_sidecar(
                 name,
@@ -1433,10 +1527,10 @@ impl RuntimeRegistry {
             .await;
             if record.source.is_some() {
                 let mut complete=record.clone();complete.phase=TransferPhase::Complete;
-                crate::speech::history::transfer_history::verify_boundary(&serde_json::to_value(&complete).map_err(|_|error("session_transfer_invalid_record"))?,Path::new(&prepared.rollout_path),&account.home).map_err(|_|error("session_transfer_import_persistence_mismatch"))?;
+                crate::speech::history::transfer_history::verify_boundary(&serde_json::to_value(&complete).map_err(|_|error("session_transfer_invalid_record"))?,Path::new(&rollout_path),&account.home).map_err(|_|error("session_transfer_import_persistence_mismatch"))?;
             }
             record.phase=TransferPhase::Complete;store.save(&record)?;
-            Ok(json!({"ok":true,"provider":"codex","conta":request.credential_id,"model":prepared.model,"effort":prepared.effort,"transfer_id":record.id,"images_omitted":omitted_images > 0}))
+            Ok(json!({"ok":true,"provider":"codex","conta":request.credential_id,"model":effective_model,"effort":effective_effort,"transfer_id":record.id,"images_omitted":omitted_images > 0}))
         }.await;
         if let Err(cause) = outcome {
             record = match store.load(&record.id) {
@@ -2128,6 +2222,9 @@ impl RuntimeRegistry {
         current: &Current,
     ) -> Result<Option<hangar_conversation_transfer::ImportedContext>, TransferError> {
         if !self.capture_transfer_source(store, record, source, current).await? {
+            let mut private = store.runtime(&record.id)?;
+            private["source_empty"] = json!(true);
+            store.write_runtime(&record.id, &private)?;
             return Ok(None);
         }
         let header = crate::session_open::baton::collect_dossier_header(
@@ -2157,6 +2254,9 @@ impl RuntimeRegistry {
         if context.items.len() <= 1 && context.omitted_images == 0 {
             record.source = None;
             store.save(record)?;
+            let mut private = store.runtime(&record.id)?;
+            private["source_empty"] = json!(true);
+            store.write_runtime(&record.id, &private)?;
             return Ok(None);
         }
         src.selected_uuids = context.selected_uuids.iter().cloned().collect();
@@ -2232,7 +2332,12 @@ impl RuntimeRegistry {
                         }
                         break;
                     }
-                } else if sid.is_empty() && self.other_opening_key(&record.name).await.as_deref() == Some(spec.key.as_str()) {
+                } else if sid.is_empty()
+                    && self
+                        .other_opening(&record.name)
+                        .await
+                        .is_some_and(|opening| opening.spec.key == spec.key && opening.spec.provider == spec.provider)
+                {
                     if spec.permission_mode == Some(PermissionMode::Manual) {
                         if self.apply_other_opening_permission_mode(&record.name, &spec.key, PermissionMode::Manual.name()).await.unwrap_or(false) {
                             break;
@@ -2304,7 +2409,10 @@ impl RuntimeRegistry {
         store.prepare_runtime(&id,original,if root > 0 {processes(root)?} else {json!({})})?;
         let mut private = store.runtime(&id)?;
         private["spec"] = serde_json::to_value(&current.spec)?; private["source_provider"] = json!(current.spec.provider.name());
-        private["source_path"] = json!(source); if root > 0 {private["root_pid"] = json!(root);}
+        private["source_path"] = json!(source);
+        if source.as_os_str().is_empty() || !source.is_file() {
+            private["source_empty"] = json!(true);
+        } if root > 0 {private["root_pid"] = json!(root);}
         store.write_runtime(&id,&private)?; store.save(&record)?;
         if let Some(prev) = prev_non_plan {
             current.previous_non_plan = Some(prev.to_owned());
@@ -2615,7 +2723,7 @@ esac
             home: home.join(".codex"),
             is_default: true,
         };
-        let failure = ImportClient::open(service, Default::default(), &account, &record, Some(1), "0.0.0".into(), &[])
+        let failure = ImportClient::open(service, Default::default(), &account, &record, 1, "0.0.0".into(), &[])
             .await
             .err()
             .unwrap();

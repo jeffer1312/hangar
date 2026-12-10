@@ -1009,71 +1009,65 @@ describe('Transferência multi-harness e agendamento when_idle', () => {
     });
   });
 
-  it('permite trocar de agente em sessão totalmente nova ainda sem jsonl (Antigravity e Claude)', async () => {
-    const agySession: AccountSession = {
-      ...source,
-      provider: 'antigravity',
-      conta: 'antigravity:/home/u/.gemini',
-      lifecycle_id: 'k:agy:new',
-      jsonl: null,
-      state: 'idle',
-    };
-    setSession(agySession);
-    sessionReply = async () => json([agySession]);
-    credentialsReply = async () => json([
-      claudeCredential('/home/u/.claude-beta', 'beta'),
-      agyCredential('/home/u/.gemini', 'padrão'),
-    ]);
-    postReply = async () => json({
-      ok: true, provider: 'claude', conta: 'claude:/home/u/.claude-beta', model: 'fixture-model', effort: 'high', transfer_id: 'tr-new',
-    });
+  it('permite trocar de agente em Antigravity/Kimi de terminal sem jsonl e bloqueia origens que exigem jsonl', async () => {
+    for (const provider of ['antigravity', 'kimi'] as const) {
+      network.mockClear();
+      const waitingSession: AccountSession = {
+        ...source,
+        provider,
+        conta: provider === 'antigravity' ? 'antigravity:/home/u/.gemini' : 'kimi:managed:kimi-code',
+        lifecycle_id: `k:${provider}:new`,
+        jsonl: null,
+        headless: false,
+        tracked: false,
+        state: 'idle',
+      };
+      setSession(waitingSession);
+      sessionReply = async () => json([waitingSession]);
+      credentialsReply = async () => json([
+        claudeCredential('/home/u/.claude-beta', 'beta'),
+        agyCredential('/home/u/.gemini', 'padrão'),
+      ]);
+      postReply = async () => json({
+        ok: true, provider: 'claude', conta: 'claude:/home/u/.claude-beta', model: 'fixture-model', effort: 'high', transfer_id: `tr-${provider}`,
+      });
 
-    const { container } = await mount();
-    const claudeBtn = container.querySelector<HTMLButtonElement>('[aria-label="Claude · beta"]');
-    expect(claudeBtn).not.toBeNull();
-    await act(async () => claudeBtn!.click());
-    await click(container, m.provider_transfer_confirm({ agent: 'Claude' }));
-    await act(async () => confirm()());
-    expect(posts()).toHaveLength(1);
-    expect(JSON.parse(posts()[0][1].body)).toEqual({
-      credential_id: 'claude:/home/u/.claude-beta',
-      source_life: 'k:agy:new',
-      source_jsonl: '',
-      model: 'fixture-model',
-      effort: 'high',
-    });
+      const rendered = await mount();
+      const claudeBtn = rendered.container.querySelector<HTMLButtonElement>('[aria-label="Claude · beta"]');
+      expect(claudeBtn).not.toBeNull();
+      await act(async () => claudeBtn!.click());
+      await click(rendered.container, m.provider_transfer_confirm({ agent: 'Claude' }));
+      await act(async () => confirm()());
+      expect(posts()).toHaveLength(1);
+      expect(JSON.parse(posts()[0][1].body)).toEqual({
+        credential_id: 'claude:/home/u/.claude-beta',
+        source_life: `k:${provider}:new`,
+        source_jsonl: '',
+        model: 'fixture-model',
+        effort: 'high',
+      });
+      await act(async () => rendered.root.unmount());
+    }
 
-    network.mockClear();
-    const claudeSession: AccountSession = {
-      ...source,
-      provider: 'claude',
-      lifecycle_id: 'k:cl:new',
-      jsonl: null,
-      state: 'idle',
-    };
-    setSession(claudeSession);
-    sessionReply = async () => json([claudeSession]);
-    credentialsReply = async () => json([
-      claudeCredential('/home/u/.claude-alpha', 'alpha'),
-      agyCredential('/home/u/.gemini', 'Google padrão'),
-    ]);
-    postReply = async () => json({
-      ok: true, provider: 'antigravity', conta: 'antigravity:/home/u/.gemini', model: 'fixture-model', effort: null, transfer_id: 'tr-cl-new',
-    });
-
-    const { container: claudeContainer } = await mount();
-    const agyBtn = claudeContainer.querySelector<HTMLButtonElement>('[aria-label="Antigravity · Google padrão"]');
-    expect(agyBtn).not.toBeNull();
-    await act(async () => agyBtn!.click());
-    await click(claudeContainer, m.provider_transfer_confirm({ agent: 'Antigravity' }));
-    await act(async () => confirm()());
-    expect(posts()).toHaveLength(1);
-    expect(JSON.parse(posts()[0][1].body)).toEqual({
-      credential_id: 'antigravity:/home/u/.gemini',
-      source_life: 'k:cl:new',
-      source_jsonl: '',
-      model: 'fixture-model',
-      effort: null,
-    });
+    // Codex sem rollout, Antigravity headless sem conversation_id, pane manual (t:...) sem jsonl e Claude não rastreado sem jsonl ficam bloqueados.
+    const blockedCases: AccountSession[] = [
+      { ...source, provider: 'codex', conta: 'codex:/home/u/.codex', lifecycle_id: 'k:cx:opening', jsonl: null, headless: false, tracked: true, state: 'idle' },
+      { ...source, provider: 'antigravity', conta: 'antigravity:/home/u/.gemini', lifecycle_id: 'k:agy:headless', jsonl: null, headless: true, tracked: true, state: 'idle' },
+      { ...source, provider: 'kimi', conta: 'kimi:managed:kimi-code', lifecycle_id: 't:12345', jsonl: null, headless: false, tracked: false, state: 'idle' },
+      { ...source, provider: 'claude', conta: 'claude:/home/u/.claude', lifecycle_id: 't:cl:untracked', jsonl: null, headless: false, tracked: false, state: 'idle' },
+    ];
+    for (const blocked of blockedCases) {
+      network.mockClear();
+      setSession(blocked);
+      sessionReply = async () => json([blocked]);
+      credentialsReply = async () => json([
+        claudeCredential('/home/u/.claude-beta', 'beta'),
+        agyCredential('/home/u/.gemini', 'padrão'),
+      ]);
+      const rendered = await mount();
+      expect(rendered.container.querySelector('[aria-label="Claude · beta"]')).toBeNull();
+      expect(rendered.container.querySelector('[aria-label="Antigravity · padrão"]')).toBeNull();
+      await act(async () => rendered.root.unmount());
+    }
   });
 });

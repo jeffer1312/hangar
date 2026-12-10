@@ -200,7 +200,9 @@ const SAVE_KEEPS:&[&str] = &["key","transfer_id","tool_output_token_limit","code
 pub fn save(dir:&Path,name:&str,mut meta:Meta) -> io::Result<Meta> {
     locked(dir,name,|path| {
         let previous = load(path).unwrap_or_default();
-        let same_thread = previous.get("thread_id").unwrap_or(&Value::Null) == meta.get("thread_id").unwrap_or(&Value::Null);
+        let same_key = text(&previous,"key").is_some_and(|key|text(&meta,"key") == Some(key));
+        let same_thread = previous.get("thread_id").unwrap_or(&Value::Null) == meta.get("thread_id").unwrap_or(&Value::Null)
+            || (same_key && text(&previous,"thread_id").is_none());
         for field in SAVE_KEEPS {
             if !meta.contains_key(*field) && let Some(value) = previous.get(*field) && (*field == "key" || same_thread) {
                 meta.insert((*field).to_owned(),value.clone());
@@ -572,5 +574,30 @@ mod tests {
         let (current,_) = create_ws_token(dir.path(),"cx").unwrap();
         assert!(!left.exists(),"token de vida morta da mesma sessão");
         assert!(current.exists() && neighbour.exists(),"a vida nova e a sessão de nome parecido ficam");
+    }
+
+    #[test]
+    fn save_keeps_transfer_fields_when_initial_thread_id_was_null_for_the_same_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = json!({
+            "name":"cx","key":"k1","thread_id":Value::Null,"transfer_id":"tr-1",
+            "previous_non_plan":"Ask for approval","jev":true,"permission_mode":"Ask for approval"
+        }).as_object().unwrap().clone();
+        put(dir.path(),"cx",&initial).unwrap();
+
+        let first = json!({"name":"cx","key":"k1","thread_id":"t-new","endpoint":"ws://127.0.0.1:4500"})
+            .as_object().unwrap().clone();
+        let saved = save(dir.path(),"cx",first).unwrap();
+        assert_eq!(saved.get("transfer_id"),Some(&json!("tr-1")));
+        assert_eq!(saved.get("previous_non_plan"),Some(&json!("Ask for approval")));
+        assert_eq!(saved.get("jev"),Some(&json!(true)));
+
+        // Trocar para outra thread depois de já existir `thread_id` continua descartando os campos da anterior.
+        let switched = json!({"name":"cx","key":"k1","thread_id":"t-other","endpoint":"ws://127.0.0.1:4500"})
+            .as_object().unwrap().clone();
+        let saved_other = save(dir.path(),"cx",switched).unwrap();
+        assert_eq!(saved_other.get("key"),Some(&json!("k1")));
+        assert!(saved_other.get("transfer_id").is_none());
+        assert!(saved_other.get("previous_non_plan").is_none());
     }
 }

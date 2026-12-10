@@ -1131,3 +1131,81 @@ fn empty_context_transfer_record_publishes_native_history_without_divider_or_err
         }
     }
 }
+
+#[test]
+fn newer_empty_inline_transfer_blocks_older_unbound_context_on_same_key() {
+    use hangar_conversation_transfer::{ConversationSource, Store, TransferPhase, TransferRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let store = Store::new(home.join(".hangar/conversation-transfers"));
+
+    let old_source = home.join("old-claude.jsonl");
+    let old_bytes = encoded(&[
+        json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Histórico pré-clear"}]}}),
+    ]);
+    std::fs::write(&old_source, &old_bytes).unwrap();
+    let old_id = "11111111-1111-4111-8111-111111111111";
+    store
+        .save(&TransferRecord {
+            id: old_id.into(),
+            name: "sess-revisit".into(),
+            source_life: "k:same-key:g:1".into(),
+            phase: TransferPhase::Complete,
+            source: Some(ConversationSource {
+                path: old_source.to_string_lossy().into_owned(),
+                provider: "claude".into(),
+                digest: sha(&old_bytes),
+                selected_uuids: vec!["u1".into()],
+            }),
+            origin_meta: json!({"provider": "claude", "key": "same-key"}),
+            destination_meta: Some(json!({
+                "provider": "antigravity",
+                "key": "same-key",
+                "lifecycle_id": "k:same-key:g:2",
+            })),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+
+    // Transferência vazia mais recente na mesma chave e provedor (ex.: após voltar ao Claude e rodar /clear).
+    let empty_id = "22222222-2222-4222-8222-222222222222";
+    store
+        .save(&TransferRecord {
+            id: empty_id.into(),
+            name: "sess-revisit".into(),
+            source_life: "k:same-key:g:3".into(),
+            phase: TransferPhase::Complete,
+            source: None,
+            origin_meta: json!({"provider": "claude", "key": "same-key"}),
+            destination_meta: Some(json!({
+                "provider": "antigravity",
+                "key": "same-key",
+                "lifecycle_id": "k:same-key:g:4",
+            })),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+
+    let agy_path = home.join("transcript_full.jsonl");
+    std::fs::write(&agy_path, b"{}\n").unwrap();
+    let info = InternalInfo {
+        provider: "antigravity".into(),
+        jsonl: Some(agy_path.clone()),
+        session_key: "conv-after-clear".into(),
+        history: json!({}),
+        headless: false,
+        lifecycle_id: Some("k:same-key:g:4".into()),
+        cwd: Some(home.to_path_buf()),
+    };
+    assert!(published_history(home, "sess-revisit", &info, 100).unwrap().is_none());
+    let ctx = LiveContext::new(home.to_owned(), "sess-revisit".into())
+        .with_lifecycle(Some("k:same-key:g:4".into()));
+    assert!(ctx.filter(&agy_path).unwrap().is_none());
+    // O registro antigo não pode ter recebido boundary vinculado à conversa nova.
+    let old_saved = store.load(old_id).unwrap().unwrap();
+    assert!(old_saved.boundary.is_none());
+}
