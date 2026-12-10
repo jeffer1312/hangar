@@ -27,7 +27,7 @@ pub enum Msg {
 }
 
 // Campos com `omitempty` no Go saem do JSON quando vazios.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Login {
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -52,6 +52,23 @@ pub struct Login {
     pub client_spec: ClientSpec,
     #[serde(skip_serializing_if = "is_zero")]
     pub pool_count: i64,
+}
+
+// Sem a assinatura do token nem o valor das metas (a chave da máquina): o Login aparece em log e em teste.
+impl fmt::Debug for Login {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Login")
+            .field("version", &self.version)
+            .field("hostname", &self.hostname)
+            .field("os", &self.os)
+            .field("arch", &self.arch)
+            .field("user", &self.user)
+            .field("timestamp", &self.timestamp)
+            .field("run_id", &self.run_id)
+            .field("metas", &self.metas.keys().collect::<Vec<_>>())
+            .field("pool_count", &self.pool_count)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -323,6 +340,19 @@ mod tests {
             }
             Poll::Ready(Ok(()))
         }
+    }
+
+    #[test]
+    fn debug_do_login_omite_as_chaves() {
+        let login = Login {
+            hostname: "pc-de-teste".into(),
+            privilege_key: "assinatura-do-token".into(),
+            metas: BTreeMap::from([("key".into(), "chave-da-maquina".into())]),
+            ..Default::default()
+        };
+        let shown = format!("{:?}", Msg::Login(login));
+        assert!(shown.contains("pc-de-teste"), "{shown}");
+        assert!(!shown.contains("assinatura-do-token") && !shown.contains("chave-da-maquina"), "{shown}");
     }
 
     #[test]

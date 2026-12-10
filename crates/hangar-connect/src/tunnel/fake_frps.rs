@@ -1,12 +1,14 @@
 //! `frps` falso em memória: o lado do servidor do canal de controle, para os testes do túnel.
 //! Cada `dial` abre um par duplex novo, como uma conexão de rede nova.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
+use tokio::time::{sleep_until, Instant};
 
 use super::codec::{self, Decoder, LoginResp, Msg, NewProxyResp, Pong};
 use super::control::FRP_VERSION;
@@ -42,6 +44,7 @@ struct Behavior {
     answer_pings: bool,
     refuse_proxies: BTreeMap<String, String>,
     pong_error: Option<String>,
+    reply_delay: Duration,
 }
 
 enum Command {
@@ -52,7 +55,7 @@ enum Command {
 impl FakeFrps {
     pub fn new(token: &str) -> Self {
         let (seen_tx, seen) = mpsc::unbounded_channel();
-        let behavior = Behavior { refuse_login: None, answer_proxies: true, answer_pings: true, refuse_proxies: BTreeMap::new(), pong_error: None };
+        let behavior = Behavior { refuse_login: None, answer_proxies: true, answer_pings: true, refuse_proxies: BTreeMap::new(), pong_error: None, reply_delay: Duration::ZERO };
         let shared = Arc::new(Shared {
             token: token.to_owned(),
             behavior: Mutex::new(behavior),
@@ -106,6 +109,11 @@ impl FakeFrps {
     /// Erro nos próximos Pongs, como o plugin quando a conta vence.
     pub fn pong_error(&self, error: Option<&str>) {
         self.behavior().pong_error = error.map(str::to_owned);
+    }
+
+    /// Tudo o que sai depois do LoginResp (respostas e `send`) leva este atraso, na ordem em que entrou.
+    pub fn delay_replies(&self, delay: Duration) {
+        self.behavior().reply_delay = delay;
     }
 
     /// Manda uma mensagem pela conexão atual, já cifrada; `false` sem conexão.
@@ -169,37 +177,65 @@ async fn serve_control(shared: &Shared, control: MuxStream) {
     let key = crypto::channel_key(&shared.token);
     let mut decoder = Decoder::new(CryptoReader::new(decoder.into_inner(), &key));
     let Ok(mut writer) = CryptoWriter::new(write, &key) else { return };
+    // Como no `frps`, os proxies são da sessão de controle e somem com ela.
+    let mut proxies = BTreeSet::new();
+    let mut outbox: VecDeque<(Instant, Msg)> = VecDeque::new();
     loop {
-        let reply = tokio::select! {
+        let due = outbox.front().map(|(at, _)| *at);
+        let out = tokio::select! {
             msg = decoder.next() => match msg {
-                Ok(Some(msg)) => answer(shared, msg),
+                Ok(Some(msg)) => answer(shared, &mut proxies, msg),
                 _ => return,
             },
             command = commands.recv() => match command {
                 Some(Command::Send(msg)) => Some(msg),
                 Some(Command::Disconnect) | None => return,
             },
+            () = wait_until(due) => None,
         };
-        if let Some(reply) = reply {
-            if send(&mut writer, &reply).await.is_err() {
+        if let Some(out) = out {
+            let delay = shared.behavior.lock().unwrap().reply_delay;
+            outbox.push_back((Instant::now() + delay, out));
+        }
+        while outbox.front().is_some_and(|(at, _)| *at <= Instant::now()) {
+            let (_, out) = outbox.pop_front().expect("conferido acima");
+            if send(&mut writer, &out).await.is_err() {
                 return;
             }
         }
     }
 }
 
-fn answer(shared: &Shared, msg: Msg) -> Option<Msg> {
+async fn wait_until(due: Option<Instant>) {
+    match due {
+        Some(at) => sleep_until(at).await,
+        None => std::future::pending().await,
+    }
+}
+
+fn answer(shared: &Shared, proxies: &mut BTreeSet<String>, msg: Msg) -> Option<Msg> {
     let behavior = shared.behavior.lock().unwrap();
     if let Msg::Ping(_) = msg {
         return behavior.answer_pings.then(|| Msg::Pong(Pong { error: behavior.pong_error.clone().unwrap_or_default() }));
     }
     let _ = shared.seen.send(Seen::Msg(msg.clone()));
     match msg {
-        Msg::NewProxy(proxy) if behavior.answer_proxies => Some(Msg::NewProxyResp(NewProxyResp {
-            error: behavior.refuse_proxies.get(&proxy.proxy_name).cloned().unwrap_or_default(),
-            proxy_name: proxy.proxy_name,
-            remote_addr: String::new(),
-        })),
+        Msg::NewProxy(proxy) if behavior.answer_proxies => {
+            let error = match behavior.refuse_proxies.get(&proxy.proxy_name) {
+                Some(reason) => reason.clone(),
+                // Texto do `frps` 0.71.0 para o nome já registrado nesta sessão.
+                None if proxies.contains(&proxy.proxy_name) => format!("proxy [{}] already exists", proxy.proxy_name),
+                None => {
+                    proxies.insert(proxy.proxy_name.clone());
+                    String::new()
+                }
+            };
+            Some(Msg::NewProxyResp(NewProxyResp { error, proxy_name: proxy.proxy_name, remote_addr: String::new() }))
+        }
+        Msg::CloseProxy(close) => {
+            proxies.remove(&close.proxy_name);
+            None
+        }
         _ => None,
     }
 }

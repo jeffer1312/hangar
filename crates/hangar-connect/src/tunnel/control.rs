@@ -36,12 +36,13 @@ type ControlWriter = CryptoWriter<WriteHalf<MuxStream>>;
 enum Ended {
     Stopped,
     Refused(String),
-    Down { cause: String, logged_in: bool },
+    /// `healthy`: a sessão chegou a receber um Pong sem erro.
+    Down { cause: String, healthy: bool },
 }
 
 impl Ended {
     fn down(cause: impl Into<String>) -> Self {
-        Self::Down { cause: cause.into(), logged_in: false }
+        Self::Down { cause: cause.into(), healthy: false }
     }
 }
 
@@ -65,8 +66,8 @@ pub(super) async fn run(
         let next = match ended {
             Ended::Stopped => return,
             Ended::Refused(reason) => TunnelState::LoginRefused { reason },
-            Ended::Down { cause, logged_in } => {
-                if logged_in {
+            Ended::Down { cause, healthy } => {
+                if healthy {
                     backoff = BACKOFF_FIRST;
                 }
                 TunnelState::Down { cause }
@@ -100,9 +101,12 @@ async fn session(
         Ok(channel) => channel,
         Err(ended) => return ended,
     };
-    let mut control = Control { mux: &mux, writer, run_id: run_id.as_str(), proxies: BTreeMap::new(), state };
+    let mut control =
+        Control { mux: &mux, writer, run_id: run_id.as_str(), proxies: BTreeMap::new(), state, ponged: false };
+    // Só o Pong sem erro prova a sessão: com o plugin recusando o batimento o login ainda passa, e
+    // zerar a espera aí refaria o login a cada segundo.
     match control.serve(reader, sites, stop, work).await {
-        Ended::Down { cause, .. } => Ended::Down { cause, logged_in: true },
+        Ended::Down { cause, .. } => Ended::Down { cause, healthy: control.ponged },
         other => other,
     }
 }
@@ -152,8 +156,9 @@ async fn login(
 }
 
 enum Proxy {
-    /// Mandado; sem resposta até o prazo, vai de novo.
-    Waiting(Instant),
+    /// Mandado; sem resposta até `resend`, vai de novo. `refused` guarda a recusa anterior para o
+    /// estado não piscar de volta a logado.
+    Waiting { resend: Instant, refused: Option<String> },
     Up,
     Refused { retry: Instant, reason: String },
 }
@@ -161,7 +166,7 @@ enum Proxy {
 impl Proxy {
     fn due(&self) -> Option<Instant> {
         match self {
-            Self::Waiting(at) | Self::Refused { retry: at, .. } => Some(*at),
+            Self::Waiting { resend: at, .. } | Self::Refused { retry: at, .. } => Some(*at),
             Self::Up => None,
         }
     }
@@ -173,6 +178,7 @@ struct Control<'a> {
     run_id: &'a str,
     proxies: BTreeMap<String, Proxy>,
     state: &'a watch::Sender<TunnelState>,
+    ponged: bool,
 }
 
 impl Control<'_> {
@@ -200,12 +206,9 @@ impl Control<'_> {
                     Ok(None) => Err("o servidor do túnel fechou o canal de controle".to_owned()),
                     Err(e) => Err(e.to_string()),
                 },
-                _ = ping.tick() => {
-                    if last_pong.elapsed() > PONG_DEADLINE {
-                        Err("o servidor do túnel parou de responder ao batimento".to_owned())
-                    } else {
-                        self.send(&Msg::Ping(Ping::default())).await
-                    }
+                _ = ping.tick() => self.send(&Msg::Ping(Ping::default())).await,
+                () = sleep_until(last_pong + PONG_DEADLINE) => {
+                    Err("o servidor do túnel parou de responder ao batimento".to_owned())
                 }
                 () = wait_until(due) => self.resend_due().await,
                 changed = sites.changed() => match changed {
@@ -236,7 +239,12 @@ impl Control<'_> {
                 let _ = work.send(WorkRequest { opener: self.mux.opener(), run_id: self.run_id.to_owned() });
             }
             Msg::NewProxyResp(resp) => {
-                let Some(proxy) = self.proxies.get_mut(&resp.proxy_name) else { return Ok(()) };
+                // Só vale com resposta pendente, como no `frpc`: a do reenvio, chegando com o proxy
+                // já no ar, é "already exists".
+                let Some(proxy) = self.proxies.get_mut(&resp.proxy_name).filter(|p| matches!(p, Proxy::Waiting { .. }))
+                else {
+                    return Ok(());
+                };
                 *proxy = if resp.error.is_empty() {
                     Proxy::Up
                 } else {
@@ -247,7 +255,10 @@ impl Control<'_> {
             }
             // Recusa do plugin (conta vencida, máquina removida): o `frpc` também fecha e refaz o login.
             Msg::Pong(pong) if !pong.error.is_empty() => return Err(pong.error),
-            Msg::Pong(_) => *last_pong = Instant::now(),
+            Msg::Pong(_) => {
+                *last_pong = Instant::now();
+                self.ponged = true;
+            }
             _ => {}
         }
         Ok(())
@@ -286,11 +297,12 @@ impl Control<'_> {
             ..NewProxy::default()
         });
         self.send(&msg).await?;
-        // Fica com a recusa até a resposta nova, para o estado não piscar de volta a logado.
-        self.proxies.entry(host).and_modify(|proxy| match proxy {
-            Proxy::Refused { retry, .. } => *retry = Instant::now() + PROXY_ANSWER,
-            other => *other = Proxy::Waiting(Instant::now() + PROXY_ANSWER),
-        }).or_insert_with(|| Proxy::Waiting(Instant::now() + PROXY_ANSWER));
+        let refused = match self.proxies.remove(&host) {
+            Some(Proxy::Refused { reason, .. }) => Some(reason),
+            Some(Proxy::Waiting { refused, .. }) => refused,
+            Some(Proxy::Up) | None => None,
+        };
+        self.proxies.insert(host, Proxy::Waiting { resend: Instant::now() + PROXY_ANSWER, refused });
         Ok(())
     }
 
@@ -300,7 +312,9 @@ impl Control<'_> {
             .proxies
             .iter()
             .find_map(|(host, proxy)| match proxy {
-                Proxy::Refused { reason, .. } => Some(TunnelState::ProxyRefused { host: host.clone(), reason: reason.clone() }),
+                Proxy::Refused { reason, .. } | Proxy::Waiting { refused: Some(reason), .. } => {
+                    Some(TunnelState::ProxyRefused { host: host.clone(), reason: reason.clone() })
+                }
                 _ => None,
             })
             .unwrap_or(TunnelState::LoggedIn);
@@ -561,19 +575,27 @@ mod tests {
         let state = wait_state(&handle, |s| matches!(s, TunnelState::Down { .. })).await;
         let waited = logged.elapsed();
         assert!(matches!(&state, TunnelState::Down { cause } if cause.contains("batimento")), "{state:?}");
-        assert!(waited > Duration::from_secs(90) && waited <= Duration::from_secs(120), "{waited:?}");
+        // O último Pong veio no login; a folga é só o arredondamento do relógio parado.
+        assert!(waited >= Duration::from_secs(89) && waited <= Duration::from_secs(91), "{waited:?}");
         fake.answer_pings(true);
         assert_eq!(next_login(&mut fake).await.run_id, "run-1");
         handle.stop().await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn req_work_conn_chega_com_o_run_id_da_sessao() {
-        let mut fake = FakeFrps::new(TOKEN);
-        let (state_tx, mut state) = watch::channel(TunnelState::Connecting);
-        let (_sites, sites_rx) = watch::channel(Vec::new());
+    /// O `run` sem o `Tunnel`, para o teste receber os pedidos de conexão de trabalho.
+    struct Run {
+        state: watch::Receiver<TunnelState>,
+        work: mpsc::UnboundedReceiver<WorkRequest>,
+        stop: watch::Sender<bool>,
+        task: tokio::task::JoinHandle<()>,
+        _sites: watch::Sender<Vec<Site>>,
+    }
+
+    fn spawn_run(fake: &FakeFrps, sites: &[&str]) -> Run {
+        let (state_tx, state) = watch::channel(TunnelState::Connecting);
+        let (sites_tx, sites_rx) = watch::channel(sites.iter().map(|host| site(host)).collect());
         let (stop, stop_rx) = watch::channel(false);
-        let (work_tx, mut work) = mpsc::unbounded_channel();
+        let (work_tx, work) = mpsc::unbounded_channel();
         let config = TunnelConfig {
             dialer: fake.dialer(),
             token: TOKEN.to_owned(),
@@ -582,13 +604,59 @@ mod tests {
             sites: Vec::new(),
         };
         let task = tokio::spawn(run(config, state_tx, sites_rx, stop_rx, work_tx));
+        Run { state, work, stop, task, _sites: sites_tx }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn req_work_conn_chega_com_o_run_id_da_sessao() {
+        let mut fake = FakeFrps::new(TOKEN);
+        let mut run = spawn_run(&fake, &[]);
         next_login(&mut fake).await;
-        timeout(CEILING, state.wait_for(|s| *s == TunnelState::LoggedIn)).await.unwrap().unwrap();
+        timeout(CEILING, run.state.wait_for(|s| *s == TunnelState::LoggedIn)).await.unwrap().unwrap();
         assert!(fake.send(Msg::ReqWorkConn(ReqWorkConn {})));
-        let request = timeout(CEILING, work.recv()).await.unwrap().unwrap();
+        let request = timeout(CEILING, run.work.recv()).await.unwrap().unwrap();
         assert_eq!(request.run_id, "run-1");
-        stop.send_replace(true);
-        timeout(CEILING, task).await.unwrap().unwrap();
+        run.stop.send_replace(true);
+        timeout(CEILING, run.task).await.unwrap().unwrap();
         assert_eq!(next(&mut fake).await, Seen::Closed);
+    }
+
+    /// `frps` lento: o reenvio do NewProxy recebe "already exists" com o proxy já no ar, e essa
+    /// resposta não pode marcar o site como recusado.
+    #[tokio::test(start_paused = true)]
+    async fn resposta_do_reenvio_com_o_proxy_no_ar_e_ignorada() {
+        let mut fake = FakeFrps::new(TOKEN);
+        fake.delay_replies(Duration::from_secs(25));
+        let mut run = spawn_run(&fake, &["pc.conta.hangar.dev.br"]);
+        next_login(&mut fake).await;
+        assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
+        assert_eq!(next(&mut fake).await, new_proxy("pc.conta.hangar.dev.br"));
+        // Sai depois das duas respostas: quando chega, o controle já tratou as duas.
+        assert!(fake.send(Msg::ReqWorkConn(ReqWorkConn {})));
+        timeout(CEILING, run.work.recv()).await.unwrap().unwrap();
+        assert_eq!(*run.state.borrow(), TunnelState::LoggedIn);
+        run.stop.send_replace(true);
+        timeout(CEILING, run.task).await.unwrap().unwrap();
+    }
+
+    /// Login aceito com o batimento recusado não é sessão boa: a espera entre tentativas segue dobrando.
+    #[tokio::test(start_paused = true)]
+    async fn batimento_sempre_recusado_dobra_a_espera_entre_logins() {
+        let mut fake = FakeFrps::new(TOKEN);
+        fake.pong_error(Some("máquina removida"));
+        let handle = start(&fake, &[]);
+        let mut logins = Vec::new();
+        for _ in 0..4 {
+            next_login(&mut fake).await;
+            logins.push(Instant::now());
+        }
+        let gaps: Vec<Duration> = logins.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        // 1 s, 2 s e 4 s, com o espalhamento de ±10% e o arredondamento do relógio parado.
+        for (gap, base) in gaps.iter().zip([1u64, 2, 4]) {
+            let base = Duration::from_secs(base);
+            let slack = Duration::from_millis(10);
+            assert!(*gap >= base.mul_f64(0.9) && *gap <= base.mul_f64(1.1) + slack, "{gaps:?}");
+        }
+        handle.stop().await;
     }
 }

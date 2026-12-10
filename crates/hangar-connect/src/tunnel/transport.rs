@@ -15,7 +15,7 @@ use futures_util::{Sink, StreamExt};
 use rustls::pki_types::{CertificateDer, ServerName};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -24,7 +24,32 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::WebSocketStream;
 use tokio_util::compat::{Compat, FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 
-pub type MuxStream = Compat<yamux::Stream>;
+/// Stream da sessão; o aberto por este lado segura uma vaga do `Opener` até ser solto.
+#[derive(Debug)]
+pub struct MuxStream {
+    io: Compat<yamux::Stream>,
+    _slot: Option<OwnedSemaphorePermit>,
+}
+
+impl AsyncRead for MuxStream {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for MuxStream {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
 
 pub const DEFAULT_PORT: u16 = 443;
 const WS_PATH: &str = "/~!frp";
@@ -34,6 +59,9 @@ const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_STREAM_WINDOW: usize = 6 * 1024 * 1024;
 /// O `frpc` não limita; cada conexão de visitante ocupa um stream.
 const MAX_STREAMS: usize = 512;
+/// Streams que este lado abre. Passar de `MAX_STREAMS` derruba a sessão inteira, e o stream solto só
+/// sai da conta do yamux quando a sessão processa o fechamento: a folga cobre os que estão nesse meio.
+const OPEN_LIMIT: usize = MAX_STREAMS - 64;
 /// O yamux da libp2p não limita a janela por stream: cada um tem os 256 KiB garantidos e só cresce
 /// lendo rápido, dividindo entre todos uma sobra do tamanho da janela de um stream do `frpc`.
 const MAX_RECEIVE_WINDOW: usize = MAX_STREAMS * yamux::DEFAULT_CREDIT as usize + MAX_STREAM_WINDOW;
@@ -79,6 +107,7 @@ pub enum TransportError {
     Tls(io::Error),
     WebSocket(tungstenite::Error),
     Timeout,
+    TooManyStreams,
     Mux(yamux::ConnectionError),
 }
 
@@ -90,6 +119,7 @@ impl fmt::Display for TransportError {
             Self::Tls(e) => write!(f, "TLS com o servidor do túnel falhou: {e}"),
             Self::WebSocket(e) => write!(f, "o servidor do túnel recusou o WebSocket: {e}"),
             Self::Timeout => f.write_str("o servidor do túnel não respondeu a tempo"),
+            Self::TooManyStreams => f.write_str("conexões demais abertas ao mesmo tempo no túnel"),
             Self::Mux(e) => write!(f, "sessão do túnel indisponível: {e}"),
         }
     }
@@ -337,14 +367,19 @@ fn mux_closed() -> TransportError {
 
 /// Abre streams na sessão; clonável para as conexões de trabalho.
 #[derive(Clone)]
-pub struct Opener(mpsc::UnboundedSender<Request>);
+pub struct Opener {
+    requests: mpsc::UnboundedSender<Request>,
+    slots: Arc<Semaphore>,
+}
 
 impl Opener {
+    /// Sem vaga, falha só esta abertura; a sessão e os outros streams seguem.
     pub async fn open(&self) -> Result<MuxStream, TransportError> {
+        let slot = self.slots.clone().try_acquire_owned().map_err(|_| TransportError::TooManyStreams)?;
         let (reply, opened) = oneshot::channel();
-        self.0.send(Request::Open(reply)).map_err(|_| mux_closed())?;
+        self.requests.send(Request::Open(reply)).map_err(|_| mux_closed())?;
         let stream = opened.await.map_err(|_| mux_closed())?.map_err(TransportError::Mux)?;
-        Ok(stream.compat())
+        Ok(MuxStream { io: stream.compat(), _slot: Some(slot) })
     }
 }
 
@@ -388,7 +423,8 @@ impl Mux {
             let cause = drive(connection, requests, inbound).await;
             down_tx.send_replace(Some(cause));
         });
-        Self { opener: Opener(requests_tx), down, driver }
+        let opener = Opener { requests: requests_tx, slots: Arc::new(Semaphore::new(OPEN_LIMIT)) };
+        Self { opener, down, driver }
     }
 
     pub fn opener(&self) -> Opener {
@@ -410,7 +446,7 @@ impl Mux {
 
     /// Avisa o servidor (GoAway) e fecha a sessão; quem espera em `closed` acorda.
     pub async fn close(&self) {
-        let _ = self.opener.0.send(Request::Close);
+        let _ = self.opener.requests.send(Request::Close);
         self.closed().await;
     }
 }
@@ -463,7 +499,7 @@ where
                 Poll::Ready(Some(Ok(stream))) => {
                     // No frp só o cliente abre stream: no cliente o que vier do servidor é descartado.
                     if let Some(inbound) = &inbound {
-                        let _ = inbound.send(stream.compat());
+                        let _ = inbound.send(MuxStream { io: stream.compat(), _slot: None });
                     }
                 }
                 Poll::Ready(Some(Err(e))) => return Poll::Ready(format!("a sessão do túnel caiu: {e}")),
@@ -683,6 +719,53 @@ mod tests {
         timeout(CEILING, stalled.read_exact(&mut data)).await.unwrap().unwrap();
         assert!(data.chunks(CHUNK).enumerate().all(|(i, chunk)| chunk.iter().all(|&b| b == i as u8)));
         let _server_stalled = timeout(CEILING, flood).await.unwrap().unwrap();
+    }
+
+    /// Passar do teto do yamux derruba a sessão inteira: quem segura conexões paradas no host público
+    /// não pode levar junto o canal de controle.
+    #[tokio::test]
+    async fn streams_alem_do_teto_falham_sem_derrubar_o_controle() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let mux = Mux::client(client_io);
+        let (_server, mut inbound) = Mux::server(server_io);
+        let mut control = timeout(CEILING, mux.open_stream()).await.unwrap().unwrap();
+        control.write_all(b"c").await.unwrap();
+        control.flush().await.unwrap();
+        let mut server_control = timeout(CEILING, inbound.recv()).await.unwrap().unwrap();
+        // Como o `frps`, o servidor confirma cada stream novo; aqui o ACK vai na primeira escrita.
+        let acker = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Some(mut stream) = inbound.recv().await {
+                let _ = stream.write_all(b"a").await;
+                let _ = stream.flush().await;
+                held.push(stream);
+            }
+        });
+
+        let mut opened = Vec::new();
+        let mut refused = 0;
+        for _ in 0..MAX_STREAMS {
+            match timeout(CEILING, mux.open_stream()).await.expect("abrir o stream travou") {
+                Ok(mut stream) => {
+                    stream.write_all(b"w").await.unwrap();
+                    stream.flush().await.unwrap();
+                    opened.push(stream);
+                }
+                Err(_) => refused += 1,
+            }
+        }
+        assert!(refused > 0, "nenhuma abertura passou do teto");
+        control.write_all(b"vivo").await.expect("o canal de controle caiu");
+        control.flush().await.expect("o canal de controle caiu");
+        let mut got = [0u8; 5];
+        timeout(CEILING, server_control.read_exact(&mut got)).await.unwrap().unwrap();
+        assert_eq!(&got, b"cvivo");
+
+        // O stream solto devolve a vaga.
+        drop(opened.pop());
+        let again = timeout(CEILING, mux.open_stream()).await.unwrap();
+        assert!(again.is_ok(), "a vaga do stream solto não voltou");
+        acker.abort();
     }
 
     fn proxy_env(name: &str) -> Option<String> {
