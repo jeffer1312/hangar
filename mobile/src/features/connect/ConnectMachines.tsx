@@ -431,15 +431,18 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
   const [password, setPassword] = useState('');
   const [open, setOpen] = useState(true);
   const dismissed = useRef<(() => void) | null>(null);
+  // Já fechada (arrastada durante o pedido) não volta a avisar: a saída da conta não espera por ela.
+  const closed = useRef(false);
+  useEffect(() => () => { closed.current = true; }, []);
   const action = useMachineAction();
   const ready = !action.busy && !!password;
   // A folha nativa desmontada ainda aberta fica presa na tela: ela fecha antes de a conta sair e a tela trocar.
-  const closeFirst = () => new Promise<void>((resolve) => {
+  const closeFirst = () => closed.current ? Promise.resolve() : new Promise<void>((resolve) => {
     const ceiling = setTimeout(resolve, 5000);
     dismissed.current = () => { clearTimeout(ceiling); resolve(); };
     setOpen(false);
   });
-  const onDismiss = () => { dismissed.current?.(); onClose(); };
+  const onDismiss = () => { closed.current = true; dismissed.current?.(); onClose(); };
   const submit = () => {
     if (!ready) return;
     void action.run(async () => {

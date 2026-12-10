@@ -481,6 +481,19 @@ describe('excluir conta', () => {
     expect(mocks.sheetEvents).toEqual(['sheet-dismissed', 'account-gone']);
   });
 
+  it('folha fechada pelo X durante o pedido não segura a saída da conta', async () => {
+    await open();
+    let answer: (r: Response) => void = () => {};
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => (new URL(String(input)).pathname === '/v1/accounts' && init?.method === 'DELETE'
+      ? new Promise<Response>((resolve) => { answer = resolve; }) : original(input, init)));
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await act(async () => button(m.sessao_fechar())!.click());
+    await act(async () => answer(new Response(null, { status: 204 })));
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull(), { timeout: 1000 });
+  });
+
   it('pede a senha, exclui a conta no serviço e sai dela com o aviso', async () => {
     const success = vi.spyOn(haptic, 'success');
     await open();
