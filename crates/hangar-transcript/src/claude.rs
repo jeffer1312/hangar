@@ -500,7 +500,8 @@ pub fn is_command_meta(text: &str) -> bool {
 
 /// `_strip_meta_blocks` (transcript.py:300).
 pub fn strip_meta_blocks(text: &str) -> String {
-    strip(&strip_pasted(&META_BLOCK.replace_all(text, ""))).to_string()
+    let text = hangar_core::handoff::strip_inline_dossier(text);
+    strip(&strip_pasted(&META_BLOCK.replace_all(&text, ""))).to_string()
 }
 
 /// `_PASTED_RE.sub(r"\2", …)` (transcript.py:83). O `regex` não tem retrorreferência, então o
@@ -1253,6 +1254,18 @@ mod tests {
         assert!(feed("Base directory for this skill: /s\n\n# Skill").is_empty());
         // Só o que a pessoa digita começa com `/`.
         assert!(feed("<command-name>skill</command-name>").is_empty());
+    }
+
+    #[test]
+    fn handoff_envelope_before_the_first_message_never_shows() {
+        let feed = |content: &str| LineParser::new(Provider::Claude)
+            .feed(json!({"type": "user", "uuid": "u-move", "message": {"role": "user", "content": content}}).to_string().as_bytes(), 0)
+            .into_iter().map(|e| (e.kind, e.text)).collect::<Vec<_>>();
+        let envelope = hangar_core::handoff::envelope("kind=\"machine_move\" move_id=\"m1\"", "Pasta de agora: /repo");
+        assert_eq!(feed(&format!("{envelope}\n\nJá está em casa")), vec![(ChatKind::UserMsg, Some("Já está em casa".to_string()))]);
+        // Citada no meio do texto, a tag é da pessoa e fica.
+        let quoted = format!("olha isso: {envelope}");
+        assert_eq!(feed(&quoted), vec![(ChatKind::UserMsg, Some(quoted.clone()))]);
     }
 
     #[test]

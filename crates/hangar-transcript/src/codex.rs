@@ -163,8 +163,11 @@ fn blocks_text(content: Option<&Value>, block_type: &str) -> String {
 fn message(payload: &Map<String, Value>, id: impl Fn() -> String) -> Vec<ChatEvent> {
     match payload.get("role").and_then(Value::as_str) {
         Some("user") => {
-            let text = blocks_text(payload.get("content"), "input_text");
+            let text = hangar_core::handoff::strip_inline_dossier(&blocks_text(payload.get("content"), "input_text"));
             let t = strip(&text);
+            if t.is_empty() {
+                return Vec::new();
+            }
             if CONTEXT_WRAPPER.is_match(t) {
                 return Vec::new();
             }
