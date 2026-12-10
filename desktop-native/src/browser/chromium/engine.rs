@@ -316,8 +316,10 @@ impl Surface {
         if push { self.pool.push(Arc::clone(self)); }
     }
 
-    /// Tamanho em px CSS do último quadro gravado na textura, para saber se um resize já foi atendido.
-    fn shown_page_size(&self) -> Option<(f32, f32)> { lock(&self.shown).as_ref().and_then(|s| s.page) }
+    /// Tamanho lógico em px CSS e dimensões em pixels da textura do último quadro exibido.
+    fn shown_frame_size(&self) -> Option<((f32, f32), (u32, u32))> {
+        lock(&self.shown).as_ref().and_then(|s| Some((s.page?, (s.texture.width(), s.texture.height()))))
+    }
 
     /// Página saiu da área visível da lista ao rolar: confirma pendentes e descarta fila, mas preserva a última textura
     /// na GPU para a volta ao scroll não piscar vazio.
@@ -1308,10 +1310,7 @@ impl Engine {
             wait().await;
             if let Some(wake) = wake { wake.await; }
             if !current() { return; }
-            let (want_w, want_h, _) = zoomed_metrics(fit.w, fit.h, fit.frame_scale, fit.zoom);
-            let matched = !fit.session.viewport.held.get()
-                && surface.shown_page_size().is_some_and(|(w, h)| (w - want_w as f32).abs() <= 2. && (h - want_h as f32).abs() <= 2.);
-            if !matched { fit.restart(); }
+            if !fit.matches(surface.shown_frame_size()) { fit.restart(); }
         }).detach();
     }
 
@@ -1335,7 +1334,7 @@ impl Engine {
                 let needs_bounds = resized || prev.is_none() || self.bounds_pending.get();
                 fit.apply(needs_bounds);
                 if needs_bounds { self.bounds_pending.set(false); }
-                if needs_bounds || wake.is_some() || self.surface.shown_page_size().is_none() {
+                if needs_bounds || wake.is_some() || !fit.matches(self.surface.shown_frame_size()) {
                     self.settle(turn, fit, false, wake);
                 }
             } else if !dragging {
@@ -1470,6 +1469,23 @@ fn zoomed_metrics(w: f32, h: f32, frame_scale: f32, zoom: f32) -> (u32, u32, f32
     ((w / zoom).round() as u32, (h / zoom).round() as u32, frame_scale * zoom)
 }
 
+/// Confere se o quadro já na GPU tem tanto o tamanho lógico (`metadata`) quanto os pixels esperados do screencast.
+fn frame_matches_target(
+    shown: Option<((f32, f32), (u32, u32))>,
+    want_page: (u32, u32),
+    process_scale: f32,
+    cap: (i64, i64),
+) -> bool {
+    let Some(((page_w, page_h), (tex_w, tex_h))) = shown else { return false };
+    let (want_w, want_h) = (want_page.0 as f32, want_page.1 as f32);
+    if (page_w - want_w).abs() > 2. || (page_h - want_h).abs() > 2. { return false; }
+    let raw_w = (want_w * process_scale).max(1.);
+    let raw_h = (want_h * process_scale).max(1.);
+    let ratio = (cap.0.max(1) as f32 / raw_w).min(cap.1.max(1) as f32 / raw_h).min(1.);
+    let (want_px_w, want_px_h) = (raw_w * ratio, raw_h * ratio);
+    (tex_w as f32 - want_px_w).abs() <= 3. && (tex_h as f32 - want_px_h).abs() <= 3.
+}
+
 /// Tamanho e escala da página no painel, e como pedir ao Chromium.
 struct Fit { session: Rc<Session>, window: i64, decoration: f32, w: f32, h: f32, frame_scale: f32, zoom: f32 }
 
@@ -1490,10 +1506,12 @@ impl Fit {
                     "width": width, "height": height, "deviceScaleFactor": density, "mobile": false,
                 })));
             }
+            // Sem parar antes, o Chromium mantém o `maxWidth`/`maxHeight` do screencast anterior e reduz quadros maiores.
+            drop(session.call("Page.stopScreencast", json!({})));
         }
-        let (pw, ph) = ((w * frame_scale).round() as i64, (h * frame_scale).round() as i64);
+        let (pw, ph) = self.screencast_cap();
         // PNG: o painel tem que mostrar a página como o navegador mostra; JPEG borrava o texto.
-        let params = json!({"format": "png", "maxWidth": pw.max(1), "maxHeight": ph.max(1), "everyNthFrame": 1});
+        let params = json!({"format": "png", "maxWidth": pw, "maxHeight": ph, "everyNthFrame": 1});
         drop(session.call("Page.startScreencast", params));
     }
 
@@ -1501,6 +1519,16 @@ impl Fit {
     fn restart(&self) {
         drop(self.session.call("Page.stopScreencast", json!({})));
         self.apply(false);
+    }
+
+    fn matches(&self, shown: Option<((f32, f32), (u32, u32))>) -> bool {
+        if self.session.viewport.held.get() { return false; }
+        let (want_w, want_h, _) = zoomed_metrics(self.w, self.h, self.frame_scale, self.zoom);
+        frame_matches_target(shown, (want_w, want_h), self.session.browser().scale(), self.screencast_cap())
+    }
+
+    fn screencast_cap(&self) -> (i64, i64) {
+        ((self.w * self.frame_scale).round().max(1.) as i64, (self.h * self.frame_scale).round().max(1.) as i64)
     }
 }
 
@@ -1703,6 +1731,42 @@ mod tests {
         assert_eq!(super::zoomed_metrics(1000., 600., 2., 2.), (500, 300, 4.));
         assert_eq!(super::zoomed_metrics(1000., 600., 2., 0.5), (2000, 1200, 1.));
         assert_eq!(super::zoomed_metrics(1000., 600., 2., 0.), (1000, 600, 2.), "zoom inválido vale 1");
+    }
+
+    #[test]
+    fn fit_apply_stops_screencast_before_restarting_on_resize() {
+        let (session, reader) = super::Session::contract_peer("S");
+        let fit = super::Fit { session: session.clone(), window: 7, decoration: 0., w: 1896., h: 880., frame_scale: 1., zoom: 1. };
+        fit.apply(true);
+        fit.apply(false);
+        session.viewport.held.set(true);
+        fit.apply(true);
+        drop((fit, session));
+        let methods: Vec<String> = super::super::pipe::written(reader).into_iter()
+            .filter(|m| m["sessionId"] == "S")
+            .map(|m| m["method"].as_str().unwrap_or("").to_owned())
+            .collect();
+        assert_eq!(methods, [
+            "Emulation.setDeviceMetricsOverride",
+            "Page.stopScreencast",
+            "Page.startScreencast",
+            "Page.startScreencast",
+            "Page.stopScreencast",
+            "Page.startScreencast",
+        ]);
+    }
+
+    #[test]
+    fn frame_matches_target_rejects_downscaled_texture_even_when_metadata_matches() {
+        assert!(!super::frame_matches_target(None, (1896, 880), 1., (1896, 880)));
+        assert!(!super::frame_matches_target(Some(((1896., 880.), (900, 418))), (1896, 880), 1., (1896, 880)));
+        assert!(super::frame_matches_target(Some(((1896., 880.), (1896, 880))), (1896, 880), 1., (1896, 880)));
+        // Painel em monitor 1,25×: processo em 1× entrega 1200×800 mesmo com teto 1500×1000.
+        assert!(super::frame_matches_target(Some(((1200., 800.), (1200, 800))), (1200, 800), 1., (1500, 1000)));
+        // Página em 1,25× com zoom 1,5×.
+        assert!(super::frame_matches_target(Some(((800., 533.6), (1000, 667))), (800, 533), 1.25, (1500, 1000)));
+        // Zoom out 0,5× limitado pelo teto do screencast.
+        assert!(super::frame_matches_target(Some(((2000., 1200.), (1000, 600))), (2000, 1200), 1., (1000, 600)));
     }
 
     /// Prova de ponta a ponta com o Chromium da máquina e a GPUI sem janela, num perfil e num HOME descartáveis:
