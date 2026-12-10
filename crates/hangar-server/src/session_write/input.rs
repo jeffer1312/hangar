@@ -274,6 +274,15 @@ async fn clear_antigravity_headless_sent(st: &AppState, name: &str, target: &Wri
     sent
 }
 
+/// O incerto do `/clear` é a troca de conversa, não uma entrada guardada na fila.
+fn antigravity_clear_answer(sent: &Result<RuntimeReply, RuntimeError>) -> (StatusCode, Value) {
+    if matches!(sent, Ok(reply) if reply.disposition == Disposition::Unknown) {
+        let unconfirmed = RuntimeError::new("antigravity_clear_unconfirmed", "Não foi possível confirmar a conversa nova. Confira a sessão antes de repetir o /clear.");
+        return super::codex::compact_answer(&Err(unconfirmed));
+    }
+    super::codex::compact_answer(sent)
+}
+
 /// Emoji cortado no ditado ou na colagem chega como `\ud83d` solto, que o serde recusa: vira U+FFFD e a
 /// mensagem sai, como no Python. Par completo e `\\u` literal ficam como estão.
 pub(crate) fn scrub_lone_surrogates(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
@@ -691,7 +700,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     }
     if is_antigravity_headless_clear(&ctx.target.provider, ctx.target.terminal, &text) {
         let sent = clear_antigravity_headless_sent(&ctx.st, &ctx.name, &ctx.target, &text).await;
-        let mut result = super::codex::compact_answer(&sent);
+        let mut result = antigravity_clear_answer(&sent);
         if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
         if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text); }
         crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
@@ -989,7 +998,7 @@ async fn send_bound_target(st:&AppState,name:&str,key:&str,conversation:Option<&
     }
     else if is_antigravity_headless_clear(&target.provider, target.terminal, text) {
         let sent = clear_antigravity_headless_sent(st, name, target, text).await;
-        with_receipt(super::codex::compact_answer(&sent), unproven(&sent))
+        with_receipt(antigravity_clear_answer(&sent), unproven(&sent))
     }
     else if is_codex_compact(&target.provider,text) {
         let sent=super::codex::compact_sent(st,name,target,text).await;
@@ -1067,7 +1076,7 @@ async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -
         Write::Rust(held, target) if is_antigravity_headless_clear(&target.provider, target.terminal, text) => {
             let sent = clear_antigravity_headless_sent(st, name, &target, text).await;
             drop(held);
-            super::codex::compact_answer(&sent)
+            antigravity_clear_answer(&sent)
         }
         // O /compact do Codex é do motor, como no handler.
         Write::Rust(held, target) if is_codex_compact(&target.provider, text) => {

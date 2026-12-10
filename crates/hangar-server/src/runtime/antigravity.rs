@@ -34,7 +34,6 @@ struct ClearState {
     opened:bool,
     mode_tried:bool,
     model_tried:bool,
-    replied:bool,
 }
 
 struct Rpc { operation_id:Option<String>, parent:Option<String>, call:Call, deadline:Option<f64>, timed_out:bool }
@@ -132,6 +131,8 @@ pub struct Engine {
     clearing:Option<ClearState>,
     /// Conversas encerradas por `/clear` nesta vida do processo: notificações atrasadas delas são ignoradas.
     closed_conversations:BTreeSet<String>,
+    /// `session/close` em voo: fora de `rpc`, a resposta só registra a recusa.
+    closing:BTreeSet<String>,
     in_progress:bool,
     turn_id:Option<String>,
     conversation:String,
@@ -198,7 +199,7 @@ impl Engine {
     fn new(metadata:Value,generation:u64,clock:ClockSample,permission_mode:PermissionMode) -> Self {
         let conversation = metadata["conversation_id"].as_str().filter(|id|hangar_antigravity::paths::valid_conversation_id(id)).unwrap_or("").to_owned();
         Self { interactions:None,generation,clock,counter:metadata["runtime_counter"].as_u64().unwrap_or(0),
-            alive:true,initialized:metadata["initialized"] == true,ready:metadata["ready"] == true,booting:None,clearing:None,closed_conversations:BTreeSet::new(),in_progress:false,turn_id:None,
+            alive:true,initialized:metadata["initialized"] == true,ready:metadata["ready"] == true,booting:None,clearing:None,closed_conversations:BTreeSet::new(),closing:BTreeSet::new(),in_progress:false,turn_id:None,
             cwd:metadata["cwd"].as_str().unwrap_or("").into(),brain_dir:text(&metadata["brain_dir"]),
             model:text(&metadata["current_model"]),wanted_model:text(&metadata["model"]),mode:text(&metadata["mode"]),permission_mode,
             models:Vec::new(),modes:Vec::new(),tier:None,token_usage:Value::Null,
@@ -562,7 +563,7 @@ impl Engine {
         if wanted_permission == PermissionMode::Plan && self.mode.as_deref() != Some("plan") {
             return self.fail_clear_plan("o Antigravity não ofereceu o modo Plan na conversa nova".into(),effects);
         }
-        let next_model = (!model_tried).then_some(wanted_model).flatten()
+        let next_model = (!model_tried).then_some(wanted_model.clone()).flatten()
             .filter(|m| self.model.as_deref() != Some(m.as_str()) && (self.models.is_empty() || self.models.iter().any(|c| c.id == *m)));
         if let Some(model) = next_model {
             if let Some(c) = self.clearing.as_mut() { c.model_tried = true; }
@@ -571,11 +572,20 @@ impl Engine {
             return;
         }
         let state = self.clearing.take();
-        self.permission_mode = wanted_permission;
+        // Modo recusado ou fora da lista: a tela e o sidecar mostram o que a conversa nova tem de fato.
+        let restored = super::antigravity_launch::acp_mode(wanted_permission).is_none_or(|m| self.mode.as_deref() == Some(m));
+        self.permission_mode = if restored { wanted_permission } else { self.acp_permission() };
+        if self.permission_mode != wanted_permission {
+            self.policy("session.patch_meta",json!({"permission_mode":self.permission_mode.name()}),effects);
+        }
+        if !model_tried && let Some(model) = wanted_model.filter(|m| self.model.as_deref() != Some(m.as_str())) {
+            self.note(format!("O Antigravity não ofereceu o modelo {model} na conversa nova; ela segue no modelo atual."),effects);
+        }
         self.ready = true;
         self.clear_problem_codes();
-        if state.is_some_and(|c| !c.replied) {
-            effects.push(Effect::Reply { operation_id:parent,disposition:Disposition::Accepted,payload:json!({"conversation_id":self.conversation}) });
+        if state.is_some() {
+            effects.push(Effect::Reply { operation_id:parent,disposition:Disposition::Accepted,
+                payload:json!({"conversation_id":self.conversation,"permission_mode":self.permission_mode.name(),"model":self.model}) });
         }
         effects.push(Effect::WakeQueue);
         effects.push(Effect::StateChanged);
@@ -585,7 +595,7 @@ impl Engine {
     fn fail_clear_open(&mut self,detail:String,effects:&mut Vec<Effect>) {
         let state = self.clearing.take();
         self.ready = true;
-        if let Some(state) = state && !state.replied {
+        if let Some(state) = state {
             effects.push(Effect::Reply { operation_id:state.operation_id,disposition:Disposition::Rejected,payload:json!({"error":detail}) });
         }
         effects.push(Effect::WakeQueue);
@@ -595,18 +605,58 @@ impl Engine {
     /// Trava o envio quando `plan` não pôde ser confirmado na conversa nova, mantendo o sidecar no modo real.
     fn lock_clear_plan(&mut self,effects:&mut Vec<Effect>) {
         self.ready = false;
-        let actual = self.mode.as_deref().and_then(super::antigravity_launch::from_acp_mode).unwrap_or(PermissionMode::Manual);
+        let actual = self.acp_permission();
         self.permission_mode = actual;
         self.policy("session.patch_meta",json!({"permission_mode":actual.name()}),effects);
         self.put_problem("antigravity_clear_settings_failed",
             Some("A conversa nova abriu, mas não consegui restaurar o modo Plan. Recarregue e confira o modo antes de enviar.".into()));
     }
 
+    /// O modo que o agy anunciou para a conversa, no nome do Hangar; sem anúncio, o padrão dele.
+    fn acp_permission(&self) -> PermissionMode {
+        self.mode.as_deref().and_then(super::antigravity_launch::from_acp_mode).unwrap_or(PermissionMode::Manual)
+    }
+
+    /// `session/close` sem resposta esperada por ninguém: a recusa só vai ao log.
+    fn close_conversation(&mut self,id:&str,effects:&mut Vec<Effect>) {
+        self.counter += 1;
+        let close_id = format!("agy:{}:{}",self.generation,self.counter);
+        self.closing.insert(close_id.clone());
+        effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":close_id,"method":"session/close","params":{"sessionId":id}}),operation_id:None });
+    }
+
+    /// `/clear` sem resposta: antes da conversa nova, o processo sobe de novo na conversa gravada (o `session/new`
+    /// perdido morre com ele); depois dela, o ajuste que não veio conta como recusado.
+    fn clear_timed_out(&mut self,call:Call,effects:&mut Vec<Effect>) {
+        let wanted_permission = self.clearing.as_ref().map_or(self.permission_mode,|c| c.wanted_permission);
+        match call {
+            Call::ClearMode if wanted_permission == PermissionMode::Plan =>
+                self.fail_clear_plan("o Antigravity não confirmou o modo Plan após o /clear".into(),effects),
+            Call::ClearMode => {
+                self.note("O Antigravity não confirmou o modo de permissão após o /clear.".into(),effects);
+                self.clear_next(effects);
+            }
+            Call::ClearModel(_) => {
+                self.note("O Antigravity não confirmou o modelo após o /clear.".into(),effects);
+                self.clear_next(effects);
+            }
+            _ => {
+                if let Some(state) = self.clearing.take() {
+                    effects.push(Effect::Reply { operation_id:state.operation_id,disposition:Disposition::Unknown,payload:json!({"error":"o Antigravity não respondeu ao /clear"}) });
+                }
+                self.counter += 1;
+                tracing::warn!(session=%self.state.session,"antigravity: o /clear ficou sem resposta; o processo sobe de novo");
+                effects.push(Effect::Respawn { operation_id:format!("clear_restart:{}:{}",self.generation,self.counter),reason:"restart".into(),patch:Value::Null,reply:json!({}) });
+                effects.push(Effect::StateChanged);
+            }
+        }
+    }
+
     /// Falha ao restaurar o modo `plan` na conversa nova: não libera o envio silenciosamente em outro modo.
     fn fail_clear_plan(&mut self,detail:String,effects:&mut Vec<Effect>) {
         let state = self.clearing.take();
         self.lock_clear_plan(effects);
-        if let Some(state) = state && !state.replied {
+        if let Some(state) = state {
             effects.push(Effect::Reply { operation_id:state.operation_id,disposition:Disposition::Rejected,payload:json!({"error":detail}) });
         }
         effects.push(Effect::StateChanged);
@@ -628,9 +678,7 @@ impl Engine {
         }
         if !old_id.is_empty() && old_id != new_id {
             self.closed_conversations.insert(old_id.clone());
-            self.counter += 1;
-            let close_id = format!("agy:{}:{}",self.generation,self.counter);
-            effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":close_id,"method":"session/close","params":{"sessionId":old_id}}),operation_id:None });
+            self.close_conversation(&old_id,effects);
         }
         self.conversation = new_id;
         self.token_usage = Value::Null;
@@ -788,6 +836,10 @@ impl Engine {
                 if !self.deliverable() || self.held {
                     return Err(error("antigravity_clear_busy","Espere o Antigravity terminar e responda às perguntas antes de limpar a conversa."));
                 }
+                // A troca de modo ou modelo ainda sem resposta seria copiada para a conversa nova antes de valer.
+                if self.rpc.values().any(|rpc| !rpc.timed_out && matches!(rpc.call,Call::SetMode(_) | Call::SetModel(_))) {
+                    return Err(error("antigravity_clear_busy","Espere a troca de modo ou de modelo terminar antes de limpar a conversa."));
+                }
                 let wanted_model = self.wanted_model.clone().or_else(|| self.model.clone());
                 self.clearing = Some(ClearState {
                     operation_id:operation_id.clone(),
@@ -797,7 +849,6 @@ impl Engine {
                     opened:false,
                     mode_tried:false,
                     model_tried:false,
-                    replied:false,
                 });
                 self.ready = false;
                 self.send(Some(format!("{operation_id}:clear")),Some(operation_id),Call::ClearOpen,"session/new",json!({"cwd":self.cwd,"mcpServers":[]}),&mut effects);
@@ -820,7 +871,7 @@ impl Engine {
                     // A ferramenta que segue depois do fim do prompt (`held`) é trabalho em curso, como a tela mostra.
                     super::actor::report_crash("headless_caiu",&self.state.session,&line,self.in_progress || self.held);
                     self.alive = false; self.in_progress = false; self.ready = false; self.initialized = false; self.turn_id = None;
-                    if let Some(state) = self.clearing.take() && !state.replied {
+                    if let Some(state) = self.clearing.take() {
                         effects.push(Effect::Reply { operation_id:state.operation_id,disposition:Disposition::Unknown,payload:json!({"error":"o Antigravity encerrou durante o /clear"}) });
                     }
                     self.open_tools.clear(); self.active_prompt_op = None; self.held = false; self.reply_open = false; self.settle_at = None;
@@ -854,14 +905,14 @@ impl Engine {
         for id in expired {
             let Some(rpc) = self.rpc.get_mut(&id) else { continue };
             rpc.timed_out = true;
-            let (op,parent) = (rpc.operation_id.clone(),rpc.parent.clone());
+            let (op,parent,call) = (rpc.operation_id.clone(),rpc.parent.clone(),rpc.call.clone());
             if parent.is_some() && parent == self.booting {
                 self.boot_failed("antigravity_conversa_nao_abriu","o agy não respondeu a abertura da conversa".into(),effects);
             } else if parent.is_some() && parent.as_deref() == self.clear_parent() {
-                if let Some(state) = self.clearing.as_mut() && !state.replied {
-                    state.replied = true;
-                    effects.push(Effect::Reply { operation_id:state.operation_id.clone(),disposition:Disposition::Unknown,payload:json!({"error":"o Antigravity não respondeu ao /clear"}) });
-                }
+                // A resposta tardia não volta a mexer no `/clear`, que já seguiu sem ela.
+                self.rpc.remove(&id);
+                if let Some(op) = &op { self.finalize(op,true); }
+                self.clear_timed_out(call,effects);
             } else if let Some(op) = op {
                 effects.push(Effect::Reply { operation_id:op,disposition:Disposition::Unknown,payload:json!({"error":"o Antigravity não respondeu"}) });
             }
@@ -1020,6 +1071,13 @@ impl Engine {
     fn reply(&mut self,line:&Value,effects:&mut Vec<Effect>) {
         self.last_event = self.clock.monotonic_s;
         let key = match &line["id"] { Value::String(id) => id.clone(), other => other.to_string() };
+        if self.closing.remove(&key) {
+            if let Some(failure) = line.get("error").filter(|e|!e.is_null()) {
+                let code = failure["code"].to_string();
+                tracing::warn!(session=%self.state.session,code=%code,"antigravity: o agy recusou fechar a conversa anterior");
+            }
+            return;
+        }
         let Some(rpc) = self.rpc.remove(&key) else {
             // Prompt de antes da religação (o motor não o conhece mais): a resposta ainda fecha o turno.
             if self.in_progress && !self.prompt_open() && line["result"].get("stopReason").is_some() { self.turn_ended(line,effects); }
@@ -1283,11 +1341,7 @@ impl Engine {
             Some(id) if self.conversation.is_empty() && hangar_antigravity::paths::valid_conversation_id(&id) => self.conversation = id,
             // Queda durante `session/new` do `/clear`: fecha a conversa órfã que ficou no cano e segue na gravada.
             Some(id) if !self.conversation.is_empty() && id != self.conversation && hangar_antigravity::paths::valid_conversation_id(&id)
-                && self.closed_conversations.insert(id.clone()) => {
-                self.counter += 1;
-                let close_id = format!("agy:{}:{}",self.generation,self.counter);
-                effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":close_id,"method":"session/close","params":{"sessionId":id}}),operation_id:None });
-            }
+                && self.closed_conversations.insert(id.clone()) => self.close_conversation(&id,&mut effects),
             _ => {}
         }
         if opened.is_none() { self.initialized = false; self.ready = false; }
@@ -1347,14 +1401,12 @@ impl Engine {
             if state.opened && state.wanted_permission == PermissionMode::Plan && self.mode.as_deref() != Some("plan") {
                 self.lock_clear_plan(&mut effects);
             }
-            if !state.replied {
-                let (disposition,msg) = if !state.opened && !clear_open_handed {
-                    (Disposition::Rejected,"a conexão com o cano caiu antes de enviar o /clear")
-                } else {
-                    (Disposition::Unknown,"a conexão com o cano caiu durante o /clear")
-                };
-                effects.push(Effect::Reply { operation_id:state.operation_id,disposition,payload:json!({"error":msg}) });
-            }
+            let (disposition,msg) = if !state.opened && !clear_open_handed {
+                (Disposition::Rejected,"a conexão com o cano caiu antes de enviar o /clear")
+            } else {
+                (Disposition::Unknown,"a conexão com o cano caiu durante o /clear")
+            };
+            effects.push(Effect::Reply { operation_id:state.operation_id,disposition,payload:json!({"error":msg}) });
         }
         let pending:Vec<(String,bool)> = self.wires.iter().filter(|(_,wire)|!wire.final_result).map(|(id,_)|(id.clone(),handed.contains(id))).collect();
         for (operation_id,sent) in pending {
@@ -2250,24 +2302,48 @@ mod tests {
     }
 
     #[test]
-    fn clear_late_replies_still_finish_the_conversation_and_release_input() {
+    fn clear_without_answer_restarts_the_process_or_counts_the_missing_setting_as_refused() {
+        // Sem resposta ao `session/new`: o processo sobe de novo na conversa gravada e a resposta tardia não troca nada.
         let mut engine = opened(json!({}));
-        let model = engine.control_view()["current_model"].as_str().unwrap().to_owned();
         command(&mut engine, "clear-slow", OperationKind::Clear, json!({})).unwrap();
+        let request = oldest(&engine).unwrap();
         let timed_out = engine.apply(EngineInput::Tick, at(40.0)).unwrap();
         assert_eq!(replies(&timed_out), [("clear-slow".to_owned(), Disposition::Unknown)]);
-        assert!(!engine.deliverable());
+        assert!(timed_out.iter().any(|e| matches!(e, Effect::Respawn { .. })), "deve subir o processo de novo: {timed_out:?}");
+        let late = engine.apply(EngineInput::Line(json!({"jsonrpc":"2.0","id":request,"result":{"sessionId":CLEARED}})), at(41.0)).unwrap();
+        assert!(frames(&late).is_empty() && replies(&late).is_empty(), "a resposta tardia não reabre o /clear: {late:?}");
+        assert_eq!(engine.control_view()["conversation_id"], OPENED);
 
-        // Resposta tardia do `session/new` sem `models` ainda dispara `session/set_model` para restaurar o modelo.
-        let opened_new = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"sessionId":CLEARED,"modes":{"currentModeId":"default"}}}), 41.0);
-        assert!(frames(&opened_new).iter().any(|f| f["method"] == "session/set_model" && f["params"]["modelId"] == model), "deve restaurar modelo omitido: {opened_new:?}");
-        let timed_out2 = engine.apply(EngineInput::Tick, at(80.0)).unwrap();
-        assert!(replies(&timed_out2).is_empty(), "não duplica resposta em segundo timeout");
-        let done = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 81.0);
-        assert!(replies(&done).is_empty(), "não duplica resposta após timeout");
-        assert!(done.contains(&Effect::WakeQueue));
+        // Conversa nova aberta e o modelo sem resposta: o /clear termina nela, sem subir o processo.
+        let mut engine = opened(json!({}));
+        command(&mut engine, "clear-model", OperationKind::Clear, json!({})).unwrap();
+        let opened_new = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"sessionId":CLEARED,"modes":{"currentModeId":"default"}}}), 2.0);
+        assert!(frames(&opened_new).iter().any(|f| f["method"] == "session/set_model"), "deve restaurar o modelo omitido: {opened_new:?}");
+        let timed_out = engine.apply(EngineInput::Tick, at(40.0)).unwrap();
+        assert_eq!(replies(&timed_out), [("clear-model".to_owned(), Disposition::Accepted)]);
+        assert!(!timed_out.iter().any(|e| matches!(e, Effect::Respawn { .. })), "{timed_out:?}");
         assert_eq!(engine.control_view()["conversation_id"], CLEARED);
-        assert_eq!(engine.control_view()["current_model"], model);
+        assert!(engine.deliverable());
+    }
+
+    #[test]
+    fn clear_shows_the_mode_and_model_the_new_conversation_really_has() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "m0", OperationKind::SetPermissionMode, json!({"mode":"acceptEdits"})).unwrap();
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{}}), 1.1);
+        command(&mut engine, "clear-ae", OperationKind::Clear, json!({})).unwrap();
+        let opened_new = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{
+            "sessionId": CLEARED,
+            "models": {"availableModels": [{"modelId":"outro-modelo","name":"Outro"}], "currentModelId": "outro-modelo"},
+            "modes": {"availableModes": [{"id":"default","name":"Default"}, {"id":"accept-edits","name":"Accept edits"}], "currentModeId": "default"}
+        }}), 2.0);
+        assert!(frames(&opened_new).iter().any(|f| f["method"] == "session/set_mode" && f["params"]["modeId"] == "accept-edits"), "{opened_new:?}");
+        let done = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"error":{"code":-32000,"message":"modo recusado"}}), 2.1);
+        assert_eq!(replies(&done), [("clear-ae".to_owned(), Disposition::Accepted)]);
+        assert_eq!(engine.control_view()["permission_mode"], "manual");
+        assert!(done.iter().any(|e| matches!(e, Effect::Policy { kind, payload, .. } if kind == "session.patch_meta" && payload["permission_mode"] == "manual")), "{done:?}");
+        assert!(done.iter().any(|e| matches!(e, Effect::Policy { kind, payload, .. }
+            if kind == "local_output" && payload["text"].as_str().is_some_and(|t| t.contains("não ofereceu o modelo")))), "{done:?}");
         assert!(engine.deliverable());
     }
 
@@ -2303,6 +2379,12 @@ mod tests {
         feed(&mut asked, permission(json!({"toolCallId":"call_1","title":"x"}), json!([{"optionId":"a","name":"Allow","kind":"allow_once"}])), 2.0);
         assert!(command(&mut asked, "c-ask", OperationKind::Clear, json!({})).is_err());
         assert_eq!(asked.control_view()["conversation_id"], OPENED);
+
+        // Troca de modo ainda sem resposta do agy.
+        let mut changing = opened(json!({}));
+        command(&mut changing, "m1", OperationKind::SetPermissionMode, json!({"mode":"plan"})).unwrap();
+        assert!(command(&mut changing, "c-mode", OperationKind::Clear, json!({})).is_err());
+        assert_eq!(changing.control_view()["conversation_id"], OPENED);
     }
 
     #[test]
