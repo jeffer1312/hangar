@@ -817,7 +817,7 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 0,
   },
   // Na doca apertada pelo teclado, a faixa dos mods cede altura junto com o composer: sem isso o campo saía do recorte.
-  modsDock: { flexShrink: 1 },
+  modsDock: { flexShrink: 1, overflow: 'hidden' },
   carregando: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2] },
   inner: {
     flex: 1,
