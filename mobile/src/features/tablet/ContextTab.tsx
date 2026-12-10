@@ -156,7 +156,7 @@ function GroupCard({ session, onPick }: { session: AggSession; onPick?: (session
         </>;
         const key = `${member.serverId}::${member.name}`;
         return onPick ? <Pressable key={key} accessibilityRole="button"
-          accessibilityLabel={`${m.linked_children_open()}: ${member.name}, ${member.serverLabel}, ${rotuloEstado(member.state)}`}
+          accessibilityLabel={`${m.linked_children_open()}: ${member.name}, ${member.serverLabel}, ${rotuloEstado(shownState(member))}`}
           onPress={() => onPick(member)} style={styles.member}>{content}</Pressable>
           : <View key={key} style={styles.member}>{content}</View>;
       })}

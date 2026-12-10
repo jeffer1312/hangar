@@ -267,10 +267,14 @@ pub fn undelivered(claude: &Path, name: &str) -> bool {
         .any(|e| e.get("delivered") == Some(&Value::Bool(false))))
 }
 
-/// Fim de turno que espera a escolha do dono: a linha que a lista já marcou ou, no Claude, a resposta crua do
-/// transcript ainda sem pedido depois, com as mesmas exclusões da lista (`orq`: os grupos de `list::reply::orq_groups`).
-pub fn awaits_choice(row: &hangar_api::session::SessionRow, reply: Option<&str>, orq: &[String]) -> bool {
-    row.awaiting_reply || (reply.is_some_and(hangar_api::lettered::awaits_reply) && crate::list::reply::may_await(row, orq))
+/// Fim de turno que espera a escolha do dono. No Claude decide só o transcript lido agora (`scanned`: a resposta crua ainda
+/// sem pedido depois), porque a linha pode ser de antes da resposta do dono; nos outros, a marca da lista. `orq`: os grupos
+/// de `list::reply::orq_groups`.
+pub fn awaits_choice(row: &hangar_api::session::SessionRow, scanned: Option<Option<&str>>, orq: &[String]) -> bool {
+    match scanned {
+        Some(reply) => reply.is_some_and(hangar_api::lettered::awaits_reply) && crate::list::reply::may_await(row, orq),
+        None => row.awaiting_reply,
+    }
 }
 
 /// Pergunta de verdade (`_real` do Python): aberta no sidecar, menu no estado ou painel de teclas no pane.
@@ -410,11 +414,11 @@ impl Watch {
             finished::settled(source, &sid, started, idle_ts).await;
             return;
         }
-        let (mut reply, mut answered) = (None, false);
+        let (mut reply, mut answered, mut scanned) = (None, false, false);
         if let Some(jsonl) = row.as_ref().filter(|r| r.provider == "claude").and_then(|r| r.jsonl.clone()) {
             match tokio::task::spawn_blocking(move || scan(Path::new(&jsonl), now_epoch())).await {
                 Ok(Ok(s)) if s.open > 0 => return,
-                Ok(Ok(s)) => (reply, answered) = (s.last_reply, s.answered),
+                Ok(Ok(s)) => (reply, answered, scanned) = (s.last_reply, s.answered, true),
                 _ => tracing::warn!(code = "push_finished_scan_failed", "terminou: transcript ilegível; aviso sai mesmo assim"),
             }
         }
@@ -431,7 +435,8 @@ impl Watch {
         if !turn_notices(&row.provider) { return; }
         // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
         let orq = self.st.list.last_rows().map(|rows| crate::list::reply::orq_groups(rows.iter())).unwrap_or_default();
-        if awaits_choice(&row, reply.as_deref().filter(|_| !answered), &orq) {
+        let scanned = scanned.then(|| reply.as_deref().filter(|_| !answered));
+        if awaits_choice(&row, scanned, &orq) {
             source.awaiting(&row.name, summary(reply.as_deref().or(row.last_reply.as_deref())));
             return;
         }

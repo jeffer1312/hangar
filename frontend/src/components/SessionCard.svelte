@@ -747,7 +747,7 @@ import { textoProblema } from '../lib/problema';
     <div class="row-right">
       <!-- O estado na lista é só a cor da marca (o .lead é aria-hidden): texto para leitor de tela
            (SC 1.4.1). -->
-      <span class="sr-only">{rotuloEstado(session.state)}</span>
+      <span class="sr-only">{rotuloEstado(shownState(session))}</span>
       {#if ctxPct !== null}<span class="sr-only">{m.tags_context_ring({ pct: Math.round(ctxPct) })}</span>{/if}
       <!-- Caminho por TECLADO/leitor de tela pras acoes do swipe (git / excluir), que e
            pointer-only. Escondidos visualmente, sempre focaveis e anunciados; reaparecem como botao
@@ -950,10 +950,10 @@ import { textoProblema } from '../lib/problema';
             {#each peerList as p (p.name)}
               <button class="card-menu-pick" class:current={p.name === chainTarget} role="radio" aria-checked={p.name === chainTarget}
                       onclick={() => (chainTarget = p.name)}>
-                <span class="card-menu-dot" style="background: {stateColors[p.state]};" aria-hidden="true"></span>
+                <span class="card-menu-dot" style="background: {stateColors[shownState(p)]};" aria-hidden="true"></span>
                 <span class="card-menu-pick-text">
                   <span class="card-menu-pick-name">{p.name}</span>
-                  <span class="card-menu-pick-sub">{rotuloEstado(p.state)}{#if p.branch} · ⎇ {p.branch}{/if}</span>
+                  <span class="card-menu-pick-sub">{rotuloEstado(shownState(p))}{#if p.branch} · ⎇ {p.branch}{/if}</span>
                 </span>
                 {#if p.name === chainTarget}<span class="card-menu-check" aria-hidden="true">✓</span>{/if}
               </button>
@@ -982,10 +982,10 @@ import { textoProblema } from '../lib/problema';
           <div class="card-menu-list">
             {#each alvos as p (p.name)}
               <button class="card-menu-pick" onclick={() => groupWith(p)}>
-                <span class="card-menu-dot" style="background: {stateColors[p.state]};" aria-hidden="true"></span>
+                <span class="card-menu-dot" style="background: {stateColors[shownState(p)]};" aria-hidden="true"></span>
                 <span class="card-menu-pick-text">
                   <span class="card-menu-pick-name">{p.name}</span>
-                  <span class="card-menu-pick-sub">{rotuloEstado(p.state)}{#if p.branch} · ⎇ {p.branch}{/if}</span>
+                  <span class="card-menu-pick-sub">{rotuloEstado(shownState(p))}{#if p.branch} · ⎇ {p.branch}{/if}</span>
                 </span>
               </button>
             {/each}
