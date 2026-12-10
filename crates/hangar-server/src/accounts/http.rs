@@ -346,6 +346,10 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     // A reserva pré-aquecida da conta sai sob a guarda exclusiva: a que estava subindo já está no `Store`
     // (ela solta a guarda compartilhada só depois de entrar), e o processo dela não prende a conta.
     if provider == Provider::Claude { state.prewarm.discard_account(&key, "conta_excluida").await; }
+    // Slots aquecidos sem sessões ativas do pool compartilhado Codex saem antes da conferência de uso.
+    if provider == Provider::Codex && let Some(runtime) = state.state.runtime.get() {
+        runtime.drain_codex_pool(&account.home).await;
+    }
     // Sem instância o runtime não é identificável: os fatos dele não provariam nada.
     if !matches!(crate::config::Config::runtime_instance(), Ok(Some(_))) {
         return error(AccountError::new(

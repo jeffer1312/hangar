@@ -8,7 +8,7 @@ mod codex;
 mod agents;
 mod antigravity;
 pub use agents::{parse_pi_object, parse_kimi_object, PiStream};
-pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
+pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, is_force_cancellation as agy_is_force_cancellation, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
 pub mod history;
 pub mod current_tool;
 pub mod effort;
@@ -177,7 +177,13 @@ impl LineParser {
     }
 
     fn at_line(&mut self, offset: u64) {
-        if offset == 0 { self.pi = PiStream::default(); self.agy = AgyStream::for_transcript(self.path.as_deref()); }
+        if offset == 0 {
+            self.pi = PiStream::default();
+            self.agy = AgyStream::for_transcript(self.path.as_deref());
+            self.agy.file_start();
+        } else if self.provider == Provider::Antigravity && let Some(path) = &self.path {
+            self.agy.defer_seed_bg(path, offset);
+        }
         let Some(fold) = self.notices.as_mut() else { return };
         if offset == 0 {
             fold.file_start();
