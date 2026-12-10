@@ -475,9 +475,13 @@ impl Engine {
         effects.push(Effect::Publish { channel:channel.into(),data:json!({"session":self.state.session,"text":text,"md":true,"full":true,"vivo":true}) });
     }
 
-    fn clear_live(&mut self,effects:&mut Vec<Effect>) {
+    fn clear_live_text(&mut self,effects:&mut Vec<Effect>) {
         if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
         if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
+    }
+
+    fn clear_live(&mut self,effects:&mut Vec<Effect>) {
+        self.clear_live_text(effects);
         if self.tool.take().is_some() { self.publish("tool",String::new(),effects); }
         self.current_tool = None;
     }
@@ -745,7 +749,11 @@ impl Engine {
                 let params = json!({"sessionId":self.conversation,"prompt":prompt});
                 let id = self.send(Some(operation_id.clone()),None,Call::Prompt,"session/prompt",params,&mut effects);
                 if let Some(wire) = self.wires.get_mut(&operation_id) { wire.kind = WireKind::Prompt { steer }; }
-                if !steer { self.turn_id = Some(id); self.turn_failure = None; self.turn_output = false; self.active_prompt_op = None; self.resumed = false; self.stopping = false; }
+                if !steer {
+                    self.turn_id = Some(id); self.turn_failure = None; self.turn_output = false; self.active_prompt_op = None; self.resumed = false; self.stopping = false;
+                    // Descarta prévia ou pensamento residual de uma resposta espontânea anterior antes do novo turno.
+                    self.clear_live_text(&mut effects);
+                }
                 self.in_progress = true;
                 self.clear_subagent_probe();
                 self.settle_at = None;
@@ -1020,6 +1028,7 @@ impl Engine {
         if self.reply_open && now >= self.progress_at + REPLY_QUIET_LIMIT {
             self.reply_open = false;
             if !self.holding() { return self.release_hold(effects); }
+            self.clear_live_text(effects);
         }
         // O agy às vezes perde o aviso de fim de um comando: sem saída por muito tempo, o turno solta.
         if self.open_tools.values().any(|outlives|*outlives) && now >= self.progress_at + COMMAND_HOLD_LIMIT {
@@ -1087,13 +1096,16 @@ impl Engine {
                         if let Some(text) = self.preview.append(&piece,now) { self.publish("preview",text,effects); }
                     }
                     acp::Event::TurnFailed(detail) => self.turn_failure = Some((detail,self.clock.epoch_s)),
-                    acp::Event::ThoughtDelta(piece) => if let Some(text) = self.thinking.append(&piece,now) { self.publish("thinking",text,effects); },
+                    acp::Event::ThoughtDelta(piece) => {
+                        // Um novo pensamento encerra qualquer bloco de texto anterior dentro do mesmo turno.
+                        if !piece.trim().is_empty() && let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
+                        if let Some(text) = self.thinking.append(&piece,now) { self.publish("thinking",text,effects); }
+                    }
                     acp::Event::ToolStarted { id,title,name,input,kind } => {
                         self.turn_failure = None;
                         self.open_tools.insert(id,outlives_prompt(kind.as_deref(),title.as_deref(),input.as_ref()));
                         // Texto depois de uma ferramenta é outra mensagem; o definitivo vem do transcript.
-                        if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
-                        if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
+                        self.clear_live_text(effects);
                         // Sem nome, só o título, que pode trazer o argumento: a linha da lista fica sem a ferramenta.
                         self.current_tool = None;
                         let (tool_name,input) = match name {
@@ -1132,7 +1144,9 @@ impl Engine {
                     acp::Event::Commands(commands) => self.commands = commands,
                     acp::Event::ContextUsage { used,size } => {
                         self.token_usage = json!({"used":used,"size":size});
-                        // Toda resposta do agy termina num `usage_update`, também a que começou sem prompt.
+                        // Toda resposta do agy termina num `usage_update`, também a que começou sem prompt:
+                        // fecha o bloco em voo para a próxima resposta no mesmo turno não concatenar com esta.
+                        self.clear_live_text(effects);
                         if !self.in_progress && self.reply_open { self.reply_open = false; self.arm_settle(now); }
                         effects.push(Effect::StateChanged);
                     }
@@ -1155,8 +1169,8 @@ impl Engine {
             return;
         }
         let Some(rpc) = self.rpc.remove(&key) else {
-            // Prompt de antes da religação (o motor não o conhece mais): a resposta ainda fecha o turno.
-            if self.in_progress && !self.prompt_open() && line["result"].get("stopReason").is_some() { self.turn_ended(line,effects); }
+            // Prompt de antes da religação (o motor não o conhece mais): limpa a prévia dele e fecha o turno se não houver outro aberto.
+            if self.in_progress && line["result"].get("stopReason").is_some() { self.turn_ended(line,effects); }
             return;
         };
         if let Some(op) = &rpc.operation_id && let Some(wire) = self.wires.get_mut(op) && wire.kind == WireKind::Rpc { wire.final_result = true; }
@@ -1272,6 +1286,8 @@ impl Engine {
     }
 
     fn turn_ended(&mut self,line:&Value,effects:&mut Vec<Effect>) {
+        // A resposta deste prompt acabou mesmo quando um `Steer` ou comando de fundo mantém o turno aberto.
+        self.clear_live_text(effects);
         if self.prompt_open() { return; }
         self.in_progress = false; self.turn_id = None; self.cancel_due = None; self.clear_subagent_probe();
         let stopped = std::mem::take(&mut self.stopping) || line["result"]["stopReason"] == "cancelled";
@@ -1697,19 +1713,22 @@ mod tests {
         let mut engine = opened(json!({}));
         command(&mut engine,"in1",OperationKind::Input,json!({"text":"oi"})).unwrap();
         written(&mut engine,"in1");
-        let mut published = String::new();
+        let mut seen = Vec::new();
         for line in fixture("acp-text.jsonl").into_iter().filter(|l|l["method"] == "session/update") {
-            for effect in feed(&mut engine,line,2.0) {
-                if let Effect::Publish { channel,data } = effect && channel == "preview" { published = data["text"].as_str().unwrap_or("").into(); }
-            }
+            seen.extend(previews(&feed(&mut engine,line,2.0)));
         }
-        for effect in engine.apply(EngineInput::Tick,at(9.0)).unwrap() {
-            if let Effect::Publish { channel,data } = effect && channel == "preview" { published = data["text"].as_str().unwrap_or("").into(); }
-        }
-        assert!(!published.trim().is_empty(),"a prévia saiu");
+        seen.extend(previews(&engine.apply(EngineInput::Tick,at(9.0)).unwrap()));
+        assert!(seen.iter().any(|text|!text.trim().is_empty()),"a prévia saiu: {seen:?}");
+        assert_eq!(seen.last().map(String::as_str),Some(""),"o usage_update fecha o bloco da prévia: {seen:?}");
         let end = feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),10.0);
-        assert!(end.iter().any(|e|matches!(e,Effect::Publish { channel,data } if channel == "preview" && data["text"] == "")),"a prévia some no fim");
         assert!(end.iter().any(|e|matches!(e,Effect::Policy { kind,.. } if kind == "agy_quota")),"o fim do turno relê a cota");
+
+        // Turno encerrado sem `usage_update` também limpa a prévia no fim.
+        command(&mut engine,"in2",OperationKind::Input,json!({"text":"oi"})).unwrap();
+        written(&mut engine,"in2");
+        assert_eq!(previews(&feed(&mut engine,chunk("parcial"),11.0)),vec!["parcial"]);
+        let end2 = feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"cancelled"}}),12.0);
+        assert_eq!(previews(&end2),vec![""],"a prévia some no fim sem usage_update");
     }
 
     #[test]
@@ -2645,5 +2664,119 @@ mod tests {
         let late_out = feed(&mut engine, late, 2.5);
         assert!(frames(&late_out).iter().any(|f| f["id"] == "8" && f["result"]["outcome"]["outcome"] == "cancelled"), "deve responder cancelled ao pedido atrasado: {late_out:?}");
         assert_eq!(state(&engine), "idle");
+    }
+
+    fn previews(effects: &[Effect]) -> Vec<String> {
+        effects.iter().filter_map(|e| match e {
+            Effect::Publish { channel, data } if channel == "preview" => Some(data["text"].as_str().unwrap_or("").to_owned()),
+            _ => None,
+        }).collect()
+    }
+
+    fn thought(text: &str) -> Value { update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}})) }
+
+    #[test]
+    fn a_second_reply_after_usage_or_thought_does_not_concatenate_the_previous_preview() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "in1", OperationKind::Input, json!({"text":"auditoria"})).unwrap();
+        written(&mut engine, "in1");
+        let first = feed(&mut engine, chunk("Com certeza."), 2.0);
+        assert_eq!(previews(&first), vec!["Com certeza."]);
+        let closed = feed(&mut engine, usage(), 2.1);
+        assert_eq!(previews(&closed), vec![""], "o usage_update fecha o bloco da prévia");
+
+        // Orientação enquanto o turno segue aberto (ex.: subagentes em background): pensamento e nova resposta.
+        command(&mut engine, "st1", OperationKind::Steer, json!({"text":"pode instalar"})).unwrap();
+        written(&mut engine, "st1");
+        feed(&mut engine, thought("Checking background tasks"), 3.0);
+        let second = feed(&mut engine, chunk("Combinado!"), 3.1);
+        assert_eq!(previews(&second), vec!["Combinado!"], "a nova resposta não concatena com a anterior");
+        let closed2 = feed(&mut engine, usage(), 3.2);
+        assert_eq!(previews(&closed2), vec![""]);
+
+        // Terceira resposta no mesmo turno após conclusão de ferramenta, sem novo tool_call nem pensamento.
+        feed(&mut engine, tool_done("bg_1"), 4.0);
+        let third = feed(&mut engine, chunk("Finalizado."), 4.1);
+        assert_eq!(previews(&third), vec!["Finalizado."]);
+    }
+
+    #[test]
+    fn thought_delta_and_held_turn_end_and_new_input_clear_stale_preview() {
+        // Caso 1: ThoughtDelta sem usage_update anterior limpa a prévia antes da próxima resposta.
+        let mut engine = opened(json!({}));
+        command(&mut engine, "in1", OperationKind::Input, json!({"text":"oi"})).unwrap();
+        written(&mut engine, "in1");
+        assert_eq!(previews(&feed(&mut engine, chunk("Parte 1."), 2.0)), vec!["Parte 1."]);
+        assert_eq!(previews(&feed(&mut engine, thought("Pensando de novo"), 2.1)), vec![""]);
+        assert_eq!(previews(&feed(&mut engine, chunk("Parte 2."), 2.2)), vec!["Parte 2."]);
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 2.5);
+
+        // Caso 2: turn_ended com comando de fundo (`held`) limpa prévia mantendo o estado working.
+        let mut held = opened(json!({}));
+        command(&mut held, "in1", OperationKind::Input, json!({"text":"roda"})).unwrap();
+        written(&mut held, "in1");
+        feed(&mut held, command_call("cmd1", json!({"IsDaemon":false})), 2.0);
+        assert_eq!(previews(&feed(&mut held, chunk("Disparei."), 2.5)), vec!["Disparei."]);
+        let end = feed(&mut held, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 3.0);
+        assert_eq!(state(&held), "working", "comando de fundo ainda segura o turno");
+        assert_eq!(previews(&end), vec![""], "prévia do turno encerrado sai mesmo em held");
+        // Resposta posterior não concatena com a do turno anterior.
+        assert_eq!(previews(&feed(&mut held, chunk("Acabou."), 4.0)), vec!["Acabou."]);
+
+        // Caso 3: novo Input com prévia residual de resposta sem usage_update limpa antes de começar.
+        let mut fresh = opened(json!({}));
+        assert_eq!(previews(&feed(&mut fresh, chunk("Aviso avulso."), 2.0)), vec!["Aviso avulso."]);
+        let started = command(&mut fresh, "in2", OperationKind::Input, json!({"text":"ok"})).unwrap();
+        assert_eq!(previews(&started), vec![""]);
+        written(&mut fresh, "in2");
+        assert_eq!(previews(&feed(&mut fresh, chunk("Certo."), 2.5)), vec!["Certo."]);
+    }
+
+    #[test]
+    fn steer_cancelling_previous_prompt_and_reply_quiet_expiry_clear_stale_preview() {
+        // Caso 1: Steer cancela o 1º prompt sem `usage_update` e o 2º responde direto sem `ThoughtDelta`.
+        let mut engine = opened(json!({}));
+        let out1 = command(&mut engine, "in1", OperationKind::Input, json!({"text":"primeiro"})).unwrap();
+        let id1 = frames(&out1)[0]["id"].clone();
+        written(&mut engine, "in1");
+        assert_eq!(previews(&feed(&mut engine, chunk("Começo cancelado."), 2.0)), vec!["Começo cancelado."]);
+        let out2 = command(&mut engine, "st1", OperationKind::Steer, json!({"text":"muda"})).unwrap();
+        let id2 = frames(&out2)[0]["id"].clone();
+        written(&mut engine, "st1");
+        let cancelled1 = engine.apply(EngineInput::Line(json!({"jsonrpc":"2.0","id":id1,"result":{"stopReason":"cancelled"}})), at(2.1)).unwrap();
+        assert_eq!(state(&engine), "working", "o prompt do steer segue aberto");
+        assert_eq!(previews(&cancelled1), vec![""], "cancelamento do 1º prompt limpa a prévia");
+        assert_eq!(previews(&feed(&mut engine, chunk("Nova resposta."), 2.2)), vec!["Nova resposta."]);
+        engine.apply(EngineInput::Line(json!({"jsonrpc":"2.0","id":id2,"result":{"stopReason":"end_turn"}})), at(2.5)).unwrap();
+
+        // Caso 2: prompt pré-reattach cancelado enquanto um Steer novo segue aberto também limpa a prévia.
+        let mut reattached = opened(json!({}));
+        let init = json!({"jsonrpc":"2.0","id":"agy:0:3","result":{"sessionId":OPENED}}).to_string();
+        reattached.reattach(CanoSnapshot { kind:"cano_snapshot".into(),versao:2,pid:9,init:Some(init),aberto:true,pendentes:vec![],ultimo_result:None,
+            rate_limit:None,stderr_tail:vec![],saiu:None,inflight:json!({"acp":{"text":"Antes da religação.","thinking":"","complete":true}}) }).unwrap();
+        command(&mut reattached, "st2", OperationKind::Steer, json!({"text":"segue"})).unwrap();
+        written(&mut reattached, "st2");
+        let old_cancelled = reattached.apply(EngineInput::Line(json!({"jsonrpc":"2.0","id":"agy:0:4","result":{"stopReason":"cancelled"}})), at(3.0)).unwrap();
+        assert_eq!(state(&reattached), "working");
+        assert_eq!(previews(&old_cancelled), vec![""]);
+        assert_eq!(previews(&feed(&mut reattached, chunk("Depois da religação."), 3.1)), vec!["Depois da religação."]);
+
+        // Caso 3: expiração de `reply_open` em `held` com comando de fundo aberto limpa prévia residual.
+        let mut held = opened(json!({}));
+        held_by_a_command(&mut held);
+        assert_eq!(previews(&feed(&mut held, chunk("Aviso sem usage."), 10.0)), vec!["Aviso sem usage."]);
+        let expired = held.apply(EngineInput::Tick, at(10.0 + REPLY_QUIET_LIMIT)).unwrap();
+        assert_eq!(state(&held), "working", "comando de fundo segue aberto");
+        assert_eq!(previews(&expired), vec![""], "expiração de reply_open limpa a prévia");
+        assert_eq!(previews(&feed(&mut held, chunk("Fim do comando."), 10.0 + REPLY_QUIET_LIMIT + 1.0)), vec!["Fim do comando."]);
+
+        // Caso 4: `usage_update` com texto retido no throttle descarta o buffer para a resposta seguinte.
+        let mut throttled = opened(json!({}));
+        command(&mut throttled, "in3", OperationKind::Input, json!({"text":"oi"})).unwrap();
+        written(&mut throttled, "in3");
+        assert_eq!(previews(&feed(&mut throttled, chunk("Olá "), 2.0)), vec!["Olá "]);
+        assert!(previews(&feed(&mut throttled, chunk("mundo!"), 2.05)).is_empty());
+        assert_eq!(previews(&feed(&mut throttled, usage(), 2.06)), vec![""]);
+        assert_eq!(previews(&feed(&mut throttled, chunk("Próxima."), 2.07)), vec!["Próxima."]);
     }
 }
