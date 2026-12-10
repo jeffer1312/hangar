@@ -147,6 +147,9 @@ pub struct SessionInfo {
     #[serde(default)] pub pending_questions: u32,
     /// Mensagens no painel "Na fila" desta sessão; servidor antigo não manda, e fica zero.
     #[serde(default)] pub queue_waiting: u32,
+    /// A resposta final terminou com opções em letras para a pessoa escolher; o estado segue `idle`. Servidor antigo não
+    /// manda, e fica falso.
+    #[serde(default)] pub awaiting_reply: bool,
     pub problema: Option<String>,
     pub label: Option<String>,
     #[serde(default)] pub startup_steps: Vec<String>,
@@ -307,8 +310,16 @@ impl SessionInfo {
     }
     pub fn display_state(&self) -> &str {
         if self.provider == "codex" && !self.readable() && !matches!(self.state.as_str(), "awaiting_input" | "dead") { "loading" }
-        else { &self.state }
+        else { self.shown_state() }
     }
+    /// Parada com opções em letras na última resposta: o estado é `idle` (fila, filha e botão de parar a veem livre), mas
+    /// quem responde é a pessoa.
+    pub fn replied_with_options(&self) -> bool { self.state == "idle" && self.awaiting_reply }
+    /// O estado como a pessoa o vê: a parada com opções em letras aparece como "Esperando você". Só para aviso visual;
+    /// o que decide se a sessão está ocupada lê `state`.
+    pub fn shown_state(&self) -> &str { if self.replied_with_options() { "awaiting_input" } else { &self.state } }
+    /// Esperando a pessoa: pergunta aberta, perguntas pendentes ou opções em letras na resposta final.
+    pub fn waits_for_user(&self) -> bool { self.shown_state() == "awaiting_input" || self.pending_questions > 0 }
     pub fn peers(&self) -> &[String] { self.pair_peers.as_deref().unwrap_or_default() }
     /// O orquestrador sem LLM: tem linha do tempo, mas não recebe mensagem, nome novo, fechar nem interromper.
     pub fn orq(&self) -> bool { self.provider == "orq" }
@@ -1055,6 +1066,21 @@ mod tests {
         session.jsonl = None;
         session.provider = "claude".into();
         assert_eq!(session.display_state(), "idle");
+    }
+
+    #[test]
+    fn lettered_reply_waits_for_the_user_but_the_state_stays_idle() {
+        let row = |value: serde_json::Value| serde_json::from_value::<SessionInfo>(value).unwrap();
+        let old = row(json!({"name": "a", "provider": "claude", "state": "idle"}));
+        assert!(!old.awaiting_reply && !old.waits_for_user(), "servidor sem o campo: parada");
+        let replied = row(json!({"name": "a", "provider": "claude", "state": "idle", "jsonl": "/t.jsonl", "awaiting_reply": true}));
+        assert!(replied.waits_for_user() && replied.replied_with_options());
+        assert_eq!((replied.state.as_str(), replied.shown_state(), replied.display_state()), ("idle", "awaiting_input", "awaiting_input"),
+            "o estado de verdade segue idle; só o que a pessoa vê muda");
+        let working = row(json!({"name": "a", "state": "working", "awaiting_reply": true}));
+        assert!(!working.waits_for_user() && working.shown_state() == "working", "trabalhando de novo, a marca velha não vale");
+        assert!(row(json!({"name": "a", "state": "awaiting_input"})).waits_for_user());
+        assert!(row(json!({"name": "a", "state": "working", "pending_questions": 1})).waits_for_user());
     }
 
     #[test]

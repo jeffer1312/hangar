@@ -14,6 +14,7 @@ mod activity;
 mod session_cache;
 mod session_tabs;
 mod manual_order;
+mod machine_order;
 mod row_pieces;
 pub(crate) use row_pieces::{flash_look, scheduled_badge};
 mod tab_preview;
@@ -907,6 +908,8 @@ struct SystemNotifications {
     started: Option<Instant>,
     task: Option<AbortOnDrop>,
     loaded_for: Option<(u64, String)>,
+    /// Por máquina, as sessões paradas com opções em letras na lista anterior: o aviso sai só quando uma entra nelas.
+    replies: HashMap<String, HashSet<String>>,
 }
 
 struct PushPreferences { muted: Vec<String>, quiet: Option<(chrono::NaiveTime, chrono::NaiveTime)> }
@@ -935,8 +938,27 @@ impl PushPreferences {
     }
 }
 
+/// A resposta que terminou com opções em letras avisa "Esperando você" pela lista (`notify_replies`): o "terminou" do
+/// mesmo turno sairia junto.
+fn finished_unless_replied(notice: Option<&'static str>, replied: bool) -> Option<&'static str> {
+    notice.filter(|n| !(replied && *n == "notify_finished"))
+}
+
 impl SystemNotifications {
     fn reset_stream(&mut self) { self.state = None; self.started = None; }
+
+    /// As sessões de `server` que acabaram de parar com opções em letras, uma vez por subida da marca. A primeira lista
+    /// de cada máquina só registra: ela não prova quando a resposta chegou.
+    fn replies_risen(&mut self, server: &str, sessions: &[SessionInfo]) -> Vec<String> {
+        let now: HashSet<String> = sessions.iter().filter(|s| s.replied_with_options()).map(|s| s.name.clone()).collect();
+        let mut risen: Vec<String> = match self.replies.get(server) {
+            Some(before) => now.iter().filter(|name| !before.contains(*name)).cloned().collect(),
+            None => Vec::new(),
+        };
+        risen.sort();
+        self.replies.insert(server.to_owned(), now);
+        risen
+    }
 
     fn advance(&mut self, state: &str, now: Instant) -> Option<&'static str> {
         let previous = self.state.replace(state.to_owned());
@@ -3050,6 +3072,7 @@ impl Hangar {
                     };
                     // Menu, renomear, fechar e grupo das linhas desta máquina acompanham a lista dela como os da ativa.
                     let (changed, gone) = self.receive_remote(generation, key.clone(), update, cx);
+                    if changed { self.notify_replies(&key, window); }
                     if self.window_tray.hidden {
                         if changed { self.window_tray.list_dirty = true; }
                         self.window_tray.remote_dirty.insert(key.clone());
@@ -3164,6 +3187,8 @@ impl Hangar {
                     self.sync_updater(cx);
                 }
                 self.replace_sessions(sessions, window, cx);
+                let active = self.active_key();
+                self.notify_replies(&active, window);
                 if self.selected != selected_before {
                     notify_areas = None;
                 }
@@ -3333,6 +3358,9 @@ impl Hangar {
         self.pair_access.active_read = Some(self.connection);
                                     self.migrate_opening_sessions();
                                     self.window_tray.list_dirty = true;
+                                    // Janela escondida é justamente quando o aviso importa.
+                                    let active = self.active_key();
+                                    self.notify_replies(&active, window);
                                 }
                                 self.list_error = None;
                                 visible = false;
@@ -3344,6 +3372,8 @@ impl Hangar {
                                 let selected_before = self.selected.clone();
                                 if changed {
                                     self.replace_sessions(sessions, window, cx);
+                                    let active = self.active_key();
+                                    self.notify_replies(&active, window);
                                 } else {
                                     // A sessão aberta que sumiu numa troca de conta só se resolve no prazo: lista igual também conta.
                                     if self.open_api.is_none() && self.selected_target().is_some_and(|t| self.sidebar.moving.contains_key(&t)) {
@@ -4600,7 +4630,8 @@ impl Hangar {
                 if self.chat.state.state != "working" { self.defer_preview_drop(cx); }
             }
             ChatUpdate::State(state) => {
-                let notice = self.system_notifications.advance(&state.state, received_at);
+                let replied = self.selected.as_ref().is_some_and(SessionInfo::replied_with_options);
+                let notice = finished_unless_replied(self.system_notifications.advance(&state.state, received_at), replied);
                 if self.history_installed && self.chat_online && self.system_notifications.finished.is_some() && !window.is_window_active() {
                     if let (Some(message), Some(session), Some(prefs)) = (notice, &self.selected, &self.system_notifications.prefs) {
                         if !prefs.suppressed(&session.name, chrono::Local::now().time()) {
@@ -6865,6 +6896,22 @@ impl Hangar {
             cx.background_executor().timer(SENT_BRIDGE).await;
             this.update(cx, |this, cx| { this.sync_working_row(cx); cx.notify(); }).ok();
         }).detach();
+    }
+
+    /// A lista de `server` chegou: a sessão que acabou de parar com opções em letras avisa como a pergunta aberta
+    /// ("Esperando você"), de qualquer máquina, também com a conversa dela fechada. O stream do chat só vê `idle`.
+    fn notify_replies(&mut self, server: &str, window: &Window) {
+        let active = self.is_active_key(server);
+        let sessions: &[SessionInfo] = if active { &self.sessions } else { self.remote.get(server).map_or(&[][..], |l| &l.sessions[..]) };
+        let risen = self.system_notifications.replies_risen(server, sessions);
+        // Mesmas condições do aviso da pergunta: janela em segundo plano e preferências do push já lidas.
+        if risen.is_empty() || window.is_window_active() || self.system_notifications.finished.is_none() { return; }
+        let Some(prefs) = &self.system_notifications.prefs else { return };
+        let now = chrono::Local::now().time();
+        for name in risen.into_iter().filter(|name| !prefs.suppressed(name, now)) {
+            let (title, body) = (format!("Hangar · {name}"), tr("notify_awaiting"));
+            self.runtime.spawn_blocking(move || show_system_notification(&title, &body));
+        }
     }
 
     /// Começo do turno: o que vier por último entre o último envio gravado e a virada vista ao vivo. Sem nenhum dos
@@ -9153,6 +9200,8 @@ enum SidebarItem {
     Section { label: String, count: Option<usize> },
     ServerHead { id: String, key: String, label: String, count: usize, invite: bool, error: Option<String> },
     KeyringNotice { key: String },
+    /// A falha de uma máquina no topo da lista sem agrupar, que não tem o cabeçalho dela.
+    MachineError { id: String, label: String, error: String },
     GroupHead { key: String, label: String, count: usize, awaiting: usize },
     PairHead { key: String, gid: String, label: String, members: Vec<(String, SessionInfo, bool)> },
     Session { session: SessionInfo, selected: bool, remote: Option<String>, show_server: bool, seal: Option<(String, String)>, hidden: bool },
@@ -9221,6 +9270,7 @@ impl Hangar {
                 error.hash(&mut h);
             }
             SidebarItem::KeyringNotice { key } => { 5u8.hash(&mut h); key.hash(&mut h); }
+            SidebarItem::MachineError { label, error, .. } => { 12u8.hash(&mut h); label.hash(&mut h); error.hash(&mut h); }
             SidebarItem::GroupHead { .. } => { 6u8.hash(&mut h); }
             SidebarItem::PairHead { label, .. } => { 7u8.hash(&mut h); label.hash(&mut h); }
             SidebarItem::Session { session, selected, remote, show_server, seal, hidden } => {
@@ -9389,11 +9439,13 @@ impl Hangar {
             }));
         };
         // Por máquina, como o app do celular: "Aguardando você" e "Trabalhando" de todas as máquinas no topo, e um bloco por
-        // máquina com o resto; quem começa a trabalhar sobe, quem para volta. Nos outros modos, com mais de uma máquina, um
-        // bloco por servidor na ordem da lista (entrada só de par não vira seção: a sessão de fora mora dentro do grupo).
-        // Em todos, cada grupo é um bloco só, com os membros de todas as máquinas, onde o primeiro deles estaria.
+        // máquina com o resto; quem começa a trabalhar sobe, quem para volta. Por projeto, com mais de uma máquina, um bloco
+        // por servidor na ordem escolhida (entrada só de par não vira seção: a sessão de fora mora dentro do grupo). Sem
+        // agrupar, uma lista só com as sessões de todas as máquinas. Em todos, cada grupo é um bloco só, com os membros de
+        // todas as máquinas, onde o primeiro deles estaria.
         let multi = self.multi_server();
-        let parts = sidebar::sections(&machines, by_machine, multi);
+        let parts = sidebar::sections(&machines, by_machine, multi, self.order_ranks().as_ref());
+        let merged = parts.iter().any(|p| matches!(p.head, sidebar::Head::Sessions));
         let clustered = grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &self.identities());
         let fold_keys = if options.collapse_all { sidebar::collapse_all_keys(&parts, &clustered, Self::by_project()) } else { Vec::new() };
         // Recolhe com algum bloco à vista aberto; com todos fechados, abre.
@@ -9425,6 +9477,15 @@ impl Hangar {
         if chip_empty && !layout.filter_empty() {
             items.push((String::new(), "empty/chips".into(), SidebarItem::ChipsEmpty));
         }
+        // Sem os blocos das máquinas, a falha e o aviso do chaveiro de cada uma vão no topo da lista.
+        if merged {
+            for (id, label, error) in sidebar::machine_error_rows(&machines, &host, |m| self.machine_head_error(m, multi)) {
+                items.push((String::new(), format!("machine-error/{id}"), SidebarItem::MachineError { id, label, error }));
+            }
+            for m in machines.iter().filter(|m| self.keyring.contains_key(&m.key)) {
+                items.push((String::new(), format!("keyring/{}", m.key), SidebarItem::KeyringNotice { key: m.key.clone() }));
+            }
+        }
         let mut hidden = false;
         for ((part, list), count) in parts.iter().zip(&clustered).zip(counts) {
             let at = at_of(&part.head);
@@ -9439,13 +9500,8 @@ impl Hangar {
                 }
                 sidebar::Head::Machine(i) => {
                     let m = &machines[i];
-                    let (id, label, invite) = m.entry.map_or_else(|| (m.key.clone(), host.clone(), false), |e| (e.id.clone(), e.label.clone(), e.invite));
-                    let error = match &m.remote {
-                        Some(key) => self.remote.get(key).and_then(|l| l.error.clone()),
-                        // Num servidor só, a falha da lista já aparece embaixo dela.
-                        None if multi => self.invite_ended.contains(&m.key).then(|| tr_shared("convite_encerrado", &[])).or(self.list_error.clone()),
-                        None => None,
-                    };
+                    let (id, label, invite) = sidebar::machine_head(m, &host);
+                    let error = self.machine_head_error(m, multi);
                     let flip_key = if by_machine { format!("machine/{}", m.key) } else { String::new() };
                     items.push((flip_key, format!("machine/{}", m.key), SidebarItem::ServerHead {
                         id, key: m.key.clone(), label, count, invite, error,
@@ -9464,7 +9520,7 @@ impl Hangar {
                 }
                 sidebar::Head::Group(i, group) => {
                     if machines[i].layout.by_project {
-                        let awaiting = list.iter().filter(|r| matches!(r, grouping::ListRow::Session { row, .. } if row.session.state == "awaiting_input")).count();
+                        let awaiting = list.iter().filter(|r| matches!(r, grouping::ListRow::Session { row, .. } if row.session.shown_state() == "awaiting_input")).count();
                         items.push((String::new(), format!("group/{}", group.key), SidebarItem::GroupHead {
                             key: group.key.clone(), label: group.label.clone(), count, awaiting,
                         }));
@@ -9472,6 +9528,10 @@ impl Hangar {
                     } else if !multi {
                         items.push((String::new(), format!("section/{}", group.key), SidebarItem::Section { label: group.label.clone(), count: None }));
                     }
+                    push_rows(list, None, "", &mut items);
+                }
+                sidebar::Head::Sessions => {
+                    items.push((String::new(), "section/*".into(), SidebarItem::Section { label: tr("sessions"), count: None }));
                     push_rows(list, None, "", &mut items);
                 }
             }
@@ -9598,6 +9658,13 @@ impl Hangar {
                     this.render_server_header(id, key, label, *count, *invite, error.clone(), cx)
                 }
                 SidebarItem::KeyringNotice { key } => this.render_keyring_notice(key, false, cx).unwrap_or_else(|| div().into_any_element()),
+                // As peças do cabeçalho da máquina: o ponto na cor dela, o nome em caixa alta e a falha em aviso.
+                SidebarItem::MachineError { id, label, error } => div().id(SharedString::from(format!("machine-error-{id}"))).flex_shrink_0().mt(px(4.)).px(px(8.)).py(px(4.)).flex().items_center().gap(px(8.))
+                    .role(Role::Group).aria_label(format!("{label} · {error}"))
+                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(theme::server_color(id)))
+                    .child(div().flex_shrink_0().max_w(px(120.)).truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(theme::faint()).child(label.to_uppercase()))
+                    .child(div().flex_1().min_w_0().text_xs().text_color(theme::warning()).truncate().child(error.clone()))
+                    .into_any_element(),
                 SidebarItem::GroupHead { key, label, count, awaiting } => {
                     this.render_group_header(key, label.clone(), *count, *awaiting, window, cx)
                 }
@@ -9997,9 +10064,10 @@ impl Hangar {
             let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
             if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_pct(&session), size) } else { mark }
         });
-        let state_label = tr(&format!("chip_{}", if limited { "limited" } else { state }));
+        let state_label = tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() }));
+        // Parada com opções em letras: a segunda linha segue sendo a resposta, que traz as opções.
         let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty());
-        let asking = state == "awaiting_input" || session.pending_questions > 0;
+        let asking = session.waits_for_user();
         let fresh = match reply {
             Some(r) => Some((conversation::one_line(r, 120), sidebar::Sub::Reply)),
             None if asking => session.question.clone().map(|q| (conversation::one_line(&q, 80), sidebar::Sub::Question)),
@@ -12110,6 +12178,8 @@ impl Render for Hangar {
             else if let Some(s) = self.selected.as_ref().filter(|s| !s.readable()) { s.display_state().to_owned() }
             else if self.selected.is_some() { "reconnecting".to_owned() }
             else if self.list_online { "connected".to_owned() } else { "disconnected".to_owned() };
+        // Parada com opções em letras na resposta: o selo diz "Esperando você", como a lista; o chat segue vendo `idle`.
+        let header_state = if header_state == "idle" && self.selected.as_ref().is_some_and(|s| s.awaiting_reply) { "awaiting_input".to_owned() } else { header_state };
         let session_chip = matches!(header_state.as_str(), "working" | "idle" | "awaiting_input" | "dead");
         let limited_now = if self.chat.state.state.is_empty() { self.selected.as_ref().and_then(|s| s.limited) == Some(true) } else { self.chat.state.limited };
         let chip_state = if limited_now && session_chip { "limited".to_owned() } else { header_state.clone() };
@@ -13102,6 +13172,30 @@ mod tests {
         assert_eq!(n.advance("idle", now), None);
         n.reset_stream();
         assert_eq!(n.advance("awaiting_input", now), None);
+    }
+
+    #[test]
+    fn lettered_reply_drops_only_the_finished_notice() {
+        use super::finished_unless_replied;
+        assert_eq!(finished_unless_replied(Some("notify_finished"), true), None, "o Esperando você vem pela lista");
+        assert_eq!(finished_unless_replied(Some("notify_finished"), false), Some("notify_finished"));
+        assert_eq!(finished_unless_replied(Some("notify_awaiting"), true), Some("notify_awaiting"));
+        assert_eq!(finished_unless_replied(None, true), None);
+    }
+
+    #[test]
+    fn lettered_reply_notifies_once_per_rise_on_any_machine() {
+        use super::SystemNotifications;
+        use crate::api::dto::SessionInfo;
+        let row = |name: &str, state: &str, replied: bool| SessionInfo { name: name.into(), state: state.into(), awaiting_reply: replied, ..Default::default() };
+        let mut n = SystemNotifications::default();
+        assert!(n.replies_risen("nb", &[row("a", "idle", true)]).is_empty(), "a primeira lista da máquina só registra");
+        assert!(n.replies_risen("nb", &[row("a", "idle", true)]).is_empty(), "a marca que segue de pé não repete");
+        assert_eq!(n.replies_risen("nb", &[row("a", "idle", true), row("b", "idle", true)]), ["b"]);
+        assert!(n.replies_risen("nb", &[row("a", "working", true), row("b", "idle", true)]).is_empty(), "trabalhando, a marca não vale");
+        assert_eq!(n.replies_risen("nb", &[row("a", "idle", true), row("b", "idle", true)]), ["a"], "subiu de novo depois do turno");
+        assert!(n.replies_risen("dp", &[row("a", "idle", true)]).is_empty(), "cada máquina começa registrando");
+        assert_eq!(n.replies_risen("dp", &[row("a", "idle", true), row("c", "idle", true), row("d", "idle", false)]), ["c"]);
     }
 
     #[test]

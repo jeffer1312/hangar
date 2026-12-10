@@ -23,7 +23,7 @@ import ConfirmDialog from './ConfirmDialog.svelte';
   import GroupGlyph from './icons/GroupGlyph.svelte';
   import SessionSignals from './SessionSignals.svelte';
   import type { SessionInfo, AggSession, Provider, SessionOpeningExtras, WorktreeChoice } from '@hangar/core';
-  import { cwdParts, rotuloEstado, stateColors, countAwaiting, railLabel, fmtWhen, relativeTime, latestAssistantEvent, untrackedReason, providerTag, isOrq, clusterByPair, isFallenSession } from '@hangar/core';
+  import { cwdParts, rotuloEstado, stateColors, countAwaiting, railLabel, fmtWhen, relativeTime, latestAssistantEvent, untrackedReason, providerTag, isOrq, clusterByPair, isFallenSession, shownState, waitsForUser } from '@hangar/core';
   import { textoProblema } from '../lib/problema';
   import { arrastarGrupo, mensagemRecusa } from '../lib/arrastarGrupo.svelte';
   import { createDragToGroup, dragChave } from '../lib/dragToGroup';
@@ -48,7 +48,7 @@ import ConfirmDialog from './ConfirmDialog.svelte';
   // Linha secundária da sidebar: só o sinal acionável. O detalhe longo do spinner (modelo,
   // tokens, tempo) continua no tooltip, mas não vira texto permanente na lista.
   function sidebarStatus(s: AggSession): string | null {
-    if (s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0) return s.question ?? null;
+    if (waitsForUser(s)) return s.question ?? null;
     if (s.state !== 'working') return null;
     const label = (s.label ?? '').trim();
     if (!label) return null;
@@ -834,7 +834,7 @@ import ConfirmDialog from './ConfirmDialog.svelte';
         {@const dropRecusa = dropResultado && !dropResultado.ok ? dropResultado.reason : null}
         <div class="sess-row" class:active={s.serverId === activeId && s.name === currentSession}
              class:pair-member={!!item.gid} class:pair-last={!!item.ultimo}
-             class:awaiting={s.state === 'awaiting_input'} role="presentation"
+             class:awaiting={shownState(s) === 'awaiting_input'} role="presentation"
              class:drop-alvo={dropResultado?.ok === true}
              class:drop-recusado={dropRecusa !== null}
              draggable="true"
@@ -890,26 +890,26 @@ import ConfirmDialog from './ConfirmDialog.svelte';
                        cor própria pra cada estado — assim "sem marca" nunca é um estado. O pulso do
                        halo segue reservado a quem espera resposta. -->
                   {#if s.state === 'working' && !s.stalled}
-                    <span class="estado-marca" title={estadoTxt} style="color: {stateColors[s.state]};">
+                    <span class="estado-marca" title={estadoTxt} style="color: {stateColors[shownState(s)]};">
                       <HangarWorking size={12} />
                     </span>
                   {:else}
                     <span
                       class="estado-ponto"
-                      class:aguardando={s.state === 'awaiting_input' && !s.stalled}
+                      class:aguardando={shownState(s) === 'awaiting_input' && !s.stalled}
                       title={estadoTxt}
-                      style="--cor: {s.stalled ? 'var(--warning)' : stateColors[s.state]};"
+                      style="--cor: {s.stalled ? 'var(--warning)' : stateColors[shownState(s)]};"
                     ></span>
                   {/if}
                   {@const [l1, l2] = railLabel(s.name, item.label)}
-                  <span class="rail-lbl" class:aguardando={s.state === 'awaiting_input' && !s.stalled}><b>{l1}</b><i>{l2}</i></span>
+                  <span class="rail-lbl" class:aguardando={shownState(s) === 'awaiting_input' && !s.stalled}><b>{l1}</b><i>{l2}</i></span>
                   {#if pendingQuestions > 0}
                     <span class="sess-badge pending-questions rail-questions" title={questionLabel}>? {pendingQuestions}</span>
                   {/if}
                 {:else if s.state === 'working' && !s.limited}
                   <span class="row-mark" style="color: {stateColors[s.state]};"><HangarWorking size={18} /></span>
                 {:else}
-                  <span class="row-mark" style="color: {s.limited ? 'var(--pill-limite-fg)' : stateColors[s.state]};"><HangarMark size={18} /></span>
+                  <span class="row-mark" style="color: {s.limited ? 'var(--pill-limite-fg)' : stateColors[shownState(s)]};"><HangarMark size={18} /></span>
                 {/if}
                 {#if !model.selectMode && model.showProviderTags && !isOrq(s)}
                   <!-- Quando a lista MISTURA agentes, todo mundo leva o glifo, Claude incluído —
@@ -955,9 +955,9 @@ import ConfirmDialog from './ConfirmDialog.svelte';
                   {:else if sub}
                     <span
                       class="status-sub"
-                      class:asking={s.state === 'awaiting_input' || pendingQuestions > 0}
+                      class:asking={waitsForUser(s)}
                       class:working={s.state === 'working' && pendingQuestions === 0}
-                      title={s.state === 'awaiting_input' || pendingQuestions > 0 ? s.question : s.label}
+                      title={waitsForUser(s) ? s.question : s.label}
                     >{sub}</span>
                   {/if}
                   <!-- Pasta, branch e "+128 −24" numa linha só: com o caminho reduzido à última

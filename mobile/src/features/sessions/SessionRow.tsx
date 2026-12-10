@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, visibleLines, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, machineMoveLine, pairExternals, pairShownName, providerName, relativeTime, rotuloEstado, scheduledBadgeTime, sessionContextPct, shownState, tagHex, trimGroupPrefix, untrackedReason, visibleLines, waitsForUser, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { TourAnchor } from '../tour/TourAnchor';
 import { SessionAvatar } from './SessionAvatar';
@@ -429,10 +429,10 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     ) : null}
   </> : null;
   // Estado fora da marca: no fim da linha do nome, como ponto ou como texto.
-  const stateEnd = view.state === 'end' ? <StateDot state={s.state} size={8} />
+  const stateEnd = view.state === 'end' ? <StateDot state={shownState(s)} size={8} />
     : view.state === 'text' ? <Text style={[styles.metaTxt, {
-      color: s.limited || waiting ? theme.tokens.status.warning : s.state === 'working' ? theme.tokens.accent.base : muted,
-    }]} numberOfLines={1}>{s.limited ? m.sessao_limite() : rotuloEstado(s.state)}</Text>
+      color: s.limited || waitsForUser(s) ? theme.tokens.status.warning : s.state === 'working' ? theme.tokens.accent.base : muted,
+    }]} numberOfLines={1}>{s.limited ? m.sessao_limite() : rotuloEstado(shownState(s))}</Text>
       : null;
   // Lista compacta: só a primeira faixa com conteúdo; a selecionada mostra o resto.
   const firstLine = oneLine ? visibleLines(view, (p) => !!parts[p]).find(([, items]) => items.some((i) => i.piece !== 'spacer')) : undefined;
@@ -506,13 +506,13 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       // estado e a pergunta sumiriam do leitor de tela.
       // Máquina e projeto entram mesmo quando a tela os esconde (lista agrupada, pasta = nome):
       // é o que distingue duas conversas de mesmo nome no leitor de tela.
-      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(s.state)}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
+      accessibilityLabel={`${s.name}${hiddenBadge && s.hidden_from_list ? `, ${m.session_hidden_badge()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${scheduledLabel ? `, ${scheduledLabel}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}${s.headless === true ? `, ${m.criar_modo_exec_headless()}` : ''}${fora ? `, ${m.pair_from_owner({ dono: foraNome })}, ${s.guest_kind === 'share' ? m.pair_level_full() : m.pair_level_view()}` : ''}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${s.limit_reset ? m.sessao_limite_volta({ n: s.limit_reset }) : m.sessao_limite()}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${sub ? `, ${sub}` : ''}${moveLine ? `, ${moveLine.text}` : ''}${badgeText ? `, ${badgeText}` : ''}${reviewBadge ? `, ${reviewBadge.text}` : ''}${providerLabel ? `, ${providerLabel}` : ''}${account ? `, ${m.sessao_conta({ n: account.name })}` : ''}${ctxPct !== null ? `, ${m.tags_context_ring({ pct: Math.round(ctxPct) })}` : ''}, ${s.serverLabel}${s.cwd ? `, ${cwd.base}` : ''}${s.branch ? `, ${s.branch}` : ''}${gitAhead || gitBehind ? `, ${m.git_sync_titulo({ ahead: gitAhead, behind: gitBehind })}` : ''}${selected ? `, ${m.switcher_atual()}` : ''}`}
       accessibilityActions={acoesA11y}
       onAccessibilityAction={({ nativeEvent }) => {
         acao(nativeEvent.actionName);
       }}
     >
-      <AskFill on={options.row_ask_fill && s.state === 'awaiting_input' && !selected} />
+      <AskFill on={options.row_ask_fill && shownState(s) === 'awaiting_input' && !selected} />
       {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} /> : null}
       {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>
         <SessionAvatar session={stateApart ? quiet : s} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />

@@ -2,7 +2,7 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, slotItems, tagHex, trimGroupPrefix,
+  alignTabs, currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, shownState, slotItems, tagHex, trimGroupPrefix, waitsForUser,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
@@ -47,8 +47,8 @@ type Props = {
 const REVIEW_HIT_SLOP = { top: 14, bottom: 14, left: 6, right: 6 };
 
 const keyOf = (s: { serverId: string; name: string }) => `${s.serverId}::${s.name}`;
-const waits = (s: AggSession) => s.state === 'awaiting_input' || !!s.pending_questions || !!s.limited;
-const description = (s: AggSession) => `${s.serverLabel}, ${rotuloEstado(s.state)}${s.limited ? `, ${m.sessao_limite()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}`;
+const waits = (s: AggSession) => waitsForUser(s) || !!s.limited;
+const description = (s: AggSession) => `${s.serverLabel}, ${rotuloEstado(shownState(s))}${s.limited ? `, ${m.sessao_limite()}` : ''}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}`;
 const agentOf = (s: AggSession) => s.provider === 'claude' && /gpt|openai|codex/i.test(s.engine ?? '') ? 'codex' : s.provider;
 
 // O prefixo compartilhado sai só até um separador; o nome inteiro continua no toque longo.
@@ -195,8 +195,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const titleNodes = (spacerAt < 0 ? main : main.slice(0, spacerAt)).filter((it) => it.piece !== 'spacer').map((it) => wrap(it.piece, nodeOf(parts[it.piece]!, null)));
   const plateNodes = slotItems(view, 'plate').filter((it) => parts[it.piece]).map((it) => wrap(it.piece, nodeOf(parts[it.piece]!, null)));
   const trailingNodes = spacerAt < 0 ? [] : main.slice(spacerAt + 1).filter((it) => it.piece !== 'spacer').map((it) => wrap(it.piece, nodeOf(parts[it.piece]!, null)));
-  if (view.state === 'end') trailingNodes.push(<StateDot key="state" state={session.state} size={6} />);
-  if (view.state === 'text') trailingNodes.push(<Text key="state" numberOfLines={1} style={styles.metaText}>{session.limited ? m.sessao_limite() : rotuloEstado(session.state)}</Text>);
+  if (view.state === 'end') trailingNodes.push(<StateDot key="state" state={shownState(session)} size={6} />);
+  if (view.state === 'text') trailingNodes.push(<Text key="state" numberOfLines={1} style={styles.metaText}>{session.limited ? m.sessao_limite() : rotuloEstado(shownState(session))}</Text>);
   const belowView = { ...view, slots: [['below', slotItems(view, 'below')]] as RowSlots };
   const pick = (s: AggSession) => { setOpen(false); onPick(s); };
   const showName = (s: AggSession) => Alert.alert(s.name, description(s));
@@ -206,7 +206,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
         backgroundColor: on || grouped ? superficie(theme, 0.8) : 'transparent',
         borderColor: on ? theme.tokens.accent.base : children.some(waits) ? theme.tokens.status.warning : tint ?? theme.tokens.border.default,
       }]}>
-        <AskFill on={options.row_ask_fill && session.state === 'awaiting_input' && !on} />
+        <AskFill on={options.row_ask_fill && shownState(session) === 'awaiting_input' && !on} />
         <View style={styles.body}>
           <Pressable onPress={() => pick(session)} onLongPress={() => showName(session)} accessibilityRole="button"
             accessibilityState={{ selected: on }} accessibilityLabel={tabLabel}

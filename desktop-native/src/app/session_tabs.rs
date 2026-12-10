@@ -29,7 +29,7 @@ pub(super) fn reveal_offset(current: f32, viewport: (f32, f32), tab: (f32, f32))
 }
 
 /// Espera a pessoa: pergunta, permissão ou menu aberto. Na ordem da barra vem antes das que trabalham, como na lista.
-fn waits(s: &SessionInfo) -> bool { s.state == "awaiting_input" || s.pending_questions > 0 }
+fn waits(s: &SessionInfo) -> bool { s.waits_for_user() }
 
 pub(super) fn bar_height() -> f32 { if appearance::get().tabs_full { 64. } else { 56. } }
 /// 8 px de folga em cima e embaixo: a máquina fica montada na borda de cima e as filhas do grupo na de baixo, metade para fora.
@@ -685,7 +685,7 @@ impl Hangar {
         let remote = mother.server != self.active_key();
         let names: Vec<&str> = group.members.iter().map(|t| t.name.as_str()).collect();
         let short = short_names(&names);
-        let waits = |s: &SessionInfo| s.pending_questions > 0 || s.state == "awaiting_input" || s.limited == Some(true);
+        let waits = |s: &SessionInfo| s.waits_for_user() || s.limited == Some(true);
         let mut kids: Vec<(Target, &SessionInfo, String)> = group.members.iter().zip(short).skip(1)
             .filter_map(|(t, text)| self.target_session(t).map(|s| (t.clone(), s, text))).collect();
         // Quem espera a pessoa vem primeiro: com muitas filhas as últimas etiquetas ficam fora da aba.

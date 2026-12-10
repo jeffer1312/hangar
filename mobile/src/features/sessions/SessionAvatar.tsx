@@ -2,14 +2,14 @@ import { useContext, useEffect, useMemo } from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withRepeat, withTiming } from 'react-native-reanimated';
-import { sessionContextPct, type AggSession } from '@hangar/core';
+import { sessionContextPct, shownState, type AggSession } from '@hangar/core';
 import { ContextRing } from '../../chat/ContextRing';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 
-type AvatarSession = Pick<AggSession, 'provider' | 'engine' | 'limited' | 'status_line' | 'context'> & { state: AggSession['state'] | null };
+type AvatarSession = Pick<AggSession, 'provider' | 'engine' | 'limited' | 'status_line' | 'context' | 'awaiting_reply'> & { state: AggSession['state'] | null };
 
 // Abaixo disso o anel não se distingue da borda (filhos do grupo na aba).
 const RING_MIN_SIZE = 22;
@@ -17,7 +17,9 @@ const RING_MIN_SIZE = 22;
 // `ctxPct`: quem já calculou (a linha da lista) passa; ausente, calcula aqui.
 export function SessionAvatar({ session, size = 36, ctxPct: given }: { session: AvatarSession; size?: number; ctxPct?: number | null }) {
   const { theme } = useUnistyles();
-  const { state, limited, provider, engine } = session;
+  const { limited, provider, engine } = session;
+  // Parada com opções em letras na resposta: a marca espera a pessoa, como na pergunta aberta.
+  const state = session.state && shownState({ state: session.state, awaiting_reply: session.awaiting_reply });
   const ctxPct = useMemo(() => size < RING_MIN_SIZE ? null : given !== undefined ? given : sessionContextPct(session),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- só os campos lidos
     [size, given, session.status_line, session.context]);

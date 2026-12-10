@@ -9,7 +9,7 @@ import * as m from '../paraglide/messages';
   import type { BoardRow, PendingMsg } from './Board.svelte';
   import { sessionsStore } from '../lib/sessionsStore.svelte';
   import { serverColor } from '../lib/auth';
-  import { pairColor, canPair, canLeave, isFallenSession, type DropResult } from '@hangar/core';
+  import { pairColor, canPair, canLeave, isFallenSession, shownState, type DropResult } from '@hangar/core';
   import { arrastarGrupo, mensagemRecusa } from '../lib/arrastarGrupo.svelte';
   import {
     canvasBounds, connectBoxes, fitCanvasScale, placeNew, resizeBox, planePoint, findDropTarget,
@@ -201,9 +201,9 @@ import * as m from '../paraglide/messages';
     }
     const orderedGroups = [...groups.values()]
       .map((members) => [...members].sort((a, b) =>
-        rank(a.state) - rank(b.state) || (b.last_activity ?? 0) - (a.last_activity ?? 0)))
+        rank(shownState(a)) - rank(shownState(b)) || (b.last_activity ?? 0) - (a.last_activity ?? 0)))
       .sort((a, b) =>
-        Math.min(...a.map((m) => rank(m.state))) - Math.min(...b.map((m) => rank(m.state))) ||
+        Math.min(...a.map((m) => rank(shownState(m)))) - Math.min(...b.map((m) => rank(shownState(m)))) ||
         Math.max(...b.map((m) => m.last_activity ?? 0)) - Math.max(...a.map((m) => m.last_activity ?? 0)));
     // 3 colunas dividindo a largura visível por igual (fallback CARD_W se a medida ainda não veio).
     const cols = 3;
@@ -586,7 +586,7 @@ import * as m from '../paraglide/messages';
                   title={m.board_abrir_chat_de({ n: membro.name })}>
             <span class="cv-chip-dot" style="background: {serverColor(membro.serverId)}" aria-hidden="true"></span>
             <span class="cv-gcard-name">{membro.name}</span>
-            <StateChip state={membro.state} label={membro.state === 'awaiting_input' ? m.estado_voce() : membro.state === 'working' ? m.estado_exec() : m.estado_pronto()} />
+            <StateChip state={shownState(membro)} label={shownState(membro) === 'awaiting_input' ? m.estado_voce() : membro.state === 'working' ? m.estado_exec() : m.estado_pronto()} />
           </button>
         {/each}
       </div>
