@@ -150,7 +150,9 @@ impl NewSession {
     /// Assim que as escolhas iniciais ficam prontas para criar, dispara a marcação do debounce sem esperar o próximo tique.
     pub(super) fn nudge_prewarm(&mut self, cx: &mut Context<Self>) {
         if !self.creating && !self.prewarm.closed && self.prewarm.plan.want.is_none() && self.can_create(cx) {
-            let _ = self.prewarm_tick(cx);
+            // O tique lê o Hangar, que pode estar no meio de uma atualização quando o evento chega por ele.
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| { let _ = this.update(cx, |this, cx| this.prewarm_tick(cx)); });
         }
     }
 
