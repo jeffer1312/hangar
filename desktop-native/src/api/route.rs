@@ -293,6 +293,8 @@ pub(crate) async fn connect_event(api: Api, host: Option<String>) {
         let before = known.connect_host.replace(host.clone());
         // Convite é máquina de outra pessoa: a credencial de aparelho é do dono.
         let Some(host) = host.as_deref().filter(|_| !known.invite) else { return Step::Stay };
+        // Entrada criada pela conta do Connect: o endereço salvo já é ele, e cada abertura da lista releria o alcance.
+        if host_of(&identity).as_deref() == Some(host) { return Step::Stay; }
         match &known.connect {
             ConnectState::Refused => Step::Stay,
             ConnectState::Active(c, ..) if host_of(&c.url).as_deref() == Some(host) => {
@@ -589,6 +591,24 @@ fn store(identity: &str, connect: ConnectRoute) {
     if rerouted { reroute(identity); }
 }
 
+/// A conta do Connect deu outra credencial a uma máquina que já tinha dado uma a este app: a antiga sai da lista de
+/// aparelhos dela. Vai com o próprio token, que pode revogar a si mesmo; falha fica no diário e não segura a junção.
+/// `true` quando a máquina confirmou.
+pub async fn revoke_replaced(old: ConnectRoute) -> bool {
+    let outcome = async {
+        let client = super::bearer_client(&old.token).map_err(|_| "credencial com formato inválido".to_owned())?;
+        let mut url = Url::parse(&old.url).map_err(|_| "endereço inválido".to_owned())?;
+        url.path_segments_mut().map_err(|_| "endereço inválido".to_owned())?.pop_if_empty().extend(["api", "connect", "devices", &old.device_id]);
+        let status = client.delete(url).timeout(ENROLL_TIMEOUT).send().await.map_err(|_| "rede".to_owned())?.status();
+        if status.is_success() { Ok(()) } else { Err(format!("HTTP {}", status.as_u16())) }
+    }.await;
+    match &outcome {
+        Ok(()) => crate::log_line(&format!("connect: credencial de aparelho {} trocada pela da conta e revogada", old.device_id)),
+        Err(why) => crate::log_line(&format!("connect: credencial de aparelho {} trocada pela da conta não foi revogada: {why}", old.device_id)),
+    }
+    outcome.is_ok()
+}
+
 /// `POST /api/connect/devices/self` com a senha do dono, como o `upgradeToDevice` do Expo. Recusa não é tentada de novo
 /// nesta execução; queda de rede é, na próxima decisão.
 async fn enroll(api: &Api, identity: &str, url: String, id: String) {
@@ -745,6 +765,40 @@ mod tests {
         assert_eq!(connect_known(&identity).0.map(|c| (c.url, c.token)), Some(("https://casa-event.jeff.hangar.dev.br".into(), "ev-token".into())));
         assert_eq!(route_kind(&identity), None, "a rota é decidida de novo, já com a credencial");
         assert!(rerouted.has_changed().unwrap(), "lista e conversas reconectam");
+    }
+
+    #[tokio::test]
+    async fn connect_event_for_an_entry_saved_at_the_connect_address_reads_nothing() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = reads.clone();
+        let (saved, server) = serve(move |req| match req.path() {
+            "/api/alcance" => { counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst); (200, json!({"connect": null}), None) }
+            _ => (404, json!({}), None),
+        }).await;
+        // Entrada criada pela conta do Connect: o endereço salvo já é o dele.
+        let address = saved.replace("127.0.0.1", "0.0.0.0");
+        let api = Api::new(&address, "device").unwrap();
+        let identity = api.identity();
+        seed(&identity, false, Some(&Lan { url: String::new(), id: "casa".into() }), None, false);
+        with(|t| t.get_mut(&identity).unwrap().connect_checked = Some("casa".into()));
+        let rerouted = rerouted(&api);
+        for _ in 0..2 { connect_event(api.clone(), Some(authority(&address))).await; }
+        server.abort();
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0, "cada abertura da lista não relê o alcance");
+        assert!(!rerouted.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn replaced_device_credential_revokes_itself_at_the_connect_address() {
+        let (connect, server) = serve(|req| match (req.method.as_str(), req.path(), req.bearer()) {
+            ("DELETE", "/api/connect/devices/dev-old", Some("old-token")) => (200, json!({"ok": true}), None),
+            _ => (401, json!({}), None),
+        }).await;
+        let old = ConnectRoute { url: connect.clone(), id: "casa".into(), device_id: "dev-old".into(), token: "old-token".into() };
+        assert!(revoke_replaced(old.clone()).await);
+        assert!(!revoke_replaced(ConnectRoute { token: "other".into(), ..old }).await, "recusa fica no diário, sem travar");
+        server.abort();
+        assert!(!revoke_replaced(ConnectRoute { url: closed().await, id: "casa".into(), device_id: "dev-old".into(), token: "old-token".into() }).await);
     }
 
     #[tokio::test]

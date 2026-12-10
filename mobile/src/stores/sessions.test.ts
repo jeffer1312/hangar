@@ -331,6 +331,33 @@ describe('credencial de aparelho e rota do Connect', () => {
     release();
   });
 
+  test('túnel que volta com o Connect já gravado tira a lista do Tailscale uma vez', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let tunnelUp = false;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      !tunnelUp && url.startsWith(connectUrl) ? response({}, 502) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    expect(created[0].url.startsWith(connectUrl)).toBe(false);
+    created[0].trigger('connect', JSON.stringify({ host: null }));
+    created[0].trigger('sessions', '[]');
+    await settle();
+
+    tunnelUp = true;
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(created).toHaveLength(2));
+    expect(created[1].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
+    // A lista reaberta anuncia o mesmo host: não reconecta de novo.
+    created[1].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    created[1].trigger('sessions', '[]');
+    await settle();
+    await settle();
+    expect(created).toHaveLength(2);
+    release();
+  });
+
   // Python atendendo a 8765, `devices.json` ilegível ou revogação: a lista responde 401 ao aparelho.
   function deviceRefused(saved: typeof server & { credential: 'device'; deviceId: string; ownerToken?: string }) {
     machine(connectUrl);

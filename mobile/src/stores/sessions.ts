@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
 import type { SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
 import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
@@ -638,7 +638,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     }
   };
   // Trocar o token reconecta o servidor; a rota do Connect é aprendida na conexão seguinte e reabre a lista por ela.
-  const refreshConnect = () => {
+  // `returned`: o túnel acabou de voltar, e a rota em uso foi decidida sem ele.
+  const refreshConnect = (returned = false) => {
     const current = useServers.getState().servers.find((server) => server.id === s.id);
     if (!current?.lan?.id) return;
     void upgradeToDevice(current).then(async (server) => {
@@ -647,7 +648,11 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         return;
       }
       const route = await discoverConnectRoute(server);
-      if (route && isCurrent(attempt) && useServers.getState().rememberConnect(server.id, route, server)) {
+      if (!route || !isCurrent(attempt)) return;
+      const learned = useServers.getState().rememberConnect(server.id, route, server);
+      // Connect já gravado: só reabre fora da rede local e do próprio Connect, que já vencem a decisão.
+      const stale = returned && server.connect?.url === route.url && routeKind(server) !== 'local' && routeKind(server) !== 'connect';
+      if (learned || stale) {
         disconnect(s.id);
         connect(serversCache, get, set, s.id);
       }
@@ -914,7 +919,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (!event.host || (known && previous === event.host)) return;
       forgetReach(s.id);
       connectChecked = true;
-      refreshConnect();
+      refreshConnect(known);
     });
     // Revisões do trabalho da máquina: o mapa inteiro a cada troca. Repetido ou torto mantém o último.
     es.addEventListener('work_reviews', (e) => {

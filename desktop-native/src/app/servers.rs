@@ -86,21 +86,24 @@ pub(crate) fn upsert(list: &mut Vec<ServerEntry>, entry: ServerEntry) {
 
 /// Máquina que entrou pela conta do Connect. A já salva por outro caminho (Tailscale, rede local), achada pelo
 /// identificador em `connect`, ganha o Connect na mesma entrada, como o `addConnected` do Expo: o endereço e a senha do
-/// dono ficam, e a credencial de aparelho só vai ao endereço do Connect. Devolve a entrada que ficou na lista.
-pub(crate) fn add_connected(list: &mut Vec<ServerEntry>, entry: ServerEntry, connect: Option<api::route::ConnectRoute>) -> ServerEntry {
+/// dono ficam, e a credencial de aparelho só vai ao endereço do Connect. Devolve a entrada que ficou na lista e a
+/// credencial de aparelho que ela tinha e a da conta substituiu.
+pub(crate) fn add_connected(list: &mut Vec<ServerEntry>, entry: ServerEntry, connect: Option<api::route::ConnectRoute>)
+    -> (ServerEntry, Option<api::route::ConnectRoute>) {
     let address = norm(&entry.address);
     let saved = connect.as_ref().and_then(|c| list.iter_mut().find(|s| !s.invite && !s.ephemeral && norm(&s.address) != address
         && s.lan.as_ref().is_some_and(|lan| !lan.id.is_empty() && lan.id == c.id)));
     match (saved, connect) {
         (Some(saved), Some(connect)) => {
-            saved.connect = Some(connect);
+            let device = connect.device_id.clone();
+            let replaced = saved.connect.replace(connect).filter(|old| old.device_id != device);
             saved.disabled = false;
             clear_connect_refusal(saved);
-            saved.clone()
+            (saved.clone(), replaced)
         }
         _ => {
             upsert(list, entry.clone());
-            entry
+            (entry, None)
         }
     }
 }
@@ -435,10 +438,12 @@ impl Hangar {
     }
 
     /// Máquina vinda da conta do Connect (`add_connected`). Juntada a uma já salva, a rota dela é decidida de novo, já com
-    /// a credencial de aparelho.
+    /// a credencial de aparelho, e a credencial que ela já tinha dado a este app é revogada.
     pub(super) fn merge_connected(&mut self, entry: ServerEntry, connect: Option<api::route::ConnectRoute>, cx: &mut Context<Self>) -> ServerEntry {
-        let kept = add_connected(&mut self.servers, entry, connect);
+        let (kept, replaced) = add_connected(&mut self.servers, entry, connect);
         self.merged(cx);
+        // Sem isso a credencial antiga sobraria na lista de aparelhos da máquina.
+        if let Some(old) = replaced { self.runtime.spawn(api::route::revoke_replaced(old)); }
         if kept.connect.is_some() { api::route::reroute(&kept.address); }
         kept
     }
@@ -682,7 +687,8 @@ mod tests {
         let mut list = vec![saved];
         let entered = ServerEntry { id: "srv-new".into(), label: "casa".into(), address: "https://casa.jeff.hangar.dev.br".into(), token: "device".into(), ..Default::default() };
         let connect = api::route::ConnectRoute { url: "https://casa.jeff.hangar.dev.br".into(), id: "casa".into(), device_id: "d1".into(), token: "device".into() };
-        let kept = add_connected(&mut list, entered, Some(connect.clone()));
+        let (kept, replaced) = add_connected(&mut list, entered, Some(connect.clone()));
+        assert_eq!(replaced, None);
         assert_eq!(list.len(), 1, "a mesma máquina não ganha segunda entrada");
         assert_eq!((kept.id.as_str(), kept.address.as_str(), kept.token.as_str()), ("ts", "https://casa-join.tail1.ts.net", "owner"),
             "o endereço e a senha do dono ficam");
@@ -691,8 +697,23 @@ mod tests {
         assert_eq!(list[0], kept);
         // Outra máquina, ou sem o identificador lido, entra como entrada nova.
         let other = ServerEntry { id: "srv-2".into(), address: "https://vps.jeff.hangar.dev.br".into(), token: "d2".into(), ..Default::default() };
-        assert_eq!(add_connected(&mut list, other.clone(), None), other);
+        assert_eq!(add_connected(&mut list, other.clone(), None), (other, None));
         assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn connect_sign_in_hands_back_the_device_credential_it_replaced() {
+        let own = api::route::ConnectRoute { url: "https://casa.jeff.hangar.dev.br".into(), id: "casa".into(), device_id: "d0".into(), token: "own".into() };
+        let saved = ServerEntry { id: "ts".into(), address: "https://casa-replace.tail1.ts.net".into(), token: "owner".into(),
+            lan: Some(api::route::Lan { url: String::new(), id: "casa".into() }), connect: Some(own.clone()), ..Default::default() };
+        let mut list = vec![saved];
+        let entered = |token: &str| ServerEntry { id: "srv-new".into(), address: "https://casa.jeff.hangar.dev.br".into(), token: token.into(), ..Default::default() };
+        let account = api::route::ConnectRoute { device_id: "d1".into(), token: "account".into(), ..own.clone() };
+        let (kept, replaced) = add_connected(&mut list, entered("account"), Some(account.clone()));
+        assert_eq!(kept.connect, Some(account.clone()));
+        assert_eq!(replaced, Some(own), "a credencial que a máquina deu sozinha sai da lista dela");
+        // A mesma credencial de novo não revoga nada.
+        assert_eq!(add_connected(&mut list, entered("account"), Some(account)).1, None);
     }
 
     #[test]
