@@ -412,7 +412,7 @@ impl ConnectStep {
     }
 }
 
-/// `done_bytes`/`total_bytes` só no download do Caddy; `code` só em `failed`.
+/// `done_bytes`/`total_bytes` só no download do Caddy; `code` e `at` (o último passo atingido) só em `failed`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectStage {
     pub step: ConnectStep,
@@ -422,12 +422,14 @@ pub struct ConnectStage {
     pub total_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<ConnectStep>,
 }
 
 impl ConnectStage {
     /// Passo sem número nem código. `Failed` vai por `failed`, e o download com bytes por `downloading`.
     pub fn at(step: ConnectStep) -> Self {
-        Self { step, done_bytes: None, total_bytes: None, code: None }
+        Self { step, done_bytes: None, total_bytes: None, code: None, at: None }
     }
 
     pub fn downloading(done: u64, total: Option<u64>) -> Self {

@@ -209,7 +209,7 @@ async fn the_download_shows_its_bytes_and_then_the_tunnel_login() {
     let (half, total) = ((data.len() / 2) as u64, data.len() as u64);
     let midway = until_stage(&mut stages, "a metade do download não apareceu",
         |stage| stage.done_bytes == Some(half)).await;
-    assert_eq!(midway, ConnectStage { step: ConnectStep::DownloadingCaddy, done_bytes: Some(half), total_bytes: Some(total), code: None });
+    assert_eq!(midway, ConnectStage { step: ConnectStep::DownloadingCaddy, done_bytes: Some(half), total_bytes: Some(total), code: None, at: None });
     let read = connect_state(&machine).await;
     assert_eq!(read["stage"], json!({"step": "downloading_caddy", "done_bytes": half, "total_bytes": total}), "{read}");
 
@@ -230,9 +230,9 @@ async fn a_download_that_fails_ends_in_failed_with_its_code() {
     assert_eq!(link(&machine, address).await.0, 200, "a conta passou: o download falha depois da resposta");
 
     let failed = until_stage(&mut stages, "o download que falhou não virou falha", |stage| stage.step == ConnectStep::Failed).await;
-    assert_eq!(failed, ConnectStage::failed("connect_download_failed"));
+    assert_eq!(failed, ConnectStage { at: Some(ConnectStep::DownloadingCaddy), ..ConnectStage::failed("connect_download_failed") });
     let read = connect_state(&machine).await;
-    assert_eq!(read["stage"], json!({"step": "failed", "code": "connect_download_failed"}), "{read}");
+    assert_eq!(read["stage"], json!({"step": "failed", "code": "connect_download_failed", "at": "downloading_caddy"}), "{read}");
     assert_eq!(machine.supervisor.reached(), Some(ConnectStep::DownloadingCaddy));
 }
 
@@ -252,7 +252,7 @@ async fn no_certificate_in_time_fails_with_the_tunnel_and_the_caddy_still_up() {
     tokio::time::pause();
     let waited = tokio::time::timeout(Duration::from_secs(600), stages.wait_for(|stage| stage.as_ref().is_some_and(|s| s.step == ConnectStep::Failed))).await;
     let failed = waited.expect("o prazo do certificado não estourou").unwrap().clone();
-    assert_eq!(failed, Some(ConnectStage::failed("connect_certificate_timeout")));
+    assert_eq!(failed, Some(ConnectStage { at: Some(ConnectStep::Certificate), ..ConnectStage::failed("connect_certificate_timeout") }));
     tokio::time::resume();
     assert!(machine.supervisor.status().enabled, "o túnel e o Caddy seguem de pé: pedir de novo gastaria o limite semanal");
     machine.supervisor.stop().await;

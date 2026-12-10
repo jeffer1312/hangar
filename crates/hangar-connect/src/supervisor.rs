@@ -74,8 +74,10 @@ impl Stages {
         self.reached.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn set(&self, stage: ConnectStage) {
-        if stage.step != ConnectStep::Failed {
+    fn set(&self, mut stage: ConnectStage) {
+        if stage.step == ConnectStep::Failed {
+            stage.at = stage.at.or(*self.reached());
+        } else {
             *self.reached() = Some(stage.step);
         }
         // Quem espera o passo só acorda quando ele muda, não a cada volta do laço que o confere.
@@ -1277,6 +1279,16 @@ pub async fn kill_leftover(dir: &Path, name: &str) -> Result<(), ConnectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_step_says_where_the_link_stopped() {
+        let stages = Stages::new();
+        stages.at(ConnectStep::DownloadingCaddy);
+        stages.fail("connect_download_failed");
+        let stage = stages.now.borrow().clone().unwrap();
+        assert_eq!((stage.step, stage.at), (ConnectStep::Failed, Some(ConnectStep::DownloadingCaddy)));
+        assert_eq!(serde_json::to_value(&stage).unwrap()["at"], "downloading_caddy");
+    }
     use tokio::sync::mpsc;
     use tokio::time::Instant;
 
