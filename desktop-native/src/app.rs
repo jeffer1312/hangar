@@ -958,8 +958,9 @@ pub struct Hangar {
     etag: Option<String>,
     /// ETag da cauda (`HISTORY_PAGE`), usado para revalidar conversas com `limit = 0` ou `> HISTORY_PAGE` sem rebaixar o transcript inteiro.
     tail_etag: Option<String>,
-    /// Estimativa de bytes em cache indexada por `chat.version()` para `stash_current_session` ser O(1).
+    /// Identificador monotônico do pedido `/history` em voo para descartar respostas obsoletas.
     history_req_id: u64,
+    /// Estimativa de bytes em cache indexada por `chat.version()` para `stash_current_session` ser O(1).
     cached_bytes: Option<(u64, usize)>,
     /// Último cursor `id:` recebido no SSE da conversa aberta, para retomar sem backfill completo ao voltar do cache.
     sse_cursor: Option<String>,
@@ -3258,6 +3259,7 @@ impl Hangar {
                         // 304 Not Modified em conversa já restaurada do cache: nada mudou, zero retrabalho de UI.
                         if history.events.is_none() && was_installed && !self.replace_on_history && self.pending_chat.is_empty() {
                             if self.chat_online { self.error = None; }
+                            let cleared_error = had_error && self.error.is_none();
                             if !tail_revalidate && limit < HISTORY_PAGE && self.has_older {
                                 self.history_fallback = Some((limit, self.has_older));
                                 self.history_limit = HISTORY_PAGE;
@@ -3268,7 +3270,11 @@ impl Hangar {
                                 self.revalidate_after_online = false;
                                 self.load_history_kind(HistoryKind::Revalidate, cx);
                             }
-                            visible = false;
+                            let mut areas = panes::AreaSet::NONE;
+                            if prev_has_older != self.has_older { areas |= panes::AreaSet::CONVERSATION; }
+                            if cleared_error { areas |= panes::AreaSet::BOTTOM; }
+                            if self.history_settled() && self.media_waiting_history() { areas |= panes::AreaSet::SIDE; }
+                            if areas == panes::AreaSet::NONE { visible = false; } else { notify_areas = Some(areas); }
                         } else {
                             let mut replaced = false;
                             let mut merge_result = crate::chat::MergeResult::Unchanged;
@@ -3342,13 +3348,6 @@ impl Hangar {
                                 // sincroniza linhas ao vivo se necessário e redesenha áreas afetadas.
                                 if self.chat_online { self.error = None; }
                                 if live_changed { self.sync_tail_rows(cx); }
-                                let cleared_error = had_error && self.error.is_none();
-                                let manual_full = kind == HistoryKind::Manual && limit == 0;
-                                let ui_changed = live_changed
-                                    || was_loading != self.loading
-                                    || prev_has_older != self.has_older
-                                    || cleared_error
-                                    || kind == HistoryKind::Manual;
                                 if retry_expanded {
                                     self.load_history_kind(HistoryKind::Expand, cx);
                                 } else if !tail_revalidate && limit < HISTORY_PAGE && self.has_older {
@@ -3361,14 +3360,18 @@ impl Hangar {
                                     self.revalidate_after_online = false;
                                     self.load_history_kind(HistoryKind::Revalidate, cx);
                                 }
-                                if ui_changed {
-                                    let mut areas = panes::AreaSet::CONVERSATION;
-                                    if cleared_error { areas |= panes::AreaSet::BOTTOM; }
-                                    if manual_full { areas |= panes::AreaSet::SIDE; }
-                                    notify_areas = Some(areas);
-                                } else {
-                                    visible = false;
-                                }
+                                let cleared_error = had_error && self.error.is_none();
+                                let media_wake = (kind == HistoryKind::Manual && limit == 0)
+                                    || (self.history_settled() && self.media_waiting_history());
+                                let conv_changed = live_changed
+                                    || was_loading != self.loading
+                                    || prev_has_older != self.has_older
+                                    || kind == HistoryKind::Manual;
+                                let mut areas = panes::AreaSet::NONE;
+                                if conv_changed { areas |= panes::AreaSet::CONVERSATION; }
+                                if cleared_error { areas |= panes::AreaSet::BOTTOM; }
+                                if media_wake { areas |= panes::AreaSet::SIDE; }
+                                if areas == panes::AreaSet::NONE { visible = false; } else { notify_areas = Some(areas); }
                             } else {
                                 rows = true;
                                 notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE);
@@ -3458,12 +3461,15 @@ impl Hangar {
                                 crate::api::diary::screen_line(&api, serde_json::json!({"evento": "chat.sincronia_falhou", "nivel": "erro",
                                     "tela": "chat", "codigo": code}));
                             }
+                            let mut areas = panes::AreaSet::NONE;
                             if restored_window {
                                 rows = true;
-                                notify_areas = Some(panes::AreaSet::CONVERSATION);
-                            } else {
-                                visible = false;
+                                areas |= panes::AreaSet::CONVERSATION;
                             }
+                            if self.history_settled() && self.media_waiting_history() {
+                                areas |= panes::AreaSet::SIDE;
+                            }
+                            if areas == panes::AreaSet::NONE { visible = false; } else { notify_areas = Some(areas); }
                         } else {
                             rows = true;
                             notify_areas = Some(panes::AreaSet::CONVERSATION | panes::AreaSet::BOTTOM | panes::AreaSet::SIDE);

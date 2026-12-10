@@ -250,6 +250,7 @@ struct DeferredHookFailure {
     detail: String,
     command: Option<String>,
     at: Option<f64>,
+    emit: bool,
 }
 
 struct HookFails {
@@ -391,6 +392,15 @@ impl NoticeFold {
 
     /// Notas da linha: o fecho do turno anterior entra antes dos eventos dela (o prompt novo vem depois), o resto depois.
     pub(crate) fn feed(&mut self, obj: &Map<String, Value>, events: &mut Vec<ChatEvent>) {
+        self.feed_inner(obj, Some(events));
+    }
+
+    /// Semeadura de linha anterior à janela/cauda: atualiza estado e contagem de hooks sem emitir eventos.
+    pub(crate) fn feed_seed(&mut self, obj: &Map<String, Value>) {
+        self.feed_inner(obj, None);
+    }
+
+    fn feed_inner(&mut self, obj: &Map<String, Value>, mut events: Option<&mut Vec<ChatEvent>>) {
         if obj.get("entrypoint").and_then(Value::as_str) != Some("cli") {
             return;
         }
@@ -416,7 +426,9 @@ impl NoticeFold {
                     if attempt == 1 && self.synced {
                         let why = obj.get("error").and_then(|e| e.get("formatted")).and_then(Value::as_str).unwrap_or("erro");
                         let max = obj.get("maxRetries").and_then(Value::as_u64).unwrap_or(1);
-                        events.push(note(format!("retry:{uid}"), Some("note:retry"), format!("⚙️ A API falhou ({why}); nova tentativa 1 de {max}"), at));
+                        if let Some(out) = events.as_deref_mut() {
+                            out.push(note(format!("retry:{uid}"), Some("note:retry"), format!("⚙️ A API falhou ({why}); nova tentativa 1 de {max}"), at));
+                        }
                         self.retries = Some(1);
                     } else if let Some(seen) = self.retries.as_mut() {
                         *seen = (*seen).max(attempt);
@@ -428,14 +440,16 @@ impl NoticeFold {
             Some("assistant") => {
                 // Só a resposta fecha o grupo: um anexo no meio (mensagem digitada na espera) não.
                 if let Some(failed) = self.retries.take() {
-                    if failed > 1 && obj.get("isApiErrorMessage") != Some(&Value::Bool(true)) {
-                        events.push(note(format!("retry-ok:{uid}"), Some("note:retry"), format!("⚙️ A API voltou na {}ª tentativa", failed + 1), at));
+                    if failed > 1 && obj.get("isApiErrorMessage") != Some(&Value::Bool(true))
+                        && let Some(out) = events.as_deref_mut()
+                    {
+                        out.push(note(format!("retry-ok:{uid}"), Some("note:retry"), format!("⚙️ A API voltou na {}ª tentativa", failed + 1), at));
                     }
                 }
                 let stop = obj.get("message").and_then(|m| m.get("stop_reason")).and_then(Value::as_str);
-                if stop == Some("refusal") {
+                if stop == Some("refusal") && let Some(out) = events.as_deref_mut() {
                     // Bloqueio real: sem chave de ignorar.
-                    events.push(note(format!("refusal:{uid}"), None, "⚙️ O modelo recusou responder".into(), at));
+                    out.push(note(format!("refusal:{uid}"), None, "⚙️ O modelo recusou responder".into(), at));
                 }
             }
             _ => {}
@@ -479,6 +493,7 @@ impl NoticeFold {
         let deferred = std::mem::take(&mut self.deferred_failures);
         for item in deferred {
             if let Some(ev) = self.record_hook_failure(&item.uid, item.name, item.detail, item.command.as_deref(), item.at)
+                && item.emit
                 && let Some(out) = events.as_deref_mut()
             {
                 out.push(ev);
@@ -487,13 +502,17 @@ impl NoticeFold {
     }
 
     /// Prompt que vem da fila com a sessão parada abre turno; falha de hook (não bloqueio) vira nota.
-    fn on_attachment(&mut self, obj: &Map<String, Value>, uid: &str, at: Option<f64>, events: &mut Vec<ChatEvent>) {
+    fn on_attachment(&mut self, obj: &Map<String, Value>, uid: &str, at: Option<f64>, mut events: Option<&mut Vec<ChatEvent>>) {
         match obj.get("attachment").and_then(|att| att.get("type")).and_then(Value::as_str) {
             Some("queued_command") if !self.turn_open => self.wake(),
             Some(HOOK_FAILURE) => {
-                self.ensure_hooks_seeded_into(Some(events));
+                self.ensure_hooks_seeded_into(events.as_deref_mut());
                 if self.hooks_known {
-                    events.extend(self.hook_failure(obj, uid, at));
+                    if let Some(ev) = self.hook_failure(obj, uid, at)
+                        && let Some(out) = events.as_deref_mut()
+                    {
+                        out.push(ev);
+                    }
                 } else if let Some((att, name, detail)) = hook_fields(obj) {
                     self.deferred_failures.push(DeferredHookFailure {
                         uid: uid.to_owned(),
@@ -501,6 +520,7 @@ impl NoticeFold {
                         detail,
                         command: att.get("command").and_then(Value::as_str).map(str::to_owned),
                         at,
+                        emit: events.is_some(),
                     });
                 }
             }
@@ -1275,6 +1295,29 @@ mod tests {
         assert_eq!(super::silent_line_timestamp("{\"type\":\"user\",\"message\":{}}\n", true), None);
         assert_eq!(super::silent_line_timestamp("{\"type\":\"assistant\",\"message\":{}}\n", true), None);
         assert_eq!(super::silent_line_timestamp("{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n", true), None);
+    }
+
+    #[test]
+    fn deferred_seed_hook_failure_updates_count_without_leaking_into_live_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transient.jsonl");
+        let seeded_line: serde_json::Map<String, Value> = serde_json::from_str(hook_fail("seed").trim()).unwrap();
+        let live_line: serde_json::Map<String, Value> = serde_json::from_str(hook_fail("live").trim()).unwrap();
+
+        let mut fold = super::NoticeFold::new(false);
+        fold.defer_seed_hooks(&path, 16);
+        // Durante a semeadura o arquivo falha ao abrir: a falha fica retida com `emit: false`.
+        fold.feed_seed(&seeded_line);
+        assert!(!fold.hooks_known);
+
+        // Quando o arquivo volta e chega nova falha do mesmo hook na cauda ao vivo,
+        // a falha da semeadura entra só na contagem e nunca vaza como evento da janela.
+        std::fs::write(&path, "").unwrap();
+        let mut evs = Vec::new();
+        fold.feed(&live_line, &mut evs);
+        assert!(fold.hooks_known);
+        assert_eq!(fold.hooks.get("Stop").map(|f| (f.id.as_str(), f.count)), Some(("hookfail:seed", 2)));
+        assert!(evs.is_empty(), "falha retida na semeadura não deve ser emitida na janela ao vivo");
     }
 
     use super::super::{LineParser, Provider};

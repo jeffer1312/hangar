@@ -168,7 +168,7 @@ impl LineParser {
         if let Some(Value::Object(obj)) = pyjson::loads_lossless(py::strip(&text)) {
             // O fold também precisa do começo do turno que já passou: senão a 2ª falha viraria a "primeira".
             if !self.rewrite.keep(&obj) { return; }
-            if let Some(fold) = self.notices.as_mut() { fold.feed(&obj, &mut Vec::new()); }
+            if let Some(fold) = self.notices.as_mut() { fold.feed_seed(&obj); }
             // O script despachado antes de o leitor começar: o resultado dele ainda vai chegar.
             if text.contains("(dispatched #") {
                 self.repl.apply(&mut claude::parse_obj(&obj, self.peer_resolver), None, offset);

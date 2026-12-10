@@ -526,7 +526,7 @@ fn seed_notices(path: &Path, fold: &mut claude::NoticeFold, from: u64, to: u64) 
         }
         if let Some(Value::Object(obj)) = pyjson::loads_lossless(&String::from_utf8_lossy(&raw)) {
             if rewrite.keep(&obj) {
-                fold.feed(&obj, &mut Vec::new());
+                fold.feed_seed(&obj);
             }
         }
     }
