@@ -70,4 +70,11 @@ describe('donoDaLinha — quem a linha do transcript confirma', () => {
     // "ok" nao reivindica linha alheia; a longa, sim.
     expect(donoDaLinha('ok, vamos fazer isso agora', ['ok'])).toBe(-1);
   });
+
+  it('casa prefixo /plan do Antigravity e espaços equivalentes', () => {
+    expect(covers('/plan revisar o plano', 'revisar o plano')).toBe(true);
+    expect(covers('revisar   o\tplano', 'revisar o plano')).toBe(true);
+    expect(covers('/plan revisar\n  o plano', 'revisar o plano')).toBe(true);
+    expect(donoDaLinha('/plan revisar o plano', ['outra', 'revisar o plano'])).toBe(1);
+  });
 });

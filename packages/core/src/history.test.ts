@@ -10,6 +10,7 @@ it('entrega sem prova segura a fila; com texto no campo o Descartar some', () =>
   expect([holdsQueue(sent, 'terminal_input_delivery_unproved'), discardsHeld(sent, 'terminal_input_delivery_unproved')]).toEqual([true, true]);
   expect([holdsQueue(sent, 'terminal_input_delivery_composer_busy'), discardsHeld(sent, 'terminal_input_delivery_composer_busy')]).toEqual([true, false]);
   expect(holdsQueue({ ...sent, queued_consumed: true }, 'terminal_input_delivery_unproved'), 'já consumida').toBe(false);
+  expect(holdsQueue({ ...sent, queued_confirmed: true }, 'terminal_input_delivery_unproved'), 'já confirmada').toBe(false);
   expect(holdsQueue({ ...sent, desistiu: true }, 'terminal_input_delivery_unproved')).toBe(false);
   expect(holdsQueue(ev('queued-b'), 'terminal_input_delivery_unproved'), 'ainda não entregue').toBe(false);
   expect(holdsQueue(sent, null)).toBe(false);
@@ -204,6 +205,22 @@ describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
     const r = mergeHistoryWithLiveRetiring([user('a', 'oi'), user('r0', 'ok', 50)], [user('a', 'oi'), user('queued-1', 'ok', undefined, 100)]);
     expect(r.events.map((e) => e.id)).toContain('queued-1');
     expect(r.retired).toEqual([]);
+  });
+  it('aceita folga de 2 s entre carimbo inteiro do transcript (Antigravity) e queued_ts fracionário', () => {
+    const r = mergeHistoryWithLiveRetiring(
+      [user('a', 'oi'), user('r1', 'ok', 100)],
+      [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7)],
+    );
+    expect(r.events.map((e) => e.id)).toEqual(['a', 'r1']);
+    expect(r.retired).toEqual(['queued-1']);
+
+    // Fora da folga de 2 s continua sem aposentar.
+    const tooOld = mergeHistoryWithLiveRetiring(
+      [user('a', 'oi'), user('r0', 'ok', 97)],
+      [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7)],
+    );
+    expect(tooOld.events.map((e) => e.id)).toContain('queued-1');
+    expect(tooOld.retired).toEqual([]);
   });
   it.each([{ current: [] }, { current: [{ id: 'live', kind: 'assistant_msg', text: 'Ao vivo' } as ChatEvent] }])(
     'conserva filas que só vieram no REST: $current', ({ current }) => {

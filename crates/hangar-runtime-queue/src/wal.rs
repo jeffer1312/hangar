@@ -202,10 +202,11 @@ impl Drop for WalLease {
 /// Classe de urgência de uma mutação na fila.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Urgency {
-    /// Barreira crítica: dispara commit imediato com `PRAGMA synchronous = FULL`, agrupando o que já
-    /// está enfileirado na mesma transação.
+    /// Barreira crítica ou caminho quente do envio: dispara commit imediato (sem janela de
+    /// coalescência) em WAL `PRAGMA synchronous = NORMAL`, agrupando o que já está enfileirado na
+    /// mesma transação.
     Immediate,
-    /// Atualização secundária: coalescida na janela curta com `PRAGMA synchronous = NORMAL` ou
+    /// Atualização secundária: coalescida na janela curta em WAL `PRAGMA synchronous = NORMAL` ou
     /// levada de carona pelo próximo commit imediato.
     Coalesced,
 }
@@ -332,6 +333,8 @@ struct WriterQueue {
     /// Slots sendo gravados no momento por `apply_batch` fora do mutex.
     in_flight_slots: HashSet<String>,
     immediate: bool,
+    /// Sincronização explícita no disco (`flush_slot` ou encerramento) via `synchronous = FULL`.
+    durable_sync: bool,
     flush_visible: bool,
     coalesce_deadline: Option<Instant>,
     shutdown: bool,
@@ -492,6 +495,7 @@ impl WalHandle {
                 visible_waiters: Vec::new(),
                 in_flight_slots: HashSet::new(),
                 immediate: false,
+                durable_sync: false,
                 flush_visible: false,
                 coalesce_deadline: None,
                 shutdown: false,
@@ -629,6 +633,7 @@ impl WalHandle {
         {
             let mut guard = self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.immediate = true;
+            guard.durable_sync = true;
             guard.coalesce_deadline = None;
             guard.waiters.push(WaiterEntry {
                 slot: Some(slot.to_owned()),
@@ -824,6 +829,7 @@ impl WalHandle {
             let mut guard = self.queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.shutdown = true;
             guard.immediate = true;
+            guard.durable_sync = true;
             guard.coalesce_deadline = None;
             self.queue.1.notify_all();
         }
@@ -1230,7 +1236,7 @@ fn writer_loop(
     counters: Arc<WalCounters>,
 ) {
     loop {
-        let (batch, waiters, rejected_slots, was_immediate, shutting_down) = {
+        let (batch, waiters, rejected_slots, was_immediate, durable_sync, shutting_down) = {
             let mut guard = queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             loop {
                 let due = guard
@@ -1305,14 +1311,16 @@ fn writer_loop(
             let mut waiters = std::mem::take(&mut guard.waiters);
             waiters.extend(std::mem::take(&mut guard.visible_waiters));
             let was_immediate = guard.immediate || guard.shutdown;
+            let durable_sync = guard.durable_sync || guard.shutdown;
             let shutting_down = guard.shutdown;
             guard.immediate = false;
+            guard.durable_sync = false;
             guard.flush_visible = false;
             if guard.pending.is_empty() {
                 guard.coalesce_deadline = None;
             }
             guard.in_flight_slots = batch.keys().cloned().collect();
-            (batch, waiters, rejected_slots, was_immediate, shutting_down)
+            (batch, waiters, rejected_slots, was_immediate, durable_sync, shutting_down)
         };
 
         if !rejected_slots.is_empty() {
@@ -1338,7 +1346,7 @@ fn writer_loop(
                 .filter(|(_, op)| matches!(op, PendingOp::Upsert(_)))
                 .map(|(slot, _)| slot.clone())
                 .collect();
-            let outcome = apply_batch(&db_path, &mut conn, batch, was_immediate, &counters);
+            let outcome = apply_batch(&db_path, &mut conn, batch, was_immediate, durable_sync, &counters);
             let snap = if let Err(ref error) = outcome {
                 let mut guard = queue.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 // Barreiras registradas enquanto este lote estava em voo (`visible_waiters`)
@@ -1397,7 +1405,7 @@ fn writer_loop(
             };
             (outcome, snap)
         } else {
-            let outcome = if was_immediate {
+            let outcome = if durable_sync {
                 sync_normal_writes_to_disk(&db_path, &mut conn)
             } else {
                 Ok(())
@@ -1528,6 +1536,7 @@ fn apply_batch(
     conn_slot: &mut Option<WriterConn>,
     batch: BTreeMap<String, PendingOp>,
     immediate: bool,
+    durable_sync: bool,
     counters: &WalCounters,
 ) -> io::Result<()> {
     if let Some(writer) = conn_slot.as_ref()
@@ -1540,7 +1549,10 @@ fn apply_batch(
         *conn_slot = Some(open_sqlite(db_path)?);
     }
     let writer = conn_slot.as_mut().expect("conexão aberta acima");
-    let target_sync = if immediate { SyncMode::Full } else { SyncMode::Normal };
+    // Em modo WAL, `PRAGMA synchronous = NORMAL` preserva consistência e durabilidade em queda do
+    // processo sem pagar `fsync` por commit no caminho quente do envio; `flush_slot()` e o
+    // encerramento elevam para `FULL` para sincronizar o WAL no disco.
+    let target_sync = if durable_sync { SyncMode::Full } else { SyncMode::Normal };
     if writer.sync_mode != target_sync {
         let mode = match target_sync {
             SyncMode::Full => "FULL",
@@ -1559,7 +1571,7 @@ fn apply_batch(
     match exec_result {
         Ok(()) => {
             counters.record_commit(batch_slots, immediate, started.elapsed());
-            writer.dirty_normal_since_full = !immediate;
+            writer.dirty_normal_since_full = !durable_sync;
             Ok(())
         }
         Err(err) => {
@@ -1800,7 +1812,7 @@ fn open_sqlite(db_path: &Path) -> io::Result<WriterConn> {
     let mut conn = Connection::open(db_path).map_err(map_sqlite_err)?;
     conn.busy_timeout(BUSY_TIMEOUT).map_err(map_sqlite_err)?;
     conn.pragma_update(None, "journal_mode", "WAL").map_err(map_sqlite_err)?;
-    conn.pragma_update(None, "synchronous", "FULL").map_err(map_sqlite_err)?;
+    conn.pragma_update(None, "synchronous", "NORMAL").map_err(map_sqlite_err)?;
     conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)
         .map_err(map_sqlite_err)?;
     conn.pragma_update(None, "temp_store", "MEMORY").map_err(map_sqlite_err)?;
@@ -1836,7 +1848,7 @@ fn open_sqlite(db_path: &Path) -> io::Result<WriterConn> {
     let file_id = file_id_of(db_path).ok();
     Ok(WriterConn {
         conn,
-        sync_mode: SyncMode::Full,
+        sync_mode: SyncMode::Normal,
         file_id,
         dirty_normal_since_full: false,
     })
@@ -2081,7 +2093,7 @@ enum CoalesceKind {
 }
 
 impl ActionHint {
-    pub(crate) fn of(action: &crate::queue::Action, before: &State) -> Self {
+    pub(crate) fn of(action: &crate::queue::Action, _before: &State) -> Self {
         use crate::queue::Action;
         let rows = match action {
             Action::Prepare { .. }
@@ -2106,8 +2118,7 @@ impl ActionHint {
                 | Action::BindOpeningConversation { .. }
         );
         let coalesce = match action {
-            Action::MarkConsumed { .. }
-            | Action::Confirm { .. }
+            Action::Confirm { .. }
             | Action::ConfirmOccurrence { .. }
             | Action::ConfirmLegacy { .. }
             | Action::Prune { .. }
@@ -2119,20 +2130,7 @@ impl ActionHint {
             Action::AdvanceLifecycle { generation, .. } => CoalesceKind::SameGeneration {
                 target_gen: *generation,
             },
-            Action::Finish { id, status, .. } => {
-                let has_entry = before
-                    .operations
-                    .get(id)
-                    .and_then(|op| op.entry_id.as_ref())
-                    .is_some();
-                if matches!(status, Status::Confirmed)
-                    || (matches!(status, Status::Accepted) && has_entry)
-                {
-                    CoalesceKind::FinishEntry
-                } else {
-                    CoalesceKind::Immediate
-                }
-            }
+            Action::Finish { status: Status::Confirmed, .. } => CoalesceKind::FinishEntry,
             _ => CoalesceKind::Immediate,
         };
         Self {
@@ -2163,7 +2161,7 @@ impl ActionHint {
 
     pub(crate) fn urgency(self, before: &State, after: &State) -> Urgency {
         // Chaves de `runtime_state` que representam barreiras de escrita, preservação de vínculo ou
-        // fechamento/transição de vida: sempre exigem commit imediato com `synchronous = FULL`.
+        // fechamento/transição de vida: sempre exigem commit imediato (sem janela de coalescência).
         const CRITICAL_RUNTIME_KEYS: &[&str] = &[
             "terminal_write_barrier",
             "clear_barrier",

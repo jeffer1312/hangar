@@ -1880,11 +1880,17 @@ impl ClaudeEngine {
                     self.hooks_running.insert(id.to_owned(),RunningHook { name,started:self.clock.monotonic_s,shown:false });
                 }
                 if event["hook_event"] == "UserPromptSubmit"
-                    && let Some(op) = self.active_input.clone()
+                    && (self.active_input.is_some() || self.steer_now.is_some())
                 {
                     self.turn_cli_active = true;
                     self.idle_closed = None;
-                    self.mark_input_consumed(&op, effects);
+                    let op = self.active_input.as_ref()
+                        .filter(|op| self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed))
+                        .or_else(|| self.steer_now.as_ref().filter(|op| self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed)))
+                        .cloned();
+                    if let Some(op) = op {
+                        self.mark_input_consumed(&op, effects);
+                    }
                 }
                 return;
             }
@@ -2598,6 +2604,24 @@ mod tests {
         let gentle_started = line(&mut engine3, json!({"type":"command_lifecycle","command_uuid":gentle_uuid,"state":"started"}), 12.5);
         assert!(gentle_started.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-gentle")),
             "started de mensagem Na conversa deve emitir InputConsumed: {gentle_started:?}");
+    }
+
+    #[test]
+    fn hook_started_user_prompt_submit_marks_steer_now_consumed() {
+        let mut engine = turn();
+        // Consome o turno ativo primeiro via UserPromptSubmit.
+        let hook1 = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.1);
+        assert!(hook1.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-1")));
+        // Envia steer imediato (`priority: "now"`) durante o turno em andamento.
+        engine.command(RuntimeCommand { operation_id:"op-steer".into(), kind:OperationKind::Steer, payload:json!({"text":"muda o plano","now":true}) }, clock(12.0)).unwrap();
+        let hook2 = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h2","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 12.1);
+        assert!(
+            hook2.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-steer")),
+            "UserPromptSubmit com steer_now ativo deve emitir InputConsumed para o steer: {hook2:?}"
+        );
+        // Repetir UserPromptSubmit não duplica o efeito.
+        let hook3 = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h3","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 12.2);
+        assert!(!hook3.iter().any(|e| matches!(e, Effect::InputConsumed { .. })));
     }
 
     #[test]

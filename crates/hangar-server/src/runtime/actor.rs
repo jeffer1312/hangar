@@ -2629,6 +2629,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                             Ok(pending_confirmation) => {
                                 if !pending_confirmation && epoch == confirm_epoch && !has_inflight_dispatch(&roots, drain_active, confirm_again) {
                                     disarm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen);
+                                    confirm_recheck = None;
                                 }
                             }
                             Err(failure) => {
@@ -2641,8 +2642,13 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         confirming = false;
                         if !pending_confirmation && epoch == confirm_epoch && !has_inflight_dispatch(&roots, drain_active, confirm_again) {
                             disarm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen);
+                            confirm_recheck = None;
                         } else {
-                            advance_confirm_next(&mut confirm_until, &mut confirm_next, &mut confirm_seen, tokio::time::Instant::now());
+                            let now = tokio::time::Instant::now();
+                            advance_confirm_next(&mut confirm_until, &mut confirm_next, &mut confirm_seen, now);
+                            if confirm_until.is_none() && pending_confirmation {
+                                confirm_recheck = Some(now + CONFIRM_RETRY);
+                            }
                         }
                         if !confirming && std::mem::take(&mut confirm_again) {
                             confirming = true;
@@ -2655,12 +2661,8 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         if response.is_none() { confirming = false; }
                         if let Some(len) = seen && epoch == confirm_epoch { confirm_seen = len; }
                         // Sem terminal a conferência volta sozinha até cada entrada confirmar ou desistir; falha tenta de novo.
-                        if target.provider == "claude" || result.is_err() {
-                            confirm_recheck = match &result {
-                                Ok(outcome) => outcome.next_due.map(|due|tokio::time::Instant::now() + Duration::from_secs_f64((due - clock(start).epoch_s).max(0.0) + 0.5)),
-                                Err(_) => Some(tokio::time::Instant::now() + CONFIRM_RETRY),
-                            };
-                        }
+                        let now = tokio::time::Instant::now();
+                        confirm_recheck = next_confirm_recheck(&result, clock(start).epoch_s, now);
                         match result {
                             Ok(outcome)=>{
                                 for id in &outcome.confirmed { effects.extend(engine.confirm_input(id)); }
@@ -2797,11 +2799,14 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
             }
             _ = tokio::time::sleep_until(confirm_next.unwrap_or_else(tokio::time::Instant::now)), if confirm_next.is_some() && !confirming => {
                 let now = tokio::time::Instant::now();
+                let seen = confirm_seen;
                 if confirm_until.is_none_or(|until| now >= until) {
+                    // Fim da janela rápida: faz uma última conferência para confirmar ou armar o
+                    // `confirm_recheck` periódico caso ainda exista entrada pendente.
                     disarm_confirm(&mut confirm_until, &mut confirm_next, &mut confirm_seen);
-                    continue;
+                } else {
+                    confirm_next = confirm_until.map(|until| (now + CONFIRM_POLL).min(until));
                 }
-                confirm_next = confirm_until.map(|until| (now + CONFIRM_POLL).min(until));
                 confirming = true;
                 let epoch = confirm_epoch;
                 let transcript = engine.transcript_of(&target);
@@ -2814,7 +2819,6 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                 let receipt = receipt.clone();
                 let generation = target.generation;
                 let sample = clock(start);
-                let seen = confirm_seen;
                 jobs.spawn(async move {
                     confirm_poll_job(queue, receipt, transcript, receipt_conv, generation, sample, give_up, seen, prompt_probe, epoch).await
                 });
@@ -3060,6 +3064,20 @@ fn drain_blocked_by_roots(roots: &BTreeMap<String, Pending>) -> bool {
             && (root.preparing || (root.defer_for_batch || root.steered_inline) && root.result.is_none() && root.error.is_none())
             && matches!(root.command.kind, OperationKind::Input | OperationKind::Steer)
     })
+}
+
+fn next_confirm_recheck(
+    result: &Result<ConfirmOutcome, RuntimeError>,
+    epoch_s: f64,
+    now: tokio::time::Instant,
+) -> Option<tokio::time::Instant> {
+    match result {
+        Ok(outcome) => outcome
+            .next_due
+            .map(|due| now + Duration::from_secs_f64((due - epoch_s).max(0.0) + 0.5))
+            .or_else(|| outcome.pending_confirmation.then(|| now + CONFIRM_RETRY)),
+        Err(_) => Some(now + CONFIRM_RETRY),
+    }
 }
 
 fn arm_confirm(
@@ -4386,6 +4404,41 @@ mod tests {
         // Desarmar limpa tudo.
         disarm_confirm(&mut until, &mut next, &mut seen);
         assert!(until.is_none() && next.is_none() && seen.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn confirm_recheck_fallback_stays_armed_for_pending_antigravity_and_codex_entries() {
+        let now = tokio::time::Instant::now();
+        // Sem `next_due` (caso do Antigravity/Codex), pendência ainda armada agenda `CONFIRM_RETRY`.
+        let pending = Ok(ConfirmOutcome {
+            confirmed: Vec::new(),
+            legacy: 0,
+            next_due: None,
+            pending_confirmation: true,
+        });
+        assert_eq!(next_confirm_recheck(&pending, 100.0, now), Some(now + CONFIRM_RETRY));
+
+        // Sem pendência alguma: desarma.
+        let done = Ok(ConfirmOutcome {
+            confirmed: vec!["op-1".into()],
+            legacy: 0,
+            next_due: None,
+            pending_confirmation: false,
+        });
+        assert_eq!(next_confirm_recheck(&done, 100.0, now), None);
+
+        // Com `next_due` explícito (Claude): respeita o prazo de desistência + 0,5 s.
+        let claude = Ok(ConfirmOutcome {
+            confirmed: Vec::new(),
+            legacy: 0,
+            next_due: Some(112.0),
+            pending_confirmation: true,
+        });
+        assert_eq!(next_confirm_recheck(&claude, 100.0, now), Some(now + Duration::from_secs_f64(12.5)));
+
+        // Erro na conferência: agenda `CONFIRM_RETRY`.
+        let failed: Result<ConfirmOutcome, RuntimeError> = Err(failure("io_error"));
+        assert_eq!(next_confirm_recheck(&failed, 100.0, now), Some(now + CONFIRM_RETRY));
     }
 
     #[test]

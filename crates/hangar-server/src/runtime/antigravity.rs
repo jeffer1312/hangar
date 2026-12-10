@@ -976,7 +976,7 @@ impl Engine {
                 self.progress_at = now;
                 self.settle_at = None;
                 if self.in_progress && matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::ToolStarted { .. } | acp::Event::PermissionAsked { .. }) {
-                    if !matches!(event,acp::Event::PermissionAsked { .. }) { self.turn_output = true; }
+                    self.turn_output = true;
                     if let Some(operation_id) = self.active_prompt_op.take() {
                         effects.push(Effect::InputConsumed { operation_id });
                     }
@@ -1080,7 +1080,10 @@ impl Engine {
         }
         let Some(rpc) = self.rpc.remove(&key) else {
             // Prompt de antes da religação (o motor não o conhece mais): a resposta ainda fecha o turno.
-            if self.in_progress && !self.prompt_open() && line["result"].get("stopReason").is_some() { self.turn_ended(line,effects); }
+            if self.in_progress && !self.prompt_open() && line["result"].get("stopReason").is_some() {
+                effects.push(Effect::RecheckInputs);
+                self.turn_ended(line,effects);
+            }
             return;
         };
         if let Some(op) = &rpc.operation_id && let Some(wire) = self.wires.get_mut(op) && wire.kind == WireKind::Rpc { wire.final_result = true; }
@@ -1089,7 +1092,10 @@ impl Engine {
         let booting = rpc.parent.is_some() && rpc.parent == self.booting;
         let clearing = rpc.parent.is_some() && rpc.parent.as_deref() == self.clear_parent();
         match rpc.call {
-            Call::Prompt => self.turn_ended(line,effects),
+            Call::Prompt => {
+                effects.push(Effect::RecheckInputs);
+                self.turn_ended(line,effects);
+            }
             _ if rpc.timed_out && !booting && !clearing => {}
             Call::Initialize | Call::Authenticate | Call::Open { .. } if !booting => {}
             Call::ClearOpen | Call::ClearMode | Call::ClearModel(_) if !clearing => {}
@@ -1287,12 +1293,10 @@ impl Engine {
                 self.finalize(operation_id,outcome != WriteOutcome::Unknown);
                 match outcome {
                     WriteOutcome::Written => {
-                        if !steer {
-                            if self.turn_output {
-                                effects.push(Effect::InputConsumed { operation_id: operation_id.into() });
-                            } else {
-                                self.active_prompt_op = Some(operation_id.into());
-                            }
+                        if steer || self.turn_output {
+                            effects.push(Effect::InputConsumed { operation_id: operation_id.into() });
+                        } else {
+                            self.active_prompt_op = Some(operation_id.into());
                         }
                         effects.push(reply(Disposition::Accepted,json!({"write_outcome":outcome})));
                     }
@@ -2227,10 +2231,41 @@ mod tests {
         let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"oi"}}}});
         let second = feed(&mut engine, chunk, 3.0);
         assert!(!second.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "não deve duplicar nem consumir steer por delta anterior: {second:?}");
-        written(&mut engine, "steer-mid");
+        // Quando o steer é escrito no cano (`WriteOutcome::Written`), ele emite InputConsumed na hora.
+        let steer_ack = engine.apply(EngineInput::WriteAck { operation_id: "steer-mid".into(), outcome: WriteOutcome::Written }, at(3.5)).unwrap();
+        assert!(
+            steer_ack.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "steer-mid")),
+            "steer aceito no cano deve emitir InputConsumed de imediato: {steer_ack:?}"
+        );
         let chunk2 = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"mais"}}}});
         let third = feed(&mut engine, chunk2, 4.0);
         assert!(!third.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "steer não infere consumo de deltas do turno aberto: {third:?}");
+    }
+
+    #[test]
+    fn permission_asked_before_write_ack_consumes_prompt_and_prompt_reply_rechecks_inputs() {
+        let mut engine = opened(json!({}));
+        let sent = command(&mut engine, "in-perm", OperationKind::Input, json!({"text": "rode o teste"})).unwrap();
+        let first_id = frames(&sent)[0]["id"].clone();
+        // Permissão chega antes do WriteAck: marca `turn_output = true`, então o WriteAck já emite InputConsumed.
+        let perm = permission(
+            json!({"title":"run_command","kind":"execute"}),
+            json!([{"optionId":"allow","name":"Allow","kind":"allow_once"}]),
+        );
+        feed(&mut engine, perm, 2.0);
+        let ack = engine.apply(EngineInput::WriteAck { operation_id: "in-perm".into(), outcome: WriteOutcome::Written }, at(2.1)).unwrap();
+        assert!(
+            ack.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "in-perm")),
+            "permissão recebida antes do write_ack deve consumir o prompt assim que escrito: {ack:?}"
+        );
+        // Com outro prompt aberto (steer), a resposta do primeiro Call::Prompt ainda emite RecheckInputs.
+        command(&mut engine, "steer-2", OperationKind::Steer, json!({"text": "agora"})).unwrap();
+        written(&mut engine, "steer-2");
+        let reply = feed(&mut engine, json!({"jsonrpc":"2.0","id":first_id,"result":{"stopReason":"end_turn"}}), 3.0);
+        assert!(
+            reply.iter().any(|e| matches!(e, Effect::RecheckInputs)),
+            "resposta de Call::Prompt deve emitir RecheckInputs mesmo com outro prompt aberto: {reply:?}"
+        );
     }
 
     const CLEARED: &str = "b0838963-037e-41e1-a9e3-e90b7b791bbc";

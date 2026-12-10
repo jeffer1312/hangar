@@ -49,7 +49,7 @@ export const writeHeld = (problem?: string | null): boolean =>
 /** Entrega da fila que saiu sem prova e segura a fila (aviso "sem prova"). */
 export function holdsQueue(e: ChatEvent, problem?: string | null): boolean {
   return writeHeld(problem) && e.id.startsWith('queued-') && e.queued_delivered === true
-    && !e.queued_consumed && !e.desistiu;
+    && !e.queued_consumed && !e.queued_confirmed && !e.desistiu;
 }
 
 /** Descartar não tira o texto do campo do terminal: com texto lá, a pessoa apaga ou envia antes. */
@@ -107,6 +107,9 @@ export function appendTail(tail: ChatEvent[], current: ChatEvent[]): ChatEvent[]
   return fresh.length ? [...current, ...fresh] : current;
 }
 
+/** Folga de relógio entre o carimbo do transcript (segundos inteiros no Antigravity) e `queued_ts`. */
+const QUEUED_CLOCK_SLACK_S = 2;
+
 /** Mensagem real que chegou pelo REST aposenta a bolha da fila dona da linha, como o caminho do SSE
  *  (Chat.svelte). Só reais que não estavam na tela, e só bolhas enfileiradas antes dela; a real cuja
  *  bolha o Chat já aposentou (`retiredBefore`) não leva outra junto. */
@@ -121,7 +124,7 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
     if (consumed >= 0) { pending = pending.filter((_, i) => i !== consumed); continue; }
     const filas = out.flatMap((e, i) => (e.kind === 'user_msg' && e.id.startsWith('queued-') && e.text
       && (!eligibleQueued || eligibleQueued.has(e.id))
-      && (real.ts == null || e.queued_ts == null || real.ts >= e.queued_ts) ? [{ i, text: e.text }] : []));
+      && (real.ts == null || e.queued_ts == null || real.ts + QUEUED_CLOCK_SLACK_S >= e.queued_ts) ? [{ i, text: e.text }] : []));
     const dono = donoDaLinha(real.text, filas.map((f) => f.text));
     if (dono < 0) continue;
     retired.push(out[filas[dono].i].id);

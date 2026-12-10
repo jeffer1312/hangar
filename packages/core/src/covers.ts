@@ -36,16 +36,33 @@ export function attachmentCaption(text: string): string {
   return (i >= 0 ? text.slice(0, tail + i) : text).trim();
 }
 
-export function especificidade(real: string, fila: string): number {
-  const at = real.trim(), bt = fila.trim();
+function normalizeWhitespace(text: string): string {
+  return text.trim().split(/\s+/).join(' ');
+}
+
+function especificidadeOnce(at: string, bt: string): number {
   if (at === bt) return EXATO;
+  if (!at || !bt) return -1;
   if (at.split('\n').some((ln) => ln.trim() === bt)) return EXATO;
+  if (normalizeWhitespace(at) === normalizeWhitespace(bt)) return EXATO;
   // Msg com imagem: eco/fila carrega "📎 imagem: `path`", o transcript grava so a legenda ->
   // casa pela legenda canonica (senao a bolha com foto fica pendente eterna).
   const ac = attachmentCaption(at), bc = attachmentCaption(bt);
   if (!!bc && ac === bc) return LEGENDA;
   if (bt.length >= PREFIXO_MIN && at.split('\n').some((ln) => ln.trim().startsWith(bt))) return PREFIXO;
   return -1;
+}
+
+export function especificidade(real: string, fila: string): number {
+  const at = real.trim(), bt = fila.trim();
+  const base = especificidadeOnce(at, bt);
+  if (base === EXATO) return base;
+  // O `agy` no modo plano grava a mensagem como `/plan <texto>`.
+  if (at.startsWith('/plan ')) {
+    const stripped = at.slice('/plan '.length).trim();
+    if (stripped) return Math.max(base, especificidadeOnce(stripped, bt));
+  }
+  return base;
 }
 
 export function covers(a: string, b: string): boolean {
