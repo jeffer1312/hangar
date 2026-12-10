@@ -30,6 +30,12 @@ const VERSION_PROXY: u8 = 0x21;
 const TCP_V4: u8 = 0x11;
 const TCP_V6: u8 = 0x21;
 
+async fn connect_tcp(addr: SocketAddr) -> io::Result<TcpStream> {
+    let mut tcp = TcpStream::connect(addr).await?;
+    hangar_core::net::nodelay(&mut tcp);
+    Ok(tcp)
+}
+
 pub trait LocalIo: AsyncRead + AsyncWrite + Send + Unpin {}
 
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> LocalIo for T {}
@@ -45,7 +51,7 @@ impl LocalDialer {
     }
 
     pub fn tcp(addr: SocketAddr) -> Self {
-        Self::custom(move || TcpStream::connect(addr))
+        Self::custom(move || connect_tcp(addr))
     }
 
     pub fn custom<F, Fut, T>(dial: F) -> Self
@@ -91,7 +97,7 @@ pub(super) async fn serve(
 async fn work(request: WorkRequest, sites: watch::Receiver<Vec<Site>>, local: LocalDialer) {
     let mut stream = match request.opener.open().await {
         Ok(stream) => stream,
-        Err(e) => return tracing::debug!(error = %e, "conexão de trabalho do túnel não abriu"),
+        Err(e) => return tracing::warn!(error = %e, "conexão de trabalho do túnel não abriu"),
     };
     let hello = Msg::NewWorkConn(NewWorkConn { run_id: request.run_id, ..NewWorkConn::default() });
     if let Err(e) = send(&mut stream, &hello).await {
@@ -216,6 +222,13 @@ fn as_v6(ip: IpAddr) -> Ipv6Addr {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn conexao_com_o_caddy_sai_com_nodelay() {
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let tcp = connect_tcp(listener.local_addr().unwrap()).await.unwrap();
+        assert!(tcp.nodelay().unwrap(), "o Nagle segura o pedaço seguinte até o ACK atrasado do Caddy");
+    }
+
     use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
