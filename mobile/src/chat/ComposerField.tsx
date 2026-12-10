@@ -32,6 +32,9 @@ export function ComposerDock({ style, ...props }: ViewProps) {
   return <View {...props} testID="chat-dock" style={[style, { maxHeight: Math.max(96, (availableHeight ?? height) - 96), flexShrink: 1 }]} />;
 }
 
+// Uma linha de toque: o trecho com conteúdo nunca encolhe a zero, senão some e deixa de rolar.
+const SECTION_MIN_HEIGHT = 48;
+
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
 // `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
 // sair do recorte; o que vem acima (`children`) e abaixo (`below`) dele rola no próprio trecho.
@@ -40,20 +43,20 @@ export function ComposerBox({ focused, children, field, below, footer }: {
 }) {
   const { theme } = useUnistyles();
   const accent = hexParaRgb(theme.tokens.accent.base);
-  const [aboveFilled, setAboveFilled] = useState(false);
-  const [belowFilled, setBelowFilled] = useState(false);
+  const [aboveHeight, setAboveHeight] = useState(0);
+  const [belowHeight, setBelowHeight] = useState(0);
   const border = focused && accent ? { borderColor: `rgba(${accent.join(',')},0.45)` } : null;
   if (field !== undefined) {
     return <Glass variant="chrome" style={[styles.box, styles.splitBox, border]}>
-      <ScrollView testID="composer-above" style={styles.boxScroll} contentContainerStyle={styles.section} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-        onContentSizeChange={(_w, h) => setAboveFilled(h > 0)}>
+      <ScrollView testID="composer-above" style={[styles.boxScroll, { minHeight: Math.min(aboveHeight, SECTION_MIN_HEIGHT) }]} contentContainerStyle={styles.section}
+        keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
         {children}
       </ScrollView>
-      {aboveFilled ? <View style={styles.sectionGap} /> : null}
+      {aboveHeight > 0 ? <View style={styles.sectionGap} /> : null}
       {field}
-      {belowFilled ? <View style={styles.sectionGap} /> : null}
-      <ScrollView testID="composer-below" style={styles.boxScroll} contentContainerStyle={styles.section} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-        onContentSizeChange={(_w, h) => setBelowFilled(h > 0)}>
+      {belowHeight > 0 ? <View style={styles.sectionGap} /> : null}
+      <ScrollView testID="composer-below" style={[styles.boxScroll, { minHeight: Math.min(belowHeight, SECTION_MIN_HEIGHT) }]} contentContainerStyle={styles.section}
+        keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setBelowHeight(h)}>
         {below}
       </ScrollView>
       {footer ? <View style={styles.splitFooter}>{footer}</View> : null}
