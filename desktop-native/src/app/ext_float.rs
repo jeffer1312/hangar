@@ -221,11 +221,12 @@ impl Hangar {
 
     fn render_ext_float_body(&self, key: &str, float: &Float, sending: bool, cx: &mut Context<Self>) -> AnyElement {
         let buttons = float_buttons(float, |click, button| {
-            let key = key.to_owned();
+            // Com um pedido da janela em curso todos os botões esperam: a resposta dele grava o erro da janela.
+            let (key, button) = (key.to_owned(), button.disabled(sending));
             match click_route(float, click) {
                 ClickRoute::Session(name) => button
                     .on_click(cx.listener(move |this, _, window, cx| this.ext_float_open_session(&key, &name, window, cx))),
-                ClickRoute::Call(op, body) => button.disabled(sending)
+                ClickRoute::Call(op, body) => button
                     .on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), op, body.clone(), window, cx))),
             }.into_any_element()
         });
