@@ -2528,7 +2528,7 @@ impl Hangar {
         if self.history_task.as_ref().is_some_and(|task| !task.is_finished()) { return; }
         let show_loading = matches!(kind, HistoryKind::Initial | HistoryKind::Manual);
         self.history_started = true;
-        if self.chat_online { self.revalidate_after_online = false; }
+        if self.chat_online && self.stream_caught_up { self.revalidate_after_online = false; }
         if show_loading { self.loading = true; }
         api::open_trace(|| format!("history request limit={} silent={}", self.history_limit, !show_loading));
         let name = session.name.clone();
@@ -2549,7 +2549,11 @@ impl Hangar {
         let (selection, revision) = (self.selection, self.revision);
         cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(HISTORY_HOLD_MAX).await;
-            let _ = this.update_in(cx, |this, window, cx| if this.selection == selection && this.revision == revision { this.release_held_history(window, cx) });
+            // Com a conversa já na tela, a página sem sobreposição espera o replay (`CaughtUp` ou queda): soltá-la antes
+            // instalaria os eventos novos à frente dos que o replay ainda vai entregar.
+            let _ = this.update_in(cx, |this, window, cx| if this.selection == selection && this.revision == revision && !this.history_installed {
+                this.release_held_history(window, cx)
+            });
         }).detach();
     }
 
@@ -2932,13 +2936,6 @@ impl Hangar {
                         let keep_hidden = self.replace_on_history && (!self.chat.events.is_empty() || !self.row_ids.is_empty());
                         self.load_history(cx);
                         if keep_hidden { self.loading = false; }
-                    } else if self.revalidate_after_online
-                        && self.history_installed
-                        && !self.history_task.as_ref().is_some_and(|task| !task.is_finished())
-                    {
-                        // Garante sobreposição entre o snapshot pré-assinatura e o hub de eventos (`backfill=16`).
-                        self.revalidate_after_online = false;
-                        self.load_history_kind(HistoryKind::Revalidate, cx);
                     }
                     if self.held_history.is_some() { self.arm_history_hold(window, cx); }
                     // O evento `visual` não volta no retrato: o par feito com o stream fora só aparece relendo a lista.
@@ -2958,6 +2955,16 @@ impl Hangar {
                     api::open_trace(|| "sse caught up".into());
                     self.stream_caught_up = true;
                     self.release_held_history(window, cx);
+                    if self.revalidate_after_online
+                        && self.history_installed
+                        && self.chat_online
+                        && !self.history_task.as_ref().is_some_and(|task| !task.is_finished())
+                    {
+                        // O `Online` chega com o ping, antes de o hub assinar; só depois do replay a releitura
+                        // sobrepõe com certeza o que o `backfill=16` cobriu.
+                        self.revalidate_after_online = false;
+                        self.load_history_kind(HistoryKind::Revalidate, cx);
+                    }
                 }
                 visible = false;
             }
@@ -3202,7 +3209,7 @@ impl Hangar {
                                 self.etag = None;
                                 self.load_history_kind(HistoryKind::Expand, cx);
                                 self.has_older = false;
-                            } else if self.revalidate_after_online && self.chat_online {
+                            } else if self.revalidate_after_online && self.chat_online && self.stream_caught_up {
                                 self.revalidate_after_online = false;
                                 self.load_history_kind(HistoryKind::Revalidate, cx);
                             }
@@ -3281,7 +3288,7 @@ impl Hangar {
                                 self.etag = None;
                                 self.load_history_kind(HistoryKind::Expand, cx);
                                 self.has_older = false;
-                            } else if self.revalidate_after_online && self.chat_online {
+                            } else if self.revalidate_after_online && self.chat_online && self.stream_caught_up {
                                 // Página curta lida antes do `Online` do SSE: revalida com ETag após a assinatura para fechar qualquer lacuna.
                                 self.revalidate_after_online = false;
                                 self.load_history_kind(HistoryKind::Revalidate, cx);
@@ -3326,6 +3333,12 @@ impl Hangar {
                             && !self.replace_on_history;
                         if quiet_bg {
                             crate::log_line(&format!("history em segundo plano (limit={limit}) falhou: {}", Self::failure(&error)));
+                            if let Some(api) = self.session_api() {
+                                let _runtime = self.runtime.enter();
+                                let code = error.status.map_or_else(|| error.detail.clone(), |status| status.to_string());
+                                crate::api::diary::screen_line(&api, serde_json::json!({"evento": "chat.sincronia_falhou", "nivel": "erro",
+                                    "tela": "chat", "codigo": code}));
+                            }
                             if restored_window {
                                 rows = true;
                                 notify_areas = Some(panes::AreaSet::CONVERSATION);
