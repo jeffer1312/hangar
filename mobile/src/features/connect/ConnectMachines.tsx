@@ -452,7 +452,7 @@ function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
       if (result === 'deleted') haptic.success();
     }, () => {});
   };
-  return <MachineSheet title={m.connect_delete_account()} onClose={onDismiss} open={open}>
+  return <MachineSheet title={m.connect_delete_account()} onClose={onDismiss} onCloseTap={() => setOpen(false)} open={open}>
     <View style={machineStyles.content}>
       <InfoNotice text={m.connect_delete_account_body({ name })} />
       <Field label={m.connect_delete_account_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry

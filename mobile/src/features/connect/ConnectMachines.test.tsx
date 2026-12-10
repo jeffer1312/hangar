@@ -481,6 +481,14 @@ describe('excluir conta', () => {
     expect(mocks.sheetEvents).toEqual(['sheet-dismissed', 'account-gone']);
   });
 
+  it('o X só pede para fechar: quem conclui é o fechamento nativo da folha', async () => {
+    mocks.sheetEvents.length = 0;
+    await open();
+    await act(async () => button(m.sessao_fechar())!.click());
+    expect(mocks.sheetEvents).toEqual(['sheet-dismissed']);
+    expect(button(m.connect_delete_account_confirm())).toBeFalsy();
+  });
+
   it('folha fechada pelo X durante o pedido não segura a saída da conta', async () => {
     await open();
     let answer: (r: Response) => void = () => {};

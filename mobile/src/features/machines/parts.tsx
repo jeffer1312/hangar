@@ -10,12 +10,14 @@ import { useSettingsColors } from '../config/colors';
 import { ensureActive, reason, type Directions } from './api';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-export function MachineSheet({ title, onClose, children, open = true }: { title: string; onClose: () => void; children: ReactNode; open?: boolean }) {
+/** `onCloseTap`: o X só pede para fechar; sem ele, o X fecha direto pelo `onClose`. */
+export function MachineSheet({ title, onClose, onCloseTap, children, open = true }:
+  { title: string; onClose: () => void; onCloseTap?: () => void; children: ReactNode; open?: boolean }) {
   const insets = useSafeAreaInsets();
   return <Sheet open={open} sizes={['large']} scrollable onDismiss={onClose}>
     <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.sheet, { paddingBottom: insets.bottom + 24 }]}>
-        <MachineSheetHeading title={title} onClose={onClose} />
+        <MachineSheetHeading title={title} onClose={onCloseTap ?? onClose} />
         {children}
       </ScrollView>
     </KeyboardAvoidingView>
