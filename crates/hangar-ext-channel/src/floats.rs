@@ -55,6 +55,9 @@ pub enum FloatError {
     NoRestart,
     #[error("reinício já em andamento")]
     Restarting,
+    /// App anterior ao `session` da ação: o clique não vai ao cliente, que não o trataria.
+    #[error("este botão abre a sessão no app; atualize o Hangar deste computador")]
+    OpensSession,
 }
 
 impl FloatError {
@@ -68,6 +71,7 @@ impl FloatError {
             Self::ClientOffline => "float_client_offline",
             Self::NoRestart => "float_no_restart",
             Self::Restarting => "float_restarting",
+            Self::OpensSession => "float_action_opens_session",
         }
     }
 }
@@ -296,13 +300,16 @@ impl FloatBoard {
     ///
     /// # Errors
     ///
-    /// Janela inexistente, ação que ela não oferece ou cliente fora do canal.
+    /// Janela inexistente, ação que ela não oferece ou que abre uma sessão (quem a abre é o app), ou cliente fora do
+    /// canal.
     pub fn action(&self, plugin: &str, id: &str, action: &str) -> Result<(), FloatError> {
         {
             let state = self.lock();
             let entry = state.floats.get(&(plugin.to_owned(), id.to_owned())).ok_or(FloatError::NotFound)?;
-            if !entry.spec.actions.iter().any(|a| a.id == action) {
-                return Err(FloatError::UnknownAction);
+            match entry.spec.actions.iter().find(|a| a.id == action) {
+                None => return Err(FloatError::UnknownAction),
+                Some(a) if a.session.is_some() => return Err(FloatError::OpensSession),
+                Some(_) => {}
             }
         }
         if self.deliver(plugin, "float.action", json!({"id": id, "action": action})) { Ok(()) } else { Err(FloatError::ClientOffline) }
@@ -874,5 +881,18 @@ mod tests {
         for bad in ["", "com espaço", "../fora", &"x".repeat(65)] {
             assert!(matches!(board.publish("ppc", with(bad)), Err(FloatError::Invalid(_))), "{bad:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn click_on_a_session_action_is_not_sent_to_the_client() {
+        let board = FloatBoard::default();
+        board.connected("ppc", None);
+        let spec = FloatSpec {
+            actions: vec![FloatAction { id: "sessao".into(), label: "Ver sessão".into(), variant: Default::default(), session: Some("pmedico-ajuda-1234".into()) }],
+            ..alert(Vec::new())
+        };
+        board.publish("ppc", spec).unwrap();
+        let refused = board.action("ppc", "health", "sessao").unwrap_err();
+        assert_eq!(refused.code(), "float_action_opens_session");
     }
 }

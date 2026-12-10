@@ -36,7 +36,8 @@ fn refused(error: &FloatError) -> Response {
     let status = match error {
         FloatError::NotFound => StatusCode::NOT_FOUND,
         FloatError::Invalid(_) | FloatError::UnknownAction => StatusCode::UNPROCESSABLE_ENTITY,
-        FloatError::NotDismissible | FloatError::ClientOffline | FloatError::NoRestart | FloatError::Restarting => StatusCode::CONFLICT,
+        FloatError::NotDismissible | FloatError::ClientOffline | FloatError::NoRestart | FloatError::Restarting
+        | FloatError::OpensSession => StatusCode::CONFLICT,
     };
     fail(status, error.code(), &error.to_string())
 }

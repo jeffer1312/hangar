@@ -927,17 +927,6 @@ impl Hangar {
         self.select_on(&target.server, session.clone(), window, cx).then_some(session)
     }
 
-    /// Fecha as páginas que tomam o lugar da conversa (busca, custos, worktrees, revisões, missão, Configurações), para
-    /// a conversa aberta de fora da lista aparecer.
-    pub(super) fn close_pages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_search(window, cx);
-        self.close_costs(window, cx);
-        self.close_worktrees(window, cx);
-        self.close_reviews(window, cx);
-        self.close_mission(window, cx);
-        self.close_settings(window, cx);
-    }
-
     /// O clique na linha: abre e leva o foco ao compositor.
     pub(super) fn open_target(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_hover();
