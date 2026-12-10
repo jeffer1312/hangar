@@ -1,4 +1,4 @@
-//! Hangar Connect sem o servidor: configuração, binários, ligação, aparelhos e supervisão do frpc e do Caddy.
+//! Hangar Connect sem o servidor: configuração, binário do Caddy, ligação, aparelhos, túnel e supervisão do túnel e do Caddy.
 //! Rota e porteiro (`AppState`, `Request`) ficam no `hangar-server`, que só liga este crate.
 #![deny(unsafe_code)]
 

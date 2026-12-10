@@ -1,6 +1,6 @@
 //! Ligação desta máquina: o que o serviço do Connect entregou, em `~/.hangar/connect/connect.json`.
 //!
-//! A chave de máquina e o token do `frps` ficam aqui e no `frpc.toml`. A senha da conta nunca entra.
+//! A chave de máquina e o token do `frps` ficam só aqui. A senha da conta nunca entra.
 use std::io;
 use std::path::Path;
 use std::sync::OnceLock;

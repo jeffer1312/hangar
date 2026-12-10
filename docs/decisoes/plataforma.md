@@ -367,6 +367,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   local via VPN é mais lento). No nativo, o que o Connect recusa ou atende só como aparelho (bilhete de
   página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
+  Connect que liga vira rota sem reiniciar: com o `stage` em `ready` (conferido de fora), a lista manda o
+  evento `connect` (`{"host"}` em `/api/sessions/events`, ao abrir e a cada mudança, `null` quando cai) e
+  cada máquina do `peers.json` recebe `POST /api/peers/connect-linked`, que refaz a rota do Connect só
+  de quem avisou, sem o intervalo de 10 min. Nativo e Expo trocam a senha do dono pela credencial de
+  aparelho, esquecem a rota e reconectam; a rede local provada segue vencendo. O host do evento nunca
+  sai de `status().host`, gravado antes do túnel.
   [Motivo](#rede-local-antes-do-tailscale-baseurl-é-identidade-a-rota-é-baseof).
 - **Configuração compartilhada leva o conteúdo, e o destino resolve caminho e programa.**
   A API, a aplicação e o pós-aplicar são do Rust (`config_sync/`), incluindo espelhos de skills,
@@ -379,10 +385,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   token do dono.** Convites, chaves, porteiro e Funnel moram em `crates/hangar-server/src/share/`;
   Rust fora = 8766 fechada, sem reserva Python. `ShareState::public_guest_url` escolhe o endereço e
   não liga nada (a página e o resgate não têm token); `open_guest_url` abre a entrada e é só de rota
-  do dono. Connect vale ligado e sem Tailscale confirmado (`tailscale` não instalado ou sem login), nunca por falha de um instante; com os dois fica o Funnel. O proxy do `frpc` e o site
+  do dono. Connect vale ligado e sem Tailscale confirmado (`tailscale` não instalado ou sem login), nunca por falha de um instante; com os dois fica o Funnel. O proxy do túnel e o site
   do Caddy nascem no primeiro convite (`guest_published` em `connect.json`) e ficam: cada host gasta
-  um certificado do limite semanal de todo o `hangar.dev.br`. O `frpc` e o Caddy voltam uma vez, em
-  tarefa própria, porque quem pediu pelo Connect perde a conexão ali. O site só entra no Caddyfile
+  um certificado do limite semanal de todo o `hangar.dev.br`. O proxy entra na sessão viva do túnel
+  (`set_sites`, sem login novo) e só o Caddy volta, uma vez, em tarefa própria, porque quem pediu
+  pelo Connect perde a conexão ali. O site só entra no Caddyfile
   com a 8766 aberta por este servidor, senão o Caddy entregaria a internet a quem segura a porta;
   a porta abrindo depois volta só o Caddy. O que o Python
   ainda atende recebe o convidado já decidido em `x-hangar-guest` assinado. Confiança = usuário
@@ -412,11 +419,16 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Hangar Connect entra por `127.0.0.1:8768`, que é do Rust, e nada que chega por ela é local.**
   O porteiro (`crates/hangar-server/src/connect/`) nega por padrão, recusa a senha do dono ali e só
   deixa passar o aparelho com credencial própria, aprovada na máquina; nunca decidir "local" por
-  cabeçalho. A supervisão do `frpc` e do Caddy, a configuração e os aparelhos moram em
-  `crates/hangar-connect`. O Python não tem porta nem rota do Connect. Cookie de login só autoriza
+  cabeçalho. O túnel em Rust (`hangar-connect/src/tunnel/`, o protocolo do `frpc` 0.71.0 falando com o
+  mesmo `frps` da VPS, sem programa à parte), a supervisão do Caddy, a configuração e os aparelhos
+  moram em `crates/hangar-connect`; mudar a versão do `frps` pede refazer a prova
+  `tests/frps_interop.rs`. A ligação mostra o passo em `stage` (`GET /api/connect` e `/api/status`), e
+  `POST /api/connect/retry` refaz a subida sem apagar ligação nem certificado. O Python não tem porta
+  nem rota do Connect. Cookie de login só autoriza
   `GET`/`HEAD` e, em https, só o `__Host-cp_token`: máquinas do Connect dividem o mesmo site.
   Evidência em
-  [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026).
+  [plataforma.md](#hangar-connect-a-entrada-é-do-rust-e-cada-aparelho-tem-credencial-própria-07112026)
+  e [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-10122026).
 - **Primeiro acesso é pelo Connect, para o dono e para o convidado, sem endereço.** O cliente manda só
   o nome ao serviço (`/v1/lookup`); a senha do convidado vai só à máquina dele. Contas de convidado moram
   em `~/.hangar/guest-accounts.json` (crate `hangar-guest-accounts`, rotas `/api/guest-accounts` do
@@ -869,6 +881,50 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
+
+## Túnel do Connect em Rust no lugar do `frpc` (10/12/2026)
+
+(Pedido do dono.) O Windows Defender marca o `frpc.exe` como "Software Potencialmente Indesejado" e
+apaga o arquivo: numa máquina Windows de usuário o Connect parou por isso. Um botão para liberar no
+Defender foi descartado. O `hangar-server` passou a falar o protocolo do `frpc` 0.71.0
+(`crates/hangar-connect/src/tunnel/`) com o mesmo `frps` da VPS. O `frps`, o plugin dele e o Caddy
+não mudaram.
+
+- **Protocolo (v1 do frp, lido do código Go da 0.71.0).** TCP até a 443, TLS com o nome do servidor
+  e sem ALPN, WebSocket em `/~!frp` com `Origin` (sem ele o `frps` recusa) e yamux por cima.
+  Mensagem = `[tipo:u8][tamanho:i64 big-endian][JSON]`, corpo até 10240 bytes. Login e LoginResp vão
+  em claro; depois, AES-128-CFB com chave PBKDF2-HMAC-SHA1 do token (sal `frp`, 64 iterações) e IV
+  próprio em cada direção. Um proxy https por site. Cada visitante chega num stream novo (NewWorkConn,
+  StartWorkConn) e vai ao Caddy com cabeçalho PROXY v2 levando o IP de quem chamou.
+- **Prazos.** Ping a cada 30 s; sem Pong em 90 s a sessão cai e o login se refaz (espera de 1 s
+  dobrando até 20 s). NewProxy sem resposta é reenviado em 20 s; recusado, de novo em 30 s. Pong com
+  erro (plugin recusando) refaz o login, como no `frpc`. Site novo entra na sessão viva
+  (`set_sites`), sem login novo.
+- **yamux da libp2p, não `tokio-yamux`.** O `tokio-yamux` para de ler o socket quando a fila de 8
+  quadros de um stream enche; o `frps` então derruba a sessão por falta de resposta ao ping do yamux
+  em 10 s. Teto de 448 streams abertos, abaixo dos 512 da libp2p: passar do limite dela derruba a
+  conexão inteira, não só o stream novo.
+- **Certificado conferido.** O de `connect.hangar.dev.br` é público (Let's Encrypt) e o cliente o
+  confere pelas raízes do sistema; o `frpc` não conferia (`InsecureSkipVerify`).
+- **Proxy do ambiente.** `HTTPS_PROXY`/`HTTP_PROXY` em http e socks5, com `NO_PROXY`; esquema sem
+  suporte vai direto, nunca vira erro. Com o túnel subindo por proxy a conferência de fora é pulada
+  (ela sai sem proxy e não chegaria) e basta o certificado no disco.
+- **Atualização.** Na subida, também com o Connect desligado, o `frpc` da versão anterior para pelo
+  pid salvo e os arquivos dele saem do disco, para o antivírus parar de avisar. Os nomes de proxy
+  presos no `frps` pelo `frpc` vivo seriam recusados ao túnel novo.
+- **Retorno da ligação.** `stage` com passos fechados (`signing_in` até `ready` ou `failed`, com
+  `code` e `at`, o último passo atingido); o download do Caddy leva `done_bytes`/`total_bytes`.
+  Certificado e conferência de fora têm 3 min juntos, e estourar não pede certificado de novo (limite
+  semanal). `POST /api/connect/retry` refaz a subida sem apagar a ligação.
+- **Troca de rota.** Em `ready` saem o evento `connect` e o aviso `POST /api/peers/connect-linked` às
+  outras máquinas. O caso que motivou: o app que entrou pelo Tailscale com a senha do dono conferia o
+  Connect uma vez por abertura e seguia pelo Tailscale depois de o Connect ligar.
+- **Prova.** `crates/hangar-connect/tests/frps_interop.rs` roda no portão (`gate.yml`) contra o
+  `frps` 0.71.0 de verdade, com o mesmo SHA-256 de release: login, recusa do plugin, `frps`
+  reiniciado e uma requisição HTTPS até um servidor local conferindo o PROXY v2.
+
+Risco: o frp v2 (mensagens AEAD) virar o padrão. O `frps` da VPS fica fixo em 0.71.0 e trocar a versão
+pede refazer a prova antes.
 
 ## Instruções do repositório no AGENTS.md (08/12/2026)
 
@@ -1453,7 +1509,7 @@ Decisões do usuário (22/11):
   launchd, tarefa do Windows) vêm do crate `hangar-managed-binary`, extraído do
   `hangar-cliproxy-setup` neste trabalho; o CLIProxy passou a usá-lo sem mudar texto, código de
   erro, caminho nem unit. O Hangar instala a release mais nova da mesma versão maior e recusa
-  binário com `api` menor que `MIN_API`. O `binaries.rs` do Connect (frpc/Caddy) é uma terceira
+  binário com `api` menor que `MIN_API`. O `binaries.rs` do Connect (hoje só o Caddy) é uma terceira
   cópia e ficou para depois.
 - **Só leitura** (substituído pelo [envio por rascunho aprovado](#whatsapp-envio-por-rascunho-aprovado-24112026):
   a lista fechada passou a permitir o envio só no arquivo de saída). O binário só chama `SendMediaRetryReceipt` (pedido de mídia antiga ao celular) e
@@ -6827,7 +6883,8 @@ loopback (o Caddy é local): o porteiro nega por padrão, recusa a senha do dono
 passar o aparelho com credencial própria, aprovada na máquina. Cabeçalho nunca decide "local".
 
 Por que o `frpc` e o Caddy ficaram do jeito que estão, medido em 2026-11-06 com `frps`/`frpc` 0.71.0
-e Caddy 2.11.6 pelo caminho real (wss até `connect.hangar.dev.br`, traefik 3.6.15, `frps`):
+e Caddy 2.11.6 pelo caminho real (wss até `connect.hangar.dev.br`, traefik 3.6.15, `frps`). O `frpc`
+saiu depois: [túnel em Rust](#túnel-do-connect-em-rust-no-lugar-do-frpc-10122026); o que vale do `frps` abaixo segue igual.
 
 - **O `frps` falha fechado.** Com o receptor do plugin fora, o `Login` novo, o `NewProxy` e o
   `NewUserConn` são recusados e o `Ping` derruba a sessão existente. Plugin recusando só o `Ping`
