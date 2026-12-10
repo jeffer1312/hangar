@@ -141,19 +141,9 @@ impl Hangar {
 
     fn numbered_session_order(&self, cx: &App) -> Vec<sidebar::Target> {
         if !self.rail() { return self.visible_order(cx); }
-        let rows = |key: &str, layout: sidebar::Layout<'_>| {
-            layout.waiting.into_iter().chain(layout.groups.into_iter().flat_map(|group| group.sessions))
-                .map(|session| sidebar::Target::new(key, &session.name)).collect::<Vec<_>>()
-        };
+        // Com o trilho, a ordem em que ele desenha.
         let active = self.active_key();
-        if !self.multi_server() { return rows(&active, self.sidebar_layout(cx)); }
-        let mut order = Vec::new();
-        for server in self.servers.iter().filter(|server| !server.disabled) {
-            let key = servers::norm(&server.address);
-            if key == active { order.extend(rows(&key, self.sidebar_layout(cx))); }
-            else if let Some(list) = self.remote.get(&key) { order.extend(rows(&key, self.remote_layout(&key, &list.sessions, cx))); }
-        }
-        order
+        self.rail_rows(cx).into_iter().map(|(remote, session)| sidebar::Target::new(remote.as_deref().unwrap_or(&active), &session.name)).collect()
     }
 
     pub(super) fn session_number_badge(&self, target: &sidebar::Target) -> Option<AnyElement> {

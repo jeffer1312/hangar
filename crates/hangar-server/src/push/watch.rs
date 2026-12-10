@@ -202,8 +202,9 @@ pub fn summary(text: Option<&str>) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// O que segue em segundo plano na sessão Claude e a última resposta (`background_open.scan`).
-pub struct Scan { pub open: usize, pub last_reply: Option<String> }
+/// O que segue em segundo plano na sessão Claude e a última resposta (`background_open.scan`). `answered`: veio
+/// mensagem do dono depois dela.
+pub struct Scan { pub open: usize, pub last_reply: Option<String>, pub answered: bool }
 
 const TAIL_BYTES: u64 = 4 * 1024 * 1024;
 /// Lançamento sem notificação de fim depois disto não segura mais o aviso.
@@ -222,13 +223,14 @@ pub fn scan(jsonl: &Path, now: f64) -> std::io::Result<Scan> {
     let mut lines: Vec<&str> = text.lines().collect();
     if size > TAIL_BYTES && !lines.is_empty() { lines.remove(0); }
     let (mut launched, mut closed, mut shells): (HashMap<String, f64>, BTreeSet<String>, BTreeSet<String>) = Default::default();
-    let mut reply = None;
+    let (mut reply, mut answered) = (None, false);
     let mut parser = crate::transcript::LineParser::new(crate::transcript::Provider::Claude);
     for line in lines {
         for e in parser.feed(line.as_bytes(), 0) {
             let tid = e.tool_use_id.clone().unwrap_or_default();
             match e.kind {
-                ChatKind::AssistantMsg if e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) => reply = e.text.clone(),
+                ChatKind::AssistantMsg if e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) => (reply, answered) = (e.text.clone(), false),
+                ChatKind::UserMsg => answered = true,
                 ChatKind::ToolUse if e.tool_name.as_deref() == Some("Bash")
                     && e.tool_input.as_ref().and_then(|i| i.get("run_in_background")).is_some_and(|v| truthy(v, false)) => { shells.insert(tid); }
                 ChatKind::ToolResult => {
@@ -245,7 +247,7 @@ pub fn scan(jsonl: &Path, now: f64) -> std::io::Result<Scan> {
         }
     }
     let open = launched.iter().filter(|(id, at)| !closed.contains(*id) && now - **at < STALE_AFTER).count();
-    Ok(Scan { open, last_reply: reply })
+    Ok(Scan { open, last_reply: reply, answered })
 }
 
 /// Provedores cujo fim de turno e vínculo são conduzidos no Rust.
@@ -263,6 +265,12 @@ pub fn undelivered(claude: &Path, name: &str) -> bool {
     std::fs::read(crate::locate::queue_path(claude, name)).is_ok_and(|raw| raw.split(|b| *b == b'\n')
         .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
         .any(|e| e.get("delivered") == Some(&Value::Bool(false))))
+}
+
+/// Fim de turno que espera a escolha do dono: a linha que a lista já marcou ou, no Claude, a resposta crua do
+/// transcript ainda sem pedido depois, com as mesmas exclusões da lista (`orq`: os grupos de `list::reply::orq_groups`).
+pub fn awaits_choice(row: &hangar_api::session::SessionRow, reply: Option<&str>, orq: &[String]) -> bool {
+    row.awaiting_reply || (reply.is_some_and(hangar_api::lettered::awaits_reply) && crate::list::reply::may_await(row, orq))
 }
 
 /// Pergunta de verdade (`_real` do Python): aberta no sidecar, menu no estado ou painel de teclas no pane.
@@ -402,11 +410,11 @@ impl Watch {
             finished::settled(source, &sid, started, idle_ts).await;
             return;
         }
-        let mut reply = None;
+        let (mut reply, mut answered) = (None, false);
         if let Some(jsonl) = row.as_ref().filter(|r| r.provider == "claude").and_then(|r| r.jsonl.clone()) {
             match tokio::task::spawn_blocking(move || scan(Path::new(&jsonl), now_epoch())).await {
                 Ok(Ok(s)) if s.open > 0 => return,
-                Ok(Ok(s)) => reply = s.last_reply,
+                Ok(Ok(s)) => (reply, answered) = (s.last_reply, s.answered),
                 _ => tracing::warn!(code = "push_finished_scan_failed", "terminou: transcript ilegível; aviso sai mesmo assim"),
             }
         }
@@ -421,6 +429,12 @@ impl Watch {
             return;
         };
         if !turn_notices(&row.provider) { return; }
+        // Resposta que termina em opções com letras espera o dono: vai como "aguardando", sem o tempo mínimo do "terminou".
+        let orq = self.st.list.last_rows().map(|rows| crate::list::reply::orq_groups(rows.iter())).unwrap_or_default();
+        if awaits_choice(&row, reply.as_deref().filter(|_| !answered), &orq) {
+            source.awaiting(&row.name, summary(reply.as_deref().or(row.last_reply.as_deref())));
+            return;
+        }
         let (enabled, minimum) = match source.settings() {
             Ok(values) => values,
             Err(code) => {source.failure(&sid, &code); return;}

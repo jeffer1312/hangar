@@ -192,4 +192,18 @@ describe('aparencia', () => {
     expect(mem.has('aparencia.imagemUri')).toBe(false);
     expect(mem.get('aparencia.fundo')).toBe('flat');
   });
+
+  it('ordem das máquinas: vazia sem nada gravado, fica gravada no aparelho e ignora o que não é lista de ids', () => {
+    expect(useAparencia.getState().machineOrder).toEqual([]);
+    useAparencia.getState().setMachineOrder(['dp', 'nb']);
+    expect(mem.get('lista.machineOrder')).toBe('["dp","nb"]');
+    _reloadAparenciaForTests();
+    expect(useAparencia.getState().machineOrder).toEqual(['dp', 'nb']);
+    mem.set('lista.machineOrder', '{"x":1}');
+    _reloadAparenciaForTests();
+    expect(useAparencia.getState().machineOrder).toEqual([]);
+    mem.set('lista.machineOrder', '["vm",3,"nb"]');
+    _reloadAparenciaForTests();
+    expect(useAparencia.getState().machineOrder).toEqual(['vm', 'nb']);
+  });
 });

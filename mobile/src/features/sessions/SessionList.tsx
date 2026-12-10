@@ -25,6 +25,7 @@ import {
   reopenFallenSession,
   resumeSession,
   showSession,
+  shownState,
   type AggSession,
   type GroupBy,
   type Server,
@@ -42,6 +43,7 @@ import { SessionRow, type PairAction } from './SessionRow';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
 import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sectionBlocks, sessionGroupKey, type SessionSection } from './sessionSections';
 import { movedOrder, orderRanks, seededOrder } from './manualOrder';
+import { isMachineSection, movedMachine, orderMachineSections } from './machineOrder';
 import { haptic } from '../../ui/haptics';
 import { setHiddenSectionOpen, useHiddenSectionOpen } from './hiddenSectionPref';
 import { FilterChips, GroupBlockHeader, groupHex, SessionSectionCard, SessionSectionHeader } from './SessionSection';
@@ -109,6 +111,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const organizar = useAparencia((s) => s.organizar);
   const manualOrder = useAparencia((s) => (s.sessionOrder === 'manual' ? s.manualOrder : null));
   const ranks = useMemo(() => manualOrder && orderRanks(manualOrder), [manualOrder]);
+  const machineOrder = useAparencia((s) => s.machineOrder);
   const conversas = !home && organizar === 'conversations';
   const initialHomeOffset = useRef(homeView.contentOffset).current;
   const homeList = useRef<SectionList<AggSession, SessionSection>>(null);
@@ -458,8 +461,22 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // Chip que sumiu (etiqueta removida, máquina fora da lista) deixa de filtrar.
   const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
   const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
-  const sections = useMemo(() => buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks),
-    [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks]);
+  const sections = useMemo(() => {
+    const built = buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks, ranks);
+    return modo === 'server' ? orderMachineSections(built, machineOrder) : built;
+  }, [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks, ranks, machineOrder]);
+  // As máquinas na ordem da tela e, para cada uma, se pode subir e descer (toque longo no cabeçalho).
+  const machineIds = useMemo(() => (modo === 'server' ? sections.filter(isMachineSection).map((s) => s.id) : []), [modo, sections]);
+  const machineEdges = useMemo(() => new Map(machineIds.map((id, i) => [id, [i > 0, i < machineIds.length - 1] as const])), [machineIds]);
+  const shownMachines = useRef(machineIds);
+  shownMachines.current = machineIds;
+  const moverMaquina = useCallback((id: string, step: -1 | 1) => {
+    const ap = useAparencia.getState();
+    const next = movedMachine(ap.machineOrder, shownMachines.current, id, step);
+    if (!next) return;
+    ap.setMachineOrder(next);
+    haptic.selection();
+  }, []);
   // Na ordem manual, quem pode subir ou descer na seção; na automática as duas ações ligam a manual.
   const moveEdges = useMemo(() => {
     const edges = new Map<string, readonly [boolean, boolean]>();
@@ -518,8 +535,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // busca e o recolhido: digitar ou recolher um grupo não anima.
   const reduced = useReducedMotion();
   const topoKey = useMemo(() => rows
-    .filter((r) => !r.outside && (r.state === 'awaiting_input' || r.state === 'working'))
-    .map((r) => `${r.state}:${r.serverId}::${r.name}`).sort().join('|'), [rows]);
+    .filter((r) => !r.outside && (shownState(r) === 'awaiting_input' || r.state === 'working'))
+    .map((r) => `${shownState(r)}:${r.serverId}::${r.name}`).sort().join('|'), [rows]);
   const ultimoTopo = useRef(topoKey);
   if (ultimoTopo.current !== topoKey) {
     ultimoTopo.current = topoKey;
@@ -758,7 +775,11 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
             {itemNav('List', m.native_sidebar_all_sessions(), mostrarTodas, rows.length)}
           </View>
         )}
-        renderSectionHeader={({ section }) => <SessionSectionHeader section={section} onToggle={alternarGrupo} />}
+        renderSectionHeader={({ section }) => <SessionSectionHeader section={section} onToggle={alternarGrupo}
+          move={machineIds.length > 1 ? machineEdges.get(section.id) : null} onMove={moverMaquina}
+          menu={(header, actions, act) => (
+            <MenuView shouldOpenOnLongPress actions={actions} onPressAction={({ nativeEvent }) => act(nativeEvent.event)}>{header}</MenuView>
+          )} />}
         renderItem={({ item, section, index }) => {
           const key = pickKey(item.serverId, item.name);
           const head = section.heads.get(key);

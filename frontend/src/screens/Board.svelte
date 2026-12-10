@@ -15,7 +15,7 @@
   import BoardCard from '../components/BoardCard.svelte';
   import RateStrip from '../components/RateStrip.svelte';
   import { serverColor } from '../lib/auth';
-  import { type State, canLeave } from '@hangar/core';
+  import { type State, canLeave, shownState } from '@hangar/core';
   import { stateColors } from '@hangar/core';
   import { sessionsStore } from '../lib/sessionsStore.svelte';
   import { arrastarGrupo, mensagemRecusa } from '../lib/arrastarGrupo.svelte';
@@ -53,7 +53,7 @@
     return (b.last_activity ?? 0) - (a.last_activity ?? 0) || a.name.localeCompare(b.name);
   }
   const cols = $derived(
-    COLS.map((c) => ({ ...c, rows: rows.filter((r) => r.state === c.state).sort(byRecency) })),
+    COLS.map((c) => ({ ...c, rows: rows.filter((r) => shownState(r) === c.state).sort(byRecency) })),
   );
   function emptyCopy(state: State): { icon: string; title: string; description: string } {
     if (state === 'awaiting_input') return {

@@ -3,7 +3,7 @@
   import type { AggSession, SessionInfo } from '@hangar/core';
 import * as m from '../paraglide/messages';
 import { textoProblema } from '../lib/problema';
-  import { cwdParts, rotuloEstado, stateColors, untrackedReason, providerName, relativeTime, fmtWhen, isOrq, worktreeLabel, isFallenSession } from '@hangar/core';
+  import { cwdParts, rotuloEstado, stateColors, untrackedReason, providerName, relativeTime, fmtWhen, isOrq, worktreeLabel, isFallenSession, shownState, waitsForUser } from '@hangar/core';
   import { getPushSettings, setSessionMute, getBranches, checkoutBranch, gitAction, openEditor, setThenLink, clearThenLink, canPair, canLeave } from '@hangar/core';
   import { leavePair, pairExternals, setPairAccess, type PairExternal } from '@hangar/core';
   import { groupHideTargets, hideSession, showSession } from '@hangar/core';
@@ -89,7 +89,7 @@ import { textoProblema } from '../lib/problema';
   const branchShown = $derived(session.branch && session.branch !== 'main' && session.branch !== 'master' ? session.branch : null);
   // Sessão de motor roda outro modelo pelo Claude Code: o rótulo do provider vira o motor.
   const engineLabel = $derived(session.engine && session.provider === 'claude' ? session.engine : null);
-  const asking = $derived(session.state === 'awaiting_input' || pendingQuestions > 0);
+  const asking = $derived(waitsForUser(session));
   const workLabel = $derived(session.label ? session.label.split(' (')[0] : '');
 
   // Sessao sem vinculo confiavel (claude manual sem --session-id): NAO da pra abrir o chat com
@@ -107,7 +107,7 @@ import { textoProblema } from '../lib/problema';
   const abreChat = $derived(!fallen && (!untracked || session.provider === 'kimi' || session.provider === 'codex'));
 
   // "Precisa de voce": aguardando input -> fundo tingido.
-  const action = $derived(session.state === 'awaiting_input');
+  const action = $derived(shownState(session) === 'awaiting_input');
 
   // Travada (feature #7): "working" ha muito tempo sem avancar (watchdog do backend). O rotulo de
   // trabalho fica âmbar — nao grita, so avisa.
@@ -567,7 +567,7 @@ import { textoProblema } from '../lib/problema';
         <span class="work-mark" style="color: {stateColors[session.state]};"><HangarWorking size={ring ? 13 : 18} /></span>
       {:else}
         <!-- Parada -> ponto na COR do estado: é ele, e não uma pílula, que diz o estado na lista. -->
-        <span class="state-dot" style="background: {limited ? 'var(--pill-limite-fg)' : stateColors[session.state]};"></span>
+        <span class="state-dot" style="background: {limited ? 'var(--pill-limite-fg)' : stateColors[shownState(session)]};"></span>
       {/if}
     {/snippet}
     <span class="lead" class:lead-ring={!selectMode && ctxPct !== null} aria-hidden="true">

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { groupGlobal, parseStatusLine, providerName, rotuloEstado, type AggSession } from '@hangar/core';
+import { groupGlobal, parseStatusLine, providerName, rotuloEstado, shownState, type AggSession } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useSessions } from '../../stores/sessions';
 import { useServers } from '../../stores/servers';
@@ -84,7 +84,7 @@ const GROUP_VISIBLE_ROWS = 4;
 
 // Mesma ordem do nativo (`linked_children::rank`): o que não é pergunta, pronto nem encerrado conta como trabalhando.
 function groupRank(session: AggSession): number {
-  switch (session.state) {
+  switch (shownState(session)) {
     case 'awaiting_input': return 0;
     case 'idle': return 2;
     case 'dead': return 3;

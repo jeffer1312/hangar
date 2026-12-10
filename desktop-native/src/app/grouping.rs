@@ -232,6 +232,7 @@ pub(super) fn candidates<'a>(origin: Row, mut machines: Vec<String>, sessions: i
 pub(super) fn group_hide_targets(origin: Row, rows: &[Row]) -> Vec<Target> {
     let me = Target::new(origin.server, &origin.session.name);
     let Some(gid) = origin.session.pair_gid.as_deref().filter(|g| !g.is_empty()) else { return vec![me] };
+    // Só o que o servidor desoculta sozinho: as opções em letras não entram.
     let waiting = |s: &SessionInfo| s.state == "awaiting_input" || s.pending_questions > 0;
     let others = rows.iter().filter(|r| r.session.pair_gid.as_deref() == Some(gid) && !(r.server == origin.server && r.session.name == origin.session.name)
         && !r.invite && r.session.outside.is_none() && !r.session.read_only() && !r.session.hidden_from_list && !waiting(r.session))
@@ -363,7 +364,7 @@ pub(super) fn header_tag(rows: &[Row], ids: &HashMap<String, String>) -> Option<
 pub(super) enum MemberState { Working, Waiting, Idle }
 
 pub(super) fn member_states(members: &[Row]) -> Vec<MemberState> {
-    members.iter().map(|m| if m.session.state == "awaiting_input" { MemberState::Waiting }
+    members.iter().map(|m| if m.session.shown_state() == "awaiting_input" { MemberState::Waiting }
         else if super::sidebar::working(m.session) { MemberState::Working } else { MemberState::Idle }).collect()
 }
 
@@ -871,7 +872,7 @@ impl Hangar {
         let target = Target::new(&remote.map(str::to_owned).unwrap_or_else(|| self.active_key()), &session.name);
         let member = session.pair_gid.is_some() && !outside_block;
         let lifted = self.dragging(cx) == Some(&target);
-        let waiting = session.state == "awaiting_input";
+        let waiting = session.shown_state() == "awaiting_input";
         let view = frame.view;
         let look = (member && frame.options.group_colors).then(|| frame.look(&target, session));
         // Na aba em pílula a borda só encosta na esquerda no meio: a faixa reta ficaria por fora da curva, então vira o
@@ -911,7 +912,7 @@ impl Hangar {
         cx: &mut Context<Self>) -> AnyElement {
         let key = key.to_owned();
         let open = !self.sidebar.is_collapsed(&key);
-        let awaiting = members.iter().filter(|m| m.session.state == "awaiting_input").count();
+        let awaiting = members.iter().filter(|m| m.session.shown_state() == "awaiting_input").count();
         let (code, rest) = split_code(label);
         let id = SharedString::from(format!("pair-head-{key}"));
         let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
@@ -1431,9 +1432,10 @@ mod tests {
         for by_project in [false, true] {
             let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", by_project, &none, None) },
                 MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", by_project, &none, None) }];
-            // Por máquina: Aguardando, Trabalhando, nb, dp. Nos outros: nb, Aguardando dela, o grupo dela; o mesmo para dp.
-            for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, vec![5, 0, 5, 1, 0, 1])] {
-                let parts = sections(&machines, by_machine, true);
+            // Por máquina: Aguardando, Trabalhando, nb, dp. Por projeto: nb, Aguardando dela, o grupo dela; o mesmo para dp.
+            // Sem agrupar: Aguardando e Sessões de todas as máquinas, com o bloco do grupo uma vez só.
+            for (by_machine, want) in [(true, vec![0, 0, 5, 1]), (false, if by_project { vec![5, 0, 5, 1, 0, 1] } else { vec![0, 6] })] {
+                let parts = sections(&machines, by_machine, true, None);
                 let got = cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &ids);
                 let mode = format!("por máquina {by_machine}, por projeto {by_project}");
                 let shown = shape(&got);

@@ -1,11 +1,11 @@
 import type { ReactNode } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { ActionSheetIOS, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { GroupGlyph } from '../pair/GroupGlyph';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
-import { groupColor, TAG_COLOR_HEX, type AggSession } from '@hangar/core';
+import { groupColor, shownState, TAG_COLOR_HEX, type AggSession } from '@hangar/core';
 import { StateDot } from '../../ui/StateDot';
 import { useTourAnchor } from '../tour/TourAnchor';
 import { haptic } from '../../ui/haptics';
@@ -13,17 +13,47 @@ import { HIDDEN_SECTION_ID, type GroupHead, type SessionSection } from './sessio
 import type { ListChip } from './listChips';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-export function SessionSectionHeader({ section, onToggle }: { section: SessionSection; onToggle: (id: string) => void }) {
+export type HeaderAction = { id: 'machine-up' | 'machine-down'; title: string; image?: string; attributes?: { disabled: boolean } };
+
+// `move`: no cabeçalho de máquina, se ela pode subir e descer; o toque longo abre "Mover para cima/baixo" (`onMove`).
+// `menu` embrulha o cabeçalho no menu nativo do Android; vem de fora para esta peça, que as animações reaproveitam, não carregar o módulo nativo.
+export function SessionSectionHeader({ section, onToggle, move = null, onMove, menu }: {
+  section: SessionSection; onToggle: (id: string) => void; move?: readonly [boolean, boolean] | null; onMove?: (id: string, step: -1 | 1) => void;
+  menu?: (header: ReactNode, actions: HeaderAction[], act: (id: string) => void) => ReactNode;
+}) {
   const { theme } = useUnistyles();
   if (!section.label) return null;
   const color = section.id === 'state:awaiting_input' ? theme.tokens.pill.input.fg
     : section.id === 'state:working' ? theme.tokens.pill.working.fg
       : section.color ?? theme.tokens.text.muted;
-  return (
+  const actions: HeaderAction[] = move && onMove ? [
+    { id: 'machine-up', title: m.mobile_machine_order_up(), image: Platform.select({ ios: 'arrow.up' }), ...(move[0] ? {} : { attributes: { disabled: true } }) },
+    { id: 'machine-down', title: m.mobile_machine_order_down(), image: Platform.select({ ios: 'arrow.down' }), ...(move[1] ? {} : { attributes: { disabled: true } }) },
+  ] : [];
+  const act = (id: string) => {
+    if (id === 'machine-up') onMove?.(section.id, -1);
+    else if (id === 'machine-down') onMove?.(section.id, 1);
+  };
+  // iOS: a folha de ações abre pelo toque longo, como na linha da sessão; Android usa o menu nativo.
+  const openIOS = () => {
+    haptic.selection();
+    ActionSheetIOS.showActionSheetWithOptions({
+      title: section.label,
+      options: [...actions.map((a) => a.title), m.comum_cancelar()],
+      cancelButtonIndex: actions.length,
+      disabledButtonIndices: actions.flatMap((a, i) => (a.attributes?.disabled ? [i] : [])),
+    }, (i) => { if (i < actions.length) act(actions[i].id); });
+  };
+  const toggleHint = section.collapsed ? m.sessao_expandir() : m.sessao_recolher();
+  const header = (
     <Pressable onPress={() => onToggle(section.id)} style={styles.group}
+      // no-op no Android: soltar o dedo depois do toque longo que abriu o menu não recolhe a seção
+      onLongPress={actions.length ? (Platform.OS === 'ios' ? openIOS : () => {}) : undefined}
       accessibilityRole="button" accessibilityLabel={`${section.label}, ${section.total} ${m.lista_sessoes_plural()}`}
       accessibilityState={{ expanded: !section.collapsed }}
-      accessibilityHint={section.collapsed ? m.sessao_expandir() : m.sessao_recolher()}>
+      accessibilityHint={actions.length ? `${toggleHint}. ${m.mobile_machine_order_hint()}` : toggleHint}
+      accessibilityActions={actions.length ? actions.filter((a) => !a.attributes?.disabled).map((a) => ({ name: a.id, label: a.title })) : undefined}
+      onAccessibilityAction={actions.length ? ({ nativeEvent }) => act(nativeEvent.actionName) : undefined}>
       <View style={[styles.dot, { backgroundColor: color }]} />
       <Text accessibilityRole="header" style={[styles.label, { color: theme.tokens.text.primary }]} numberOfLines={1}>{section.label}</Text>
       {/* "Ocultas (N)" já traz a contagem no nome. */}
@@ -35,6 +65,8 @@ export function SessionSectionHeader({ section, onToggle }: { section: SessionSe
       </View>
     </Pressable>
   );
+  if (!actions.length || Platform.OS === 'ios' || !menu) return header;
+  return menu(header, actions, act);
 }
 
 /** Cor do grupo como hex: a da etiqueta, senão a automática pelo gid. */
@@ -53,7 +85,7 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
   const tagLabel = head.tag?.label ?? null;
   const tagHexColor = groupHex(head);
   const code = tint && head.code && head.label.startsWith(head.code) ? head.code : null;
-  const states = head.members.map((r) => r.state);
+  const states = head.members.map((r) => shownState(r));
   const count = (state: AggSession['state']) => states.filter((s) => s === state).length;
   const summaryLabel = m.group_collapsed_summary({ working: count('working'), waiting: count('awaiting_input'), idle: count('idle') });
   const machines = head.machines > 1 ? m.grupo_selo_maquinas({ n: head.machines }) : null;

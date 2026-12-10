@@ -80,7 +80,7 @@ impl Hangar {
         // A conversa aberta já está na tela: o painel mostra só os outros membros.
         let mut others: Vec<usize> = (0..members.len()).filter(|&i| members[i].0 != current).collect();
         // Com rolagem, quem pede resposta e quem trabalha vem primeiro; o nome desempata.
-        if others.len() > LIST_ROWS { others.sort_by_key(|&i| rank(tone(&members[i].1.state))); }
+        if others.len() > LIST_ROWS { others.sort_by_key(|&i| rank(tone(members[i].1.shown_state()))); }
         let expanded = self.linked_children_open.contains(&current);
         let total = (members.len() + away.len()).to_string();
         let title = tr_shared("native_group_panel_title", &[("count", &total)]);
@@ -133,7 +133,7 @@ impl Hangar {
                         Some(model) => format!("{provider} · {}", crate::status::model_label(model)),
                         None => provider.to_owned(),
                     };
-                    let state = state_label(tone(&s.state));
+                    let state = state_label(tone(s.shown_state()));
                     let last = s.last_reply.as_deref().map(|text| conversation::one_line(text, 200)).unwrap_or_default();
                     let (row, target, name) = (t.clone(), t.clone(), t.name.clone());
                     let dot = || div().flex_shrink_0().child("·");

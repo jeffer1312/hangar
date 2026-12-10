@@ -21,6 +21,21 @@ const rows = [
 ];
 const key = (r: AggSession) => `${r.serverId}::${r.name}`;
 
+describe('opções em letras na resposta final', () => {
+  it('a sessão parada com opções vai para Aguardando você, sem mudar o estado dela', () => {
+    const list = [
+      { ...nb, name: 'parada', state: 'idle', last_activity: 1 } as AggSession,
+      { ...nb, name: 'opcoes', state: 'idle', awaiting_reply: true, last_activity: 2 } as AggSession,
+      { ...vm, name: 'pergunta', state: 'awaiting_input', last_activity: 3 } as AggSession,
+    ];
+    const sections = buildSessionSections(list, 'collapsed', 'none', '', new Set());
+    const waiting = sections.find((s) => s.id === 'state:awaiting_input');
+    expect(waiting?.data.map(key)).toEqual(['nb::opcoes', 'vm::pergunta']);
+    expect(waiting?.data[0].state).toBe('idle');
+    expect(sections.filter((s) => s.id !== 'state:awaiting_input').flatMap((s) => s.data.map(key))).toEqual(['nb::parada']);
+  });
+});
+
 describe('grupo entre máquinas na lista', () => {
   for (const mode of ['server', 'none', 'project'] as const) {
     it(`modo ${mode}: um bloco só com os 4, na posição do primeiro membro`, () => {

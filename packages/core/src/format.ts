@@ -103,15 +103,32 @@ export const stateColors: Record<State, string> = {
   dead: 'var(--error)',
 };
 
+type WaitFields = { state: State; pending_questions?: number | null; awaiting_reply?: boolean | null };
+
+/** Parada com opções em letras na resposta final: o estado segue `idle` (fila, filha e botão de parar a veem livre),
+ *  mas quem responde é a pessoa. */
+export function repliedWithOptions(s: Pick<WaitFields, 'state' | 'awaiting_reply'>): boolean {
+  return s.state === 'idle' && !!s.awaiting_reply;
+}
+
+/** O estado como a pessoa o vê: a parada com opções em letras aparece como "Esperando você". Só para aviso visual;
+ *  o que decide se a sessão está ocupada lê `state`. */
+export function shownState(s: Pick<WaitFields, 'state' | 'awaiting_reply'>): State {
+  return repliedWithOptions(s) ? 'awaiting_input' : s.state;
+}
+
+/** Esperando você: pergunta aberta, perguntas pendentes ou opções em letras na resposta final. */
+export function waitsForUser(s: WaitFields): boolean {
+  return shownState(s) === 'awaiting_input' || (s.pending_questions ?? 0) > 0;
+}
+
 // Conta sessões aguardando resposta numa lista agregada — usado pro contador do header (mobile/
 // desktop) E pro badge do ícone do app (feature #13: navigator.setAppBadge). Pure, sem side-effect.
 // `pending_questions` entra junto: o backend só promove o estado pra `awaiting_input` quando o
 // anterior era `idle`, então uma sessão Codex perguntando enquanto trabalhava fica `working` com a
 // pergunta em aberto — contar só o estado esconde justamente quem espera resposta.
-export function countAwaiting(
-  sessions: { state: State; pending_questions?: number | null }[],
-): number {
-  return sessions.filter((s) => s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0).length;
+export function countAwaiting(sessions: WaitFields[]): number {
+  return sessions.filter(waitsForUser).length;
 }
 
 // Proxima sessao "aguardando resposta" a partir da atual, com wrap-around — usado pela pilula de
@@ -119,8 +136,8 @@ export function countAwaiting(
 // sessoes) pra posicao estavel entre chamadas, mesmo com last_activity mudando a todo instante.
 // Sem awaiting nenhum -> null. Atual ja aguardando -> pula pra PROXIMA (nao fica nela mesma), exceto
 // se for a unica aguardando (nao ha outra opcao). Mesmo padrao de indice do switchRelative (Chat.svelte).
-export function nextAwaiting(sessions: { name: string; state: State }[], currentName: string): string | null {
-  const names = sessions.filter((s) => s.state === 'awaiting_input').map((s) => s.name).sort();
+export function nextAwaiting(sessions: { name: string; state: State; awaiting_reply?: boolean | null }[], currentName: string): string | null {
+  const names = sessions.filter((s) => shownState(s) === 'awaiting_input').map((s) => s.name).sort();
   if (names.length === 0) return null;
   const i = names.indexOf(currentName);
   return names[(i < 0 ? 0 : i + 1) % names.length];
@@ -130,11 +147,11 @@ export function nextAwaiting(sessions: { name: string; state: State }[], current
 // servidores, ordenada por quem espera HÁ MAIS TEMPO primeiro (last_activity mais antigo = topo,
 // mais urgente). Pura, sem side-effect (testável). Sem last_activity vai pro fim; empate desempata
 // por nome (posição estável entre polls, mesmo com last_activity mudando).
-export function attentionFeed<T extends { name: string; state: State; last_activity?: number | null }>(
+export function attentionFeed<T extends { name: string; state: State; last_activity?: number | null; awaiting_reply?: boolean | null }>(
   sessions: T[],
 ): T[] {
   return sessions
-    .filter((s) => s.state === 'awaiting_input')
+    .filter((s) => shownState(s) === 'awaiting_input')
     .sort(
       (a, b) =>
         (a.last_activity ?? Infinity) - (b.last_activity ?? Infinity) || a.name.localeCompare(b.name),
@@ -166,10 +183,11 @@ export function pedeMarcacao(options?: string[] | null): boolean {
 // primeiro (realce de atenção), depois alfabético. Estável: rows só trocam de posição quando o
 // ESTADO muda, não a cada last_activity. O Board NÃO usa isto (colunas já separam por estado;
 // lá é por atividade recente).
-export function sortSessions<T extends { name: string; state: State }>(list: T[]): T[] {
+export function sortSessions<T extends { name: string; state: State; awaiting_reply?: boolean | null }>(list: T[]): T[] {
+  const waiting = (s: T) => Number(shownState(s) === 'awaiting_input');
   return [...list].sort(
     (a, b) =>
-      Number(b.state === 'awaiting_input') - Number(a.state === 'awaiting_input') ||
+      waiting(b) - waiting(a) ||
       a.name.localeCompare(b.name),
   );
 }

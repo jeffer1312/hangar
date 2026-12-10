@@ -235,3 +235,62 @@ fn last_reply_forget_and_rename() {
     assert!(cache.decorate(std::slice::from_mut(&mut b), |_| None).is_empty());
     assert_eq!(b.last_reply.as_deref(), Some("depois"));
 }
+
+/// A resposta final que termina em letras marca a linha parada; pedido do dono depois dela, resposta sem letras ou a
+/// sessão trabalhando desmarcam.
+#[test]
+fn a_lettered_final_reply_marks_the_row_until_the_owner_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let jsonl = dir.path().join("s.jsonl");
+    let assistant = |text: &str| serde_json::json!({"type": "assistant", "timestamp": "2027-01-15T08:00:05.000Z",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}).to_string() + "\n";
+    let user = serde_json::json!({"type": "user", "timestamp": "2027-01-15T08:01:00.000Z",
+        "message": {"role": "user", "content": "1A"}}).to_string() + "\n";
+    let options = "Como sigo?\n\n- **A) Corrigir agora**\n- **B) Abrir tarefa**\n\nRecomendo a A.";
+    let mut row: SessionRow = serde_json::from_value(serde_json::json!({
+        "name": "s", "state": "idle", "jsonl": jsonl.to_str().unwrap()})).unwrap();
+    let mut cache = ReplyCache::default();
+    let mut read = |row: &mut SessionRow, content: String, mtime: f64| {
+        std::fs::write(&jsonl, content).unwrap();
+        row.last_activity = Some(mtime);
+        assert!(cache.decorate(std::slice::from_mut(row), |_| None).is_empty());
+    };
+
+    read(&mut row, assistant(options), 10.0);
+    assert!(row.awaiting_reply);
+    assert!(row.last_reply.is_some());
+
+    read(&mut row, assistant(options) + &user, 11.0);
+    assert!(!row.awaiting_reply, "o dono já respondeu");
+    assert!(row.last_reply.is_some(), "a resposta continua na linha");
+
+    read(&mut row, assistant("Pronto, corrigi o parser."), 12.0);
+    assert!(!row.awaiting_reply);
+
+    row.state = "working".into();
+    read(&mut row, assistant(options), 13.0);
+    assert!(!row.awaiting_reply, "trabalhando não tem resposta");
+}
+
+/// A marca só fica na sessão livre e do dono: parada, sem fila nem pergunta, fora de filha ligada e de orquestração.
+#[test]
+fn the_awaiting_mark_stays_only_on_a_free_row() {
+    use hangar_server::list::reply::{only_free, orq_groups};
+    let mut rows: Vec<SessionRow> = serde_json::from_value(serde_json::json!([
+        {"name": "livre", "state": "idle", "awaiting_reply": true},
+        {"name": "trabalhando", "state": "working", "awaiting_reply": true},
+        {"name": "pergunta", "state": "awaiting_input", "awaiting_reply": true},
+        {"name": "fila", "state": "idle", "queue_waiting": 1, "awaiting_reply": true},
+        {"name": "pendente", "state": "idle", "pending_questions": 1, "awaiting_reply": true},
+        {"name": "filha", "state": "idle", "linked_by": "pai", "awaiting_reply": true},
+        {"name": "arbitro", "state": "idle", "orq_arbiter": "arb", "awaiting_reply": true},
+        {"name": "executor", "state": "idle", "pair_gid": "g1", "awaiting_reply": true},
+        {"name": "g1-orq", "provider": "orq", "state": "idle", "pair_gid": "g1"},
+        {"name": "sem-pai", "state": "idle", "orphaned_from": "pai", "awaiting_reply": true},
+        {"name": "grupo", "state": "idle", "pair_gid": "g2", "awaiting_reply": true},
+    ])).unwrap();
+    let orq = orq_groups(rows.iter());
+    only_free(&mut rows, &orq);
+    let kept: Vec<&str> = rows.iter().filter(|r| r.awaiting_reply).map(|r| r.name.as_str()).collect();
+    assert_eq!(kept, ["livre", "sem-pai", "grupo"]);
+}
