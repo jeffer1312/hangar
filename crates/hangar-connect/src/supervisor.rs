@@ -2,15 +2,18 @@
 //!
 //! No Mac nada mata o filho junto com o pai: o Caddy que sobrou é encerrado por `kill_leftover` na volta do Hangar.
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::io;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use hangar_api::status::{ConnectStage, ConnectStep};
 use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::process::{Child, Command};
@@ -36,6 +39,12 @@ const LOGIN_PATIENCE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(250);
 /// Prazo para a revogação na conta chegar a esta máquina.
 const ACCOUNT_SYNC_EVERY: Duration = Duration::from_secs(60);
+/// Certificado e conferência de fora, juntos. Estourado, nada se pede de novo: o limite semanal é de todas as máquinas.
+const READY_PATIENCE: Duration = Duration::from_secs(180);
+
+/// Confere de fora, até o prazo, que o host do dono responde; o erro é o detalhe da última tentativa.
+/// Quem dá é o servidor; sem ela, o certificado no disco basta.
+pub type ReachCheck = Arc<dyn Fn(String, Duration) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Status {
@@ -45,6 +54,45 @@ pub struct Status {
     pub running: bool,
     pub host: Option<String>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<ConnectStage>,
+}
+
+/// O passo da ligação e o último que ela atingiu antes de falhar.
+#[derive(Clone)]
+struct Stages {
+    now: Arc<watch::Sender<Option<ConnectStage>>>,
+    reached: Arc<Mutex<Option<ConnectStep>>>,
+}
+
+impl Stages {
+    fn new() -> Self {
+        Self { now: Arc::new(watch::channel(None).0), reached: Arc::default() }
+    }
+
+    fn reached(&self) -> MutexGuard<'_, Option<ConnectStep>> {
+        self.reached.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn set(&self, stage: ConnectStage) {
+        if stage.step != ConnectStep::Failed {
+            *self.reached() = Some(stage.step);
+        }
+        // Quem espera o passo só acorda quando ele muda, não a cada volta do laço que o confere.
+        self.now.send_if_modified(|now| now.as_ref() != Some(&stage) && { *now = Some(stage); true });
+    }
+
+    fn at(&self, step: ConnectStep) {
+        self.set(ConnectStage::at(step));
+    }
+
+    fn fail(&self, code: &str) {
+        self.set(ConnectStage::failed(code));
+    }
+
+    fn clear(&self) {
+        self.now.send_if_modified(|now| now.take().is_some());
+    }
 }
 
 #[derive(Default)]
@@ -99,6 +147,8 @@ struct Run {
     tunnel: TunnelHandle,
     /// Leva o estado do túnel ao `Live` e à porta do Caddy; acaba junto com o túnel.
     watcher: JoinHandle<()>,
+    /// Os passos depois do download, até o site responder de fora.
+    progress: JoinHandle<()>,
     /// A ligação que o Caddy serve: mudou, ele volta com os sites novos.
     linked: watch::Sender<Linked>,
 }
@@ -119,7 +169,11 @@ pub struct Supervisor {
     devices: Arc<Store>,
     /// Teste: Caddy falso e o caminho até o `frps` falso.
     programs: Option<(PathBuf, Dialer)>,
+    /// Teste: o Caddy baixado deste pacote, no lugar do oficial.
+    package: Option<Package>,
+    reach: Option<ReachCheck>,
     live: Shared,
+    stages: Stages,
     /// A entrada do Connect aberta por este servidor.
     bound: watch::Sender<bool>,
     /// A porta do convidado aberta por este servidor.
@@ -130,7 +184,8 @@ pub struct Supervisor {
     hook_port: watch::Sender<bool>,
     /// A subida do servidor e um pedido da tela podem chegar juntos: sem fila, nasceriam dois de cada.
     run: tokio::sync::Mutex<Option<Run>>,
-    linking: tokio::sync::Mutex<()>,
+    /// Em `Arc`: a ligação aceita pela conta segue com a trava até o fim da subida, em tarefa de quem a pediu.
+    linking: Arc<tokio::sync::Mutex<()>>,
     peer_links: Links,
     /// O site da prévia já respondeu de fora: antes disso, publicado não quer dizer alcançável.
     preview_reached: AtomicBool,
@@ -223,9 +278,10 @@ impl Supervisor {
     pub fn new(dir: PathBuf, log_dir: PathBuf, devices: Arc<Store>, main_port: u16) -> Self {
         let live = Live { port_error: (main_port == CONNECT_PORT).then(main_port_message), ..Live::default() };
         let account_sync = AccountSync { devices: devices.clone(), failing: Arc::default(), read: watch::channel(false).0 };
-        Self { dir, log_dir, main_port, devices, account_sync, programs: None, live: Arc::new(Mutex::new(live)), bound: watch::channel(false).0,
+        Self { dir, log_dir, main_port, devices, account_sync, programs: None, package: None, reach: None, live: Arc::new(Mutex::new(live)),
+            stages: Stages::new(), bound: watch::channel(false).0,
             guest_port: watch::channel(false).0, preview_port: watch::channel(false).0, hook_port: watch::channel(false).0,
-            run: tokio::sync::Mutex::new(None), linking: tokio::sync::Mutex::new(()), peer_links: Links::default(),
+            run: tokio::sync::Mutex::new(None), linking: Arc::default(), peer_links: Links::default(),
             preview_reached: AtomicBool::new(false), hook_reached: AtomicBool::new(false) }
     }
 
@@ -242,6 +298,28 @@ impl Supervisor {
     pub fn with_programs(mut self, caddy: PathBuf, frps: Dialer) -> Self {
         self.programs = Some((caddy, frps));
         self
+    }
+
+    /// Teste: o Caddy vem deste pacote, baixado como o oficial.
+    #[doc(hidden)]
+    pub fn with_caddy_package(mut self, package: Package) -> Self {
+        self.package = Some(package);
+        self
+    }
+
+    pub fn with_reach(mut self, reach: ReachCheck) -> Self {
+        self.reach = Some(reach);
+        self
+    }
+
+    /// O passo da ligação; muda a cada passo e volta a `None` quando a supervisão para.
+    pub fn stages(&self) -> watch::Receiver<Option<ConnectStage>> {
+        self.stages.now.subscribe()
+    }
+
+    /// O último passo atingido: com `failed`, é onde a ligação parou.
+    pub fn reached(&self) -> Option<ConnectStep> {
+        *self.stages.reached()
     }
 
     fn port_refusal(&self) -> Option<ConnectError> {
@@ -320,7 +398,8 @@ impl Supervisor {
         let error = live.port_error.clone().or_else(|| live.state_error.clone()).or_else(|| self.devices.fault().map(str::to_owned))
             .or_else(|| live.start_error.clone()).or_else(|| coded(&live.program_error)).or_else(|| coded(&live.proxy_error))
             .or_else(|| coded(&live.login_error)).or(falling);
-        Status { enabled: live.tunnel && live.caddy.running && live.proxy_error.is_none(), running: live.active, host: live.host.clone(), error }
+        Status { enabled: live.tunnel && live.caddy.running && live.proxy_error.is_none(), running: live.active, host: live.host.clone(), error,
+            stage: self.stages.now.borrow().clone() }
     }
 
     /// A máquina está ligada ao Connect ou deveria estar: supervisão de pé, subida já tentada nesta vida (o `host` sai
@@ -331,7 +410,10 @@ impl Supervisor {
     }
 
     async fn halt(&self, run: &mut Option<Run>) {
-        if let Some(Run { stop, done, tunnel, watcher, .. }) = run.take() {
+        if let Some(Run { stop, done, tunnel, watcher, progress, .. }) = run.take() {
+            progress.abort();
+            // Abortada no meio de uma volta, ela ainda escreveria um passo por cima do da subida seguinte.
+            let _ = progress.await;
             let _ = stop.send(true);
             tunnel.stop().await;
             // Depois do túnel parado o vigia não escreve mais: o último estado dele não volta ao `Live`.
@@ -349,11 +431,14 @@ impl Supervisor {
 
     /// O Caddy e o pacote dele, para baixar de novo se o programa sumir.
     async fn caddy(&self) -> Result<(PathBuf, Option<Package>), ConnectError> {
-        if let Some((caddy, _)) = &self.programs {
-            return Ok((caddy.clone(), None));
-        }
-        let package = binaries::local()?;
-        Ok((binaries::fetch(&package, &self.dir).await?, Some(package)))
+        let package = match (&self.package, &self.programs) {
+            (Some(package), _) => package.clone(),
+            (None, Some((caddy, _))) => return Ok((caddy.clone(), None)),
+            (None, None) => binaries::local()?,
+        };
+        let stages = &self.stages;
+        let program = binaries::fetch_with(&package, &self.dir, |done, total| stages.set(ConnectStage::downloading(done, total))).await?;
+        Ok((program, Some(package)))
     }
 
     fn tunnel_config(&self, linked: &Linked) -> Result<TunnelConfig, ConnectError> {
@@ -379,6 +464,7 @@ impl Supervisor {
         // O `frpc` de antes seguraria os mesmos nomes no `frps`, e o túnel novo teria os proxies recusados.
         retire_frpc(&self.dir).await?;
         let (caddy, package) = self.caddy().await?;
+        self.stages.at(ConnectStep::TunnelLogin);
         kill_leftover(&self.dir, "caddy").await?;
         let caddyfile = self.dir.join("Caddyfile");
         let caddy_text = config::render_caddyfile(linked, &self.dir)?;
@@ -408,7 +494,9 @@ impl Supervisor {
             supervise_on_thread(caddy, gate, live, stop_rx);
             let _ = done_tx.send(());
         });
-        let run = Run { stop, done, tunnel, watcher, linked: linked_tx };
+        let progress = tokio::spawn(progress(self.live.clone(), self.stages.clone(), linked.host.clone(),
+            self.dir.join("caddy").join("certificates"), self.reach.clone()));
+        let run = Run { stop, done, tunnel, watcher, progress, linked: linked_tx };
         match spawned {
             Ok(_) => Ok(run),
             Err(cause) => {
@@ -429,6 +517,7 @@ impl Supervisor {
             // A subida pode baixar o Caddy por minutos: nesse tempo a tela não pode mostrar "parado".
             live.active = true;
         }
+        self.stages.at(ConnectStep::DownloadingCaddy);
         // Suspensos antes do túnel e até a primeira leitura, que corre junto com a subida: aparelho revogado na conta
         // com a máquina desligada não entra nem por um minuto, e a subida não espera o serviço responder.
         let suspended_before = self.devices.suspend_account_devices(true);
@@ -443,14 +532,18 @@ impl Supervisor {
                 let mut live = lock(&self.live);
                 live.active = false;
                 live.start_error = Some(error.msg.clone());
+                self.stages.fail(error.code);
                 Err(error)
             }
         }
     }
 
     pub async fn stop(&self) {
+        // Depois da subida da ligação em curso: parada antes dela seria desfeita quando ela terminasse.
+        let _linking = self.linking.lock().await;
         let mut run = self.run.lock().await;
         self.halt(&mut run).await;
+        self.stages.clear();
     }
 
     /// Volta da ligação gravada, na subida do servidor.
@@ -476,21 +569,37 @@ impl Supervisor {
     /// Falha ao subir o túnel e o Caddy devolve o erro, mas a ligação fica gravada: o serviço já trocou a chave.
     /// Quem pede de novo a mesma ligação com a supervisão parada só tenta subir outra vez.
     pub async fn link(&self, request: LinkRequest) -> Result<(), ConnectError> {
-        let _linking = self.linking.lock().await;
+        let linking = self.begin_link(request).await?;
+        self.finish_link(linking).await
+    }
+
+    /// A conta e o registro, com os erros de sempre. Na volta já valem `host`, `running` e o passo do download;
+    /// a subida segue por `finish_link`, que quem chama pode deixar em tarefa.
+    pub async fn begin_link(&self, request: LinkRequest) -> Result<Linking, ConnectError> {
+        let held = self.linking.clone().lock_owned().await;
+        // O passo atingido conta só desta ligação: recusa antes da conta não chega a passo nenhum.
+        *self.stages.reached() = None;
         if let Some(refusal) = self.port_refusal() {
             return Err(refusal);
         }
         let read = self.read_linked().await;
-        if let Ok(Some(saved)) = &read {
+        if let Ok(Some(saved)) = read.as_ref() {
             let same = saved.account == request.account && saved.machine_id == request.machine_name;
             if !same || lock(&self.live).active {
                 return Err(ConnectError::new(StatusCode::CONFLICT, "connect_already_linked", "esta máquina já está ligada ao Connect"));
             }
             self.devices.set_identity(Some(saved.identity()?));
-            return self.start(saved).await;
+            return Ok(self.linking(saved.clone(), held));
         }
-        let linked = state::register(&request).await?;
-        let (dir, saved, unreadable) = (self.dir.clone(), linked.clone(), read.is_err());
+        self.stages.at(ConnectStep::SigningIn);
+        let registered = self.register(&request, read.is_err()).await;
+        let linked = registered.inspect_err(|_| self.stages.clear())?;
+        Ok(self.linking(linked, held))
+    }
+
+    async fn register(&self, request: &LinkRequest, unreadable: bool) -> Result<Linked, ConnectError> {
+        let linked = state::register_with(request, || self.stages.at(ConnectStep::Registering)).await?;
+        let (dir, saved) = (self.dir.clone(), linked.clone());
         off_thread(move || {
             // Só depois do registro: senha errada não tira do lugar um arquivo bom que falhou por um instante.
             if unreadable {
@@ -500,7 +609,35 @@ impl Supervisor {
         }).await?;
         lock(&self.live).state_error = None;
         self.devices.set_identity(Some(linked.identity()?));
-        self.start(&linked).await
+        Ok(linked)
+    }
+
+    /// "Tentar de novo": a ligação gravada sobe outra vez sem passar pela conta; chave e certificado ficam.
+    pub async fn begin_retry(&self) -> Result<Linking, ConnectError> {
+        let held = self.linking.clone().lock_owned().await;
+        if let Some(refusal) = self.port_refusal() {
+            return Err(refusal);
+        }
+        let Some(linked) = self.read_linked().await? else {
+            return Err(ConnectError::new(StatusCode::CONFLICT, "connect_not_linked", "esta máquina não está ligada ao Connect"));
+        };
+        self.devices.set_identity(Some(linked.identity()?));
+        Ok(self.linking(linked, held))
+    }
+
+    fn linking(&self, linked: Linked, held: tokio::sync::OwnedMutexGuard<()>) -> Linking {
+        {
+            let mut live = lock(&self.live);
+            live.host = Some(linked.host.clone());
+            live.active = true;
+        }
+        self.stages.at(ConnectStep::DownloadingCaddy);
+        Linking { linked, _held: held }
+    }
+
+    /// A subida da ligação aceita; desligar espera por ela, como esperava pela ligação inteira.
+    pub async fn finish_link(&self, linking: Linking) -> Result<(), ConnectError> {
+        self.start(&linking.linked).await
     }
 
     /// Primeiro uso de um site: o proxy entra na sessão viva do túnel e o Caddy, que só lê a configuração ao subir,
@@ -620,8 +757,58 @@ impl Supervisor {
             let port_error = live.port_error.take();
             *live = Live { port_error, ..Live::default() };
         }
+        self.stages.clear();
+        *self.stages.reached() = None;
         frpc.and(caddy).and(removed)
     }
+}
+
+/// A ligação aceita pela conta e gravada, com a trava de ligar: desligar no meio da subida espera por ela.
+pub struct Linking {
+    linked: Linked,
+    _held: tokio::sync::OwnedMutexGuard<()>,
+}
+
+/// Do túnel ao site conferido de fora. Falha do túnel ou do Caddy antes do site de pé aparece como `failed` e sai
+/// quando eles voltam; o prazo do certificado e da conferência encerra em `failed` com o túnel e o Caddy de pé.
+async fn progress(live: Shared, stages: Stages, host: String, certs: PathBuf, reach: Option<ReachCheck>) {
+    loop {
+        let stage = {
+            let live = lock(&live);
+            let failure = live.login_error.as_ref().or(live.proxy_error.as_ref()).or(live.program_error.as_ref());
+            match failure {
+                Some(error) => ConnectStage::failed(error.code),
+                None if !live.tunnel => ConnectStage::at(ConnectStep::TunnelLogin),
+                None if !live.caddy.running => ConnectStage::at(ConnectStep::StartingSite),
+                None => break,
+            }
+        };
+        stages.set(stage);
+        tokio::time::sleep(TICK).await;
+    }
+    stages.at(ConnectStep::Certificate);
+    let deadline = tokio::time::Instant::now() + READY_PATIENCE;
+    while !has_certificate(&certs, &host) {
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(code = "connect_certificate_timeout", "o certificado do Connect não chegou no prazo; o Caddy segue tentando");
+            stages.fail("connect_certificate_timeout");
+            return;
+        }
+        tokio::time::sleep(TICK).await;
+    }
+    stages.at(ConnectStep::CheckingOutside);
+    if let Some(reach) = reach && let Err(detail) = reach(host, deadline.saturating_duration_since(tokio::time::Instant::now())).await {
+        tracing::warn!(code = "connect_outside_unreachable", "o site do Connect não respondeu de fora no prazo: {detail}");
+        stages.fail("connect_outside_unreachable");
+        return;
+    }
+    stages.at(ConnectStep::Ready);
+}
+
+/// O Caddy grava em `certificates/<emissor>/<host>/<host>.crt`. Poucas entradas locais: lidas sem thread à parte.
+fn has_certificate(certs: &Path, host: &str) -> bool {
+    std::fs::read_dir(certs).into_iter().flatten().flatten()
+        .any(|issuer| issuer.path().join(host).join(format!("{host}.crt")).is_file())
 }
 
 /// Relê a conta de tempos em tempos até a parada da supervisão.
@@ -823,8 +1010,10 @@ async fn keep(spec: Spec, live: Shared, mut gate: Gate, mut stop: watch::Receive
             (wait, exit)
         };
         tracing::warn!(code = "connect_child_down", child = spec.name, ?exit, wait, "filho do Connect caiu; volta depois da espera");
+        // Site publicado não espera a queda: quem publicou confere de fora logo em seguida.
         tokio::select! {
             () = tokio::time::sleep(Duration::from_secs(wait)) => {}
+            () = gate.sites.until_changed() => {}
             _ = stop.changed() => return,
         }
     }
@@ -834,7 +1023,12 @@ async fn run_once(spec: &Spec, live: &Shared, bound: &mut watch::Receiver<bool>,
     // O antivírus pode apagar o programa entre uma subida e outra.
     if let Some(package) = &spec.package && !spec.program.exists() {
         tracing::warn!(code = "connect_program_missing", child = spec.name, "programa do Connect sumiu; baixando de novo");
-        if let Err(error) = binaries::fetch(package, &spec.cwd).await {
+        // Download lento não segura a parada: quem para espera esta volta com a trava da supervisão na mão.
+        let fetched = tokio::select! {
+            fetched = binaries::fetch(package, &spec.cwd) => fetched,
+            _ = stop.changed() => return Ended::Stopped,
+        };
+        if let Err(error) = fetched {
             tracing::warn!(code = error.code, child = spec.name, "programa do Connect não voltou: {}", error.msg);
             lock(live).program_error = Some(error);
             return Ended::Failed;
@@ -1127,6 +1321,300 @@ mod tests {
             assert!(program_blocked(&io::Error::from_raw_os_error(code)), "{code}");
         }
         assert!(!program_blocked(&io::Error::from_raw_os_error(2)));
+    }
+
+    const HOST: &str = "pc1.acme.hangar.dev.br";
+
+    fn certificate(certs: &Path) {
+        let dir = certs.join("acme-v02.api.letsencrypt.org-directory").join(HOST);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{HOST}.crt")), "certificado").unwrap();
+    }
+
+    /// A conferência de fora que responde `answer` e conta as chamadas com o prazo que recebeu.
+    fn reach(answer: Result<(), String>) -> (ReachCheck, mpsc::UnboundedReceiver<(String, Duration)>) {
+        let (called, calls) = mpsc::unbounded_channel();
+        let check: ReachCheck = Arc::new(move |host, deadline| {
+            let _ = called.send((host, deadline));
+            let answer = answer.clone();
+            Box::pin(async move { answer })
+        });
+        (check, calls)
+    }
+
+    async fn until_step(stages: &mut watch::Receiver<Option<ConnectStage>>, step: ConnectStep) -> ConnectStage {
+        let seen = tokio::time::timeout(Duration::from_secs(600), stages.wait_for(|stage| stage.as_ref().is_some_and(|s| s.step == step))).await;
+        seen.expect("o passo não chegou").expect("o passo parou de mudar").clone().unwrap()
+    }
+
+    fn start_progress(live: &Shared, stages: &Stages, certs: &Path, check: Option<ReachCheck>) -> JoinHandle<()> {
+        tokio::spawn(progress(live.clone(), stages.clone(), HOST.to_owned(), certs.to_path_buf(), check))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_steps_follow_the_tunnel_and_the_caddy_until_the_site_answers_from_outside() {
+        let dir = tempfile_dir("passos");
+        let (live, stages) = (Shared::default(), Stages::new());
+        let mut seen = stages.now.subscribe();
+        let (check, mut calls) = reach(Ok(()));
+        let task = start_progress(&live, &stages, &dir, Some(check));
+        until_step(&mut seen, ConnectStep::TunnelLogin).await;
+        lock(&live).tunnel = true;
+        until_step(&mut seen, ConnectStep::StartingSite).await;
+        lock(&live).caddy.running = true;
+        until_step(&mut seen, ConnectStep::Certificate).await;
+        let started = tokio::time::Instant::now();
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        certificate(&dir);
+        until_step(&mut seen, ConnectStep::Ready).await;
+        task.await.unwrap();
+        let (host, deadline) = calls.try_recv().expect("a conferência de fora não rodou");
+        assert_eq!(host, HOST);
+        // O certificado chegou 60 s depois do começo do prazo: a conferência fica com o resto dos 180 s.
+        assert!(tokio::time::Instant::now() - started >= Duration::from_secs(60));
+        assert!((Duration::from_secs(100)..=Duration::from_secs(120)).contains(&deadline), "o prazo é dos dois passos juntos: {deadline:?}");
+        assert_eq!(stages.now.borrow().clone(), Some(ConnectStage::at(ConnectStep::Ready)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_certificate_in_three_minutes_fails_without_asking_from_outside() {
+        let dir = tempfile_dir("sem-certificado");
+        let live = Shared::default();
+        { let mut live = lock(&live); live.tunnel = true; live.caddy.running = true; }
+        let stages = Stages::new();
+        let mut seen = stages.now.subscribe();
+        let (check, mut calls) = reach(Ok(()));
+        let started = tokio::time::Instant::now();
+        start_progress(&live, &stages, &dir, Some(check)).await.unwrap();
+        let failed = until_step(&mut seen, ConnectStep::Failed).await;
+        assert_eq!(failed.code.as_deref(), Some("connect_certificate_timeout"));
+        assert!(tokio::time::Instant::now() - started >= READY_PATIENCE);
+        assert_eq!(*stages.reached(), Some(ConnectStep::Certificate));
+        assert!(calls.try_recv().is_err(), "sem certificado não há o que conferir de fora");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_certificate_that_never_answers_from_outside_fails_as_unreachable() {
+        let dir = tempfile_dir("sem-resposta");
+        certificate(&dir);
+        let live = Shared::default();
+        { let mut live = lock(&live); live.tunnel = true; live.caddy.running = true; }
+        let stages = Stages::new();
+        let mut seen = stages.now.subscribe();
+        let (check, _calls) = reach(Err("HTTP 502".to_owned()));
+        start_progress(&live, &stages, &dir, Some(check)).await.unwrap();
+        let failed = until_step(&mut seen, ConnectStep::Failed).await;
+        assert_eq!(failed.code.as_deref(), Some("connect_outside_unreachable"));
+        assert_eq!(*stages.reached(), Some(ConnectStep::CheckingOutside));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_tunnel_shows_as_failed_and_the_steps_go_on_when_it_logs_in() {
+        let dir = tempfile_dir("tunel-recusado");
+        let live = Shared::default();
+        apply_tunnel(&mut lock(&live), TunnelState::LoginRefused { reason: "conta vencida".into() });
+        let stages = Stages::new();
+        let mut seen = stages.now.subscribe();
+        let task = start_progress(&live, &stages, &dir, None);
+        let failed = until_step(&mut seen, ConnectStep::Failed).await;
+        assert_eq!(failed.code.as_deref(), Some("connect_tunnel_login_refused"));
+        assert_eq!(*stages.reached(), None, "a falha não conta como passo atingido");
+
+        apply_tunnel(&mut lock(&live), TunnelState::LoggedIn);
+        until_step(&mut seen, ConnectStep::StartingSite).await;
+        task.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_stage_carries_bytes_only_while_downloading_and_the_code_only_when_failed() {
+        let wire = |stage: ConnectStage| serde_json::to_value(stage).unwrap();
+        assert_eq!(wire(ConnectStage::downloading(10, Some(40))),
+            serde_json::json!({"step": "downloading_caddy", "done_bytes": 10, "total_bytes": 40}));
+        assert_eq!(wire(ConnectStage::at(ConnectStep::TunnelLogin)), serde_json::json!({"step": "tunnel_login"}));
+        assert_eq!(wire(ConnectStage::failed("connect_download_failed")),
+            serde_json::json!({"step": "failed", "code": "connect_download_failed"}));
+    }
+
+    fn test_linked() -> Linked {
+        use base64::Engine;
+        Linked {
+            service_url: "http://127.0.0.1:9".into(), account: "acme".into(), machine_id: "pc1".into(),
+            machine_key: "chave-de-maquina-de-teste".into(), host: HOST.into(), guest_host: "pc1--guest.acme.hangar.dev.br".into(),
+            preview_host: "pc1--preview.acme.hangar.dev.br".into(), hook_host: None, frps_addr: "connect.hangar.dev.br:443".into(),
+            frps_token: "token-do-frps-de-teste".into(), service_public_key: base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
+            guest_published: false, preview_published: false, hook_published: false,
+        }
+    }
+
+    #[cfg(unix)]
+    const PROGRAM: &str = "caddy";
+    #[cfg(windows)]
+    const PROGRAM: &str = "caddy.cmd";
+
+    #[cfg(unix)]
+    fn script_text(body: &str) -> String { format!("#!/bin/sh\n{body}\n") }
+    #[cfg(windows)]
+    fn script_text(body: &str) -> String { format!("@echo off\r\n{body}\r\n") }
+
+    #[cfg(unix)]
+    const LONG_RUN: &str = "exec sleep 300";
+    #[cfg(windows)]
+    const LONG_RUN: &str = "ping -n 300 127.0.0.1 >nul";
+
+    /// O Caddy da supervisão em `dir`, com a porta e o túnel liberados; `waits` entre as quedas.
+    struct Harness {
+        dir: PathBuf,
+        spec: Spec,
+        live: Shared,
+        gate: Gate,
+        stop: watch::Sender<bool>,
+        stop_rx: watch::Receiver<bool>,
+        linked: watch::Sender<Linked>,
+        _open: [watch::Sender<bool>; 5],
+    }
+
+    fn harness(name: &str, program: PathBuf, package: Option<Package>, waits: &'static [u64]) -> Harness {
+        let dir = tempfile_dir(name);
+        let open = || watch::channel(true);
+        let ((logged, logged_rx), (bound, bound_rx), (guest, guest_rx), (preview, preview_rx), (hook, hook_rx)) = (open(), open(), open(), open(), open());
+        let (linked, linked_rx) = watch::channel(test_linked());
+        let sites = Sites { file: dir.join("Caddyfile"), dir: dir.clone(), linked: linked_rx, guest: Port::new(guest_rx),
+            preview: Port::new(preview_rx), hook: Port::new(hook_rx) };
+        let spec = Spec { name: "caddy", program, package, args: Vec::new(), cwd: dir.clone(), log: dir.join("logs/connect-caddy.log"),
+            pid_file: pid_file(&dir, "caddy"), waits };
+        let (stop, stop_rx) = watch::channel(false);
+        Harness { dir, spec, live: Shared::default(), gate: Gate { logged: logged_rx, bound: bound_rx, sites }, stop, stop_rx, linked,
+            _open: [logged, bound, guest, preview, hook] }
+    }
+
+    fn tar_gz(member: &str, content: &[u8]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
+        let mut entry = tar::Header::new_gnu();
+        entry.set_size(content.len() as u64);
+        entry.set_mode(0o755);
+        builder.append_data(&mut entry, member, content).unwrap();
+        builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    fn package_at(url: String, data: &[u8]) -> Package {
+        let hash = ring::digest::digest(&ring::digest::SHA256, data);
+        let hex = hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+        Package { version: "teste", url, member: PROGRAM.to_owned(), file: PROGRAM.to_owned(), digest: binaries::Digest::Sha256(hex) }
+    }
+
+    /// Serve `body` a cada pedido; `None` aceita e nunca responde.
+    async fn serve(body: Option<Vec<u8>>) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/pacote", listener.local_addr().unwrap());
+        let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                counted.fetch_add(1, Ordering::SeqCst);
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut request = [0u8; 4096];
+                    let _ = socket.read(&mut request).await;
+                    let Some(body) = body else { return std::future::pending().await };
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+        (url, hits)
+    }
+
+    #[tokio::test]
+    async fn a_caddy_gone_from_disk_is_downloaded_again_before_it_opens() {
+        let data = tar_gz(PROGRAM, script_text(LONG_RUN).as_bytes());
+        let (url, hits) = serve(Some(data.clone())).await;
+        let mut h = harness("caddy-sumiu", PathBuf::new(), Some(package_at(url, &data)), &[300]);
+        let (dir, live, stop) = (h.dir.clone(), h.live.clone(), h.stop.clone());
+        h.spec.program = dir.join("bin/teste").join(PROGRAM);
+        let run = tokio::spawn(async move { run_once(&h.spec, &h.live, &mut h.gate.bound, &mut h.gate.sites, &mut h.stop_rx).await });
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !lock(&live).caddy.running {
+            assert!(Instant::now() < deadline && !run.is_finished(), "o Caddy que sumiu não voltou nem abriu: {:?}", lock(&live).program_error);
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "baixado uma vez");
+        assert!(dir.join("bin/teste").join(PROGRAM).is_file());
+        stop.send_replace(true);
+        let ended = tokio::time::timeout(Duration::from_secs(10), run).await.expect("o Caddy não parou").unwrap();
+        assert!(matches!(ended, Ended::Stopped));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn stopping_while_the_missing_caddy_downloads_does_not_wait_for_the_download() {
+        let (url, _) = serve(None).await;
+        let package = package_at(url, b"nunca chega");
+        let mut h = harness("parada-no-download", PathBuf::new(), Some(package), &[300]);
+        let (dir, stop) = (h.dir.clone(), h.stop.clone());
+        h.spec.program = dir.join("bin/teste").join(PROGRAM);
+        let run = tokio::spawn(async move { run_once(&h.spec, &h.live, &mut h.gate.bound, &mut h.gate.sites, &mut h.stop_rx).await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stop.send_replace(true);
+        let ended = tokio::time::timeout(Duration::from_secs(10), run).await.expect("a parada esperou o download").unwrap();
+        assert!(matches!(ended, Ended::Stopped));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_new_site_wakes_the_caddy_waiting_after_a_fall() {
+        let mut h = harness("caddy-cai", PathBuf::new(), None, &[300]);
+        let program = h.dir.join(PROGRAM);
+        std::fs::write(&program, script_text("exit 1")).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        h.spec.program = program;
+        let (live, linked, stop, dir) = (h.live.clone(), h.linked, h.stop, h.dir.clone());
+        let (spec, gate, stop_rx) = (h.spec, h.gate, h.stop_rx);
+        let task = tokio::spawn(keep(spec, live.clone(), gate, stop_rx));
+        let restarts = |n| { let live = live.clone(); move || lock(&live).caddy.restarts >= n };
+        let until = |done: Box<dyn Fn() -> bool>, what: &'static str| async move {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !done() {
+                assert!(Instant::now() < deadline, "{what}");
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        };
+        until(Box::new(restarts(1)), "o Caddy não caiu").await;
+        let mut published = test_linked();
+        published.preview_published = true;
+        linked.send_replace(published);
+        until(Box::new(restarts(2)), "o site novo esperou o fim da espera de 300 s").await;
+        stop.send_replace(true);
+        tokio::time::timeout(Duration::from_secs(10), task).await.expect("a supervisão não parou").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_caddy_that_keeps_falling_says_so_in_the_status() {
+        let dir = tempfile_dir("caiu-tres");
+        let supervisor = Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765);
+        {
+            let mut live = lock(&supervisor.live);
+            live.caddy.restarts = 3;
+            live.caddy.last_exit = Some(1);
+        }
+        let error = supervisor.status().error.unwrap_or_default();
+        assert!(error.starts_with("caddy caiu 3 vezes (saída 1)"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn tempfile_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hangar-connect-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[tokio::test(start_paused = true)]

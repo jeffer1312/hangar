@@ -241,6 +241,11 @@ fn service_failed(error: hangar_connect_client::Error) -> ConnectError {
 
 /// Entra na conta (ou a cria, com `create_account`) e registra a máquina. O serviço troca a chave a cada registro: quem chama precisa gravar o resultado.
 pub async fn register(request: &LinkRequest) -> Result<Linked, ConnectError> {
+    register_with(request, || {}).await
+}
+
+/// `signed_in`: a conta aceitou e falta registrar a máquina.
+pub async fn register_with(request: &LinkRequest, signed_in: impl FnOnce()) -> Result<Linked, ConnectError> {
     let base = service_base(&request.service_url)?;
     if !valid_label(&request.account) || !valid_label(&request.machine_name) {
         return Err(ConnectError::new(StatusCode::BAD_REQUEST, "connect_name_invalid", "nome de conta ou de máquina inválido"));
@@ -258,6 +263,7 @@ pub async fn register(request: &LinkRequest) -> Result<Linked, ConnectError> {
         .map_err(|error| if request.create_account && error.status == StatusCode::CONFLICT {
             ConnectError::new(StatusCode::CONFLICT, "connect_account_taken", "já existe uma conta com esse nome")
         } else { error })?;
+    signed_in();
     let machine = client.register_machine(&session, &request.machine_name).await.map_err(service_failed)
         // A conta nasceu: criar de novo daria nome já usado, então quem chama passa a entrar nela.
         .map_err(|error| if request.create_account {

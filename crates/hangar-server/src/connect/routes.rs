@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::to_bytes;
@@ -22,10 +23,12 @@ use super::gate::DeviceCaller;
 use super::peers::{self, PeerLinker};
 use super::preview::LINK_PARAM;
 use super::state::{LinkRequest, Linked};
+use super::supervisor::{Linking, ReachCheck};
+use hangar_api::status::ConnectStep;
 use crate::machine_peers::store::valid_id;
 use crate::routes::{AppState, cors, on_connect_port, owner_gate};
 use crate::session_write::json_response;
-use crate::share_reach::{Failure, check_answer_until};
+use crate::share_reach::{Failure, Probe, check_answer_until};
 use crate::voice::routes::preflight;
 
 const BODY_LIMIT: usize = 16 * 1024;
@@ -34,6 +37,7 @@ pub fn router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/api/connect", get(connect_state).delete(forget).options(preflight))
         .route("/api/connect/link", post(link).options(preflight))
+        .route("/api/connect/retry", post(retry).options(preflight))
         .route("/api/connect/redeem", post(redeem).options(preflight))
         .route("/api/connect/redeem/status", post(status).options(preflight))
         .route("/api/connect/devices", get(list).options(preflight))
@@ -59,7 +63,7 @@ pub fn matches(method: &Method, path: &str) -> bool {
     match method.as_str() {
         "GET" => matches!(path, "/api/connect" | "/api/connect/devices" | "/api/connect/account-devices" | "/api/connect/peers" | "/api/connect/machines"
             | "/api/connect/preview" | "/api/connect/email"),
-        "POST" => matches!(path, "/api/connect/link" | "/api/connect/redeem" | "/api/connect/redeem/status" | "/api/connect/devices/self"
+        "POST" => matches!(path, "/api/connect/link" | "/api/connect/retry" | "/api/connect/redeem" | "/api/connect/redeem/status" | "/api/connect/devices/self"
                 | "/api/connect/account-devices/self" | "/api/connect/preview")
             || id.and_then(|rest| rest.strip_suffix("/approve")).is_some_and(|id| !id.is_empty() && !id.contains('/'))
             || peer.is_some_and(|id| !id.is_empty() && !id.contains('/')),
@@ -254,7 +258,30 @@ fn finished(st: &AppState, headers: &HeaderMap, outcome: Result<Result<(), Conne
     }
 }
 
-/// Em tarefa própria: o serviço troca a chave ao registrar, e cliente que desiste no meio a perderia.
+/// O porteiro recusa quem chega sem credencial: o 401 de fora prova que a internet chega a este servidor pelo Connect.
+pub fn outside_check() -> ReachCheck {
+    const EVERY: Duration = Duration::from_secs(5);
+    let probe = Arc::new(Probe::production());
+    Arc::new(move |host, deadline| {
+        let probe = probe.clone();
+        Box::pin(async move {
+            check_answer_until(&probe, &host, 401, EVERY, deadline).await
+                .map_err(|(Failure::Dns { detail } | Failure::Funnel { detail })| detail)
+        })
+    })
+}
+
+/// A subida segue sem quem pediu: o progresso vai pelo `stage`, e a falha também fica em `error`.
+fn spawn_finish(st: &Arc<AppState>, linking: Linking) {
+    let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
+    tokio::spawn(async move {
+        // Connect ligado agora: as máquinas já salvas ganham o caminho por ele.
+        if supervisor.finish_link(linking).await.is_ok() { crate::machine_peers::connect_route::spawn(&state, None); }
+    });
+}
+
+/// Responde quando a conta e o registro passam. Em tarefa própria: o serviço troca a chave ao registrar, e cliente
+/// que desiste no meio a perderia.
 async fn link(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     if let Some(response) = owner_secret_refusal(&req) {
@@ -264,14 +291,59 @@ async fn link(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<So
         return with_cors(&headers, response);
     }
     let body: LinkRequest = match parse(req).await { Ok(body) => body, Err(response) => return response };
-    let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
+    let (supervisor, state, started) = (st.connect_supervisor.clone(), st.clone(), Instant::now());
     let outcome = tokio::spawn(async move {
-        let linked = supervisor.link(body).await;
-        // Connect ligado agora: as máquinas já salvas ganham o caminho por ele.
-        if linked.is_ok() { crate::machine_peers::connect_route::spawn(&state, None); }
-        linked
+        let linking = supervisor.begin_link(body).await;
+        match linking {
+            Ok(linking) => {
+                spawn_finish(&state, linking);
+                tokio::spawn(count_link_end(state, started));
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(step) = supervisor.reached() { count_link(&state, step, started); }
+                Err(error)
+            }
+        }
     }).await;
     finished(&st, &headers, outcome)
+}
+
+/// "Tentar de novo": sobe outra vez com a ligação gravada, sem a conta e sem apagar chave nem certificado.
+async fn retry(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    if let Some(response) = owner_secret_refusal(&req) {
+        return response;
+    }
+    if let Err(response) = owner_gate(&st, peer, &req).await {
+        return with_cors(&headers, response);
+    }
+    let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
+    let outcome = tokio::spawn(async move {
+        let linking = supervisor.begin_retry().await?;
+        spawn_finish(&state, linking);
+        Ok(())
+    }).await;
+    finished(&st, &headers, outcome)
+}
+
+/// `connect_link` no primeiro fim da ligação: pronta, ou o passo em que falhou. Desligada no meio não conta.
+async fn count_link_end(st: Arc<AppState>, started: Instant) {
+    let mut stages = st.connect_supervisor.stages();
+    let ended = stages.wait_for(|stage| stage.as_ref().is_none_or(|stage| matches!(stage.step, ConnectStep::Ready | ConnectStep::Failed)))
+        .await.ok().and_then(|stage| stage.as_ref().map(|stage| stage.step));
+    let step = match ended {
+        Some(ConnectStep::Failed) => st.connect_supervisor.reached(),
+        other => other,
+    };
+    if let Some(step) = step { count_link(&st, step, started); }
+}
+
+fn count_link(st: &AppState, step: ConnectStep, started: Instant) {
+    use hangar_telemetry::events::{CONNECT_LINK_STEPS, Code, Dims, Event};
+    if let Some(telemetry) = st.counting() {
+        telemetry.duration(Event::ConnectLink, Dims::new().with("step", Code::known(step.as_str(), CONNECT_LINK_STEPS)), started.elapsed());
+    }
 }
 
 #[derive(Deserialize)]

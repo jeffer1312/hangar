@@ -676,7 +676,7 @@ impl Live {
             crate::keyring::KeyringState::Unlocked => Some(false),
             crate::keyring::KeyringState::Absent => None,
         };
-        OutsideBlock { connect: Some(ConnectState { enabled: connect.running, running: connect.enabled, error: connect.error }),
+        OutsideBlock { connect: Some(ConnectState { enabled: connect.running, running: connect.enabled, error: connect.error, stage: connect.stage }),
             funnel: *lock(&self.funnel), keyring_locked }
     }
 

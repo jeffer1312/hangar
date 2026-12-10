@@ -728,7 +728,9 @@ async fn link_saves_the_identity_and_never_the_password() {
 
     let supervisor = machine.supervisor.clone();
     until("os dois não subiram", || supervisor.status().enabled).await;
-    let status = connect_status(&machine).await;
+    let mut status = connect_status(&machine).await;
+    // O passo segue no certificado, que o Caddy falso nunca emite: ele tem teste próprio (`connect_link_stages`).
+    assert!(status.as_object_mut().unwrap().remove("stage").is_some(), "{status}");
     assert_eq!(status, json!({"enabled": true, "running": true, "host": "pc1.acme.hangar.dev.br", "error": null}));
     let reach = client().get(format!("http://{}/api/alcance", machine.addr)).bearer_auth(OWNER).send().await.unwrap();
     let reach: Value = serde_json::from_str(&reach.text().await.unwrap()).unwrap();

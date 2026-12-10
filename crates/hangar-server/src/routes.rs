@@ -308,7 +308,8 @@ impl AppState {
         let connectors = hangar_connectors::Host::new(connector_registry, Default::default());
         let connect_devices = Arc::new(crate::connect::devices::Store::new(hangar_dir.join("connect"), None));
         let connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(hangar_dir.join("connect"),
-            crate::runtime::local_policy::log_base().unwrap_or_else(|| hangar_dir.join("logs")), connect_devices.clone(), cfg.listen.port()));
+            crate::runtime::local_policy::log_base().unwrap_or_else(|| hangar_dir.join("logs")), connect_devices.clone(), cfg.listen.port())
+            .with_reach(crate::connect::routes::outside_check()));
         let (share, share_unavailable) = match crate::config::GuestEnv::from_env() {
             Ok(guest) => {
                 let configured = guest.shares_file.is_some();

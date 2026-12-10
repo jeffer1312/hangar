@@ -76,17 +76,20 @@ pub fn local() -> Result<Package, ConnectError> {
     package(system, arch)
 }
 
-async fn download(url: &str) -> Result<Vec<u8>, ConnectError> {
+async fn download(url: &str, progress: &mut (impl FnMut(u64, Option<u64>) + Send)) -> Result<Vec<u8>, ConnectError> {
     let failed = |cause: String| ConnectError::new(StatusCode::BAD_GATEWAY, "connect_download_failed", format!("não consegui baixar {url}: {cause}"));
     let client = hangar_core::net::http_client().timeout(DOWNLOAD_TIMEOUT).build().map_err(|error| failed(error.to_string()))?;
     let mut response = client.get(url).send().await.and_then(reqwest::Response::error_for_status)
         .map_err(|error| failed(error.to_string()))?;
+    let total = response.content_length();
     let mut data = Vec::new();
+    progress(0, total);
     while let Some(chunk) = response.chunk().await.map_err(|error| failed(error.to_string()))? {
         if data.len() + chunk.len() > MAX_DOWNLOAD {
             return Err(failed("maior que o esperado".to_owned()));
         }
         data.extend_from_slice(&chunk);
+        progress(data.len() as u64, total);
     }
     Ok(data)
 }
@@ -138,13 +141,18 @@ fn install(data: &[u8], package: &Package, dest: &Path) -> Result<(), ConnectErr
 
 /// Baixa uma vez por versão. Devolve o caminho do programa.
 pub async fn fetch(package: &Package, dir: &Path) -> Result<PathBuf, ConnectError> {
+    fetch_with(package, dir, |_, _| {}).await
+}
+
+/// `progress(baixados, total)` a cada pedaço; o total vem do `Content-Length`, quando o servidor manda.
+pub async fn fetch_with(package: &Package, dir: &Path, mut progress: impl FnMut(u64, Option<u64>) + Send) -> Result<PathBuf, ConnectError> {
     let dest = dir.join("bin").join(package.version).join(&package.file);
     if dest.exists() {
         // Instalação interrompida entre gravar e dar permissão não pode travar a subida para sempre.
         make_executable(&dest)?;
         return Ok(dest);
     }
-    let data = download(&package.url).await?;
+    let data = download(&package.url, &mut progress).await?;
     let (package, target) = (package.clone(), dest.clone());
     tokio::task::spawn_blocking(move || install(&data, &package, &target)).await
         .unwrap_or_else(|cause| Err(ConnectError::new(StatusCode::INTERNAL_SERVER_ERROR, "connect_binary_write_failed", cause.to_string())))?;
