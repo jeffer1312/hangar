@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 import { useIsFocused, useLocalSearchParams, useNavigation, useRoute, useRouter } from 'expo-router';
 import { ChatBody } from '../../../../src/chat/ChatBody';
@@ -16,6 +16,7 @@ const IOS_BACK_EDGE = 20;
 export default function ChatScreen() {
   const router = useRouter();
   const focused = useIsFocused();
+  const parentPaused = useContext(WorkingMarkPaused);
   const params = useLocalSearchParams<{ server: string; name: string; askFallback?: string }>();
   const serverId = Array.isArray(params.server) ? params.server[0] : (params.server ?? '');
   const name = Array.isArray(params.name) ? params.name[0] : (params.name ?? '');
@@ -30,7 +31,7 @@ export default function ChatScreen() {
   }, [router]);
 
   return (
-    <WorkingMarkPaused.Provider value={!focused}>
+    <WorkingMarkPaused.Provider value={parentPaused || !focused}>
     <Screen edges={[]}>
       <SessionsDrawer enabled={!tablet} edgeStart={Platform.OS === 'ios' ? IOS_BACK_EDGE : undefined} onClose={() => router.dismissTo('/')} onOpenServers={() => setServersOpen(true)}>
         <ChatBody key={`${serverId}::${name}`} serverId={serverId} name={name}

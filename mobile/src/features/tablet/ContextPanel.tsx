@@ -68,22 +68,22 @@ export function ContextPanel({ serverId, name, focused, onPick }: Props) {
           </View>
         </Pressable>)}
       </View>
+      <WorkingMarkPaused.Provider value={paused || !focused}>
       <View key={sessionKey} style={styles.body}>
         {tab === 'context' ? <ContextTab serverId={serverId} name={name} onPick={onPick} />
           : tab === 'review' ? <ScrollView style={styles.body} contentContainerStyle={styles.review} keyboardShouldPersistTaps="handled">
-            <WorkingMarkPaused.Provider value={paused || !focused}>
               <View style={styles.reviewBody}>
                 {reviewShown ? <WorkReviewView state={review} name={name} tall /> : null}
                 <VisualReviewSection serverId={serverId} name={name} entry={visual} divided={reviewShown} />
               </View>
-            </WorkingMarkPaused.Provider>
           </ScrollView>
-          : !ready ? <View style={styles.feedback}><ActivityIndicator accessibilityLabel={m.comum_carregando()} /></View>
+          : !ready ? <View style={styles.feedback}><ActivityIndicator animating={!(paused || !focused)} accessibilityLabel={m.comum_carregando()} /></View>
           : !server ? <View style={styles.feedback}><Text style={styles.error} accessibilityRole="alert">{m.chat_servidor_removido()}</Text></View>
           : tab === 'files' ? <FilesPanel serverId={serverId} name={name} />
           : tab === 'background' ? <ActivityPanel serverId={serverId} name={name} focused={focused && tab === 'background'} />
           : <GitPanel server={server} name={name} />}
       </View>
+      </WorkingMarkPaused.Provider>
     </Glass>
   );
 }

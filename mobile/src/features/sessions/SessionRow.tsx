@@ -455,13 +455,23 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       (i) => { if (i < acoesMenu.length) acao(acoesMenu[i].id); },
     );
   };
+  // Mantém o wrapper raiz estável no Android quando o chamador suporta menu de contexto:
+  // trocar <Pressable> por <MenuView> quando `acoesMenu.length` passa de 0 para >0 desmontava a subárvore da linha.
+  const hasMenuHandlers = Boolean(
+    onRenomear || onMove || onGit || onWorktree || onWorkReview || onScheduled
+    || onMachineMove || onPair || onAutoContinue || onHidden || onExcluir,
+  );
   const comMenu = (linha: ReactNode) =>
-    acoesMenu.length === 0 || Platform.OS === 'ios' ? linha : (
+    !hasMenuHandlers || Platform.OS === 'ios' ? linha : (
       <MenuView
         shouldOpenOnLongPress
         actions={acoesMenu}
         onPressAction={({ nativeEvent }: NativeActionEvent) => acao(nativeEvent.event)}
-        onOpenMenu={() => { reportTourAction('menu'); vibrarAoAbrir?.(); }}
+        onOpenMenu={() => {
+          if (acoesMenu.length === 0) return;
+          reportTourAction('menu');
+          vibrarAoAbrir?.();
+        }}
       >
         {linha}
       </MenuView>

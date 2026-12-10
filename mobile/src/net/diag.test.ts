@@ -17,10 +17,10 @@ vi.mock('../stores/servers', () => ({ useServers: {
   getState: () => ({ servers: estado.servidores, active: () => estado.servidores.find((s) => s.baseUrl === estado.base) }),
   subscribe: (fn: () => void) => { estado.changed = fn; },
 } }));
-import { iniciarDiag, onTelemetrySaved, withMachineRequestDiagnostics } from './diag';
+import { DIAG_HOLD_GRACE_MS, holdDiagUploads, iniciarDiag, isDiagUploadHeld, onTelemetrySaved, withMachineRequestDiagnostics, _resetDiagHoldForTests } from './diag';
 
 // O servidor ativo é estado do módulo: um teste que o troca não pode valer para o seguinte.
-afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); estado.base = 'https://a.test'; });
+afterEach(() => { _resetDiagHoldForTests(); vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); estado.base = 'https://a.test'; });
 
 it('separa retrato do diário, repete após 503 e descarta leitura de máquina recadastrada', async () => {
   vi.useFakeTimers();
@@ -198,4 +198,58 @@ it('diagnóstico usa a rota LAN já confirmada', async () => {
     estado.servidores = original;
     _resetRotasForTests();
   }
+});
+
+it('segura envios de diagnóstico e telemetria durante a janela de graça e libera ao vencer', async () => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-12-10T10:00:00Z'));
+  const core = await import('@hangar/core');
+  core.configureApi({ getBaseUrl: () => '', getToken: () => null, onUnauthorized: () => {}, origin: null, createEventSource: vi.fn() });
+  let appStateListener: ((state: string) => void) | undefined;
+  estado.appState.mockImplementation((_event: string, fn: (state: string) => void) => { appStateListener = fn; });
+  const fresh = await import('./diag');
+  const accepted = { consent: true, consent_scope: 3, enabled: true, disabled_by: null, snapshot_period: 'c'.repeat(32) };
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (String(url).endsWith('/api/telemetry')) {
+      return new Response(JSON.stringify(init?.method === 'POST' ? { snapshot_period: accepted.snapshot_period } : accepted));
+    }
+    return new Response(JSON.stringify({ gravadas: JSON.parse(init!.body as string).eventos.length }));
+  });
+
+  // Segura envios antes de iniciar: tanto /api/telemetry quanto /api/diag ficam retidos pela janela de graça.
+  fresh.holdDiagUploads();
+  expect(fresh.isDiagUploadHeld()).toBe(true);
+  fresh.iniciarDiag(() => ({ values: { theme: 'dark' }, device: 'dev-1' }));
+  core.registrarDiag({ evento: 'chat.opened' });
+  estado.changed?.();
+  await vi.advanceTimersByTimeAsync(DIAG_HOLD_GRACE_MS - 1);
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fresh.isDiagUploadHeld()).toBe(false);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/telemetry'))).toBe(true);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/diag'))).toBe(true);
+
+  fetchMock.mockClear();
+  // inactive -> active (Central de Controle / Face ID) não dispara uploads nem segura rede.
+  appStateListener?.('inactive');
+  appStateListener?.('active');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(fresh.isDiagUploadHeld()).toBe(false);
+  expect(fetchMock).not.toHaveBeenCalled();
+
+  // Retorno real de background -> active ativa a janela de graça antes de enviar o diário.
+  appStateListener?.('background');
+  await vi.advanceTimersByTimeAsync(0);
+  fetchMock.mockClear();
+  appStateListener?.('active');
+  expect(fresh.isDiagUploadHeld()).toBe(true);
+  await vi.advanceTimersByTimeAsync(DIAG_HOLD_GRACE_MS - 1);
+  expect(fetchMock).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/diag'))).toBe(true);
+  fresh._resetDiagHoldForTests();
+  void holdDiagUploads;
+  void isDiagUploadHeld;
 });

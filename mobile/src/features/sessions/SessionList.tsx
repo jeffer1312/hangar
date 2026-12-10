@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ActionSheetIOS, Alert, LayoutAnimation, Platform, Pressable, RefreshControl, SectionList, Text, TextInput, View, ActivityIndicator } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -34,6 +34,7 @@ import { useSessions } from '../../stores/sessions';
 import { useAparencia } from '../../stores/aparencia';
 import { beginVisualRename } from '../visual/entries';
 import { HangarMark } from '../../ui/HangarMark';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
 import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
@@ -89,6 +90,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // O tour aponta as peças da lista da tela inicial; a da gaveta pode estar montada fora da vista.
   const searchAnchor = useTourAnchor(home ? 'list-search' : null);
   const { theme } = useUnistyles();
+  const paused = useContext(WorkingMarkPaused);
   const router = useRouter();
   const savedTodos = useServers((s) => s.servers);
   const ready = useServers((s) => s.ready);
@@ -699,7 +701,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // `noTopo`: com a busca aberta o teclado cobre a metade de baixo, e o aviso centrado sumia atrás dele.
   const vazio = (titulo: string | null, texto: string | null, noTopo = false, girando = false) => (
     <View style={[styles.empty, noTopo && styles.emptyTopo]}>
-      {girando ? <ActivityIndicator /> : null}
+      {girando ? <ActivityIndicator animating={!paused} /> : null}
       {titulo ? <Text style={styles.emptyTitle}>{titulo}</Text> : null}
       {texto ? <Text style={styles.emptyTxt}>{texto}</Text> : null}
     </View>

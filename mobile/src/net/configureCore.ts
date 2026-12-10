@@ -1,4 +1,4 @@
-import { baseOf, configureApi, configureLocale, definirArmazem } from '@hangar/core';
+import { baseOf, configureApi, configureLocale, decidirRota, definirArmazem, estaDesligado, isServerParked, respondeuRecentemente, retryAfterMs, rotaDecidida } from '@hangar/core';
 import Constants from 'expo-constants';
 import { getLocales } from 'expo-localization';
 import { Dimensions } from 'react-native';
@@ -85,4 +85,28 @@ export function configureCore() {
       device: updateDeviceId(),
     };
   });
+  prewarmServerRoutes();
+}
+
+/**
+ * Antecipa a decisão de rota dos servidores habilitados logo após o cofre carregar,
+ * em paralelo à montagem inicial da árvore React (chamadas simultâneas dividem a mesma promessa).
+ */
+export function prewarmServerRoutes(): void {
+  const state = useServers.getState();
+  const ready = state.ready ? Promise.resolve() : state.load();
+  void ready.then(() => {
+    const { servers, activeId } = useServers.getState();
+    const active = servers.find((s) => s.id === activeId);
+    const ordered = active ? [active, ...servers.filter((s) => s.id !== active.id)] : servers;
+    for (const server of ordered) {
+      if (server.disabled || server.inviteEnded || isServerParked(server.id) || estaDesligado(server.id) || rotaDecidida(server.id)) {
+        continue;
+      }
+      if (server.id !== activeId && retryAfterMs(server.id) > 0 && !respondeuRecentemente(server.id)) {
+        continue;
+      }
+      void decidirRota(server);
+    }
+  }).catch(() => {});
 }

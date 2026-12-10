@@ -1,4 +1,4 @@
-import { Fragment, useContext, useEffect, type ReactNode } from 'react';
+import { Fragment, useContext, useEffect, useState, type ReactNode } from 'react';
 import { Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -7,7 +7,6 @@ import {
   type AggSession, type RowLook, type RowPiece, type RowSlot, type RowViewLayout,
 } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
-import { useNow } from '../../ui/useNow';
 import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import { withAlpha } from '../config/colors';
 import type { RowFlash } from '../../stores/rowLayout';
@@ -76,11 +75,43 @@ export function stateSince(key: string, state: string | null): number | null {
   return at;
 }
 
-function Elapsed({ at, color, prefix, style }: { at: number; color: string; prefix?: string; style: StyleProp<TextStyle> }) {
-  // Tela coberta (a lista por baixo da conversa) para o relógio, como as outras marcas.
+const SECOND_MS = 1_000;
+const MINUTE_MS = 60_000;
+
+/**
+ * Calcula a espera até a próxima mudança visível de `formatElapsed`: 1 s abaixo de 1 min e
+ * 1 min a partir de 1 min (acima de 1 h o formato continua exibindo minutos como `1 h 30 min`).
+ */
+export function nextElapsedTickMs(elapsedMs: number): number {
+  if (!Number.isFinite(elapsedMs)) return MINUTE_MS;
+  if (elapsedMs < 0) return Math.min(MINUTE_MS, Math.max(1, Math.ceil(-elapsedMs)));
+  const step = elapsedMs < MINUTE_MS ? SECOND_MS : MINUTE_MS;
+  const remainder = elapsedMs % step;
+  return remainder === 0 ? step : step - remainder;
+}
+
+function elapsedText(at: number, now: number): string {
+  return formatElapsed((now - at) / 1000);
+}
+
+export function Elapsed({ at, color, prefix, style }: { at: number; color: string; prefix?: string; style: StyleProp<TextStyle> }) {
+  // Tela coberta (a lista por baixo da conversa ou aba oculta) para o relógio, como as outras marcas.
   const paused = useContext(WorkingMarkPaused);
-  const now = useNow(!paused);
-  return <Text style={[style, { color }]} numberOfLines={1}>{prefix}{formatElapsed((now - at) / 1000)}</Text>;
+  const [shown, setShown] = useState(() => ({ at, text: elapsedText(at, Date.now()) }));
+  useEffect(() => {
+    if (paused) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const sync = () => {
+      const now = Date.now();
+      const text = elapsedText(at, now);
+      setShown((prev) => (prev.at === at && prev.text === text ? prev : { at, text }));
+      timer = setTimeout(sync, nextElapsedTickMs(now - at));
+    };
+    sync();
+    return () => { if (timer !== undefined) clearTimeout(timer); };
+  }, [at, paused]);
+  const text = shown.at === at ? shown.text : elapsedText(at, Date.now());
+  return <Text style={[style, { color }]} numberOfLines={1}>{prefix}{text}</Text>;
 }
 
 type Theme = ReturnType<typeof useUnistyles>['theme'];

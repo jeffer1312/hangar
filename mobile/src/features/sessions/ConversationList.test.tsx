@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
     { serverId: 'casa', name: 'sem-terminal', state: 'idle', last_activity: 9, headless: true },
     { serverId: 'casa', name: 'com-terminal', state: 'idle', last_activity: 8, headless: false },
   ],
+  appStateListener: undefined as ((s: string) => void) | undefined,
+  loadArchive: vi.fn(async () => []),
 }));
 vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, set: () => {} } }));
 vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: new Map() }) }));
@@ -19,6 +21,13 @@ vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
   // O mock comum não exporta o RefreshControl; com vi.mock por cima o vitest exige cada nome usado.
   return { ...native, RefreshControl: () => null,
+    AppState: {
+      currentState: 'active',
+      addEventListener: (_event: string, fn: (s: string) => void) => {
+        state.appStateListener = fn;
+        return { remove: () => { if (state.appStateListener === fn) state.appStateListener = undefined; } };
+      },
+    },
     View: ({ testID, ...props }: import('react-native').ViewProps) => createElement(native.View, { ...props, ...{ 'data-testid': testID } }) };
 });
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -32,7 +41,7 @@ vi.mock('../../stores/servers', () => ({
 }));
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
-  getArchiveRecentForServer: async () => [],
+  getArchiveRecentForServer: state.loadArchive,
 }));
 
 import { ConversationList } from './ConversationList';
@@ -85,5 +94,30 @@ it('modo Conversas: a etiqueta do grupo aparece sempre e a cor só com Cor por g
     act(() => root.unmount());
     state.rows = previous;
     useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, false])) as never });
+  }
+});
+
+it('ignora inactive -> active e só recarrega o arquivo após retorno real de background', async () => {
+  state.loadArchive.mockClear();
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(ConversationList, { header: createElement('div'), onClose: () => {} })));
+    expect(state.loadArchive).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      state.appStateListener?.('inactive');
+      state.appStateListener?.('active');
+    });
+    expect(state.loadArchive).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      state.appStateListener?.('background');
+      state.appStateListener?.('inactive');
+      state.appStateListener?.('active');
+    });
+    expect(state.loadArchive).toHaveBeenCalledTimes(2);
+  } finally {
+    act(() => root.unmount());
   }
 });

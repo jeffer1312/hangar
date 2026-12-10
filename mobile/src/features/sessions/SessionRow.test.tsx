@@ -445,11 +445,36 @@ describe('SessionRow', () => {
     }
   });
 
-  it('orquestrador sem pasta: selo próprio e sem menu de toque longo', async () => {
+  it('orquestrador sem pasta: selo próprio e sem ações de menu no toque longo', async () => {
     const { container, root } = await render({ ...base, name: 'g1-orq', provider: 'orq', pair_gid: 'g1', orq_arbiter: 'arb' });
     expect(container.textContent).toContain('orq_row_badge');
-    expect(container.querySelector('[data-menu]')).toBeNull();
+    expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('');
+    expect(container.querySelectorAll('[data-action]')).toHaveLength(0);
     act(() => root.unmount());
+  });
+
+  it('mantém o wrapper raiz estável quando o menu passa de 0 para >0 ações sem recriar a subárvore', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const orqNoCwd: AggSession = { ...base, name: 'g1-orq', provider: 'orq', pair_gid: 'g1', orq_arbiter: 'arb' };
+    const orqWithCwd: AggSession = { ...orqNoCwd, cwd: '/repo' };
+    try {
+      await act(async () => root.render(createElement(SessionRow, {
+        session: orqNoCwd, mostrarServidor: true, onPress: vi.fn(), onGit: vi.fn(), onRenomear: vi.fn(), onExcluir: vi.fn(),
+      })));
+      const buttonBefore = container.querySelector('button');
+      expect(buttonBefore).not.toBeNull();
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('');
+
+      await act(async () => root.render(createElement(SessionRow, {
+        session: orqWithCwd, mostrarServidor: true, onPress: vi.fn(), onGit: vi.fn(), onRenomear: vi.fn(), onExcluir: vi.fn(),
+      })));
+      const buttonAfter = container.querySelector('button');
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('git');
+      expect(buttonAfter).toBe(buttonBefore);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 
   it('orquestrador com cwd: menu só com Git', async () => {

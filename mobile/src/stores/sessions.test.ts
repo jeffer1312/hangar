@@ -13,7 +13,7 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 import { useServers } from './servers';
-import { useSessions, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery } from './sessions';
+import { useSessions, WARM_RESUME_COALESCE_MS, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery } from './sessions';
 import { BOOT_SNAPSHOT_KEY, saveBootSnapshot } from './bootSnapshot';
 import { workReviewSummaries } from '../features/workReview/summaries';
 
@@ -2078,6 +2078,95 @@ describe('warm resume especulativo e snapshot de boot', () => {
     const rel = useSessions.getState().retain();
     await settle();
     expect(useSessions.getState().byServer[0].error).toBe(m.sessao_erro_servidor());
+    rel();
+  });
+
+  test('warm resume com >1 servidor coalesciona recompute e solta assim que todos respondem', async () => {
+    vi.useFakeTimers();
+    const s1 = { id: 'srv1', label: 'srv1', baseUrl: 'http://localhost:8765', token: 'tok1' };
+    const s2 = { id: 'srv2', label: 'srv2', baseUrl: 'http://localhost:8766', token: 'tok2' };
+    useServers.setState({ servers: [s1, s2], activeId: s1.id, ready: true });
+
+    const rel = useSessions.getState().retain();
+    await settle();
+
+    useSessions.getState().setForeground(false);
+    const d1 = deferred<Response>();
+    const d2 = deferred<Response>();
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes(':8765/api/sessions')) return d1.promise;
+      if (url.includes(':8766/api/sessions')) return d2.promise;
+      return Promise.resolve(response([]));
+    });
+
+    const notifications: string[][] = [];
+    const unsub = useSessions.subscribe((state) => {
+      notifications.push(state.rows.map((r) => `${r.serverId}:${r.name}`));
+    });
+
+    useSessions.getState().setForeground(true);
+    // Descarta a publicação inicial síncrona do connect().
+    notifications.length = 0;
+
+    // Primeiro servidor responde: fica coalescido aguardando o segundo.
+    d1.resolve(response([{ name: 's1-fresh', state: 'working' }]));
+    await settle();
+    expect(notifications).toHaveLength(0);
+
+    // Segundo servidor responde dentro da janela: libera imediatamente em uma única publicação com ambos.
+    d2.resolve(response([{ name: 's2-fresh', state: 'idle' }]));
+    await settle();
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toEqual(['srv1:s1-fresh', 'srv2:s2-fresh']);
+
+    unsub();
+    rel();
+  });
+
+  test('warm resume com >1 servidor libera ao vencer a janela quando um servidor atrasa', async () => {
+    vi.useFakeTimers();
+    const s1 = { id: 'srv1', label: 'srv1', baseUrl: 'http://localhost:8765', token: 'tok1' };
+    const s2 = { id: 'srv2', label: 'srv2', baseUrl: 'http://localhost:8766', token: 'tok2' };
+    useServers.setState({ servers: [s1, s2], activeId: s1.id, ready: true });
+
+    const rel = useSessions.getState().retain();
+    await settle();
+
+    useSessions.getState().setForeground(false);
+    const d1 = deferred<Response>();
+    const d2 = deferred<Response>();
+    fetchMock.mockImplementation((url: string) => {
+      if (url.includes(':8765/api/sessions')) return d1.promise;
+      if (url.includes(':8766/api/sessions')) return d2.promise;
+      return Promise.resolve(response([]));
+    });
+
+    const notifications: string[][] = [];
+    const unsub = useSessions.subscribe((state) => {
+      notifications.push(state.rows.map((r) => `${r.serverId}:${r.name}`));
+    });
+
+    useSessions.getState().setForeground(true);
+    notifications.length = 0;
+
+    d1.resolve(response([{ name: 's1-fast', state: 'working' }]));
+    await settle();
+    expect(notifications).toHaveLength(0);
+
+    vi.advanceTimersByTime(WARM_RESUME_COALESCE_MS - 1);
+    expect(notifications).toHaveLength(0);
+
+    vi.advanceTimersByTime(1);
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toContain('srv1:s1-fast');
+
+    // Quando o servidor lento responde depois da janela, atualiza imediatamente.
+    d2.resolve(response([{ name: 's2-slow', state: 'idle' }]));
+    await settle();
+    expect(notifications).toHaveLength(2);
+    expect(notifications[1]).toEqual(['srv1:s1-fast', 'srv2:s2-slow']);
+
+    unsub();
     rel();
   });
 });

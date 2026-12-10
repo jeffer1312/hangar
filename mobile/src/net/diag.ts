@@ -6,6 +6,8 @@ import { baseOf, configureDiag, criarTransporteDiag, getTelemetry, isOwnMachine,
 import { useServers } from '../stores/servers';
 import { fatalTelemetryEvent, replayFatalError } from './fatalErrors';
 import { setTelemetrySavedListener } from './telemetrySaved';
+import { holdDiagUploads, isDiagUploadHeld, releaseDiagHold, setDiagHoldFlushListener } from './diagHold';
+import { createForegroundReturnTracker } from './foregroundTracker';
 
 let iniciado = false;
 // O tempo na tela sai neste compasso; o servidor recusa mais que isso num evento.
@@ -16,6 +18,7 @@ type SettingsSnapshot = Pick<EventoDiag, 'values' | 'device'> & {
   cliente: 'ios' | 'android'; ts: string; snapshot_period: string;
 };
 export { onTelemetrySaved } from './telemetrySaved';
+export { DIAG_HOLD_GRACE_MS, holdDiagUploads, isDiagUploadHeld, _resetDiagHoldForTests } from './diagHold';
 
 export function withMachineRequestDiagnostics(fetcher: typeof fetch): typeof fetch {
   return async (input, init) => {
@@ -61,7 +64,14 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
   const build = { versao: Constants.expoConfig?.version, runtime: runtimeVersion ?? undefined };
   let seq = 0;
   const destinos = new Set<string>();
+  let pendingSend = false;
+  let pendingSettings = false;
+  let pendingReplay = false;
   const transporte = criarTransporteDiag((destino) => {
+    if (isDiagUploadHeld()) {
+      pendingSend = true;
+      return null;
+    }
     const server = useServers.getState().servers.find((s) => destination(s) === destino && isOwnMachine(s));
     if (!server || isServerParked(server.id)) return null;
     const baseUrl = trimBase(baseOf(server));
@@ -119,7 +129,21 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
       return !!ack && typeof ack === 'object' && 'gravadas' in ack && ack.gravadas === eventos.length;
     }).catch(() => { console.warn('fatal_error_diary_replay_failed'); });
   };
-  replay();
+  const sendDiag = () => {
+    if (isDiagUploadHeld()) {
+      pendingSend = true;
+      return;
+    }
+    void transporte.enviar();
+  };
+  const maybeReplay = () => {
+    if (isDiagUploadHeld()) {
+      pendingReplay = true;
+      return;
+    }
+    replay();
+  };
+  maybeReplay();
   // Só ao servidor ativo (o `registrar` sem destino); fora da tela não conta.
   let visibleSince: number | null = (AppState.currentState ?? 'active') === 'active' ? Date.now() : null;
   // Só minutos inteiros saem: o servidor arredonda cada evento, e idas curtas ao fundo somariam zero.
@@ -186,6 +210,27 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
       if (inFlight.get(key) === flight) inFlight.delete(key);
     }
   };
+  const maybeSettingsSnapshot = (saved?: TelemetrySetting) => {
+    if (!saved && isDiagUploadHeld()) {
+      pendingSettings = true;
+      return;
+    }
+    void settingsSnapshot(saved);
+  };
+  setDiagHoldFlushListener(() => {
+    if (pendingSettings) {
+      pendingSettings = false;
+      void settingsSnapshot();
+    }
+    if (pendingSend) {
+      pendingSend = false;
+      void transporte.enviar();
+    }
+    if (pendingReplay) {
+      pendingReplay = false;
+      replay();
+    }
+  });
   setTelemetrySavedListener((server, state) => {
     // Aceite novo em qualquer máquina vale a releitura dela; o envio imediato fica só para a ativa.
     settingsDay.delete(destination(server));
@@ -197,18 +242,31 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
   const checkActiveRoute = () => {
     const s = snapshotTarget();
     const route = s ? JSON.stringify([s.id, destination(s), baseOf(s), s.token]) : '';
-    if (route !== lastRoute) { lastRoute = route; settingsSnapshot(); }
+    if (route !== lastRoute) { lastRoute = route; maybeSettingsSnapshot(); }
   };
   checkActiveRoute();
-  setInterval(() => { visibleTime(); settingsSnapshot(); void transporte.enviar(); }, VISIBLE_EVERY_MS);
-  useServers.subscribe(() => { checkActiveRoute(); void transporte.enviar(); replay(); });
-  subscribeRoutes(() => { checkActiveRoute(); void transporte.enviar(); });
+  setInterval(() => { visibleTime(); maybeSettingsSnapshot(); sendDiag(); }, VISIBLE_EVERY_MS);
+  useServers.subscribe(() => { checkActiveRoute(); sendDiag(); maybeReplay(); });
+  subscribeRoutes(() => { checkActiveRoute(); sendDiag(); });
+  const foregroundTracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
   AppState.addEventListener('change', (estado) => {
+    const { returnedFromBackground, enteredBackground } = foregroundTracker.onChange(estado);
     if (estado === 'active') { if (visibleSince === null) visibleSince = Date.now(); }
     else { visibleTime(); visibleSince = null; }
     registrar({ evento: estado === 'active' ? 'app.visivel' : 'app.oculto' });
-    if (estado === 'active') void settingsSnapshot();
-    void transporte.enviar();
-    if (estado === 'active') replay();
+    if (returnedFromBackground) {
+      // Volta real do segundo plano: segura telemetria/diário enquanto lista e chat reconectam.
+      holdDiagUploads();
+      maybeSettingsSnapshot();
+      sendDiag();
+      maybeReplay();
+      return;
+    }
+    if (enteredBackground) {
+      // Ao ir para segundo plano, libera qualquer espera e tenta descarregar o diário antes da suspensão.
+      releaseDiagHold();
+      pendingSend = false;
+      void transporte.enviar();
+    }
   });
 }
