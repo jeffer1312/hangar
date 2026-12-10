@@ -1550,15 +1550,17 @@ for line in sys.stdin:
         until_ready(&registry,&key).await;
         let recorded = sidecar(dir.path())["cano"].clone();
         let pid = recorded["pid"].as_u64().expect("o cano novo vai para o arquivo da sessão") as u32;
+        let cano_key = hangar_server::runtime::codex_pool::cano_liveness_key(&recorded,&key).to_owned();
         assert_eq!(recorded["versao"],2);
-        assert!(matches!(process::liveness(pid,&key),process::Liveness::Ours));
-        // O processo nasceu com o ambiente calculado aqui: chave e dono do cano.
+        assert!(hangar_server::runtime::codex_pool::is_shared_cano(&recorded));
+        assert!(matches!(process::liveness(pid,&cano_key),process::Liveness::Ours));
+        // O processo nasceu com o ambiente calculado aqui: chave do pool e dono do cano.
         let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap();
-        assert!(environ.split(|b|*b == 0).any(|var|var == format!("HANGAR_CANO_KEY={key}").as_bytes()));
+        assert!(environ.split(|b|*b == 0).any(|var|var == format!("HANGAR_CANO_KEY={cano_key}").as_bytes()));
         assert!(environ.split(|b|*b == 0).any(|var|var == format!("HANGAR_CANO_OWNER={owner}").as_bytes()));
         registry.close(&key,1).await.unwrap();
         let cano:process::Cano = serde_json::from_value(recorded).unwrap();
-        process::kill(&cano,&key,dir.path()).await.unwrap();
+        process::kill(&cano,&cano_key,dir.path()).await.unwrap();
     }
 
     #[tokio::test]
@@ -1701,12 +1703,21 @@ for line in sys.stdin:
 
     fn control(id:&str,kind:OperationKind,payload:Value) -> RuntimeCommand { RuntimeCommand { operation_id:id.into(),kind,payload } }
 
+    fn cano_key_of(dir:&std::path::Path,key:&str) -> String {
+        hangar_server::runtime::codex_pool::cano_liveness_key(&sidecar(dir)["cano"],key).to_owned()
+    }
+
     async fn cleanup(registry:&RuntimeRegistry,key:&str,dir:&std::path::Path) {
+        let current_val = std::fs::read(dir.join("cx.json")).ok().and_then(|raw|serde_json::from_slice::<Value>(&raw).ok())
+            .map(|meta|meta["cano"].clone()).unwrap_or(Value::Null);
+        let live_key = hangar_server::runtime::codex_pool::cano_liveness_key(&current_val,key).to_owned();
         let _ = registry.close(key,1).await;
         // O `codex` falso simples não anota subidas: o cano dele é o do sidecar.
-        let current = std::fs::read(dir.join("cx.json")).ok().and_then(|raw|serde_json::from_slice::<Value>(&raw).ok())
-            .and_then(|meta|serde_json::from_value::<process::Cano>(meta["cano"].clone()).ok());
-        for cano in recorded(dir).into_iter().chain(current) { let _ = process::kill(&cano,key,dir).await; }
+        let current = serde_json::from_value::<process::Cano>(current_val).ok();
+        for cano in recorded(dir).into_iter().chain(current) {
+            let _ = process::kill(&cano,&live_key,dir).await;
+            if live_key != key { let _ = process::kill(&cano,key,dir).await; }
+        }
     }
 
     #[tokio::test]
@@ -1750,14 +1761,17 @@ for line in sys.stdin:
         write_sidecar(dir.path(),&key,json!({}));
         let (fake,_upstream) = crate::fake::spawn_fake().await;
         let registry = Arc::new(RuntimeRegistry::new("instance".into()).with_respawn_base(base)
-            .with_codex_environment(codex_env(dir.path())).with_diagnostics(fake.diagnostics()));
+            .with_codex_environment(codex_env(dir.path()))
+            .with_codex_pool_idle_ttl(std::time::Duration::from_millis(80))
+            .with_diagnostics(fake.diagnostics()));
         registry.open_with_launch(target(dir.path(),&key,no_cano()),dir.path().into()).await.unwrap();
         until_ready(&registry,&key).await;
+        let cano_key = cano_key_of(dir.path(),&key);
         let rx = registry.live("cx");
         hangar_server::runtime::codex_sidecar::locked(dir.path(),"cx",|path|std::fs::remove_file(path)).unwrap();
         std::fs::write(dir.path().join("die"),"").unwrap();
         let first = recorded(dir.path())[0].pid;
-        until("o processo caiu",||!matches!(process::liveness(first,&key),process::Liveness::Ours)).await;
+        until("o processo caiu",||!matches!(process::liveness(first,&cano_key),process::Liveness::Ours)).await;
         // O filho já consumiu `die` atomicamente ao sair; remove por segurança se o teste anterior deixou algo.
         let _ = std::fs::remove_file(dir.path().join("die"));
         let gone = |fake:&crate::fake::Fake|fake.diag().iter().filter(|line|line["codigo"] == "codex_sidecar_gone").count();
@@ -1767,7 +1781,7 @@ for line in sys.stdin:
             let codes: Vec<_> = fake.diag().iter().map(|line| line["codigo"].clone()).collect();
             let canos = recorded(dir.path());
             let pids: Vec<_> = canos.iter().map(|c|c.pid).collect();
-            for cano in &canos { let _ = process::kill(cano,&key,dir.path()).await; }
+            for cano in &canos { let _ = process::kill(cano,&cano_key,dir.path()).await; }
             panic!("a parada vai ao diário; diário {codes:?}; subidas {:?}; canos {pids:?}",starts(dir.path()));
         }
         let handle = registry.handle(&key,1).await.unwrap();
@@ -1781,12 +1795,12 @@ for line in sys.stdin:
         assert!(starts(dir.path()).len() <= 2,"uma subida só depois da queda: {:?}",starts(dir.path()));
         assert_eq!(gone(&fake),1);
         for cano in recorded(dir.path()).iter().skip(1) {
-            assert!(!matches!(process::liveness(cano.pid,&key),process::Liveness::Ours),"o processo sem dono foi encerrado");
+            until("o processo sem dono foi encerrado",||!matches!(process::liveness(cano.pid,&cano_key),process::Liveness::Ours)).await;
         }
         assert!(handle.snapshot().await.is_err(),"o ator parou");
         let last = rx.borrow().clone().expect("o canal guarda o estado da parada");
         assert_eq!(last.public_state["problema"],"headless_caiu","o canal mostra a parada, não a subida: {}",last.public_state);
-        for cano in recorded(dir.path()) { let _ = process::kill(&cano,&key,dir.path()).await; }
+        for cano in recorded(dir.path()) { let _ = process::kill(&cano,&cano_key,dir.path()).await; }
     }
 
     /// Recusa da gravação com o arquivo ainda lá (ilegível no instante da releitura): não é sessão fechada,
@@ -1804,10 +1818,11 @@ for line in sys.stdin:
             .with_codex_environment(codex_env(dir.path())).with_diagnostics(fake.diagnostics()));
         registry.open_with_launch(target(dir.path(),&key,no_cano()),dir.path().into()).await.unwrap();
         until_ready(&registry,&key).await;
+        let cano_key = cano_key_of(dir.path(),&key);
         hangar_server::runtime::codex_sidecar::locked(dir.path(),"cx",|path|std::fs::write(path,"{")).unwrap();
         std::fs::write(dir.path().join("die"),"").unwrap();
         let first = recorded(dir.path())[0].pid;
-        until("o processo caiu",||!matches!(process::liveness(first,&key),process::Liveness::Ours)).await;
+        until("o processo caiu",||!matches!(process::liveness(first,&cano_key),process::Liveness::Ours)).await;
         // O filho já consome `die` atomicamente ao sair; remove por segurança se sobrou de estado parcial.
         let _ = std::fs::remove_file(dir.path().join("die"));
         // A recusa marca o problema; a subida recusada pode morrer antes de o `codex` falso anotar a partida.
@@ -1911,19 +1926,18 @@ for line in sys.stdin:
         let key = unique_key();
         let registry = lifecycle_session(dir.path(),&key,"Full Access",std::time::Duration::from_secs(5)).await;
         let old = recorded(dir.path())[0].clone();
+        let cano_key = cano_key_of(dir.path(),&key);
         let handle = registry.handle(&key,1).await.unwrap();
         let reply = handle.command(control("restart-1",OperationKind::Restart,json!({}))).await.unwrap();
         assert!(reply.disposition == Disposition::Accepted,"reiniciar responde aceito");
-        assert!(matches!(process::liveness(old.pid,&key),process::Liveness::Dead),"o processo antigo morreu");
-        // Quem anota a subida é o `codex` falso, filho do cano novo: sob carga ele escreve depois do aceito.
-        until("o codex do cano novo anotou a subida",||recorded(dir.path()).len() >= 2).await;
-        let canos = recorded(dir.path());
-        assert_eq!(canos.len(),2);
-        assert!(matches!(process::liveness(canos[1].pid,&key),process::Liveness::Ours));
+        // No pool compartilhado o processo da conta segue vivo; a sessão descarrega e retoma a própria thread.
+        assert!(matches!(process::liveness(old.pid,&cano_key),process::Liveness::Ours),"o pool compartilhado permanece vivo");
         until_ready(&registry,&key).await;
-        let resumed:Vec<Value> = calls(dir.path()).into_iter().filter(|call|call["method"] == "thread/resume").collect();
+        let log = calls(dir.path());
+        assert!(log.iter().any(|call|call["method"] == "thread/unsubscribe" && call["params"]["threadId"] == "thread-new"),"a thread antiga foi descarregada: {log:?}");
+        let resumed:Vec<Value> = log.into_iter().filter(|call|call["method"] == "thread/resume").collect();
         assert_eq!(resumed.last().unwrap()["params"]["threadId"],"thread-new","a conversa continua na mesma thread");
-        assert_eq!(starts(dir.path()).len(),2,"um processo novo, nunca dois");
+        assert_eq!(starts(dir.path()).len(),1,"reaproveita o mesmo processo do pool");
         cleanup(&registry,&key,dir.path()).await;
     }
 
@@ -1948,6 +1962,7 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
         let registry = lifecycle_session(dir.path(),&key,"Full Access",std::time::Duration::from_secs(5)).await;
+        let cano_key = cano_key_of(dir.path(),&key);
         let handle = registry.handle(&key,1).await.unwrap();
         let input = handle.command(RuntimeCommand { operation_id:"in-1".into(),kind:OperationKind::Input,payload:json!({"text":"oi"}) }).await.unwrap();
         assert!(input.disposition == Disposition::Accepted);
@@ -1956,7 +1971,7 @@ for line in sys.stdin:
         let busy = handle.command(control("perm-busy",OperationKind::SetPermissionMode,json!({"mode":"Ask for approval"}))).await;
         assert_eq!(busy.err().unwrap().code,"erro_permissao_ocupada");
         assert_eq!(starts(dir.path()).len(),1,"ocupada: nada morre, nada sobe");
-        assert!(matches!(process::liveness(recorded(dir.path())[0].pid,&key),process::Liveness::Ours));
+        assert!(matches!(process::liveness(recorded(dir.path())[0].pid,&cano_key),process::Liveness::Ours));
         handle.command(control("stop-1",OperationKind::Interrupt,json!({}))).await.unwrap();
         until_idle(&handle).await;
         let reply = handle.command(control("perm-idle",OperationKind::SetPermissionMode,json!({"mode":"Ask for approval"}))).await.unwrap();
@@ -1965,7 +1980,7 @@ for line in sys.stdin:
         let update = calls(dir.path()).into_iter().rfind(|call|call["method"] == "thread/settings/update").expect("troca na conversa");
         assert_eq!(update["params"],json!({"threadId":"thread-new","approvalPolicy":"on-request","sandboxPolicy":{"type":"readOnly"}}));
         assert_eq!(starts(dir.path()).len(),1,"nenhum processo novo");
-        assert!(matches!(process::liveness(recorded(dir.path())[0].pid,&key),process::Liveness::Ours));
+        assert!(matches!(process::liveness(recorded(dir.path())[0].pid,&cano_key),process::Liveness::Ours));
         // Gravado no arquivo da sessão: uma subida futura já nasce no sandbox novo.
         until("modo gravado no arquivo da sessão",||sidecar(dir.path())["permission_mode"] == "Ask for approval").await;
         // A lista de modos (`GET /codex-permissions`) lê a vista publicada: ela mostra o modo novo.
@@ -2006,13 +2021,14 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
         let registry = lifecycle_session(dir.path(),&key,"Full Access",std::time::Duration::from_millis(300)).await;
+        let cano_key = cano_key_of(dir.path(),&key);
         let handle = registry.handle(&key,1).await.unwrap();
         handle.command(RuntimeCommand { operation_id:"in-1".into(),kind:OperationKind::Input,payload:json!({"text":"oi"}) }).await.unwrap();
         until("turno aberto",||calls(dir.path()).iter().any(|call|call["method"] == "turn/start")).await;
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         std::fs::write(dir.path().join("cut"),"").unwrap();
         // O app-server morre no meio do turno.
-        process::kill(&recorded(dir.path())[0],&key,dir.path()).await.unwrap();
+        process::kill(&recorded(dir.path())[0],&cano_key,dir.path()).await.unwrap();
         until("religou sozinho",||recorded(dir.path()).len() >= 2).await;
         until_ready(&registry,&key).await;
         tokio::time::timeout(std::time::Duration::from_secs(20),async {
@@ -2051,8 +2067,9 @@ for line in sys.stdin:
         assert!(view["ready"] == false && view["public_state"]["problema"].is_null(),"socket fora com o cano vivo não é queda: {view}");
         assert_eq!(starts(dir.path()).len(),1);
         // O cano morre durante a espera: queda de sempre, com o teto de 3 subidas.
+        let cano_key = cano_key_of(dir.path(),&key);
         std::fs::write(dir.path().join("crash"),"").unwrap();
-        process::kill(&recorded(dir.path())[0],&key,dir.path()).await.unwrap();
+        process::kill(&recorded(dir.path())[0],&cano_key,dir.path()).await.unwrap();
         drop(thief);
         tokio::time::timeout(std::time::Duration::from_secs(20), async {
             while handle_view(&registry,&key).await["public_state"]["problema"] != "codex_headless_nao_subiu" {
@@ -2083,6 +2100,7 @@ for line in sys.stdin:
         until_ready(&registry,&key).await;
         let first = recorded(dir.path())[0].clone();
         let cano = sidecar(dir.path())["cano"].clone();
+        let cano_key = hangar_server::runtime::codex_pool::cano_liveness_key(&cano,&key).to_owned();
         let escuta = cano["escuta"].as_str().unwrap().to_owned();
         let _thief = cano::connect(&CanoBinding { pid:first.pid,escuta:escuta.clone(),token:cano["token"].as_str().unwrap().into(),versao:2 }).await.unwrap();
         let handle = registry.handle(&key,1).await.unwrap();
@@ -2094,7 +2112,7 @@ for line in sys.stdin:
         until_view(&handle,"o aviso de entrega parada aparece",|view|view["public_state"]["problema"] == "headless_delivery_stalled").await;
         let restarted = handle.command(control("reabrir",OperationKind::Restart,json!({}))).await.unwrap();
         assert_eq!(restarted.disposition,Disposition::Accepted,"{restarted:?}");
-        assert!(process::liveness(first.pid,&key) != process::Liveness::Ours,"o cano surdo saiu");
+        assert!(process::liveness(first.pid,&cano_key) != process::Liveness::Ours,"o cano surdo saiu");
         let said = ||calls(dir.path()).iter().filter(|call|call["method"] == "turn/start" && call.to_string().contains("oi-preso")).count();
         until("a mensagem presa chega à vida nova",||said() > 0).await;
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -2114,9 +2132,10 @@ for line in sys.stdin:
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
         let registry = lifecycle_session(dir.path(),&key,"Full Access",std::time::Duration::from_millis(300)).await;
+        let cano_key = cano_key_of(dir.path(),&key);
         let rx = registry.live("cx");
         until("estado da sessão aberta no canal",||rx.borrow().as_ref().is_some_and(|s|s.public_state["state"] == "idle")).await;
-        process::kill(&recorded(dir.path())[0],&key,dir.path()).await.unwrap();
+        process::kill(&recorded(dir.path())[0],&cano_key,dir.path()).await.unwrap();
         until("religou sozinho",||recorded(dir.path()).len() >= 2).await;
         until_ready(&registry,&key).await;
         until("vida nova no mesmo canal",||rx.borrow().as_ref().is_some_and(|s|s.public_state["state"] == "idle" && s.error.is_none())).await;
@@ -2126,17 +2145,28 @@ for line in sys.stdin:
 
     #[tokio::test]
     async fn close_with_kill_ends_the_process() {
+        use_cano_bin();
         let dir = tempfile::tempdir().unwrap();
         let key = unique_key();
-        let registry = lifecycle_session(dir.path(),&key,"Full Access",std::time::Duration::from_secs(5)).await;
+        lifecycle_codex(dir.path());
+        write_sidecar(dir.path(),&key,json!({}));
+        let registry = Arc::new(RuntimeRegistry::new("instance".into())
+            .with_respawn_base(std::time::Duration::from_secs(5))
+            .with_codex_environment(codex_env(dir.path()))
+            .with_codex_pool_idle_ttl(std::time::Duration::from_millis(80)));
+        let mut opening = target(dir.path(),&key,no_cano());
+        opening.metadata["permission_mode"] = json!("Full Access");
+        registry.open_with_launch(opening,dir.path().into()).await.unwrap();
+        until_ready(&registry,&key).await;
         let cano = recorded(dir.path())[0].clone();
+        let cano_key = cano_key_of(dir.path(),&key);
+        let prefix = format!("cano-{}",&cano_key[..cano_key.len().min(16)]);
         let traces = ||std::fs::read_dir(dir.path()).unwrap().flatten()
-            .filter(|entry|entry.file_name().to_string_lossy().starts_with(&format!("cano-{}",&key[..16]))).count();
+            .filter(|entry|entry.file_name().to_string_lossy().starts_with(&prefix)).count();
         assert!(traces() > 0,"o cano vivo tem socket e log na pasta");
         let closed = registry.close_with_kill(&key,1).await.unwrap();
         assert_eq!(closed,json!({"closed":true,"killed":true}));
-        assert!(matches!(process::liveness(cano.pid,&key),process::Liveness::Dead));
-        assert_eq!(traces(),0,"socket e log do cano apagados");
+        until("o pool ocioso encerrou e limpou os rastros após TTL",||matches!(process::liveness(cano.pid,&cano_key),process::Liveness::Dead) && traces() == 0).await;
         assert!(registry.handle(&key,1).await.is_err(),"a sessão saiu do Rust");
     }
 }

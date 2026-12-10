@@ -1887,6 +1887,12 @@ impl RuntimeRegistry {
     /// Só testes: o `codex` falso de cada um vem do PATH deste ambiente, não do processo.
     #[doc(hidden)]
     pub fn with_codex_environment(mut self,env:crate::accounts::environment::AccountEnvironment) -> Self { self.policy = self.policy.with_codex_environment(env); self }
+    /// Só testes: prazo ocioso do pool compartilhado Codex antes de encerrar o `hangar-cano`.
+    #[doc(hidden)]
+    pub fn with_codex_pool_idle_ttl(mut self,idle_ttl:Duration) -> Self {
+        self.codex_pool = Arc::new(super::codex_pool::CodexSharedPool::with_backend(idle_ttl,Arc::new(super::codex_pool::RealPoolBackend)));
+        self
+    }
     /// Interface dos mods: sessão Claude sem terminal aberta aqui vira superfície remota e publica no `Mods`.
     pub fn with_mods(mut self,mods:crate::mods::state::Mods) -> Self { self.mods = Some(mods); self }
     /// A linha de status do ator lê a cota direto do módulo de contas.
