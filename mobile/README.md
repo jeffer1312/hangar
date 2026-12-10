@@ -88,7 +88,7 @@ OTA não renova o perfil Apple gratuito de 7 dias: a assinatura ainda precisa se
 
 ### Quando gerar um build (cota do EAS)
 
-O plano gratuito do EAS dá 30 builds por mês, no máximo 15 de iOS. Todo build que termina conta,
+O plano gratuito do EAS dá até 15 builds de iOS e 15 de Android por mês (30 no total). Todo build que termina conta,
 inclusive o que depois se mostra errado: cancele cedo o que saiu por engano.
 
 - **Sem build:** mudança só de JS/TS, tela, texto ou imagem. Os binários `preview` e `production`
