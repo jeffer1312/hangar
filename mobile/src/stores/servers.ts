@@ -1,9 +1,9 @@
 import { create } from 'zustand';
 import * as SecureStore from 'expo-secure-store';
-import { esquecerRota, mergeImportedMachines, reconcilePairEntries, registrarDiag } from '@hangar/core';
+import { esquecerRota, mergeImportedMachines, reconcilePairEntries, registrarDiag, SERVIDOR_CANDIDATO } from '@hangar/core';
 import type { ExternalPair, InviteRedeemResult, LanInfo, PairAttach, Server } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
-import { readIdentifier } from '../features/machines/api';
+import { readIdentifier, removeDevice } from '../features/machines/api';
 
 const KEY = 'cp_servers_v1';
 
@@ -43,6 +43,18 @@ function withPlainToken(server: Server, token: string): Server {
   delete next.ownerToken;
   delete next.connectOff;
   return next;
+}
+
+// Vai com o próprio token, que pode revogar a si mesmo; a senha do dono nunca segue ao endereço do Connect.
+// Falha fica no diário e não segura a entrada.
+async function revokeReplaced(old: Server): Promise<void> {
+  const target: Server = { id: SERVIDOR_CANDIDATO, label: old.label, baseUrl: old.connect?.url ?? old.baseUrl, token: old.token };
+  try { await removeDevice(target, old.deviceId!, new AbortController().signal); }
+  catch (error) {
+    const status = (error as { status?: unknown }).status;
+    registrarDiag({ evento: 'connect.aparelho_falhou', nivel: 'aviso', tela: 'servidores', operacao: 'revoke',
+      codigo: typeof status === 'number' ? String(status) : error instanceof Error ? error.name : 'erro' });
+  }
 }
 
 // Depois de voltar à senha ou de passar o foco, ainda chegam 401 de pedidos feitos com o token
@@ -304,9 +316,11 @@ export const useServers = create<ServersState>((set, get) => {
   },
   addConnected(server) {
     let saved!: Server;
+    let replaced: Server | undefined;
     change((p) => {
       const existing = p.servers.find((s) => !s.invite
         && (s.baseUrl === server.baseUrl || (!!server.lan?.id && s.lan?.id === server.lan.id)));
+      replaced = existing?.credential === 'device' && existing.deviceId && existing.deviceId !== server.deviceId ? existing : undefined;
       if (existing) {
         saved = {
           ...existing, token: server.token, credential: 'device', deviceId: server.deviceId, disabled: false,
@@ -327,6 +341,8 @@ export const useServers = create<ServersState>((set, get) => {
       };
     });
     esquecerRota(saved.id);
+    // Sem isso a credencial antiga sobraria na lista de aparelhos da máquina.
+    if (replaced) void revokeReplaced(replaced);
     return saved;
   },
   addInvite(result, activate = true) {

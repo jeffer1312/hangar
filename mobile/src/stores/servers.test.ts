@@ -1103,3 +1103,61 @@ describe('update de máquina própria', () => {
     expect(useServers.getState()).toMatchObject(expected);
   });
 });
+
+describe('entrada pela conta do Connect numa máquina que já tinha credencial de aparelho', () => {
+  const connect = { id: 'saved-machine', url: 'https://pc1.acme.hangar.dev.br' };
+  const device = { ...SAVED_SERVER, token: 'old-device-token', credential: 'device' as const, deviceId: 'dev-old', connect, ownerToken: 'owner-password' };
+  const entered = (deviceId: string) => ({
+    id: 'pc1', label: 'pc1', baseUrl: connect.url, token: `token-${deviceId}`, credential: 'device' as const, deviceId,
+    lan: { url: '', id: 'saved-machine' }, connect,
+  });
+  const revocations = () => probe.mock.calls.filter(([, , init]) => (init as RequestInit | undefined)?.method === 'DELETE');
+  const loadWith = async (server: object) => {
+    vault.set(VAULT_KEY, JSON.stringify({ servers: [server], activeId: SAVED_SERVER.id }));
+    await useServers.getState().load();
+  };
+
+  test('revoga a credencial trocada no endereço do Connect com o token dela, nunca com a senha', async () => {
+    await loadWith(device);
+    probe.mockImplementation(async () => new Response(JSON.stringify({ ok: true })));
+
+    const saved = useServers.getState().addConnected(entered('dev-new'));
+    await settle();
+
+    expect(saved).toMatchObject({ id: SAVED_SERVER.id, token: 'token-dev-new', deviceId: 'dev-new', ownerToken: 'owner-password' });
+    expect(revocations()).toHaveLength(1);
+    const [[server, path]] = revocations();
+    expect(path).toBe('/api/connect/devices/dev-old');
+    expect(server).toMatchObject({ baseUrl: connect.url, token: 'old-device-token' });
+    expect(probe.mock.calls.some(([s]) => (s as { token: string }).token === 'owner-password')).toBe(false);
+    expect(diag).not.toHaveBeenCalledWith(expect.objectContaining({ evento: 'connect.aparelho_falhou' }));
+  });
+
+  test('recusa ou queda na revogação fica no diário e não segura a entrada', async () => {
+    await loadWith(device);
+    probe.mockImplementation(async () => new Response(JSON.stringify({ detail: 'no' }), { status: 401 }));
+    expect(useServers.getState().addConnected(entered('dev-new'))).toMatchObject({ token: 'token-dev-new' });
+    await settle();
+    expect(diag).toHaveBeenCalledWith(expect.objectContaining({ evento: 'connect.aparelho_falhou', operacao: 'revoke', codigo: '401' }));
+
+    diag.mockClear();
+    probe.mockImplementation(async () => { throw new TypeError('Network request failed'); });
+    useServers.getState().addConnected(entered('dev-newer'));
+    await settle();
+    expect(diag).toHaveBeenCalledWith(expect.objectContaining({ evento: 'connect.aparelho_falhou', operacao: 'revoke', codigo: 'TypeError' }));
+    expect(useServers.getState().servers[0]).toMatchObject({ token: 'token-dev-newer', deviceId: 'dev-newer' });
+  });
+
+  test('a mesma credencial de novo, ou entrada que usava a senha, não revoga nada', async () => {
+    await loadWith({ ...device, deviceId: 'dev-new', token: 'token-dev-new' });
+    useServers.getState().addConnected(entered('dev-new'));
+    await settle();
+    expect(revocations()).toHaveLength(0);
+
+    _resetServersForTests();
+    await loadWith(SAVED_SERVER);
+    useServers.getState().addConnected(entered('dev-new'));
+    await settle();
+    expect(revocations()).toHaveLength(0);
+  });
+});
