@@ -2,7 +2,7 @@
 //! superior direito e por cima de qualquer tela; arrastável pela barra e minimizável. O aviso de ausência vence o alerta,
 //! que vence a novidade. O alerta dispensado vira uma marca no canto de baixo, que o reabre. O estado é o evento `floats`
 //! da lista de cada máquina; os botões chamam `/api/ext-floats/*` da máquina que publicou.
-use hangar_api::ext_float::{Absent, Severity, Variant};
+use hangar_api::ext_float::{Absent, Action, Severity, Variant};
 pub(crate) use hangar_api::ext_float::{Float, Kind};
 use serde::Deserialize;
 
@@ -128,6 +128,18 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Botão com `session`: abre a sessão da máquina que publicou pelo caminho do clique na linha; a janela fica.
+    fn ext_float_open_session(&mut self, key: &str, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let target = super::sidebar::Target::new(key, name);
+        if self.target_session(&target).is_none() {
+            self.ext_float_ui.error = Some(tr("search_session_gone").replace("{name}", name));
+            cx.notify();
+            return;
+        }
+        self.ext_float_ui.error = None;
+        self.open_target(&target, window, cx);
+    }
+
     /// A janela flutuante, desenhada na raiz depois de todas as telas.
     pub(super) fn render_ext_float(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let active = self.active_key();
@@ -208,14 +220,13 @@ impl Hangar {
 
     fn render_ext_float_body(&self, key: &str, float: &Float, sending: bool, cx: &mut Context<Self>) -> AnyElement {
         let buttons = float_buttons(float, |click, button| {
-            let (key, plugin, id) = (key.to_owned(), float.plugin.clone(), float.spec.id.clone());
-            let (op, body) = match click {
-                Click::Action(action) => ("action", json!({"plugin": plugin, "id": id, "action": action})),
-                Click::Dismiss => ("dismiss", json!({"plugin": plugin, "id": id})),
-            };
-            button.disabled(sending)
-                .on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), op, body.clone(), window, cx)))
-                .into_any_element()
+            let key = key.to_owned();
+            match click_route(float, click) {
+                ClickRoute::Session(name) => button
+                    .on_click(cx.listener(move |this, _, window, cx| this.ext_float_open_session(&key, &name, window, cx))),
+                ClickRoute::Call(op, body) => button.disabled(sending)
+                    .on_click(cx.listener(move |this, _, window, cx| this.ext_float_call(key.clone(), op, body.clone(), window, cx))),
+            }.into_any_element()
         });
         float_body(float, buttons)
     }
@@ -266,14 +277,30 @@ fn float_button(id: &str, label: String, variant: Variant) -> Button {
 
 /// O que o botão faz ao ser clicado.
 pub(crate) enum Click<'a> {
-    Action(&'a str),
+    Action(&'a Action),
     Dismiss,
+}
+
+/// Para onde vai o clique: a sessão que a ação nomeia abre no app; o resto volta ao cliente por `/api/ext-floats/<op>`.
+#[derive(Debug, PartialEq)]
+enum ClickRoute {
+    Session(String),
+    Call(&'static str, serde_json::Value),
+}
+
+fn click_route(float: &Float, click: Click<'_>) -> ClickRoute {
+    let (plugin, id) = (&float.plugin, &float.spec.id);
+    match click {
+        Click::Action(Action { session: Some(name), .. }) => ClickRoute::Session(name.clone()),
+        Click::Action(action) => ClickRoute::Call("action", json!({"plugin": plugin, "id": id, "action": action.id})),
+        Click::Dismiss => ClickRoute::Call("dismiss", json!({"plugin": plugin, "id": id})),
+    }
 }
 
 /// Os botões da janela, as ações e por último o que dispensa; `wire` liga cada um (o clique, ou o destaque da animação).
 pub(crate) fn float_buttons(float: &Float, mut wire: impl FnMut(Click<'_>, Button) -> AnyElement) -> Vec<AnyElement> {
     let mut buttons: Vec<AnyElement> = float.spec.actions.iter()
-        .map(|action| wire(Click::Action(&action.id), float_button(&action.id, action.label.clone(), action.variant))).collect();
+        .map(|action| wire(Click::Action(action), float_button(&action.id, action.label.clone(), action.variant))).collect();
     if let Some(label) = dismiss_label(float) {
         buttons.push(wire(Click::Dismiss, float_button("dismiss", label, Variant::Text)));
     }
@@ -447,5 +474,17 @@ mod tests {
         assert!(store(&mut boards, "a", parse(&json!({"floats": [], "absent": []}))));
         assert!(boards.is_empty());
         assert_eq!(parse(&json!({"floats": [{"id": "x"}]})), None);
+    }
+
+    #[test]
+    fn action_with_session_opens_it_and_the_others_go_to_the_client() {
+        let float = board(json!({"floats": [{"plugin": "ppc", "id": "fix", "kind": "alert", "title": "Corrigindo",
+            "actions": [{"id": "sessao", "label": "Ver sessão", "variant": "primary", "session": "pmedico-ajuda-1234"},
+                {"id": "painel", "label": "Abrir painel"}]}], "absent": []})).floats.remove(0);
+        let [session, panel] = [&float.spec.actions[0], &float.spec.actions[1]];
+        assert_eq!(click_route(&float, Click::Action(session)), ClickRoute::Session("pmedico-ajuda-1234".into()));
+        assert_eq!(click_route(&float, Click::Action(panel)),
+            ClickRoute::Call("action", json!({"plugin": "ppc", "id": "fix", "action": "painel"})));
+        assert_eq!(click_route(&float, Click::Dismiss), ClickRoute::Call("dismiss", json!({"plugin": "ppc", "id": "fix"})));
     }
 }

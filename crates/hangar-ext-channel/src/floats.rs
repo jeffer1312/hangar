@@ -522,6 +522,9 @@ fn validate_spec(spec: &FloatSpec) -> Result<(), FloatError> {
             return Err(FloatError::Invalid("actions.id inválido".into()));
         }
         required(&action.label, MAX_LABEL, "actions.label")?;
+        if action.session.as_deref().is_some_and(|name| !hangar_core::ids::valid_session_name(name)) {
+            return Err(FloatError::Invalid("actions.session inválido".into()));
+        }
         if spec.actions[..index].iter().any(|a| a.id == action.id) {
             return Err(FloatError::Invalid("actions.id repetido".into()));
         }
@@ -589,7 +592,7 @@ pub(crate) fn validate_absence(notice: &AbsenceNotice) -> Result<(), FloatError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::FloatItem;
+    use crate::protocol::{FloatAction, FloatItem};
 
     // O programa de reinício precisa ser absoluto na plataforma que roda o teste.
     const PPC: &str = if cfg!(windows) { r"C:\ppc\ppc.exe" } else { "/usr/bin/ppc" };
@@ -857,5 +860,19 @@ mod tests {
         }
         assert!(matches!(board.publish("ppc", FloatSpec { id: "extra".into(), ..alert(Vec::new()) }), Err(FloatError::Invalid(_))));
         board.publish("outro", FloatSpec { id: "extra".into(), ..alert(Vec::new()) }).unwrap();
+    }
+
+    #[tokio::test]
+    async fn action_session_must_be_a_session_name() {
+        let board = FloatBoard::default();
+        let with = |session: &str| FloatSpec {
+            actions: vec![FloatAction { id: "sessao".into(), label: "Ver sessão".into(), variant: Default::default(), session: Some(session.into()) }],
+            ..alert(Vec::new())
+        };
+        board.publish("ppc", with("pmedico-ajuda-1234")).unwrap();
+        assert_eq!(view(&board)["floats"][0]["actions"][0]["session"], "pmedico-ajuda-1234");
+        for bad in ["", "com espaço", "../fora", &"x".repeat(65)] {
+            assert!(matches!(board.publish("ppc", with(bad)), Err(FloatError::Invalid(_))), "{bad:?}");
+        }
     }
 }
