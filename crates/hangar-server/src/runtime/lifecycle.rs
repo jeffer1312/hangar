@@ -238,8 +238,8 @@ pub fn launched_agent(procs:&dyn ProcessView,root:i64,conversation:&str)->Result
     Ok(recipe.agent_identity())
 }
 
-/// Como [`launched_agent`], devolvendo já a `Recipe` capturada e o id de conversa do argv numa
-/// única varredura da árvore de processos (evita reler a tabela do SO três vezes na subida).
+/// Como [`launched_agent`], devolvendo já a `Recipe` capturada e o id de conversa do argv: uma varredura
+/// acha o agente e outra só confirma o escolhido (antes eram três leituras da tabela do SO na subida).
 pub(super) fn launched_agent_recipe(procs:&dyn ProcessView,root:i64,_conversation:&str)->Result<(super::claude_relaunch::Recipe,String),RuntimeError> {
     let children=procs.children(Duration::ZERO).map_err(|_|failure("lifecycle_process_read"))?;
     let mut pending=vec![(root,0usize)];let mut found=Vec::new();let mut seen=std::collections::HashSet::new();
