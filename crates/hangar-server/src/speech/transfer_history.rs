@@ -942,7 +942,14 @@ fn approx_event_bytes(event: &ChatEvent) -> usize {
         + event.result.as_deref().map_or(0, str::len)
         + event.tool_name.as_deref().map_or(0, str::len)
         + event.tool_use_id.as_deref().map_or(0, str::len)
-        + event.hook_error.as_deref().map_or(0, str::len);
+        + event.hook_error.as_deref().map_or(0, str::len)
+        + event.bg_agent_id.as_deref().map_or(0, str::len);
+    if let Some(handoff) = &event.handoff {
+        total += [&handoff.from_provider, &handoff.from_model, &handoff.to_provider, &handoff.to_model, &handoff.to_effort]
+            .into_iter()
+            .map(|field| field.as_deref().map_or(0, str::len))
+            .sum::<usize>();
+    }
     if let Some(input) = &event.tool_input {
         total += approx_map_bytes(input);
     }
@@ -1077,19 +1084,23 @@ fn source_events_tagged(source: &Value, id: &str, tag: &str, limit: usize) -> io
                     };
                     old_bytes = old_bytes.saturating_add(ev_bytes);
                     old.push_back(event);
-                    // Se a expansão especulativa passar do orçamento do cache, volta imediatamente para a janela pedida.
-                    if use_cache && !over_budget && old_bytes > SOURCE_CACHE_MAX_BYTES && effective_limit > limit {
-                        effective_limit = limit;
-                        over_budget = true;
-                    }
-                    while old.len() > effective_limit {
-                        if let Some(ev) = old.pop_front()
-                            && use_cache
-                            && !over_budget
-                        {
-                            old_bytes = old_bytes.saturating_sub(approx_event_bytes(&ev));
+                    loop {
+                        while old.len() > effective_limit {
+                            if let Some(ev) = old.pop_front()
+                                && use_cache
+                                && !over_budget
+                            {
+                                old_bytes = old_bytes.saturating_sub(approx_event_bytes(&ev));
+                            }
+                            dropped = true;
                         }
-                        dropped = true;
+                        // Se a janela especulativa que fica passar do orçamento do cache, volta imediatamente para a pedida.
+                        if use_cache && !over_budget && old_bytes > SOURCE_CACHE_MAX_BYTES && effective_limit > limit {
+                            effective_limit = limit;
+                            over_budget = true;
+                            continue;
+                        }
+                        break;
                     }
                 }
             }
@@ -1149,8 +1160,10 @@ fn source_events_tagged(source: &Value, id: &str, tag: &str, limit: usize) -> io
         return Ok((out, previous, start));
     }
 
-    let slice_start = events.len().saturating_sub(limit);
-    Ok((events[slice_start..].to_vec(), previous, start))
+    let mut events = events;
+    let cut = events.len().saturating_sub(limit);
+    events.drain(..cut);
+    Ok((events, previous, start))
 }
 
 fn retain_latest(items: &mut Vec<super::Item>, limit: usize) {

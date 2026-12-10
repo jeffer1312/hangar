@@ -1273,3 +1273,12 @@ fn source_snapshot_cache_reuses_unchanged_snapshot_and_detects_tampering() {
     std::fs::write(&source, &tampered).unwrap();
     assert!(published_history(home, "sess-cache", &info, 20).is_err());
 }
+
+#[test]
+fn approx_event_bytes_counts_background_agent_and_handoff_text() {
+    let base = ChatEvent { id: "e1".into(), ..Default::default() };
+    let mut heavy = base.clone();
+    heavy.bg_agent_id = Some("a".repeat(1000));
+    heavy.handoff = Some(HandoffDivider { from_model: Some("m".repeat(300)), to_provider: Some("p".repeat(200)), ..Default::default() });
+    assert_eq!(approx_event_bytes(&heavy), approx_event_bytes(&base) + 1500);
+}

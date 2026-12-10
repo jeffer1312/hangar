@@ -19,6 +19,8 @@ const MAX_RICH_PER_SESSION: usize = 12;
 /// Pré-busca no hover: no máximo 4 respostas curtas (`FIRST_PAGE`) e validade curta.
 const MAX_PREFETCH: usize = 4;
 const PREFETCH_TTL: Duration = Duration::from_secs(15);
+/// Soma estimada das pré-buscas guardadas: `FIRST_PAGE` limita eventos, não o tamanho deles.
+const PREFETCH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub(super) struct SessionCacheKey {
@@ -123,6 +125,24 @@ fn approx_map_bytes(map: &serde_json::Map<String, Value>) -> usize {
     48 + map.iter().map(|(k, v)| 24 + k.len() + approx_json_bytes(v)).sum::<usize>()
 }
 
+fn approx_event_bytes(e: &ChatEvent) -> usize {
+    let mut total = std::mem::size_of::<ChatEvent>()
+        + e.id.len()
+        + e.text.as_deref().map_or(0, str::len)
+        + e.result.as_deref().map_or(0, str::len)
+        + e.tool_name.as_deref().map_or(0, str::len)
+        + e.tool_use_id.as_deref().map_or(0, str::len);
+    if let Some(input) = &e.tool_input {
+        total += approx_map_bytes(input);
+    }
+    if let Some(patch) = &e.patch {
+        total += patch.iter().map(|h| {
+            std::mem::size_of_val(h) + h.lines.iter().map(|l| 24 + l.len()).sum::<usize>()
+        }).sum::<usize>();
+    }
+    total
+}
+
 fn approx_json_bytes(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => 16,
@@ -140,23 +160,7 @@ impl CachedConversation {
         plugin_band: &Value,
         plugin_panes: &[Value],
     ) -> usize {
-        let events_bytes: usize = chat.events.iter().map(|e| {
-            let mut total = std::mem::size_of::<ChatEvent>()
-                + e.id.len()
-                + e.text.as_deref().map_or(0, str::len)
-                + e.result.as_deref().map_or(0, str::len)
-                + e.tool_name.as_deref().map_or(0, str::len)
-                + e.tool_use_id.as_deref().map_or(0, str::len);
-            if let Some(input) = &e.tool_input {
-                total += approx_map_bytes(input);
-            }
-            if let Some(patch) = &e.patch {
-                total += patch.iter().map(|h| {
-                    std::mem::size_of_val(h) + h.lines.iter().map(|l| 24 + l.len()).sum::<usize>()
-                }).sum::<usize>();
-            }
-            total
-        }).sum();
+        let events_bytes: usize = chat.events.iter().map(approx_event_bytes).sum();
         let prep_bytes: usize = prepared.values().map(|p| match p {
             Prepared::Message { markdown, .. } => 96 + markdown.len(),
             Prepared::Lines(_) => 16,
@@ -190,6 +194,7 @@ pub(super) struct PrefetchedHistory {
     pub history: api::History,
     pub limit: usize,
     pub fetched_at: Instant,
+    approx_bytes: usize,
 }
 
 #[derive(Default)]
@@ -283,12 +288,15 @@ impl SessionCache {
         }
         let now = Instant::now();
         self.prefetch.retain(|_, p| now.saturating_duration_since(p.fetched_at) <= PREFETCH_TTL);
-        if self.prefetch.len() >= MAX_PREFETCH && !self.prefetch.contains_key(&key) {
-            if let Some(oldest) = self.prefetch.iter().min_by_key(|(_, p)| p.fetched_at).map(|(k, _)| k.clone()) {
-                self.prefetch.remove(&oldest);
-            }
+        self.prefetch.remove(&key);
+        let approx_bytes = history.events.as_ref().map_or(0, |events| events.iter().map(approx_event_bytes).sum());
+        if approx_bytes > PREFETCH_MAX_BYTES { return; }
+        let mut total: usize = self.prefetch.values().map(|p| p.approx_bytes).sum();
+        while self.prefetch.len() >= MAX_PREFETCH || total + approx_bytes > PREFETCH_MAX_BYTES {
+            let Some(oldest) = self.prefetch.iter().min_by_key(|(_, p)| p.fetched_at).map(|(k, _)| k.clone()) else { break };
+            if let Some(removed) = self.prefetch.remove(&oldest) { total -= removed.approx_bytes; }
         }
-        self.prefetch.insert(key, PrefetchedHistory { history, limit, fetched_at: now });
+        self.prefetch.insert(key, PrefetchedHistory { history, limit, fetched_at: now, approx_bytes });
     }
 
     pub(super) fn clear_prefetch_flight(&mut self, id: u64) {
@@ -345,6 +353,8 @@ impl Hangar {
             || self.replace_on_history
             || self.error.is_some()
             || self.chat.events.is_empty()
+            // Sem cursor a volta reabre o SSE com `backfill=16`: não há como saber o que chegou entre o snapshot e a assinatura.
+            || self.sse_cursor.is_none()
         {
             return;
         }
@@ -360,6 +370,8 @@ impl Hangar {
         let plugin_panes = std::mem::take(&mut self.plugin_panes);
         let approx_bytes = CachedConversation::estimate_bytes(&chat, &prepared, &tables, &plugin_band, &plugin_panes);
         let cites = self.cites.take_confirmed();
+        // Expansão em voo ainda não instalou a janela pedida: o cache guarda a que está na tela.
+        let (history_limit, has_older) = self.history_fallback.take().unwrap_or((self.history_limit, self.has_older));
         let entry = CachedConversation {
             chat,
             conversation: std::mem::take(&mut self.conversation),
@@ -376,8 +388,8 @@ impl Hangar {
             list_state,
             follow,
             etag: self.etag.take(),
-            history_limit: self.history_limit,
-            has_older: self.has_older,
+            history_limit,
+            has_older,
             sse_cursor: self.sse_cursor.take(),
             stats: self.stats.take(),
             plugin_band,
@@ -504,6 +516,24 @@ mod tests {
             approx_bytes: bytes,
             touched: 0,
         }
+    }
+
+    #[test]
+    fn store_prefetch_drops_oversized_pages_and_keeps_total_under_budget() {
+        let page = |bytes: usize| api::History {
+            events: Some(vec![ChatEvent { id: "e1".into(), text: Some("x".repeat(bytes)), ..Default::default() }]),
+            etag: None,
+        };
+        let mut cache = SessionCache::default();
+        let huge = key("huge", "huge.jsonl", "claude", None);
+        cache.store_prefetch(1, huge.clone(), 60, page(PREFETCH_MAX_BYTES + 1));
+        assert!(!cache.has_fresh_prefetch(&huge));
+
+        let (first, second) = (key("a", "a.jsonl", "claude", None), key("b", "b.jsonl", "claude", None));
+        cache.store_prefetch(2, first.clone(), 60, page(5 * 1024 * 1024));
+        cache.store_prefetch(3, second.clone(), 60, page(5 * 1024 * 1024));
+        assert!(!cache.has_fresh_prefetch(&first));
+        assert!(cache.has_fresh_prefetch(&second));
     }
 
     #[test]
