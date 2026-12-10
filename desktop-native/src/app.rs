@@ -3257,9 +3257,16 @@ impl Hangar {
                                     && !events.is_empty()
                                     && !self.chat.overlaps_history(&events)
                                 {
-                                    // Mesmo após o replay do SSE, o snapshot do cache ficou atrás da janela nova: substitui sem inverter a ordem.
-                                    replaced = true;
-                                    self.chat.replace_stale_history(events);
+                                    if self.revalidate_after_online {
+                                        // Página lida antes de o hub assinar não prova que o que o stream entregou é velho:
+                                        // fica de fora, e a releitura depois do `CaughtUp` (sem ETag) traz a janela certa.
+                                        self.etag = None;
+                                        api::open_trace(|| "history skipped".into());
+                                    } else {
+                                        // Mesmo após o replay do SSE, o snapshot do cache ficou atrás da janela nova: substitui sem inverter a ordem.
+                                        replaced = true;
+                                        self.chat.replace_stale_history(events);
+                                    }
                                 } else {
                                     self.chat.merge_history(events);
                                 }
