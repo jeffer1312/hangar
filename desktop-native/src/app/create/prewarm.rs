@@ -150,8 +150,8 @@ impl NewSession {
     /// Assim que as escolhas iniciais ficam prontas para criar, dispara a marcação do debounce sem esperar o próximo tique.
     pub(super) fn nudge_prewarm(&mut self, cx: &mut Context<Self>) {
         if !self.creating && !self.prewarm.closed && self.prewarm.plan.want.is_none() && self.can_create(cx) {
-            // O tique lê o Hangar, que pode estar no meio de uma atualização quando o evento chega por ele.
-            let this = cx.entity().downgrade();
+            // Adiado: quem chama pode estar dentro de uma atualização do Hangar (ver `prewarm_shown`).
+            let this = cx.weak_entity();
             cx.defer(move |cx| { let _ = this.update(cx, |this, cx| this.prewarm_tick(cx)); });
         }
     }
@@ -168,6 +168,7 @@ impl NewSession {
         Some(Want { machine: self.link.api.identity(), body })
     }
 
+    /// Lê o Hangar: chamar de dentro de uma atualização dele (as respostas desta tela chegam por ela) derruba o app.
     fn prewarm_shown(&self, cx: &mut Context<Self>) -> bool {
         if self.prewarm.closed { return false; }
         let Some(host) = &self.prewarm.host else { return true };
