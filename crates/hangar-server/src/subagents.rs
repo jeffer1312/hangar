@@ -2217,14 +2217,14 @@ mod tests {
         ], now as u64 - 60);
         assert_eq!(agy_active_subagent_age(brain, PARENT, 900.0, now), None);
 
-        // Subagente ativo escrevendo há 120 s segura o turno.
+        // Subagente ativo com escrita recente segura o turno.
         put(ACTIVE, "SUBAGENT_STATE_ALIVE", &[
             json!({"step_index": 0, "type": "PLANNER_RESPONSE", "status": "DONE", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo build"}}]}),
         ], now as u64 - 120);
         let age = agy_active_subagent_age(brain, PARENT, 900.0, now).expect("subagente ativo recente");
         assert!((age - 120.0).abs() < 1.0, "age={age}");
 
-        // Subagente sem escrita há > 15 min não segura mais o turno.
+        // Subagente sem escrita além da janela não segura mais o turno.
         assert_eq!(agy_active_subagent_age(brain, PARENT, 900.0, now + 900.0), None);
     }
 

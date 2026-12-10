@@ -1823,15 +1823,15 @@ mod tests {
         let request_id = subagent_probe_id(&probe).expect("deve emitir sonda assíncrona de subagentes");
         assert!(engine.next_deadline().is_some_and(|d|d > first_limit),"não deixa prazo vencido enquanto a sonda corre");
 
-        // Subagente ativo escreveu há 120 s: adia o cancelamento sem mandar session/cancel.
+        // Subagente ativo com escrita recente: adia o cancelamento sem mandar session/cancel.
         let deferred = engine.apply(EngineInput::PolicyResult { request_id,payload:json!({"active":true,"age_s":120.0}) },at(first_limit)).unwrap();
         assert!(!cancelled(&deferred),"atividade recente de subagente adia o cancelamento");
         let next_limit = first_limit - 120.0 + INACTIVITY_LIMIT;
         assert!(!cancelled(&engine.apply(EngineInput::Tick,at(next_limit - 1.0)).unwrap()));
 
-        // Quando o subagente fica > 15 min sem escrever, a rede de segurança volta a disparar session/cancel.
+        // Quando o subagente também passa do limite sem escrever, a rede de segurança volta a disparar session/cancel.
         let late = tick_with_subagents(&mut engine,next_limit,json!({"active":false}));
-        assert!(cancelled(&late),"subagente parado por mais de 15 min volta a cancelar");
+        assert!(cancelled(&late),"subagente parado além do limite volta a cancelar");
     }
 
     #[test]
