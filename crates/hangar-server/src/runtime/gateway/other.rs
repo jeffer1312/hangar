@@ -884,6 +884,27 @@ impl RuntimeRegistry {
     pub(crate) async fn other_opening(&self, name: &str) -> Option<super::super::other_terminal::OtherOpening> {
         self.other.get()?.opening.lock().await.get(name).cloned()
     }
+    /// Remove estado em memória de terminal Antigravity/Kimi (`opening` e entrada adotada) após encerrar
+    /// uma tentativa que falhou, evitando que o rollback confunda o destino morto com a origem restaurada.
+    pub(crate) async fn clear_other_state(&self, name: &str, expected_key: &str) {
+        let entry = self.entries.lock().await.values().find_map(|entry| match &entry.handle {
+            EntryHandle::OtherTerminal { target, .. }
+                if entry.name == name && target.key == expected_key =>
+            {
+                Some((target.key.clone(), target.generation))
+            }
+            _ => None,
+        });
+        if let Some((key, generation)) = entry {
+            let _ = self.close(&key, generation).await;
+        }
+        if let Some(config) = self.other.get() {
+            let mut opening = config.opening.lock().await;
+            if opening.get(name).is_some_and(|item| item.spec.key == expected_key) {
+                opening.remove(name);
+            }
+        }
+    }
     /// Troca de superfície ou de agente: o pane e o agente saem como no fechamento, mas fila, grupo, convites e
     /// o resto da sessão ficam, porque ela segue no mesmo nome. Quem chama segura a porta de entrada.
     pub(crate) async fn stop_other_for_switch(&self, name: &str) -> Result<(), RuntimeError> {
@@ -920,8 +941,22 @@ impl RuntimeRegistry {
                 if output.code != Some(0) { return Err(failure("other_terminal_kill_failed")); }
                 let end = std::time::Instant::now() + Duration::from_secs(5);
                 while mux_present(life.binding()).await? {
-                    if std::time::Instant::now() >= end { return Err(failure("other_terminal_kill_unconfirmed")); }
+                    if std::time::Instant::now() >= end {
+                        if let Some(config) = self.other.get() {
+                            let mut opening = config.opening.lock().await;
+                            if opening.get(life.name()).is_some_and(|item| item.spec.key == life.key()) {
+                                opening.remove(life.name());
+                            }
+                        }
+                        return Err(failure("other_terminal_kill_unconfirmed"));
+                    }
                     tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            if let Some(config) = self.other.get() {
+                let mut opening = config.opening.lock().await;
+                if opening.get(life.name()).is_some_and(|item| item.spec.key == life.key()) {
+                    opening.remove(life.name());
                 }
             }
             if let Some(agent) = life.agent() {

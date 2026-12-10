@@ -126,7 +126,7 @@ O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `serv
 | `client_route` (faixa quando há tempo) | `client`, `failed` (sim/não), e `route` (`principal`, `rede_local`, `tailscale`, `connect`) ou `code` da falha | Caminho que o app escolheu para chegar ao servidor |
 | `server_startup` (faixa) | — | Tempo de subida do servidor |
 | `server_startup_step` (faixa) | `step` (`listen`: porta aberta; `update_steps`: passos da atualização; `harness`: hooks e skills; `prepare_sessions`: sessões preparadas; `restore`: sessões com terminal restauradas), e na `restore` `restored` (`0`, `1`, `2-3`, `4-9`, `ge10`) | Cada etapa da subida, contada do nascimento do processo até ela terminar, uma vez por vida |
-| `chat_open` (faixa) | `client`, e quando o app manda: `provider`, `surface`, `route` (`principal`, `rede_local`, `tailscale`, `connect`), `history` (itens carregados: `0`, `lt50`, `lt200`, `lt500`, `ge500`), `cache` (`warm`: a conversa já estava no aparelho; `cold`: veio do servidor; só o celular manda), `load`/`cpu` e `mem_free` (veja "Estado da máquina nas medidas de tempo") | Tempo para abrir uma conversa |
+| `chat_open` (faixa) | `client`, e quando o app manda: `provider`, `surface`, `route` (`principal`, `rede_local`, `tailscale`, `connect`), `history` (itens carregados: `0`, `lt50`, `lt200`, `lt500`, `ge500`), `cache` (`warm`: a conversa já estava no aparelho; `cold`: veio do servidor), `load`/`cpu` e `mem_free` (veja "Estado da máquina nas medidas de tempo") | Tempo para abrir uma conversa |
 
 ### Velocidade
 

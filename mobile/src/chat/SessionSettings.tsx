@@ -9,7 +9,7 @@ import { useServers } from '../stores/servers';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { SessionAccountSummary } from './SessionAccountSummary';
 import { ClaudeProviderSettings, useClaudeProviderEngines } from './ClaudeProviderSettings';
-import { ConversationTransfer } from './ConversationTransfer';
+import { ConversationTransfer, canTransferSession } from './ConversationTransfer';
 import { AnchoredPanel } from '../ui/AnchoredPanel';
 import { Sheet } from '../ui/Sheet';
 import { UsagePanel } from './UsagePanel';
@@ -51,7 +51,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
   const isSwitchableHarness = !!provider && SWITCHABLE_HARNESSES.has(provider);
   const canSwitchAccount = isSwitchableHarness && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
-  const canTransferHarness = canSwitchAccount && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && !!session?.lifecycle_id;
+  const canTransferHarness = canSwitchAccount && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && canTransferSession(session);
   const account = session ? sessionAccountLabel(session) : null;
   const displayedAccount = account ?? (canSwitchAccount && provider ? providerName(provider as Provider) : null);
   const chat = chatStore(serverId, name);

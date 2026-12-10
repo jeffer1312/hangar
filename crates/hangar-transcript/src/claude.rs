@@ -139,6 +139,60 @@ pub(crate) fn silent_attachment_timestamp(line: &str, notices: bool) -> Option<&
     Some(ATTACHMENT_TAIL_RE.captures(&line[i..])?.get(1)?.as_str())
 }
 
+/// Pula sem parsear JSON linhas do Claude cujo `"type"` de topo nunca gera evento nem entra em
+/// `RewriteFilter`/`NoticeFold` (ex.: `api-request-blob`, `data-flow-records`, `file-history-snapshot`).
+/// Retorna `Some(maybe_timestamp)` quando a linha pode ser ignorada com segurança, sem ler `"timestamp"` aninhado.
+pub(crate) fn silent_line_timestamp(line: &str, notices: bool) -> Option<Option<&str>> {
+    if let Some(ts) = silent_attachment_timestamp(line, notices) {
+        return Some(Some(ts));
+    }
+    if !line.ends_with("}\n") {
+        return None;
+    }
+    let rest = line.strip_prefix("{\"type\":\"")?;
+    let end = rest.find('"')?;
+    let etype = &rest[..end];
+    match etype {
+        // Tipos sem `"timestamp"` na raiz (muitos com blobs de vários MB ou `"timestamp"` aninhado em `snapshot`):
+        // pula em O(1) sem varrer o corpo da linha.
+        "api-request-blob"
+        | "data-flow-records"
+        | "file-history-snapshot"
+        | "last-prompt"
+        | "ai-title"
+        | "custom-title"
+        | "agent-name"
+        | "mode"
+        | "permission-mode"
+        | "repl-mode"
+        | "session-owner"
+        | "atis-latch"
+        | "bridge-session"
+        | "cost-state"
+        | "tools-used"
+        | "api-request-route"
+        | "derived-from"
+        | "data-flow-incomplete" => Some(None),
+        // Tipos com `"timestamp"` no prefixo raiz: só lê antes de qualquer objeto/array aninhado.
+        // Quando não encontra no prefixo, retorna `None` para cair no parsing JSON completo.
+        "api-request" | "api-request-shape" | "file-history-delta" => {
+            let after_type = &rest[end + 1..];
+            let prefix_limit = after_type.floor_char_boundary(
+                after_type.find(['{', '[']).unwrap_or(after_type.len()).min(384),
+            );
+            let head = &after_type[..prefix_limit];
+            let ts = head.find("\"timestamp\":\"").and_then(|pos| {
+                let after = &head[pos + "\"timestamp\":\"".len()..];
+                let close = after.find('"')?;
+                let candidate = &after[..close];
+                (!candidate.contains('\\')).then_some(candidate)
+            });
+            ts.map(Some)
+        }
+        _ => None,
+    }
+}
+
 /// `parse_obj` (transcript.py:397), já com o `scrub_surrogates` do `ChatEvent`.
 pub(crate) fn parse_obj(obj: &Map<String, Value>, resolve: PeerResolver) -> Vec<ChatEvent> {
     let mut out = parse_raw(obj, resolve);
@@ -182,8 +236,21 @@ pub(crate) struct NoticeFold {
     /// As falhas de antes desta leitura já foram contadas (ou ela começou no byte 0): sem isso a repetição
     /// viraria uma "primeira" com outro id.
     hooks_known: bool,
+    /// Semeadura preguiçosa de `[0, to)`: só varre o arquivo se aparecer um `hook_non_blocking_error` na janela lida.
+    pending_seed: Option<(std::path::PathBuf, u64)>,
+    /// Falhas recebidas enquanto a semeadura adiada falhou por I/O transitório; processadas assim que ela concluir.
+    deferred_failures: Vec<DeferredHookFailure>,
     /// Maior tentativa do grupo aberto pela `retryAttempt == 1`.
     retries: Option<u64>,
+}
+
+struct DeferredHookFailure {
+    uid: String,
+    name: String,
+    detail: String,
+    command: Option<String>,
+    at: Option<f64>,
+    emit: bool,
 }
 
 struct HookFails {
@@ -241,7 +308,8 @@ fn hook_scan(path: &std::path::Path, cached: Option<HookScan>, to: u64) -> std::
         return Ok(scan);
     }
     file.seek(SeekFrom::Start(scan.to))?;
-    let mut rd = std::io::BufReader::new(file);
+    let cap = (to - scan.to).clamp(8 * 1024, 256 * 1024) as usize;
+    let mut rd = std::io::BufReader::with_capacity(cap, file);
     let mut seen: std::collections::HashSet<String> = scan.lines.iter().map(|line| line.name.clone()).collect();
     let (mut at, mut raw) = (scan.to, Vec::new());
     while at < to {
@@ -277,6 +345,16 @@ impl NoticeFold {
     pub(crate) fn file_start(&mut self) {
         self.synced = true;
         self.hooks_known = true;
+        self.pending_seed = None;
+        self.deferred_failures.clear();
+    }
+
+    /// Adia a varredura de `[0, to)` até que a janela realmente encontre um `hook_non_blocking_error`.
+    /// Em transcripts de centenas de MB sem falhas de hook, evita ler o arquivo inteiro do byte 0.
+    pub(crate) fn defer_seed_hooks(&mut self, path: &std::path::Path, to: u64) {
+        if !self.hooks_known && self.pending_seed.is_none() {
+            self.pending_seed = Some((path.to_owned(), to));
+        }
     }
 
     /// Conta as falhas de hook de `[0, to)` sem gerar nota, uma vez por leitor. As linhas com a marca ficam guardadas
@@ -314,6 +392,15 @@ impl NoticeFold {
 
     /// Notas da linha: o fecho do turno anterior entra antes dos eventos dela (o prompt novo vem depois), o resto depois.
     pub(crate) fn feed(&mut self, obj: &Map<String, Value>, events: &mut Vec<ChatEvent>) {
+        self.feed_inner(obj, Some(events));
+    }
+
+    /// Semeadura de linha anterior à janela/cauda: atualiza estado e contagem de hooks sem emitir eventos.
+    pub(crate) fn feed_seed(&mut self, obj: &Map<String, Value>) {
+        self.feed_inner(obj, None);
+    }
+
+    fn feed_inner(&mut self, obj: &Map<String, Value>, mut events: Option<&mut Vec<ChatEvent>>) {
         if obj.get("entrypoint").and_then(Value::as_str) != Some("cli") {
             return;
         }
@@ -339,7 +426,9 @@ impl NoticeFold {
                     if attempt == 1 && self.synced {
                         let why = obj.get("error").and_then(|e| e.get("formatted")).and_then(Value::as_str).unwrap_or("erro");
                         let max = obj.get("maxRetries").and_then(Value::as_u64).unwrap_or(1);
-                        events.push(note(format!("retry:{uid}"), Some("note:retry"), format!("⚙️ A API falhou ({why}); nova tentativa 1 de {max}"), at));
+                        if let Some(out) = events.as_deref_mut() {
+                            out.push(note(format!("retry:{uid}"), Some("note:retry"), format!("⚙️ A API falhou ({why}); nova tentativa 1 de {max}"), at));
+                        }
                         self.retries = Some(1);
                     } else if let Some(seen) = self.retries.as_mut() {
                         *seen = (*seen).max(attempt);
@@ -351,14 +440,16 @@ impl NoticeFold {
             Some("assistant") => {
                 // Só a resposta fecha o grupo: um anexo no meio (mensagem digitada na espera) não.
                 if let Some(failed) = self.retries.take() {
-                    if failed > 1 && obj.get("isApiErrorMessage") != Some(&Value::Bool(true)) {
-                        events.push(note(format!("retry-ok:{uid}"), Some("note:retry"), format!("⚙️ A API voltou na {}ª tentativa", failed + 1), at));
+                    if failed > 1 && obj.get("isApiErrorMessage") != Some(&Value::Bool(true))
+                        && let Some(out) = events.as_deref_mut()
+                    {
+                        out.push(note(format!("retry-ok:{uid}"), Some("note:retry"), format!("⚙️ A API voltou na {}ª tentativa", failed + 1), at));
                     }
                 }
                 let stop = obj.get("message").and_then(|m| m.get("stop_reason")).and_then(Value::as_str);
-                if stop == Some("refusal") {
+                if stop == Some("refusal") && let Some(out) = events.as_deref_mut() {
                     // Bloqueio real: sem chave de ignorar.
-                    events.push(note(format!("refusal:{uid}"), None, "⚙️ O modelo recusou responder".into(), at));
+                    out.push(note(format!("refusal:{uid}"), None, "⚙️ O modelo recusou responder".into(), at));
                 }
             }
             _ => {}
@@ -381,11 +472,58 @@ impl NoticeFold {
         self.retries = None;
     }
 
+    /// Executa a semeadura adiada de `[0, to)` quando necessária (ex.: ao encontrar um `hook_non_blocking_error`
+    /// ou ao carimbar `(falhou N vezes)` em `assemble_chunks`). Em erro transitório, mantém `pending_seed`.
+    pub(crate) fn ensure_hooks_seeded(&mut self) {
+        self.ensure_hooks_seeded_into(None);
+    }
+
+    fn ensure_hooks_seeded_into(&mut self, mut events: Option<&mut Vec<ChatEvent>>) {
+        if self.hooks_known {
+            return;
+        }
+        let Some((path, to)) = self.pending_seed.take() else { return };
+        if let Err(e) = self.seed_hooks(&path, to) {
+            self.pending_seed = Some((path.clone(), to));
+            if hangar_core::warn_limit::allow(None, "transcript_notice_seed") {
+                tracing::warn!(code = "transcript_notice_seed", path = %path.display(), "notas: falhas de hook anteriores não lidas: {e}");
+            }
+            return;
+        }
+        let deferred = std::mem::take(&mut self.deferred_failures);
+        for item in deferred {
+            if let Some(ev) = self.record_hook_failure(&item.uid, item.name, item.detail, item.command.as_deref(), item.at)
+                && item.emit
+                && let Some(out) = events.as_deref_mut()
+            {
+                out.push(ev);
+            }
+        }
+    }
+
     /// Prompt que vem da fila com a sessão parada abre turno; falha de hook (não bloqueio) vira nota.
-    fn on_attachment(&mut self, obj: &Map<String, Value>, uid: &str, at: Option<f64>, events: &mut Vec<ChatEvent>) {
+    fn on_attachment(&mut self, obj: &Map<String, Value>, uid: &str, at: Option<f64>, mut events: Option<&mut Vec<ChatEvent>>) {
         match obj.get("attachment").and_then(|att| att.get("type")).and_then(Value::as_str) {
             Some("queued_command") if !self.turn_open => self.wake(),
-            Some(HOOK_FAILURE) if self.hooks_known => events.extend(self.hook_failure(obj, uid, at)),
+            Some(HOOK_FAILURE) => {
+                self.ensure_hooks_seeded_into(events.as_deref_mut());
+                if self.hooks_known {
+                    if let Some(ev) = self.hook_failure(obj, uid, at)
+                        && let Some(out) = events.as_deref_mut()
+                    {
+                        out.push(ev);
+                    }
+                } else if let Some((att, name, detail)) = hook_fields(obj) {
+                    self.deferred_failures.push(DeferredHookFailure {
+                        uid: uid.to_owned(),
+                        name,
+                        detail,
+                        command: att.get("command").and_then(Value::as_str).map(str::to_owned),
+                        at,
+                        emit: events.is_some(),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -393,12 +531,16 @@ impl NoticeFold {
     /// A primeira falha de cada hook no arquivo vira nota; as seguintes só somam nela.
     fn hook_failure(&mut self, obj: &Map<String, Value>, uid: &str, at: Option<f64>) -> Option<ChatEvent> {
         let (att, name, detail) = hook_fields(obj)?;
+        let command = att.get("command").and_then(Value::as_str);
+        self.record_hook_failure(uid, name, detail, command, at)
+    }
+
+    fn record_hook_failure(&mut self, uid: &str, name: String, detail: String, command: Option<&str>, at: Option<f64>) -> Option<ChatEvent> {
         if let Some(fails) = self.hooks.get_mut(&name) {
             fails.count += 1;
             return None;
         }
         let id = format!("hookfail:{uid}");
-        let command = att.get("command").and_then(Value::as_str);
         let event = hook_note(id.clone(), &name, detail.clone(), command, at);
         self.hooks.insert(name, HookFails { id, detail, count: 1 });
         Some(event)
@@ -1109,6 +1251,74 @@ mod tests {
         let rewritten = format!("{other}{}{other}{other}{other}{other}", hook_fail("z"));
         std::fs::write(&path, &rewritten).unwrap();
         assert_eq!(seeded(&path, rewritten.len() as u64), Some(("hookfail:z".into(), 1)));
+    }
+
+    #[test]
+    fn defer_seed_hooks_skips_file_until_hook_failure_and_silent_line_skips_metadata_types() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lazy.jsonl");
+        let first = hook_fail("a");
+        std::fs::write(&path, &first).unwrap();
+
+        // Sem falha de hook na janela: `defer_seed_hooks` não lê o arquivo nem popula `hooks_known`.
+        let mut fold = super::NoticeFold::new(false);
+        fold.defer_seed_hooks(&path, first.len() as u64);
+        let user_line: serde_json::Map<String, Value> = serde_json::from_str("{\"type\":\"user\",\"entrypoint\":\"cli\"}").unwrap();
+        let mut evs = Vec::new();
+        fold.feed(&user_line, &mut evs);
+        assert!(!fold.hooks_known);
+
+        // Ao chegar um `hook_non_blocking_error`, a semeadura roda na hora e soma corretamente.
+        let second_line: serde_json::Map<String, Value> = serde_json::from_str(hook_fail("b").trim()).unwrap();
+        fold.feed(&second_line, &mut evs);
+        assert!(fold.hooks_known);
+        assert_eq!(fold.hooks.get("Stop").map(|f| (f.id.as_str(), f.count)), Some(("hookfail:a", 2)));
+        assert!(evs.is_empty(), "segunda falha do mesmo hook não abre nota nova");
+
+        // Fast-skip pula linhas de metadados/blob sem ler `"timestamp"` aninhado e preserva os 5 tipos relevantes.
+        assert_eq!(
+            super::silent_line_timestamp("{\"type\":\"file-history-snapshot\",\"snapshot\":{\"timestamp\":\"2020-01-01T00:00:00Z\"}}\n", true),
+            Some(None)
+        );
+        assert_eq!(
+            super::silent_line_timestamp("{\"type\":\"api-request\",\"sessionId\":\"s\",\"timestamp\":\"2026-12-10T00:00:00Z\"}\n", true),
+            Some(Some("2026-12-10T00:00:00Z"))
+        );
+        // Prefixo longo com UTF-8 multibyte cruzando o byte 384 não pode entrar em pânico e cai no parsing completo (`None`).
+        let utf8_line = format!("{{\"type\":\"file-history-delta\",\"trackingPath\":\"{}\",\"timestamp\":\"2026-12-10T00:00:00Z\"}}\n", "á".repeat(220));
+        assert_eq!(super::silent_line_timestamp(&utf8_line, true), None);
+        assert_eq!(
+            super::silent_line_timestamp("{\"type\":\"api-request\",\"request\":{},\"timestamp\":\"2026-12-10T00:00:02Z\"}\n", true),
+            None
+        );
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"api-request-blob\",\"message\":{\"timestamp\":\"2020-01-01\"}}\n", true), Some(None));
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"unknown-corrupted\"}\n", true), None);
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"user\",\"message\":{}}\n", true), None);
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"assistant\",\"message\":{}}\n", true), None);
+        assert_eq!(super::silent_line_timestamp("{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n", true), None);
+    }
+
+    #[test]
+    fn deferred_seed_hook_failure_updates_count_without_leaking_into_live_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transient.jsonl");
+        let seeded_line: serde_json::Map<String, Value> = serde_json::from_str(hook_fail("seed").trim()).unwrap();
+        let live_line: serde_json::Map<String, Value> = serde_json::from_str(hook_fail("live").trim()).unwrap();
+
+        let mut fold = super::NoticeFold::new(false);
+        fold.defer_seed_hooks(&path, 16);
+        // Durante a semeadura o arquivo falha ao abrir: a falha fica retida com `emit: false`.
+        fold.feed_seed(&seeded_line);
+        assert!(!fold.hooks_known);
+
+        // Quando o arquivo volta e chega nova falha do mesmo hook na cauda ao vivo,
+        // a falha da semeadura entra só na contagem e nunca vaza como evento da janela.
+        std::fs::write(&path, "").unwrap();
+        let mut evs = Vec::new();
+        fold.feed(&live_line, &mut evs);
+        assert!(fold.hooks_known);
+        assert_eq!(fold.hooks.get("Stop").map(|f| (f.id.as_str(), f.count)), Some(("hookfail:seed", 2)));
+        assert!(evs.is_empty(), "falha retida na semeadura não deve ser emitida na janela ao vivo");
     }
 
     use super::super::{LineParser, Provider};

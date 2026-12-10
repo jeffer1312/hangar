@@ -1131,3 +1131,154 @@ fn empty_context_transfer_record_publishes_native_history_without_divider_or_err
         }
     }
 }
+
+#[test]
+fn newer_empty_inline_transfer_blocks_older_unbound_context_on_same_key() {
+    use hangar_conversation_transfer::{ConversationSource, Store, TransferPhase, TransferRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let store = Store::new(home.join(".hangar/conversation-transfers"));
+
+    let old_source = home.join("old-claude.jsonl");
+    let old_bytes = encoded(&[
+        json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Histórico pré-clear"}]}}),
+    ]);
+    std::fs::write(&old_source, &old_bytes).unwrap();
+    let old_id = "11111111-1111-4111-8111-111111111111";
+    store
+        .save(&TransferRecord {
+            id: old_id.into(),
+            name: "sess-revisit".into(),
+            source_life: "k:same-key:g:1".into(),
+            phase: TransferPhase::Complete,
+            source: Some(ConversationSource {
+                path: old_source.to_string_lossy().into_owned(),
+                provider: "claude".into(),
+                digest: sha(&old_bytes),
+                selected_uuids: vec!["u1".into()],
+            }),
+            origin_meta: json!({"provider": "claude", "key": "same-key"}),
+            destination_meta: Some(json!({
+                "provider": "antigravity",
+                "key": "same-key",
+                "lifecycle_id": "k:same-key:g:2",
+            })),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+
+    // Transferência vazia mais recente na mesma chave e provedor (ex.: após voltar ao Claude e rodar /clear).
+    let empty_id = "22222222-2222-4222-8222-222222222222";
+    store
+        .save(&TransferRecord {
+            id: empty_id.into(),
+            name: "sess-revisit".into(),
+            source_life: "k:same-key:g:3".into(),
+            phase: TransferPhase::Complete,
+            source: None,
+            origin_meta: json!({"provider": "claude", "key": "same-key"}),
+            destination_meta: Some(json!({
+                "provider": "antigravity",
+                "key": "same-key",
+                "lifecycle_id": "k:same-key:g:4",
+            })),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+
+    let agy_path = home.join("transcript_full.jsonl");
+    std::fs::write(&agy_path, b"{}\n").unwrap();
+    let info = InternalInfo {
+        provider: "antigravity".into(),
+        jsonl: Some(agy_path.clone()),
+        session_key: "conv-after-clear".into(),
+        history: json!({}),
+        headless: false,
+        lifecycle_id: Some("k:same-key:g:4".into()),
+        cwd: Some(home.to_path_buf()),
+    };
+    assert!(published_history(home, "sess-revisit", &info, 100).unwrap().is_none());
+    let ctx = LiveContext::new(home.to_owned(), "sess-revisit".into())
+        .with_lifecycle(Some("k:same-key:g:4".into()));
+    assert!(ctx.filter(&agy_path).unwrap().is_none());
+    // O registro antigo não pode ter recebido boundary vinculado à conversa nova.
+    let old_saved = store.load(old_id).unwrap().unwrap();
+    assert!(old_saved.boundary.is_none());
+}
+
+#[test]
+fn source_snapshot_cache_reuses_unchanged_snapshot_and_detects_tampering() {
+    use hangar_conversation_transfer::{ConversationSource, Store, TransferPhase, TransferRecord};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let source = home.join("source-cache.jsonl");
+    let source_bytes = encoded(&[
+        json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Primeira pergunta"}]}}),
+        json!({"uuid":"a1","parentUuid":"u1","type":"assistant","timestamp":"2026-01-01T00:00:01Z","message":{"role":"assistant","content":[{"type":"text","text":"Primeira resposta"}]}}),
+    ]);
+    std::fs::write(&source, &source_bytes).unwrap();
+    let dest = home.join("wire.jsonl");
+    std::fs::write(&dest, b"").unwrap();
+
+    let id = "99999999-9999-4999-8999-999999999991";
+    Store::new(home.join(".hangar/conversation-transfers"))
+        .save(&TransferRecord {
+            id: id.into(),
+            name: "sess-cache".into(),
+            source_life: "k:key-cache".into(),
+            phase: TransferPhase::Complete,
+            source: Some(ConversationSource {
+                path: source.to_string_lossy().into_owned(),
+                provider: "claude".into(),
+                digest: sha(&source_bytes),
+                selected_uuids: vec!["u1".into(), "a1".into()],
+            }),
+            origin_meta: json!({"provider": "claude", "key": "key-cache"}),
+            destination_meta: Some(json!({"provider": "kimi", "key": "key-cache", "lifecycle_id": "k:key-cache"})),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+
+    let info = InternalInfo {
+        provider: "kimi".into(),
+        jsonl: Some(dest),
+        session_key: "session_99999999-9999-4999-8999-999999999991".into(),
+        history: json!({}),
+        headless: false,
+        lifecycle_id: Some("k:key-cache".into()),
+        cwd: None,
+    };
+
+    // Sonda `limit = 1` funciona sem poluir o cache; leituras subsequentes populam e acertam o cache.
+    let probe = published_history(home, "sess-cache", &info, 1).unwrap().expect("sonda");
+    assert_eq!(probe.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>(), ["Primeira resposta"]);
+    let first = published_history(home, "sess-cache", &info, 20).unwrap().expect("primeira leitura");
+    let second = published_history(home, "sess-cache", &info, 20).unwrap().expect("segunda leitura em cache");
+    assert_eq!(
+        first.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>(),
+        second.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>()
+    );
+    assert_eq!(second.iter().filter_map(|e| e.text.as_deref()).collect::<Vec<_>>(), ["Primeira pergunta", "Primeira resposta"]);
+
+    // Alterar o arquivo de origem muda a assinatura (`len`/mtime) e invalida a entrada, falhando na conferência de digest.
+    let mut tampered = source_bytes.clone();
+    tampered.extend_from_slice(b"\n");
+    std::fs::write(&source, &tampered).unwrap();
+    assert!(published_history(home, "sess-cache", &info, 20).is_err());
+}
+
+#[test]
+fn approx_event_bytes_counts_background_agent_and_handoff_text() {
+    let base = ChatEvent { id: "e1".into(), ..Default::default() };
+    let mut heavy = base.clone();
+    heavy.bg_agent_id = Some("a".repeat(1000));
+    heavy.handoff = Some(HandoffDivider { from_model: Some("m".repeat(300)), to_provider: Some("p".repeat(200)), ..Default::default() });
+    assert_eq!(approx_event_bytes(&heavy), approx_event_bytes(&base) + 1500);
+}

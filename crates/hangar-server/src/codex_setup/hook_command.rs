@@ -51,11 +51,14 @@ fn version_key(version: &str) -> Option<Vec<u64>> {
     version.trim().split('.').map(|part| part.parse().ok()).collect()
 }
 
+static RENEW_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Copia `running` para `copy` quando difere, nunca por cima de uma versão mais nova (a volta entre
 /// duas versões que já têm a cópia a deixaria sem os subcomandos da mais nova). A versão gravada mora
 /// em `hangar-hooks.version`, gravada só depois da troca. Sem saber a versão deste binário, só a
 /// primeira cópia nasce; cópia marcada com versão ilegível também fica.
 pub fn renew_hooks_copy(copy: &Path, running: &Path, version: Option<&str>) -> Result<(), String> {
+    let _guard = RENEW_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if same_bytes(copy, running) { return Ok(()); }
     let marker = copy.with_extension("version");
     let running_key = version.and_then(version_key);

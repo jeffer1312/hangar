@@ -101,6 +101,9 @@ impl RuntimeRegistry {
         private["settings"] = current.settings.clone().unwrap_or(Value::Null);
         private["source_provider"] = json!(current.spec.provider.name());
         private["source_path"] = json!(source);
+        if source.as_os_str().is_empty() || !source.is_file() {
+            private["source_empty"] = json!(true);
+        }
         if root > 0 {
             private["root_pid"] = json!(root);
         }
@@ -275,7 +278,11 @@ impl RuntimeRegistry {
                         }
                         break;
                     }
-                    if self.other_opening_key(name).await.as_deref() == Some(next.key.as_str()) {
+                    if self
+                        .other_opening(name)
+                        .await
+                        .is_some_and(|opening| opening.spec.key == next.key && opening.spec.provider == next.provider)
+                    {
                         let ready = if desired_mode == PermissionMode::Manual {
                             self.apply_other_opening_permission_mode(
                                 name,
@@ -414,6 +421,9 @@ impl RuntimeRegistry {
         private["settings"] = current.settings.clone().unwrap_or(Value::Null);
         private["source_provider"] = json!(current.spec.provider.name());
         private["source_path"] = json!(source);
+        if source.as_os_str().is_empty() || !source.is_file() {
+            private["source_empty"] = json!(true);
+        }
         if root > 0 {
             private["root_pid"] = json!(root);
         }
@@ -515,7 +525,11 @@ impl RuntimeRegistry {
                     }
                     break;
                 }
-                if self.other_opening_key(name).await.as_deref() == Some(next.key.as_str()) {
+                if self
+                    .other_opening(name)
+                    .await
+                    .is_some_and(|opening| opening.spec.key == next.key && opening.spec.provider == next.provider)
+                {
                     if let Some(info) = self.other_info(name).await
                         && let Some(meta) = record.destination_meta.as_mut()
                         && let Some(life) = info.lifecycle_id.as_deref()
@@ -644,11 +658,13 @@ impl RuntimeRegistry {
                 self.drop_failed_terminal(&record.name, &spec.key)
                     .await
                     .map_err(transfer_error)?;
+                self.clear_other_state(&record.name, &spec.key).await;
             }
             "kimi" => {
                 self.drop_failed_terminal(&record.name, &spec.key)
                     .await
                     .map_err(transfer_error)?;
+                self.clear_other_state(&record.name, &spec.key).await;
             }
             _ => {}
         }
@@ -692,6 +708,19 @@ impl RuntimeRegistry {
         meta.remove("tui_pid");
         meta.remove("launcher_pid");
         meta.remove("endpoint");
+        let missing_rollout = record.source.is_none()
+            && private["source_empty"] == true
+            && !meta
+                .get("rollout_path")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .is_some_and(|path| Path::new(path).is_file());
+        if missing_rollout {
+            // Thread Codex nova sem rollout em disco não pode ser retomada: reabre conversa limpa.
+            meta.remove("thread_id");
+            meta.remove("rollout_path");
+            meta.remove("transfer_id");
+        }
         meta.insert("headless".into(), json!(spec.surface == Surface::Headless));
         meta.insert("key".into(), json!(spec.key));
         let collaboration = if spec.permission_mode == Some(PermissionMode::Plan) {
@@ -703,11 +732,19 @@ impl RuntimeRegistry {
         let watcher = self
             .watcher_ref()
             .ok_or_else(|| error("session_transfer_restore_failed"))?;
-        let _round = watcher.misses.lock().await;
-        watcher
-            .adopt_transfer(self, &record.name, &meta)
-            .await
-            .map_err(|_| error("session_transfer_restore_failed"))?;
+        let adopted = {
+            let _round = watcher.misses.lock().await;
+            watcher
+                .adopt_transfer(self, &record.name, &meta)
+                .await
+                .map_err(|_| error("session_transfer_restore_failed"))?
+        };
+        if missing_rollout && spec.conversation.as_deref() != Some(adopted.thread_id.as_str()) {
+            let mut updated = spec.clone();
+            updated.conversation = Some(adopted.thread_id);
+            crate::session_open::record::write(&env.home, &updated)
+                .map_err(|_| error("session_transfer_restore_failed"))?;
+        }
         Ok(())
     }
 
@@ -767,7 +804,11 @@ impl RuntimeRegistry {
             {
                 break;
             }
-            if self.other_opening_key(&record.name).await.as_deref() == Some(spec.key.as_str()) {
+            if self
+                .other_opening(&record.name)
+                .await
+                .is_some_and(|opening| opening.spec.key == spec.key && opening.spec.provider == spec.provider)
+            {
                 break;
             }
             if tokio::time::Instant::now() >= deadline {

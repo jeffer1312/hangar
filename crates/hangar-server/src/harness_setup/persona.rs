@@ -85,7 +85,10 @@ fn sync_agy_rule(dir: &Path, source: &Path) {
     }
 }
 
+static AGY_PERSONA_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn sync_agy(home: &Path) {
+    let _guard = AGY_PERSONA_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let agy = hangar_antigravity::Account::default();
     let source = home.join(".claude/CLAUDE.md");
     if !agy.data_dir(home).is_dir() || !source.is_file() {

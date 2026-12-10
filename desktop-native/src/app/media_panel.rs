@@ -115,8 +115,13 @@ impl MediaPanel {
 
 impl Hangar {
     /// A primeira página da conversa já chegou e nada do histórico está em voo.
-    fn history_settled(&self) -> bool {
+    pub(super) fn history_settled(&self) -> bool {
         self.history_installed && !self.loading && self.history_task.as_ref().is_none_or(|task| task.is_finished())
+    }
+
+    /// A aba Mídia está aberta para a sessão atual e pode estar aguardando o histórico estabilizar.
+    pub(super) fn media_waiting_history(&self) -> bool {
+        self.side.open && self.selected_key().is_some_and(|key| self.media_panel.owner.as_ref() == Some(&(key, self.revision)))
     }
 
     /// Lê o que a aba precisa da sessão aberta: o histórico inteiro uma vez, os anexos do cofre quando chega mensagem

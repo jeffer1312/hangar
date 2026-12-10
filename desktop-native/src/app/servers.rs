@@ -305,6 +305,11 @@ impl Hangar {
         let moving = &self.sidebar.moving;
         let renaming = &self.sidebar.renaming;
         self.input_history.retain(|target, _| !history_of_closed(target, server, gone, open.as_deref(), moving.contains_key(target), renaming.contains(target)));
+        for name in gone {
+            if open.as_deref() != Some(name.as_str()) {
+                self.session_cache.evict_session(server, name);
+            }
+        }
         self.forget_closed_browsers(server, gone, cx);
     }
 

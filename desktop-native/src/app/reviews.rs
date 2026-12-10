@@ -846,11 +846,17 @@ impl Hangar {
         }
     }
 
-    pub(super) fn reviews_reconnected(&mut self, cx: &mut Context<Self>) {
+    /// Limpa o estado de revisões e chips da conexão anterior sem disparar rede ainda.
+    pub(super) fn reset_reviews_connection(&mut self) {
         self.reviews.machines.clear();
         self.reviews.chips.clear();
         self.reviews.open = None;
-        if self.reviews.view.is_some() { self.load_reviews(cx); }
+    }
+
+    pub(super) fn reviews_reconnected(&mut self, cx: &mut Context<Self>) {
+        if self.reviews.view.is_some() && self.reviews.machines.is_empty() {
+            self.load_reviews(cx);
+        }
     }
 
     fn load_reviews(&mut self, cx: &mut Context<Self>) {

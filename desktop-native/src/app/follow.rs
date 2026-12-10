@@ -168,6 +168,20 @@ impl Hangar {
     /// Conversa aberta ou recarregada: nasce no fim, sem deslizar.
     pub(super) fn follow_reset(&mut self) { self.follow = Follow::default(); }
 
+    /// Conversa restaurada do cache: zera animações em voo e mantém a posição (ou colada no fim).
+    pub(super) fn follow_settle_restored(&mut self) {
+        self.follow.spring = StickSpring::default();
+        self.follow.tick = None;
+        self.follow.settled = None;
+        self.follow.kick = false;
+        self.follow.scheduled = false;
+        self.follow.wheel = 0.;
+        self.follow.wheel_tick = None;
+        if self.follow.pinned {
+            self.list_state.scroll_to_end();
+        }
+    }
+
     /// Histórico antigo entrou em cima com a lista colada no fim: continua no fim. Sem isto, a troca que alcança a
     /// âncora (as linhas fixas do fim mudam com mais eventos) a repunha contada do topo, no meio da conversa antiga.
     pub(super) fn follow_keep_end(&mut self) {

@@ -485,17 +485,41 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // Ligado com o estado final: o evento lê as mesmas contas que a rota `/api/tags`.
     state.list.tags.bind(state.accounts.clone(), state.server_id.clone());
     state.list.notice_ignores.bind(state.accounts.env.home.to_path_buf());
-    if crate::config::Config::runtime_instance().ok().flatten().is_some() {
-        let omp_sync = crate::omp_sync::start(state.clone());
-        let _ = state.omp_sync.set(omp_sync.clone());
-        omp_sync.ready().await;
-        crate::provider_models::inbox::install_endpoint(state.clone()).await;
+    let has_runtime = crate::config::Config::runtime_instance().ok().flatten().is_some();
+    let omp_sync = has_runtime.then(|| {
+        let service = crate::omp_sync::start(state.clone());
+        let _ = state.omp_sync.set(service.clone());
         crate::provider_models::warm();
-        let policy_home = state.accounts.env.home.clone();
-        let policy_claude = state.accounts.env.claude_base.clone();
-        tokio::task::spawn_blocking(move || crate::orchestration::policy::migrate(&policy_home, &policy_claude)).await
-            .unwrap_or_else(|error| { tracing::warn!(%error, "migração de política interrompida"); false });
-    }
+        service
+    });
+    // Preparações independentes rodam juntas antes do `restore` e dos serviços que dependem delas.
+    let omp_ready = async {
+        if let Some(omp_sync) = omp_sync {
+            omp_sync.ready().await;
+        }
+    };
+    let inbox_endpoint = async {
+        if has_runtime {
+            crate::provider_models::inbox::install_endpoint(state.clone()).await;
+        }
+    };
+    let policy_migrate = async {
+        if has_runtime {
+            let policy_home = state.accounts.env.home.clone();
+            let policy_claude = state.accounts.env.claude_base.clone();
+            tokio::task::spawn_blocking(move || crate::orchestration::policy::migrate(&policy_home, &policy_claude))
+                .await
+                .unwrap_or_else(|error| { tracing::warn!(%error, "migração de política interrompida"); false });
+        }
+    };
+    // Antes do restore: a sessão que abria aqui vinda de outra máquina não volta pelo spec, e a que saía não revive.
+    let ((), (), (), (), ()) = tokio::join!(
+        omp_ready,
+        inbox_endpoint,
+        policy_migrate,
+        crate::machine_move::incoming::recover(&state),
+        crate::machine_move::outgoing::recover_at_start(&state),
+    );
     let _worktree_sweep=crate::AbortOnDrop(crate::worktree_policy::spawn(state.clone()));
     let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.list.keyring.clone()));
     // A curva da última hora da tela Status existe com ou sem tela aberta.
@@ -512,10 +536,6 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // As sessões com terminal que o multiplexador perdeu voltam pelo spec; antes da varredura de grupos, que
     // conta como vivos os nomes à espera dele.
     let restoration=crate::startup::Readiness::pending();
-    // Antes do restore: a sessão que abria aqui vinda de outra máquina não volta pelo spec.
-    crate::machine_move::incoming::recover(&state).await;
-    // A que saía daqui: nada revive a sessão que pode estar viva na outra máquina.
-    crate::machine_move::outgoing::recover_at_start(&state).await;
     let _session_restore = crate::session_open::restore::spawn(state.clone(),restoration.clone()).map(crate::AbortOnDrop);
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
@@ -2314,6 +2334,12 @@ pub(crate) async fn events(
     tracing::debug!(session = %name, req = %diag_req(&req), retomada = resume.is_some(), "events: abriu");
     // O app que sabe juntar a diferença da vista dos mods anuncia; app antigo segue com a vista inteira.
     let deltas = auth::query_param(req.uri().query(), "ui_delta").as_deref() == Some("1");
+    // Cliente que já lê `/history` em paralelo pode pedir menos linhas de backfill na abertura fria.
+    let backfill_lines = auth::query_param(req.uri().query(), "backfill")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(tail::BACKFILL_LINES, |n| n.min(tail::BACKFILL_LINES));
+    // Cliente que reconhece `caught_up` dispensa a espera de silêncio no fim do lote inicial.
+    let emit_caught_up = auth::query_param(req.uri().query(), "settled").as_deref() == Some("1");
     // Quem só observa (o `hangar-server history --follow`) não responde permissão: não conta como app do dono.
     let observer = auth::query_param(req.uri().query(), "observe").as_deref() == Some("1");
     let lease = st.side.hubs.acquire_as(&name, binding, &st.side, guest || observer);
@@ -2322,7 +2348,7 @@ pub(crate) async fn events(
     let (tx, rx) = mpsc::channel::<Queued>(64);
     // Pedido de navegador ainda vivo: o aparelho do dono que abre a conversa agora também o recebe.
     if !guest && !observer && let Some(frame) = crate::nav_requests::chat_frame(&st, &name) { let _ = tx.try_send(frame.into()); }
-    tokio::spawn(client_loop(lease, resume, tx));
+    tokio::spawn(client_loop(lease, resume, backfill_lines, emit_caught_up, tx));
     let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, guest).map(Ok::<Bytes, Infallible>)));
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
@@ -2364,7 +2390,13 @@ fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: &[Byt
         "frames": resent.len() - usize::from(reset), "reset": reset}))
 }
 
-async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: mpsc::Sender<Queued>) {
+async fn client_loop(
+    lease: Lease,
+    resume: Option<(String, &'static str)>,
+    backfill_lines: usize,
+    emit_caught_up: bool,
+    out: mpsc::Sender<Queued>,
+) {
     let hub = lease.hub.clone();
     // O front dá 10 s para o primeiro quadro: o ping sai antes de qualquer leitura.
     if !push(&out, tail::ping_frame()).await {
@@ -2375,7 +2407,7 @@ async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: 
     let mut comment = tokio::time::interval_at(start + COMMENT_EVERY, COMMENT_EVERY);
     let (mut resume, mut from) = resume.map_or((None, None), |(cursor, from)| (Some(cursor), Some(from)));
     loop {
-        let Some(att) = hub.attach(resume.take()).await else {
+        let Some(att) = hub.attach_with_backfill(resume.take(), backfill_lines).await else {
             let _ = push(&out, tail::reset_frame()).await;
             return;
         };
@@ -2388,6 +2420,9 @@ async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: 
             }
         }
         if !push(&out, Queued::Has(att.has_ui.then_some(att.ui))).await {
+            return;
+        }
+        if emit_caught_up && !push(&out, tail::caught_up_frame()).await {
             return;
         }
         let (generation, mut rx, mut ui) = (att.generation, att.rx, att.ui);
@@ -2662,7 +2697,7 @@ mod tests {
         let lease = ctx.hubs.acquire("s", Binding { provider: crate::transcript::Provider::Claude, jsonl, key: "k".into(), headless: false, life: None }, &ctx);
         let hub = lease.hub.clone();
         let (tx, rx) = mpsc::channel::<Queued>(64);
-        tokio::spawn(client_loop(lease, None, tx));
+        tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
         // O aparelho já assinou o canal: o que for entregue daqui em diante vai pela fila dele.
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.tx.receiver_count() == 0 { tokio::time::sleep(Duration::from_millis(5)).await; }
@@ -2794,7 +2829,7 @@ mod tests {
             key: "k".into(), headless: false, life: None }, &ctx);
         let hub = lease.hub.clone();
         let receivers = hub.tx.receiver_count();
-        tokio::spawn(client_loop(lease, None, tx));
+        tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
         let mut late = Box::pin(device_stream(rx, hub.clone(), true, false));
         assert_eq!(read_until(&mut late, ("plugin_ui", &first)).await.last().unwrap().1, first);
         tokio::time::timeout(Duration::from_secs(5), async {

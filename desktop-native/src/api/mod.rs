@@ -486,6 +486,8 @@ impl Api {
     /// O endereço salvo, mesmo quando os pedidos vão pela rede local (`route`).
     pub fn identity(&self) -> String { self.base.as_str().to_owned() }
 
+    pub(crate) fn identity_str(&self) -> &str { self.base.as_str() }
+
     /// Mesmo endereço e mesmo token, sem expor o token a quem compara.
     pub fn same_credential(&self, other: &Api) -> bool { self.base == other.base && self.token == other.token }
 
@@ -518,18 +520,31 @@ impl Api {
     }
 
     pub async fn history(&self, name: &str, limit: usize, etag: Option<&str>) -> Result<History, Failure> {
+        self.history_inner(name, limit, etag, false).await
+    }
+
+    /// Pré-busca silenciosa no hover: `no_reopen=1` nunca acorda sessão adormecida nem dispara reabertura.
+    pub async fn history_prefetch(&self, name: &str, limit: usize) -> Result<History, Failure> {
+        self.history_inner(name, limit, None, true).await
+    }
+
+    async fn history_inner(&self, name: &str, limit: usize, etag: Option<&str>, no_reopen: bool) -> Result<History, Failure> {
         let mut url = self.endpoint(Some(name), Some("history"));
-        url.query_pairs_mut().append_pair("limit", &limit.to_string());
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("limit", &limit.to_string());
+            if no_reopen { pairs.append_pair("no_reopen", "1"); }
+        }
         let mut req = self.client.get(url).timeout(Duration::from_secs(30));
         if let Some(tag) = etag { req = req.header(header::IF_NONE_MATCH, tag); }
         let r = self.checked(req.send_by(self).await.map_err(|_| Failure::transport(false))?, false).await?;
-        open_trace(|| format!("history headers {}", r.status().as_u16()));
+        if !no_reopen { open_trace(|| format!("history headers {}", r.status().as_u16())); }
         if r.status() == StatusCode::NOT_MODIFIED { return Ok(History { events: None, etag: etag.map(str::to_owned) }); }
         let etag = r.headers().get(header::ETAG).and_then(|h| h.to_str().ok()).map(str::to_owned);
         let body = r.bytes().await.map_err(|_| Failure::local("invalid_response"))?;
-        open_trace(|| format!("history body {} bytes", body.len()));
+        if !no_reopen { open_trace(|| format!("history body {} bytes", body.len())); }
         let events: Vec<ChatEvent> = serde_json::from_slice(&body).map_err(|_| Failure::local("invalid_response"))?;
-        open_trace(|| format!("history parsed {} events", events.len()));
+        if !no_reopen { open_trace(|| format!("history parsed {} events", events.len())); }
         Ok(History { events: Some(events), etag })
     }
 
@@ -1367,8 +1382,16 @@ impl Api {
     async fn stream(&self, name: Option<&str>, cursor: &str) -> Result<Response, Failure> {
         let mut url = self.endpoint(name, Some("events"));
         let route = url.clone();
-        // O app junta a diferença da vista dos mods (`plugin_ui::apply_delta`).
-        if name.is_some() { url.query_pairs_mut().append_pair("ui_delta", "1"); }
+        // O app junta a diferença da vista dos mods (`plugin_ui::apply_delta`), reconhece `caught_up`
+        // (`settled=1`) e, sem cursor prévio, pede backfill curto (`backfill=16`) pois já lê `/history` em paralelo.
+        if name.is_some() {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("ui_delta", "1");
+            pairs.append_pair("settled", "1");
+            if cursor.is_empty() {
+                pairs.append_pair("backfill", "16");
+            }
+        }
         let mut req = self.client.get(url).header(header::ACCEPT, "text/event-stream");
         if !cursor.is_empty() { req = req.header("Last-Event-ID", cursor); }
         let failed = |code: &str, answered: bool| diary::stream_open_failed(self, &route, name.is_none(), code, answered);

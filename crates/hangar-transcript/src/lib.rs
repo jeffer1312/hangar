@@ -168,7 +168,7 @@ impl LineParser {
         if let Some(Value::Object(obj)) = pyjson::loads_lossless(py::strip(&text)) {
             // O fold também precisa do começo do turno que já passou: senão a 2ª falha viraria a "primeira".
             if !self.rewrite.keep(&obj) { return; }
-            if let Some(fold) = self.notices.as_mut() { fold.feed(&obj, &mut Vec::new()); }
+            if let Some(fold) = self.notices.as_mut() { fold.feed_seed(&obj); }
             // O script despachado antes de o leitor começar: o resultado dele ainda vai chegar.
             if text.contains("(dispatched #") {
                 self.repl.apply(&mut claude::parse_obj(&obj, self.peer_resolver), None, offset);
@@ -182,10 +182,8 @@ impl LineParser {
         if offset == 0 {
             fold.file_start();
         } else if let Some(path) = &self.path {
-            // Leitor que começa no meio: as falhas de hook de antes contam, senão a repetição viraria nota nova.
-            if let Err(e) = fold.seed_hooks(path, offset) {
-                tracing::warn!(code = "transcript_notice_seed", path = %path.display(), "notas: falhas de hook anteriores não lidas: {e}");
-            }
+            // Leitor que começa no meio: adia a varredura de `[0, offset)` até surgir uma falha de hook na janela.
+            fold.defer_seed_hooks(path, offset);
         }
     }
 

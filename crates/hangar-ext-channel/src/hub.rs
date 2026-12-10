@@ -967,7 +967,7 @@ mod tests {
             meta: None,
             body: Some("Credencial do GitLab".into()),
             items: Vec::new(),
-            actions: vec![FloatAction { id: "fix".into(), label: "Corrigir".into(), variant: ActionVariant::Primary }],
+            actions: vec![FloatAction { id: "fix".into(), label: "Corrigir".into(), variant: ActionVariant::Primary, session: None }],
             dismissible: true,
             dismiss_label: None,
             auto_close_ms: None,

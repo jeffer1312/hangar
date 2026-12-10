@@ -930,18 +930,22 @@ impl Hangar {
         true
     }
 
-    /// Outra conexão: as conexões das máquinas mudaram. Com a página aberta, relê.
+    /// Limpa o estado de custos da conexão anterior sem disparar rede ainda (preserva qual aba está aberta).
+    pub(super) fn reset_costs_connection(&mut self) {
+        let (view, hidden, off) = (self.costs.view, self.costs.hidden.take(), self.costs.off.take());
+        self.costs = Costs { view, hidden, off, ..Default::default() };
+        self.usage_stats = Default::default();
+    }
+
+    /// Outra conexão: recarrega custos/uso apenas se a página estiver aberta e ainda não tiver iniciado carga nesta conexão.
     pub(super) fn costs_reconnected(&mut self, cx: &mut Context<Self>) {
         // Só para ver e fotografar no build de debug: HANGAR_NATIVE_OPEN=costs abre a página assim que o servidor conecta.
         #[cfg(debug_assertions)]
         if self.costs.view.is_none() && std::env::var("HANGAR_NATIVE_OPEN").as_deref() == Ok("costs") { self.costs.view = Some(View::Costs); }
-        let (view, hidden, off) = (self.costs.view, self.costs.hidden.take(), self.costs.off.take());
-        self.costs = Costs { view, hidden, off, ..Default::default() };
-        self.usage_stats = Default::default();
-        match view {
-            Some(View::Costs) => self.load_costs(false, cx),
+        match self.costs.view {
+            Some(View::Costs) if !self.costs.report.loading && self.costs.report.value.is_none() => self.load_costs(false, cx),
             Some(View::Usage) => self.usage_stats_opened(cx),
-            None => {}
+            _ => {}
         }
     }
 
