@@ -399,8 +399,15 @@ async fn dictation_recent_messages_are_opt_in_bounded_and_frozen_for_revision() 
     );
 }
 
-#[tokio::test]
-async fn dictation_harness_does_not_read_or_use_an_account_during_login_or_removal() {
+// Em debug no Windows o ditado com a conta trancada passa dos 2 MiB de pilha da thread do teste.
+#[test]
+fn dictation_harness_does_not_read_or_use_an_account_during_login_or_removal() {
+    const STACK: usize = 8 << 20;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    std::thread::Builder::new().stack_size(STACK).spawn(move || rt.block_on(account_busy_body())).unwrap().join().unwrap();
+}
+
+async fn account_busy_body() {
     let result = attempt_with_context("claude", false, None, "k:original", false, None, true).await;
     assert_eq!(
         result["organization_code"], "dictation_account_busy",
