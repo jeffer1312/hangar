@@ -80,6 +80,7 @@ fn caddy_site(host: &str, port: u16) -> String {
 \t\t\tdisable_http_challenge
 \t\t}}
 \t}}
+\theader Alt-Svc clear
 \treverse_proxy 127.0.0.1:{port}
 }}
 ")
@@ -110,6 +111,8 @@ pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectEr
             format!("a pasta do Connect não cabe no Caddyfile: {storage}")));
     }
     let site = caddy_site(&linked.host, CONNECT_PORT);
+    // Sem HTTP/3: a VPS só repassa TCP, e o anúncio do Caddy apontava a porta UDP local, que de fora não responde
+    // (o iPhone esperava nela até o prazo). O `Alt-Svc: clear` apaga o anúncio que os aparelhos guardaram.
     // Conexão presa no cabeçalho ou no corpo não pode ficar para sempre: a 18443 é da internet. `read_body` conta
     // o envio inteiro, por isso folga para o maior anexo em rede ruim. `write` e `idle` cortariam SSE e WebSocket.
     Ok(format!("{{
@@ -126,6 +129,7 @@ pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectEr
 \t\t\t}}
 \t\t\ttls
 \t\t}}
+\t\tprotocols h1 h2
 \t\ttimeouts {{
 \t\t\tread_header 10s
 \t\t\tread_body 1h
@@ -166,6 +170,16 @@ mod tests {
 
     fn env(vars: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {
         move |name| vars.iter().find(|(var, _)| *var == name).map(|(_, value)| value.clone())
+    }
+
+    /// A 18443 só existe no loopback: o HTTP/3 anunciado mandava o iPhone a uma porta UDP que ninguém atende.
+    #[test]
+    fn caddy_never_offers_http3_and_clears_the_old_offer() {
+        let caddyfile = render_caddyfile(&linked(), Path::new("/tmp/connect")).unwrap();
+        assert!(caddyfile.contains("\t\tprotocols h1 h2\n"), "{caddyfile}");
+        for site in [caddyfile.as_str(), &render_guest_site(&linked()), &render_preview_site(&linked())] {
+            assert!(site.contains("\theader Alt-Svc clear\n"), "{site}");
+        }
     }
 
     /// Proxy sem suporte no túnel não impede a subida: o `frpc` nem lia `HTTPS_PROXY`.

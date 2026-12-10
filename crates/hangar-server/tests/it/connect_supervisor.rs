@@ -360,6 +360,7 @@ fn caddyfile_binds_loopback_and_disables_http_challenge() {
 \t\t\t}
 \t\t\ttls
 \t\t}
+\t\tprotocols h1 h2
 \t\ttimeouts {
 \t\t\tread_header 10s
 \t\t\tread_body 1h
@@ -377,6 +378,7 @@ pc1.acme.hangar.dev.br {
 \t\t\tdisable_http_challenge
 \t\t}
 \t}
+\theader Alt-Svc clear
 \treverse_proxy 127.0.0.1:8768
 }
 ");
