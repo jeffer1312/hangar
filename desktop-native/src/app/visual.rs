@@ -493,7 +493,9 @@ impl Hangar {
     /// Painel Contexto › Repositório: "TELAS · N", o interruptor da conversa e os pares, do mais novo para o mais velho.
     /// `None` quando o servidor não tem a rota, enquanto a primeira leitura não chegou, ou sem sessão do dono.
     pub(super) fn render_visual_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        self.sync_visual(window, cx);
+        if !self.loading && !self.deferred_session.visual_deferred(self.selection) {
+            self.sync_visual(window, cx);
+        }
         let Some(value) = self.visual.read.value.clone() else {
             if !self.visual.read.loading { return None }
             let label = tr_shared("visual_section", &[]).to_uppercase();

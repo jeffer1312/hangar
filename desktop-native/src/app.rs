@@ -744,7 +744,7 @@ struct RichText { source: String, view: Entity<TextViewState>, _observer: Subscr
 enum ChatUpdate { Message(ChatEvent), NoticeUpdate(ChatEvent), Preview(Preview), State(SessionState), Question(Option<Ask>), Thinking(String), LiveTool(Option<LiveTool>), CommandOutput(HashMap<String, String>), Page(page_card::PageRef, f64), Reset }
 
 /// Coordena tarefas secundárias de `connect()` para rodarem só após a primeira lista da conexão assentar.
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct PostConnectGate {
     pending_connection: Option<u64>,
     scheduled_connection: Option<u64>,
@@ -783,8 +783,8 @@ impl PostConnectGate {
 
 /// Coordena RPCs secundários da sessão aberta (`sync_visual`, `load_run_state`, `load_project_shortcuts`) para
 /// rodarem após o primeiro quadro da conversa e só carregarem os do painel lateral quando ele estiver aberto.
-#[derive(Default, Debug, PartialEq, Eq)]
-struct DeferredSessionWork {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct DeferredSessionWork {
     selection: Option<u64>,
     visual_pending: bool,
     side_pending: bool,
@@ -834,6 +834,10 @@ impl DeferredSessionWork {
             return false;
         }
         std::mem::take(&mut self.side_pending)
+    }
+
+    pub(super) fn visual_deferred(&self, selection: u64) -> bool {
+        self.selection == Some(selection) && self.visual_pending
     }
 }
 
@@ -2061,7 +2065,7 @@ impl Hangar {
         cx.notify();
     }
 
-    fn set_loading(&mut self, loading: bool) {
+    pub(super) fn set_loading(&mut self, loading: bool) {
         self.loading = loading;
         api::diary::set_chat_loading(loading);
     }
@@ -2180,6 +2184,9 @@ impl Hangar {
         if !self.active_invite() {
             // Depois do clique em Conectar, que fecha os diálogos abertos ao voltar.
             cx.defer_in(window, |this, window, cx| this.offer_new_look(window, cx));
+        } else {
+            // Convite não consulta `/api/tour-progress`: o progresso local já vale imediatamente.
+            self.tour.server_read = true;
         }
         self.connection_dialog = false;
         // Conectado por qualquer caminho: reabrir o cartão mostra endereço + token, não a entrada da primeira abertura.
@@ -2291,6 +2298,10 @@ impl Hangar {
         self.post_connect.cancel();
         self.deferred_session.cancel();
         self.visual_closed(window, cx);
+        self.tour.server_read = false;
+        self.reset_costs_connection();
+        self.reset_worktrees_connection();
+        self.reset_reviews_connection();
         api::diary::set_connecting(false);
         self.list_online = false;
         self.chat_online = false;
@@ -3198,8 +3209,11 @@ impl Hangar {
                         if keep_hidden { self.set_loading(false); }
                     }
                     if self.held_history.is_some() { self.arm_history_hold(window, cx); }
-                    // O evento `visual` não volta no retrato: o par feito com o stream fora só aparece relendo a lista.
-                    if !self.in_tab_preview { self.visual_event(window, cx); }
+                    // O evento `visual` não volta no retrato: o par feito com o stream fora só aparece relendo a lista,
+                    // mas sem furar o adiamento inicial da sessão enquanto o histórico ou o primeiro quadro não assentaram.
+                    if !self.in_tab_preview && !self.loading && !self.deferred_session.visual_deferred(self.selection) {
+                        self.visual_event(window, cx);
+                    }
                 } else {
                     let back = !self.list_online;
                     self.list_online = true;
@@ -4121,7 +4135,7 @@ impl Hangar {
                 {
                     let has_rows = !this.chat.events.is_empty() || !this.row_ids.is_empty();
                     this.load_history(cx);
-                    if has_rows { this.loading = false; }
+                    if has_rows { this.set_loading(false); }
                 }
             });
         }).detach();
@@ -4832,7 +4846,7 @@ impl Hangar {
                 if open && !prev_slash_open { self.ensure_commands(true, cx); }
                 self.slash_open = open;
                 let prev_empty = self.composer_empty;
-                self.composer_empty = empty;
+                if !self.in_tab_preview { self.composer_empty = empty; }
                 // "Enviar respostas" só aparece com texto no composer: a conversa redesenha quando ele esvazia ou volta a
                 // ter texto, não a cada tecla.
                 if empty != self.lettered_send_empty
@@ -8013,7 +8027,7 @@ impl Hangar {
             let rope = self.composer.read(cx).text();
             (rope_is_blank(rope), if self.new_chat_screen() && self.central_enabled() { rope.chars().take(121).count() } else { 0 })
         };
-        self.composer_empty = composer_empty;
+        if !self.in_tab_preview { self.composer_empty = composer_empty; }
         let uploading = key.as_ref().and_then(|key| self.uploading.get(key)).map(|batch| {
             let done = key.as_ref().and_then(|key| self.attachments.get(key)).map(|list| list.iter()
                 .filter(|a| batch.contains(&a.id) && matches!(a.state, AttachState::Uploaded(_))).count()).unwrap_or(0);
@@ -13397,10 +13411,12 @@ mod tests {
     fn deferred_session_work_waits_for_side_panel_and_cancels_on_switch() {
         let mut work = super::DeferredSessionWork::default();
         work.arm(10);
+        assert!(work.visual_deferred(10));
         // Com painel lateral fechado, o primeiro quadro dispara apenas `sync_visual` e preserva o trabalho do painel.
         assert!(work.try_schedule(10, false));
         assert!(!work.try_schedule(10, false));
         assert_eq!(work.take_frame_work(10, false), (true, false));
+        assert!(!work.visual_deferred(10));
         assert!(!work.try_schedule(10, false), "nada mais a rodar enquanto o painel segue fechado");
         // Abrir o painel lateral depois dispara `load_run_state` e `load_project_shortcuts` uma única vez.
         assert!(work.take_side_work(10));
