@@ -54,6 +54,18 @@ impl Default for LocalWhisper {
     }
 }
 
+/// Limita as threads do `whisper-server` para evitar contenção de spin-wait OpenMP/ggml em máquinas ocupadas.
+pub(crate) fn whisper_threads(cores: usize) -> usize {
+    cores.max(1).min((cores / 2).max(2))
+}
+
+fn default_whisper_threads() -> usize {
+    let cores = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2);
+    whisper_threads(cores)
+}
+
 impl LocalWhisper {
     fn publish(&self, provider: &ProviderConfig, state: &'static str, error: Option<String>) {
         *self.view.lock().unwrap_or_else(|e| e.into_inner()) = View {
@@ -130,60 +142,75 @@ impl LocalWhisper {
         if !program.is_file() { return Err(AttemptFailure::unavailable("whisper_executable_missing", "O executável whisper-server não foi encontrado no servidor.")); }
         if !model.is_file() { return Err(AttemptFailure::unavailable("whisper_model_missing", "O arquivo do modelo Whisper não foi encontrado no servidor.")); }
         let mut current = self.running.lock().await;
-        let content = audio::normalize(provider, content, name).await?;
         let dead = current.as_mut().is_some_and(|r| !matches!(r.process.child.try_wait(), Ok(None)));
         if (dead || current.as_ref().is_some_and(|r| r.key != Key::of(provider)))
             && let Some(mut old) = current.take() { old.stop().await;
         }
-        // A porta é reservada e solta antes de o Whisper subir: outro processo pode tomá-la nesse meio, e o
-        // Whisper sai antes de escutar. Partida feita aqui que morre assim tenta de novo, numa porta nova.
-        let mut starts = 0;
-        loop {
-            let fresh = current.is_none();
-            if fresh {
-                self.publish(provider, "starting", None);
-                let record = if state_path.is_empty() { None } else { Path::new(state_path).parent().map(|p| p.join("transcription-local.json")) };
-                if let Some(path) = &record { recover(path).await?; }
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await
-                    .map_err(|_| AttemptFailure::unavailable("whisper_port_failed", "Não foi possível reservar uma porta local para o Whisper."))?;
-                let port = listener.local_addr().map_err(|_| AttemptFailure::unavailable("whisper_port_failed", "Porta local indisponível."))?.port();
-                let owner = crate::accounts::claude_login::nonce()
-                    .map_err(|_| AttemptFailure::unavailable("whisper_identity_failed", "Não foi possível identificar o processo local."))?;
-                let key = Key::of(provider);
-                let mut command = process::command(&program);
-                command.args(["--host", "127.0.0.1", "--port"]).arg(port.to_string())
-                    .arg("--model").arg(&model).arg("--language").arg(&key.language).arg("--no-gpu")
-                    .env("HANGAR_TRANSCRIPTION_OWNER", &owner);
-                drop(listener);
-                let process = ManagedChild::spawn(command, "whisper_start_failed", "Não foi possível iniciar o whisper-server. Confira o executável e o modelo.").await?;
-                let mut running = Running { process, key, address: format!("http://127.0.0.1:{port}"), record: None };
-                if let Some(path) = record {
-                    if let Err(error) = record_process(&path, running.process.child.id().unwrap_or_default(), owner).await {
-                        // Sem o processo não há o que registrar: a saída antes da leitura é a mesma partida morta.
-                        let exited = !matches!(running.process.child.try_wait(), Ok(None));
-                        running.stop().await;
-                        if exited && starts < 2 { starts += 1; continue; }
-                        return Err(error);
-                    }
-                    running.record = Some(path);
-                }
-                *current = Some(running);
-            }
-            let running = current.as_mut().unwrap();
-            match wait_ready(running, deadline, &self.client).await {
-                Ok(()) => break,
-                Err(error) if fresh && matches!(error.error.code.as_str(), "whisper_start_failed" | "whisper_port_not_owned") && starts < 2 => {
-                    starts += 1;
-                    if let Some(mut dead) = current.take() { dead.stop().await; }
-                }
-                Err(error) => return Err(error),
-            }
-        }
+        // No cold-spawn (ou na checagem de saúde), sobrepõe a conversão FFmpeg ao carregamento do whisper-server.
+        let (content, ()) = tokio::try_join!(
+            audio::normalize(provider, content, name),
+            self.ensure_ready(&mut current, provider, &program, &model, state_path, deadline),
+        )?;
         let running = current.as_mut().unwrap();
         self.publish(provider, "ready", None);
         let request = ProviderConfig { kind: "openai".into(), model: "local".into(), language: running.key.language.clone(), ..Default::default() };
         cloud::transcribe_to(&self.client, &request, &format!("{}/inference", running.address), content,
             Some("audio.wav"), vocabulary, deadline.saturating_duration_since(tokio::time::Instant::now())).await
+    }
+
+    async fn ensure_ready(&self, current: &mut Option<Running>, provider: &ProviderConfig, program: &Path, model: &Path,
+        state_path: &str, deadline: tokio::time::Instant) -> Result<(), AttemptFailure> {
+        if let Some(running) = current.as_mut() {
+            return wait_ready(running, deadline, &self.client).await;
+        }
+        // A porta é reservada e solta antes de o Whisper subir: outro processo pode tomá-la nesse meio, e o
+        // Whisper sai antes de escutar. Partida feita aqui que morre assim tenta de novo, numa porta nova.
+        let mut starts = 0;
+        let threads = default_whisper_threads().to_string();
+        loop {
+            self.publish(provider, "starting", None);
+            let record = if state_path.is_empty() { None } else { Path::new(state_path).parent().map(|p| p.join("transcription-local.json")) };
+            if let Some(path) = &record { recover(path).await?; }
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await
+                .map_err(|_| AttemptFailure::unavailable("whisper_port_failed", "Não foi possível reservar uma porta local para o Whisper."))?;
+            let port = listener.local_addr().map_err(|_| AttemptFailure::unavailable("whisper_port_failed", "Porta local indisponível."))?.port();
+            let owner = crate::accounts::claude_login::nonce()
+                .map_err(|_| AttemptFailure::unavailable("whisper_identity_failed", "Não foi possível identificar o processo local."))?;
+            let key = Key::of(provider);
+            let mut command = process::command(program);
+            command.args(["--host", "127.0.0.1", "--port"]).arg(port.to_string())
+                .arg("--model").arg(model).arg("--language").arg(&key.language)
+                .arg("--threads").arg(&threads).arg("--no-gpu")
+                .env("HANGAR_TRANSCRIPTION_OWNER", &owner);
+            drop(listener);
+            let process = ManagedChild::spawn(command, "whisper_start_failed", "Não foi possível iniciar o whisper-server. Confira o executável e o modelo.").await?;
+            // Mantido em variável local até `wait_ready`: se `try_join!` cancelar antes, o Drop encerra o filho.
+            let mut running = Running { process, key, address: format!("http://127.0.0.1:{port}"), record: None };
+            if let Some(path) = record {
+                if let Err(error) = record_process(&path, running.process.child.id().unwrap_or_default(), owner).await {
+                    // Sem o processo não há o que registrar: a saída antes da leitura é a mesma partida morta.
+                    let exited = !matches!(running.process.child.try_wait(), Ok(None));
+                    running.stop().await;
+                    if exited && starts < 2 { starts += 1; continue; }
+                    return Err(error);
+                }
+                running.record = Some(path);
+            }
+            match wait_ready(&mut running, deadline, &self.client).await {
+                Ok(()) => {
+                    *current = Some(running);
+                    return Ok(());
+                }
+                Err(error) if matches!(error.error.code.as_str(), "whisper_start_failed" | "whisper_port_not_owned") && starts < 2 => {
+                    starts += 1;
+                    running.stop().await;
+                }
+                Err(error) => {
+                    running.stop().await;
+                    return Err(error);
+                }
+            }
+        }
     }
 }
 
@@ -247,4 +274,29 @@ async fn recover(path: &Path) -> Result<(), AttemptFailure> {
         std::fs::remove_file(path).map_err(|_| ())
     }).await.ok().and_then(Result::ok).ok_or_else(|| AttemptFailure::unavailable("whisper_recovery_failed",
         "Há um registro de processo Whisper cuja propriedade não pôde ser confirmada. Confira a outra instância do Hangar antes de iniciar."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::whisper_threads;
+
+    #[test]
+    fn whisper_threads_bounds_cpu_usage() {
+        for (cores, expected) in [
+            (0, 1),
+            (1, 1),
+            (2, 2),
+            (3, 2),
+            (4, 2),
+            (5, 2),
+            (6, 3),
+            (8, 4),
+            (12, 6),
+            (16, 8),
+            (24, 12),
+            (64, 32),
+        ] {
+            assert_eq!(whisper_threads(cores), expected, "cores={cores}");
+        }
+    }
 }

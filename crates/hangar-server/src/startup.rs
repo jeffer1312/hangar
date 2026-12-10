@@ -125,30 +125,18 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
 }
 
 pub async fn prepare_sessions(env: crate::accounts::environment::AccountEnvironment) {
-    // Dentro da preparação: o aparelho que pergunta logo na subida já acha a chegada gravada, e a saúde segue livre.
-    crate::update_arrived::record_startup(&env.home).await;
-    // Órfãos do cano têm dono só: com o runtime ligado, o Rust varre uma vez, antes de anunciar o
-    // gateway (o Python só abre sessões depois do anúncio). Só aqui, pelo mesmo motivo do tmux acima.
-    // `CP_RUST_NO_ORPHAN_SWEEP=1`: o teste que sobe este binário de verdade nunca varre processos da máquina.
-    if matches!(crate::config::Config::runtime_instance(), Ok(Some(_)))
-        && std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1") {
-        // A mesma pasta que o lançamento grava em `HANGAR_CANO_OWNER`: no Windows o `HOME` falta ou vem com `/`.
-        let home = env.home.clone();
-        // Pasta vazia viraria `.hangar` relativa: as sessões vivas sumiriam do conjunto e o cano delas morreria.
-        if home.as_os_str().is_empty() { tracing::warn!("pasta da conta vazia: varredura de canos órfãos pulada"); }
-        else {
-            let swept = tokio::task::spawn_blocking(move || {
-                let base = home.join(".hangar");
-                crate::runtime::process::sweep_orphans(&base.join("claude-headless"), &base.join("codex-sessions"),
-                    &base.join("antigravity-sessions"), &home.to_string_lossy())
-            }).await.unwrap_or_else(|e| { tracing::warn!(error = %e, "varredura de canos órfãos falhou"); None });
-            if let Some(count) = swept.filter(|count| *count > 0) { tracing::info!(count, "canos de sessão já encerrada finalizados"); }
-        }
-    }
+    prepare_sessions_with(env, None).await;
+}
 
+/// Prepara sessões, chegada da atualização e limpeza de reservas em paralelo, preservando a ordem entre
+/// `settle_switches` (que pode ajustar sidecars) e as leituras de `claude-headless/` (`clean_receipts` e `sweep_orphans`).
+pub async fn prepare_sessions_with(
+    env: crate::accounts::environment::AccountEnvironment,
+    prewarm: Option<&crate::prewarm::Store>,
+) {
     // Fora do caminho da subida: nada nela depende da origem gravada.
-    let home = env.home.clone();
-    let filling = tokio::task::spawn_blocking(move || crate::session_open::record::fill_worktree_origins(&home));
+    let origin_home = env.home.clone();
+    let filling = tokio::task::spawn_blocking(move || crate::session_open::record::fill_worktree_origins(&origin_home));
     tokio::spawn(async move {
         match filling.await {
             Ok(0) => {},
@@ -157,10 +145,60 @@ pub async fn prepare_sessions(env: crate::accounts::environment::AccountEnvironm
         }
     });
 
-    if matches!(crate::config::Config::runtime_instance(), Ok(Some(_))) {
-    let _ = tokio::task::spawn_blocking(move || crate::runtime::claude_reopen::settle_switches(&env)).await;
-    }
+    let has_runtime = matches!(crate::config::Config::runtime_instance(), Ok(Some(_)));
+    let allow_sweep = std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1");
 
+    // Dentro da preparação: o aparelho que pergunta logo na subida já acha a chegada gravada, e a saúde segue livre.
+    let arrived_home = env.home.clone();
+    let record_arrived = async move {
+        crate::update_arrived::record_startup(&arrived_home).await;
+    };
+
+    let sessions_and_prewarm = async move {
+        let sweep_home = env.home.clone();
+        if has_runtime {
+            let _ = tokio::task::spawn_blocking(move || crate::runtime::claude_reopen::settle_switches(&env)).await;
+        }
+        let clean_prewarm = async {
+            if let Some(store) = prewarm {
+                store.clean_receipts().await;
+            }
+        };
+        let sweep_orphans = async move {
+            // Órfãos do cano têm dono só: com o runtime ligado, o Rust varre uma vez, antes de anunciar o
+            // gateway (o Python só abre sessões depois do anúncio). Só aqui, pelo mesmo motivo do tmux acima.
+            // `CP_RUST_NO_ORPHAN_SWEEP=1`: o teste que sobe este binário de verdade nunca varre processos da máquina.
+            if !has_runtime || !allow_sweep {
+                return;
+            }
+            // A mesma pasta que o lançamento grava em `HANGAR_CANO_OWNER`: no Windows o `HOME` falta ou vem com `/`.
+            // Pasta vazia viraria `.hangar` relativa: as sessões vivas sumiriam do conjunto e o cano delas morreria.
+            if sweep_home.as_os_str().is_empty() {
+                tracing::warn!("pasta da conta vazia: varredura de canos órfãos pulada");
+                return;
+            }
+            let swept = tokio::task::spawn_blocking(move || {
+                let base = sweep_home.join(".hangar");
+                crate::runtime::process::sweep_orphans(
+                    &base.join("claude-headless"),
+                    &base.join("codex-sessions"),
+                    &base.join("antigravity-sessions"),
+                    &sweep_home.to_string_lossy(),
+                )
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "varredura de canos órfãos falhou");
+                None
+            });
+            if let Some(count) = swept.filter(|count| *count > 0) {
+                tracing::info!(count, "canos de sessão já encerrada finalizados");
+            }
+        };
+        tokio::join!(clean_prewarm, sweep_orphans);
+    };
+
+    tokio::join!(record_arrived, sessions_and_prewarm);
 }
 
 #[cfg(test)]

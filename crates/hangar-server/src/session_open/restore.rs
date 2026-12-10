@@ -1096,6 +1096,24 @@ fn continue_later(st: &Arc<crate::routes::AppState>, name: &str, boot: u64) {
     tokio::spawn(async move { continue_restored(&st, &name, boot).await });
 }
 
+/// Limite de sessões com terminal restauradas em paralelo após queda do multiplexador ou reboot.
+const RESTORE_CONCURRENCY: usize = 4;
+
+async fn run_bounded_async<T, R, F, Fut>(items: Vec<T>, limit: usize, work: F) -> Vec<R>
+where
+    F: Fn(T) -> Fut,
+    Fut: std::future::Future<Output = R>,
+{
+    let semaphore = tokio::sync::Semaphore::new(limit.max(1));
+    let work = &work;
+    let semaphore = &semaphore;
+    futures_util::future::join_all(items.into_iter().map(|item| async move {
+        let _permit = semaphore.acquire().await.expect("semáforo aberto durante a execução");
+        work(item).await
+    }))
+    .await
+}
+
 /// A cada `EVERY`: com outro servidor do multiplexador que o da fotografia (a subida depois do reboot, ou o
 /// tmux que caiu com o Rust de pé), reabre o que ele perdeu; com o mesmo, fotografa. No Windows decide só
 /// na subida (`windows_startup`).
@@ -1116,10 +1134,14 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
     let mut restored = 0u64;
     loop {
         waiting = recheck(&st, &program, std::mem::take(&mut waiting)).await;
-        let (current, count) = mux_now(&program).await;
-        let live = st.list.discover(None).await.ok().map(|rows| rows.iter().map(|r| r.name.clone()).collect::<HashSet<String>>());
+        let ((current, count), live, ()) = tokio::join!(
+            mux_now(&program),
+            async {
+                st.list.discover(None).await.ok().map(|rows| rows.iter().map(|r| r.name.clone()).collect::<HashSet<String>>())
+            },
+            super::orphans::scan(&home, &snap),
+        );
         if let Some(names) = &live { super::fallen::forget_live(&home, names); }
-        super::orphans::scan(&home, &snap).await;
         if cfg!(windows) && windows.is_none() { windows = windows_startup(current, &snap); }
         if !cfg!(windows) && !snap.stranded.is_empty() {
             let now_pid = server_pid(&program).await;
@@ -1214,12 +1236,30 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                 let reboot = rebooted(snap.mux_started, sysinfo::System::boot_time());
                 if !pending.is_empty() {
                     let host = super::server::ServerHost::new(st.clone()).await;
-                    for (key, entry) in &pending {
-                        let resume = reboot_resume(&host, &st, key, entry, reboot);
-                        let result = restore_one(&host, &st, &program, key, entry, None).await;
+                    let restore_entry = |(key, entry): (String, Entry)| {
+                        let host = &host;
+                        let st = &st;
+                        let program = &program;
+                        async move {
+                            let resume = reboot_resume(host, st, &key, &entry, reboot);
+                            let result = restore_one(host, st, program, &key, &entry, None).await;
+                            (key, entry, resume, result)
+                        }
+                    };
+                    // Sem servidor tmux no ar, a primeira sessão sobe o servidor antes de paralelizar as demais.
+                    let outcomes = if matches!(current, MuxStart::NoServer) && pending.len() > 1 {
+                        let mut items = pending.into_iter();
+                        let first = restore_entry(items.next().unwrap()).await;
+                        let mut all = vec![first];
+                        all.extend(run_bounded_async(items.collect(), RESTORE_CONCURRENCY, restore_entry).await);
+                        all
+                    } else {
+                        run_bounded_async(pending, RESTORE_CONCURRENCY, restore_entry).await
+                    };
+                    for (key, entry, resume, result) in outcomes {
                         if result.is_ok() && let Some(boot) = resume { continue_later(&st, &entry.name, boot); }
-                        if result.as_ref().err().is_some_and(|code| code == AGENT_MISSING || code == MUX_SILENT) { waiting.push((entry.clone(), 0, resume)); }
-                        results.push((key.clone(), result));
+                        if result.as_ref().err().is_some_and(|code| code == AGENT_MISSING || code == MUX_SILENT) { waiting.push((entry, 0, resume)); }
+                        results.push((key, result));
                     }
                 }
                 restored += results.iter().filter(|(_, result)| result.is_ok()).count() as u64;
@@ -1764,5 +1804,39 @@ mod tests {
         assert_eq!(conversation_of(AgentProvider::Kimi, &format!("/h/.kimi-code/sessions/w/session_{id}/agents/main/wire.jsonl")).as_deref(),
             Some(format!("session_{id}").as_str()));
         assert_eq!(conversation_of(AgentProvider::Codex, "/h/.codex/sessions/rollout-x.jsonl"), None, "o Codex volta pelo sidecar");
+    }
+
+    #[tokio::test]
+    async fn run_bounded_async_overlaps_work_preserves_order_and_respects_limit() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let items: Vec<usize> = (0..6).collect();
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let reached = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_bounded_async(items, 2, |item| {
+                let active = active.clone();
+                let max_active = max_active.clone();
+                let reached = reached.clone();
+                let barrier = barrier.clone();
+                async move {
+                    let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(now, Ordering::SeqCst);
+                    if reached.fetch_add(1, Ordering::SeqCst) < 2 {
+                        barrier.wait().await;
+                    }
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    item * 10
+                }
+            }),
+        )
+        .await
+        .expect("execução paralela limitada deve concluir sem deadlock");
+
+        assert_eq!(output, vec![0, 10, 20, 30, 40, 50]);
+        assert_eq!(max_active.load(Ordering::SeqCst), 2);
     }
 }
