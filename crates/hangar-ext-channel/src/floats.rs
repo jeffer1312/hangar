@@ -55,6 +55,9 @@ pub enum FloatError {
     NoRestart,
     #[error("reinício já em andamento")]
     Restarting,
+    /// App anterior ao `session` da ação: o clique não vai ao cliente, que não o trataria.
+    #[error("este botão abre a sessão no app; atualize o Hangar deste computador")]
+    OpensSession,
 }
 
 impl FloatError {
@@ -68,6 +71,7 @@ impl FloatError {
             Self::ClientOffline => "float_client_offline",
             Self::NoRestart => "float_no_restart",
             Self::Restarting => "float_restarting",
+            Self::OpensSession => "float_action_opens_session",
         }
     }
 }
@@ -296,13 +300,16 @@ impl FloatBoard {
     ///
     /// # Errors
     ///
-    /// Janela inexistente, ação que ela não oferece ou cliente fora do canal.
+    /// Janela inexistente, ação que ela não oferece ou que abre uma sessão (quem a abre é o app), ou cliente fora do
+    /// canal.
     pub fn action(&self, plugin: &str, id: &str, action: &str) -> Result<(), FloatError> {
         {
             let state = self.lock();
             let entry = state.floats.get(&(plugin.to_owned(), id.to_owned())).ok_or(FloatError::NotFound)?;
-            if !entry.spec.actions.iter().any(|a| a.id == action) {
-                return Err(FloatError::UnknownAction);
+            match entry.spec.actions.iter().find(|a| a.id == action) {
+                None => return Err(FloatError::UnknownAction),
+                Some(a) if a.session.is_some() => return Err(FloatError::OpensSession),
+                Some(_) => {}
             }
         }
         if self.deliver(plugin, "float.action", json!({"id": id, "action": action})) { Ok(()) } else { Err(FloatError::ClientOffline) }
@@ -522,6 +529,9 @@ fn validate_spec(spec: &FloatSpec) -> Result<(), FloatError> {
             return Err(FloatError::Invalid("actions.id inválido".into()));
         }
         required(&action.label, MAX_LABEL, "actions.label")?;
+        if action.session.as_deref().is_some_and(|name| !hangar_core::ids::valid_session_name(name)) {
+            return Err(FloatError::Invalid("actions.session inválido".into()));
+        }
         if spec.actions[..index].iter().any(|a| a.id == action.id) {
             return Err(FloatError::Invalid("actions.id repetido".into()));
         }
@@ -589,7 +599,7 @@ pub(crate) fn validate_absence(notice: &AbsenceNotice) -> Result<(), FloatError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::FloatItem;
+    use crate::protocol::{FloatAction, FloatItem};
 
     // O programa de reinício precisa ser absoluto na plataforma que roda o teste.
     const PPC: &str = if cfg!(windows) { r"C:\ppc\ppc.exe" } else { "/usr/bin/ppc" };
@@ -857,5 +867,32 @@ mod tests {
         }
         assert!(matches!(board.publish("ppc", FloatSpec { id: "extra".into(), ..alert(Vec::new()) }), Err(FloatError::Invalid(_))));
         board.publish("outro", FloatSpec { id: "extra".into(), ..alert(Vec::new()) }).unwrap();
+    }
+
+    #[tokio::test]
+    async fn action_session_must_be_a_session_name() {
+        let board = FloatBoard::default();
+        let with = |session: &str| FloatSpec {
+            actions: vec![FloatAction { id: "sessao".into(), label: "Ver sessão".into(), variant: Default::default(), session: Some(session.into()) }],
+            ..alert(Vec::new())
+        };
+        board.publish("ppc", with("pmedico-ajuda-1234")).unwrap();
+        assert_eq!(view(&board)["floats"][0]["actions"][0]["session"], "pmedico-ajuda-1234");
+        for bad in ["", "com espaço", "../fora", &"x".repeat(65)] {
+            assert!(matches!(board.publish("ppc", with(bad)), Err(FloatError::Invalid(_))), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn click_on_a_session_action_is_not_sent_to_the_client() {
+        let board = FloatBoard::default();
+        board.connected("ppc", None);
+        let spec = FloatSpec {
+            actions: vec![FloatAction { id: "sessao".into(), label: "Ver sessão".into(), variant: Default::default(), session: Some("pmedico-ajuda-1234".into()) }],
+            ..alert(Vec::new())
+        };
+        board.publish("ppc", spec).unwrap();
+        let refused = board.action("ppc", "health", "sessao").unwrap_err();
+        assert_eq!(refused.code(), "float_action_opens_session");
     }
 }
