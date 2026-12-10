@@ -50,10 +50,8 @@ pub fn status_line(home: &Path, account: &hangar_antigravity::Account, version: 
     }
 }
 
-/// Os `hooks.json` e o `statusLine` gravados; erro de hook de uma conta não impede as outras e volta junto no fim.
-/// O `statusLine` só existe na conta padrão (o `agy` com terminal ignora `GEMINI_HOME`), e falha nele vai ao log
-/// sem derrubar o resultado dos hooks.
-pub fn sync(home: &Path, version: Option<(u32, u32, u32)>) -> Result<Vec<String>, String> {
+/// Instala apenas os `hooks.json` das contas do Antigravity já usadas, sem sondar a versão do CLI.
+pub fn sync_hooks_only(home: &Path) -> Result<Vec<String>, String> {
     let (mut changed, mut errors) = (Vec::new(), Vec::new());
     for account in hangar_antigravity::paths::known_accounts(home) {
         if !account.data_dir(home).is_dir() { continue; }
@@ -63,17 +61,41 @@ pub fn sync(home: &Path, version: Option<(u32, u32, u32)>) -> Result<Vec<String>
             Ok(false) => {}
             Err(error) => errors.push(format!("{}: {error}", path.display())),
         }
-        if account.is_default() {
-            let settings = account.settings_path(home);
-            match status_line(home, &account, version) {
-                Ok(true) => changed.push(settings.display().to_string()),
-                Ok(false) => {}
-                Err(error) => tracing::warn!(code = "agy_statusline_not_written", file = %settings.display(), %error,
-                    "statusline do Antigravity não gravada; a cota da conta não atualiza"),
-            }
-        }
     }
     if errors.is_empty() { Ok(changed) } else { Err(errors.join("; ")) }
+}
+
+/// Concilia o `statusLine` da conta padrão quando o Antigravity já foi usado nesta máquina.
+/// Evita lançar o CLI `agy --version` quando a pasta de dados ainda não existe.
+pub fn sync_status_line(env: &crate::accounts::environment::AccountEnvironment) -> Result<bool, String> {
+    let account = hangar_antigravity::Account::default();
+    if !account.data_dir(&env.home).is_dir() {
+        return Ok(false);
+    }
+    status_line(&env.home, &account, installed_version(env))
+}
+
+/// Os `hooks.json` e o `statusLine` gravados; erro de hook de uma conta não impede as outras e volta junto no fim.
+/// O `statusLine` só existe na conta padrão (o `agy` com terminal ignora `GEMINI_HOME`), e falha nele vai ao log
+/// sem derrubar o resultado dos hooks.
+pub fn sync(home: &Path, version: Option<(u32, u32, u32)>) -> Result<Vec<String>, String> {
+    let hooks_result = sync_hooks_only(home);
+    let default_account = hangar_antigravity::Account::default();
+    let mut status_changed = None;
+    if default_account.data_dir(home).is_dir() {
+        let settings = default_account.settings_path(home);
+        match status_line(home, &default_account, version) {
+            Ok(true) => status_changed = Some(settings.display().to_string()),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(code = "agy_statusline_not_written", file = %settings.display(), %error,
+                "statusline do Antigravity não gravada; a cota da conta não atualiza"),
+        }
+    }
+    let mut changed = hooks_result?;
+    if let Some(settings) = status_changed {
+        changed.push(settings);
+    }
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -146,5 +168,25 @@ mod tests {
         std::fs::write(&settings, own).unwrap();
         assert!(!sync(home.path(), MEASURED).unwrap().iter().any(|path| Path::new(path) == settings));
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), own, "a barra da pessoa fica");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sync_status_line_skips_version_probe_without_data_dir() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let marker = home.path().join("agy-called");
+        let agy = bin.join("agy");
+        crate::write_test_executable(
+            &agy,
+            format!("#!/bin/sh\necho called > \"{}\"\necho \"1.6.0\"\n", marker.display()),
+        );
+        let env = crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.path().to_string_lossy().into_owned()),
+            ("PATH", bin.to_string_lossy().into_owned()),
+        ]);
+        assert_eq!(sync_status_line(&env).unwrap(), false);
+        assert!(!marker.exists(), "não deve executar agy --version quando a pasta de dados não existe");
     }
 }

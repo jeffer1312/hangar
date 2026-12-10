@@ -485,17 +485,41 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // Ligado com o estado final: o evento lê as mesmas contas que a rota `/api/tags`.
     state.list.tags.bind(state.accounts.clone(), state.server_id.clone());
     state.list.notice_ignores.bind(state.accounts.env.home.to_path_buf());
-    if crate::config::Config::runtime_instance().ok().flatten().is_some() {
-        let omp_sync = crate::omp_sync::start(state.clone());
-        let _ = state.omp_sync.set(omp_sync.clone());
-        omp_sync.ready().await;
-        crate::provider_models::inbox::install_endpoint(state.clone()).await;
+    let has_runtime = crate::config::Config::runtime_instance().ok().flatten().is_some();
+    let omp_sync = has_runtime.then(|| {
+        let service = crate::omp_sync::start(state.clone());
+        let _ = state.omp_sync.set(service.clone());
         crate::provider_models::warm();
-        let policy_home = state.accounts.env.home.clone();
-        let policy_claude = state.accounts.env.claude_base.clone();
-        tokio::task::spawn_blocking(move || crate::orchestration::policy::migrate(&policy_home, &policy_claude)).await
-            .unwrap_or_else(|error| { tracing::warn!(%error, "migração de política interrompida"); false });
-    }
+        service
+    });
+    // Preparações independentes rodam juntas antes do `restore` e dos serviços que dependem delas.
+    let omp_ready = async {
+        if let Some(omp_sync) = omp_sync {
+            omp_sync.ready().await;
+        }
+    };
+    let inbox_endpoint = async {
+        if has_runtime {
+            crate::provider_models::inbox::install_endpoint(state.clone()).await;
+        }
+    };
+    let policy_migrate = async {
+        if has_runtime {
+            let policy_home = state.accounts.env.home.clone();
+            let policy_claude = state.accounts.env.claude_base.clone();
+            tokio::task::spawn_blocking(move || crate::orchestration::policy::migrate(&policy_home, &policy_claude))
+                .await
+                .unwrap_or_else(|error| { tracing::warn!(%error, "migração de política interrompida"); false });
+        }
+    };
+    // Antes do restore: a sessão que abria aqui vinda de outra máquina não volta pelo spec, e a que saía não revive.
+    let ((), (), (), (), ()) = tokio::join!(
+        omp_ready,
+        inbox_endpoint,
+        policy_migrate,
+        crate::machine_move::incoming::recover(&state),
+        crate::machine_move::outgoing::recover_at_start(&state),
+    );
     let _worktree_sweep=crate::AbortOnDrop(crate::worktree_policy::spawn(state.clone()));
     let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.list.keyring.clone()));
     // A curva da última hora da tela Status existe com ou sem tela aberta.
@@ -512,10 +536,6 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // As sessões com terminal que o multiplexador perdeu voltam pelo spec; antes da varredura de grupos, que
     // conta como vivos os nomes à espera dele.
     let restoration=crate::startup::Readiness::pending();
-    // Antes do restore: a sessão que abria aqui vinda de outra máquina não volta pelo spec.
-    crate::machine_move::incoming::recover(&state).await;
-    // A que saía daqui: nada revive a sessão que pode estar viva na outra máquina.
-    crate::machine_move::outgoing::recover_at_start(&state).await;
     let _session_restore = crate::session_open::restore::spawn(state.clone(),restoration.clone()).map(crate::AbortOnDrop);
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
