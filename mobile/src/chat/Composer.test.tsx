@@ -63,7 +63,8 @@ vi.mock('../features/ditado/dictationRun', () => ({
 }));
 vi.mock('./draftAttachments', () => ({ retainDraftAttachment: async (attachment: unknown) => attachment, removeDraftAttachment: vi.fn() }));
 vi.mock('./ComposerField', () => ({
-  ComposerBox: ({ children, footer }: { children: ReactNode; footer?: ReactNode }) => createElement('div', null, children, footer),
+  ComposerBox: ({ children, field, below, footer }: { children: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode }) =>
+    createElement('div', null, children, field, below, footer),
   ComposerInput: ({ value, onCancelRecording }: { value: string; onCancelRecording?: () => void }) => createElement('div', null,
     createElement('textarea', { value, readOnly: true }),
     onCancelRecording ? createElement('button', { 'aria-label': 'cancel-recording', onClick: onCancelRecording }) : null),
