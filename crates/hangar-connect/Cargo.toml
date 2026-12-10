@@ -47,6 +47,8 @@ zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
 # `frps` falso em memória (`tunnel/fake_frps.rs`) para os testes de integração do `hangar-server`.
 [features]
 test-frps = []
+# Prova contra o `frps` 0.71.0 de verdade (`tests/frps_interop.rs`); pede `HANGAR_FRPS_BIN`.
+frps-interop = []
 
 # Relógio parado no teste do laço que relê a conta (`supervisor.rs`).
 [dev-dependencies]
