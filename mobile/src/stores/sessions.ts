@@ -653,8 +653,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       // Sem rota ainda (o alcance pode chegar depois do evento): o mesmo host, quando vier de novo, tenta outra vez.
       if (!route) connectHosts.delete(s.id);
       if (!route || !isCurrent(attempt)) return;
-      connectFound = true;
       const learned = useServers.getState().rememberConnect(server.id, route, server);
+      connectFound = true;
       // Connect já gravado: só reabre fora da rede local e do próprio Connect, que já vencem a decisão.
       const stale = returned && server.connect?.url === route.url && routeKind(server) !== 'local' && routeKind(server) !== 'connect';
       if (learned || stale) {

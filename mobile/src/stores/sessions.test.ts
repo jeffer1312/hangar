@@ -391,6 +391,26 @@ describe('credencial de aparelho e rota do Connect', () => {
     release();
   });
 
+  test('rota do Connect que falhou ao gravar é lida de novo no próximo aviso do host', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const rememberConnect = useServers.getState().rememberConnect;
+    onTestFinished(() => useServers.setState({ rememberConnect }));
+    let failOnce = true;
+    useServers.setState({ rememberConnect: (...args: Parameters<typeof rememberConnect>) => {
+      if (failOnce) { failOnce = false; throw new SyntaxError('cofre ilegível'); }
+      return rememberConnect(...args);
+    } });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(failOnce).toBe(false));
+    await settle();
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
+    release();
+  });
+
   test('primeira lista seguida do evento connect lê o alcance uma vez só', async () => {
     machine(connectUrl);
     useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
