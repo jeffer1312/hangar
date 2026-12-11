@@ -2264,7 +2264,7 @@ impl ClaudeEngine {
 const NORMAL_TERMINAL:[&str;5] = ["completed","aborted_streaming","aborted_tools","background_requested","tool_deferred"];
 
 /// Erros do CLI que dizem que a conta não pode usar a API; limite e sobrecarga têm tratamento próprio.
-const AUTH_ERRORS:[&str;4] = ["authentication_failed","oauth_org_not_allowed","account_on_hold","verification_required"];
+pub const AUTH_ERRORS:[&str;4] = ["authentication_failed","oauth_org_not_allowed","account_on_hold","verification_required"];
 
 pub fn auth_error(error:Option<&str>,status:Option<u64>) -> Option<String> {
     error.filter(|error|AUTH_ERRORS.contains(error)).map(str::to_owned)

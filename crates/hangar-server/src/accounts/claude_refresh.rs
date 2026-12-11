@@ -348,11 +348,11 @@ impl LoginFacts {
     }
 }
 
-/// O CLI que a renovação rodou apagou o login: o servidor recusou o token de renovação desta conta.
-fn report_login_lost(home: &Path) {
+/// O login da conta recusado (na sessão) ou apagado (pelo CLI da renovação). Sem isto a perda só existia no
+/// diário da máquina. O limite é por conta: várias sessões na mesma conta morta contam um login perdido.
+pub(crate) fn report_login_lost(home: &Path, facts: &LoginFacts, cause: &str, session: Option<&str>) {
     if !crate::warn_limit::allow(home.to_str(), "health:claude_login_lost") { return; }
-    let facts = login_facts(home).telemetry(now());
-    crate::telemetry_hooks::report_health("claude_login_lost", "hangar_renewal", hangar_usage_diary::Severity::Error, None, facts, None);
+    crate::telemetry_hooks::report_health("claude_login_lost", cause, hangar_usage_diary::Severity::Error, session, facts.telemetry(now()), None);
 }
 
 /// A falha da renovação como registro de saúde, sem a conta: a etapa e o estado do login em faixas. O
@@ -515,8 +515,9 @@ impl AccountService {
         let cli = self.claude_cli(&account, &["mcp", "list"]).await;
         let cli_renewed = renewed(&before, &oauth(&account.home));
         // Quem chega aqui tinha o token de renovação: credencial morta agora foi apagada por este CLI.
-        if !cli_renewed && login_facts(&account.home).dead() {
-            report_login_lost(&account.home);
+        if !cli_renewed {
+            let facts = login_facts(&account.home);
+            if facts.dead() { report_login_lost(&account.home, &facts, "hangar_renewal", None); }
         }
         let cli_code = match &cli { Ok((true, _)) => "saiu_ok", Ok((false, _)) => "saiu_erro", Err(code) => *code };
         self.renewal_event(&account, "cli", if cli_renewed { "ok" } else { "aviso" }, cli_code,
@@ -1238,10 +1239,9 @@ mod tests {
     /// Toda recusa que chega ao vigia da troca de conta tem causa própria: fora do catálogo, a projeção a lê `other`.
     #[test]
     fn every_login_refusal_has_its_own_login_lost_cause() {
-        use crate::runtime::{claude_reopen::RELAUNCH_LOGIN_REFUSED, gateway::WAKE_LOGIN_NEEDED};
         let causes = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == "claude_login_lost").unwrap().causes;
-        for code in ["authentication_failed", "api_401", WAKE_LOGIN_NEEDED, RELAUNCH_LOGIN_REFUSED, "oauth_org_not_allowed",
-            "account_on_hold", "verification_required", "hangar_renewal"] {
+        let refusals = crate::session_write::limit_switch::LOGIN_REFUSALS.into_iter().chain(hangar_claude_engine::AUTH_ERRORS);
+        for code in refusals.chain(["hangar_renewal"]) {
             assert!(causes.contains(&code), "{code}");
         }
     }
