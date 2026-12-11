@@ -243,6 +243,32 @@ async fn update_index_gateway_timeout_is_unreachable() {
     server.await.unwrap();
 }
 
+/// Índice entregue inteiro (o `Content-Length` confere) que acaba no meio do JSON é publicação quebrada, não rede.
+#[tokio::test]
+async fn update_index_complete_but_cut_json_is_unavailable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut chunk).await.unwrap();
+            if n == 0 { break; }
+            request.extend_from_slice(&chunk[..n]);
+        }
+        let body = br#"{"platforms":"#;
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+        socket.write_all(body).await.unwrap();
+    });
+    let release = Release { base_url: base, channel: "latest".into() };
+    let client = crate::http_client().no_proxy().build().unwrap();
+    let error = super::read_index(&client, &release, Duration::from_secs(30)).await.unwrap_err();
+    assert_eq!(error.code(), "update_index_unavailable");
+    server.await.unwrap();
+}
+
 /// Conexão que cai no meio do corpo do índice não vira atualização falha:
 /// a leitura tenta de novo e a segunda resposta, inteira, vale.
 #[tokio::test]

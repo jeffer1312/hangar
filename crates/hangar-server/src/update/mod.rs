@@ -247,7 +247,7 @@ pub async fn entry(client: &reqwest::Client, release: &Release, platform: &str) 
 
 /// O índice publicado; `IndexUnreachable` é a falha que vale tentar de novo. Só a rede falha passageira:
 /// laço de redirecionamento e índice fora do formato dão o mesmo resultado na tentativa seguinte, mas o
-/// JSON que acaba no meio é corpo cortado sem `Content-Length`.
+/// JSON que acaba no meio é corpo cortado, a menos que o `Content-Length` prove que ele chegou inteiro.
 async fn read_index(client: &reqwest::Client, release: &Release, limit: Duration) -> Result<PackageIndex, UpdateError> {
     let fail = |passing: bool, detail: String| if passing { UpdateError::IndexUnreachable(detail) } else { UpdateError::Index(detail) };
     let url = release.index_url();
@@ -255,8 +255,10 @@ async fn read_index(client: &reqwest::Client, release: &Release, limit: Duration
     if !response.status().is_success() {
         return Err(fail(!response.status().is_client_error(), format!("{} em {url}", response.status())));
     }
+    let declared = response.content_length();
     let bytes = response.bytes().await.map_err(|e| fail(true, e.to_string()))?;
-    serde_json::from_slice(&bytes).map_err(|e| fail(e.is_eof(), e.to_string()))
+    let whole = declared == Some(bytes.len() as u64);
+    serde_json::from_slice(&bytes).map_err(|e| fail(e.is_eof() && !whole, e.to_string()))
 }
 
 /// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo.
