@@ -539,8 +539,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   a subida seguinte não adota o app-server sobrevivente e sobe outro. Quando a chave muda mesmo assim, o
   `acquire_codex_pool` chama `release_stale` (`thread/unsubscribe` no pool antigo) antes de abrir no novo:
   o app-server antigo vivo recusa o `thread/resume` com "thread … already has an active writer". O slot
-  adotado só para soltar threads expira no prazo ocioso quando fica sem sessão e sem thread por religar; o
-  pool antigo que recusa soltar é encerrado, salvo se uma sessão deste servidor ainda o usa. Ver
+  adotado só para soltar threads expira no prazo ocioso quando fica sem sessão e sem thread por religar, ou
+  ao fim da janela de religação (30 s); o pool antigo que recusa soltar é encerrado só se nenhuma outra
+  sessão o usa nem tem arquivo de sessão apontando para ele, senão o erro aparece. Ver
   [pool depois do reinício](#pool-do-codex-sem-terminal-depois-do-reinício-11122026).
 - **Codex com terminal: o Rust adota o app-server que o lançador criou, sem criar outro.** Abrir
   continua no Python (lançador `hangar-codex-tui`, app-server e TUI no pane); com o Rust de pé, um
@@ -1476,7 +1477,10 @@ Provas unitárias: `pool_key_survives_a_server_restart` (mesma chave com lançad
 `thread/unsubscribe` ao antigo, que expira e é encerrado);
 `release_stale_keeps_the_old_pool_while_another_session_still_reconnects` (o antigo só expira depois que a
 última sessão gravada nele solta a thread) e `release_stale_kills_an_old_pool_that_refuses_to_let_go` (a
-recusa não trava a abertura). A atualização real numa máquina Windows não foi refeita.
+recusa não trava a abertura); `an_old_pool_no_session_comes_back_to_expires_after_the_reconnect_grace` (sessão
+que não volta não segura o antigo para sempre) e
+`release_stale_does_not_kill_an_old_pool_another_session_still_points_to` (a recusa não derruba o turno de
+outra sessão). A atualização real numa máquina Windows não foi refeita.
 
 ## Tela de outra conta na retomada do Claude (08/12/2026)
 
