@@ -23,6 +23,19 @@ const THUMB_W: f32 = 64.;
 /// Linha do fim da conversa com os pares de um turno sem mensagem do agente.
 pub(super) const VISUAL_TAIL: &str = "__visual__";
 
+/// Idioma da página de comparação, o mesmo do app.
+fn compare_lang() -> &'static str { if crate::i18n::english() { "en" } else { "pt" } }
+
+/// O botão "No navegador" de uma linha (cartão e seção Telas): não abre a cortina junto.
+fn browser_button(id: SharedString, pair_id: String, cx: &mut Context<Hangar>) -> AnyElement {
+    let label = tr_shared("visual_open_browser_hint", &[]);
+    div().flex_shrink_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .child(Button::new(id).ghost().size(px(22.)).icon(chrome::small_icon(IconName::Globe, 12., theme::muted()))
+            .tooltip(label.clone()).accessibility_label(label)
+            .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.open_visual_in_browser(pair_id.clone(), cx); })))
+        .into_any_element()
+}
+
 /// Imagem guardada por (par, qual, inteira, máscaras): a diferença muda com as máscaras; antes e depois, nunca.
 type ImageKey = (String, Shot, bool, u64);
 
@@ -479,6 +492,49 @@ impl Hangar {
         cx.notify();
     }
 
+    /// A comparação em HTML abre no navegador da sessão só quando a sessão é desta máquina: o endereço que o servidor
+    /// resolve é o 127.0.0.1 dele.
+    pub(in crate::app) fn visual_browser_here(&self) -> bool {
+        self.visual.owner.as_ref().and_then(|(server, _)| self.api_for(server)).is_some_and(|api| api.is_loopback())
+    }
+
+    /// A comparação em HTML do par (página inteira, o que mudou marcado) no diálogo grande de página viva.
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    pub(in crate::app) fn open_visual_page(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((server, name)) = self.visual.owner.clone() else { return };
+        let Some(api) = self.api_for(&server) else { return };
+        let title = self.visual.pair(&id).map(|p| model::short_url(&p.url)).unwrap_or_default();
+        let request = { let (api, name) = (api.clone(), name.clone()); async move {
+            api.session_bytes(&name, &["visual", &id, "compare"], &[("lang", compare_lang())], 60).await
+        } };
+        run(&self.runtime, request, window, cx, move |this: &mut Hangar, result: Result<Vec<u8>, Failure>, window, cx| match result {
+            Ok(bytes) => {
+                let html: Rc<str> = String::from_utf8_lossy(&bytes).into();
+                let host = super::page_fullscreen::Host { hangar: cx.entity().downgrade(), api, name, runtime: this.runtime.clone(),
+                    window: window.window_handle() };
+                let page = super::page_card::PageRef { id: String::new(), title, height: None, heights: Default::default(), own_theme: true, url: None };
+                super::page_fullscreen::open(host, super::page_fullscreen::Source { page, html: Some(html), live: true, start: None, plain: true }, window, cx);
+            }
+            Err(error) => {
+                crate::log_line(&format!("visual.page_failed status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")));
+                this.visual.mask_error = Some(tr_shared("visual_page_failed", &[]));
+            }
+        });
+    }
+
+    /// A mesma comparação numa aba nova do navegador da sessão (aparece também com ele destacado).
+    pub(in crate::app) fn open_visual_in_browser(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some((server, name)) = self.visual.owner.clone() else { return };
+        let Some(api) = self.api_for(&server).filter(|api| api.is_loopback()) else { return };
+        let path = format!("/api/sessions/{}/visual/{id}/compare?lang={}", crate::composer::encode_component(&name), compare_lang());
+        self.runtime.spawn(async move {
+            if let Err(e) = api.server_send(reqwest::Method::POST, &["sessions", &name, "nav"], Some(serde_json::json!({"url": path})), 15).await {
+                crate::log_line(&format!("visual.open_browser_failed status={:?} code={}", e.status, e.code.as_deref().unwrap_or("-")));
+            }
+        });
+        cx.notify();
+    }
+
     /// Abre a comparação nos pares `ids` (na ordem dada), começando no `at`.
     fn open_visual_compare(&mut self, ids: &[String], at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(listing) = self.visual.listing() else { return };
@@ -538,6 +594,7 @@ impl Hangar {
         for pair in &listing.pairs {
             for shot in [Shot::Before, Shot::After] { self.want_visual_image(pair, shot, false, window, cx); }
         }
+        let here = self.visual_browser_here();
         let rows = listing.pairs.iter().enumerate().map(|(n, pair)| {
             let (before, after) = (self.visual.image(pair, Shot::Before, false), self.visual.image(pair, Shot::After, false));
             let changed = changed_text(pair);
@@ -551,6 +608,7 @@ impl Hangar {
                 .child(div().ml(px(6.)).flex_1().min_w_0().flex().flex_col().gap(px(3.)).text_size(px(12.5))
                     .child(div().min_w_0().truncate().font_family(theme::MONO).child(model::url_path(&pair.url)))
                     .child(div().whitespace_nowrap().font_weight(FontWeight::SEMIBOLD).text_color(theme::warning()).child(changed)))
+                .when(pair.html && here, |el| el.child(browser_button(SharedString::from(format!("visual-pair-{n}-browser")), pair.id.clone(), cx)))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_visual_compare(&ids, n, window, cx)))
         }).collect::<Vec<_>>();
         Some(body.child(div().mt(px(6.)).flex().flex_col().children(rows)))
@@ -581,11 +639,13 @@ impl Hangar {
         }
         let ids: Rc<Vec<String>> = Rc::new(pairs.iter().map(|p| p.id.clone()).collect());
         let title = card_title(pairs.len());
+        let here = self.visual_browser_here();
         let rows = pairs.iter().enumerate().map(|(n, pair)| {
             let (before, after) = (self.visual.image(pair, Shot::Before, false), self.visual.image(pair, Shot::After, false));
             let ids = ids.clone();
             card_row(SharedString::from(format!("visual-card-{key}-{n}")), thumb(before, THUMB_W, pair), thumb(after, THUMB_W, pair),
                 model::short_url(&pair.url), changed_text(pair))
+                .when(pair.html && here, |el| el.child(browser_button(SharedString::from(format!("visual-card-{key}-{n}-browser")), pair.id.clone(), cx)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.open_visual_compare(&ids, n, window, cx);

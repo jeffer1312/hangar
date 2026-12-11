@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1280">
+<title>Telemetria do Hangar · Visão geral</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;650&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --deep:#0c0a11; --bg:#121013; --side:#0f0d10; --card:#19161b; --card-2:#1e1a20; --raise:#252027;
+  --fg:#ece6e8; --muted:#a9a0a4; --faint:#857c81;
+  --line:rgba(255,248,244,.07); --line-2:rgba(255,248,244,.12); --grid:rgba(255,248,244,.055);
+  --primary:#8b93f0; --primary-dim:rgba(139,147,240,.14);
+  --bad:#f2766b; --bad-dim:rgba(242,118,107,.13); --ok:#4cc777;
+  --machines:#b48cf0; --usage:#45c2a8; --speed:#5a9fe8;
+  --send:#5fb98a; --declined:#d97757; --revoked:#c08a1c;
+  --ease:cubic-bezier(.23,1,.32,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);color:var(--fg)}
+body{font:14px/1.5 "Geist",ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;font-feature-settings:"ss01","cv11";width:1280px}
+.tab{font-variant-numeric:tabular-nums}
+a{color:inherit;text-decoration:none}
+svg.i{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex-shrink:0}
+:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+
+.app{display:grid;grid-template-columns:232px 1fr;min-height:100vh}
+
+/* Barra lateral */
+aside{position:sticky;top:0;height:100vh;display:flex;flex-direction:column;background:var(--side);border-right:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;height:64px;padding:0 18px;border-bottom:1px solid var(--line)}
+.brand b{display:block;font-size:14px;font-weight:600;line-height:1.15;letter-spacing:-.01em}
+.brand span{font-size:12px;color:var(--faint)}
+nav{flex:1;padding:14px 10px;display:flex;flex-direction:column;gap:2px}
+.ni{display:flex;align-items:center;gap:10px;height:36px;padding:0 10px;border-radius:8px;color:var(--muted);font-size:13.5px;transition:background .15s,color .15s}
+.ni:hover{background:rgba(255,248,244,.04);color:var(--fg)}
+.ni[aria-selected=true]{background:var(--raise);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line)}
+.ni .lbl{flex:1}
+.ni .cnt{font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.ni .cnt.hot{color:var(--bad);background:var(--bad-dim);padding:1px 7px;border-radius:999px;font-weight:500}
+.ni .dot{width:6px;height:6px;border-radius:50%;background:var(--bad);margin-left:-4px}
+.me{display:flex;align-items:center;gap:10px;padding:12px 14px;border-top:1px solid var(--line)}
+.avatar{width:30px;height:30px;border-radius:50%;background:var(--raise);display:grid;place-items:center;font-size:12.5px;font-weight:600;box-shadow:inset 0 0 0 1px var(--line-2)}
+.me span{font-size:12.5px;color:var(--muted)}
+
+/* Cabeçalho */
+.top{position:sticky;top:0;z-index:5;height:64px;display:flex;align-items:center;gap:12px;padding:0 32px;background:rgba(18,16,19,.92);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.ttl{margin-right:auto;min-width:0}
+.ttl h1{font-size:14.5px;font-weight:600;letter-spacing:-.01em;line-height:1.2}
+.ttl p{font-size:12px;color:var(--faint);white-space:nowrap}
+.search{display:flex;align-items:center;gap:8px;width:300px;height:34px;padding:0 8px 0 11px;border-radius:8px;background:var(--deep);box-shadow:inset 0 0 0 1px var(--line-2);color:var(--faint);transition:box-shadow .15s}
+.search:focus-within{box-shadow:inset 0 0 0 1px var(--primary)}
+.search input{flex:1;min-width:0;background:none;border:0;outline:0;color:var(--fg);font:inherit;font-size:13px}
+.search input::placeholder{color:var(--faint)}
+kbd{font:500 11px "Geist Mono",monospace;color:var(--faint);border:1px solid var(--line-2);border-radius:5px;padding:0 5px;line-height:17px}
+.seg{display:flex;padding:3px;gap:2px;border-radius:9px;background:var(--deep);box-shadow:inset 0 0 0 1px var(--line-2)}
+.seg button{height:28px;padding:0 11px;border:0;border-radius:6px;background:none;color:var(--muted);font:500 12.5px "Geist",sans-serif;cursor:pointer;font-variant-numeric:tabular-nums;transition:background .15s,color .15s}
+.seg button:hover{color:var(--fg)}
+.seg button[aria-pressed=true]{background:var(--raise);color:var(--fg);box-shadow:0 1px 0 rgba(255,255,255,.04) inset,0 1px 2px rgba(0,0,0,.4)}
+.live{display:inline-flex;align-items:center;gap:7px;height:34px;padding:0 12px;border-radius:999px;border:0;background:none;box-shadow:inset 0 0 0 1px var(--line-2);color:var(--muted);font:12.5px "Geist",sans-serif;cursor:pointer}
+.live i{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(76,199,119,.16)}
+
+/* Conteúdo */
+main{padding:28px 32px 56px;max-width:1048px}
+.page-h{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;margin-bottom:20px}
+.page-h h2{font-size:22px;font-weight:600;letter-spacing:-.02em;line-height:1.2}
+.page-h p{margin-top:4px;font-size:13.5px;color:var(--muted);max-width:60ch;text-wrap:pretty}
+.note{display:flex;align-items:flex-start;gap:8px;margin-bottom:16px;padding:9px 12px;border-radius:8px;border:1px dashed var(--line-2);font-size:12.5px;color:var(--muted)}
+.note svg{margin-top:2px;width:14px;height:14px;color:var(--faint)}
+.note b{font-weight:500;color:var(--fg)}
+.note .sep{color:var(--faint);margin:0 6px}
+
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:16px}
+.kpi{position:relative;display:flex;flex-direction:column;padding:16px 18px 16px;border-radius:12px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line);transition:box-shadow .2s,background .2s}
+.kpi:hover{box-shadow:inset 0 0 0 1px var(--line-2);background:var(--card-2)}
+.kpi-h{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted)}
+.kpi-h .go{margin-left:auto;width:14px;height:14px;opacity:0;transform:translateX(-3px);transition:opacity .2s,transform .2s var(--ease)}
+.kpi:hover .go{opacity:.6;transform:none}
+.kpi-v{display:flex;align-items:flex-end;justify-content:space-between;gap:8px;margin-top:12px}
+.kpi-v strong{font-size:32px;font-weight:600;letter-spacing:-.03em;line-height:1;font-variant-numeric:tabular-nums}
+.kpi-v strong small{font-size:20px;font-weight:500;color:var(--muted);letter-spacing:-.01em;margin-left:3px}
+.spark{display:block;overflow:visible}
+.kpi-n{margin-top:12px;padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--faint);line-height:1.45}
+.kpi-n b{color:var(--muted);font-weight:500}
+.kpi.bad{background:color-mix(in srgb,var(--bad) 6%,var(--card));box-shadow:inset 0 0 0 1px rgba(242,118,107,.28)}
+.kpi.bad:hover{box-shadow:inset 0 0 0 1px rgba(242,118,107,.45)}
+.kpi.bad .kpi-v strong{color:#ff8f86}
+.kpi.bad .kpi-n{border-top-color:rgba(242,118,107,.16)}
+
+.row{display:grid;grid-template-columns:1.4fr 1fr;gap:16px;margin-bottom:16px}
+.card{display:flex;flex-direction:column;padding:18px 20px 16px;border-radius:12px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}
+.card-h h3{font-size:14px;font-weight:600;letter-spacing:-.005em}
+.card-h p{margin-top:2px;font-size:12.5px;color:var(--faint);text-wrap:pretty}
+.card-h{margin-bottom:14px}
+.chart{display:block;width:100%;height:auto;margin-top:auto}
+.chart .grid{stroke:var(--grid)}
+.chart .tick{font:11px "Geist",sans-serif;fill:var(--faint);font-variant-numeric:tabular-nums}
+.chart .end{font:600 11.5px "Geist",sans-serif;fill:var(--fg)}
+
+.fl{list-style:none;display:flex;flex-direction:column;gap:12px}
+.fl li{padding:2px 0;cursor:default}
+.fl-top{display:flex;align-items:baseline;gap:12px;font-size:13px;line-height:1.4}
+.fl-label{flex:1;min-width:0;color:var(--fg);text-wrap:pretty}
+.fl-n{font-weight:600;font-variant-numeric:tabular-nums;min-width:24px;text-align:right}
+.fl-m{width:52px;text-align:right;font-size:12px;color:var(--faint);font-variant-numeric:tabular-nums}
+.fl-track{margin-top:6px;height:4px;border-radius:999px;background:rgba(255,248,244,.05);margin-right:100px}
+.fl-track i{display:block;height:100%;border-radius:inherit;background:var(--bad);opacity:.75;transform-origin:left;animation:grow .6s var(--ease) both}
+.fl li:hover .fl-track i{opacity:1}
+.fl li:nth-child(2) .fl-track i{animation-delay:30ms}.fl li:nth-child(3) .fl-track i{animation-delay:60ms}.fl li:nth-child(4) .fl-track i{animation-delay:90ms}.fl li:nth-child(5) .fl-track i{animation-delay:120ms}
+.more{display:inline-flex;align-items:center;gap:6px;margin-top:auto;padding-top:14px;font-size:13px;font-weight:500;color:var(--primary);align-self:flex-start;min-height:44px}
+.more:hover{text-decoration:underline;text-underline-offset:3px}
+.more svg{width:14px;height:14px;transition:transform .2s var(--ease)}
+.more:hover svg{transform:translateX(2px)}
+
+.acc{display:grid;grid-template-columns:240px 1fr;gap:32px;align-items:center}
+.acc-big strong{display:block;font-size:40px;font-weight:600;letter-spacing:-.035em;line-height:1;font-variant-numeric:tabular-nums}
+.acc-big span{display:block;margin-top:6px;font-size:13.5px;color:var(--muted)}
+.acc-big .pre{margin:0 0 6px;font-size:12.5px;color:var(--faint)}
+.bar{display:flex;gap:3px;height:12px}
+.bar i{display:block;border-radius:3px;min-width:4px;transform-origin:left;animation:grow .6s var(--ease) both}
+.bar i:first-child{border-radius:999px 3px 3px 999px}.bar i:last-child{border-radius:3px 999px 999px 3px}
+.legend{display:grid;grid-template-columns:repeat(3,auto);justify-content:start;column-gap:40px;margin-top:16px}
+.lg{display:flex;flex-direction:column;gap:2px}
+.lg-n{display:flex;align-items:center;gap:8px;font-size:20px;font-weight:600;letter-spacing:-.02em;font-variant-numeric:tabular-nums;line-height:1.2}
+.lg-n i{width:9px;height:9px;border-radius:3px}
+.lg-n em{font-style:normal;font-size:12.5px;font-weight:500;color:var(--faint);letter-spacing:0}
+.lg-t{font-size:12.5px;color:var(--muted);padding-left:17px}
+
+@keyframes grow{from{transform:scaleX(0)}}
+@media (prefers-reduced-motion:reduce){.fl-track i,.bar i{animation:none}}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></symbol>
+  <symbol id="alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="msgs" viewBox="0 0 24 24"><path d="M14 9a2 2 0 0 1-2 2H6l-4 4V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2z"/><path d="M18 9h2a2 2 0 0 1 2 2v11l-4-4h-6a2 2 0 0 1-2-2v-1"/></symbol>
+  <symbol id="timer" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></symbol>
+  <symbol id="monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></symbol>
+  <symbol id="users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+</svg>
+
+<div class="app">
+  <aside>
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 200 200" aria-hidden="true" style="flex-shrink:0"><rect width="200" height="200" rx="44" fill="#1b1d1f"/><g fill="none" stroke="#f5f5f0" stroke-linecap="round" stroke-width="17" transform="translate(0 16)"><path d="M 33.49 132.44 A 74 74 0 1 1 166.51 132.44"/><path d="M 56.96 109.15 A 44 44 0 1 1 143.04 109.15"/></g></svg>
+      <div><b>Telemetria</b><span>do Hangar</span></div>
+    </div>
+    <nav aria-label="Seções" role="tablist" aria-orientation="vertical">
+      <a class="ni" role="tab" aria-selected="true" href="#"><svg class="i" style="color:#8b93f0"><use href="#grid"/></svg><span class="lbl">Visão geral</span></a>
+      <a class="ni" role="tab" aria-selected="false" href="#"><svg class="i" style="color:#f2766b"><use href="#alert"/></svg><span class="lbl">Problemas</span><span class="cnt hot">576</span></a>
+      <a class="ni" role="tab" aria-selected="false" href="#"><svg class="i" style="color:#45c2a8"><use href="#msgs"/></svg><span class="lbl">Uso</span><span class="cnt">14,4 mil</span></a>
+      <a class="ni" role="tab" aria-selected="false" href="#"><svg class="i" style="color:#5a9fe8"><use href="#timer"/></svg><span class="lbl">Velocidade</span><span class="cnt">6</span></a>
+      <a class="ni" role="tab" aria-selected="false" href="#"><svg class="i" style="color:#b48cf0"><use href="#monitor"/></svg><span class="lbl">Máquinas</span><span class="dot" role="img" aria-label="Falhas de entrada no Connect nas últimas 24 h"></span><span class="cnt">44</span></a>
+    </nav>
+    <div class="me"><button class="avatar" aria-label="Conta" style="border:0;color:inherit;cursor:pointer">D</button><span>dono@hangar.dev.br</span></div>
+  </aside>
+
+  <div>
+    <header class="top">
+      <div class="ttl">
+        <h1>Telemetria do Hangar</h1>
+        <p>44 máquinas · 31 pessoas · dados anônimos</p>
+      </div>
+      <label class="search">
+        <svg class="i" style="width:15px;height:15px"><use href="#search"/></svg>
+        <input type="search" placeholder="Buscar erro, passo, versão ou opção" aria-label="Buscar no painel">
+        <kbd>/</kbd>
+      </label>
+      <div class="seg" role="group" aria-label="Período">
+        <button aria-pressed="false">7 dias</button>
+        <button aria-pressed="true">30 dias</button>
+        <button aria-pressed="false">90 dias</button>
+      </div>
+      <button class="live" title="Atualiza quando chega pacote novo. Lido agora."><i></i>Ao vivo</button>
+    </header>
+
+    <main id="painel">
+      <div class="page-h">
+        <div>
+          <h2>Visão geral</h2>
+          <p>Quantas máquinas e pessoas usam o Hangar, o que mais falhou e quem aceitou mandar dados.</p>
+        </div>
+      </div>
+
+      <p class="note"><svg class="i"><use href="#info"/></svg>
+        <span><b>Dados parciais:</b> 6 pacotes ainda não são finais.<span class="sep">·</span><b>Corte no envio:</b> 120 passos do caminho não couberam.</span>
+      </p>
+
+      <section class="kpis" aria-label="Números do período">
+        <a class="kpi" href="#s-machines">
+          <span class="kpi-h"><svg class="i" style="color:var(--machines)"><use href="#monitor"/></svg>Máquinas ativas<svg class="i go"><use href="#arrow"/></svg></span>
+          <span class="kpi-v"><strong>44</strong><svg class="spark" viewBox="0 0 96 32" width="96" height="32" aria-hidden="true"><defs><linearGradient id="sp1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b48cf0" stop-opacity=".28"/><stop offset="1" stop-color="#b48cf0" stop-opacity="0"/></linearGradient></defs><path d="M0.0 20.3 C0.6 20.9 2.2 23.1 3.3 23.8 C4.4 24.5 5.5 24.7 6.6 24.7 C7.7 24.7 8.8 25.1 9.9 23.8 C11.0 22.5 12.1 18.2 13.2 16.9 C14.3 15.6 15.4 16.3 16.6 16.0 C17.7 15.7 18.8 15.4 19.9 15.1 C21.0 14.8 22.1 14.4 23.2 14.3 C24.3 14.1 25.4 13.5 26.5 14.3 C27.6 15.0 28.7 18.0 29.8 18.6 C30.9 19.2 32.0 19.8 33.1 17.7 C34.2 15.7 35.3 8.3 36.4 6.5 C37.5 4.6 38.6 6.5 39.7 6.5 C40.8 6.5 41.9 6.6 43.0 6.5 C44.1 6.3 45.2 5.7 46.3 5.6 C47.4 5.5 48.6 4.7 49.7 5.6 C50.8 6.5 51.9 9.9 53.0 10.8 C54.1 11.7 55.2 11.7 56.3 10.8 C57.4 9.9 58.5 6.3 59.6 5.6 C60.7 4.9 61.8 6.3 62.9 6.5 C64.0 6.6 65.1 6.3 66.2 6.5 C67.3 6.6 68.4 7.2 69.5 7.3 C70.6 7.5 71.7 6.3 72.8 7.3 C73.9 8.3 75.0 12.2 76.1 13.4 C77.2 14.6 78.3 14.8 79.4 14.3 C80.6 13.7 81.7 10.5 82.8 9.9 C83.9 9.4 85.0 10.4 86.1 10.8 C87.2 11.2 88.3 12.1 89.4 12.5 C90.5 13.0 91.6 12.2 92.7 13.4 C93.8 14.6 95.4 18.5 96.0 19.5 L96 32 L0 32 Z" fill="url(#sp1)"/><path d="M0.0 20.3 C0.6 20.9 2.2 23.1 3.3 23.8 C4.4 24.5 5.5 24.7 6.6 24.7 C7.7 24.7 8.8 25.1 9.9 23.8 C11.0 22.5 12.1 18.2 13.2 16.9 C14.3 15.6 15.4 16.3 16.6 16.0 C17.7 15.7 18.8 15.4 19.9 15.1 C21.0 14.8 22.1 14.4 23.2 14.3 C24.3 14.1 25.4 13.5 26.5 14.3 C27.6 15.0 28.7 18.0 29.8 18.6 C30.9 19.2 32.0 19.8 33.1 17.7 C34.2 15.7 35.3 8.3 36.4 6.5 C37.5 4.6 38.6 6.5 39.7 6.5 C40.8 6.5 41.9 6.6 43.0 6.5 C44.1 6.3 45.2 5.7 46.3 5.6 C47.4 5.5 48.6 4.7 49.7 5.6 C50.8 6.5 51.9 9.9 53.0 10.8 C54.1 11.7 55.2 11.7 56.3 10.8 C57.4 9.9 58.5 6.3 59.6 5.6 C60.7 4.9 61.8 6.3 62.9 6.5 C64.0 6.6 65.1 6.3 66.2 6.5 C67.3 6.6 68.4 7.2 69.5 7.3 C70.6 7.5 71.7 6.3 72.8 7.3 C73.9 8.3 75.0 12.2 76.1 13.4 C77.2 14.6 78.3 14.8 79.4 14.3 C80.6 13.7 81.7 10.5 82.8 9.9 C83.9 9.4 85.0 10.4 86.1 10.8 C87.2 11.2 88.3 12.1 89.4 12.5 C90.5 13.0 91.6 12.2 92.7 13.4 C93.8 14.6 95.4 18.5 96.0 19.5" fill="none" stroke="#b48cf0" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="96.0" cy="19.5" r="2.25" fill="#b48cf0"/></svg></span>
+          <span class="kpi-n">nos últimos 30 dias · <b>37 em 7</b></span>
+        </a>
+        <a class="kpi" href="#s-machines">
+          <span class="kpi-h"><svg class="i" style="color:var(--primary)"><use href="#users"/></svg>Pessoas<svg class="i go"><use href="#arrow"/></svg></span>
+          <span class="kpi-v"><strong>31</strong></span>
+          <span class="kpi-n">nos últimos 30 dias · <b>26 em 7</b></span>
+        </a>
+        <a class="kpi" href="#s-agents">
+          <span class="kpi-h"><svg class="i" style="color:var(--usage)"><use href="#msgs"/></svg>Mensagens enviadas<svg class="i go"><use href="#arrow"/></svg></span>
+          <span class="kpi-v"><strong>14,4<small>mil</small></strong><svg class="spark" viewBox="0 0 96 32" width="96" height="32" aria-hidden="true"><defs><linearGradient id="sp2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#45c2a8" stop-opacity=".28"/><stop offset="1" stop-color="#45c2a8" stop-opacity="0"/></linearGradient></defs><path d="M0.0 24.1 C0.6 23.0 2.2 18.3 3.3 17.6 C4.4 16.9 5.5 20.9 6.6 20.1 C7.7 19.3 8.8 13.4 9.9 12.8 C11.0 12.1 12.1 16.5 13.2 16.0 C14.3 15.5 15.4 9.2 16.6 9.5 C17.7 9.8 18.8 15.6 19.9 17.6 C21.0 19.7 22.1 22.2 23.2 21.7 C24.3 21.1 25.4 16.1 26.5 14.4 C27.6 12.6 28.7 12.2 29.8 11.1 C30.9 10.0 32.0 6.8 33.1 7.9 C34.2 9.0 35.3 15.7 36.4 17.6 C37.5 19.5 38.6 20.2 39.7 19.3 C40.8 18.3 41.9 12.9 43.0 11.9 C44.1 11.0 45.2 14.0 46.3 13.6 C47.4 13.2 48.6 9.1 49.7 9.5 C50.8 9.9 51.9 14.6 53.0 16.0 C54.1 17.4 55.2 18.6 56.3 17.6 C57.4 16.7 58.5 11.1 59.6 10.3 C60.7 9.5 61.8 12.1 62.9 12.8 C64.0 13.4 65.1 15.5 66.2 14.4 C67.3 13.3 68.4 6.0 69.5 6.3 C70.6 6.5 71.7 14.1 72.8 16.0 C73.9 17.9 75.0 18.2 76.1 17.6 C77.2 17.1 78.3 14.1 79.4 12.8 C80.6 11.4 81.7 9.2 82.8 9.5 C83.9 9.8 85.0 14.1 86.1 14.4 C87.2 14.6 88.3 10.9 89.4 11.1 C90.5 11.4 91.6 14.6 92.7 16.0 C93.8 17.4 95.4 18.7 96.0 19.3 L96 32 L0 32 Z" fill="url(#sp2)"/><path d="M0.0 24.1 C0.6 23.0 2.2 18.3 3.3 17.6 C4.4 16.9 5.5 20.9 6.6 20.1 C7.7 19.3 8.8 13.4 9.9 12.8 C11.0 12.1 12.1 16.5 13.2 16.0 C14.3 15.5 15.4 9.2 16.6 9.5 C17.7 9.8 18.8 15.6 19.9 17.6 C21.0 19.7 22.1 22.2 23.2 21.7 C24.3 21.1 25.4 16.1 26.5 14.4 C27.6 12.6 28.7 12.2 29.8 11.1 C30.9 10.0 32.0 6.8 33.1 7.9 C34.2 9.0 35.3 15.7 36.4 17.6 C37.5 19.5 38.6 20.2 39.7 19.3 C40.8 18.3 41.9 12.9 43.0 11.9 C44.1 11.0 45.2 14.0 46.3 13.6 C47.4 13.2 48.6 9.1 49.7 9.5 C50.8 9.9 51.9 14.6 53.0 16.0 C54.1 17.4 55.2 18.6 56.3 17.6 C57.4 16.7 58.5 11.1 59.6 10.3 C60.7 9.5 61.8 12.1 62.9 12.8 C64.0 13.4 65.1 15.5 66.2 14.4 C67.3 13.3 68.4 6.0 69.5 6.3 C70.6 6.5 71.7 14.1 72.8 16.0 C73.9 17.9 75.0 18.2 76.1 17.6 C77.2 17.1 78.3 14.1 79.4 12.8 C80.6 11.4 81.7 9.2 82.8 9.5 C83.9 9.8 85.0 14.1 86.1 14.4 C87.2 14.6 88.3 10.9 89.4 11.1 C90.5 11.4 91.6 14.6 92.7 16.0 C93.8 17.4 95.4 18.7 96.0 19.3" fill="none" stroke="#45c2a8" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="96.0" cy="19.3" r="2.25" fill="#45c2a8"/></svg></span>
+          <span class="kpi-n"><b>13.494</b> respostas do agente</span>
+        </a>
+        <a class="kpi bad" href="#s-problems">
+          <span class="kpi-h"><svg class="i" style="color:var(--bad)"><use href="#alert"/></svg>Falhas<svg class="i go"><use href="#arrow"/></svg></span>
+          <span class="kpi-v"><strong>576</strong><svg class="spark" viewBox="0 0 96 32" width="96" height="32" aria-hidden="true"><defs><linearGradient id="sp3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f2766b" stop-opacity=".28"/><stop offset="1" stop-color="#f2766b" stop-opacity="0"/></linearGradient></defs><path d="M0.0 20.3 C0.6 19.6 2.2 15.6 3.3 16.0 C4.4 16.4 5.5 23.0 6.6 22.5 C7.7 22.0 8.8 13.7 9.9 13.1 C11.0 12.5 12.1 19.9 13.2 18.9 C14.3 17.9 15.4 7.0 16.6 7.3 C17.7 7.7 18.8 19.4 19.9 21.1 C21.0 22.7 22.1 19.1 23.2 17.4 C24.3 15.8 25.4 10.6 26.5 10.9 C27.6 11.3 28.7 18.9 29.8 19.6 C30.9 20.3 32.0 17.1 33.1 15.3 C34.2 13.5 35.3 7.7 36.4 8.8 C37.5 9.9 38.6 20.9 39.7 21.8 C40.8 22.6 41.9 14.4 43.0 13.8 C44.1 13.2 45.2 19.6 46.3 18.2 C47.4 16.7 48.6 4.8 49.7 5.2 C50.8 5.5 51.9 18.5 53.0 20.3 C54.1 22.1 55.2 17.4 56.3 16.0 C57.4 14.6 58.5 11.2 59.6 11.7 C60.7 12.1 61.8 18.4 62.9 18.9 C64.0 19.4 65.1 16.4 66.2 14.6 C67.3 12.8 68.4 7.6 69.5 8.1 C70.6 8.5 71.7 15.5 72.8 17.4 C73.9 19.4 75.0 20.8 76.1 19.6 C77.2 18.4 78.3 10.9 79.4 10.2 C80.6 9.5 81.7 15.9 82.8 15.3 C83.9 14.7 85.0 6.1 86.1 6.6 C87.2 7.1 88.3 17.1 89.4 18.2 C90.5 19.2 91.6 14.6 92.7 13.1 C93.8 11.7 95.4 10.1 96.0 9.5 L96 32 L0 32 Z" fill="url(#sp3)"/><path d="M0.0 20.3 C0.6 19.6 2.2 15.6 3.3 16.0 C4.4 16.4 5.5 23.0 6.6 22.5 C7.7 22.0 8.8 13.7 9.9 13.1 C11.0 12.5 12.1 19.9 13.2 18.9 C14.3 17.9 15.4 7.0 16.6 7.3 C17.7 7.7 18.8 19.4 19.9 21.1 C21.0 22.7 22.1 19.1 23.2 17.4 C24.3 15.8 25.4 10.6 26.5 10.9 C27.6 11.3 28.7 18.9 29.8 19.6 C30.9 20.3 32.0 17.1 33.1 15.3 C34.2 13.5 35.3 7.7 36.4 8.8 C37.5 9.9 38.6 20.9 39.7 21.8 C40.8 22.6 41.9 14.4 43.0 13.8 C44.1 13.2 45.2 19.6 46.3 18.2 C47.4 16.7 48.6 4.8 49.7 5.2 C50.8 5.5 51.9 18.5 53.0 20.3 C54.1 22.1 55.2 17.4 56.3 16.0 C57.4 14.6 58.5 11.2 59.6 11.7 C60.7 12.1 61.8 18.4 62.9 18.9 C64.0 19.4 65.1 16.4 66.2 14.6 C67.3 12.8 68.4 7.6 69.5 8.1 C70.6 8.5 71.7 15.5 72.8 17.4 C73.9 19.4 75.0 20.8 76.1 19.6 C77.2 18.4 78.3 10.9 79.4 10.2 C80.6 9.5 81.7 15.9 82.8 15.3 C83.9 14.7 85.0 6.1 86.1 6.6 C87.2 7.1 88.3 17.1 89.4 18.2 C90.5 19.2 91.6 14.6 92.7 13.1 C93.8 11.7 95.4 10.1 96.0 9.5" fill="none" stroke="#f2766b" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/><circle cx="96.0" cy="9.5" r="2.25" fill="#f2766b"/></svg></span>
+          <span class="kpi-n"><b>16 tipos</b> · mesma conta da aba Problemas</span>
+        </a>
+      </section>
+
+      <div class="row">
+        <section class="card" aria-labelledby="c1">
+          <div class="card-h">
+            <h3 id="c1">Máquinas ativas por dia</h3>
+            <p>Quantas máquinas mandaram pacote em cada dia (UTC).</p>
+          </div>
+          <svg class="chart" viewBox="0 0 525 310" role="img" aria-label="Máquinas ativas por dia, de 12/11 a 11/12">
+            <defs><linearGradient id="ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b48cf0" stop-opacity=".26"/><stop offset="1" stop-color="#b48cf0" stop-opacity="0"/></linearGradient></defs>
+            <line x1="30" x2="511" y1="284" y2="284" class="grid"/><text x="22" y="287.5" text-anchor="end" class="tick">0</text><line x1="30" x2="511" y1="215.5" y2="215.5" class="grid"/><text x="22" y="219" text-anchor="end" class="tick">15</text><line x1="30" x2="511" y1="147" y2="147" class="grid"/><text x="22" y="150.5" text-anchor="end" class="tick">30</text><line x1="30" x2="511" y1="78.5" y2="78.5" class="grid"/><text x="22" y="82" text-anchor="end" class="tick">45</text><line x1="30" x2="511" y1="10" y2="10" class="grid"/><text x="22" y="13.5" text-anchor="end" class="tick">60</text>
+            <g transform="translate(30 10)">
+              <path d="M0.0 159.8 C2.8 162.9 11.1 174.3 16.6 178.1 C22.1 181.9 27.6 182.7 33.2 182.7 C38.7 182.7 44.2 184.9 49.8 178.1 C55.3 171.3 60.8 148.4 66.3 141.6 C71.9 134.7 77.4 138.5 82.9 137.0 C88.5 135.5 94.0 134.0 99.5 132.4 C105.0 130.9 110.6 128.6 116.1 127.9 C121.6 127.1 127.2 124.1 132.7 127.9 C138.2 131.7 143.7 147.7 149.3 150.7 C154.8 153.7 160.3 156.8 165.9 146.1 C171.4 135.5 176.9 96.7 182.4 86.8 C188.0 76.9 193.5 86.8 199.0 86.8 C204.6 86.8 210.1 87.5 215.6 86.8 C221.1 86.0 226.7 83.0 232.2 82.2 C237.7 81.4 243.3 77.6 248.8 82.2 C254.3 86.8 259.9 105.0 265.4 109.6 C270.9 114.2 276.4 114.2 282.0 109.6 C287.5 105.0 293.0 86.0 298.6 82.2 C304.1 78.4 309.6 86.0 315.1 86.8 C320.7 87.5 326.2 86.0 331.7 86.8 C337.3 87.5 342.8 90.6 348.3 91.3 C353.8 92.1 359.4 86.0 364.9 91.3 C370.4 96.7 376.0 117.2 381.5 123.3 C387.0 129.4 392.5 130.9 398.1 127.9 C403.6 124.8 409.1 108.1 414.7 105.0 C420.2 102.0 425.7 107.3 431.2 109.6 C436.8 111.9 442.3 116.5 447.8 118.7 C453.4 121.0 458.9 117.2 464.4 123.3 C469.9 129.4 478.2 149.9 481.0 155.3 L481 274 L0 274 Z" fill="url(#ga)"/>
+              <path d="M0.0 159.8 C2.8 162.9 11.1 174.3 16.6 178.1 C22.1 181.9 27.6 182.7 33.2 182.7 C38.7 182.7 44.2 184.9 49.8 178.1 C55.3 171.3 60.8 148.4 66.3 141.6 C71.9 134.7 77.4 138.5 82.9 137.0 C88.5 135.5 94.0 134.0 99.5 132.4 C105.0 130.9 110.6 128.6 116.1 127.9 C121.6 127.1 127.2 124.1 132.7 127.9 C138.2 131.7 143.7 147.7 149.3 150.7 C154.8 153.7 160.3 156.8 165.9 146.1 C171.4 135.5 176.9 96.7 182.4 86.8 C188.0 76.9 193.5 86.8 199.0 86.8 C204.6 86.8 210.1 87.5 215.6 86.8 C221.1 86.0 226.7 83.0 232.2 82.2 C237.7 81.4 243.3 77.6 248.8 82.2 C254.3 86.8 259.9 105.0 265.4 109.6 C270.9 114.2 276.4 114.2 282.0 109.6 C287.5 105.0 293.0 86.0 298.6 82.2 C304.1 78.4 309.6 86.0 315.1 86.8 C320.7 87.5 326.2 86.0 331.7 86.8 C337.3 87.5 342.8 90.6 348.3 91.3 C353.8 92.1 359.4 86.0 364.9 91.3 C370.4 96.7 376.0 117.2 381.5 123.3 C387.0 129.4 392.5 130.9 398.1 127.9 C403.6 124.8 409.1 108.1 414.7 105.0 C420.2 102.0 425.7 107.3 431.2 109.6 C436.8 111.9 442.3 116.5 447.8 118.7 C453.4 121.0 458.9 117.2 464.4 123.3 C469.9 129.4 478.2 149.9 481.0 155.3" fill="none" stroke="#b48cf0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+              <circle cx="481" cy="155.3" r="4" fill="#b48cf0" stroke="#19161b" stroke-width="2"/>
+              <text x="473" y="145.3" text-anchor="end" class="end">26</text>
+            </g>
+            <text x="30" y="304" text-anchor="start" class="tick">12/11</text><text x="146.1034482758621" y="304" text-anchor="middle" class="tick">19/11</text><text x="278.7931034482759" y="304" text-anchor="middle" class="tick">27/11</text><text x="394.8965517241379" y="304" text-anchor="middle" class="tick">04/12</text><text x="511" y="304" text-anchor="end" class="tick">11/12</text>
+          </svg>
+        </section>
+
+        <section class="card" aria-labelledby="c2">
+          <div class="card-h">
+            <h3 id="c2">Falhas mais comuns</h3>
+            <p>O que mais deu errado no período.</p>
+          </div>
+          <ol class="fl">
+            <li title="Uma tela do app falhou num ponto sem nome: 97 vezes · 2 máquinas">
+              <div class="fl-top"><span class="fl-label">Uma tela do app falhou num ponto sem nome</span><span class="fl-n">97</span><span class="fl-m">2 máq.</span></div>
+              <div class="fl-track"><i style="width:100.0%"></i></div>
+            </li>
+            <li title="Renomear sessão falhou: o estado atual impediu a operação (409): 53 vezes · 14 máquinas">
+              <div class="fl-top"><span class="fl-label">Renomear sessão falhou: o estado atual impediu a operação (409)</span><span class="fl-n">53</span><span class="fl-m">14 máq.</span></div>
+              <div class="fl-track"><i style="width:54.6%"></i></div>
+            </li>
+            <li title="Nova sessão falhou: o nome já está em uso: 50 vezes · 3 máquinas">
+              <div class="fl-top"><span class="fl-label">Nova sessão falhou: o nome já está em uso</span><span class="fl-n">50</span><span class="fl-m">3 máq.</span></div>
+              <div class="fl-track"><i style="width:51.5%"></i></div>
+            </li>
+            <li title="O app viu o servidor parar de responder: 45 vezes · 2 máquinas">
+              <div class="fl-top"><span class="fl-label">O app viu o servidor parar de responder</span><span class="fl-n">45</span><span class="fl-m">2 máq.</span></div>
+              <div class="fl-track"><i style="width:46.4%"></i></div>
+            </li>
+            <li title="O servidor do Hangar parou: 42 vezes · 3 máquinas">
+              <div class="fl-top"><span class="fl-label">O servidor do Hangar parou</span><span class="fl-n">42</span><span class="fl-m">3 máq.</span></div>
+              <div class="fl-track"><i style="width:43.3%"></i></div>
+            </li>
+          </ol>
+          <a class="more" href="#failure-details">Ver as 16 falhas<svg class="i"><use href="#arrow"/></svg></a>
+        </section>
+      </div>
+
+      <section class="card" aria-labelledby="c3">
+        <div class="card-h">
+          <h3 id="c3">Aceite da telemetria</h3>
+          <p>Máquinas que mandaram pacote no período contra as recusas do período. As recusas contam uma vez por máquina e não trazem identificação.</p>
+        </div>
+        <div class="acc">
+          <div class="acc-big"><span class="pre">Cerca de</span><strong>80%</strong><span>das máquinas enviam dados</span></div>
+          <div>
+            <div class="bar" role="img" aria-label="44 enviam, 9 recusaram no aviso, 2 desligaram depois">
+              <i style="flex:44;background:var(--send)"></i><i style="flex:9;background:var(--declined);animation-delay:40ms"></i><i style="flex:2;background:var(--revoked);animation-delay:80ms"></i>
+            </div>
+            <div class="legend">
+              <div class="lg"><span class="lg-n"><i style="background:var(--send)"></i>44 <em>80%</em></span><span class="lg-t">máquinas enviam</span></div>
+              <div class="lg"><span class="lg-n"><i style="background:var(--declined)"></i>9 <em>16%</em></span><span class="lg-t">máquinas recusaram no aviso</span></div>
+              <div class="lg"><span class="lg-n"><i style="background:var(--revoked)"></i>2 <em>4%</em></span><span class="lg-t">máquinas desligaram depois</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    
+<section class="card" style="margin:16px 0 0;padding:20px">
+  <h3 style="font-size:15px;margin-bottom:4px">Máquinas por versão</h3>
+  <p style="color:var(--muted);font-size:12px;margin-bottom:12px">Última vez que cada máquina mandou pacote.</p>
+  
+  <table style="width:100%;border-collapse:collapse;font-size:13px">
+  <thead><tr style="text-align:left;color:var(--muted)"><th>Máquina</th><th>Versão</th><th>Sessões</th><th>Estado</th></tr></thead>
+  <tbody><tr><td>máquina-01</td><td class="tab">0.1.0.14313</td><td class="tab">4</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-02</td><td class="tab">0.1.0.14313</td><td class="tab">7</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-03</td><td class="tab">0.1.0.14313</td><td class="tab">10</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-04</td><td class="tab">0.1.0.14313</td><td class="tab">2</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-05</td><td class="tab">0.1.0.14290</td><td class="tab">5</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-06</td><td class="tab">0.1.0.14313</td><td class="tab">8</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-07</td><td class="tab">0.1.0.14313</td><td class="tab">11</td><td><span style="color:#f2766b">● parada</span></td></tr><tr><td>máquina-08</td><td class="tab">0.1.0.14313</td><td class="tab">3</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-09</td><td class="tab">0.1.0.14313</td><td class="tab">6</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-10</td><td class="tab">0.1.0.14290</td><td class="tab">9</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-11</td><td class="tab">0.1.0.14313</td><td class="tab">1</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-12</td><td class="tab">0.1.0.14313</td><td class="tab">4</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-13</td><td class="tab">0.1.0.14313</td><td class="tab">7</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-14</td><td class="tab">0.1.0.14313</td><td class="tab">10</td><td><span style="color:#f2766b">● parada</span></td></tr><tr><td>máquina-15</td><td class="tab">0.1.0.14290</td><td class="tab">2</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-16</td><td class="tab">0.1.0.14313</td><td class="tab">5</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-17</td><td class="tab">0.1.0.14313</td><td class="tab">8</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-18</td><td class="tab">0.1.0.14313</td><td class="tab">11</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-19</td><td class="tab">0.1.0.14313</td><td class="tab">3</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-20</td><td class="tab">0.1.0.14290</td><td class="tab">6</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-21</td><td class="tab">0.1.0.14313</td><td class="tab">9</td><td><span style="color:#f2766b">● parada</span></td></tr><tr><td>máquina-22</td><td class="tab">0.1.0.14313</td><td class="tab">1</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-23</td><td class="tab">0.1.0.14313</td><td class="tab">4</td><td><span style="color:#4cc777">● ativa</span></td></tr><tr><td>máquina-24</td><td class="tab">0.1.0.14313</td><td class="tab">7</td><td><span style="color:#4cc777">● ativa</span></td></tr></tbody></table>
+</section>
+<style>table td,table th{padding:7px 4px;border-bottom:1px solid var(--line)}</style>
+<section class="card" style="margin:16px 0 0;padding:20px">
+  <h3 style="font-size:15px;margin-bottom:8px">Conta de teste</h3>
+  <img src="logo.svg" alt="logo" width="48" height="48">
+  <form><input type="text" name="nome" value=""><input type="password" name="senha" autocomplete="current-password"></form>
+  <button type="button" onclick="document.body.dataset.clicou='sim'">Clique</button>
+  <script>window.__rodou = (window.__rodou || 0) + 1; document.title = 'script rodou';</script>
+</section></main>
+  </div>
+</div>
+</body>
+</html>

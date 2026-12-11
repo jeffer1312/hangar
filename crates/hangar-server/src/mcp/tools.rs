@@ -2277,8 +2277,9 @@ impl Tools {
                 }
                 let lock = self.nav_lock(&me);
                 let _held = lock.lock().await;
-                let page = self.st.visual.before_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, wait_for, None).await?
-                    .ok_or("nenhuma página para fotografar")?;
+                let page = self.st.visual.before_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, wait_for, None).await
+                    .map_err(|e| format!("{e} — confira se a página está aberta no navegador da sessão (browser_open) ou passe url no before"))?
+                    .ok_or("nenhuma página para fotografar: abra a tela com browser_open ou passe url no before")?;
                 let mut result = text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after."));
                 result.structured_content = Some(json!({"page": page}));
                 Ok(result)
@@ -2290,7 +2291,7 @@ impl Tools {
                     self.st.visual.after_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, url, wait_for).await
                 };
                 if pairs.is_empty() {
-                    return Err("não há print de antes desta tela: chame visual_check com state before, antes da mudança".into());
+                    return Err("não há print de antes desta tela: chame visual_check com state before (com url) antes de editar; depois de um after, o after pode ser chamado de novo no mesmo turno".into());
                 }
                 if pairs.iter().all(Result::is_err) {
                     let errors: Vec<&str> = pairs.iter().filter_map(|r| r.as_ref().err().map(String::as_str)).collect();
@@ -2303,8 +2304,20 @@ impl Tools {
                     if let Ok(path) = self.st.visual.store.file(&me, &pair.id, "diff") && let Some(shot) = image(&path) { blocks.push(shot); }
                 }
                 let ids: Vec<&str> = pairs.iter().flatten().map(|pair| pair.id.as_str()).collect();
+                // A comparação em HTML só abre no navegador desta máquina: o `nav` remoto não resolve o caminho relativo.
+                let remote = self.remote_browser(&me, &self.home()).unwrap_or(false);
+                let compare: Vec<String> = pairs.iter().flatten().filter(|pair| pair.html)
+                    .map(|pair| format!("/api/sessions/{}/visual/{}/compare", percent_encoding::utf8_percent_encode(&me, percent_encoding::NON_ALPHANUMERIC), pair.id)).collect();
+                if !compare.is_empty() {
+                    let how = if remote {
+                        "o dono abre pelo cartão do fim do turno (o navegador desta sessão é de outra máquina, browser_open não abre este caminho)".to_owned()
+                    } else {
+                        format!("o dono abre pelo cartão do fim do turno; para abrir no navegador da sessão: browser_open com {}", compare.join(" ou "))
+                    };
+                    blocks[0] = ContentBlock::text(format!("{report}\nComparação em HTML (página inteira, o que mudou marcado): {how}."));
+                }
                 let mut result = CallToolResult::success(blocks);
-                result.structured_content = Some(json!({"report": report, "pairs": ids}));
+                result.structured_content = Some(json!({"report": report, "pairs": ids, "compare": compare}));
                 Ok(result)
             }
             _ => { fail("invalid_verb_args"); Err("state precisa ser before ou after".into()) }

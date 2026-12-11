@@ -387,7 +387,7 @@ async fn session_key(st: &AppState, headers: &HeaderMap, name: &str) -> Result<S
 }
 
 /// O link do `nav` aponta para o endereço local: nas entradas da internet o bilhete não vale.
-fn ticket_opens(st: &AppState, req: &Request, name: &str, id: &str) -> bool {
+pub(crate) fn ticket_opens(st: &AppState, req: &Request, name: &str, id: &str) -> bool {
     !on_guest_port(req) && !on_connect_port(req) && crate::auth::query_param(req.uri().query(), TICKET_PARAM)
         .is_some_and(|ticket| st.list.nav.tickets.opens(&ticket, name, id, crate::nav_requests::now() as u64))
 }

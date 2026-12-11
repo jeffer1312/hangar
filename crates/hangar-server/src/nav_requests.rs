@@ -175,7 +175,10 @@ fn write_private(file: &Path, body: &[u8]) -> std::io::Result<()> {
 static PAGE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"^/api/sessions/([^/?#]+)/pages/([A-Za-z0-9_-]{1,128})$").unwrap());
 static SIGNED_PAGE: LazyLock<regex::Regex> =
-    LazyLock::new(|| regex::Regex::new(r"^http://[^/]+/api/sessions/[^/?#]+/pages/[A-Za-z0-9_-]{1,128}\?").unwrap());
+    LazyLock::new(|| regex::Regex::new(r"^http://[^/]+/api/sessions/[^/?#]+/(pages/[A-Za-z0-9_-]{1,128}|visual/[0-9-]{1,40}/compare)\?").unwrap());
+/// A comparação em HTML de um par de prints da própria sessão (`visual.rs`).
+static VISUAL_COMPARE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"^/api/sessions/([^/?#]+)/visual/([0-9-]{1,40})/compare(?:\?lang=(pt|en))?$").unwrap());
 static SCHEME: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(?i)^https?://").unwrap());
 
 /// O `str.strip()` do Python também tira os separadores `\x1c`–`\x1f`.
@@ -187,12 +190,18 @@ pub fn resolve_url(name: &str, raw: &str, listen: SocketAddr, tickets: &PageTick
     let u = raw.trim_matches(py_space);
     if u.is_empty() { return Err((StatusCode::BAD_REQUEST, "url vazia")); }
     if u.starts_with('/') {
-        let Some(page) = PAGE.captures(u).filter(|c| percent_decode_str(&c[1]).decode_utf8_lossy() == name) else {
-            return Err((StatusCode::BAD_REQUEST, "caminho relativo só vale para página desta sessão"));
-        };
         // Bind em toda interface inclui o loopback; IP de LAN só escuta nele.
         let host = if listen.ip().is_unspecified() { std::net::IpAddr::from([127, 0, 0, 1]) } else { listen.ip() };
         let addr = SocketAddr::new(host, listen.port());
+        let own = |c: &regex::Captures| percent_decode_str(&c[1]).decode_utf8_lossy() == name;
+        if let Some(cmp) = VISUAL_COMPARE.captures(u).filter(own) {
+            let path = u.split('?').next().unwrap_or(u);
+            let lang = cmp.get(3).map_or(String::new(), |l| format!("&lang={}", l.as_str()));
+            return Ok(format!("http://{addr}{path}?{TICKET_PARAM}={}{lang}", tickets.issue(name, &crate::visual::ticket_id(&cmp[2]), at)));
+        }
+        let Some(page) = PAGE.captures(u).filter(own) else {
+            return Err((StatusCode::BAD_REQUEST, "caminho relativo só vale para página desta sessão"));
+        };
         return Ok(format!("http://{addr}{u}?{TICKET_PARAM}={}", tickets.issue(name, &page[2], at)));
     }
     Ok(if SCHEME.is_match(u) { u.to_owned() } else { format!("http://{u}") })
@@ -349,6 +358,20 @@ mod tests {
             live.sort();
             assert_eq!(live, expected, "{raw}");
         }
+    }
+
+    #[test]
+    fn the_visual_comparison_of_this_session_opens_with_its_own_ticket() {
+        let tickets = PageTickets::random();
+        let url = resolve_url("s", "/api/sessions/s/visual/17-2/compare?lang=en", listen("0.0.0.0:8765"), &tickets, 5).unwrap();
+        let (path, query) = url.split_once('?').unwrap();
+        assert_eq!(path, "http://127.0.0.1:8765/api/sessions/s/visual/17-2/compare");
+        let ticket = query.split('&').find_map(|kv| kv.strip_prefix(&format!("{TICKET_PARAM}="))).unwrap();
+        assert!(tickets.opens(ticket, "s", "visual:17-2", 5));
+        assert!(!tickets.opens(ticket, "s", "visual:18-2", 5), "só este par");
+        assert!(query.contains("lang=en"));
+        assert!(SIGNED_PAGE.is_match(&url), "não volta ao arquivo depois de reiniciar");
+        assert!(resolve_url("s", "/api/sessions/outra/visual/17-2/compare", listen("0.0.0.0:8765"), &tickets, 5).is_err());
     }
 
     #[test]

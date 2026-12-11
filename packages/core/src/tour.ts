@@ -142,6 +142,7 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'company', anchor: 'settings-company', need: 'none', screen: 'settings' },
   // O cartão de antes e depois parece só um resumo: a dica diz que tocar abre a comparação.
   { id: 'visual-card', anchor: 'visual-card', need: 'none', screen: 'chat' },
+  { id: 'visual-page', anchor: 'visual-page', need: 'none', screen: 'chat' },
   // O ícone de pessoas no topo só aparece com convite: a dica diz que o número vermelho espera resposta.
   { id: 'company-invites', anchor: 'company-invites', need: 'none', screen: 'home' },
   // O selo do par parece só um rótulo: ninguém adivinha que tocar troca o acesso.

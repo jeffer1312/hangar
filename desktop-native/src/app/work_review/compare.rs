@@ -577,13 +577,37 @@ impl Render for Compare {
         let note = shot.as_ref().filter(|s| self.mode == Mode::Diff && s.source == "auto")
             .map(|_| div().flex_shrink_0().whitespace_nowrap().text_color(theme::faint()).child(tr_shared("visual_agent_note", &[])));
         let control = self.render_mode_control(shot.as_ref(), saving, mask_error);
+        // A comparação em HTML do par: no diálogo de página (Linux e Windows) e numa aba do navegador da sessão.
+        let html_id = shot.as_ref().filter(|s| prints && s.html).map(|s| s.id.clone());
+        let here = self.hangar.upgrade().is_some_and(|h| h.read(cx).visual_browser_here());
+        let page_buttons = html_id.map(|id| {
+            #[allow(unused_mut)]
+            let mut row = div().flex_shrink_0().flex().items_center().gap(px(6.));
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            {
+                let id = id.clone();
+                row = row.child(Button::new("visual-page").outline().xsmall().icon(IconName::Code).label(tr_shared("visual_page", &[]))
+                    .tooltip(tr_shared("visual_page_hint", &[]))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let _ = this.hangar.update(cx, |h, cx| h.open_visual_page(id.clone(), window, cx));
+                    })));
+            }
+            if here {
+                row = row.child(Button::new("visual-open-browser").ghost().xsmall().icon(IconName::Globe).label(tr_shared("visual_open_browser", &[]))
+                    .tooltip(tr_shared("visual_open_browser_hint", &[]))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let _ = this.hangar.update(cx, |h, cx| h.open_visual_in_browser(id.clone(), cx));
+                    })));
+            }
+            row
+        });
         let footer = footer(sizes, control, note);
         let nav = self.nav(cx);
         let root = div().id("work-review-compare").track_focus(&self.focus).key_context("WorkReviewCompare").on_key_down(cx.listener(Self::on_key));
         if self.full {
             return root.size_full().flex().flex_col()
                 .child(div().flex_none().w_full().h(px(FULL_BAR_H)).px(px(10.)).flex().items_center().gap(px(12.)).text_size(px(13.))
-                    .child(heading).child(mode_picker).children(mask_buttons).child(zoom_picker).children(nav).child(full_button))
+                    .child(heading).child(mode_picker).children(mask_buttons).children(page_buttons).child(zoom_picker).children(nav).child(full_button))
                 .child(stage)
                 .child(div().flex_none().w_full().h(px(FULL_FOOT_H)).px(px(10.)).flex().items_center().child(footer))
                 .into_any_element();
@@ -591,6 +615,7 @@ impl Render for Compare {
         root.flex().flex_col()
             .child(div().flex().items_center().gap_2().mb(px(10.)).text_size(px(13.))
                 .child(heading)
+                .children(page_buttons)
                 .children(nav)
                 .child(full_button)
                 .child(Button::new("work-review-curtain-close").outline().xsmall().label(tr("close"))

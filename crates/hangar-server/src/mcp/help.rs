@@ -99,6 +99,10 @@ const ENTRIES: &[HelpEntry] = &[
 - **Estabilização:** `after` recarrega cada tela na mesma rolagem e aguarda rede ociosa (CDP `Network` + `fetch`/`XHR` em voo), `document.readyState === 'complete'`, desaparecimento de skeletons/spinners e janela quieta de DOM (teto 8 s, ou 10 s com `wait_for`; se o DOM seguir mutando até o teto sem indicadores de carregamento nem requisições pendentes, a captura pode prosseguir no limite).
 - **`wait_for`:** passe texto visível esperado ou `css=<seletor>` em telas com dados assíncronos/API para exigir dados prontos tanto no `before` quanto no `after`.
 - **Preservação de `before`:** se `after` falhar porque a tela ainda está carregando, o `before` permanece pendente para nova tentativa **no mesmo turno** (novo turno executa `reset` e limpa pendentes).
+- **`after` de novo:** no mesmo turno, chamar `after` outra vez compara de novo contra o mesmo antes (par novo, o anterior sai). Não precisa refazer o `before`.
+- **Pedido em uma frase:** "compara a tela" (ou "confere se a tela mudou só onde devia") = `before` com a `url` da tela, a mudança, `after`.
+- **Comparação em HTML:** além dos prints, o par guarda o HTML congelado (sem script, sem senha) de antes e depois; o `after` devolve em `compare` o caminho da página que rola inteira e marca o que mudou. O dono abre pelo cartão do fim do turno; `browser_open` com esse caminho abre no navegador da sessão (só quando o navegador é desta máquina).
+- **Tool ausente:** nos primeiros segundos da sessão o MCP do Hangar ainda pode estar conectando; procure a tool de novo antes de concluir que ela não existe.
 - **Limites:** serve para URLs que sobrevivem ao reload (para modais/estados transitórios, use `browser` com `shot`). Em sessão Claude com o interruptor da conversa ligado e página local aberta, edições sem `visual_check` disparam captura automática no fim do turno."#,
     },
     HelpEntry {

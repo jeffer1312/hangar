@@ -24,6 +24,8 @@ pub(in crate::app) struct Pair {
     #[serde(default)] pub(in crate::app) changed: f64,
     #[serde(default)] pub(in crate::app) regions: Vec<Rect>,
     #[serde(default)] pub(in crate::app) masks: Vec<Rect>,
+    /// Há a cópia em HTML de antes e de depois: a comparação em página abre (vista Página, navegador).
+    #[serde(default)] pub(in crate::app) html: bool,
 }
 
 impl Pair {

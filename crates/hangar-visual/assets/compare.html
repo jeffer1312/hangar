@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="{{LANG}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="{{CSP}}">
+<title>{{TITLE}}</title>
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:#0e0d10;color:#e8e4e6;font:13px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;border-bottom:1px solid #2a262c}
+.seg{display:inline-flex;border:1px solid #333037;border-radius:7px;overflow:hidden}
+.seg button{background:transparent;color:inherit;border:0;padding:5px 10px;font:inherit;cursor:pointer}
+.seg button+button{border-left:1px solid #333037}
+.seg button[aria-pressed=true]{background:#2c2840;color:#fff}
+label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
+.legend{display:flex;gap:10px;color:#a39ca0;font-size:12px;margin-left:auto}
+.legend b{font-weight:600}
+.k-novo{color:#ff5c9e}.k-estilo{color:#ffb020}.k-saiu{color:#4fa8ff}
+#stage{position:relative;flex:1;overflow:hidden;background:#121013}
+.pane{position:absolute;top:0;bottom:0;overflow:hidden}
+iframe{border:0;display:block;background:#fff;transform-origin:0 0}
+.tag{position:absolute;top:6px;z-index:4;background:#000b;color:#fff;padding:1px 7px;border-radius:4px;font-size:11px;pointer-events:none}
+#bar{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#fff;z-index:5;pointer-events:none}
+#grip{position:absolute;top:50%;width:26px;height:42px;margin:-21px 0 0 -13px;border-radius:13px;background:#fff;z-index:6;cursor:ew-resize;touch-action:none;box-shadow:0 2px 8px #0008}
+.side #bar,.side #grip{display:none}
+.side .pane{border-right:1px solid #2a262c}
+</style>
+</head>
+<body>
+<header>
+  <div class="seg" role="group"><button id="m-swipe" aria-pressed="true"></button><button id="m-side" aria-pressed="false"></button></div>
+  <label><input type="checkbox" id="mark" checked> <span id="t-mark"></span></label>
+  <div class="legend" id="legend"></div>
+</header>
+<div id="stage">
+  <div class="pane" id="p-before"><iframe id="f-before" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe></div>
+  <div class="pane" id="p-after"><iframe id="f-after" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe></div>
+  <span class="tag" id="t-before"></span><span class="tag" id="t-after"></span>
+  <div id="bar"></div><div id="grip" role="slider" tabindex="0" aria-valuemin="0" aria-valuemax="100"></div>
+</div>
+<script type="application/json" id="data">{{DATA}}</script>
+<script nonce="{{NONCE}}">
+(function () {
+  // O endereço não guarda o bilhete: print, abas e histórico o levariam adiante.
+  var q = new URLSearchParams(location.search);
+  if (q.has('token') || q.has('page_ticket')) { q.delete('token'); q.delete('page_ticket'); q = q.toString(); history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash); }
+
+  var T = {
+    pt: { swipe: 'Arrastar', side: 'Lado a lado', mark: 'Marcar o que mudou', before: 'Antes', after: 'Depois', novo: 'novo ou alterado', estilo: 'só estilo', saiu: 'saiu', divider: 'Divisória' },
+    en: { swipe: 'Swipe', side: 'Side by side', mark: 'Highlight changes', before: 'Before', after: 'After', novo: 'new or changed', estilo: 'style only', saiu: 'removed', divider: 'Divider' }
+  };
+  var D = JSON.parse(document.getElementById('data').textContent);
+  var t = T[document.documentElement.lang] || T.pt;
+  var $ = function (id) { return document.getElementById(id); };
+  $('m-swipe').textContent = t.swipe; $('m-side').textContent = t.side; $('t-mark').textContent = t.mark;
+  $('t-before').textContent = t.before; $('t-after').textContent = t.after; $('grip').setAttribute('aria-label', t.divider);
+  var diff = D.diff || { added: [], changed: [], styled: [], removed: [] };
+  $('legend').innerHTML = '';
+  [['k-novo', diff.added.length + diff.changed.length, t.novo], ['k-estilo', diff.styled.length, t.estilo], ['k-saiu', diff.removed.length, t.saiu]]
+    .forEach(function (k) { var s = document.createElement('span'); s.className = k[0]; var b = document.createElement('b'); b.textContent = '\u25a0 ' + k[1]; s.appendChild(b); s.appendChild(document.createTextNode(' ' + k[2])); $('legend').appendChild(s); });
+
+  var stage = $('stage'), fb = $('f-before'), fa = $('f-after'), pb = $('p-before'), pa = $('p-after');
+  var vw = D.vw || 1280, mode = 'swipe', x = 0.5, ready = 0;
+
+  function sel(list) { return list.map(function (n) { return '[data-hv="' + n + '"]'; }).join(','); }
+  function css(list, color) { return list.length ? sel(list) + '{outline:2px solid ' + color + '!important;outline-offset:1px;box-shadow:inset 0 0 0 9999px ' + color + '1f!important}' : ''; }
+  function mark() {
+    var on = $('mark').checked;
+    [[fb, css(diff.removed, '#4fa8ff')], [fa, css(diff.added.concat(diff.changed), '#ff5c9e') + css(diff.styled, '#ffb020')]].forEach(function (p) {
+      var doc = p[0].contentDocument; if (!doc) return;
+      var st = doc.getElementById('hangar-compare-mark');
+      if (!st) { st = doc.createElement('style'); st.id = 'hangar-compare-mark'; (doc.head || doc.documentElement).appendChild(st); }
+      // A barra de rolagem vertical da cópia come largura: sem isso sobra uma rolagem lateral de poucos pixels.
+      st.textContent = 'html{overflow-x:hidden!important}' + (on ? p[1] : '');
+    });
+  }
+  function layout() {
+    var w = stage.clientWidth, h = stage.clientHeight, half = mode === 'side';
+    var paneW = half ? w / 2 : w, z = paneW / vw;
+    [fb, fa].forEach(function (f) { f.style.width = vw + 'px'; f.style.height = (h / z) + 'px'; f.style.transform = 'scale(' + z + ')'; });
+    pb.style.left = '0'; pb.style.width = paneW + 'px';
+    pa.style.left = half ? paneW + 'px' : '0'; pa.style.width = paneW + 'px';
+    pa.style.clipPath = half ? '' : 'inset(0 0 0 ' + (x * 100) + '%)';
+    $('t-after').style.left = ''; $('t-after').style.right = '6px'; $('t-before').style.left = '6px';
+    $('bar').style.left = $('grip').style.left = (x * 100) + '%';
+    $('grip').setAttribute('aria-valuenow', String(Math.round(x * 100)));
+    document.body.classList.toggle('side', half);
+  }
+  function setMode(m) { mode = m; $('m-swipe').setAttribute('aria-pressed', String(m === 'swipe')); $('m-side').setAttribute('aria-pressed', String(m === 'side')); layout(); }
+  $('m-swipe').onclick = function () { setMode('swipe'); };
+  $('m-side').onclick = function () { setMode('side'); };
+  $('mark').onchange = mark;
+
+  var grip = $('grip');
+  function move(ev) { var r = stage.getBoundingClientRect(); x = Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)); layout(); }
+  grip.addEventListener('pointerdown', function (ev) { grip.setPointerCapture(ev.pointerId); grip.onpointermove = move; });
+  grip.addEventListener('pointerup', function () { grip.onpointermove = null; });
+  grip.addEventListener('keydown', function (ev) { if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') { x = Math.min(1, Math.max(0, x + (ev.key === 'ArrowLeft' ? -0.05 : 0.05))); layout(); ev.preventDefault(); } });
+  addEventListener('resize', layout);
+
+  // A rolagem de um lado leva o outro junto.
+  var lock = false;
+  function sync(from, to) {
+    from.contentWindow.addEventListener('scroll', function () {
+      if (lock) return; lock = true;
+      to.contentWindow.scrollTo(from.contentWindow.scrollX, from.contentWindow.scrollY);
+      requestAnimationFrame(function () { lock = false; });
+    });
+  }
+  // A cópia é para olhar: link e formulário não levam o quadro para outra página.
+  function freeze(f) {
+    var doc = f.contentDocument; if (!doc) return;
+    doc.addEventListener('click', function (ev) { if (ev.target.closest && ev.target.closest('a,area')) ev.preventDefault(); }, true);
+    doc.addEventListener('submit', function (ev) { ev.preventDefault(); }, true);
+  }
+  function loaded() { if (++ready < 2) return; freeze(fb); freeze(fa); sync(fb, fa); sync(fa, fb); mark(); }
+  fb.onload = loaded; fa.onload = loaded;
+  fb.srcdoc = D.before; fa.srcdoc = D.after;
+  layout();
+})();
+</script>
+</body>
+</html>
