@@ -102,6 +102,8 @@ pub(super) struct Source {
     pub live: bool,
     /// Site: o último endereço que o cartão visitou.
     pub start: Option<String>,
+    /// Documento montado pelo app (comparação de prints): sem Fonte, Copiar e Salvar, que são do HTML do agente.
+    pub plain: bool,
 }
 
 /// De onde a página vem e para onde vão os quadros: o app, a sessão, o runtime dos pedidos e a janela do motor.
@@ -398,7 +400,7 @@ impl Render for PageFullscreen {
             running.push_theme(fullscreen_background(false));
         }
         let zoom = self.zoom;
-        let has_source = self.source.page.url.is_none();
+        let has_source = self.source.page.url.is_none() && !self.source.plain;
         let source_ready = matches!(self.source_text, Some(Ok(_)));
         let source_actions = div().flex().items_center().gap_1()
             .child(Button::new("page-full-view").ghost().small()
@@ -566,7 +568,7 @@ pub(super) fn open(host: Host, source: Source, window: &mut Window, cx: &mut App
             showing_source: false, source_text: None, source_view: None, saved: None, _source: Task::ready(()),
         }
     });
-    full.update(cx, |full, cx| { full.start(window, cx); full.fetch_source(cx); });
+    full.update(cx, |full, cx| { full.start(window, cx); if !full.source.plain { full.fetch_source(cx); } });
     let shown = full.clone();
     window.open_dialog(cx, move |dialog, window, _| {
         let size = full_size(viewport(window));

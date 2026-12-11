@@ -980,7 +980,7 @@ impl Hangar {
         let start = view.page.url.clone().map(|url| view.running.as_ref().and_then(|r| r.at.clone()).unwrap_or(url));
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let start = None;
-        let source = page_fullscreen::Source { page: view.page.clone(), html: view.html.clone(), live: view.live, start };
+        let source = page_fullscreen::Source { page: view.page.clone(), html: view.html.clone(), live: view.live, start, plain: false };
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if source.live { for old in self.pages.budget.pin() { self.park_page(&old, cx); } }
         let host = page_fullscreen::Host { hangar: cx.entity().downgrade(), api, name: key.name.clone(), runtime: self.runtime.clone(),

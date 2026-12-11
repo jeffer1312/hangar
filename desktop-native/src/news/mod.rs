@@ -10,6 +10,7 @@ mod auto_continue;
 mod auto_report;
 mod browser_downloads;
 mod browser_popout;
+mod visual_page;
 mod browser_use;
 mod browser_tabs;
 mod central_beta;
@@ -126,6 +127,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "kimi-permissions" => Some(kimi_permissions::render),
         "limite-semanal" => Some(week_limit::render),
         "historico-compositor" => Some(composer_history::render),
+        "comparacao-em-pagina" => Some(visual_page::render),
         "navegador-da-sessao" => Some(browser_use::render),
         "codex-atividade" => Some(codex_activity::render),
         "etiquetas-maquina-conta" => Some(account_tags::render),

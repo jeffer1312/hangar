@@ -7,8 +7,8 @@ import type { Server } from './servers';
 
 /** Retângulo em pixels do print. */
 export interface VisualRect { x: number; y: number; w: number; h: number }
-/** `auto`: o Hangar tirou sozinho no turno; `tool`: o agente pediu pela ferramenta. */
-export type VisualSource = 'auto' | 'tool';
+/** `auto`: o Hangar tirou sozinho no turno; `tool`: o agente pediu pela ferramenta; `owner`: o dono marcou no navegador. */
+export type VisualSource = 'auto' | 'tool' | 'owner';
 export interface VisualPair {
   id: string;
   url: string;
@@ -23,6 +23,8 @@ export interface VisualPair {
   changed: number;
   regions: VisualRect[];
   masks: VisualRect[];
+  /** Há a cópia em HTML de antes e de depois: a comparação em página abre. */
+  html?: boolean;
 }
 /** `GET /api/sessions/{nome}/visual`: `enabled` é o efetivo; `session` nulo é o padrão, ligado. */
 export interface VisualListing { enabled: boolean; session: boolean | null; pairs: VisualPair[] }
@@ -53,7 +55,7 @@ function parseRects(v: unknown): VisualRect[] | null {
 /** Par como o servidor manda; forma errada = `null`. */
 export function parseVisualPair(v: unknown): VisualPair | null {
   if (!isObject(v) || typeof v.id !== 'string' || typeof v.url !== 'string') return null;
-  if (v.source !== 'auto' && v.source !== 'tool') return null;
+  if (v.source !== 'auto' && v.source !== 'tool' && v.source !== 'owner') return null;
   // Tamanho zero daria proporção infinita na folha de comparação.
   if (!isNumber(v.created_at) || !isNumber(v.width) || !isNumber(v.height) || v.width <= 0 || v.height <= 0) return null;
   if (!isNumber(v.before_bytes) || !isNumber(v.after_bytes) || !isNumber(v.changed)) return null;
@@ -61,7 +63,7 @@ export function parseVisualPair(v: unknown): VisualPair | null {
   const masks = parseRects(v.masks);
   if (!regions || !masks) return null;
   return { id: v.id, url: v.url, source: v.source, created_at: v.created_at, width: v.width, height: v.height,
-    before_bytes: v.before_bytes, after_bytes: v.after_bytes, changed: v.changed, regions, masks };
+    before_bytes: v.before_bytes, after_bytes: v.after_bytes, changed: v.changed, regions, masks, html: v.html === true };
 }
 
 // Par torto sai sozinho, como as linhas da lista: os outros continuam comparáveis.
@@ -89,6 +91,22 @@ export async function setVisualSession(server: Server, name: string, enabled: bo
     { method: 'PUT', body: JSON.stringify({ enabled }) }));
   if (!parsed) throw invalid();
   return parsed;
+}
+
+/** Caminho da comparação em HTML do par (página inteira, o que mudou marcado), relativo ao servidor. */
+export function visualComparePath(name: string, id: string, locale: Locale = localeAtual()): string {
+  return `${pairRoute(name, id)}/compare?lang=${locale === 'en' ? 'en' : 'pt'}`;
+}
+
+/** A comparação em HTML com o token no cabeçalho, para o WebView (a página não busca mais nada do servidor). */
+export function visualCompareSource(server: Server, name: string, id: string): { uri: string; headers: Record<string, string> } {
+  return { uri: `${baseOf(server)}${visualComparePath(name, id)}`, headers: fileAuthHeader(server) };
+}
+
+/** Abre a comparação numa aba nova do navegador da sessão, no PC dono dela (o `nav` do servidor emite o bilhete). */
+export async function openVisualInBrowser(server: Server, name: string, id: string): Promise<void> {
+  await apiFetchForServer<unknown>(server, `/api/sessions/${encodeURIComponent(name)}/nav`,
+    { method: 'POST', body: JSON.stringify({ url: visualComparePath(name, id) }) });
 }
 
 /** Troca todas as máscaras do par; o servidor refaz a diferença e devolve o par atualizado. */

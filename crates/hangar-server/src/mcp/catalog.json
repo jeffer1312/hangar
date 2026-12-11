@@ -981,7 +981,7 @@
  },
  {
   "name": "visual_check",
-  "description": "Compara antes (`state=\"before\"`) e depois (`state=\"after\"`) de mudar o front com diff de pixels (`diff.png`). Recarrega na mesma rolagem, espera rede ociosa, `readyState === 'complete'`, fim de skeletons e DOM estável (8 s, ou 10 s com `wait_for`). Passe `wait_for` (texto ou `css=`) em telas assíncronas; se ainda estiver carregando, o `before` fica preservado no mesmo turno. Detalhes: `hangar_help(topic=\"visual_check\")`.",
+  "description": "Compara antes (`state=\"before\"`) e depois (`state=\"after\"`) de mudar o front com diff de pixels (`diff.png`). Recarrega na mesma rolagem, espera rede ociosa, `readyState === 'complete'`, fim de skeletons e DOM estável (8 s, ou 10 s com `wait_for`). Passe `wait_for` (texto ou `css=`) em telas assíncronas; se ainda estiver carregando, o `before` fica preservado no mesmo turno. O `after` pode ser chamado de novo no mesmo turno (compara de novo contra o mesmo antes). Pedido \"compara a tela\" = `before` com `url`, a mudança, `after`. Detalhes: `hangar_help(topic=\"visual_check\")`.",
   "inputSchema": {
    "properties": {
     "state": {
