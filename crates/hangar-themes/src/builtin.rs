@@ -1,13 +1,14 @@
-//! Temas que vêm no app: o Clássico e o Neutro de sempre e os seis temas prontos (Tokyo Night, Dark, Claro, Claude,
-//! Fiorde e Vidro). As fontes deles são embutidas no app nativo, não no pacote.
+//! Temas que vêm no app: o Clássico e o Neutro de sempre e os temas prontos (Tokyo Night, Dark, Dark contraste,
+//! Claro, Claude, Fiorde e Vidro). As fontes deles são embutidas no app nativo, não no pacote.
 use crate::model::ThemeFile;
 use std::sync::LazyLock;
 
-const SOURCES: [(&str, &str); 8] = [
+const SOURCES: [(&str, &str); 9] = [
     ("classic", include_str!("../builtin/classic.json")),
     ("neutral", include_str!("../builtin/neutral.json")),
     ("tokyo-night", include_str!("../builtin/tokyo-night.json")),
     ("dark", include_str!("../builtin/dark.json")),
+    ("dark-contraste", include_str!("../builtin/dark-contraste.json")),
     ("claro", include_str!("../builtin/claro.json")),
     ("claude", include_str!("../builtin/claude.json")),
     ("fiorde", include_str!("../builtin/fiorde.json")),

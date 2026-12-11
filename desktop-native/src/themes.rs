@@ -515,11 +515,11 @@ mod tests {
     }
 
     #[test]
-    fn leaving_the_dark_theme_brings_the_text_contrast_back_to_the_default() {
-        let dark = applied(builtin::get("dark").unwrap(), Appearance::default());
+    fn leaving_the_dark_contrast_theme_brings_the_text_contrast_back_to_the_default() {
+        let dark = applied(builtin::get("dark-contraste").unwrap(), Appearance::default());
         assert_eq!(dark.text_contrast, 100);
         let classic = applied(builtin::get(builtin::CLASSIC).unwrap(), dark);
-        assert_eq!(classic.text_contrast, Appearance::default().text_contrast, "contraste do Dark não vaza para o Clássico");
+        assert_eq!(classic.text_contrast, Appearance::default().text_contrast, "contraste do Dark contraste não vaza para o Clássico");
     }
 
     #[test]
