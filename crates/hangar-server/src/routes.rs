@@ -83,7 +83,7 @@ pub struct AppState {
     pub connect_webhook_reach: Arc<crate::share::owner_routes::Reach>,
     /// Credenciais de dono por aparelho (`~/.hangar/connect`); o teste troca por uma pasta temporária.
     pub connect_devices: Arc<crate::connect::devices::Store>,
-    /// Túnel e Caddy da ligação desta máquina; liga só na subida real (`main.rs`) ou pela rota.
+    /// `frpc` e Caddy da ligação desta máquina; liga só na subida real (`main.rs`) ou pela rota.
     pub connect_supervisor: Arc<crate::connect::supervisor::Supervisor>,
     pub workspace_slots: Arc<tokio::sync::Semaphore>,
     pub workspace_read_slots: Arc<tokio::sync::Semaphore>,
@@ -308,8 +308,7 @@ impl AppState {
         let connectors = hangar_connectors::Host::new(connector_registry, Default::default());
         let connect_devices = Arc::new(crate::connect::devices::Store::new(hangar_dir.join("connect"), None));
         let connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(hangar_dir.join("connect"),
-            crate::runtime::local_policy::log_base().unwrap_or_else(|| hangar_dir.join("logs")), connect_devices.clone(), cfg.listen.port())
-            .with_reach(crate::connect::routes::outside_check()));
+            crate::runtime::local_policy::log_base().unwrap_or_else(|| hangar_dir.join("logs")), connect_devices.clone(), cfg.listen.port()));
         let (share, share_unavailable) = match crate::config::GuestEnv::from_env() {
             Ok(guest) => {
                 let configured = guest.shares_file.is_some();
@@ -1233,6 +1232,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/sessions/{name}/description", axum::routing::put(crate::session_description::route).post(crate::session_description::route))
         // Prints de antes e depois da tela: só o dono, nunca repassados (o Python não tem as rotas).
         .route("/api/sessions/{name}/visual", get(crate::visual::session_route).put(crate::visual::session_route))
+        .route("/api/sessions/{name}/visual/mark", axum::routing::post(crate::visual::mark_route))
         .route("/api/sessions/{name}/visual/{id}/masks", axum::routing::put(crate::visual::masks_route))
         .route("/api/sessions/{name}/visual/{id}/{file}", get(crate::visual::image_route))
         // Continuar sozinho depois de queda: interruptor e Cancelar, só do dono (o Python não tem a rota).

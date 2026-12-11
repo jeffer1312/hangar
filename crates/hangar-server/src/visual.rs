@@ -32,13 +32,19 @@ pub(crate) fn home(st: &AppState) -> PathBuf {
 /// O navegador da sessão como o fluxo dos prints o vê: o app desta máquina ou o de outra que mostrou a sessão por último.
 pub struct ServerBrowser<'a>(pub &'a AppState);
 
+/// O navegador da sessão está no app de outra máquina: endereço do loopback deste servidor não abre lá.
+pub fn browser_elsewhere(st: &AppState, name: &str) -> Result<bool, String> {
+    let (home, host) = (home(st), &st.browser_host);
+    nav::browser_is_remote(host.last_seen(name), host.has_host(name), || nav::local_focus(&home, name),
+        || nav::local_app(&home), || nav::local_app_dead(&home)).map_err(|e| e.0)
+}
+
 impl ServerBrowser<'_> {
     async fn run(&self, name: &str, verb: &str, args: &[String]) -> Result<String, String> {
         let st = self.0;
         let home = home(st);
         let host = &st.browser_host;
-        let remote = nav::browser_is_remote(host.last_seen(name), host.has_host(name), || nav::local_focus(&home, name),
-            || nav::local_app(&home), || nav::local_app_dead(&home)).map_err(|e| e.0)?;
+        let remote = browser_elsewhere(st, name)?;
         let text = if remote {
             let Value::Object(body) = nav::host_body(verb, args, None, VERB_TIMEOUT) else { return Err("corpo do verbo".into()) };
             match host.command(name, body).await {
@@ -141,9 +147,42 @@ pub async fn session_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
     finish(&headers, response)
 }
 
-/// GET before.png, after.png ou diff.png de um par.
+/// O bilhete do `nav` que abre a comparação deste par no navegador da sessão.
+pub fn ticket_id(id: &str) -> String { format!("visual:{id}") }
+
+/// GET a página de comparação em HTML: o dono, ou o navegador da sessão com o bilhete do `nav` (10 min, só este par).
+async fn compare_route(st: Arc<AppState>, peer: SocketAddr, name: String, id: String, req: Request) -> Response {
+    let headers = req.headers().clone();
+    if !crate::pages::routes::ticket_opens(&st, &req, &name, &ticket_id(&id))
+        && let Err(r) = owner(&st, peer, &req).await { return finish(&headers, r) }
+    let lang = crate::auth::query_param(req.uri().query(), "lang").unwrap_or_default();
+    let nonce = hangar_core::ids::random_hex(16);
+    let store = st.visual.store.clone();
+    let built = tokio::task::spawn_blocking({ let nonce = nonce.clone(); move || hangar_visual::page::compare_page(&store, &name, &id, &lang, &nonce) }).await;
+    let response = match built {
+        Ok(Ok(Some(page))) => {
+            let mut r = page.into_response();
+            let h = r.headers_mut();
+            h.insert(header::CONTENT_TYPE, "text/html; charset=utf-8".parse().unwrap());
+            // O documento copiado não roda script (iframe sem `allow-scripts`); o único script é o da casca.
+            if let Ok(csp) = hangar_visual::page::csp(&nonce).parse() { h.insert("content-security-policy", csp); }
+            h.insert("referrer-policy", "no-referrer".parse().unwrap());
+            h.insert("x-content-type-options", "nosniff".parse().unwrap());
+            h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            r
+        }
+        Ok(Ok(None)) => refuse(StatusCode::NOT_FOUND, "visual_no_html", "este par não tem a cópia em HTML"),
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => refuse(StatusCode::NOT_FOUND, "visual_no_html", "este par não tem a cópia em HTML"),
+        Ok(Err(e)) => { tracing::warn!(%e, "comparação em HTML não montou"); refuse(StatusCode::INTERNAL_SERVER_ERROR, "visual_compare_failed", "não deu para montar a comparação") }
+        Err(e) => { tracing::warn!(%e, "comparação em HTML não montou"); refuse(StatusCode::INTERNAL_SERVER_ERROR, "visual_compare_failed", "não deu para montar a comparação") }
+    };
+    finish(&headers, response)
+}
+
+/// GET before.png, after.png ou diff.png de um par; `compare` é a página de comparação em HTML.
 pub async fn image_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path((name, id, file)): Path<(String, String, String)>, req: Request) -> Response {
+    if file == "compare" { return compare_route(st, peer, name, id, req).await }
     let headers = req.headers().clone();
     if let Err(r) = owner(&st, peer, &req).await { return finish(&headers, r) }
     let side = file.strip_suffix(".png").unwrap_or_default().to_owned();
@@ -154,6 +193,53 @@ pub async fn image_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Con
         Some(png) => ([(header::CONTENT_TYPE, "image/png"),
             (header::CACHE_CONTROL, if side == "diff" { "private, no-cache" } else { "private, max-age=31536000, immutable" })], png).into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
+    };
+    finish(&headers, response)
+}
+
+#[derive(Deserialize)]
+struct Mark {
+    moment: String,
+}
+
+/// POST {moment: "before"|"after"}: os botões do dono no navegador da sessão tiram o par sem passar pelo agente.
+pub async fn mark_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, Path(name): Path<String>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    if let Err(r) = owner(&st, peer, &req).await { return finish(&headers, r) }
+    let response = match body::<Mark>(req).await {
+        Err(r) => r,
+        Ok(Mark { moment }) => {
+            let lock = nav_lock(&st, &name);
+            let _held = lock.lock().await;
+            let browser = ServerBrowser(&st);
+            match moment.as_str() {
+                "before" => match st.visual.before(&browser, &name, Origin::Owner, None, None).await {
+                    Ok(Some(page)) => json_ok(&json!({"page": page})),
+                    Ok(None) => refuse(StatusCode::CONFLICT, "visual_no_page", "nenhuma página aberta no navegador da sessão"),
+                    Err(e) => refuse(StatusCode::CONFLICT, "visual_before_failed", &e),
+                },
+                "after" => {
+                    // Só o antes da página aberta: comparar noutra página não leva o navegador de volta à marcada.
+                    let current = hangar_visual::Browser::verb(&browser, &name, "url", &[]).await.ok()
+                        .and_then(|a| a.strip_prefix("ok:").map(|v| v.trim().to_owned()))
+                        .map(|v| serde_json::from_str::<String>(&v).unwrap_or(v));
+                    let Some(current) = current else {
+                        return finish(&headers, refuse(StatusCode::CONFLICT, "visual_no_page", "não deu para ler a página aberta no navegador da sessão"));
+                    };
+                    let pairs = st.visual.after(&browser, &name, Origin::Owner, Some(&current)).await;
+                    let errors: Vec<&str> = pairs.iter().filter_map(|r| r.as_ref().err().map(String::as_str)).collect();
+                    let done: Vec<&hangar_visual::Pair> = pairs.iter().filter_map(|r| r.as_ref().ok()).collect();
+                    if pairs.is_empty() {
+                        refuse(StatusCode::CONFLICT, "visual_no_before", "marque o antes primeiro")
+                    } else if done.is_empty() {
+                        refuse(StatusCode::CONFLICT, "visual_after_failed", &errors.join("; "))
+                    } else {
+                        json_ok(&json!({"pairs": done, "errors": errors}))
+                    }
+                }
+                _ => refuse(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "moment precisa ser before ou after"),
+            }
+        }
     };
     finish(&headers, response)
 }

@@ -103,6 +103,19 @@ class Handler(T22NS["Handler"]):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            # A comparação em HTML: uma página já montada pelo servidor real, guardada como compare.html no par.
+            if len(parts) == 6 and parts[5] == "compare" and parts[4].replace("-", "").isdigit():
+                f = ROOT / NAME / parts[4] / "compare.html"
+                if not f.is_file():
+                    self.send_json({"detail": "nao achado"}, 404)
+                    return
+                data = f.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
         super().do_GET()
 
     def do_PUT(self):

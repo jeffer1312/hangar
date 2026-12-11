@@ -6,8 +6,10 @@ import { Gesture, GestureDetector, GestureHandlerRootView } from 'react-native-g
 import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { WebView } from 'react-native-webview';
 import {
-  errorText, setVisualMasks, visualImageSource, visualPath, visualPercent, visualSizeLabel, type VisualPair,
+  errorText, openVisualInBrowser, setVisualMasks, visualCompareSource, visualImageSource, visualPath, visualPercent, visualSizeLabel,
+  type VisualPair,
 } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
@@ -17,13 +19,15 @@ import { SwipeCompare } from '../workReview/CompareCurtain';
 import { applyVisualPair, useVisualStore, visualKey } from './store';
 import * as m from '@hangar/core/src/paraglide/messages';
 
-export type VisualMode = 'side' | 'swipe' | 'onion' | 'diff';
+export type VisualMode = 'side' | 'swipe' | 'onion' | 'diff' | 'page';
 const MODES: { v: VisualMode; label: () => string }[] = [
   { v: 'side', label: m.visual_mode_side },
   { v: 'swipe', label: m.visual_mode_swipe },
   { v: 'onion', label: m.visual_mode_onion },
   { v: 'diff', label: m.visual_mode_diff },
 ];
+/** A comparação em HTML (página inteira, o que mudou marcado): só para o par que tem as duas cópias. */
+const PAGE_MODE: { v: VisualMode; label: () => string } = { v: 'page', label: m.visual_page };
 const MAX_ZOOM = 5;
 const NO_PAIRS: VisualPair[] = [];
 
@@ -53,6 +57,7 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
   const [opacity, setOpacity] = useState(50);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [clearing, setClearing] = useState(false);
+  const [opening, setOpening] = useState(false);
 
   // O par sumiu da lista (servidor guardou só os mais novos): não há o que comparar.
   useEffect(() => { if (!pair) onClose(); }, [pair, onClose]);
@@ -72,6 +77,19 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
   } : null), [server, name, pair]);
 
   if (!pair || !server || !sources) return null;
+  // Par sem a cópia em HTML (mais velho, ou a cópia falhou): a vista Página não existe para ele.
+  const shown: VisualMode = mode === 'page' && !pair.html ? 'swipe' : mode;
+  const pageSource = visualCompareSource(server, name, pair.id);
+  const pageBase = pageSource.uri.split('?')[0]!;
+
+  const openInBrowser = () => {
+    if (opening) return;
+    haptic.selection();
+    setOpening(true);
+    openVisualInBrowser(server, name, pair.id)
+      .then(() => haptic.success(), (e: unknown) => toast.erro(errorText(e)))
+      .finally(() => setOpening(false));
+  };
 
   const clearMasks = () => {
     if (clearing) return;
@@ -88,8 +106,8 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
   // Lado a lado cabe as duas na largura; os outros modos usam a caixa inteira, sem passar da altura.
   const single = box.width > 0 && box.height > 0 ? Math.min(box.width, box.height / aspect) : 0;
   const half = box.width > 0 && box.height > 0 ? Math.min((box.width - gap) / 2, box.height / aspect) : 0;
-  const width = mode === 'side' ? half * 2 + gap : single;
-  const height = (mode === 'side' ? half : single) * aspect;
+  const width = shown === 'side' ? half * 2 + gap : single;
+  const height = (shown === 'side' ? half : single) * aspect;
   const pct = visualPercent(pair.changed);
   const many = pairs.length > 1;
   const pad = theme.base.space[3];
@@ -98,16 +116,16 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
 
   let content: ReactNode = null;
   if (width > 0 && height > 0) {
-    if (mode === 'side') {
+    if (shown === 'side') {
       content = (
         <VisualSideBySide gap={gap}
           before={<Image source={sources.before} recyclingKey={sources.before.uri} contentFit="fill" style={{ width: half, height }} />}
           after={<Image source={sources.after} recyclingKey={sources.after.uri} contentFit="fill" style={{ width: half, height }} />} />
       );
-    } else if (mode === 'swipe') {
+    } else if (shown === 'swipe') {
       content = <SwipeCompare key={pair.id} before={sources.before} after={sources.after} width={width} height={height}
         leftTag={m.work_review_before()} rightTag={m.work_review_after()} gesture="pinch" framed={false} />;
-    } else if (mode === 'onion') {
+    } else if (shown === 'onion') {
       content = (
         <VisualOnion width={width} height={height} overStyle={{ opacity: opacity / 100 }} rightTag={m.visual_opacity_after({ pct: opacity })}
           before={<Image source={sources.before} recyclingKey={sources.before.uri} contentFit="fill" style={{ width, height }} />}
@@ -131,17 +149,31 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
           </Pressable>
         </View>
 
-        <VisualModePicker mode={mode} onPick={pick} />
+        <VisualModePicker mode={shown} onPick={pick} page={pair.html === true} />
 
         <View style={styles.stage} onLayout={onLayout}>
-          {content ? (
-            <ZoomStage key={`${pair.id}:${mode}:${width}x${height}`} width={width} height={height} twoFingerPan={mode === 'swipe'}>{content}</ZoomStage>
+          {shown === 'page' ? (
+            <WebView key={pair.id} source={pageSource} originWhitelist={['*']} startInLoadingState
+              style={styles.page} accessibilityLabel={m.visual_page_hint()} setSupportMultipleWindows={false}
+              // Só a comparação e as cópias dentro dela: link da página copiada não leva o WebView para outro site.
+              onShouldStartLoadWithRequest={(req) => req.url.startsWith(pageBase) || req.url.startsWith('about:')}
+              onError={() => toast.erro(m.visual_page_failed())}
+              onHttpError={() => toast.erro(m.visual_page_failed())} />
+          ) : content ? (
+            <ZoomStage key={`${pair.id}:${shown}:${width}x${height}`} width={width} height={height} twoFingerPan={shown === 'swipe'}>{content}</ZoomStage>
           ) : null}
         </View>
 
         <View style={styles.control}>
-          {mode === 'swipe' ? <Text style={styles.hint}>{m.work_review_drag_hint()}</Text> : null}
-          {mode === 'onion' ? (
+          {shown === 'swipe' ? <Text style={styles.hint}>{m.work_review_drag_hint()}</Text> : null}
+          {shown === 'page' ? (
+            <Pressable onPress={openInBrowser} disabled={opening} accessibilityRole="button" accessibilityLabel={m.visual_open_browser_hint()}
+              accessibilityState={{ busy: opening, disabled: opening }} style={({ pressed }) => [styles.action, pressed && styles.pressed, opening && styles.busy]}>
+              <Icon name="Globe" size={15} color={theme.tokens.text.secondary} />
+              <Text style={styles.actionText}>{m.visual_open_browser_pc()}</Text>
+            </Pressable>
+          ) : null}
+          {shown === 'onion' ? (
             <View style={styles.sliderRow}>
               <Text style={styles.hint}>{m.work_review_before()}</Text>
               <RNSlider value={opacity} minimumValue={0} maximumValue={100} step={1}
@@ -152,7 +184,7 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
               <Text style={styles.hint}>{m.work_review_after()}</Text>
             </View>
           ) : null}
-          {mode === 'diff' ? (
+          {shown === 'diff' ? (
             <View style={styles.diffInfo}>
               <VisualDiffStat pct={pct} regions={pair.regions.length} masks={pair.masks.length} />
               {pair.source === 'auto' ? <Text style={styles.note}>{m.visual_agent_note()}</Text> : null}
@@ -190,10 +222,11 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
 }
 
 /** Os quatro modos; a novidade da atualização desenha o mesmo seletor andando sozinho. */
-export function VisualModePicker({ mode, onPick }: { mode: VisualMode; onPick: (mode: VisualMode) => void }) {
+export function VisualModePicker({ mode, onPick, page = false }: { mode: VisualMode; onPick: (mode: VisualMode) => void; page?: boolean }) {
+  const modes = page ? [...MODES, PAGE_MODE] : MODES;
   return (
     <View style={styles.modes} accessibilityRole="radiogroup" accessibilityLabel={m.visual_title()}>
-      {MODES.map((o) => {
+      {modes.map((o) => {
         const on = o.v === mode;
         return (
           <Pressable key={o.v} onPress={() => onPick(o.v)} accessibilityRole="radio" accessibilityLabel={o.label()}
@@ -330,6 +363,7 @@ function ZoomStage({ width, height, twoFingerPan, children }: { width: number; h
 
 const styles = StyleSheet.create((theme) => ({
   root: { flex: 1, gap: theme.base.space[3], backgroundColor: theme.tokens.bg.surface },
+  page: { flex: 1, alignSelf: 'stretch', backgroundColor: theme.tokens.bg.surface },
   top: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
   title: { flex: 1, minWidth: 0, ...theme.type.mono, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   position: { ...theme.type.meta, color: theme.tokens.text.muted },

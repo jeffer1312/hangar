@@ -225,7 +225,7 @@ mod tests {
     fn connect_error_shows_only_while_connect_is_not_up() {
         let at = |enabled: bool, running: bool, error: Option<&str>| {
             let mut snap = empty();
-            snap.outside = Some(OutsideBlock { connect: Some(ConnectState { enabled, running, error: error.map(str::to_owned), stage: None }),
+            snap.outside = Some(OutsideBlock { connect: Some(ConnectState { enabled, running, error: error.map(str::to_owned) }),
                 funnel: None, keyring_locked: None });
             attention(&snap, None).into_iter().map(|a| (a.code, a.severity, a.target, a.args)).collect::<Vec<_>>()
         };

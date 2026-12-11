@@ -328,7 +328,7 @@ pub const HTTP_ROUTES:&[(&str,&str)]=&[
     ("/api/peers/{id}/enabled","PUT"),("/api/peers/{id}/token","GET"),("/api/peers/{id}","DELETE"),
     ("/api/peers/check","GET"),("/api/peers/ping","GET"),("/api/peers/descobrir","GET"),
     ("/api/peers/identificador","GET"),("/api/peers/prova","GET"),("/api/peers/identificador","PUT"),
-    ("/api/peers/anunciar","POST"),("/api/peers/connect-linked","POST"),("/api/alcance","GET"),("/api/alcance/pareamento","GET"),
+    ("/api/peers/anunciar","POST"),("/api/alcance","GET"),("/api/alcance/pareamento","GET"),
 ];
 pub fn owns_http_path(path:&str)->bool{
     ["/api/peers","/api/alcance"].iter().any(|prefix|path==*prefix||path.strip_prefix(prefix).is_some_and(|rest|rest.starts_with('/')))
@@ -357,7 +357,7 @@ async fn handle_inner(
     let decision=crate::http_contract::resolve(HTTP_ROUTES,method.as_str(),&path);
     let (_,https)=st.cfg.trusted.resolve(peer.ip(),request.headers());
     if let Some(response)=crate::http_route_response::response(&decision,&method,request.uri(),request.headers(),https,&st.cfg.listen.to_string()){return response;}
-    let needs_body = (method == Method::POST && matches!(path.as_str(), "/api/peers" | "/api/peers/connect-linked"))
+    let needs_body = (method == Method::POST && path == "/api/peers")
         || (method == Method::PUT
             && (matches!(
                 path.as_str(),
@@ -421,12 +421,6 @@ async fn handle_inner(
             Some(key)=>{service.token=key;service.proof_host=Some(received_host(&request));}
             None=>return json_response(StatusCode::NOT_FOUND,json!({"detail":"Not Found"})),
         }
-    }
-    if method==Method::POST && path=="/api/peers/connect-linked" {
-        return match connect_route::linked_notice(&st, &service, &body.0).await {
-            Ok(value)=>json_response(StatusCode::OK,value),
-            Err(e)=>error_response(e),
-        };
     }
     let result = dispatch(service, &method, &path, &query, std::mem::take(&mut body.0)).await;
     match result {

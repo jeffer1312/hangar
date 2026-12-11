@@ -1,5 +1,5 @@
 //! Fluxo ponta a ponta de Webhooks pelo Hangar Connect:
-//! publicação `--hook` no túnel + `Caddyfile`, listener `8770` fora de `hangar_auth`,
+//! publicação `--hook` em `frpc.toml` + `Caddyfile`, listener `8770` fora de `hangar_auth`,
 //! corpo cru intacto, filtro de portas reservadas, pausa (`503`), rotação, inspetor, SSE e reenvio.
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use crate::connect_port::free_port;
-use crate::connect_supervisor::{alone_with, frps, linked, proxy_for, read_pid, until, until_seen};
+use crate::connect_supervisor::{alone, gate, linked, read_pid, until};
 use crate::fake::{OWNER, client, config, spawn_fake, spawn_state_for};
 
 const HOST: &str = "pc1--hook.acme.hangar.dev.br";
@@ -71,9 +71,9 @@ async fn replied(request: reqwest::RequestBuilder) -> (u16, Value) {
 async fn webhooks_end_to_end_publish_forward_sse_replay_pause_rotate_and_delete() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_path_buf();
-    let mut frps = frps();
-    let supervisor = Arc::new(alone_with(&dir, &frps));
+    let supervisor = Arc::new(alone(&dir));
     state::write(&dir, &linked()).unwrap();
+    std::fs::write(gate(&dir), "").unwrap();
     let (python, _) = spawn_fake().await;
     let mut app = AppState::new(config("127.0.0.1"));
     let (connect, webhook_addr) = (free_port(), free_port());
@@ -107,7 +107,7 @@ async fn webhooks_end_to_end_publish_forward_sse_replay_pause_rotate_and_delete(
     }
     assert!(!state::read(&dir).unwrap().unwrap().hook_published, "recusa não pode gastar certificado");
 
-    // 3. Cria ponte real apontando para echo local -> publica `--hook` no túnel + Caddyfile
+    // 3. Cria ponte real apontando para echo local -> publica `--hook` em frpc.toml + Caddyfile
     let echo_port = spawn_echo().await;
     let (st, created) = replied(
         http.post(format!("{base}/api/webhooks"))
@@ -127,7 +127,8 @@ async fn webhooks_end_to_end_publish_forward_sse_replay_pause_rotate_and_delete(
     assert_eq!(created["webhook"]["url"], format!("https://{HOST}/{token}"));
     assert!(state::read(&dir).unwrap().unwrap().hook_published);
 
-    until_seen(&mut frps, "o túnel não publicou o --hook", proxy_for(HOST)).await;
+    let frpc = std::fs::read_to_string(dir.join("frpc.toml")).unwrap();
+    assert!(frpc.contains(&format!(r#"customDomains = ["{HOST}"]"#)), "{frpc}");
     until("Caddy de pé", || read_pid(&dir, "caddy").is_some()).await;
     let caddy = std::fs::read_to_string(dir.join("Caddyfile")).unwrap();
     assert!(caddy.contains(HOST) && caddy.contains("127.0.0.1:8770"), "{caddy}");

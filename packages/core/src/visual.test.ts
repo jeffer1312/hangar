@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   groupVisualPairsByTurn, parseVisualListing, parseVisualPair, reuseVisualPairs, visualAddress, visualBytes, visualBytesDelta,
-  visualImageSource, visualPath, visualPercent, visualSizeLabel, type VisualPair,
+  visualComparePath, visualImageSource, visualPath, visualPercent, visualSizeLabel, type VisualPair,
 } from './visual';
 
 const pairRaw = (id: string, created_at: number, extra: Record<string, unknown> = {}) => ({
@@ -79,6 +79,19 @@ describe('leitura da resposta', () => {
   it('máscara torta derruba o par', () => {
     expect(parseVisualPair(pairRaw('a', 1, { masks: [{ x: 1, y: 2 }] }))).toBeNull();
     expect(parseVisualPair(pairRaw('a', 1, { source: 'outra' }))).toBeNull();
+  });
+
+  it('par marcado pelo dono no navegador entra na lista', () => {
+    expect(parseVisualPair(pairRaw('a', 1, { source: 'owner' }))?.source).toBe('owner');
+  });
+
+  it('a comparação em HTML só vale com as duas cópias', () => {
+    expect(parseVisualPair(pairRaw('a', 1, { html: true }))?.html).toBe(true);
+    expect(parseVisualPair(pairRaw('a', 1))?.html).toBe(false);
+  });
+
+  it('o caminho da comparação leva o nome escapado e o idioma', () => {
+    expect(visualComparePath('web app', '17-2', 'en')).toBe('/api/sessions/web%20app/visual/17-2/compare?lang=en');
   });
 });
 

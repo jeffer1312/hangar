@@ -77,13 +77,11 @@ pub async fn run_from(api: Api, name: Option<String>, initial_cursor: Option<Str
     let mut cursor = initial_cursor.unwrap_or_default();
     let mut attempt = 0u32;
     loop {
-        // Assinado antes da decisão: a credencial que chegar durante ela também reconecta.
-        let mut rerouted = super::route::rerouted(&api);
         super::route::ensure(&api).await;
         let connected_at = tokio::time::Instant::now();
         // Por que o fluxo já aberto caiu, para o `sse.caiu`; a abertura que falha `Api::stream` já levou.
         let mut dropped: Option<&'static str> = None;
-        let session = async {
+        let outcome = async {
             let response = api.stream(name.as_deref(), &cursor).await?;
             if tx.send(Update::Online).await.is_err() { return Ok(()); }
             let mut events = response.bytes_stream().eventsource();
@@ -127,12 +125,6 @@ pub async fn run_from(api: Api, name: Option<String>, initial_cursor: Option<Str
                         return Err(Failure::local("network_error"));
                     }
                 };
-                // Host do Connect conferido de fora: pode virar a rota sem reiniciar o app.
-                if name.is_none() && item.event == "connect" {
-                    let host = serde_json::from_str::<Value>(&item.data).ok().and_then(|data| data.get("host")?.as_str().map(str::to_owned));
-                    tokio::spawn(super::route::connect_event(api.clone(), host));
-                    continue;
-                }
                 if name.is_some() && item.event == "caught_up" {
                     if !caught_up {
                         caught_up = true;
@@ -190,12 +182,7 @@ pub async fn run_from(api: Api, name: Option<String>, initial_cursor: Option<Str
                     if tx.send(Update::CaughtUp).await.is_err() { return Ok(()); }
                 }
             }
-        };
-        let outcome = tokio::select! {
-            outcome = session => outcome,
-            // Rota decidida de novo (credencial do Connect nova): reconecta já, sem passar por fora do ar.
-            Ok(()) = rerouted.changed() => { attempt = 0; continue; }
-        };
+        }.await;
         if tx.is_closed() { return; }
         let failure = match outcome { Ok(()) => return, Err(e) => e };
         if let Some(code) = dropped { diary::stream_dropped(&api, &api.endpoint(name.as_deref(), Some("events")), code); }
@@ -270,42 +257,6 @@ mod tests {
         assert_eq!(second.id, "abc:40");
         assert_eq!(second.data, "{}");
         assert!(events.next().await.is_none());
-    }
-
-    #[tokio::test]
-    async fn list_keeps_the_connect_event_and_reconnects_when_rerouted_without_going_offline() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = format!("http://{}", listener.local_addr().unwrap());
-        // Cada abertura recebe o `connect` e a lista e fica aberta até o fim do teste.
-        let server = tokio::spawn(async move {
-            let mut held = Vec::new();
-            while let Ok((mut stream, _)) = listener.accept().await {
-                let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
-                while !request.ends_with(b"\r\n\r\n") && stream.read(&mut byte).await.unwrap_or(0) == 1 { request.push(byte[0]); }
-                let body = "event: connect\ndata: {\"host\":null}\n\nevent: sessions\ndata: []\n\n";
-                let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n{body}").as_bytes()).await;
-                held.push(stream);
-            }
-        });
-        let api = Api::new(&address, "owner").unwrap();
-        let (tx, rx) = async_channel::bounded(16);
-        let stream = tokio::spawn(run(api.clone(), None, tx));
-        let next = async || tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("o stream travou").expect("o stream acabou");
-        let mut events = Vec::new();
-        for _ in 0..2 {
-            match next().await {
-                Update::Online => events.push("online".to_owned()),
-                Update::Frame(frame) => { events.push(frame.event); let _ = frame.applied.send(true); }
-                _ => events.push("outro".to_owned()),
-            }
-        }
-        assert_eq!(events, ["online", "sessions"], "o `connect` fica com a rota, fora da lista");
-        super::super::route::reroute(&api.identity());
-        let again = next().await;
-        stream.abort();
-        server.abort();
-        assert!(matches!(again, Update::Online), "reconecta sem passar por fora do ar");
     }
 
     #[tokio::test]

@@ -283,14 +283,17 @@ async fn the_tunnel_does_not_wait_for_the_first_read_and_account_devices_wait_su
     let linked = linked_at(service);
     let store = store_at(dir.path().to_path_buf(), &linked);
     let (d, local) = (released(&store, "n1", "D"), approved_here(&store, "n2"));
-    let mut frps = crate::connect_supervisor::frps();
-    let supervisor = Arc::new(crate::connect_supervisor::supervisor_with(dir.path(), store.clone(), 8765, &frps));
+    let supervisor = Arc::new(crate::connect_supervisor::supervisor(dir.path(), store.clone(), 8765));
     let starting = tokio::spawn({
         let (supervisor, linked) = (supervisor.clone(), linked.clone());
         async move { supervisor.start(&linked).await }
     });
 
-    crate::connect_supervisor::until_seen(&mut frps, "o túnel esperou a leitura da conta", crate::connect_supervisor::is_login).await;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !dir.path().join("frpc.toml").exists() {
+        assert!(std::time::Instant::now() < deadline, "o túnel esperou a leitura da conta");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     assert!(store.verify(d.as_bytes()).is_none(), "antes da primeira leitura o aparelho da conta não entra");
     assert!(store.verify(local.as_bytes()).is_some(), "aprovado nesta máquina não depende da conta");
 

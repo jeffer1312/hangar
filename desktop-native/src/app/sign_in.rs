@@ -286,8 +286,7 @@ enum Reply {
     Ended,
     Machines(Result<Vec<ConnectMachine>, String>),
     Pending(String),
-    /// Com o identificador da máquina, quando o endereço do Connect respondeu.
-    Entered(String, Result<(MachineEntry, Option<String>), String>),
+    Entered(String, Result<MachineEntry, String>),
     Done,
     /// Etapa do código do e-mail: confirmado ou, com `resent`, o código pedido de novo.
     EmailCode { resent: bool, result: Result<(), String> },
@@ -667,14 +666,8 @@ impl Hangar {
                 async move {
                     let (pending, id) = (tx.clone(), machine.machine_id.clone());
                     let notify = id.clone();
-                    let result = match client.add_machine(session, machine, name, Some(install_id.as_str()), move || { let _ = pending.try_send(Reply::Pending(notify)); }).await {
-                        Ok(entry) => {
-                            let machine_id = api::route::machine_id_at(&entry.base_url, &entry.token).await;
-                            Ok((entry, machine_id))
-                        }
-                        Err(error) => Err(failure_text(&error, false)),
-                    };
-                    let _ = tx.send(Reply::Entered(id, result)).await;
+                    let result = client.add_machine(session, machine, name, Some(install_id.as_str()), move || { let _ = pending.try_send(Reply::Pending(notify)); }).await;
+                    let _ = tx.send(Reply::Entered(id, result.map_err(|error| failure_text(&error, false)))).await;
                 }
             });
             futures::future::join_all(entries).await;
@@ -766,12 +759,11 @@ impl Hangar {
             Reply::Pending(id) => if let Stage::Machines { rows, .. } = &mut self.sign_in.stage { rows.insert(id, Row::Waiting); },
             Reply::Entered(id, result) => {
                 let row = match result {
-                    Ok((entry, machine_id)) => {
+                    Ok(entry) => {
                         // O token sai uma vez só: vai para a lista na hora.
                         let server_id = format!("{}{}", super::servers::new_id(), self.sign_in.added.len());
-                        let connect = machine_id.map(|id| api::route::ConnectRoute {
-                            url: entry.base_url.trim_end_matches('/').to_owned(), id, device_id: entry.device_id.clone(), token: entry.token.clone() });
-                        let server = self.merge_connected(server_entry(server_id, entry.label, entry.base_url, entry.token), connect, cx);
+                        let server = server_entry(server_id, entry.label, entry.base_url, entry.token);
+                        self.merge_servers(vec![server.clone()], cx);
                         self.sign_in.added.push(server);
                         Row::Added
                     }

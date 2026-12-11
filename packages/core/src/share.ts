@@ -93,7 +93,7 @@ const HTTP_LINK = /^(https?):\/\/([^/\s?#]+)\/convite\/([A-Za-z0-9_-]+)\/?$/;
 const APP_LINK = /^hangar:\/\/convite\/([^/\s?#]+)\/([A-Za-z0-9_-]+)\/?$/;
 
 // Convite pela rede local vem em http://IP-privado:8766; http para qualquer outro host não passa.
-export function ipPrivado(host: string): boolean {
+function ipPrivado(host: string): boolean {
   const m = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
   if (!m) return false;
   const [a, b] = [Number(m[1]), Number(m[2])];

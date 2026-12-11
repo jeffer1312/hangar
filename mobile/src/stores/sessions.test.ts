@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { describe, test, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { baseOf, configureApi, configureDiag, definirArmazem, _resetRotasForTests, estaDesligado, isServerParked, registrarFalha, registrarSucesso, retryAfterMs, retentarAgora } from '@hangar/core';
 import { prefs } from './prefs';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -282,179 +282,6 @@ describe('credencial de aparelho e rota do Connect', () => {
 
     expect(useServers.getState().servers[0]).toMatchObject({ token: 'device-token', deviceId: 'dev1', ownerToken: 'owner-password', remote });
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/connect/devices/self'))).toHaveLength(1);
-    // A rota aprendida reabre a lista já por ela.
-    await vi.waitFor(() => expect(created).toHaveLength(3));
-    expect(created[2].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
-    release();
-  });
-
-  test('a rota do Connect que não se grava deixa a classe do erro no diário', async () => {
-    machine(connectUrl);
-    const diagnostics: Record<string, unknown>[] = [];
-    configureDiag({ registrar: (entry) => { diagnostics.push({ ...entry }); }, novoReq: () => 'connect-teste' });
-    const rememberDevice = useServers.getState().rememberDevice;
-    onTestFinished(() => useServers.setState({ rememberDevice }));
-    useServers.setState({ rememberDevice: () => { throw new SyntaxError('cofre ilegível'); } });
-    const release = useSessions.getState().retain();
-    await vi.waitFor(() => expect(created).toHaveLength(1));
-    created[0].trigger('sessions', '[]');
-    await vi.waitFor(() => expect(diagnostics).toContainEqual(expect.objectContaining({ evento: 'connect.rota_nao_gravada', classe: 'json_invalid' })),
-      { timeout: 5000 });
-    release();
-  });
-
-  test('Connect que liga com o app aberto pelo Tailscale troca a senha e reabre a lista pelo Connect', async () => {
-    machine(connectUrl);
-    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
-    let connect: string | null = null;
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
-      new URL(url).pathname === '/api/alcance' ? response({ enderecos: [], connect }) : answer(url, init));
-    const release = useSessions.getState().retain();
-    await vi.waitFor(() => expect(created).toHaveLength(1));
-    created[0].trigger('connect', JSON.stringify({ host: null }));
-    created[0].trigger('sessions', '[]');
-    await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/alcance'))).toBe(true));
-    await settle();
-    expect(useServers.getState().servers[0].credential).toBeUndefined();
-
-    // Mesmo dentro dos 30 s em que a leitura de `/api/alcance` fica guardada.
-    connect = connectUrl;
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    await vi.waitFor(() => expect(useServers.getState().servers[0].credential).toBe('device'));
-    await vi.waitFor(() => expect(created).toHaveLength(2));
-    created[1].trigger('sessions', '[]');
-    await vi.waitFor(() => expect(created).toHaveLength(3));
-
-    expect(useServers.getState().servers[0]).toMatchObject({ token: 'device-token', connect: { url: connectUrl, id: 'home' }, remote });
-    expect(created[2].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
-    release();
-  });
-
-  test('o mesmo host de novo tenta outra vez quando a primeira leitura ainda não trazia o Connect', async () => {
-    machine(connectUrl);
-    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
-    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
-    let connect: string | null = null;
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
-      new URL(url).pathname === '/api/alcance' ? response({ enderecos: [], connect }) : answer(url, init));
-    const release = useSessions.getState().retain();
-    await vi.waitFor(() => expect(created).toHaveLength(1));
-    created[0].trigger('sessions', '[]');
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    await settle();
-    await settle();
-    expect(useServers.getState().servers[0].connect).toBeUndefined();
-
-    connect = connectUrl;
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
-    release();
-  });
-
-  test('evento connect repetido não troca a credencial de novo nem reabre a lista', async () => {
-    machine(connectUrl);
-    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
-    const release = useSessions.getState().retain();
-    await vi.waitFor(() => expect(created).toHaveLength(1));
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    created[0].trigger('sessions', '[]');
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    await settle();
-    await settle();
-
-    expect(created).toHaveLength(1);
-    expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/api/connect/devices/self'))).toBe(false);
-    release();
-  });
-
-  test('evento connect durante a primeira leitura, que volta sem rota, ainda leva ao Connect', async () => {
-    machine(connectUrl);
-    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
-    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
-    let connect: string | null = null;
-    let releaseFirst: (() => void) | undefined;
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (new URL(url).pathname !== '/api/alcance') return answer(url, init);
-      const body = { enderecos: [], connect };
-      // A primeira leitura sai antes do túnel e só volta depois do evento.
-      if (!releaseFirst) await new Promise<void>((resolve) => { releaseFirst = resolve; });
-      return response(body);
-    });
-    const release = useSessions.getState().retain();
-    await vi.waitFor(() => expect(created).toHaveLength(1));
-    created[0].trigger('sessions', '[]');
-    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
-    connect = connectUrl;
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    releaseFirst?.();
-    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
-    release();
-  });
-
-  test('rota do Connect que falhou ao gravar é lida de novo no próximo aviso do host', async () => {
-    machine(connectUrl);
-    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
-    const rememberConnect = useServers.getState().rememberConnect;
-    onTestFinished(() => useServers.setState({ rememberConnect }));
-    let failOnce = true;
-    useServers.setState({ rememberConnect: (...args: Parameters<typeof rememberConnect>) => {
-      if (failOnce) { failOnce = false; throw new SyntaxError('cofre ilegível'); }
-      return rememberConnect(...args);
-    } });
-    const release = useSessions.getState().retain();
-    await vi.waitFor(() => expect(created).toHaveLength(1));
-    created[0].trigger('sessions', '[]');
-    await vi.waitFor(() => expect(failOnce).toBe(false));
-    await settle();
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
-    release();
-  });
-
-  test('primeira lista seguida do evento connect lê o alcance uma vez só', async () => {
-    machine(connectUrl);
-    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
-    const rememberConnect = useServers.getState().rememberConnect;
-    onTestFinished(() => useServers.setState({ rememberConnect }));
-    let stored = 0;
-    useServers.setState({ rememberConnect: (...args: Parameters<typeof rememberConnect>) => { stored += 1; return rememberConnect(...args); } });
-    const release = useSessions.getState().retain();
-    await vi.waitFor(() => expect(created).toHaveLength(1));
-    created[0].trigger('sessions', '[]');
-    // O aviso chega depois de a leitura da lista gravar a rota.
-    await vi.waitFor(() => expect(stored).toBe(1));
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    await settle();
-    await settle();
-
-    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/api/alcance'))).toHaveLength(1);
-    expect(created).toHaveLength(1);
-    release();
-  });
-
-  test('túnel que volta com o Connect já gravado tira a lista do Tailscale uma vez', async () => {
-    machine(connectUrl);
-    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
-    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
-    let tunnelUp = false;
-    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
-      !tunnelUp && url.startsWith(connectUrl) ? response({}, 502) : answer(url, init));
-    const release = useSessions.getState().retain();
-    await vi.waitFor(() => expect(created).toHaveLength(1));
-    expect(created[0].url.startsWith(connectUrl)).toBe(false);
-    created[0].trigger('connect', JSON.stringify({ host: null }));
-    created[0].trigger('sessions', '[]');
-    await settle();
-
-    tunnelUp = true;
-    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    await vi.waitFor(() => expect(created).toHaveLength(2));
-    expect(created[1].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
-    // A lista reaberta anuncia o mesmo host: não reconecta de novo.
-    created[1].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
-    created[1].trigger('sessions', '[]');
-    await settle();
-    await settle();
     expect(created).toHaveLength(2);
     release();
   });
@@ -872,54 +699,6 @@ test.each([
     await settle();
     for (const timer of timers) clearTimeout(timer);
     for (const controller of controllers) controller.abort();
-    timeout.mockRestore();
-    _resetRotasForTests();
-  }
-});
-
-test('volta do segundo plano: a segunda prova do Connect, mais lenta, ainda chega antes de a lista desistir da rota', async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
-  const timers: ReturnType<typeof setTimeout>[] = [];
-  const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
-    const controller = new AbortController();
-    timers.push(setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms));
-    return controller.signal;
-  });
-  const registrar = vi.fn();
-  configureDiag({ registrar, novoReq: () => 'route-test' });
-  const connect = 'https://home.acme.hangar.dev.br';
-  const target = {
-    id: 'srv1', label: 'srv1', baseUrl: 'https://home.tail.ts.net', token: 'device-token',
-    credential: 'device' as const, deviceId: 'dev1', lan: { url: '', id: 'home' }, connect: { url: connect, id: 'home' },
-  };
-  useServers.setState({ servers: [target], activeId: target.id });
-  const key = createHash('sha256').update('device-token').digest('hex');
-  let provas = 0;
-  fetchMock.mockImplementation((url: string, init?: RequestInit) => {
-    const parsed = new URL(url);
-    if (parsed.origin !== connect) return Promise.reject(new TypeError('Network request failed'));
-    if (parsed.pathname === '/api/peers/prova') {
-      // A primeira fica sem resposta até o prazo; a segunda leva 1,5 s, a rede ainda acordando.
-      if (++provas === 1) return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
-      const desafio = parsed.searchParams.get('desafio');
-      const prova = createHmac('sha256', key).update(`${desafio}|home|${parsed.host}`).digest('hex');
-      return new Promise((resolve) => { timers.push(setTimeout(() => resolve(response({ identificador: 'home', prova })), 1500)); });
-    }
-    if (parsed.pathname === '/api/sessions') return Promise.resolve(response([{ name: 'principal', state: 'working', jsonl: '/j/principal.jsonl' }]));
-    return Promise.reject(new Error(`unexpected_request: ${url}`));
-  });
-  const release = useSessions.getState().retain();
-  try {
-    await settle();
-    await vi.advanceTimersByTimeAsync(7000);
-    expect(provas).toBe(2);
-    expect(baseOf(target)).toBe(connect);
-    expect(useSessions.getState().rows.map((row) => row.name)).toEqual(['principal']);
-    expect(registrar).not.toHaveBeenCalledWith(expect.objectContaining({ evento: 'rota.falhou' }), expect.anything());
-  } finally {
-    release();
-    for (const timer of timers) clearTimeout(timer);
     timeout.mockRestore();
     _resetRotasForTests();
   }
@@ -1482,20 +1261,14 @@ describe('recusas e recuperação da lista', () => {
 
   test('só para o servidor depois de o Connect também falhar', async () => {
     const proofs = serverBehindConnect(false);
-    // O Connect sem resposta ganha uma segunda prova 1 s depois, antes de a decisão desistir dele.
-    const connectRetried = async () => {
-      for (let i = 0; i < 4; i++) await settle();
-      await advance(1000);
-      for (let i = 0; i < 4; i++) await settle();
-    };
     const rel = useSessions.getState().retain();
-    await connectRetried();
+    for (let i = 0; i < 4; i++) await settle();
     created.find((es) => es.url.includes('8765'))!.trigger('sessions', '[]');
     for (const delay of [2000, 5000, 30000]) {
       expect(isServerParked('srv2')).toBe(false);
       created.filter((es) => es.url.includes('8766')).at(-1)!.onerror?.({});
       await advance(delay);
-      await connectRetried();
+      for (let i = 0; i < 4; i++) await settle();
     }
 
     expect(isServerParked('srv2')).toBe(true);

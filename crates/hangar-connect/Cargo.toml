@@ -8,22 +8,8 @@ publish = false
 # diferentes cada compilação guarda a sua cópia da dependência no target.
 [dependencies]
 hangar-core.workspace = true
-# `ConnectStage`: o passo da ligação no formato que os clientes leem.
-hangar-api.workspace = true
 # Login da conta e registro da máquina no serviço, o mesmo cliente do app nativo.
 hangar-connect-client.workspace = true
-# Túnel próprio (`tunnel/crypto.rs`): cifra do canal de controle e `privilege_key` do frp.
-aes.workspace = true
-cfb-mode.workspace = true
-md-5.workspace = true
-# Transporte do túnel (`tunnel/transport.rs`): TLS verificado, WebSocket e yamux até o frps.
-bytes.workspace = true
-percent-encoding.workspace = true
-rustls.workspace = true
-tokio-rustls.workspace = true
-tokio-tungstenite.workspace = true
-tokio-util = { workspace = true, features = ["compat"] }
-yamux.workspace = true
 axum = { workspace = true }
 base64 = "=0.23.1"
 flate2 = { workspace = true }
@@ -42,21 +28,12 @@ sysinfo = { version = "=0.39.6", default-features = false, features = ["system"]
 tar = { version = "=0.4.46", default-features = false }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
 tracing = { workspace = true }
-# Pacote do Caddy no Windows (`binaries.rs`); versão e features do isideload.
+# Pacotes do frp e do Caddy no Windows (`binaries.rs`); versão e features do isideload.
 zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
-
-# `frps` falso em memória (`tunnel/fake_frps.rs`) para os testes de integração do `hangar-server`.
-[features]
-test-frps = []
-# Prova contra o `frps` 0.71.0 de verdade (`tests/frps_interop.rs`); pede `HANGAR_FRPS_BIN`.
-frps-interop = []
 
 # Relógio parado no teste do laço que relê a conta (`supervisor.rs`).
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
-# Certificado de teste do servidor TLS do túnel (`tunnel/transport.rs`); a versão que o lock já tem.
-rcgen = "=0.14.10"
-tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

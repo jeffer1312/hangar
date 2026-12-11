@@ -427,6 +427,12 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   `passo` 0 ou etapa `baixar`, a máquina ou o servidor parou no meio e nada foi trocado. Esse código
   não segura a atualização automática por 24 h nem sai como relatório automático; a telemetria o conta.
   Desta vida, ou já na troca, segue `update_abandoned`.
+- **Índice da release que a rede não entregou (`update_index_unreachable`: 5xx, prazo, conexão caída)
+  também não segura nem sai como relatório** (`update::is_harmless`). Nada foi baixado nem trocado, e o
+  tique seguinte lê o índice de novo antes de lançar; a telemetria o conta. Índice ausente (4xx) ou fora
+  do formato segue `update_index_unavailable`, que segura e sai como relatório: é a publicação quebrada.
+  Origem: relatório `hnzvgu7k` (10/12/2026), um 504 do GitHub nas três tentativas segurou a
+  atualização automática da máquina por 24 h.
 - **Passo de máquina tem de funcionar com a versão anterior**: a volta não o desfaz. Script,
   skill, hook e atalho chegam com o pacote e deixam de ser passo.
 - **Modo desenvolvedor: o `current` aponta para um checkout sem `manifest.json`.** Atualizar é

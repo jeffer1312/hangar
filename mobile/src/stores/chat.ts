@@ -53,7 +53,6 @@ import {
   parseLivePage,
   unseenLivePages,
   type LivePage,
-  routeWaitMs,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -86,6 +85,8 @@ let releaseGraceMs = process.env.VITEST ? 0 : 1_000;
 // Prazo para o `queue` do retrato chegar depois de a conexão abrir.
 const QUEUE_SNAPSHOT_MS = 3_000;
 const SSE_RETRY_MAX_MS = 30_000;
+// Mesmo teto da lista de sessões para esperar a decisão de rota.
+const ROUTE_WAIT_MS = 6_000;
 
 // Edição da fila com as citações da mensagem: o campo mostra só o texto digitado e elas voltam na
 // frente ao gravar (com elas o Atualizar vale mesmo com o campo vazio).
@@ -168,6 +169,8 @@ export interface ChatApi {
   setForeground: (active: boolean) => void;
   openAsk: (payload: AskQuestionPayload, piId?: string | null) => void;
   closeAsk: () => void;
+  // A pílula da pergunta pendente: volta à folha fechada sem trocar a pergunta.
+  reopenAsk: () => void;
   markAskDismissed: () => void;
   // Geração da conversa (incrementada em reset/rebind) para descartar respostas atrasadas como `steerSession`.
   generation: () => number;
@@ -764,7 +767,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     if (baseOf(target) === UNCONFIRMED_BASE) {
       // O fetch pode ignorar o abort: sem prazo, uma decisão presa pararia a reconexão do mesmo jeito.
       let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), routeWaitMs(target)); });
+      const late = new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(true), ROUTE_WAIT_MS); });
       void Promise.race([decidirRota(target).then(() => false), late]).then((timedOut) => {
         clearTimeout(timer);
         if (attempt !== sseAttempt || !alive || !foreground) return;
@@ -1430,10 +1433,14 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     openAsk(payload: AskQuestionPayload, piId: string | null = null) {
       useChatStore.setState({ askPayload: payload, askOpen: true, askPiId: piId });
     },
-    // Fechar SEM responder: pergunta do Pi/Kimi fica marcada pra não reabrir sozinha (Chat.svelte:728).
+    // Fechar SEM responder: pergunta do Pi/Kimi fica marcada pra não reabrir sozinha (Chat.svelte:728). Ela segue
+    // pendente (a pílula reabre): o ID fica para o tool_result que a encerrar tirar a pergunta.
     closeAsk() {
       const { askPiId } = useChatStore.getState();
-      useChatStore.setState({ askOpen: false, ...(askPiId ? { askPiDismissed: askPiId, askPiId: null } : {}) });
+      useChatStore.setState({ askOpen: false, ...(askPiId ? { askPiDismissed: askPiId } : {}) });
+    },
+    reopenAsk() {
+      if (useChatStore.getState().askPayload) useChatStore.setState({ askOpen: true });
     },
     // Respondida com sucesso: mesma marcação — o tool_result demora ~1s a aterrissar (Chat.svelte:1622-1626).
     markAskDismissed() {

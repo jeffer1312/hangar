@@ -37,6 +37,13 @@ const cls=typeof el.className==='string'?el.className:(el.getAttribute&&el.getAt
 if(loadCls.test(cls))return true}return false},\
 textLen=()=>(document.body&&document.body.innerText||'').trim().length";
 
+/// A cópia em HTML da página (`assets/snapshot.js`); `__DEADLINE_MS__` é o tempo para embutir imagens e fontes.
+const SNAPSHOT: &str = include_str!("../assets/snapshot.js");
+
+/// O que a cópia em HTML mediu: a janela em que a página foi vista.
+#[derive(Clone, Copy, Debug, Default)]
+struct Viewport { vw: u32, vh: u32 }
+
 /// Para animações, transições, rolagem suave e o cursor piscando (inclusive nos shadow roots do Next.js para o selo
 /// não mudar de largura entre a medição e o print), e devolve a rolagem, o tamanho da viewport, as caixas (com folga
 /// para sombra) do selo flutuante de dev do Next.js (sem incluir diálogos de erro em tela cheia) para entrarem como
@@ -221,6 +228,21 @@ struct Pending {
     life: u64,
     /// A vez do turno em que o antes nasceu; usado para validar re-enfileiramento após `NotReady`.
     turn: u64,
+    /// Antes copiado de um par já fechado, para o depois poder ser tirado de novo: o par com esse id sai quando o novo
+    /// fecha, e o fim de turno automático não o consome.
+    repeat_of: Option<String>,
+    /// Por que a cópia em HTML do antes não saiu; o par fica só com os prints.
+    html_error: Option<String>,
+}
+
+impl Pending {
+    fn owner(&self) -> bool { self.source == "owner" }
+    /// Quem enxerga este antes: o dono só o dele; o automático, só os do turno; a tool, os do turno e as repetições.
+    fn visible_to(&self, origin: Origin) -> bool {
+        match origin { Origin::Owner => self.owner(), Origin::Auto => self.turn_bound(), Origin::Tool => !self.owner() }
+    }
+    /// O que o fim de turno automático e o antes automático enxergam.
+    fn turn_bound(&self) -> bool { !self.owner() && self.repeat_of.is_none() }
 }
 
 /// O pendente e a vez de cada sessão sob a mesma trava: o registro do antes confere a vez que a captura viu.
@@ -237,9 +259,19 @@ struct Turns {
 pub enum Origin {
     Auto,
     Tool,
+    /// Os botões do dono no navegador: o antes dele não é apagado pelo turno novo nem fechado pelo fim do turno.
+    Owner,
+}
+
+impl Origin {
+    /// Como a origem vai gravada no par (`source`).
+    fn as_str(self) -> &'static str { match self { Origin::Auto => "auto", Origin::Tool => "tool", Origin::Owner => "owner" } }
 }
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+/// Passado isso no antes automático, a cópia em HTML fica de fora: o servidor desiste do antes em 10 s.
+const AUTO_SNAPSHOT_UNTIL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// O texto depois de `ok:`, sem as aspas quando ele vem como string JSON.
 fn ok_value(text: &str) -> Option<String> {
@@ -308,9 +340,17 @@ fn page_host(url: &str) -> Option<(Host, u16)> {
 }
 
 /// Endereço de página local: loopback, ou host da rede local numa porta em que um processo da sessão escuta. Só a
-/// porta não basta: um site de fora na mesma porta não é a página da sessão.
+/// porta não basta: um site de fora na mesma porta não é a página da sessão. Página do próprio Hangar (comparação,
+/// página da conversa) nunca é a tela em edição.
 pub fn local_page(url: &str, session_ports: &[u16]) -> bool {
-    page_host(url).is_some_and(|(host, port)| host == Host::Loopback || (host == Host::Lan && session_ports.contains(&port)))
+    !hangar_page(url) && page_host(url).is_some_and(|(host, port)| host == Host::Loopback || (host == Host::Lan && session_ports.contains(&port)))
+}
+
+fn hangar_page(url: &str) -> bool {
+    let Some((_, _, _, tail)) = parts(url) else { return false };
+    let path = tail.split(['?', '#']).next().unwrap_or_default();
+    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    matches!(segs.as_slice(), ["api", "sessions", _, "visual", _, "compare"] | ["api", "sessions", _, "pages", _])
 }
 
 pub struct Visual {
@@ -324,7 +364,8 @@ impl Visual {
 
     fn turns(&self) -> std::sync::MutexGuard<'_, Turns> { self.turns.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    pub fn has_pending(&self, name: &str) -> bool { self.turns().pending.get(name).is_some_and(|p| !p.is_empty()) }
+    /// Há antes do turno ou repetição da tool: o antes automático não abre outro (o after juntaria os dois). O do dono não conta.
+    pub fn has_pending(&self, name: &str) -> bool { self.turns().pending.get(name).is_some_and(|p| p.iter().any(|p| !p.owner())) }
 
     /// A vez atual da sessão; a primeira leitura depois de apagada abre outra.
     fn turn(&self, name: &str) -> u64 {
@@ -355,12 +396,21 @@ impl Visual {
         Ok(moved)
     }
 
-    /// Turno novo: o antes que sobrou de um turno interrompido sai, e o que ainda está em voo não fica pendente.
-    pub fn reset(&self, name: &str) {
+    /// Fechar ou reaproveitar o nome: todo antes pendente sai, inclusive o do dono.
+    pub fn reset(&self, name: &str) { self.drop_pending(name, |_| false); }
+
+    /// Turno novo: o antes que sobrou de um turno interrompido sai, e o que ainda está em voo não fica pendente. O antes
+    /// do dono fica: ele marca, pede a mudança ao agente e compara depois.
+    pub fn reset_turn(&self, name: &str) { self.drop_pending(name, Pending::owner); }
+
+    /// Encerra a vez do nome e descarta os antes pendentes, menos os que `keep` guarda.
+    fn drop_pending(&self, name: &str, keep: impl Fn(&Pending) -> bool) {
         let left = {
             let mut turns = self.turns();
             turns.turn.remove(name);
-            turns.pending.remove(name).unwrap_or_default()
+            let (kept, left): (Vec<_>, Vec<_>) = turns.pending.remove(name).unwrap_or_default().into_iter().partition(|p| keep(p));
+            if !kept.is_empty() { turns.pending.insert(name.to_owned(), kept); }
+            left
         };
         for p in left { let _ = self.store.discard(name, &p.id); }
     }
@@ -421,6 +471,33 @@ impl Visual {
         Ok(outcome)
     }
 
+    /// Grava `<side>.html` e, no antes, `before.tree.json`. `Err`: o motivo de o par ficar só com os prints.
+    async fn snapshot(&self, b: &dyn Browser, name: &str, id: &str, side: &str, deadline_ms: u32) -> Result<(Viewport, serde_json::Value), String> {
+        let answer = b.verb(name, "eval", &[SNAPSHOT.replace("__DEADLINE_MS__", &deadline_ms.to_string())]).await?;
+        let mut v: serde_json::Value = ok_value(&answer).and_then(|t| serde_json::from_str(&t).ok()).ok_or("a cópia em HTML voltou vazia")?;
+        if let Some(error) = v["error"].as_str() { return Err(format!("cópia em HTML recusada: {error}")) }
+        let serde_json::Value::String(html) = v["html"].take() else { return Err("a cópia em HTML veio sem html".into()) };
+        let viewport = Viewport { vw: v["vw"].as_u64().unwrap_or(0) as u32, vh: v["vh"].as_u64().unwrap_or(0) as u32 };
+        let tree = v["tree"].take();
+        // Até alguns MB em disco: fora das threads do runtime.
+        let (store, name, id, side, tree_text) = (self.store.clone(), name.to_owned(), id.to_owned(), side.to_owned(), (side == "before").then(|| tree.to_string()));
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            store.save_doc(&name, &id, &format!("{side}.html"), html.as_bytes())?;
+            if let Some(text) = tree_text { store.save_doc(&name, &id, "before.tree.json", text.as_bytes())?; }
+            Ok(())
+        }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        Ok((viewport, tree))
+    }
+
+    /// Compara a árvore do antes (gravada) com a do depois e grava `html-diff.json`; bloqueante (leitura, LCS, escrita).
+    fn html_diff(store: &Store, name: &str, id: &str, after: serde_json::Value) -> Result<(), String> {
+        let before = std::fs::read(store.doc(name, id, "before.tree.json").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let before: crate::html_diff::Tree = serde_json::from_slice(&before).map_err(|e| format!("árvore do antes ilegível: {e}"))?;
+        let after: crate::html_diff::Tree = serde_json::from_value(after).map_err(|e| format!("árvore do depois ilegível: {e}"))?;
+        let diff = crate::html_diff::diff(&before, &after);
+        store.save_doc(name, id, "html-diff.json", &serde_json::to_vec(&diff).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    }
+
     async fn shot(&self, b: &dyn Browser, name: &str, path: &std::path::Path) -> Result<(), String> {
         if let Some(dir) = path.parent() { tokio::fs::create_dir_all(dir).await.map_err(|e| e.to_string())?; }
         b.verb(name, "shot", &[path.display().to_string()]).await.map(|_| ())
@@ -438,6 +515,7 @@ impl Visual {
     pub async fn before_with_wait(&self, b: &dyn Browser, name: &str, origin: Origin, url: Option<&str>, wait_for: Option<&str>, abandon: Option<Arc<AtomicBool>>)
         -> Result<Option<String>, String> {
         if origin == Origin::Auto && (!self.store.enabled(name) || self.has_pending(name)) { return Ok(None) }
+        let started = std::time::Instant::now();
         let wait_for = wait_for.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let (turn, life) = (self.turn(name), self.store.life(name));
         if let Some(url) = url {
@@ -450,9 +528,12 @@ impl Visual {
             Err(_) if origin == Origin::Auto => return Ok(None),
             Err(e) => return Err(e),
         };
+        if origin != Origin::Auto && hangar_page(&current) {
+            return Err("a aba ativa do navegador da sessão é uma página do Hangar (a comparação): volte à aba da página ou passe url".into());
+        }
         if origin == Origin::Auto {
             // A lista das portas só é lida quando o host não é a própria máquina.
-            let local = match page_host(&current) {
+            let local = !hangar_page(&current) && match page_host(&current) {
                 Some((Host::Loopback, _)) => true,
                 Some((Host::Lan, _)) => local_page(&current, &b.session_ports(name).await),
                 Some((Host::Other, _)) | None => false,
@@ -461,15 +542,19 @@ impl Visual {
         }
         let stale_pending = {
             let mut turns = self.turns();
-            if let Some(list) = turns.pending.get_mut(name)
-                && let Some(pos) = list.iter().position(|p| p.url == current)
+            // O antes novo do dono troca o anterior só depois de gravado (no registro, abaixo): falhar aqui não o perde.
+            if origin != Origin::Owner
+                && let Some(list) = turns.pending.get_mut(name)
+                && let Some(pos) = list.iter().position(|p| p.url == current && p.visible_to(origin))
             {
                 let p = &mut list[pos];
                 // Se a tool chamou `before` sobre um automático em skeleton ou mudou o `wait_for` (inclusive sobre um
-                // `before` explícito anterior), descarta o pendente e recaptura já validando o novo critério.
-                let must_recapture = origin == Origin::Tool
-                    && ((p.source == "auto" && (p.before_loading || wait_for.is_some()))
-                        || (wait_for.is_some() && p.wait_for != wait_for));
+                // `before` explícito anterior), descarta o pendente e recaptura já validando o novo critério. Antes novo
+                // da tool sobre uma repetição sempre recaptura.
+                let must_recapture = (origin == Origin::Tool && p.repeat_of.is_some())
+                    || (origin == Origin::Tool
+                        && ((p.source == "auto" && (p.before_loading || wait_for.is_some()))
+                            || (wait_for.is_some() && p.wait_for != wait_for)));
                 if must_recapture {
                     Some(list.remove(pos))
                 } else {
@@ -487,9 +572,9 @@ impl Visual {
         }
         // Quando a tool acabou de navegar ou pediu `wait_for` (ou sempre na chamada explícita), espera a página
         // assentar e os skeletons desaparecerem antes de capturar o `before`.
-        if origin == Origin::Tool || url.is_some() || wait_for.is_some() {
+        if origin != Origin::Auto || url.is_some() || wait_for.is_some() {
             let settled = self.settle(b, name, wait_for.as_deref(), 0, false).await?;
-            if !settled.ready && origin == Origin::Tool {
+            if !settled.ready && origin != Origin::Auto {
                 return Err(not_ready_message("before", settled, wait_for.as_deref(), false));
             }
         }
@@ -504,22 +589,42 @@ impl Visual {
         let shot = self.shot(b, name, &path).await;
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
-        let source = if origin == Origin::Auto { "auto" } else { "tool" };
+        // O antes automático segura a edição e tem prazo (o plugin desiste): com ele quase vencido, o par sai só com os prints.
+        let late = origin == Origin::Auto && (abandon.as_ref().is_some_and(|a| a.load(Ordering::Acquire)) || started.elapsed() > AUTO_SNAPSHOT_UNTIL);
+        let html_error = if late { Some("sem tempo para a cópia em HTML no antes automático".to_owned()) } else {
+            self.snapshot(b, name, &id, "before", if origin == Origin::Auto { 1_500 } else { 3_000 }).await.err()
+        };
+        // Sem a cópia do antes, a do depois não serve: some junto.
+        if html_error.is_some() { self.store.drop_doc(name, &id, "before.html"); }
+        let source = origin.as_str();
         // Desistência, vez e registro sob a mesma trava: quem desistiu depois daqui já tinha o print de antes da edição.
+        // O antes do dono não depende do turno, só da vida do nome (fechar e trocar de nome a encerram).
         let mut turns = self.turns();
-        let stale = turns.turn.get(name) != Some(&turn);
+        let stale = if origin == Origin::Owner { self.store.life(name) != life } else { turns.turn.get(name) != Some(&turn) };
         if stale || abandon.is_some_and(|a| a.load(Ordering::Acquire)) {
             drop(turns);
             self.store.discard(name, &id).map_err(|e| format!("print de antes abandonado ficou no disco: {e}"))?;
             if stale {
                 self.store.drop_empty(name);
-                if origin == Origin::Tool { return Err("a sessão começou outro turno, fechou ou trocou de nome durante o print de antes".into()) }
+                if origin != Origin::Auto { return Err("a sessão começou outro turno, fechou ou trocou de nome durante o print de antes".into()) }
             }
             return Ok(None)
         }
-        turns.pending.entry(name.to_owned()).or_default().push(Pending {
+        let list = turns.pending.entry(name.to_owned()).or_default();
+        // Antes novo do dono troca o dele na mesma página; antes novo da tool encerra as repetições de comparações anteriores.
+        let superseded = |p: &Pending| match origin {
+            Origin::Owner => p.owner() && p.url == current,
+            Origin::Tool => p.repeat_of.is_some(),
+            Origin::Auto => false,
+        };
+        let (replaced, keep): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|p| superseded(p));
+        *list = keep;
+        list.push(Pending {
             id, url: current.clone(), x, y, masks, before_text_len, before_loading, wait_for, source, created_at: now_ms(), life, turn,
+            repeat_of: None, html_error,
         });
+        drop(turns);
+        for p in replaced { let _ = self.store.discard(name, &p.id); }
         Ok(Some(current))
     }
 
@@ -536,22 +641,33 @@ impl Visual {
         let taken: Vec<Pending> = {
             let mut turns = self.turns();
             let list = turns.pending.entry(name.to_owned()).or_default();
-            let (now, keep): (Vec<_>, Vec<_>) = list.drain(..).partition(|p| url.is_none_or(|u| p.url == normal(u)));
+            let (now, keep): (Vec<_>, Vec<_>) = list.drain(..).partition(|p| p.visible_to(origin) && url.is_none_or(|u| p.url == normal(u)));
             *list = keep;
             now
         };
         let mut out = Vec::new();
         for p in taken {
-            let keep_unchanged = origin == Origin::Tool || p.source == "tool";
+            // Antes apagado do disco (a limpeza de pastas sem par, depois de um dia): é como não haver antes.
+            if !self.store.file(name, &p.id, "before").is_ok_and(|f| f.exists()) {
+                if origin != Origin::Auto { out.push(Err("o print de antes foi apagado pela limpeza de pastas antigas: marque ou tire o antes de novo".into())); }
+                continue
+            }
+            let keep_unchanged = origin != Origin::Auto || p.source != "auto";
             match self.finish(b, name, &p, origin, keep_unchanged, wait_override).await {
-                Ok(FinishOutcome::Done(pair)) => out.push(Ok(pair)),
+                Ok(FinishOutcome::Done(pair)) => {
+                    // O par anterior da mesma repetição sai: o novo depois o substitui.
+                    if let Some(old) = &p.repeat_of { let _ = self.store.discard(name, old); }
+                    // Só a tool repete o depois; o "Comparar" do dono fecha o par.
+                    if origin == Origin::Tool { self.keep_for_repeat(name, &p, &pair.id); }
+                    out.push(Ok(pair))
+                }
                 Ok(FinishOutcome::Discarded) => {}
                 Ok(FinishOutcome::NotReady(settled, used_wait)) => {
                     // Na chamada explícita da tool, preserva o `before` pendente apenas se a vida e o turno continuam os mesmos;
                     // caso contrário descarta o arquivo para não vazar `before.png` nem reinserir em outro turno.
-                    let preserved = if origin == Origin::Tool {
+                    let preserved = if origin != Origin::Auto {
                         let mut turns = self.turns();
-                        if p.life == self.store.life(name) && turns.turn.get(name) == Some(&p.turn) {
+                        if self.still_valid(&turns, name, &p) {
                             turns.pending.entry(name.to_owned()).or_default().push(p);
                             true
                         } else {
@@ -565,19 +681,43 @@ impl Visual {
                         self.store.drop_empty(name);
                         false
                     };
-                    if origin == Origin::Tool {
+                    if origin != Origin::Auto {
                         out.push(Err(not_ready_message("after", settled, used_wait.as_deref(), preserved)));
                     }
                 }
                 Err(error) => {
-                    let _ = self.store.discard(name, &p.id);
-                    self.store.drop_empty(name);
+                    // A repetição da tool continua valendo depois de um erro (servidor de dev fora do ar, por exemplo).
+                    let kept = p.repeat_of.is_some() && {
+                        let mut turns = self.turns();
+                        let valid = self.still_valid(&turns, name, &p);
+                        if valid { turns.pending.entry(name.to_owned()).or_default().push(p.clone()); }
+                        valid
+                    };
+                    if !kept {
+                        let _ = self.store.discard(name, &p.id);
+                        self.store.drop_empty(name);
+                    }
                     out.push(Err(error));
                 }
             }
         }
         if out.iter().any(Result::is_ok) { b.announce(name); }
         out
+    }
+
+    /// O pendente ainda vale: mesma vida do nome e, fora o do dono, o mesmo turno.
+    fn still_valid(&self, turns: &Turns, name: &str, p: &Pending) -> bool {
+        p.life == self.store.life(name) && (p.owner() || turns.turn.get(name) == Some(&p.turn))
+    }
+
+    /// Depois de um par pedido (tool ou dono), copia o antes para um pendente novo: chamar o depois de novo compara contra o
+    /// mesmo antes, num par de id novo (os prints de um id nunca mudam), sem voltar ao "não há print de antes".
+    fn keep_for_repeat(&self, name: &str, p: &Pending, pair_id: &str) {
+        let id = format!("{}-{}", now_ms(), self.seq.fetch_add(1, Ordering::Relaxed));
+        if self.store.copy_before(name, pair_id, &id).is_err() { let _ = self.store.discard(name, &id); return }
+        let mut turns = self.turns();
+        if !self.still_valid(&turns, name, p) { drop(turns); let _ = self.store.discard(name, &id); return }
+        turns.pending.entry(name.to_owned()).or_default().push(Pending { id, repeat_of: Some(pair_id.to_owned()), ..p.clone() });
     }
 
     async fn finish(&self, b: &dyn Browser, name: &str, p: &Pending, origin: Origin, keep_unchanged: bool, wait_override: Option<&str>) -> Result<FinishOutcome, String> {
@@ -592,7 +732,7 @@ impl Visual {
         let min_text_len = if effective_wait.is_none() && p.before_text_len >= 200 { p.before_text_len / 3 } else { 0 };
         // Só chamada explícita da tool (`origin == Origin::Tool`) pode tolerar loader permanente visto no `before`;
         // finalização automática (`Origin::Auto`) nunca ignora skeletons, mesmo fechando um `before` da tool.
-        let ignore_loading = origin == Origin::Tool && p.before_loading;
+        let ignore_loading = origin != Origin::Auto && p.before_loading;
         let settled = self.settle(b, name, effective_wait, min_text_len, ignore_loading).await?;
         if !settled.ready {
             return Ok(FinishOutcome::NotReady(settled, effective_wait.map(str::to_owned)));
@@ -605,10 +745,26 @@ impl Visual {
         let shot = match b.verb(name, "eval", &[scroll]).await { Ok(_) => self.shot(b, name, &path).await, Err(e) => Err(e) };
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         shot?;
+        let (viewport, html_error) = match &p.html_error {
+            Some(error) => (Viewport::default(), Some(error.clone())),
+            None => match self.snapshot(b, name, &p.id, "after", 3_000).await {
+                Ok((viewport, tree)) => {
+                    let (store, at, id) = (self.store.clone(), name.to_owned(), p.id.clone());
+                    match tokio::task::spawn_blocking(move || Self::html_diff(&store, &at, &id, tree)).await {
+                        Ok(Ok(())) => (viewport, None),
+                        Ok(Err(error)) => (viewport, Some(error)),
+                        Err(error) => (viewport, Some(error.to_string())),
+                    }
+                }
+                Err(error) => (Viewport::default(), Some(error)),
+            },
+        };
         let (store, name, p) = (self.store.clone(), name.to_owned(), p.clone());
         let pair = tokio::task::spawn_blocking(move || {
-            let meta = CompleteMeta { id: &p.id, url: &p.url, source: p.source, created_at: p.created_at, life: p.life,
-                before_masks: &p.masks, after_masks: &after_masks };
+            // O par do dono e a repetição entram no turno em que foram fechados, não no do antes.
+            let created_at = if p.owner() || p.repeat_of.is_some() { now_ms() } else { p.created_at };
+            let meta = CompleteMeta { id: &p.id, url: &p.url, source: p.source, created_at, life: p.life,
+                before_masks: &p.masks, after_masks: &after_masks, vw: viewport.vw, vh: viewport.vh, html_error: html_error.as_deref() };
             store.complete_captured(&name, meta, keep_unchanged)
         })
         .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
@@ -625,7 +781,12 @@ impl Visual {
             match pair {
                 Ok(pair) => {
                     let diff = self.store.file(name, &pair.id, "diff").map(|p| p.display().to_string()).unwrap_or_default();
-                    lines.push(format!("- {}: {} da tela mudou em {} região(ões). Diferença: {diff}", pair.url, percent(pair.changed), pair.regions.len()));
+                    let html = match (&pair.html_changes, &pair.html_error) {
+                        (Some(c), _) => format!(" No HTML: {} novo(s) ou alterado(s), {} só de estilo, {} saíram.", c.added + c.changed, c.styled, c.removed),
+                        (None, Some(error)) => format!(" Sem a comparação em HTML: {error}."),
+                        (None, None) => String::new(),
+                    };
+                    lines.push(format!("- {}: {} da tela mudou em {} região(ões). Diferença: {diff}{html}", pair.url, percent(pair.changed), pair.regions.len()));
                 }
                 Err(e) => lines.push(format!("- o print de depois falhou: {e}")),
             }
@@ -659,6 +820,8 @@ mod tests {
         assert!(!local_page("https://github.com/", &[]));
         assert!(!local_page("file:///tmp/x.html", &[]));
         assert!(!local_page("about:blank", &[]));
+        assert!(!local_page("http://127.0.0.1:8765/api/sessions/s/visual/1-0/compare?page_ticket=x", &[]), "a comparação do Hangar");
+        assert!(local_page("http://localhost:3000/api/sessions/123", &[]), "tela do projeto com o mesmo começo de caminho");
     }
 
     const PAGE: &str = "http://localhost:5173/";
@@ -737,6 +900,71 @@ mod tests {
     }
 
     fn after_verb(b: &Fake, verb: &'static str, hook: impl Fn() + Send + Sync + 'static) { *b.hook.lock().unwrap() = Some((verb, Box::new(hook))); }
+
+    #[tokio::test]
+    async fn the_tool_after_can_run_again_against_the_same_before() {
+        let (_dir, visual, mut b) = setup();
+        b.change_after = true;
+        assert_eq!(visual.before(&b, "s", Origin::Tool, None, None).await, Ok(Some(PAGE.to_owned())));
+        let first = visual.after(&b, "s", Origin::Tool, None).await;
+        let [Ok(first)] = first.as_slice() else { panic!("{first:?}") };
+        let second = visual.after(&b, "s", Origin::Tool, None).await;
+        let [Ok(second)] = second.as_slice() else { panic!("segundo after sem par: {second:?}") };
+        assert_ne!(second.id, first.id, "id novo: os prints de um id não mudam");
+        let ids: Vec<String> = visual.store.list("s").into_iter().map(|p| p.id).collect();
+        assert_eq!(ids, [second.id.clone()], "o par anterior da repetição sai");
+    }
+
+    #[tokio::test]
+    async fn the_turn_end_does_not_close_a_repetition_of_the_tool() {
+        let (_dir, visual, mut b) = setup();
+        b.change_after = true;
+        visual.before(&b, "s", Origin::Tool, None, None).await.unwrap();
+        assert!(matches!(visual.after(&b, "s", Origin::Tool, None).await.as_slice(), [Ok(_)]));
+        assert!(visual.after(&b, "s", Origin::Auto, None).await.is_empty(), "o fim do turno não fecha a repetição");
+        assert_eq!(visual.store.list("s").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_owner_before_survives_the_agent_turn() {
+        let (_dir, visual, mut b) = setup();
+        b.change_after = true;
+        assert_eq!(visual.before(&b, "s", Origin::Owner, None, None).await, Ok(Some(PAGE.to_owned())));
+        assert!(!visual.has_pending("s"), "o antes do dono não segura o antes automático do turno");
+        visual.reset_turn("s");
+        assert!(visual.after(&b, "s", Origin::Auto, None).await.is_empty(), "o fim do turno não fecha o par do dono");
+        assert!(visual.after(&b, "s", Origin::Tool, None).await.is_empty(), "a tool também não");
+        let pairs = visual.after(&b, "s", Origin::Owner, None).await;
+        let [Ok(pair)] = pairs.as_slice() else { panic!("{pairs:?}") };
+        assert_eq!(pair.source, "owner");
+    }
+
+    #[tokio::test]
+    async fn an_edit_after_a_tool_compare_does_not_add_a_second_before() {
+        let (_dir, visual, mut b) = setup();
+        b.change_after = true;
+        visual.before(&b, "s", Origin::Tool, None, None).await.unwrap();
+        assert!(matches!(visual.after(&b, "s", Origin::Tool, None).await.as_slice(), [Ok(_)]));
+        assert_eq!(visual.before(&b, "s", Origin::Auto, None, None).await, Ok(None), "a repetição já serve de antes");
+        assert!(matches!(visual.after(&b, "s", Origin::Tool, None).await.as_slice(), [Ok(_)]), "um par só");
+    }
+
+    #[tokio::test]
+    async fn the_owner_compare_closes_the_pair() {
+        let (_dir, visual, mut b) = setup();
+        b.change_after = true;
+        visual.before(&b, "s", Origin::Owner, None, None).await.unwrap();
+        assert!(matches!(visual.after(&b, "s", Origin::Owner, None).await.as_slice(), [Ok(_)]));
+        assert!(visual.after(&b, "s", Origin::Owner, None).await.is_empty(), "sem antes escondido depois do Comparar");
+    }
+
+    #[tokio::test]
+    async fn closing_the_session_drops_the_owner_before() {
+        let (_dir, visual, b) = setup();
+        visual.before(&b, "s", Origin::Owner, None, None).await.unwrap();
+        visual.forget("s").unwrap();
+        assert!(visual.after(&b, "s", Origin::Owner, None).await.is_empty());
+    }
 
     #[tokio::test]
     async fn a_pending_before_follows_a_rename_and_is_published_there() {
@@ -891,7 +1119,7 @@ mod tests {
         b.settle_reply = Some(r#"{"ready":true,"loading":false,"wait_matched":true,"text_len":620,"waited_ms":720}"#.into());
         let retry_pairs = visual.after(&b, "tool-s", Origin::Tool, None).await;
         assert!(matches!(retry_pairs.as_slice(), [Ok(_)]), "{retry_pairs:?}");
-        assert!(!visual.has_pending("tool-s"));
+        assert!(visual.has_pending("tool-s"), "fica a repetição: o after pode ser chamado de novo contra o mesmo antes");
         assert_eq!(visual.store.list("tool-s").len(), 1);
     }
 

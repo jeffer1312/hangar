@@ -10,17 +10,18 @@ fn every_builtin_theme_passes_its_own_validation() {
         assert!(report.ok(), "{}: {:?}", theme.id, report.errors);
     }
     let ids: Vec<&str> = builtin::all().iter().map(|t| t.id.as_str()).collect();
-    assert_eq!(ids, ["classic", "neutral", "tokyo-night", "dark", "claro", "claude", "fiorde", "vidro"]);
+    assert_eq!(ids, ["classic", "neutral", "tokyo-night", "dark", "dark-contraste", "claro", "claude", "fiorde", "vidro"]);
     assert_eq!(builtin::get("noite").map(|t| t.id.as_str()), Some("tokyo-night"), "alias silencioso de noite");
     assert_eq!(builtin::get("toki").map(|t| t.id.as_str()), Some("tokyo-night"), "alias silencioso de toki");
 }
 
 #[test]
-fn the_six_ready_themes_keep_the_approved_text_contrast() {
+fn the_ready_themes_keep_the_approved_text_contrast() {
     // Os pares medidos na referência aprovada: texto, secundário e apagado sobre o fundo.
     for (id, dark, pairs) in [
         ("tokyo-night", true, [(0xe5e7f0, 0x0e0f13), (0xb3b6c3, 0x0e0f13), (0x8a8ea0, 0x0e0f13)]),
-        ("dark", true, [(0xf5f5f5, 0x000000), (0xa1a1a1, 0x000000), (0x8f8f8f, 0x000000)]),
+        ("dark", true, [(0xededed, 0x000000), (0xa1a1a1, 0x000000), (0x7d7d7d, 0x000000)]),
+        ("dark-contraste", true, [(0xf5f5f5, 0x000000), (0xa1a1a1, 0x000000), (0x8f8f8f, 0x000000)]),
         ("claro", false, [(0x1d1d1b, 0xf8f8f7), (0x4f4f4b, 0xf8f8f7), (0x63635e, 0xf8f8f7)]),
         ("claude", false, [(0x1f1d1a, 0xf2efe6), (0x46423b, 0xf2efe6), (0x575249, 0xf2efe6)]),
         ("fiorde", true, [(0xe5edf6, 0x0e1520), (0xb5c7da, 0x0e1520), (0x9babbf, 0x0e1520)]),
@@ -206,6 +207,15 @@ fn store_installs_lists_exports_and_removes_user_themes() {
     let builtin = Package { theme: tokyo_night(), fonts: Vec::new() };
     assert!(store::install(root.path(), &builtin).unwrap_err().errors.iter().any(|e| e.contains("embutido")));
     assert!(store::remove(root.path(), "tokyo-night").is_err());
+    // Cópia do usuário de um tema que virou embutido fica de fora: o embutido vale no lugar dela, sem card em dobro.
+    let mut promoted = tokyo_night();
+    promoted.id = "dark-contraste".into();
+    let old_copy = root.path().join("dark-contraste");
+    std::fs::create_dir_all(&old_copy).unwrap();
+    std::fs::write(old_copy.join("theme.json"), serde_json::to_vec(&promoted).unwrap()).unwrap();
+    let (found, problems) = store::list(root.path());
+    assert!(found.is_empty() && problems.is_empty(), "{problems:?}");
+    std::fs::remove_dir_all(&old_copy).unwrap();
     // Tema manual no disco sem paleta (nem dark nem light) cai em `problems`, nunca em `found`.
     let broken = root.path().join("sem-paleta");
     std::fs::create_dir_all(&broken).unwrap();

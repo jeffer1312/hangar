@@ -1,5 +1,5 @@
 //! Convite e par externo pelo Connect, sem Tailscale. Programas, DNS e "internet" são falsos.
-use crate::connect_supervisor::{alone_with, frps, is_login, linked, pid_of, proxy_for, read_pid, until, until_seen};
+use crate::connect_supervisor::{alone, gate, linked, pid_of, read_pid, until};
 use crate::fake::{OWNER, client, config};
 
 use std::collections::{HashMap, HashSet};
@@ -13,8 +13,7 @@ use axum::Router;
 use axum::http::header;
 use axum::routing::get;
 use futures_util::future::BoxFuture;
-use hangar_connect::tunnel::fake_frps::FakeFrps;
-use hangar_server::connect::config::{render_guest_site, tunnel_sites};
+use hangar_server::connect::config::{render_frpc, render_guest_site};
 use hangar_server::connect::state::{self, Linked};
 use hangar_server::connect::supervisor::Supervisor;
 use hangar_server::routes::AppState;
@@ -29,8 +28,6 @@ use hangar_server::share_reach::Probe;
 use serde_json::{Value, json};
 
 const GUEST_BASE: &str = "https://pc1--guest.acme.hangar.dev.br";
-const GUEST_HOST: &str = "pc1--guest.acme.hangar.dev.br";
-const OWNER_HOST: &str = "pc1.acme.hangar.dev.br";
 const GUEST_SITE: &str = "reverse_proxy 127.0.0.1:8766";
 
 #[derive(Clone, Copy, PartialEq)]
@@ -82,18 +79,17 @@ struct Env {
     supervisor: Arc<Supervisor>,
     share: Arc<ShareState>,
     ts: Arc<FakeTs>,
-    frps: FakeFrps,
 }
 
-/// Máquina ligada ao Connect, com o túnel entrando na hora no `frps` falso; a 8766 fica por conta do teste.
+/// Máquina ligada ao Connect, com o `frpc` falso entrando na hora; a 8766 fica por conta do teste.
 fn env(tailscale: bool) -> Env { env_with(if tailscale { Ts::Works } else { Ts::Missing }) }
 
 fn env_with(mode: Ts) -> Env {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().to_path_buf();
-    let frps = frps();
-    let supervisor = Arc::new(alone_with(&dir, &frps));
+    let supervisor = Arc::new(alone(&dir));
     state::write(&dir, &linked()).unwrap();
+    std::fs::write(gate(&dir), "").unwrap();
     let facts = Arc::new(LifeFacts::default());
     facts.apply_transfer_snapshot(HashMap::new(), HashSet::new());
     let ts = Arc::new(FakeTs { mode, calls: AtomicUsize::new(0) });
@@ -105,7 +101,7 @@ fn env_with(mode: Ts) -> Env {
         tunnel: Default::default(),
         connect: Some(supervisor.clone()),
     });
-    Env { _tmp: tmp, dir, supervisor, share, ts, frps }
+    Env { _tmp: tmp, dir, supervisor, share, ts }
 }
 
 async fn serve(router: Router) -> SocketAddr {
@@ -166,7 +162,7 @@ async fn invite(base: &str) -> (u16, Value) { call(reqwest::Method::POST, format
 
 #[tokio::test]
 async fn invite_uses_connect_when_tailscale_is_absent() {
-    let mut e = env(false);
+    let e = env(false);
     e.supervisor.guest_port_opened();
     let base = e.owner(reach_ok(true).await).await;
 
@@ -176,15 +172,16 @@ async fn invite_uses_connect_when_tailscale_is_absent() {
     assert!(link.starts_with(&format!("{GUEST_BASE}/convite/")), "{link}");
     assert!(e.published());
     assert_eq!(e.share.public_guest_url().await.unwrap(), GUEST_BASE);
-    until_seen(&mut e.frps, "o túnel não publicou o convidado", proxy_for(GUEST_HOST)).await;
+    let frpc = std::fs::read_to_string(e.dir.join("frpc.toml")).unwrap();
+    assert!(frpc.contains(r#"customDomains = ["pc1--guest.acme.hangar.dev.br"]"#), "{frpc}");
     e.caddy_up().await;
     assert!(e.caddyfile().contains(GUEST_SITE));
 
-    // Cada subida pode gastar certificado: o segundo convite não mexe no túnel nem no Caddy.
-    let caddy_pid = pid_of(&e.dir, "caddy");
+    // Cada subida pode gastar certificado: o segundo convite não mexe nos filhos.
+    let (frpc_pid, caddy_pid) = (pid_of(&e.dir, "frpc"), pid_of(&e.dir, "caddy"));
     let (status, body) = invite(&base).await;
     assert_eq!(status, 200, "{body}");
-    assert_eq!(pid_of(&e.dir, "caddy"), caddy_pid);
+    assert_eq!((pid_of(&e.dir, "frpc"), pid_of(&e.dir, "caddy")), (frpc_pid, caddy_pid));
     e.supervisor.stop().await;
 }
 
@@ -288,7 +285,7 @@ async fn reading_the_address_publishes_nothing() {
 
 #[tokio::test]
 async fn guest_site_waits_for_this_server_to_open_the_guest_port() {
-    let mut e = env(false);
+    let e = env(false);
     let base = e.owner(reach_ok(true).await).await;
 
     let (status, body) = invite(&base).await;
@@ -300,33 +297,14 @@ async fn guest_site_waits_for_this_server_to_open_the_guest_port() {
     let saved = Linked { guest_published: true, ..linked() };
     state::write(&e.dir, &saved).unwrap();
     e.supervisor.resume().await;
-    // O túnel já publica o host: quem decide se a internet chega à 8766 é o Caddy.
-    until_seen(&mut e.frps, "o túnel não publicou o convidado", proxy_for(GUEST_HOST)).await;
     e.caddy_up().await;
     assert!(!e.caddyfile().contains(GUEST_SITE));
 
-    let caddy_pid = pid_of(&e.dir, "caddy");
+    let (frpc_pid, caddy_pid) = (pid_of(&e.dir, "frpc"), pid_of(&e.dir, "caddy"));
     e.supervisor.guest_port_opened();
     until("Caddy novo", || read_pid(&e.dir, "caddy").is_some_and(|pid| pid != caddy_pid)).await;
     assert!(e.caddyfile().contains(GUEST_SITE));
-    e.supervisor.stop().await;
-}
-
-#[tokio::test]
-async fn publishing_a_site_keeps_the_tunnel_and_restarts_only_caddy() {
-    let mut e = env(false);
-    e.supervisor.guest_port_opened();
-    e.supervisor.start(&linked()).await.unwrap();
-    until_seen(&mut e.frps, "o túnel não publicou o dono", proxy_for(OWNER_HOST)).await;
-    until("Connect de pé", || e.supervisor.status().enabled).await;
-    let caddy_pid = pid_of(&e.dir, "caddy");
-
-    e.supervisor.publish_guest().await.unwrap();
-    let path = until_seen(&mut e.frps, "o túnel não publicou o convidado", proxy_for(GUEST_HOST)).await;
-    assert!(!path.iter().any(is_login), "publicar não refaz o login do túnel: {path:?}");
-    until("Caddy novo", || read_pid(&e.dir, "caddy").is_some_and(|pid| pid != caddy_pid)).await;
-    assert!(e.caddyfile().contains(GUEST_SITE));
-    until("Connect de pé de novo", || e.supervisor.status().enabled).await;
+    assert_eq!(pid_of(&e.dir, "frpc"), frpc_pid, "o `frpc` já tinha o proxy");
     e.supervisor.stop().await;
 }
 
@@ -404,13 +382,12 @@ fn texts_name_the_connect_entrance_too() {
 
 #[test]
 fn guest_proxy_exists_only_once_published() {
-    let hosts = |value: &Linked| tunnel_sites(value).unwrap().into_iter().map(|site| site.host).collect::<Vec<_>>();
     let mut value = linked();
-    assert_eq!(hosts(&value), vec![OWNER_HOST]);
+    assert!(!render_frpc(&value).unwrap().contains("--guest"));
     value.guest_published = true;
-    let mut published = hosts(&value);
-    published.sort();
-    assert_eq!(published, vec![GUEST_HOST, OWNER_HOST]);
+    let text = render_frpc(&value).unwrap();
+    assert_eq!(text.matches("[[proxies]]").count(), 2, "{text}");
+    assert!(text.contains(r#"customDomains = ["pc1--guest.acme.hangar.dev.br"]"#), "{text}");
 
     // `connect.json` de antes do campo vale como nunca publicado.
     let mut old = serde_json::to_value(linked()).unwrap();

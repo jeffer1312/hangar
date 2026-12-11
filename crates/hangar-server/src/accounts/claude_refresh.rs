@@ -348,6 +348,13 @@ impl LoginFacts {
     }
 }
 
+/// O login da conta recusado (na sessão) ou apagado (pelo CLI da renovação). Sem isto a perda só existia no
+/// diário da máquina. O limite é por conta: várias sessões na mesma conta morta contam um login perdido.
+pub(crate) fn report_login_lost(home: &Path, facts: &LoginFacts, cause: &str, session: Option<&str>) {
+    if !crate::warn_limit::allow(home.to_str(), "health:claude_login_lost") { return; }
+    crate::telemetry_hooks::report_health("claude_login_lost", cause, hangar_usage_diary::Severity::Error, session, facts.telemetry(now()), None);
+}
+
 /// A falha da renovação como registro de saúde, sem a conta: a etapa e o estado do login em faixas. O
 /// limite é por conta: sem ela, engoliria a recusa da segunda, que não se repete.
 fn report_refresh(home: &Path, stage: &'static str) {
@@ -507,6 +514,11 @@ impl AccountService {
         let started = std::time::Instant::now();
         let cli = self.claude_cli(&account, &["mcp", "list"]).await;
         let cli_renewed = renewed(&before, &oauth(&account.home));
+        // Quem chega aqui tinha o token de renovação: credencial morta agora foi apagada por este CLI.
+        if !cli_renewed {
+            let facts = login_facts(&account.home);
+            if facts.dead() { report_login_lost(&account.home, &facts, "hangar_renewal", None); }
+        }
         let cli_code = match &cli { Ok((true, _)) => "saiu_ok", Ok((false, _)) => "saiu_erro", Err(code) => *code };
         self.renewal_event(&account, "cli", if cli_renewed { "ok" } else { "aviso" }, cli_code,
             serde_json::json!({"ms": started.elapsed().as_millis() as u64, "renovou": if cli_renewed { "sim" } else { "nao" }}));
@@ -1222,5 +1234,45 @@ mod tests {
         assert_eq!(service.refresh_claude(&account, windows, Some(runtime), true).await, Ok(()));
         assert!(service.login_needed.record(&key, expired), "novo login esquece a recusa anterior");
         assert_eq!(oauth(&account_home)["accessToken"], "after");
+    }
+
+    /// Toda recusa que chega ao vigia da troca de conta tem causa própria: fora do catálogo, a projeção a lê `other`.
+    #[test]
+    fn every_login_refusal_has_its_own_login_lost_cause() {
+        let causes = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == "claude_login_lost").unwrap().causes;
+        let refusals = crate::session_write::limit_switch::LOGIN_REFUSALS.into_iter().chain(hangar_claude_engine::AUTH_ERRORS);
+        for code in refusals.chain(["hangar_renewal"]) {
+            assert!(causes.contains(&code), "{code}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn renewal_whose_cli_clears_the_login_reports_it_as_lost() {
+        let temp = tempfile::tempdir().unwrap();
+        let account_home = temp.path().join(".claude-test");
+        let bin = temp.path().join("bin");
+        fs::create_dir(&account_home).unwrap();
+        fs::create_dir(&bin).unwrap();
+        fs::write(account_home.join(".credentials.json"),
+            json!({"claudeAiOauth":{"accessToken":"before","refreshToken":"refresh","expiresAt":1000}}).to_string()).unwrap();
+        crate::write_test_executable(
+            &bin.join("claude"),
+            b"#!/bin/sh\nprintf '%s' '{\"claudeAiOauth\":{\"accessToken\":\"\",\"refreshToken\":\"\",\"expiresAt\":0}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
+        );
+        let mut env = super::super::environment::AccountEnvironment::from_map(Default::default());
+        env.home = temp.path().into();
+        env.claude_base = temp.path().join(".claude");
+        env.codex_default = temp.path().join(".codex");
+        env.claude_fixed = format!("test:{}", account_home.display());
+        env.base.insert("PATH".into(), bin.to_string_lossy().into_owned());
+        env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
+        let service = AccountService::new(env);
+        let account = service.claude_by_label("test").unwrap();
+        let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
+        let runtime = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()));
+        assert_eq!(service.refresh_claude(&account, windows, Some(runtime), true).await, Err("renovacao-falhou"));
+        assert!(login_facts(&account.home).dead());
+        assert!(!crate::warn_limit::allow(account.home.to_str(), "health:claude_login_lost"), "a perda do login não foi reportada");
     }
 }

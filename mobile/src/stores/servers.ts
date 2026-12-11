@@ -84,8 +84,7 @@ export interface ServersState {
   limparAviso(): void;
   rememberLan(id: string, lan: LanInfo, source?: Server): void;
   rememberRemote(id: string, remote: LanInfo, source: Server): void;
-  /** `true` quando gravou a rota nova: quem chama reabre a conexão, o que esquece a rota decidida sem o Connect. */
-  rememberConnect(id: string, connect: LanInfo, source: Server): boolean;
+  rememberConnect(id: string, connect: LanInfo, source: Server): void;
   rememberDevice(id: string, upgraded: Server, source: Server): void;
   applyPairs(pairs: ExternalPair[]): PairAttach[];
   markEnded(id: string): void;
@@ -462,9 +461,8 @@ export const useServers = create<ServersState>((set, get) => {
     const current = get().servers.find((s) => s.id === resolveId(id));
     if (!current || current.invite || current.credential !== 'device' || current.baseUrl !== source.baseUrl
       || current.token !== source.token || connect.id !== current.lan?.id
-      || current.connect?.url === connect.url && current.connect.id === connect.id) return false;
+      || current.connect?.url === connect.url && current.connect.id === connect.id) return;
     change((p) => ({ ...p, servers: p.servers.map((s) => s.id === resolveId(id) ? { ...s, connect } : s) }), false);
-    return true;
   },
   rememberDevice(id, upgraded, source) {
     const current = get().servers.find((s) => s.id === resolveId(id));
