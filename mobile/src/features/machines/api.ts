@@ -170,6 +170,13 @@ export async function checkPeer(s: Server, url: string, id: string, signal: Abor
   return check.estado === 'ok' && check.identificador !== id
     ? { ...check, estado: 'estranho', motivo: check.motivo || `${id} ≠ ${check.identificador}` } : check;
 }
+/** Máquinas da conta do Connect em que `s` está ligada (`GET /api/connect/machines`), só o host e se está no ar. */
+export async function listConnectMachines(s: Server, signal: AbortSignal): Promise<{ host: string; online: boolean }[]> {
+  const value = await request(s, '/api/connect/machines', signal);
+  const rows = object(value) ? value.machines : undefined;
+  if (!Array.isArray(rows) || !rows.every((row) => object(row) && typeof row.host === 'string' && typeof row.online === 'boolean')) throw invalid();
+  return rows.map((row) => ({ host: row.host as string, online: row.online as boolean }));
+}
 export async function readReach(s: Server, signal: AbortSignal): Promise<Reach> {
   const value = await request(s, '/api/alcance', signal, 'GET', undefined, 30_000);
   if (!object(value) || typeof value.loopback !== 'boolean' || typeof value.bind !== 'string' || !Array.isArray(value.enderecos)

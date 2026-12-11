@@ -4,7 +4,8 @@ import { getLocales } from 'expo-localization';
 import { Dimensions } from 'react-native';
 import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
-import { configureBootSnapshotStorage, setPairNotice } from '../stores/sessions';
+import { configureBootSnapshotStorage, setConnectAccount, setPairNotice } from '../stores/sessions';
+import { useConnect } from '../features/connect/connectStore';
 import { useAparencia } from '../stores/aparencia';
 import { useRowOptions } from '../stores/rowOptions';
 import { useTabletPrefs } from '../stores/tabletPrefs';
@@ -63,6 +64,11 @@ export function configureCore() {
   });
   void loadDeviceId();
   setPairNotice((text) => toast.aviso(text));
+  // A conta guardada vale para a lista mesmo sem a tela do Connect ter aberto.
+  setConnectAccount(async () => {
+    await useConnect.getState().load();
+    return useConnect.getState().account;
+  });
   configureLocale({ getLocale: locale });
   installHttpFetch();
   installDemoFetch();

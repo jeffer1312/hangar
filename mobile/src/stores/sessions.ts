@@ -1,10 +1,10 @@
 import { create } from 'zustand';
 import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
-import type { SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
-import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
+import type { AccountSession, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
+import { listMachines, sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { useServers } from './servers';
-import { checkPeer } from '../features/machines/api';
+import { checkPeer, listConnectMachines } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
@@ -97,6 +97,10 @@ const PARKED_CHECK_FIRST_MS = 10_000;
 const PARKED_CHECK_MS = 300_000;
 const PARKED_CHECK_TIMEOUT_MS = 15_000;
 let parkedCheckTimer: ReturnType<typeof setTimeout> | undefined;
+const CONNECT_CHECK_MS = 20_000;
+let connectCheckTimer: ReturnType<typeof setTimeout> | undefined;
+let connectCheckRunning = false;
+let connectCheckFailing = false;
 const refused = new Map<string, number>();
 const warmResumePending = new Set<string>();
 // Janela curta de coalescência no warm resume com >1 servidor habilitado: evita N re-renders em cascata da Home.
@@ -128,6 +132,9 @@ let pairNotice: (text: string) => void = () => {};
 export function setPairNotice(fn: (text: string) => void) { pairNotice = fn; }
 let machineDiscovery: (server: Server) => void = () => {};
 export function setMachineDiscovery(fn: (server: Server) => void) { machineDiscovery = fn; }
+// A conta do Connect guardada no aparelho vem de fora: o store não carrega o cofre da tela do Connect.
+let connectAccount: () => Promise<AccountSession | null> = async () => null;
+export function setConnectAccount(fn: () => Promise<AccountSession | null>) { connectAccount = fn; }
 let storeGet: (() => SessionsState) | null = null;
 let storeSet: ((p: Partial<SessionsState>) => void) | null = null;
 
@@ -295,6 +302,8 @@ function pause() {
   generation++;
   clearTimeout(parkedCheckTimer);
   parkedCheckTimer = undefined;
+  clearTimeout(connectCheckTimer);
+  connectCheckTimer = undefined;
   for (const id of new Set([...streams.keys(), ...retryTimers.keys(), ...connecting.keys()])) disconnect(id, false);
 }
 
@@ -350,6 +359,73 @@ async function checkParkedServers(get: () => SessionsState, set: (p: Partial<Ses
   scheduleParkedCheck(PARKED_CHECK_MS, get, set);
 }
 
+const connectHostOf = (s: Server) => {
+  try { return s.connect?.url ? new URL(s.connect.url).hostname.toLowerCase() : null; } catch { return null; }
+};
+
+// Queda de rede (sem resposta HTTP) de máquina com rota do Connect: a conta sabe quando ela volta.
+function waitingOnNetwork(s: Server) {
+  return !s.invite && !!connectHostOf(s) && !lastFailureHttp.get(s.id) && !streams.has(s.id)
+    && (retryTimers.has(s.id) || isServerParked(s.id));
+}
+
+function scheduleConnectCheck(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  if (connectCheckTimer !== undefined || connectCheckRunning || !foreground || refs === 0) return;
+  if (!serversCache.some(waitingOnNetwork)) return;
+  connectCheckTimer = setTimeout(() => {
+    connectCheckTimer = undefined;
+    void checkConnectMachines(get, set);
+  }, CONNECT_CHECK_MS);
+}
+
+// Conta guardada primeiro; sem ela, a lista da conta vista por uma máquina que está respondendo.
+async function readConnectMachines(): Promise<{ host: string; online: boolean }[] | null> {
+  const account = await connectAccount();
+  if (account) return listMachines(account);
+  const witnesses = serversCache.filter((s) => !s.invite && listAnswering(s.id));
+  let failure: unknown = null;
+  for (const witness of witnesses) {
+    try { return await listConnectMachines(witness, AbortSignal.timeout(PARKED_CHECK_TIMEOUT_MS)); }
+    catch (error) { failure = error; }
+  }
+  if (failure) throw failure;
+  return null;
+}
+
+// A espera longa não martela máquina desligada; quem a encurta é a conta dizendo que ela está no ar.
+async function checkConnectMachines(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  if (!serversCache.some(waitingOnNetwork)) return;
+  const checkGeneration = generation;
+  connectCheckRunning = true;
+  try {
+    let machines: { host: string; online: boolean }[] | null;
+    try {
+      machines = await readConnectMachines();
+      connectCheckFailing = false;
+    } catch (error) {
+      if (!connectCheckFailing) registrarDiag({ evento: 'servidor.checagem_falhou', nivel: 'aviso', tela: 'lista', codigo: 'connect_machines',
+        classe: errorClass(error) });
+      connectCheckFailing = true;
+      return;
+    }
+    if (!machines || checkGeneration !== generation || !foreground || refs === 0) return;
+    const online = new Set(machines.filter((machine) => machine.online).map((machine) => machine.host.toLowerCase()));
+    for (const s of serversCache.filter(waitingOnNetwork)) {
+      if (!online.has(connectHostOf(s)!)) continue;
+      registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id, alvo: targetOf(s.id), codigo: 'connect_online' });
+      clearTimeout(retryTimers.get(s.id));
+      retryTimers.delete(s.id);
+      retryAt.delete(s.id);
+      httpRetryAt.delete(s.id);
+      retentarAgora(s.id);
+      if (!streams.has(s.id) && !connecting.has(s.id)) connect(serversCache, get, set, s.id);
+    }
+  } finally {
+    connectCheckRunning = false;
+    scheduleConnectCheck(get, set);
+  }
+}
+
 function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
   if (!foreground || refs === 0 || retryTimers.has(id)) return;
   if (shouldPark(id)) {
@@ -357,6 +433,7 @@ function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<Se
     // Vai ao diário da máquina aberta no app: `alvo` diz se quem parou foi ela ou outra cadastrada.
     registrarDiag({ evento: 'servidor.parado', nivel: 'aviso', tela: 'lista', operacao: id, codigo: 'server_parked', alvo: targetOf(id) });
     scheduleParkedCheck(PARKED_CHECK_MS, get, set);
+    scheduleConnectCheck(get, set);
     return;
   }
   const delay = retryDelay(id);
@@ -372,6 +449,7 @@ function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<Se
       }
     }, delay),
   );
+  scheduleConnectCheck(get, set);
 }
 
 // Cada publicação traz o JSON do servidor inteiro: sem reaproveitar o que não mudou, toda linha
@@ -1048,6 +1126,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
   }
   connect(serversCache, get, set);
   scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
+  scheduleConnectCheck(get, set);
 }
 
 function start(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
@@ -1158,6 +1237,7 @@ export const useSessions = create<SessionsState>((set, get) => {
       const enabledStarted = started.filter((s) => !s.disabled).map((s) => s.id);
       if (enabledStarted.length > 1) startWarmBatch(enabledStarted, set, batchGen);
       scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
+      scheduleConnectCheck(get, set);
     }
   },
   refreshServers() {
@@ -1208,6 +1288,9 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   snapshotDirty = false;
   pause();
   connecting.clear();
+  connectCheckRunning = false;
+  connectCheckFailing = false;
+  connectAccount = async () => null;
   foreground = true;
   retryTimers.clear();
   failures.clear();

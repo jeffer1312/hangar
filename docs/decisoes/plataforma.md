@@ -366,6 +366,11 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   rede. O diário também recua por destino sem rede, até 30 min. Com outro servidor respondendo, esse
   inativo fica parado (`parkServer`): nada automático sai do aparelho para ele. Só uma resposta, abrir
   o servidor, Reconectar ou uma máquina ligada dizer por `/api/peers/check` que ele voltou o liberam.
+  No Expo, máquina com rota do Connect que caiu sem resposta HTTP e está esperando (ou parada) é
+  conferida a cada 20 s, em primeiro plano, na lista de máquinas da conta do Connect (pela conta
+  guardada no aparelho ou por uma máquina que responde, em `/api/connect/machines`): `online` lá
+  tenta de novo na hora; offline segue a espera. Uma queda curta do Connect não leva a 1 min de
+  "parado", e o PC desligado não é tentado mais por isso.
   Todos falhando é o túnel do aparelho, e ninguém para.
   Falha com o app em segundo plano não conta (nem marca nem grava prazo): tenta a cada 30 s
   fixos e reconecta todos na volta.

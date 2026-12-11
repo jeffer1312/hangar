@@ -13,7 +13,7 @@ vi.mock('react-native-mmkv', () => ({
   }),
 }));
 import { useServers } from './servers';
-import { useSessions, WARM_RESUME_COALESCE_MS, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery } from './sessions';
+import { useSessions, WARM_RESUME_COALESCE_MS, _resetSessionsForTests, configureBootSnapshotStorage, markLeavingPair, setPairNotice, setMachineDiscovery, setConnectAccount } from './sessions';
 import { BOOT_SNAPSHOT_KEY, saveBootSnapshot } from './bootSnapshot';
 import { workReviewSummaries } from '../features/workReview/summaries';
 
@@ -1561,6 +1561,120 @@ describe('recusas e recuperação da lista', () => {
     await failSecondServerThreeTimes();
     expect(isServerParked('srv2')).toBe(false);
     rel();
+  });
+
+  describe('Connect diz que a máquina em queda de rede voltou', () => {
+    const service = 'https://connect.test';
+    const host = 'pc1.acme.hangar.dev.br';
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    const row = (online: boolean) => ({ machine_id: 'pc1', name: 'pc1', host, online });
+
+    // Só a máquina, sem nenhuma outra respondendo: ela não para e a fonte é a conta guardada no aparelho.
+    function lostMachineWithAccount() {
+      const machine = { ...useServers.getState().servers[0], connect: { url: `https://${host}`, id: 'pc1' } };
+      useServers.setState({ servers: [machine], activeId: null });
+      const state = { up: false, online: false, serviceDown: false };
+      setConnectAccount(async () => ({ serviceUrl: service, token: 'account-token' }));
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.startsWith(`${service}/v1/machines`)) {
+          if (state.serviceDown) throw new TypeError('offline');
+          return json([row(state.online)]);
+        }
+        if (!state.up) throw new TypeError('offline');
+        return response([]);
+      });
+      const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${machine.baseUrl}/api/sessions`).length;
+      const queries = () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith(service)).length;
+      return { state, attempts, queries };
+    }
+
+    // Quatro quedas de rede seguidas: a quinta tentativa só sai 60 s depois.
+    async function fourDrops() {
+      const rel = useSessions.getState().retain();
+      await settle();
+      for (const [index, delay] of [2000, 5000, 30000].entries()) {
+        created[index].onerror?.({});
+        await advance(delay);
+      }
+      expect(retryAfterMs('srv1')).toBe(60_000);
+      return rel;
+    }
+
+    test('online na conta reconecta em até 20 s, antes da espera longa', async () => {
+      const { state, attempts } = lostMachineWithAccount();
+      const rel = await fourDrops();
+      const before = attempts();
+      state.up = true;
+      state.online = true;
+      await advance(20_000);
+      expect(attempts()).toBeGreaterThan(before);
+      expect(useSessions.getState().byServer[0].error).toBeNull();
+      rel();
+    });
+
+    test('offline na conta mantém a espera longa', async () => {
+      const { attempts, queries } = lostMachineWithAccount();
+      const rel = await fourDrops();
+      const before = attempts();
+      const asked = queries();
+      await advance(59_999);
+      expect(queries()).toBeGreaterThan(asked);
+      expect(attempts()).toBe(before);
+      await advance(1);
+      expect(attempts()).toBe(before + 1);
+      rel();
+    });
+
+    test('app em segundo plano não consulta a conta', async () => {
+      const { state, attempts, queries } = lostMachineWithAccount();
+      const rel = await fourDrops();
+      useSessions.getState().setForeground(false);
+      const asked = queries();
+      const before = attempts();
+      state.online = true;
+      await advance(120_000);
+      expect(queries()).toBe(asked);
+      expect(attempts()).toBe(before);
+      rel();
+    });
+
+    test('consulta que falha seguida registra no diário só a primeira vez', async () => {
+      const { state, queries } = lostMachineWithAccount();
+      const failures: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_machines') failures.push(entry); }, novoReq: () => '' });
+      state.serviceDown = true;
+      const rel = await fourDrops();
+      for (let i = 0; i < 3; i++) await advance(20_000);
+      expect(queries()).toBeGreaterThanOrEqual(3);
+      expect(failures).toHaveLength(1);
+      rel();
+    });
+
+    test('sem conta no aparelho, a máquina que responde diz que a parada voltou', async () => {
+      const first = useServers.getState().servers[0];
+      const parked = { ...second, connect: { url: `https://${host}`, id: 'pc1' } };
+      useServers.setState({ servers: [first, parked], activeId: first.id });
+      const state = { up: false, online: false };
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url === `${first.baseUrl}/api/connect/machines`) return response({ machines: [{ ...row(state.online), added: true }] });
+        if (url.includes('/api/peers/check')) return response({ identificador: '', motivo: '', tempo_ms: 1, estado: 'falhou' });
+        if (url.startsWith(parked.baseUrl) && !state.up) throw new TypeError('offline');
+        return response([]);
+      });
+      const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${parked.baseUrl}/api/sessions`).length;
+      const rel = useSessions.getState().retain();
+      await settle();
+      created.find((es) => !es.url.includes('8766'))!.trigger('sessions', '[]');
+      await failSecondServerThreeTimes();
+      expect(isServerParked('srv2')).toBe(true);
+      const before = attempts();
+      state.up = true;
+      state.online = true;
+      await advance(20_000);
+      expect(isServerParked('srv2')).toBe(false);
+      expect(attempts()).toBeGreaterThan(before);
+      rel();
+    });
   });
 
   test('volta ao app não reinicia a espera de inativo depois de três falhas seguidas', async () => {
