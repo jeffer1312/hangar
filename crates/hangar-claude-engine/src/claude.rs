@@ -96,6 +96,8 @@ pub struct ClaudeEngine {
     active_input: Option<String>,
     /// Orientação escrita com `now` no meio do turno: o próximo `result` é o do corte, e ela vira o turno seguinte.
     steer_now: Option<String>,
+    /// `active_input` cujo lote de hooks `UserPromptSubmit` já começou: só um lote seguinte pode ser o da orientação.
+    prompt_hooks_for: Option<String>,
     /// Entrada da fila → operação escrita sem `now` no meio do turno, que a CLI guarda até a próxima pausa entre
     /// ferramentas. "Enviar agora" corta o turno por ela sem reescrever o texto.
     gentle: BTreeMap<String,String>,
@@ -227,7 +229,7 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
@@ -1894,9 +1896,13 @@ impl ClaudeEngine {
                 {
                     self.turn_cli_active = true;
                     self.idle_closed = None;
+                    // O primeiro lote depois do envio é dele, mesmo que a orientação tenha sido escrita antes de o lote começar.
+                    let new_batch = !sibling;
+                    let steer_batch = new_batch && self.prompt_hooks_for == self.active_input;
+                    if new_batch { self.prompt_hooks_for = self.active_input.clone(); }
                     let op = self.active_input.as_ref()
                         .filter(|op| self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed))
-                        .or_else(|| self.steer_now.as_ref().filter(|op| !sibling && self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed)))
+                        .or_else(|| self.steer_now.as_ref().filter(|op| steer_batch && self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed)))
                         .cloned();
                     if let Some(op) = op {
                         self.mark_input_consumed(&op, effects);
@@ -2638,6 +2644,21 @@ mod tests {
         // Repetir UserPromptSubmit não duplica o efeito.
         let hook3 = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h3","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 12.2);
         assert!(!hook3.iter().any(|e| matches!(e, Effect::InputConsumed { .. })));
+    }
+
+    #[test]
+    fn steer_written_before_the_previous_send_hooks_start_waits_for_its_own_batch() {
+        let mut engine = turn();
+        let uuid = echo_uuid("op-1");
+        let queued = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"queued"}), 11.1);
+        assert!(queued.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-1")));
+        engine.command(RuntimeCommand { operation_id:"op-steer".into(), kind:OperationKind::Steer, payload:json!({"text":"muda o plano","now":true}) }, clock(11.2)).unwrap();
+        // Primeiro hook do envio anterior, sem nenhum outro rodando: ainda não é a orientação.
+        let first = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.3);
+        assert!(!first.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "lote do envio anterior não consome o steer: {first:?}");
+        line(&mut engine, json!({"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit","outcome":"success"}), 11.4);
+        let own = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h2","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.5);
+        assert!(own.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-steer")), "lote seguinte é o da orientação: {own:?}");
     }
 
     #[test]
