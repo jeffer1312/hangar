@@ -33,6 +33,7 @@ vi.mock('./RowLayoutAnimation', () => ({ RowLayoutAnimation: () => null }));
 vi.mock('./GroupTagsAnimation', () => ({ GroupTagsAnimation: () => null }));
 vi.mock('./ConnectEmailAnimation', () => ({ ConnectEmailAnimation: () => null }));
 vi.mock('./SessionDescriptionAnimation', () => ({ SessionDescriptionAnimation: () => null }));
+vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation: () => null }));
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
