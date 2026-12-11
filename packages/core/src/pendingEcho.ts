@@ -15,12 +15,15 @@ export function pendingEchoDelivered(userMsgs: { id: string; text: string }[]): 
   const normalized = new Map<string, number>();
   const blocks: { at: number; text: string }[] = [];
   const position = new Map<string, number>();
-  const addForms = (raw: string, at: number) => {
+  const addForms = (raw: string, at: number, whole = true) => {
     const t = raw.trim();
     if (!t) return;
-    forms.add(t);
-    const caption = attachmentCaption(t);
-    if (caption) forms.add(caption);
+    // A forma inteira de várias linhas tirada do `/plan` não tem posição: só o bloco, que respeita o `afterId`, a confirma.
+    if (whole || !t.includes('\n')) {
+      forms.add(t);
+      const caption = attachmentCaption(t);
+      if (caption) forms.add(caption);
+    }
     if (!t.startsWith('/')) normalized.set(normalizeWhitespace(t), at);
     for (const line of t.split('\n')) {
       const trimmed = line.trim();
@@ -33,7 +36,7 @@ export function pendingEchoDelivered(userMsgs: { id: string; text: string }[]): 
     addForms(text, at);
     // O `agy` no modo plano grava a mensagem como `/plan <texto>`.
     const stripped = stripPlanPrefix(text);
-    if (stripped) addForms(stripped, at);
+    if (stripped) addForms(stripped, at, false);
   });
   return (sent, afterId) => {
     const s = sent.trim();

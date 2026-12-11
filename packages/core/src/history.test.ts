@@ -207,7 +207,7 @@ describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
     expect(r.events.map((e) => e.id)).toContain('queued-1');
     expect(r.retired).toEqual([]);
   });
-  it('aceita folga de 2 s entre carimbo inteiro do transcript (Antigravity) e queued_ts fracionário', () => {
+  it('aceita o carimbo inteiro do transcript (Antigravity) logo antes do queued_ts fracionário', () => {
     const r = mergeHistoryWithLiveRetiring(
       [user('a', 'oi'), user('r1', 'ok', 100)],
       [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7, true)],
@@ -223,7 +223,17 @@ describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
     expect(undelivered.events.map((e) => e.id)).toContain('queued-1');
     expect(undelivered.retired).toEqual([]);
 
-    // Fora da folga de 2 s continua sem aposentar.
+    // Carimbo com fração, ou inteiro a mais de 1 s, é de outra mensagem.
+    for (const ts of [100.25, 100]) {
+      const earlier = mergeHistoryWithLiveRetiring(
+        [user('a', 'oi'), user('r1', 'ok', ts)],
+        [user('a', 'oi'), user('queued-1', 'ok', undefined, 101.5, true)],
+      );
+      expect(earlier.events.map((e) => e.id)).toContain('queued-1');
+      expect(earlier.retired).toEqual([]);
+    }
+
+    // Fora da folga continua sem aposentar.
     const tooOld = mergeHistoryWithLiveRetiring(
       [user('a', 'oi'), user('r0', 'ok', 97)],
       [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7, true)],

@@ -450,8 +450,9 @@ impl DeliveryTracker {
                 if let Some(matched_id) = events[start..].iter().find_map(|event| {
                     let known_panel = event.id.strip_prefix("queued-")
                         .is_some_and(|entry| bridge.existing_panel_ids.contains(entry));
+                    // Sem fronteira, a folga deixaria o eco de um envio anterior igual fechar esta ponte.
                     let recent = event.ts.or(event.queued_ts)
-                        .is_some_and(|ts| ts >= bridge.started - ECHO_SLACK_SECS);
+                        .is_some_and(|ts| ts >= bridge.started);
                     (event.kind == "user_msg"
                         && !known_panel
                         && !claimed.contains(&event.id)
@@ -476,19 +477,23 @@ impl DeliveryTracker {
         }
         let record = self.records.get(key)?;
         // Uma página antiga com o mesmo texto não confirma um envio novo.
-        let (start, require_proof) = match events.iter().rposition(|event| record.known.contains(&event.id)) {
-            Some(frontier) => (frontier + 1, false),
+        let (start, require_proof, strict) = match events.iter().rposition(|event| record.known.contains(&event.id)) {
+            Some(frontier) => (frontier + 1, false, false),
             // Sem nada à vista no Enter, só o horário da linha separa este envio de um antigo (`proves`).
             None if record.known.is_empty()
                 && (record.pending || matches!(record.outcome, Some(SendOutcome::Uncertain | SendOutcome::Delivered | SendOutcome::Queued))) =>
             {
-                (0, true)
+                // Fora do `Uncertain`, a folga do `proves` aceitaria o eco de um envio anterior igual: só vale linha depois do Enter.
+                (0, true, !matches!(record.outcome, Some(SendOutcome::Uncertain)))
             }
             None => return None,
         };
         for event in &events[start..] {
             if event.kind == "user_msg" && let Some(text) = event.text.as_deref() {
                 if require_proof && !proves(self.records.get(key)?, &event.id, event.ts) {
+                    continue;
+                }
+                if strict && !event.ts.is_some_and(|ts| self.records.get(key).is_some_and(|record| ts >= record.started)) {
                     continue;
                 }
                 if let Some(arrived) = self.confirm_real(key, &event.id, event.ts, text) {
@@ -1185,6 +1190,18 @@ mod tests {
         let fresh_q = ChatEvent { id: "u-q".into(), kind: "user_msg".into(), text: Some("na fila inicial".into()), ts: Some(now()), ..Default::default() };
         tracker.confirm_history(&k, &[fresh_q]);
         assert_eq!(tracker.outcome(&k), None);
+    }
+
+    #[test]
+    fn pending_send_with_empty_known_ignores_the_echo_of_an_earlier_identical_send() {
+        let mut tracker = DeliveryTracker::default();
+        let k = key("same-text");
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        let earlier = ChatEvent { id: "u-a".into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(now() - 5.0), ..Default::default() };
+        assert_eq!(tracker.confirm_history(&k, &[earlier]), None);
+        tracker.complete(&k, "sim", SendOutcome::Uncertain);
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain), "o eco do envio anterior não confirma este");
     }
 
     #[test]

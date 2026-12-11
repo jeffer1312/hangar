@@ -35,5 +35,7 @@ describe('pendingEchoDelivered', () => {
   test('várias linhas só casam por espaços equivalentes em mensagem posterior ao envio', () => {
     expect(pendingEchoDelivered(msgs('a b'))('a\nb', 'u0')).toBe(false);
     expect(pendingEchoDelivered(msgs('x', 'a b'))('a\nb', 'u0')).toBe(true);
+    expect(pendingEchoDelivered(msgs('/plan a\nb'))('a\nb', 'u0')).toBe(false);
+    expect(pendingEchoDelivered(msgs('x', '/plan a\nb'))('a\nb', 'u0')).toBe(true);
   });
 });
