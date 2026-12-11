@@ -1253,6 +1253,31 @@ async fn task3_f01_effective_roots_expand_deduplicate_drop_missing_and_follow_ru
 }
 
 #[tokio::test]
+async fn owner_adds_a_scan_root_and_the_server_confirms_the_real_folder() {
+    let dir=tempfile::tempdir().unwrap(); let root=&hangar_workspace::real(dir.path()); let home=root.join("home");
+    for folder in [home.join(".claude"),home.join("one")] {std::fs::create_dir_all(folder).unwrap();}
+    let f=workspace_fixture::fixture_with_home(root,Some(&home)).await;
+    let c=client(); let url=format!("http://{}/api/fs/roots",f.addr);
+    let config=home.join(".claude/runtime-config.json");
+    let saved=|| std::fs::read_to_string(&config).ok().and_then(|text|serde_json::from_str::<Value>(&text).ok()).map(|v|v["scan_roots"].clone());
+    let joined=format!("{},{}",root.to_str().unwrap(),home.join("one").to_str().unwrap());
+    // Nada gravado: a pasta nova entra junto da lista que o servidor já usava, no caminho real.
+    let added=c.post(&url).bearer_auth(OWNER).json(&json!({"path":"~/one/"})).send().await.unwrap();
+    assert_eq!(added.status(),200);
+    assert_eq!(added.json::<Value>().await.unwrap(),json!({"name":"one","path":home.join("one")}));
+    assert_eq!(saved(),Some(json!(joined)));
+    // Já listada (por outro caminho), inexistente ou com vírgula: recusa e o gravado fica igual.
+    for (path,status,code) in [("~/one",409,"erro_raiz_ja_listada"),("~/missing",404,"erro_raiz_inexistente"),("~/one,~/x",400,"erro_raiz_virgula")] {
+        let refused=c.post(&url).bearer_auth(OWNER).json(&json!({"path":path})).send().await.unwrap();
+        assert_eq!(refused.status(),status,"{path}");
+        assert_eq!(refused.json::<Value>().await.unwrap()["detail"]["code"],code,"{path}");
+    }
+    assert_eq!(saved(),Some(json!(joined)));
+    let listed=c.get(&url).bearer_auth(OWNER).send().await.unwrap().json::<Value>().await.unwrap();
+    assert_eq!(listed[1],json!({"name":"one","path":home.join("one")}));
+}
+
+#[tokio::test]
 async fn task3_f02_public_digest_binary_path_and_search_errors_keep_envelopes() {
     let dir=tempfile::tempdir().unwrap(); let resolved=hangar_workspace::real(dir.path()); let root=resolved.as_path();
     std::fs::write(root.join("read.txt"),"original").unwrap(); std::fs::write(root.join("late.bin"),[vec![b'a';8192],vec![0]].concat()).unwrap();

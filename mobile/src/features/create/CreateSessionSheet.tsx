@@ -1016,7 +1016,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const folderLabel = noProject ? m.native_new_chat_no_project() : picked ? basename(picked) : m.native_new_chat_folder();
   const folderRef = useRef<View>(null);
   // A dica da Nova pasta aponta a pasta do título: o botão mora no menu que ela abre, numa camada acima do balão.
-  const folderTour = useTourAnchor(layout === 'conversation' ? 'create-folder' : null);
+  // Com a lista de sessões na frente, o título da pasta fica montado mas escondido: a dica não aponta para ele.
+  const folderTour = useTourAnchor(layout === 'conversation' && home?.mode !== 'sessions' ? 'create-folder' : null);
   const setFolderRef = useCallback((view: View | null) => { folderRef.current = view; folderTour.ref(view); }, [folderTour.ref]);
   const branchRef = useRef<View>(null);
   // Branch nova sem nome digitado leva o nome final da sessão, que só existe ao criar.

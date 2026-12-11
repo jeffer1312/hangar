@@ -130,20 +130,15 @@ fn mkdir_failure(failure: &Failure) -> String {
     }
 }
 
-/// As pastas do `scan_roots`, gravado como a string "a,b" do `CP_SCAN_ROOTS`.
-pub(super) fn split_roots(saved: &str) -> Vec<&str> { saved.split(',').map(str::trim).filter(|r| !r.is_empty()).collect() }
-
-/// O `scan_roots` gravado com `path` no fim; `None` quando não há o que gravar (vazio ou já na lista).
-/// `effective`: as raízes que o servidor usa hoje. Com o gravado vazio ele cai na lista padrão, e acrescentar parte
-/// dela, senão a raiz nova tomaria o lugar das que a pessoa já via.
-pub(super) fn roots_with(saved: &str, effective: &[String], path: &str) -> Option<String> {
-    let path = path.trim();
-    if path.is_empty() { return None; }
-    let mut roots = split_roots(saved);
-    if roots.is_empty() { roots = effective.iter().map(String::as_str).collect(); }
-    if roots.iter().any(|r| recents::same_path(r, path)) { return None; }
-    roots.push(path);
-    Some(roots.join(","))
+/// A recusa do "+" em frase; 405 é o servidor de antes da rota.
+fn add_root_failure(failure: &Failure) -> String {
+    match failure.status {
+        Some(409) => tr("create_add_root_exists"),
+        Some(404) => tr("create_add_root_missing"),
+        Some(400) => tr("create_add_root_comma"),
+        Some(405) => tr("create_add_root_old_server"),
+        _ => tr("create_add_root_failed").replace("{erro}", &Hangar::fetch_failure(failure)),
+    }
 }
 
 /// A trilha das raízes: no diálogo, abas numa pílula afundada; no menu compacto, botões soltos.
@@ -205,11 +200,6 @@ pub(crate) fn folder_content(line: FolderLine, on: bool, soft: bool) -> Div {
                 .when(line.git, |el| el.child(badge("git")))
                 .when(line.claude_md, |el| el.child(badge("CLAUDE.md")))
                 .when_some(line.time, |el, t| el.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme::faint()).child(t)))))
-}
-
-/// A raiz acrescentada na lista relida: a que não havia antes (o servidor expande `~`), ou a do caminho digitado.
-fn added_root<'a>(roots: &'a [Root], typed: &str, before: &[String]) -> Option<&'a Root> {
-    roots.iter().find(|r| !before.contains(&r.path)).or_else(|| roots.iter().find(|r| recents::same_path(&r.path, typed)))
 }
 
 /// Formulário de uma linha que abre dentro do seletor ("Nova pasta", raiz nova): aberto, o texto, o pedido em voo e a
@@ -326,7 +316,7 @@ pub(super) struct FolderPicker {
     new_folder: InlineForm,
     /// "+" das raízes: o popover com o caminho.
     new_root: InlineForm,
-    /// A raiz recém-acrescentada: abre quando a lista relida chegar.
+    /// A raiz recém-acrescentada, no caminho real que o servidor devolveu: abre quando a lista relida a trouxer.
     pending_root: Option<String>,
     /// Sobe a cada troca de máquina: resposta de "Nova pasta" ou do "+" pedida na anterior é descartada.
     api_epoch: u64,
@@ -409,8 +399,6 @@ impl FolderPicker {
     }
 
     fn roots_arrived(&mut self, seq: u64, roots: Result<Vec<Root>, String>, last: Option<String>, cx: &mut Context<Self>) {
-        // As raízes de antes da releitura: a acrescentada é a que não estava nelas.
-        let before: Vec<String> = self.roots.ok().into_iter().flatten().map(|r| r.path.clone()).collect();
         if !self.roots.finish(seq, roots) { return; }
         // A leitura se repete sozinha: só a falha que muda vai ao log.
         let failure = self.roots.value.as_ref().and_then(|v| v.as_ref().err()).cloned();
@@ -430,7 +418,9 @@ impl FolderPicker {
         // As raízes podem chegar depois de uma pasta já escolhida (bastão, clique, "Sem projeto"): a escolha fica.
         let matched = self.picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned();
         let found = matched.is_some();
-        let added = self.pending_root.take().and_then(|path| added_root(&list, &path, &before).cloned());
+        // Releitura que falhou guarda a raiz pendente para a próxima tentativa.
+        let added = self.pending_root.as_ref().and_then(|path| list.iter().find(|r| &r.path == path)).cloned();
+        if self.roots.ok().is_some() { self.pending_root = None; }
         let preferred = added.clone().or(matched)
             .or_else(|| list.iter().find(|r| Some(&r.path) == last.as_ref()).cloned())
             .or_else(|| list.first().cloned());
@@ -655,34 +645,17 @@ impl FolderPicker {
         cx.notify();
     }
 
-    /// "+" das raízes: o caminho entra no fim do `scan_roots` do servidor e vira uma aba.
+    /// "+" das raízes: o servidor confere a pasta, a grava no `scan_roots` e devolve o caminho real, que vira uma aba.
     fn add_root(&mut self, cx: &mut Context<Self>) {
         if self.new_root.busy || self.locked { return; }
         let path = self.new_root.value(cx);
         if path.is_empty() { return; }
         (self.new_root.busy, self.new_root.error, self.choose_error) = (true, None, None);
         let (api, epoch) = (self.api.clone(), self.api_epoch);
-        // As raízes que o servidor lista hoje: a base quando nada foi gravado, e o que a raiz nova tem de não ser.
-        let before: Vec<String> = self.roots.ok().into_iter().flatten().map(|r| r.path.clone()).collect();
         (self.send)(Box::pin(async move {
-            let failed = |failure: Failure| tr("create_add_root_failed").replace("{erro}", &Hangar::fetch_failure(&failure));
-            let save = |value: String| api.server_send(reqwest::Method::POST, &["config"], Some(serde_json::json!({ "scan_roots": value })), 15);
-            let added = async {
-                let config = api.server_read(&["config"], &[], 15).await.map_err(failed)?;
-                let saved = config["campos"]["scan_roots"]["valor"].as_str().unwrap_or_default().to_owned();
-                let roots = roots_with(&saved, &before, &path).ok_or_else(|| tr("create_add_root_exists"))?;
-                save(roots).await.map_err(failed)?;
-                let listed = api.server_read(&["fs", "roots"], &[], 15).await.map_err(failed)
-                    .and_then(|v| serde_json::from_value::<Vec<Root>>(v).map_err(|_| tr("invalid_response")))?;
-                // O servidor só lista pasta que existe e não repete a mesma pasta: a que não virou aba sai do gravado.
-                match listed.into_iter().find(|r| !before.contains(&r.path)) {
-                    Some(root) => Ok(root.path),
-                    None => {
-                        if let Err(failure) = save(saved).await { eprintln!("[pastas] raiz que não apareceu não saiu do scan_roots: {}", Hangar::fetch_failure(&failure)); }
-                        Err(tr("create_add_root_missing"))
-                    }
-                }
-            }.await;
+            let added = api.server_send(reqwest::Method::POST, &["fs", "roots"], Some(serde_json::json!({ "path": path })), 20).await
+                .map_err(|failure| add_root_failure(&failure))
+                .and_then(|root| root["path"].as_str().map(str::to_owned).ok_or_else(|| tr("invalid_response")));
             PickerReply::RootAdded(epoch, added)
         }));
         cx.notify();
@@ -1304,35 +1277,16 @@ mod tests {
         assert!(mkdir_failure(&refused(500)).starts_with(&tr("create_new_folder_failed").replace("{erro}", "")));
     }
 
-    #[test]
-    fn the_added_root_is_the_one_the_reread_list_did_not_have() {
-        let root = |path: &str| Root { name: basename(path).into(), path: path.into() };
-        let list = [root("/srv/a"), root("/home/eu/novo")];
-        // O servidor devolveu o "~" expandido: vale a raiz que não havia antes.
-        assert_eq!(added_root(&list, "~/novo", &["/srv/a".into()]).map(|r| r.path.as_str()), Some("/home/eu/novo"));
-        // Lista de antes desconhecida: vale o caminho digitado, com ou sem a barra do fim.
-        let all: Vec<String> = list.iter().map(|r| r.path.clone()).collect();
-        assert_eq!(added_root(&list, "/srv/a/", &all).map(|r| r.path.as_str()), Some("/srv/a"));
-        assert!(added_root(&list, "/outra", &all).is_none());
-    }
+
+
 
     #[test]
-    fn added_root_goes_to_the_end_of_the_saved_list() {
-        assert_eq!(roots_with("~/a,~/b", &[], "/srv/c"), Some("~/a,~/b,/srv/c".into()));
-        assert_eq!(roots_with("", &[], " /srv/c "), Some("/srv/c".into()));
-        assert_eq!(roots_with(" ~/a , ,~/b ", &[], "/srv/c/"), Some("~/a,~/b,/srv/c/".into()));
-        // Já na lista (com ou sem a barra do fim) ou vazio: nada a gravar.
-        assert_eq!(roots_with("~/a,/srv/c", &[], "/srv/c/"), None);
-        assert_eq!(roots_with("~/a", &[], "  "), None);
-    }
-
-    #[test]
-    fn with_nothing_saved_the_new_root_joins_the_default_ones() {
-        let effective = ["/home/eu/pessoal".to_owned(), "/home/eu/sistemas".to_owned()];
-        assert_eq!(roots_with("", &effective, "/srv/c"), Some("/home/eu/pessoal,/home/eu/sistemas,/srv/c".into()));
-        assert_eq!(roots_with("  ", &effective, "/home/eu/sistemas/"), None);
-        // O gravado vence a lista efetiva.
-        assert_eq!(roots_with("~/a", &effective, "/srv/c"), Some("~/a,/srv/c".into()));
+    fn add_root_refusals_become_a_sentence() {
+        let refused = |status| Failure { status: Some(status), detail: "x".into(), retry_after: None, uncertain: false, code: None };
+        for (status, key) in [(409, "create_add_root_exists"), (404, "create_add_root_missing"), (400, "create_add_root_comma"), (405, "create_add_root_old_server")] {
+            assert_eq!(add_root_failure(&refused(status)), tr(key));
+        }
+        assert!(add_root_failure(&refused(500)).starts_with(&tr("create_add_root_failed").replace("{erro}", "")));
     }
 
     #[test]

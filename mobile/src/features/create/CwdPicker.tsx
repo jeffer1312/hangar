@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from 'react';
 import { FlatList, Pressable, Text, TextInput, View, ScrollView } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { getConfigForServer, getRootsForServer, makeDir, patchConfigForServer, relativeTime, scanDirForServer } from '@hangar/core';
+import { addRootForServer, getRootsForServer, makeDir, relativeTime, scanDirForServer } from '@hangar/core';
 import type { FsRoot, FsEntry, FsScanError, Server, WorktreeRepo, WorktreeStatus } from '@hangar/core';
-import { groupFolders, samePath, type FolderRow } from './folderGroups';
+import { groupFolders, type FolderRow } from './folderGroups';
 import { displayTitle } from '../worktrees/worktreeUi';
 import { readProject } from '../../stores/createPreferences';
 import { loadErrorText } from './loadError';
 import { useCanceledLoadRetry } from './useCanceledLoadRetry';
-import { addScanRoot } from './scanRoots';
 import {
   AddRootChip, AddRootForm, C_ROW, CompactFolderRow, CompactRowSeparator, NewFolderButton, NewFolderForm, RootChip,
 } from './CwdPickerParts';
@@ -47,11 +46,21 @@ type Item =
 // O servidor recusa nome vazio, começado por ponto ou com barra: nem manda o pedido.
 const folderNameOk = (name: string) => !!name && !name.startsWith('.') && !/[/\\]/.test(name);
 
+// A recusa do servidor em frase; 405 é o servidor de antes da rota.
+function addRootError(cause: unknown): string {
+  const code = (cause as { status?: number } | null)?.status;
+  if (code === 409) return m.native_create_add_root_exists();
+  if (code === 404) return m.native_create_add_root_missing();
+  if (code === 400) return m.native_create_add_root_comma();
+  if (code === 405) return m.native_create_add_root_old_server();
+  return m.native_create_add_root_failed({ erro: loadErrorText(cause, String(cause)) });
+}
+
 function mkdirError(cause: unknown): string {
   const code = (cause as { status?: number } | null)?.status;
-  if (code === 409) return m.criar_nova_pasta_ja_existe();
-  if (code === 400) return m.criar_nova_pasta_nome_invalido();
-  if (code === 403) return m.criar_nova_pasta_sem_permissao();
+  if (code === 409) return m.native_create_new_folder_exists();
+  if (code === 400) return m.native_create_new_folder_invalid();
+  if (code === 403) return m.native_create_new_folder_denied();
   return m.arquivo_criar_pasta_erro({ erro: loadErrorText(cause, String(cause)) });
 }
 
@@ -119,6 +128,9 @@ export function CwdPicker({
   const [rootBusy, setRootBusy] = useState(false);
   const [rootError, setRootError] = useState('');
   const addedRoots = useRef<FsRoot[] | null>(null);
+  // O painel fecha com o formulário da sessão aberto: resposta que chega depois não escolhe pasta por ele.
+  const alive = useRef(true);
+  useEffect(() => () => { alive.current = false; }, []);
 
   useEffect(() => {
     setNewOpen(false); setNewError('');
@@ -263,7 +275,7 @@ export function CwdPicker({
   const createFolder = async (name: string) => {
     if (!activeRoot || newBusy || !name) return;
     if (!folderNameOk(name)) {
-      setNewError(m.criar_nova_pasta_nome_invalido());
+      setNewError(m.native_create_new_folder_invalid());
       haptic.error();
       return;
     }
@@ -272,15 +284,17 @@ export function CwdPicker({
     setNewError('');
     try {
       const entry = await makeDir(root, listed === root ? null : listed, name, server);
+      if (!alive.current) return;
       haptic.success();
       setNewOpen(false);
       setListTry((n) => n + 1);
       choose(entry.path, root);
     } catch (cause) {
+      if (!alive.current) return;
       setNewError(mkdirError(cause));
       haptic.error();
     } finally {
-      setNewBusy(false);
+      if (alive.current) setNewBusy(false);
     }
   };
 
@@ -290,34 +304,24 @@ export function CwdPicker({
   };
   const addRoot = async (typed: string) => {
     if (rootBusy || !typed) return;
-    const fail = (text: string) => { setRootError(text); haptic.error(); };
-    if (roots.some((r) => samePath(r.path, typed))) return fail(m.criar_raiz_ja_existe());
     setRootBusy(true);
     setRootError('');
     try {
-      const saved = (await getConfigForServer(server)).campos.scan_roots?.valor;
-      const next = addScanRoot(saved, typed, roots.map((r) => r.path));
-      if (next === null) return fail(m.criar_raiz_ja_existe());
-      await patchConfigForServer(server, { scan_roots: next });
-      const before = new Set(roots.map((r) => r.path));
+      // O servidor confere a pasta e grava; a aba nova é a do caminho real que ele devolve.
+      const added = await addRootForServer(server, typed);
       const fresh = await getRootsForServer(server);
+      if (!alive.current) return;
       addedRoots.current = fresh;
       setRoots(fresh);
-      // O servidor devolve o caminho real ("~" expandido), só pastas que existem e sem repetir a mesma pasta: a que
-      // não virou aba sai do gravado.
-      const added = fresh.find((r) => !before.has(r.path));
-      if (!added) {
-        await patchConfigForServer(server, { scan_roots: typeof saved === 'string' ? saved : '' })
-          .catch((cause) => console.warn('scan_roots_revert_failed', cause));
-        return fail(m.criar_raiz_nao_apareceu());
-      }
       haptic.success();
       setRootOpen(false);
-      selectRoot(added);
+      selectRoot(fresh.find((r) => r.path === added.path) ?? added);
     } catch (cause) {
-      fail(m.criar_raiz_falhou({ erro: loadErrorText(cause, String(cause)) }));
+      if (!alive.current) return;
+      setRootError(addRootError(cause));
+      haptic.error();
     } finally {
-      setRootBusy(false);
+      if (alive.current) setRootBusy(false);
     }
   };
 
@@ -327,7 +331,7 @@ export function CwdPicker({
     <NewFolderForm
       error={newError}
       busy={newBusy}
-      where={m.criar_nova_pasta_onde({ pasta: relPath(activeRoot.path, listed) })}
+      where={m.native_create_new_folder_where({ pasta: relPath(activeRoot.path, listed) })}
       onEdit={() => setNewError('')}
       onCancel={toggleNewFolder}
       onSubmit={(name) => void createFolder(name)}

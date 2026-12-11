@@ -2573,6 +2573,12 @@ export function makeDir(root: string, path: string | null, name: string, server?
   return server ? apiFetchForServer<FsEntry>(server, '/api/fs/mkdir', init, 20_000) : apiFetch<FsEntry>('/api/fs/mkdir', init);
 }
 
+// Acrescenta `path` às pastas mapeadas (`scan_roots`) da máquina: o servidor confere a pasta, grava e devolve a aba
+// nova, no caminho real. 409 = já listada, 404 = não existe, 400 = vírgula; servidor antigo responde 405.
+export function addRootForServer(server: Server, path: string): Promise<FsRoot> {
+  return apiFetchForServer<FsRoot>(server, '/api/fs/roots', { method: 'POST', body: JSON.stringify({ path }) }, 20_000);
+}
+
 // ── Arquivo: conversas mortas (transcripts sem sessão tmux viva) ──────────────
 // Navegação pasta-primeiro: nível 1 = pastas (agregado barato), nível 2 = conversas da pasta.
 export interface ArchiveFolder {

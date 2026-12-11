@@ -28,7 +28,7 @@ export function RootChip({ name, on, onPress }: { name: string; on: boolean; onP
 export function AddRootChip({ open, onPress }: { open: boolean; onPress?: () => void }) {
   const c = useSettingsColors();
   return (
-    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={m.criar_raiz_adicionar()}
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={m.native_create_add_root()}
                accessibilityState={{ expanded: open }} hitSlop={6}
                style={({ pressed }) => [styles.chip, styles.chipAdd, (open || pressed) && { backgroundColor: c.hover }]}>
       <Icon name="Plus" size={14} color={c.muted} />
@@ -139,16 +139,16 @@ export function AddRootForm({ machine, error, busy, onEdit, onCancel, onSubmit }
   const submit = () => onSubmit(path.trim());
   return (
     <View style={[styles.rootForm, { borderColor: c.border }]}>
-      <Text style={[styles.rootFormTitle, { color: c.text }]}>{m.criar_raiz_adicionar()}</Text>
-      <Text style={[styles.rootFormHelp, { color: c.muted }]}>{m.criar_raiz_ajuda({ maquina: machine })}</Text>
+      <Text style={[styles.rootFormTitle, { color: c.text }]}>{m.native_create_add_root()}</Text>
+      <Text style={[styles.rootFormHelp, { color: c.muted }]}>{m.native_create_add_root_help({ maquina: machine })}</Text>
       <FormInput
         error={!!error}
         mono
         value={path}
         onChangeText={(text) => { setPath(text); onEdit(); }}
         onSubmitEditing={submit}
-        placeholder={m.criar_raiz_caminho()}
-        accessibilityLabel={m.criar_raiz_caminho()}
+        placeholder={m.mobile_create_add_root_path()}
+        accessibilityLabel={m.mobile_create_add_root_path()}
         spellCheck={false}
         autoFocus
         editable={!busy}
@@ -157,7 +157,7 @@ export function AddRootForm({ machine, error, busy, onEdit, onCancel, onSubmit }
       <FormError text={error} />
       <View style={styles.rootFormActions}>
         <FormButton label={m.comum_cancelar()} onPress={onCancel} />
-        <FormButton label={m.criar_raiz_botao()} primary disabled={!valid} busy={busy} onPress={submit} />
+        <FormButton label={m.native_create_add_root_add()} primary disabled={!valid} busy={busy} onPress={submit} />
       </View>
     </View>
   );

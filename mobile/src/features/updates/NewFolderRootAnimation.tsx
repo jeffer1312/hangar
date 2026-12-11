@@ -86,7 +86,7 @@ export function NewFolderRootAnimation({ width }: { width: number }) {
 
     {f.form ? <Animated.View entering={enter} exiting={exit}>
       <NewFolderForm name={f.typed ? created : ''} error="" busy={false} creating={f.creating}
-        where={m.criar_nova_pasta_onde({ pasta: clients })} />
+        where={m.native_create_new_folder_where({ pasta: clients })} />
     </Animated.View> : null}
 
     <View>

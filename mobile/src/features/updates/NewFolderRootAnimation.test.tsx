@@ -18,7 +18,7 @@ it('movimento reduzido para com a raiz nova aberta e a linha Nova pasta com o no
     const text = container.textContent ?? '';
     expect(text).toContain(m.mobile_news_new_folder_home());
     expect(text).toContain(m.native_news_new_folder_root());
-    expect(text).toContain(m.criar_nova_pasta_onde({ pasta: m.native_news_new_folder_root() }));
+    expect(text).toContain(m.native_create_new_folder_where({ pasta: m.native_news_new_folder_root() }));
     expect(text).toContain(m.arquivo_criar_pasta());
     expect(container.querySelector('textarea')?.value).toBe(m.native_news_new_folder_name());
     // Com a linha aberta o botão Nova pasta sai, como no menu compacto real.

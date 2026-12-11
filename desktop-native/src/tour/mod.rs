@@ -223,10 +223,11 @@ impl Tour {
     pub fn next_surface(&self, gate: &Gate) -> Option<Surface> {
         if !gate.free() { return None; }
         // O painel suspenso fica abaixo do balão e cobre o resto: por cima dele só cabe a dica de uma peça de dentro dele.
+        // A novidade de uma peça de dentro dele também: o "Mostrar no app" abre o painel para apontá-la.
+        let news = self.news.as_ref().filter(|(news, done)| done.is_none_or(|at| at.elapsed() < CELEBRATION)
+            && gate.popup.is_none_or(|inside| inside.contains(&news.anchor.as_str())));
+        if let Some((news, done)) = news { return Some(Surface { celebrating: *done, ..note(Kind::News, news) }); }
         if let Some(inside) = gate.popup { return self.queued_tip(|anchor| inside.contains(&anchor)); }
-        if let Some((news, done)) = &self.news && done.is_none_or(|at| at.elapsed() < CELEBRATION) {
-            return Some(Surface { celebrating: *done, ..note(Kind::News, news) });
-        }
         if let Some((step, at)) = self.celebrated.filter(|(_, at)| at.elapsed() < CELEBRATION) { return Some(self.step_surface(step, Some(at))); }
         if let Some(step) = self.current { return Some(self.step_surface(step, None)); }
         // ponytail: o intervalo só acaba num desenho seguinte; a raiz redesenha a cada evento da lista, sem timer próprio.
@@ -455,6 +456,18 @@ mod tests {
         tour.offer_tip(tip("fila"));
         assert_eq!(tour.next_surface(&FREE).map(|s| s.id), Some("fila".to_owned()), "e não segura as outras dicas");
         assert_eq!(tour.next_surface(&Gate { popup: Some(&[]), ..FREE }), None, "outro painel aberto segura todas");
+    }
+
+    #[test]
+    fn tips_and_news_of_the_new_session_dialog_show_over_it() {
+        const CREATE_OPEN: Gate = Gate { popup: Some(anchors::CREATE_DIALOG), ..FREE };
+        let mut tour = Tour::new(Seen::default());
+        tour.offer_tip(Note { anchor: anchors::NEW_FOLDER.to_owned(), ..tip("new-folder") });
+        assert_eq!(tour.next_surface(&FREE), None, "fora do diálogo a peça não existe");
+        assert_eq!(tour.next_surface(&CREATE_OPEN).map(|s| s.id), Some("new-folder".to_owned()));
+        tour.show_news(Note { anchor: anchors::NEW_FOLDER.to_owned(), ..tip("nova-pasta-e-raiz") });
+        assert_eq!(tour.next_surface(&CREATE_OPEN).map(|s| (s.id, s.kind)), Some(("nova-pasta-e-raiz".to_owned(), Kind::News)),
+            "o Mostrar no app aponta a peça com o diálogo aberto");
     }
 
     #[test]

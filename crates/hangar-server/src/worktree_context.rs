@@ -23,16 +23,47 @@ use hangar_core::account_env::named_user_home as user_home;
 pub(crate) fn roots(st: &AppState) -> Result<Vec<String>, &'static str> {
     let config = crate::config_sync::runtime::RuntimeConfig::from_state(st).map_err(|_| "configuracao")?;
     let value = config.get("scan_roots");
-    let raw = value.as_str().filter(|raw| !raw.trim().is_empty()).map(str::to_owned)
+    effective_roots(&config, value.as_str().unwrap_or(""), &st.accounts.env)
+}
+
+/// As pastas que o servidor lista para `saved`: vazio cai no `CP_SCAN_ROOTS` e depois no padrão; só pasta que existe,
+/// no caminho real e sem repetir.
+fn effective_roots(config: &crate::config_sync::runtime::RuntimeConfig, saved: &str, env: &AccountEnvironment) -> Result<Vec<String>, &'static str> {
+    let raw = Some(saved).filter(|raw| !raw.trim().is_empty()).map(str::to_owned)
         .or(config.settings.value("CP_SCAN_ROOTS").map_err(|_| "configuracao")?)
         .unwrap_or_else(|| if cfg!(windows) { "~,~/Documents,~/Desktop" } else { "~/pessoal,~/sistemas" }.into());
     let mut roots = Vec::new();
     for entry in raw.split(',').map(str::trim).filter(|entry| !entry.is_empty()) {
-        let path = hangar_workspace::real(&expanded(entry, &st.accounts.env));
+        let path = hangar_workspace::real(&expanded(entry, env));
         let text = path.to_string_lossy().into_owned();
         if path.is_dir() && !roots.contains(&text) { roots.push(text); }
     }
     Ok(roots)
+}
+
+/// Por que uma pasta não entrou no `scan_roots`.
+pub(crate) enum RootRefusal { Comma, Missing, Listed, Config(&'static str) }
+
+/// Acrescenta `typed` ao `scan_roots` no caminho real e devolve esse caminho, que é a aba nova. A conferência e a
+/// gravação vão sob a trava da configuração. Com nada gravado, a pasta entra junto das que o servidor já listava, senão
+/// tomaria o lugar delas.
+pub(crate) fn add_root(st: &AppState, typed: &str) -> Result<String, RootRefusal> {
+    let typed = typed.trim();
+    // O `scan_roots` é a string "a,b": a vírgula partiria a pasta em duas.
+    if typed.contains(',') { return Err(RootRefusal::Comma); }
+    let env = &st.accounts.env;
+    let path = hangar_workspace::real(&expanded(typed, env));
+    if typed.is_empty() || !path.is_dir() { return Err(RootRefusal::Missing); }
+    let path = path.to_string_lossy().into_owned();
+    let config = crate::config_sync::runtime::RuntimeConfig::from_state(st).map_err(|_| RootRefusal::Config("configuracao"))?;
+    config.update_scan_roots(|saved| {
+        let listed = effective_roots(&config, saved, env).map_err(RootRefusal::Config)?;
+        if listed.contains(&path) { return Err(RootRefusal::Listed); }
+        let mut kept: Vec<String> = saved.split(',').map(str::trim).filter(|entry| !entry.is_empty()).map(str::to_owned).collect();
+        if kept.is_empty() { kept = listed; }
+        kept.push(path.clone());
+        Ok((kept.join(","), path))
+    }).map_err(|_| RootRefusal::Config("gravacao"))?
 }
 
 /// A janela de "pasta recente": a lista de worktrees e os fatos do balanceamento.

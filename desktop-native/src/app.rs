@@ -11860,6 +11860,8 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
+        // "Nova pasta" mora no diálogo da Nova sessão.
+        if note.anchor == crate::tour::anchors::NEW_FOLDER && self.new_session.is_none() { self.open_new_session(None, window, cx); }
         // O botão "Central" só aparece na barra do topo quando a Central (Beta) está ligada e fora de convite.
         // Com ela desligada, abrir Configurações › Beta evita travar o tour numa âncora invisível.
         if note.anchor == crate::tour::anchors::TOPBAR_CENTRAL && !self.central_enabled() {
@@ -12032,11 +12034,13 @@ impl Hangar {
     /// a peça se move. Peça fora da tela: o balão espera, salvo a comemoração, que fica onde o balão estava.
     fn render_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.tour.shown = None;
+        // A Nova sessão é um diálogo: com ela na frente, só as dicas das peças dela, desenhadas por cima do diálogo.
+        let in_create = self.new_session.is_some() && window.has_active_dialog(cx);
         let gate = crate::tour::Gate {
-            dialogs_open: self.connection_dialog || self.setup.is_some() || window.has_active_dialog(cx) || self.search.open,
+            dialogs_open: self.connection_dialog || self.setup.is_some() || !in_create && window.has_active_dialog(cx) || self.search.open,
             // O painel do compositor fica abaixo do balão: com ele aberto, o balão o cobriria e roubaria o clique; só a dica de
             // uma peça de dentro dele aparece.
-            popup: self.popup_tip_anchors(),
+            popup: if in_create { Some(crate::tour::anchors::CREATE_DIALOG) } else { self.popup_tip_anchors() },
             window_visible: !self.window_tray.hidden,
             server_read: self.tour.server_read && self.api.is_some(),
             now: tour_clock(),
@@ -12088,7 +12092,8 @@ impl Hangar {
         let id = surface.id.clone();
         let choose = cx.listener(move |this, choice: &crate::tour::Choice, window, cx| this.tour_choice(&id, *choice, window, cx));
         let on_choice: crate::tour::balloon::OnChoice = std::rc::Rc::new(move |choice, window, cx| choose(&choice, window, cx));
-        Some(crate::tour::balloon::render(&surface, target, on_choice, window, cx))
+        let balloon = crate::tour::balloon::render(&surface, target, on_choice, window, cx);
+        Some(if in_create { deferred(balloon).with_priority(gpui_kit::base::POPUP_PRIORITY + 1).into_any_element() } else { balloon })
     }
 }
 

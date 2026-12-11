@@ -71,6 +71,18 @@ fn accent_text_and_inline_code_are_measured_on_the_soft_accent_they_sit_on() {
 }
 
 #[test]
+fn input_background_is_measured_with_its_alpha_over_the_surfaces_it_sits_on() {
+    let mut theme = tokyo_night();
+    theme.dark.as_mut().unwrap().input_background = Some(Color::parse("#c0caf5f0").unwrap());
+    let errors = validate(&theme, &[]).errors;
+    assert!(errors.iter().any(|e| e.starts_with("dark.text sobre input_background")), "{errors:?}");
+    // Branco quase transparente, como o Dark, clareia pouco o fundo e passa.
+    let mut theme = tokyo_night();
+    theme.dark.as_mut().unwrap().input_background = Some(Color::parse("#ffffff09").unwrap());
+    assert!(validate(&theme, &[]).ok());
+}
+
+#[test]
 fn package_file_read_stops_one_byte_past_the_limit() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("grande.hangar-theme");

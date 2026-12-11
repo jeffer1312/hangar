@@ -3354,15 +3354,14 @@ impl Render for NewSession {
         if self.is_transfer() { return self.render_transfer(window, cx); }
         // A tela sem sessão é desenhada pelo `Hangar` (`render_new_chat`), em volta do compositor dele.
         if self.compact { return div(); }
-        // Topo, margem de baixo do kit e o preenchimento do diálogo: o resto da janela, até a altura do web.
-        let height = (window.viewport_size().height - px(DIALOG_TOP + 16. + 40.)).min(px(760.)).max(px(320.));
+        let height = body_height(window.viewport_size().height);
         if matches!(self.purpose,SessionDialogPurpose::Tickets) {
-            return div().h(height).w_full().flex().flex_col().gap(px(12.))
+            return self.dialog_drag(div().h(height).w_full().flex().flex_col().gap(px(12.))
                 .child(self.render_left(cx).w_full().flex_1().min_h_0())
                 .child(div().text_sm().text_color(theme::muted()).whitespace_normal()
                     .child(self.picked.clone().unwrap_or_else(||tr("mission_repository_hint"))))
                 .child(Button::new("tickets-repository-save").primary().label(tr("mission_repository_save")).disabled(self.picked.is_none() || self.creating)
-                    .on_click(cx.listener(|this,_,_,cx|this.choose_ticket_repository(cx))));
+                    .on_click(cx.listener(|this,_,_,cx|this.choose_ticket_repository(cx)))), cx);
         }
         let right = match self.picked.clone() {
             _ if self.customizations.is_open() => self.render_customizations(cx),
@@ -3374,17 +3373,35 @@ impl Render for NewSession {
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("create_empty_title")))
                 .child(div().max_w(px(320.)).text_center().text_sm().text_color(theme::muted()).whitespace_normal().child(tr(if self.scheduled {"mission_folder_hint"} else {"create_empty_sub"}))),
         };
-        div().h(height).w_full().flex().child(self.render_left(cx)).child(right)
-            .on_drag_move(cx.listener(|this, event: &DragMoveEvent<DialogDrag>, window, _| {
-                let Some((start, base)) = this.drag_start else { return };
-                // O ponto agarrado não sai da janela: o título fica sempre ao alcance para trazer o diálogo de volta.
-                let (at, view) = (event.event.position, window.viewport_size());
-                this.offset = base + (point(at.x.clamp(px(0.), view.width), at.y.clamp(px(0.), view.height)) - start);
-                // A posição é do diálogo, desenhado pela raiz da janela: só ela redesenhando o move.
-                window.refresh();
-            }))
+        self.dialog_drag(div().h(height).w_full().flex().child(self.render_left(cx)).child(right), cx)
     }
 }
+
+impl NewSession {
+    /// O título arrasta o diálogo. O deslocamento guardado é só o que cabe na janela: excesso faria o arrasto seguinte
+    /// começar parado na borda, desfazendo a sobra.
+    fn dialog_drag(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        body.on_drag_move(cx.listener(|this, event: &DragMoveEvent<DialogDrag>, window, _| {
+            let Some((start, base)) = this.drag_start else { return };
+            let view = window.viewport_size();
+            let tickets = matches!(this.purpose, SessionDialogPurpose::Tickets);
+            // O corpo, o preenchimento do kit e, nos seletores de agendado e Tickets, a linha do título.
+            let chrome = px(if this.scheduled { 32. + 44. } else { 32. });
+            let room = point(((view.width - dialog_width(view.width, tickets)) / 2.).max(px(0.)),
+                ((view.height - body_height(view.height) - chrome) / 2.).max(px(0.)));
+            let moved = base + (event.event.position - start);
+            this.offset = point(moved.x.max(-room.x).min(room.x), moved.y.max(-room.y).min(room.y));
+            // A posição é do diálogo, desenhado pela raiz da janela: só ela redesenhando o move.
+            window.refresh();
+        }))
+    }
+}
+
+/// A largura do diálogo da Nova sessão e dos seletores de pasta que o reaproveitam.
+fn dialog_width(view: Pixels, tickets: bool) -> Pixels { (view * 0.94).min(px(if tickets { 760. } else { 1320. })) }
+
+/// A altura do corpo: o resto da janela abaixo do topo, até a altura do web.
+fn body_height(view: Pixels) -> Pixels { (view - px(DIALOG_TOP + 16. + 40.)).min(px(760.)).max(px(320.)) }
 
 /// O arrasto do diálogo pelo título; não desenha nada sob o ponteiro, quem anda é o próprio diálogo.
 #[derive(Clone)]
@@ -3437,7 +3454,7 @@ impl Hangar {
         });
         self.new_session = Some(dialog.clone());
         let weak = cx.entity().downgrade();
-        let width = (window.viewport_size().width * 0.94).min(px(if tickets {760.} else {1320.}));
+        let width = dialog_width(window.viewport_size().width, tickets);
         window.open_dialog(cx, move |d, _, cx| {
             let weak = weak.clone();
             let busy = dialog.read(cx).creating;
@@ -3766,7 +3783,7 @@ impl Hangar {
         dialog.update(cx, |d, cx| { d.prewarm.host = Some(host); d.load(window, cx) });
         self.new_session = Some(dialog.clone());
         let weak = cx.entity().downgrade();
-        let width = (window.viewport_size().width * 0.94).min(px(1320.));
+        let width = dialog_width(window.viewport_size().width, false);
         window.open_dialog(cx, move |d, _, cx| {
             // Criando, o diálogo não fecha: ele é o único lugar onde o resultado aparece, como o Adicionar de Máquinas.
             let busy = dialog.read(cx).creating || dialog.read(cx).headless_saving;
