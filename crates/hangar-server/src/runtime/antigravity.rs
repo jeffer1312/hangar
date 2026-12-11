@@ -1990,7 +1990,7 @@ mod tests {
         assert_eq!(frames(&reply)[0]["result"]["outcome"], json!({"outcome": "selected", "optionId": "light"}));
     }
 
-    /// O `ask_question` do agy 1.5.28 pelo formulário do ACP (`elicitation/create`), capturado de verdade.
+    /// O `ask_question` do agy pelo formulário do ACP (`elicitation/create`), capturado de verdade.
     fn asked_form() -> (Engine,Value) {
         let mut engine = opened(json!({}));
         command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();

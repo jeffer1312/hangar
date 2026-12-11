@@ -5,6 +5,8 @@ import type { PickState } from './buildAnswers';
 export interface AskDraft {
   step: number;
   picks: PickState[];
+  /** A resposta livre que estava sendo digitada na etapa atual, ainda sem confirmar. */
+  typing?: string;
 }
 
 // Poucas perguntas ficam pendentes ao mesmo tempo; o teto só impede que a memória cresça sem fim.

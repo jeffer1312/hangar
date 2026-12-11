@@ -539,6 +539,26 @@ test('fechar e reabrir a folha volta na mesma pergunta com as escolhas feitas', 
   expect(container.textContent).toContain('Cor?');
 });
 
+test('a resposta livre em digitação volta com a folha reaberta', async () => {
+  const one: AskQuestionPayload = {
+    provider: 'antigravity', interaction_id: 'draft-3',
+    questions: [{ id: 'q1', header: '', question: 'Cor?', multiSelect: false, isOther: true, options: [{ label: 'Azul', description: '' }] }],
+  };
+  const reopen = async () => {
+    await act(async () => root.render(React.createElement('div')));
+    await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/sess', payload: { ...one }, onSubmit: async () => {} })));
+  };
+  await reopen();
+  await click(semEmoji(m.askq_digitar_resposta()));
+  await act(async () => {
+    const input = container.querySelector('input')!;
+    input.value = 'Roxo';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await reopen();
+  expect(container.querySelector('input')?.value).toBe('Roxo');
+});
+
 test('o rascunho só sai quando a resposta foi entregue', async () => {
   const one: AskQuestionPayload = {
     provider: 'antigravity', interaction_id: 'draft-2',

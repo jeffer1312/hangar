@@ -35,9 +35,10 @@ function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
   const [picks, setPicks] = useState<PickState[]>(
     () => draft?.picks ?? questions.map(() => ({ kind: 'option', indices: [] }) as PickState),
   );
-  useEffect(() => saveAskDraft(scope, payload, { step, picks }), [scope, payload, step, picks]);
-  const [textOpen, setTextOpen] = useState(false);
-  const [textValue, setTextValue] = useState('');
+  const [textOpen, setTextOpen] = useState(draft?.typing !== undefined);
+  const [textValue, setTextValue] = useState(draft?.typing ?? '');
+  useEffect(() => saveAskDraft(scope, payload, { step, picks, ...(textOpen ? { typing: textValue } : {}) }),
+    [scope, payload, step, picks, textOpen, textValue]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
 

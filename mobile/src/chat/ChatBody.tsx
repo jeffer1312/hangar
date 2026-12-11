@@ -111,11 +111,13 @@ function askPending(payload: AskQuestionPayload | null, state: StateEvent | null
 }
 
 /**
- * Os botões de opção repetem a pergunta da folha. No Codex eles são outro pedido (a aprovação de um comando, com a
- * pergunta assíncrona pendente ao lado) e continuam à vista.
+ * Os botões de opção repetem a pergunta da folha só quando o estado é o mesmo pedido (mesma identidade). No Codex
+ * eles são outro pedido (a aprovação de um comando, com a pergunta assíncrona pendente ao lado), e sem identidade
+ * não há como saber: nos dois casos continuam à vista, para nunca esconder o único jeito de responder.
  */
 function askCoversOptions(payload: AskQuestionPayload | null, state: StateEvent | null): boolean {
-  return askPending(payload, state) && payload!.provider !== 'codex';
+  return askPending(payload, state) && payload!.provider !== 'codex'
+    && payload!.interaction_id != null && payload!.interaction_id === state?.interaction_id;
 }
 
 export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpenMore, header = 'phone', onTogglePanel, panelOpen, maxReading }: ChatBodyProps) {

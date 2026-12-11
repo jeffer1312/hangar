@@ -323,7 +323,7 @@ it.each([['antigravity', true], ['codex', false]])('%s: pergunta pendente com a 
 });
 
 // Outra identidade no estado: a pergunta guardada ficou para trás (respondida noutro aparelho) e o pedido é outro.
-it.each([['codex', null, true, true], ['antigravity', null, false, true], ['antigravity', 'outro', true, false]])(
+it.each([['codex', 'p2', true, true], ['antigravity', 'p2', false, true], ['antigravity', null, true, true], ['antigravity', 'outro', true, false]])(
   '%s, estado com identidade %s: botões de opção à vista = %s, pílula = %s', async (provider, stateId, shown, pillShown) => {
   const chat = chatStore('srv', 'chat');
   const payload = { provider, interaction_id: 'p2',

@@ -53,7 +53,9 @@ pub fn parse(params: &Value) -> Option<Vec<Question>> {
             Some("string") => false,
             _ => return None,
         };
-        let choices = if multi { choices(&property["items"])? } else { choices(property).unwrap_or_default() };
+        // Opções que o cartão não lê recusam o formulário: viradas em texto livre, a resposta não seria uma delas.
+        let listed = ["oneOf", "anyOf", "enum"].iter().any(|key| property.get(*key).is_some());
+        let choices = if multi || listed { choices(if multi { &property["items"] } else { property })? } else { Vec::new() };
         let other = if choices.is_empty() {
             Some(id.clone())
         } else {
@@ -135,3 +137,21 @@ pub fn accept(questions: &[Question], answers: &Value) -> Result<Value, &'static
 
 /// Pergunta fechada sem resposta: o turno parou, a conversa trocou ou a pessoa pulou.
 pub fn cancel() -> Value { json!({"action": "cancel"}) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn form(properties: Value) -> Value {
+        json!({"method": METHOD, "params": {"mode": "form", "message": "Pergunta", "requestedSchema": {"type": "object", "properties": properties}}})
+    }
+
+    #[test]
+    fn a_choice_the_card_cannot_read_refuses_the_form_instead_of_becoming_free_text() {
+        let numeric = form(json!({"q1": {"type": "string", "title": "Cor?", "oneOf": [{"const": 1, "title": "Azul"}]}}));
+        assert_eq!(questions(&numeric), None);
+        let open = form(json!({"q1": {"type": "string", "title": "Nome?"}}));
+        let read = questions(&open).expect("pergunta sem opções é texto livre");
+        assert_eq!(read[0].other.as_deref(), Some("q1"));
+    }
+}
