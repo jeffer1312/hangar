@@ -3542,6 +3542,12 @@ impl Hangar {
                             let mut replaced = false;
                             let mut merge_result = crate::chat::MergeResult::Unchanged;
                             let mut retry_expanded = false;
+                            let delivery_before = self.selected_key().map(|key| (
+                                self.delivery.footer_outcome(&key).cloned(),
+                                self.delivery.outcome(&key).cloned(),
+                                self.delivery.awaiting_echo_count(&key),
+                                self.delivery.note_suppressed(&key),
+                            ));
                             if let Some(events) = history.events {
                                 if !tail_revalidate {
                                     self.has_older = limit > 0 && events.len() >= limit;
@@ -3624,6 +3630,13 @@ impl Hangar {
                                     self.load_history_kind(HistoryKind::Revalidate, cx);
                                 }
                                 let cleared_error = had_error && self.error.is_none();
+                                let delivery_changed = delivery_before
+                                    != self.selected_key().map(|key| (
+                                        self.delivery.footer_outcome(&key).cloned(),
+                                        self.delivery.outcome(&key).cloned(),
+                                        self.delivery.awaiting_echo_count(&key),
+                                        self.delivery.note_suppressed(&key),
+                                    ));
                                 let media_wake = (kind == HistoryKind::Manual && limit == 0)
                                     || (self.history_settled() && self.media_waiting_history());
                                 let conv_changed = live_changed
@@ -3632,7 +3645,7 @@ impl Hangar {
                                     || kind == HistoryKind::Manual;
                                 let mut areas = panes::AreaSet::NONE;
                                 if conv_changed { areas |= panes::AreaSet::CONVERSATION; }
-                                if cleared_error { areas |= panes::AreaSet::BOTTOM; }
+                                if cleared_error || delivery_changed { areas |= panes::AreaSet::BOTTOM; }
                                 if media_wake { areas |= panes::AreaSet::SIDE; }
                                 if areas == panes::AreaSet::NONE { visible = false; } else { notify_areas = Some(areas); }
                             } else {
@@ -3991,6 +4004,9 @@ impl Hangar {
                 self.bridge_sending(key.clone(), cx);
                 if let Some(token) = self.delivery.echo_bridge_token(&key) {
                     self.bridge_echo(key.clone(), token, cx);
+                }
+                if matches!(self.delivery.outcome(&key), Some(SendOutcome::Delivered)) {
+                    self.expire_delivered_later(key.clone(), cx);
                 }
             }
             self.offer_tip("history");
@@ -4984,6 +5000,20 @@ impl Hangar {
         }).detach();
     }
 
+    fn expire_delivered_later(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::delivery::DELIVERED_TTL).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    let key = this.delivery.current(key);
+                    if this.delivery.expire_delivered(&key) {
+                        this.redraw(panes::Area::Bottom, cx);
+                    }
+                });
+            }
+        }).detach();
+    }
+
     fn clear_visible_preview(&mut self) {
         self.preview_tick_epoch = self.preview_tick_epoch.wrapping_add(1);
         self.preview_tick_scheduled = false;
@@ -5052,9 +5082,13 @@ impl Hangar {
     }
 
     fn confirm_chat_message(&mut self, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.kind == "user_msg" && let (Some(key), Some(text)) = (self.selected_key(), event.text.as_deref())
-            && let Some(arrived) = self.delivery.confirm_real(&key, &event.id, event.ts, text) {
-            self.uncertain_arrived(&key, arrived, window, cx);
+        let Some(key) = self.selected_key() else { return; };
+        if event.kind == "user_msg" && let Some(text) = event.text.as_deref() {
+            if let Some(arrived) = self.delivery.confirm_real(&key, &event.id, event.ts, text) {
+                self.uncertain_arrived(&key, arrived, window, cx);
+            }
+        } else if self.delivery.observe_turn_progress(&key, &event.id, event.kind.as_str(), event.ts) {
+            self.redraw(panes::Area::Bottom, cx);
         }
     }
 
@@ -8573,7 +8607,7 @@ impl Hangar {
                 waiting = event.id.strip_prefix("queued-").map(|entry| (entry.to_owned(), self.provider().0 != "codex",
                     crate::queue_panel::label_excerpt(event.text.as_deref().unwrap_or(""))));
             }
-            let (note, note_warning) = message_delivery_note(event, problem);
+            let (note, note_warning) = message_delivery_note(event, problem, self.provider().1);
             (label, note, note_warning, event.kind == "user_msg", event.is_error == Some(true))
         };
         let note_color = if note_warning { theme::warning() } else { theme::muted() };
@@ -10764,7 +10798,7 @@ fn stuck_note(event: &ChatEvent, problem: Option<&str>) -> Option<&'static str> 
 
 /// Texto da nota sob uma mensagem e se ela é aviso real (`true` = amarelo) ou apenas estado normal
 /// em trânsito (`false` = cinza discreto, como `delivering` e `queued` sem travamento).
-fn message_delivery_note(event: &ChatEvent, problem: Option<&str>) -> (Option<String>, bool) {
+fn message_delivery_note(event: &ChatEvent, problem: Option<&str>, headless: bool) -> (Option<String>, bool) {
     let mut notes = Vec::new();
     let mut warning = false;
     if (event.desistiu == Some(true) || event.id.starts_with("held:") || event.hook_error.is_some())
@@ -10783,13 +10817,29 @@ fn message_delivery_note(event: &ChatEvent, problem: Option<&str>) -> (Option<St
     } else if crate::queue_panel::conversation_waiting(event) {
         // Mostrado no bloco `waiting` dedicado ("Na conversa · Enviar agora").
     } else if event.queued() && event.queued_consumed != Some(true) && event.queued_confirmed != Some(true) {
-        notes.push(tr(if event.queued_delivered == Some(true) { "delivering" } else { "queued" }));
+        if event.queued_delivered != Some(true) {
+            notes.push(tr("queued"));
+        } else if !headless {
+            // Sessão sem terminal entrega direto no cano do processo: sem erro, a bolha fica limpa.
+            notes.push(tr("delivering"));
+        }
     }
     if event.is_error == Some(true) {
         notes.push(tr("tool_error"));
         warning = true;
     }
     ((!notes.is_empty()).then(|| notes.join(" · ")), warning)
+}
+
+/// Nota de rodapé do resultado imediato do envio; sem terminal, `Delivered` fica limpo.
+fn delivery_outcome_note(outcome: &SendOutcome, headless: bool) -> Option<(String, bool)> {
+    match outcome {
+        SendOutcome::Delivered if headless => None,
+        SendOutcome::Delivered => Some((tr("delivered"), false)),
+        SendOutcome::Queued => Some((tr("queued"), false)),
+        SendOutcome::Uncertain => Some((tr("delivery_uncertain"), true)),
+        SendOutcome::Rejected(reason) => Some((reason.clone(), true)),
+    }
 }
 
 fn prepare_message(event: &ChatEvent, dead: &HashSet<String>) -> Prepared {
@@ -11555,15 +11605,11 @@ impl Hangar {
         let selected_key = self.selected_key();
         let sending = selected_key.as_ref().is_some_and(|key| self.delivery.pending(key));
         let stopping = selected_key.as_ref().is_some_and(|key| self.stopping.contains(key));
+        let headless = self.provider().1;
         let delivery_note = selected_key.as_ref().and_then(|key| {
             // "Enviando…" é da linha de trabalhando, sob a conversa.
             if self.delivery.pending(key) { return None; }
-            self.delivery.outcome(key).map(|outcome| match outcome {
-                SendOutcome::Delivered => (tr("delivered"), false),
-                SendOutcome::Queued => (tr("queued"), false),
-                SendOutcome::Uncertain => (tr("delivery_uncertain"), true),
-                SendOutcome::Rejected(reason) => (reason.clone(), true),
-            })
+            self.delivery.footer_outcome(key).and_then(|outcome| delivery_outcome_note(outcome, headless))
         });
         let stop_note = selected_key.as_ref().and_then(|key| self.stop_feedback.get(key)).cloned();
         // O que saiu do campo e o backend ainda não respondeu (ou respondeu antes do primeiro SSE) fica à vista até virar mensagem da conversa.
@@ -13057,7 +13103,8 @@ mod tests {
 
     #[test]
     fn normal_in_transit_delivery_notes_are_muted_while_problems_remain_warnings() {
-        use super::message_delivery_note;
+        use super::{delivery_outcome_note, message_delivery_note};
+        use crate::delivery::SendOutcome;
         let queued = |delivered: Option<bool>, consumed: Option<bool>, desistiu: Option<bool>| ChatEvent {
             id: "queued-e1".into(),
             kind: "user_msg".into(),
@@ -13066,25 +13113,40 @@ mod tests {
             desistiu,
             ..Default::default()
         };
-        let (delivering, warn) = message_delivery_note(&queued(Some(true), None, None), None);
+        let (delivering, warn) = message_delivery_note(&queued(Some(true), None, None), None, false);
         assert!(delivering.is_some());
-        assert!(!warn, "entrega normal em trânsito não deve ficar amarela");
+        assert!(!warn, "entrega normal em trânsito no terminal não deve ficar amarela");
 
-        let (waiting, warn) = message_delivery_note(&queued(Some(false), None, None), None);
+        let (headless_delivered, warn) = message_delivery_note(&queued(Some(true), None, None), None, true);
+        assert!(headless_delivered.is_none(), "sem terminal já entregue sem erro não exibe aguardando confirmação");
+        assert!(!warn);
+
+        let (waiting, warn) = message_delivery_note(&queued(Some(false), None, None), None, false);
         assert!(waiting.is_some());
         assert!(!warn, "entrada na fila sem problema não deve ficar amarela");
 
-        let (consumed, warn) = message_delivery_note(&queued(Some(true), Some(true), None), None);
+        let (headless_waiting, warn) = message_delivery_note(&queued(Some(false), None, None), None, true);
+        assert!(headless_waiting.is_some(), "sem terminal ainda na fila mantém nota de fila");
+        assert!(!warn);
+
+        let (consumed, warn) = message_delivery_note(&queued(Some(true), Some(true), None), None, false);
         assert!(consumed.is_none());
         assert!(!warn);
 
-        let (unproved, warn) = message_delivery_note(&queued(Some(true), None, None), Some("terminal_input_delivery_unproved"));
+        let (unproved, warn) = message_delivery_note(&queued(Some(true), None, None), Some("terminal_input_delivery_unproved"), false);
         assert!(unproved.is_some());
         assert!(warn, "entrega sem prova que trava a fila continua amarela");
 
-        let (failed, warn) = message_delivery_note(&queued(Some(true), None, Some(true)), None);
+        let (failed, warn) = message_delivery_note(&queued(Some(true), None, Some(true)), None, true);
         assert!(failed.is_some());
-        assert!(warn, "entrada desistida continua amarela");
+        assert!(warn, "entrada desistida continua amarela mesmo sem terminal");
+
+        // Nota do rodapé: sem terminal suprime `Delivered`, mantém `Queued`/`Uncertain`/`Rejected`.
+        assert!(delivery_outcome_note(&SendOutcome::Delivered, true).is_none());
+        assert!(matches!(delivery_outcome_note(&SendOutcome::Delivered, false), Some((_, false))));
+        assert!(matches!(delivery_outcome_note(&SendOutcome::Queued, true), Some((_, false))));
+        assert!(matches!(delivery_outcome_note(&SendOutcome::Uncertain, true), Some((_, true))));
+        assert!(matches!(delivery_outcome_note(&SendOutcome::Rejected("falha".into()), true), Some((_, true))));
     }
 
     #[test]

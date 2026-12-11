@@ -451,12 +451,25 @@ describe('notas da entrega na conversa', () => {
     [{ queued_delivered: true }, undefined, ['native_delivering']],
     [{ queued_delivered: false }, undefined, ['native_queued']],
     [{ queued_delivered: true, queued_consumed: true }, undefined, []],
+    [{ queued_delivered: true, queued_confirmed: true }, undefined, []],
   ] as [Partial<ChatEvent>, string | undefined, string[]][])('evento %j, problema %s', (patch, problem, expected) => {
     const { container } = mount(createElement(MessageList, props([event(patch)], {
       stateEvent: { session: 'sess', state: 'working', problema: problem },
     })));
     expect(container.textContent).toBe('mensagem' + expected.join(' · '));
     expect(discardButtons(container)).toHaveLength(0);
+  });
+
+  it('sem terminal omite native_delivering quando entregue sem problema, mantendo fila e erros', () => {
+    const headlessSession = { ...session, headless: true } as SessionInfo;
+    const delivered = mount(createElement(MessageList, props([event({ queued_delivered: true })], { session: headlessSession })));
+    expect(delivered.container.textContent).toBe('mensagem');
+
+    const queued = mount(createElement(MessageList, props([event({ queued_delivered: false })], { session: headlessSession })));
+    expect(queued.container.textContent).toBe('mensagemnative_queued');
+
+    const failed = mount(createElement(MessageList, props([event({ queued_delivered: true, desistiu: true })], { session: headlessSession })));
+    expect(failed.container.textContent).toBe('mensagemnative_delivery_failed · msg_nao_chegou_reenvie');
   });
 
   it.each([
@@ -548,6 +561,16 @@ it('renderItem mantém identidade no tique da sessão e reage a provider/headles
 
   act(() => root.render(createElement(MessageList, { ...initial, session: { ...session, provider: 'codex' } })));
   expect(list.render.mock.lastCall![0]).not.toBe(terminalRender);
+  expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
+});
+
+it('stateEvent.headless sobrescreve session.headless ao vivo e oculta native_delivering', () => {
+  const base = props([event({ queued_delivered: true })], { session: { ...session, headless: false } });
+  const { container, root } = mount(createElement(MessageList, base));
+  expect(container.textContent).toContain('native_delivering');
+
+  act(() => root.render(createElement(MessageList, { ...base, stateEvent: { session: 's', state: 'working', headless: true } })));
+  expect(container.textContent).not.toContain('native_delivering');
   expect(container.querySelector('[data-user]')?.closest('[style*="opacity"]')).toBeNull();
 });
 

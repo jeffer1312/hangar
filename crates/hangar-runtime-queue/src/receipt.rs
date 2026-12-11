@@ -436,9 +436,9 @@ fn cursor_accepts(cursor:&DispatchCursor,occurrence:&Occurrence)->bool {
     // Rollout do Codex sem `session_meta`: não há como provar a conversa; vale o cursor sem arquivo.
     if occurrence.identity_unprovable { return true; }
     // Arquivo novo só comprova a conversa explícita e uma ocorrência posterior ao despacho.
-    // Carimbo em segundos inteiros (o `created_at` do `agy`) cai antes do despacho do mesmo segundo.
+    // Carimbo em segundos inteiros (o `created_at` do `agy`) ou pequena deriva de relógio cai antes do despacho.
     occurrence.recorded_conversation.as_deref() == Some(cursor.conversation.as_str())
-        && occurrence.timestamp.is_some_and(|ts|ts >= since || (ts.fract() == 0.0 && ts >= since.floor()))
+        && occurrence.timestamp.is_some_and(|ts| ts + LEGACY_CLOCK_SLACK_S >= since)
 }
 
 /// O texto inteiro e os bytes de todas as imagens formam uma prova só, mesmo quando a TUI tira os paths.

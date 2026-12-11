@@ -74,11 +74,12 @@ export const QueuedBubble = memo(function QueuedBubble({ event, working, problem
 }) {
   const queued = event.id.startsWith('queued-');
   const failed = event.desistiu === true;
+  const settled = event.queued_consumed === true || event.queued_confirmed === true;
   const held = holdsQueue(event, problem);
   const conversation = waitsInConversation(event);
   const notes: string[] = [];
   let warning = false;
-  if (!event.queued_consumed) {
+  if (!settled) {
     if (failed || event.id.startsWith('held:') || event.hook_error != null) {
       notes.push(event.hook_error ?? m.native_delivery_failed());
       warning = true;
@@ -96,7 +97,12 @@ export const QueuedBubble = memo(function QueuedBubble({ event, working, problem
       notes.push(m.native_no_safe_delivery());
       warning = true;
     } else if (queued && !conversation) {
-      notes.push(event.queued_delivered === true ? m.native_delivering() : m.native_queued());
+      if (event.queued_delivered !== true) {
+        notes.push(m.native_queued());
+      } else if (!headless) {
+        // Sessão sem terminal entrega direto no cano do processo: sem erro, a bolha fica limpa.
+        notes.push(m.native_delivering());
+      }
     }
   }
   const waiting = conversation && !held && !notes.length;
@@ -110,7 +116,7 @@ export const QueuedBubble = memo(function QueuedBubble({ event, working, problem
       {notes.length ? <Text style={warning ? styles.noteWarning : styles.note}>{notes.join(' · ')}</Text> : null}
       {waiting ? <ConversationWaiting id={event.id.slice('queued-'.length)} text={event.text ?? ''} sessionName={sessionName} serverId={serverId}
         sendNow={provider !== 'codex'} /> : null}
-      {queued && !event.queued_consumed && (failed || discardsHeld(event, problem)) && sessionName && serverId
+      {queued && !settled && (failed || discardsHeld(event, problem)) && sessionName && serverId
         ? <DiscardQueued id={event.id.slice('queued-'.length)} text={event.text ?? ''} sessionName={sessionName} serverId={serverId} /> : null}
     </View>
   );
