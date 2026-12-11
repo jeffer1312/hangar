@@ -254,6 +254,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   Claude é gravado só pelo Rust, sob a trava `<nome>.lock`; leitura de sidecar passa por
   `hangar_core::fs::read_replaced`, que no Windows espera a troca em andamento. Evidência em
   [plataforma.md](#o-python-fora-do-arquivo-de-estado-da-fila).
+- **O lote de preparo e despacho da fila grava sem fsync.** `Prepare`, `BindDispatch` e `BeginDispatch`
+  saem numa transação SQLite em `synchronous = NORMAL` antes dos bytes irem ao agente; `FULL` fica para
+  `flush_slot`, o encerramento e a migração (barreira antes de apagar os arquivos legados). Risco aceito:
+  queda de energia ou do sistema logo depois do envio pode reenviar a mensagem, duplicada; queda só do
+  processo não perde nada. Evidência em
+  [plataforma.md](#lote-de-despacho-da-fila-sem-fsync-11122026).
 
 ### Grupos, filhas e orquestração
 
@@ -875,6 +881,18 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
+
+## Lote de despacho da fila sem fsync (11/12/2026)
+
+PR #920. O `send_ack` espera o `exec_batch` de preparo+despacho (`runtime/actor.rs`), e esse lote fazia um fsync
+do WAL a cada envio (`synchronous = FULL` em todo commit imediato). O PR passou o caminho comum para `NORMAL`
+e deixou `FULL` no `flush_slot` e no encerramento (`hangar-runtime-queue/src/wal.rs`).
+
+A spec da migração (`docs/migracao-rust/parte2b/spec.md`) pedia fsync do `BeginDispatch` antes dos bytes. Em modo
+WAL com `NORMAL`, o commit sobrevive à queda do processo; o que se perde é o último commit numa queda de energia
+ou do sistema. Nesse caso a recuperação não vê a tentativa e reenvia a mensagem, que chega duplicada ao agente. O
+dono aceitou esse risco pelo ganho do `send_ack`. A migração do estado antigo não entra na troca: ela chama
+`flush_slot` antes de apagar os arquivos legados, porque ali a perda seria do estado inteiro, não uma duplicata.
 
 ## Resposta com letras espera o dono na lista (10/12/2026)
 

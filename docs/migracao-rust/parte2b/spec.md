@@ -74,8 +74,9 @@ chegando. Relógio monotônico para timeout/publicação, epoch para quota/times
 monotônico salvo de outro processo. Buffers Rust acumulam por pedaço e publicam full-replace
 primeiro, a cada 150 ms e último, sem parse/clone do prefixo a cada delta. A 2A define o comportamento base.
 
-Prepare registra intenção e input na fila antes de efeito; BeginDispatch/fsync registra tentativa
-antes de bytes. Requests compostos têm tentativas `wire:<op>:<request/seq>` distintas, agregadas
+Prepare registra intenção e input na fila antes de efeito; BeginDispatch registra tentativa
+antes de bytes, sem fsync (`synchronous = NORMAL`): queda de energia pode reenviar, decisão em
+[plataforma.md](../../decisoes/plataforma.md#lote-de-despacho-da-fila-sem-fsync-11122026). Requests compostos têm tentativas `wire:<op>:<request/seq>` distintas, agregadas
 na operação lógica. Contexto/permission/effort não é marcado aplicado antes da confirmação própria.
 Reply tardio só resolve mesmo ID com mesmo tipo/geração; não resolve operação nova com id reciclado.
 
