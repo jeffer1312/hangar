@@ -144,8 +144,8 @@ async fn tick_inner(machine: &impl Machine, now: Time, since: Option<Time>, unce
     if !machine.automations() { return gate("automations_off", "automações desligadas"); }
     let state = machine.state();
     if state.get("fase").and_then(Value::as_str) == Some("rodando") { return gate("already_running", "atualizacao ja rodando"); }
-    // A rodada interrompida pela máquina parada, de outra vida do servidor, não falhou em nada: não segura.
-    if state.get("ok") == Some(&Value::Bool(false)) && state.get("codigo").and_then(Value::as_str) != Some(super::INTERRUPTED) {
+    // A rodada interrompida pela máquina parada, ou o índice que não respondeu, não trocou nada: não segura.
+    if state.get("ok") == Some(&Value::Bool(false)) && !super::is_harmless(state.get("codigo").and_then(Value::as_str).unwrap_or("")) {
         let at = state.get("ts").and_then(Value::as_str).and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok());
         // Hora ilegível abre, como no Python, com aviso.
         if at.is_none() { tracing::warn!("update: hora ilegível no estado da atualização; a janela de repetição não segura"); }
@@ -359,10 +359,13 @@ mod tests {
     }
 
     /// A rodada de uma vida anterior parada pela máquina desligada não falhou em nada: o mesmo tique lança.
+    /// O índice que não respondeu também não trocou nada, e o próprio tique o lê antes de lançar.
     #[tokio::test]
-    async fn update_periodic_does_not_hold_after_an_interrupted_round() {
+    async fn update_periodic_does_not_hold_after_an_interrupted_round_or_an_unread_index() {
         let ended = |codigo: &str| Fake { state: json!({"fase": "pronto", "ok": false, "codigo": codigo, "ts": "2026-10-24T11:00:00-03:00"}), ..Fake::default() };
         assert_eq!(launches(ended(crate::update::INTERRUPTED)).await, 1);
+        assert_eq!(launches(ended("update_index_unreachable")).await, 1, "504 do GitHub no índice");
+        assert_eq!(launches(ended("update_index_unavailable")).await, 0, "índice quebrado na publicação segura 24 h");
         assert_eq!(launches(ended(crate::update::ABANDONED)).await, 0, "abandonada nesta vida segura 24 h");
     }
 

@@ -219,6 +219,30 @@ async fn update_check_returns_the_entry_only_when_newer() {
     assert_eq!(check(&client, &missing, PLATFORM, None).await.unwrap_err().code(), "update_index_unavailable");
 }
 
+/// Servidor fora do ar (5xx) é falha passageira, com código próprio: não é índice quebrado na publicação.
+#[tokio::test]
+async fn update_index_gateway_timeout_is_unreachable() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let n = socket.read(&mut chunk).await.unwrap();
+            if n == 0 { break; }
+            request.extend_from_slice(&chunk[..n]);
+        }
+        socket.write_all(b"HTTP/1.1 504 Gateway Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+    });
+    let release = Release { base_url: base, channel: "latest".into() };
+    let client = crate::http_client().no_proxy().build().unwrap();
+    let error = super::read_index(&client, &release, Duration::from_secs(30)).await.unwrap_err();
+    assert_eq!(error.code(), "update_index_unreachable");
+    server.await.unwrap();
+}
+
 /// Conexão que cai no meio do corpo do índice não vira atualização falha:
 /// a leitura tenta de novo e a segunda resposta, inteira, vale.
 #[tokio::test]

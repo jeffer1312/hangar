@@ -82,6 +82,8 @@ pub enum UpdateError {
     Locked,
     Io(String),
     Index(String),
+    /// Índice que a rede ou o servidor não entregou (5xx, prazo, conexão caída): passa sozinho.
+    IndexUnreachable(String),
     NoPlatform(String),
     Download(String),
     Sha { expected: String, got: String },
@@ -99,6 +101,7 @@ impl UpdateError {
             UpdateError::Locked => "update_locked",
             UpdateError::Io(_) => "update_io",
             UpdateError::Index(_) => "update_index_unavailable",
+            UpdateError::IndexUnreachable(_) => INDEX_UNREACHABLE,
             UpdateError::NoPlatform(_) => "update_no_platform",
             UpdateError::Download(_) => "update_download_failed",
             UpdateError::Sha { .. } => "update_sha_mismatch",
@@ -116,7 +119,7 @@ impl std::fmt::Display for UpdateError {
         match self {
             UpdateError::Locked => write!(f, "já existe uma atualização rodando"),
             UpdateError::Io(d) => f.write_str(d),
-            UpdateError::Index(d) => write!(f, "não consegui ler o índice da release: {d}"),
+            UpdateError::Index(d) | UpdateError::IndexUnreachable(d) => write!(f, "não consegui ler o índice da release: {d}"),
             UpdateError::NoPlatform(p) => write!(f, "a release não tem pacote para este sistema ({p})"),
             UpdateError::Download(d) => write!(f, "o download do pacote falhou: {d}"),
             UpdateError::Sha { expected, got } => write!(f, "o pacote baixado não confere com o publicado (sha256 {got}, esperado {expected})"),
@@ -229,8 +232,8 @@ pub async fn entry(client: &reqwest::Client, release: &Release, platform: &str) 
         let limit = deadline.saturating_duration_since(tokio::time::Instant::now()).min(Duration::from_secs(60));
         match read_index(client, release, limit).await {
             Ok(index) => break index,
-            Err((error, retry)) => match waits.next()
-                .filter(|wait| retry && deadline.saturating_duration_since(tokio::time::Instant::now()) > *wait + Duration::from_secs(5)) {
+            Err(error) => match waits.next()
+                .filter(|wait| matches!(error, UpdateError::IndexUnreachable(_)) && deadline.saturating_duration_since(tokio::time::Instant::now()) > *wait + Duration::from_secs(5)) {
                 Some(wait) => {
                     tracing::warn!(code = "update_index_retry", error = &error as &dyn std::error::Error, wait_s = wait.as_secs(), "índice da release não lido; tentando de novo");
                     tokio::time::sleep(wait).await;
@@ -242,17 +245,18 @@ pub async fn entry(client: &reqwest::Client, release: &Release, platform: &str) 
     index.platforms.get(platform).cloned().ok_or_else(|| UpdateError::NoPlatform(platform.to_owned()))
 }
 
-/// O índice publicado; o erro diz se vale tentar de novo. Só a rede falha passageira: laço de
-/// redirecionamento e índice fora do formato dão o mesmo resultado na tentativa seguinte, mas o
+/// O índice publicado; `IndexUnreachable` é a falha que vale tentar de novo. Só a rede falha passageira:
+/// laço de redirecionamento e índice fora do formato dão o mesmo resultado na tentativa seguinte, mas o
 /// JSON que acaba no meio é corpo cortado sem `Content-Length`.
-async fn read_index(client: &reqwest::Client, release: &Release, limit: Duration) -> Result<PackageIndex, (UpdateError, bool)> {
+async fn read_index(client: &reqwest::Client, release: &Release, limit: Duration) -> Result<PackageIndex, UpdateError> {
+    let fail = |passing: bool, detail: String| if passing { UpdateError::IndexUnreachable(detail) } else { UpdateError::Index(detail) };
     let url = release.index_url();
-    let response = client.get(&url).timeout(limit).send().await.map_err(|e| { let retry = !e.is_redirect(); (UpdateError::Index(e.to_string()), retry) })?;
+    let response = client.get(&url).timeout(limit).send().await.map_err(|e| fail(!e.is_redirect(), e.to_string()))?;
     if !response.status().is_success() {
-        return Err((UpdateError::Index(format!("{} em {url}", response.status())), !response.status().is_client_error()));
+        return Err(fail(!response.status().is_client_error(), format!("{} em {url}", response.status())));
     }
-    let bytes = response.bytes().await.map_err(|e| (UpdateError::Index(e.to_string()), true))?;
-    serde_json::from_slice(&bytes).map_err(|e| { let retry = e.is_eof(); (UpdateError::Index(e.to_string()), retry) })
+    let bytes = response.bytes().await.map_err(|e| fail(true, e.to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|e| fail(e.is_eof(), e.to_string()))
 }
 
 /// Baixa com prazo, gravando e calculando o sha256 ao mesmo tempo.
@@ -695,15 +699,21 @@ pub const ABANDONED: &str = "update_abandoned";
 /// `codigo` da rodada de uma vida anterior do servidor que parou antes de trocar de versão: a máquina ou o
 /// servidor desligou no meio, e nada aqui falhou.
 pub const INTERRUPTED: &str = "update_interrupted";
+/// `codigo` do índice da release que a rede ou o servidor não entregou: nada foi baixado nem trocado.
+pub const INDEX_UNREACHABLE: &str = "update_index_unreachable";
 
-/// Todo `codigo` que uma atualização de pacote grava: os de `UpdateError::code()`, os do pacote e os
-/// três acima. A telemetria só conta estes.
+/// Todo `codigo` que uma atualização de pacote grava: os de `UpdateError::code()`, os do pacote,
+/// `RESTART_FAILED`, `ABANDONED` e `INTERRUPTED`. A telemetria só conta estes.
 pub const FAILURE_CODES: &[&str] = &[
-    "update_locked", "update_io", "update_index_unavailable", "update_no_platform", "update_download_failed",
+    "update_locked", "update_io", "update_index_unavailable", INDEX_UNREACHABLE, "update_no_platform", "update_download_failed",
     "update_sha_mismatch", "update_step_failed", "update_swap_failed", RESTART_FAILED, ABANDONED, INTERRUPTED,
     "package_manifest_invalid", "package_sha_mismatch", "package_unsafe_path", "package_existing_differs",
     "package_rename_failed", "package_io",
 ];
+
+/// Falha passageira que não trocou nada: não segura a atualização automática por 24 h nem sai como
+/// relatório automático. O tique seguinte lê o índice de novo antes de lançar.
+pub fn is_harmless(code: &str) -> bool { code == INTERRUPTED || code == INDEX_UNREACHABLE }
 
 /// Quanto cada etapa levou: o desfecho grava em `duracoes` (ms por etapa) para o servidor de pé contar,
 /// porque o executor é outro processo.
