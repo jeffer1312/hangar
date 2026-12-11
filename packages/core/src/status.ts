@@ -239,6 +239,16 @@ const CONNECT_FAILURES: Record<string, () => string> = {
 
 const MIB = 1024 * 1024;
 
+// O formatador custa caro para montar a cada leitura: um por idioma.
+let mbFormatCache: { locale: string; format: Intl.NumberFormat } | null = null;
+function mbFormat(): Intl.NumberFormat {
+  const locale = intlLocale();
+  if (mbFormatCache?.locale !== locale) {
+    mbFormatCache = { locale, format: new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) };
+  }
+  return mbFormatCache.format;
+}
+
 // O nome vem do servidor: `constructor` ou `toString` achariam a função herdada do Object.
 const own = <T>(table: Record<string, T>, key: string | undefined): T | undefined =>
   key !== undefined && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
@@ -257,7 +267,7 @@ export function connectStageView(stage: StatusConnectStage): ConnectStageView {
   const text = m.connect_step_now({ step: name() });
   const { done_bytes: done, total_bytes: total } = stage;
   if (stage.step !== 'downloading_caddy' || done === undefined || !total) return { kind: 'working', text };
-  const mb = new Intl.NumberFormat(intlLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const mb = mbFormat();
   return {
     kind: 'working', text,
     progress: { fraction: Math.min(done / total, 1), text: m.connect_download_progress({ done: mb.format(done / MIB), total: mb.format(total / MIB) }) },

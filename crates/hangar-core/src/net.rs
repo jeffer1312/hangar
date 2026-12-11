@@ -6,36 +6,36 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 
+/// Cliente TLS com o verificador do sistema e `extra_root` aceita além das raízes dele; sem ALPN.
+pub fn platform_tls(extra_root: Option<rustls::pki_types::CertificateDer<'static>>) -> Result<rustls::ClientConfig, rustls::Error> {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    let verifier = match extra_root {
+        Some(root) => rustls_platform_verifier::Verifier::new_with_extra_roots([root], provider.clone()),
+        None => rustls_platform_verifier::Verifier::new(provider.clone()),
+    }?;
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(rustls::ALL_VERSIONS)?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth())
+}
+
 /// Configuração TLS compartilhada por todo `http_client()` do processo: carrega as raízes do sistema
 /// (ou o verificador nativo no Windows/macOS) uma única vez, sem reler `/etc/ssl/certs` a cada build.
 fn shared_tls() -> Option<rustls::ClientConfig> {
     static TLS: OnceLock<Option<rustls::ClientConfig>> = OnceLock::new();
-    TLS.get_or_init(|| {
-        let provider = rustls::crypto::CryptoProvider::get_default()
-            .cloned()
-            .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
-        let verifier = match rustls_platform_verifier::Verifier::new(provider.clone()) {
-            Ok(verifier) => verifier,
-            Err(error) => {
-                tracing::warn!(%error, "TLS compartilhado não inicializou; usando o padrão do reqwest");
-                return None;
-            }
-        };
-        let mut config = match rustls::ClientConfig::builder_with_provider(provider)
-            .with_protocol_versions(rustls::ALL_VERSIONS)
-        {
-            Ok(builder) => builder
-                .dangerous()
-                .with_custom_certificate_verifier(Arc::new(verifier))
-                .with_no_client_auth(),
-            Err(error) => {
-                tracing::warn!(%error, "versões TLS padrão falharam; usando o padrão do reqwest");
-                return None;
-            }
-        };
-        // `reqwest` só preenche ALPN sozinho no caminho `TlsBackend::Rustls`, não no pré-configurado.
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Some(config)
+    TLS.get_or_init(|| match platform_tls(None) {
+        Ok(mut config) => {
+            // `reqwest` só preenche ALPN sozinho no caminho `TlsBackend::Rustls`, não no pré-configurado.
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            Some(config)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "TLS compartilhado não inicializou; usando o padrão do reqwest");
+            None
+        }
     })
     .clone()
 }

@@ -6,14 +6,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
+use tokio::io::{AsyncWriteExt, DuplexStream};
 use tokio::sync::mpsc;
-use tokio::time::{sleep_until, Instant};
+use tokio::time::Instant;
 
 use super::codec::{self, Decoder, LoginResp, Msg, NewProxyResp, Pong};
-use super::control::FRP_VERSION;
+use super::control::{wait_until, FRP_VERSION};
 use super::crypto::{self, CryptoReader, CryptoWriter};
 use super::transport::{Mux, MuxStream};
+use super::work::send;
 use super::Dialer;
 
 /// O que o `frps` falso recebeu, na ordem. Ping fica de fora: chega a cada 30 s e só atrapalharia.
@@ -206,13 +207,6 @@ async fn serve_control(shared: &Shared, control: MuxStream) {
     }
 }
 
-async fn wait_until(due: Option<Instant>) {
-    match due {
-        Some(at) => sleep_until(at).await,
-        None => std::future::pending().await,
-    }
-}
-
 fn answer(shared: &Shared, proxies: &mut BTreeSet<String>, msg: Msg) -> Option<Msg> {
     let behavior = shared.behavior.lock().unwrap();
     if let Msg::Ping(_) = msg {
@@ -238,9 +232,4 @@ fn answer(shared: &Shared, proxies: &mut BTreeSet<String>, msg: Msg) -> Option<M
         }
         _ => None,
     }
-}
-
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, msg: &Msg) -> std::io::Result<()> {
-    writer.write_all(&codec::encode(msg)).await?;
-    writer.flush().await
 }

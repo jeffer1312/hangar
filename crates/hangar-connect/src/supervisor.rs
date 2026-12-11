@@ -631,15 +631,9 @@ impl Supervisor {
         let _ = self.start(&linked).await;
     }
 
-    /// Falha ao subir o túnel e o Caddy devolve o erro, mas a ligação fica gravada: o serviço já trocou a chave.
-    /// Quem pede de novo a mesma ligação com a supervisão parada só tenta subir outra vez.
-    pub async fn link(&self, request: LinkRequest) -> Result<(), ConnectError> {
-        let linking = self.begin_link(request).await?;
-        self.finish_link(linking).await
-    }
-
     /// A conta e o registro, com os erros de sempre. Na volta já valem `host`, `running` e o passo do download;
-    /// a subida segue por `finish_link`, que quem chama pode deixar em tarefa.
+    /// a subida segue por `finish_link`, que quem chama pode deixar em tarefa. Quem pede de novo a mesma ligação
+    /// com a supervisão parada só tenta subir outra vez.
     pub async fn begin_link(&self, request: LinkRequest) -> Result<Linking, ConnectError> {
         let held = self.linking.clone().lock_owned().await;
         // O passo atingido conta só desta ligação: recusa antes da conta não chega a passo nenhum.
@@ -663,7 +657,7 @@ impl Supervisor {
     }
 
     async fn register(&self, request: &LinkRequest, unreadable: bool) -> Result<Linked, ConnectError> {
-        let linked = state::register_with(request, || self.stages.at(ConnectStep::Registering)).await?;
+        let linked = state::register(request, || self.stages.at(ConnectStep::Registering)).await?;
         let (dir, saved) = (self.dir.clone(), linked.clone());
         off_thread(move || {
             // Só depois do registro: senha errada não tira do lugar um arquivo bom que falhou por um instante.
@@ -704,7 +698,8 @@ impl Supervisor {
         Linking { linked, _held: held }
     }
 
-    /// A subida da ligação aceita; desligar espera por ela, como esperava pela ligação inteira.
+    /// A subida da ligação aceita; desligar espera por ela, como esperava pela ligação inteira. Falha ao subir o túnel
+    /// e o Caddy devolve o erro, mas a ligação fica gravada: o serviço já trocou a chave.
     pub async fn finish_link(&self, linking: Linking) -> Result<(), ConnectError> {
         self.start(&linking.linked).await
     }
@@ -722,29 +717,27 @@ impl Supervisor {
         };
         if *published(&mut linked) {
             // Troca anterior que falhou depois de gravar: parado, o pedido do dono religa; de pé, repete a troca.
-            let run = self.run.lock().await;
-            match run.as_ref().filter(|_| lock(&self.live).active) {
-                Some(run) => run.publish(&linked)?,
-                None => {
-                    drop(run);
-                    self.start(&linked).await?;
-                }
-            }
+            self.serve_published(&linked).await?;
             return Ok((linked, false));
         }
         *published(&mut linked) = true;
         let (dir, saved) = (self.dir.clone(), linked.clone());
         off_thread(move || state::write(&dir, &saved)).await?;
-        {
-            let run = self.run.lock().await;
-            let active = lock(&self.live).active;
-            if let Some(run) = run.as_ref().filter(|_| active) {
-                run.publish(&linked)?;
-                return Ok((linked, true));
+        self.serve_published(&linked).await?;
+        Ok((linked, true))
+    }
+
+    /// De pé, o site entra na supervisão viva; parado, a subida o leva.
+    async fn serve_published(&self, linked: &Linked) -> Result<(), ConnectError> {
+        let run = self.run.lock().await;
+        let active = lock(&self.live).active;
+        match run.as_ref().filter(|_| active) {
+            Some(run) => run.publish(linked),
+            None => {
+                drop(run);
+                self.start(linked).await
             }
         }
-        self.start(&linked).await?;
-        Ok((linked, true))
     }
 
     pub async fn publish_guest(&self) -> Result<Linked, ConnectError> {
@@ -1412,7 +1405,8 @@ mod tests {
 
     #[test]
     fn a_refused_optional_site_keeps_the_owner_connect_up_and_shows_why() {
-        let dir = tempfile_dir("site-recusado");
+        let tmp = tempfile_dir("site-recusado");
+        let dir = tmp.path().to_path_buf();
         let supervisor = Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765);
         let guest = "pc1--guest.acme.hangar.dev.br";
         {
@@ -1427,13 +1421,12 @@ mod tests {
         assert_eq!(supervisor.site_refused(guest).map(|error| error.code), Some("connect_tunnel_proxy_refused"), "o link do convite sairia sem abrir");
         assert!(supervisor.site_refused("pc1--preview.acme.hangar.dev.br").is_none(), "a recusa do convite não vale para a prévia");
         apply_tunnel(&mut lock(&supervisor.live), TunnelState::ProxyRefused { host: HOST.into(), reason: "dono recusado".into() });
-        assert!(!supervisor.status().enabled, "a recusa do endereço do dono derruba o Connect");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert!(!supervisor.status().enabled, "a recusa do endereço do dono derruba o Connect");    }
 
     #[tokio::test(start_paused = true)]
     async fn a_refused_optional_site_does_not_stop_the_steps() {
-        let dir = tempfile_dir("site-recusado-passos");
+        let tmp = tempfile_dir("site-recusado-passos");
+        let dir = tmp.path().to_path_buf();
         let live = Shared::default();
         {
             let mut live = lock(&live);
@@ -1445,14 +1438,12 @@ mod tests {
         let mut seen = stages.now.subscribe();
         let task = start_progress(&live, &stages, &dir, None);
         until_step(&mut seen, ConnectStep::Certificate).await;
-        task.abort();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        task.abort();    }
 
     #[test]
     fn old_frpc_files_leave_and_the_caddy_stays() {
-        let dir = &std::env::temp_dir().join(format!("hangar-connect-old-frpc-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(dir);
+        let tmp = tempfile_dir("old-frpc");
+        let dir = tmp.path();
         let (frpc, caddy) = (dir.join("bin/0.71.0/frpc.exe"), dir.join("bin/2.11.6/caddy"));
         for file in [&frpc, &caddy] {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1463,7 +1454,6 @@ mod tests {
         assert!(!frpc.exists() && !dir.join("bin/0.71.0").exists() && !dir.join("frpc.toml").exists());
         assert!(caddy.exists());
         remove_frpc_files(dir);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[cfg(windows)]
@@ -1505,7 +1495,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_steps_follow_the_tunnel_and_the_caddy_until_the_site_answers_from_outside() {
-        let dir = tempfile_dir("passos");
+        let tmp = tempfile_dir("passos");
+        let dir = tmp.path().to_path_buf();
         let (live, stages) = (Shared::default(), Stages::new());
         let mut seen = stages.now.subscribe();
         let (check, mut calls) = reach(Ok(()));
@@ -1525,13 +1516,12 @@ mod tests {
         // O certificado chegou 60 s depois do começo do prazo: a conferência fica com o resto dos 180 s.
         assert!(tokio::time::Instant::now() - started >= Duration::from_secs(60));
         assert!((Duration::from_secs(100)..=Duration::from_secs(120)).contains(&deadline), "o prazo é dos dois passos juntos: {deadline:?}");
-        assert_eq!(stages.now.borrow().clone(), Some(ConnectStage::at(ConnectStep::Ready)));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert_eq!(stages.now.borrow().clone(), Some(ConnectStage::at(ConnectStep::Ready)));    }
 
     #[tokio::test(start_paused = true)]
     async fn no_certificate_in_three_minutes_fails_without_asking_from_outside() {
-        let dir = tempfile_dir("sem-certificado");
+        let tmp = tempfile_dir("sem-certificado");
+        let dir = tmp.path().to_path_buf();
         let live = Shared::default();
         { let mut live = lock(&live); live.tunnel = true; live.caddy.running = true; }
         let stages = Stages::new();
@@ -1543,13 +1533,12 @@ mod tests {
         assert_eq!(failed.code.as_deref(), Some("connect_certificate_timeout"));
         assert!(tokio::time::Instant::now() - started >= READY_PATIENCE);
         assert_eq!(*stages.reached(), Some(ConnectStep::Certificate));
-        assert!(calls.try_recv().is_err(), "sem certificado não há o que conferir de fora");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert!(calls.try_recv().is_err(), "sem certificado não há o que conferir de fora");    }
 
     #[tokio::test(start_paused = true)]
     async fn a_certificate_that_never_answers_from_outside_fails_as_unreachable() {
-        let dir = tempfile_dir("sem-resposta");
+        let tmp = tempfile_dir("sem-resposta");
+        let dir = tmp.path().to_path_buf();
         certificate(&dir);
         let live = Shared::default();
         { let mut live = lock(&live); live.tunnel = true; live.caddy.running = true; }
@@ -1559,13 +1548,12 @@ mod tests {
         start_progress(&live, &stages, &dir, Some(check)).await.unwrap();
         let failed = until_step(&mut seen, ConnectStep::Failed).await;
         assert_eq!(failed.code.as_deref(), Some("connect_outside_unreachable"));
-        assert_eq!(*stages.reached(), Some(ConnectStep::CheckingOutside));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert_eq!(*stages.reached(), Some(ConnectStep::CheckingOutside));    }
 
     #[tokio::test(start_paused = true)]
     async fn a_refused_tunnel_shows_as_failed_and_the_steps_go_on_when_it_logs_in() {
-        let dir = tempfile_dir("tunel-recusado");
+        let tmp = tempfile_dir("tunel-recusado");
+        let dir = tmp.path().to_path_buf();
         let live = Shared::default();
         apply_tunnel(&mut lock(&live), TunnelState::LoginRefused { reason: "conta vencida".into() });
         let stages = Stages::new();
@@ -1577,9 +1565,7 @@ mod tests {
 
         apply_tunnel(&mut lock(&live), TunnelState::LoggedIn);
         until_step(&mut seen, ConnectStep::StartingSite).await;
-        task.abort();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        task.abort();    }
 
     #[test]
     fn the_stage_carries_bytes_only_while_downloading_and_the_code_only_when_failed() {
@@ -1592,13 +1578,10 @@ mod tests {
     }
 
     fn test_linked() -> Linked {
-        use base64::Engine;
         Linked {
-            service_url: "http://127.0.0.1:9".into(), account: "acme".into(), machine_id: "pc1".into(),
-            machine_key: "chave-de-maquina-de-teste".into(), host: HOST.into(), guest_host: "pc1--guest.acme.hangar.dev.br".into(),
-            preview_host: "pc1--preview.acme.hangar.dev.br".into(), hook_host: None, frps_addr: "connect.hangar.dev.br:443".into(),
-            frps_token: "token-do-frps-de-teste".into(), service_public_key: base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
-            guest_published: false, preview_published: false, hook_published: false,
+            service_url: "http://127.0.0.1:9".into(), machine_id: "pc1".into(), host: HOST.into(),
+            guest_host: "pc1--guest.acme.hangar.dev.br".into(), preview_host: "pc1--preview.acme.hangar.dev.br".into(),
+            ..Linked::sample()
         }
     }
 
@@ -1614,6 +1597,7 @@ mod tests {
 
     /// O Caddy da supervisão em `dir`, com a porta e o túnel liberados; `waits` entre as quedas.
     struct Harness {
+        _tmp: tempfile::TempDir,
         dir: PathBuf,
         spec: Spec,
         live: Shared,
@@ -1625,7 +1609,8 @@ mod tests {
     }
 
     fn harness(name: &str, program: PathBuf, package: Option<Package>, waits: &'static [u64]) -> Harness {
-        let dir = tempfile_dir(name);
+        let tmp = tempfile_dir(name);
+        let dir = tmp.path().to_path_buf();
         let open = || watch::channel(true);
         let ((logged, logged_rx), (bound, bound_rx), (guest, guest_rx), (preview, preview_rx), (hook, hook_rx)) = (open(), open(), open(), open(), open());
         let (linked, linked_rx) = watch::channel(test_linked());
@@ -1634,7 +1619,7 @@ mod tests {
         let spec = Spec { name: "caddy", program, package, args: Vec::new(), cwd: dir.clone(), log: dir.join("logs/connect-caddy.log"),
             pid_file: pid_file(&dir, "caddy"), waits };
         let (stop, stop_rx) = watch::channel(false);
-        Harness { dir, spec, live: Shared::default(), gate: Gate { logged: logged_rx, bound: bound_rx, sites }, stop, stop_rx, linked,
+        Harness { _tmp: tmp, dir, spec, live: Shared::default(), gate: Gate { logged: logged_rx, bound: bound_rx, sites }, stop, stop_rx, linked,
             _open: [logged, bound, guest, preview, hook] }
     }
 
@@ -1648,9 +1633,8 @@ mod tests {
     }
 
     fn package_at(url: String, data: &[u8]) -> Package {
-        let hash = ring::digest::digest(&ring::digest::SHA256, data);
-        let hex = hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
-        Package { version: "teste", url, member: PROGRAM.to_owned(), file: PROGRAM.to_owned(), digest: binaries::Digest::Sha256(hex) }
+        let digest = binaries::Digest::Sha256(hangar_core::ids::sha256_hex(data));
+        Package { version: "teste", url, member: PROGRAM.to_owned(), file: PROGRAM.to_owned(), digest }
     }
 
     /// Serve `body` a cada pedido e conta os pedidos; `None` aceita e nunca responde.
@@ -1721,9 +1705,7 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_secs(20), run).await.expect("o Caddy que sumiu não voltou nem abriu");
         assert!(matches!(ended, Ended::Exited(Some(7))), "o Caddy baixado não abriu: {:?}", lock(&h.live).program_error);
         assert_eq!(*hits.borrow(), 1, "baixado uma vez");
-        assert!(dir.join("bin/teste").join(PROGRAM).is_file());
-        let _ = std::fs::remove_dir_all(dir);
-    }
+        assert!(dir.join("bin/teste").join(PROGRAM).is_file());    }
 
     #[tokio::test]
     async fn stopping_while_the_missing_caddy_downloads_does_not_wait_for_the_download() {
@@ -1736,9 +1718,7 @@ mod tests {
         until_requested(&mut hits).await;
         stop.send_replace(true);
         let ended = tokio::time::timeout(Duration::from_secs(10), run).await.expect("a parada esperou o download").unwrap();
-        assert!(matches!(ended, Ended::Stopped));
-        let _ = std::fs::remove_dir_all(dir);
-    }
+        assert!(matches!(ended, Ended::Stopped));    }
 
     #[tokio::test]
     async fn a_new_site_wakes_the_caddy_waiting_after_a_fall() {
@@ -1748,7 +1728,7 @@ mod tests {
         #[cfg(unix)]
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         h.spec.program = program;
-        let (live, linked, stop, dir) = (h.live.clone(), h.linked, h.stop, h.dir.clone());
+        let (live, linked, stop) = (h.live.clone(), h.linked, h.stop);
         let (spec, gate, stop_rx) = (h.spec, h.gate, h.stop_rx);
         // A supervisão roda nesta thread (runtime de uma thread só): os avisos dela chegam aqui.
         let (fell, mut falls) = mpsc::unbounded_channel();
@@ -1761,13 +1741,12 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(20), falls.recv()).await.expect("o site novo esperou o fim da espera de 300 s").unwrap();
         assert_eq!(lock(&live).caddy.restarts, 2);
         stop.send_replace(true);
-        tokio::time::timeout(Duration::from_secs(10), task).await.expect("a supervisão não parou").unwrap();
-        let _ = std::fs::remove_dir_all(dir);
-    }
+        tokio::time::timeout(Duration::from_secs(10), task).await.expect("a supervisão não parou").unwrap();    }
 
     #[tokio::test(start_paused = true)]
     async fn through_a_proxy_the_certificate_on_disk_is_enough() {
-        let dir = tempfile_dir("pelo-proxy");
+        let tmp = tempfile_dir("pelo-proxy");
+        let dir = tmp.path().to_path_buf();
         certificate(&dir);
         let live = Shared::default();
         { let mut live = lock(&live); live.tunnel = true; live.caddy.running = true; }
@@ -1776,13 +1755,12 @@ mod tests {
         let (check, mut calls) = reach(Err("HTTP 502".to_owned()));
         tokio::spawn(progress(live, stages.clone(), HOST.to_owned(), dir.clone(), Some(check), true)).await.unwrap();
         assert_eq!(until_step(&mut seen, ConnectStep::Ready).await, ConnectStage::at(ConnectStep::Ready));
-        assert!(calls.try_recv().is_err(), "a conferência de fora sai sem o proxy e nunca chegaria");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert!(calls.try_recv().is_err(), "a conferência de fora sai sem o proxy e nunca chegaria");    }
 
     /// Supervisor com a ligação gravada, o Caddy de `package` (ou o local, que não existe) e o túnel que nunca chega ao `frps`.
-    fn linked_supervisor(name: &str, package: Option<Package>, service_url: &str) -> (Arc<Supervisor>, Linked, PathBuf) {
-        let dir = tempfile_dir(name);
+    fn linked_supervisor(name: &str, package: Option<Package>, service_url: &str) -> (Arc<Supervisor>, Linked, tempfile::TempDir) {
+        let tmp = tempfile_dir(name);
+        let dir = tmp.path().to_path_buf();
         let mut supervisor = Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765)
             .with_programs(dir.join("sem-caddy"), Dialer::custom(std::future::pending));
         if let Some(package) = package {
@@ -1790,11 +1768,11 @@ mod tests {
         }
         let linked = Linked { service_url: service_url.to_owned(), ..test_linked() };
         state::write(&dir, &linked).unwrap();
-        (Arc::new(supervisor), linked, dir)
+        (Arc::new(supervisor), linked, tmp)
     }
 
     /// A ligação segura a trava de ligar, como na rota, com o download do Caddy que nunca termina.
-    async fn linking_while_the_download_hangs(name: &str) -> (Arc<Supervisor>, JoinHandle<Result<(), ConnectError>>, PathBuf) {
+    async fn linking_while_the_download_hangs(name: &str) -> (Arc<Supervisor>, JoinHandle<Result<(), ConnectError>>, tempfile::TempDir) {
         let (url, mut hits) = serve(None).await;
         let (supervisor, _, dir) = linked_supervisor(name, Some(package_at(url, b"nunca chega")), "http://127.0.0.1:9");
         let linking = supervisor.begin_retry().await.unwrap();
@@ -1809,36 +1787,30 @@ mod tests {
 
     #[tokio::test]
     async fn stop_during_the_first_caddy_download_does_not_wait_for_it() {
-        let (supervisor, finishing, dir) = linking_while_the_download_hangs("parar-no-download").await;
+        let (supervisor, finishing, _dir) = linking_while_the_download_hangs("parar-no-download").await;
         tokio::time::timeout(Duration::from_secs(10), supervisor.stop()).await.expect("a parada esperou o download");
         let ended = finishing.await.unwrap().expect_err("a subida parada não sobe");
         assert_eq!(ended.code, "connect_start_cancelled");
         let status = supervisor.status();
-        assert!(!status.running && status.stage.is_none() && status.error.is_none(), "parada pedida não é falha: {status:?}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert!(!status.running && status.stage.is_none() && status.error.is_none(), "parada pedida não é falha: {status:?}");    }
 
     #[tokio::test]
     async fn forget_during_the_first_caddy_download_does_not_wait_for_it() {
         let (supervisor, finishing, dir) = linking_while_the_download_hangs("desligar-no-download").await;
         tokio::time::timeout(Duration::from_secs(10), supervisor.forget()).await.expect("o desligar esperou o download").unwrap();
         assert_eq!(finishing.await.unwrap().expect_err("a subida desfeita não sobe").code, "connect_start_cancelled");
-        assert!(!dir.join("connect.json").exists() && !supervisor.status().running);
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert!(!dir.path().join("connect.json").exists() && !supervisor.status().running);    }
 
     #[tokio::test(start_paused = true)]
     async fn retry_keeps_its_step_while_the_old_steps_task_would_still_tick() {
-        let (supervisor, linked, dir) = linked_supervisor("passos-velhos", None, "http://127.0.0.1:9");
+        let (supervisor, linked, _dir) = linked_supervisor("passos-velhos", None, "http://127.0.0.1:9");
         supervisor.start(&linked).await.unwrap();
         let linking = supervisor.begin_retry().await.unwrap();
         tokio::time::sleep(TICK * 4).await;
         assert_eq!(supervisor.status().stage, Some(ConnectStage::at(ConnectStep::DownloadingCaddy)),
             "a tarefa de passos da subida anterior regravou o passo dela");
         drop(linking);
-        supervisor.stop().await;
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        supervisor.stop().await;    }
 
     #[tokio::test]
     async fn a_failed_download_shows_failed_without_waiting_for_the_account_read() {
@@ -1846,7 +1818,7 @@ mod tests {
         // A conta aceita e nunca responde: a primeira leitura fica presa até o prazo dela.
         let (account_url, _) = serve(None).await;
         let service = account_url.trim_end_matches("/pacote").to_owned();
-        let (supervisor, linked, dir) = linked_supervisor("download-falha-cedo", Some(package_at(package_url, b"outro conteudo")), &service);
+        let (supervisor, linked, _dir) = linked_supervisor("download-falha-cedo", Some(package_at(package_url, b"outro conteudo")), &service);
         let mut stages = supervisor.stages();
         let starting = tokio::spawn({
             let (supervisor, linked) = (supervisor.clone(), linked.clone());
@@ -1856,13 +1828,12 @@ mod tests {
             .await.expect("o download que falhou não virou falha").unwrap().clone().unwrap();
         assert_eq!(failed.code.as_deref(), Some("connect_binary_hash"));
         assert!(!starting.is_finished(), "a falha esperou a leitura da conta");
-        starting.abort();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        starting.abort();    }
 
     #[test]
     fn a_caddy_that_keeps_falling_says_so_in_the_status() {
-        let dir = tempfile_dir("caiu-tres");
+        let tmp = tempfile_dir("caiu-tres");
+        let dir = tmp.path().to_path_buf();
         let supervisor = Supervisor::new(dir.clone(), dir.join("logs"), Arc::new(Store::new(dir.clone(), None)), 8765);
         {
             let mut live = lock(&supervisor.live);
@@ -1870,9 +1841,7 @@ mod tests {
             live.caddy.last_exit = Some(1);
         }
         let error = supervisor.status().error.unwrap_or_default();
-        assert!(error.starts_with("caddy caiu 3 vezes (saída 1)"), "{error}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert!(error.starts_with("caddy caiu 3 vezes (saída 1)"), "{error}");    }
 
     #[tokio::test(start_paused = true)]
     async fn a_caddyfile_that_cannot_be_written_shows_as_failed_instead_of_starting_the_site() {
@@ -1889,29 +1858,25 @@ mod tests {
         assert_eq!(failed.code.as_deref(), Some("connect_private_failed"));
         steps.abort();
         stop.send_replace(true);
-        task.await.unwrap();
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        task.await.unwrap();    }
 
     #[tokio::test(start_paused = true)]
     async fn a_site_already_saved_as_published_reaches_the_running_caddy() {
         let (supervisor, linked, dir) = linked_supervisor("publicado-sem-aplicar", None, "http://127.0.0.1:9");
         supervisor.start(&linked).await.unwrap();
         // A gravação passou e a troca na supervisão de pé falhou: o disco já diz publicado.
-        state::write(&dir, &Linked { preview_published: true, ..linked.clone() }).unwrap();
+        state::write(dir.path(), &Linked { preview_published: true, ..linked.clone() }).unwrap();
         supervisor.preview_port_opened();
         let closed = ConnectError::new(StatusCode::CONFLICT, "connect_preview_port_closed", "porta fechada");
         let (_, first) = supervisor.publish(&supervisor.preview_port, closed, |linked| &mut linked.preview_published).await.unwrap();
         assert!(!first, "já estava gravado como publicado");
         let served = supervisor.run.lock().await.as_ref().expect("a supervisão parou").linked.borrow().preview_published;
         assert!(served, "o site gravado não chegou à supervisão de pé");
-        supervisor.stop().await;
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        supervisor.stop().await;    }
 
     #[tokio::test]
     async fn an_interrupted_start_stops_showing_running_and_says_it_failed() {
-        let (supervisor, _, dir) = linked_supervisor("subida-interrompida", None, "http://127.0.0.1:9");
+        let (supervisor, _, _dir) = linked_supervisor("subida-interrompida", None, "http://127.0.0.1:9");
         // A tarefa da subida que entrou em pânico solta a trava ao desenrolar.
         drop(supervisor.begin_retry().await.unwrap());
         assert!(supervisor.status().running);
@@ -1919,15 +1884,11 @@ mod tests {
         let status = supervisor.status();
         assert!(!status.running, "{status:?}");
         assert_eq!(status.stage.as_ref().and_then(|stage| stage.code.as_deref()), Some("connect_start_failed"));
-        assert!(status.error.as_deref().is_some_and(|error| error.contains("pânico")), "{status:?}");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
+        assert!(status.error.as_deref().is_some_and(|error| error.contains("pânico")), "{status:?}");    }
 
-    fn tempfile_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("hangar-connect-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
+    /// Apagada quando sai de escopo, também no teste que falha.
+    fn tempfile_dir(name: &str) -> tempfile::TempDir {
+        tempfile::Builder::new().prefix(&format!("hangar-connect-{name}-")).tempdir().unwrap()
     }
 
     #[tokio::test(start_paused = true)]

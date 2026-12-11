@@ -811,10 +811,10 @@ fn connect_tile(state: &ConnectState) -> Tile {
     // Passo em andamento tem nome; pronto, parado e desconhecido ficam com a frase de antes.
     let linking = step.filter(|step| !matches!(step, ConnectStep::Ready | ConnectStep::Failed)).and_then(super::super::connect::step_label);
     let (tone, value) = match (state.enabled, state.running, linking) {
-        // A mesma regra do aviso `connect_failed`: com os dois filhos de pé o erro é passageiro.
-        (enabled, running, _) if state.error.is_some() && !(enabled && running) => (Tone::Bad, tr_shared("status_connect_failed", &[])),
-        // A ligação que parou num passo é erro mesmo com os dois filhos de pé (certificado, conferência de fora).
-        _ if step == Some(ConnectStep::Failed) => (Tone::Bad, tr_shared("status_connect_failed", &[])),
+        // A mesma regra do aviso `connect_failed`: com os dois filhos de pé o erro é passageiro. A ligação que parou num
+        // passo é erro mesmo assim (certificado, conferência de fora).
+        (enabled, running, _) if (state.error.is_some() && !(enabled && running)) || step == Some(ConnectStep::Failed) =>
+            (Tone::Bad, tr_shared("status_connect_failed", &[])),
         (_, _, Some(step)) => (Tone::Warn, tr_shared("connect_step_now", &[("step", &step)])),
         (true, true, None) => (Tone::Ok, tr("status_on")),
         (true, false, None) => (Tone::Warn, tr("status_connect_stopped")),

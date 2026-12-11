@@ -63,6 +63,27 @@ pub struct Linked {
 }
 
 impl Linked {
+    /// Ligação válida para os testes; cada um troca só o que importa a ele.
+    #[cfg(test)]
+    pub(crate) fn sample() -> Self {
+        Self {
+            service_url: "https://connect.hangar.dev.br".into(),
+            account: "acme".into(),
+            machine_id: "pc-a".into(),
+            machine_key: "chave-da-maquina-0123".into(),
+            host: "pc-a.acme.hangar.dev.br".into(),
+            guest_host: "pc-a--guest.acme.hangar.dev.br".into(),
+            preview_host: "pc-a--preview.acme.hangar.dev.br".into(),
+            hook_host: None,
+            frps_addr: "connect.hangar.dev.br:443".into(),
+            frps_token: "token-do-frps-0123456".into(),
+            service_public_key: base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
+            guest_published: false,
+            preview_published: false,
+            hook_published: false,
+        }
+    }
+
     pub(super) fn invalid() -> ConnectError {
         ConnectError::new(StatusCode::BAD_GATEWAY, "connect_service_invalid", "o serviço do Connect devolveu uma ligação inválida")
     }
@@ -240,12 +261,8 @@ fn service_failed(error: hangar_connect_client::Error) -> ConnectError {
 }
 
 /// Entra na conta (ou a cria, com `create_account`) e registra a máquina. O serviço troca a chave a cada registro: quem chama precisa gravar o resultado.
-pub async fn register(request: &LinkRequest) -> Result<Linked, ConnectError> {
-    register_with(request, || {}).await
-}
-
 /// `signed_in`: a conta aceitou e falta registrar a máquina.
-pub async fn register_with(request: &LinkRequest, signed_in: impl FnOnce()) -> Result<Linked, ConnectError> {
+pub async fn register(request: &LinkRequest, signed_in: impl FnOnce()) -> Result<Linked, ConnectError> {
     let base = service_base(&request.service_url)?;
     if !valid_label(&request.account) || !valid_label(&request.machine_name) {
         return Err(ConnectError::new(StatusCode::BAD_REQUEST, "connect_name_invalid", "nome de conta ou de máquina inválido"));

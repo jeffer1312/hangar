@@ -11,6 +11,8 @@ use super::ConnectError;
 const CADDY_VERSION: &str = "2.11.6";
 const MAX_DOWNLOAD: usize = 200 << 20;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Avanço do download que vale um aviso novo: cada pedaço viraria um passo novo na tela.
+const PROGRESS_STEP: u64 = 1 << 20;
 
 #[derive(Clone)]
 pub enum Digest {
@@ -69,10 +71,16 @@ pub fn package(system: &str, arch: &str) -> Result<Package, ConnectError> {
     })
 }
 
+/// Sistema e arquitetura desta máquina nos nomes do Go (`runtime.GOOS`, `runtime.GOARCH`).
+pub(crate) fn go_platform() -> (&'static str, &'static str) {
+    let system = match std::env::consts::OS { "macos" => "darwin", other => other };
+    let arch = match std::env::consts::ARCH { "x86_64" => "amd64", "aarch64" => "arm64", "x86" => "386", other => other };
+    (system, arch)
+}
+
 /// O pacote do Caddy desta máquina.
 pub fn local() -> Result<Package, ConnectError> {
-    let system = match std::env::consts::OS { "macos" => "darwin", other => other };
-    let arch = match std::env::consts::ARCH { "x86_64" => "amd64", "aarch64" => "arm64", other => other };
+    let (system, arch) = go_platform();
     package(system, arch)
 }
 
@@ -82,13 +90,23 @@ async fn download(url: &str, progress: &mut (impl FnMut(u64, Option<u64>) + Send
     let mut response = client.get(url).send().await.and_then(reqwest::Response::error_for_status)
         .map_err(|error| failed(error.to_string()))?;
     let total = response.content_length();
-    let mut data = Vec::new();
+    let mut data = Vec::with_capacity(total.and_then(|total| usize::try_from(total).ok()).unwrap_or(0).min(MAX_DOWNLOAD));
     progress(0, total);
+    let mut reported = 0;
     while let Some(chunk) = response.chunk().await.map_err(|error| failed(error.to_string()))? {
         if data.len() + chunk.len() > MAX_DOWNLOAD {
             return Err(failed("maior que o esperado".to_owned()));
         }
         data.extend_from_slice(&chunk);
+        let done = data.len() as u64;
+        // O primeiro pedaço sempre: a tela sai do zero.
+        let step = done - reported;
+        if reported == 0 || step >= PROGRESS_STEP || total.is_some_and(|total| step.saturating_mul(100) >= total) {
+            progress(done, total);
+            reported = done;
+        }
+    }
+    if reported != data.len() as u64 {
         progress(data.len() as u64, total);
     }
     Ok(data)
@@ -144,7 +162,8 @@ pub async fn fetch(package: &Package, dir: &Path) -> Result<PathBuf, ConnectErro
     fetch_with(package, dir, |_, _| {}).await
 }
 
-/// `progress(baixados, total)` a cada pedaço; o total vem do `Content-Length`, quando o servidor manda.
+/// `progress(baixados, total)` no começo, no primeiro pedaço, a cada 1 MiB ou 1% e no fim; o total vem do
+/// `Content-Length`, quando o servidor manda.
 pub async fn fetch_with(package: &Package, dir: &Path, mut progress: impl FnMut(u64, Option<u64>) + Send) -> Result<PathBuf, ConnectError> {
     let dest = dir.join("bin").join(package.version).join(&package.file);
     if dest.exists() {

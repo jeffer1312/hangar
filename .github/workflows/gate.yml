@@ -250,8 +250,8 @@ jobs:
         env:
           PACOTES: ${{ needs.areas.outputs.rust_packages }}
         run: python3 -I scripts/rust-pr-tests.py rest $PACOTES
-      # O túnel do Connect contra o frps de verdade: mesmo pacote e mesmo SHA-256 que
-      # crates/hangar-connect/src/binaries.rs confere para linux/amd64.
+      # O túnel do Connect contra o frps de verdade: o pacote oficial do frps 0.71.0 para
+      # linux/amd64, conferido pelo SHA-256 abaixo (o Connect não baixa mais o frpc).
       - name: Túnel do Connect contra o frps 0.71.0
         if: ${{ !cancelled() && contains(format(' {0} ', needs.areas.outputs.rust_packages), ' hangar-connect ') }}
         working-directory: crates

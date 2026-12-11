@@ -1,7 +1,7 @@
 //! Sessão de controle com o `frps`: login, batimento e proxies, refeita a cada queda como no `frpc`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use ring::rand::{SecureRandom, SystemRandom};
 use tokio::io::{AsyncWrite, AsyncWriteExt, ReadHalf, WriteHalf};
@@ -124,12 +124,14 @@ async fn login(
         Err(_) => return Err(Ended::down("o servidor do túnel não abriu o canal de controle a tempo")),
     };
     let (read, mut write) = tokio::io::split(stream);
-    let timestamp = unix_now();
+    let timestamp = hangar_core::clock::wall_now() as i64;
+    // Nomes do Go, que o `frps` e o plugin esperam.
+    let (go_os, go_arch) = crate::binaries::go_platform();
     let login = Login {
         version: FRP_VERSION.to_owned(),
         hostname: config.hostname.clone(),
-        os: go_os().to_owned(),
-        arch: go_arch().to_owned(),
+        os: go_os.to_owned(),
+        arch: go_arch.to_owned(),
         privilege_key: crypto::privilege_key(&config.token, timestamp),
         timestamp,
         run_id: run_id.clone(),
@@ -353,7 +355,7 @@ async fn stopped(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stop| *stop).await;
 }
 
-async fn wait_until(due: Option<Instant>) {
+pub(super) async fn wait_until(due: Option<Instant>) {
     match due {
         Some(at) => sleep_until(at).await,
         None => std::future::pending().await,
@@ -364,33 +366,12 @@ fn hosts(sites: &[Site]) -> BTreeSet<String> {
     sites.iter().map(|site| site.host.clone()).collect()
 }
 
-fn unix_now() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
 /// ±10% para as máquinas que caíram juntas não voltarem todas no mesmo instante.
 fn jitter(delay: Duration) -> Duration {
     let mut bytes = [0u8; 2];
     let _ = SystemRandom::new().fill(&mut bytes);
     let unit = f64::from(u16::from_le_bytes(bytes)) / f64::from(u16::MAX);
     delay.mul_f64(0.9 + 0.2 * unit)
-}
-
-/// Nomes do Go (`runtime.GOOS`), que o `frps` e o plugin esperam.
-fn go_os() -> &'static str {
-    match std::env::consts::OS {
-        "macos" => "darwin",
-        other => other,
-    }
-}
-
-fn go_arch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        "x86" => "386",
-        other => other,
-    }
 }
 
 #[cfg(test)]

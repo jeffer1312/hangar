@@ -166,6 +166,11 @@ struct Known {
     reroute_on_store: bool,
 }
 
+impl Known {
+    /// A próxima conexão decide a rota de novo, sem o que o salvo respondeu antes.
+    fn reset_route(&mut self) { (self.route, self.saved_answered, self.saved_tried) = (None, false, false); }
+}
+
 /// Quem leva a credencial a uma URL da máquina.
 pub(super) enum Credential {
     Owner,
@@ -220,7 +225,7 @@ fn active(connect: ConnectRoute, client: Client) -> ConnectState {
 /// Troca o estado do Connect. A rota que passava pelo endereço antigo é decidida de novo.
 fn set_connect(known: &mut Known, connect: ConnectState) {
     let stale = matches!((&known.connect, &known.route), (ConnectState::Active(_, _, old), Some((route, _))) if *old == route.origin());
-    if stale { (known.route, known.saved_answered, known.saved_tried) = (None, false, false); }
+    if stale { known.reset_route(); }
     if let ConnectState::Active(_, _, origin) = &connect && !known.connect_origins.contains(origin) { known.connect_origins.push(origin.clone()); }
     known.connect = connect;
 }
@@ -266,7 +271,7 @@ pub(super) fn owner_entry(identity: &str) -> bool { with(|t| t.get(identity).is_
 
 /// Conexão caiu: a rede pode ter mudado, a próxima conexão decide de novo.
 pub fn forget(api: &Api) {
-    with(|t| if let Some(known) = t.get_mut(api.base.as_str()) { (known.route, known.saved_answered, known.saved_tried) = (None, false, false); });
+    with(|t| if let Some(known) = t.get_mut(api.base.as_str()) { known.reset_route(); });
 }
 
 /// O dono trocou o endereço ou o token da máquina: a recusa do Connect deixa de valer e a credencial pode ser pedida
@@ -358,7 +363,7 @@ pub fn reroute(address: &str) {
     let moved = with(|t| t.get_mut(&identity)
         .filter(|k| k.route.as_ref().is_none_or(|(route, _)| k.lan.as_ref().and_then(lan_url).as_ref() != Some(route)))
         .map(|k| {
-            (k.route, k.saved_answered, k.saved_tried) = (None, false, false);
+            k.reset_route();
             k.rerouted.send_modify(|n| *n = n.wrapping_add(1));
         })
         .is_some());
@@ -498,17 +503,14 @@ async fn decide_by(api: &Api, saved: Option<Lan>, connect: Option<ConnectRoute>,
 
 /// A vez do endereço salvo quando o Connect vai à frente: abre na primeira prova do Connect que falha ou depois da
 /// vantagem dele; fechada antes disso (Connect provado, decisão tomada), o salvo não é tentado.
-struct SavedTurn { head_start: Duration, open: Mutex<Option<bool>>, settled: tokio::sync::Notify }
+struct SavedTurn { head_start: Duration, state: tokio::sync::watch::Sender<Option<bool>> }
 
 impl SavedTurn {
-    fn new(head_start: Duration) -> Self { Self { head_start, open: Mutex::new(None), settled: tokio::sync::Notify::new() } }
+    fn new(head_start: Duration) -> Self { Self { head_start, state: tokio::sync::watch::Sender::new(None) } }
 
+    /// Só a primeira decisão vale; as seguintes não mudam nada.
     fn settle(&self, open: bool) {
-        let mut state = self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.is_none() {
-            *state = Some(open);
-            self.settled.notify_one();
-        }
+        self.state.send_if_modified(|state| state.is_none() && { *state = Some(open); true });
     }
 
     fn open(&self) { self.settle(true) }
@@ -516,11 +518,12 @@ impl SavedTurn {
     fn close(&self) { self.settle(false) }
 
     async fn wait(&self) -> bool {
+        let mut settled = self.state.subscribe();
         tokio::select! {
-            _ = self.settled.notified() => {}
+            _ = settled.wait_for(Option::is_some) => {}
             _ = tokio::time::sleep(self.head_start) => self.open(),
         }
-        *self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == Some(true)
+        *self.state.borrow() == Some(true)
     }
 }
 
@@ -535,7 +538,7 @@ impl Drop for CloseTurn {
 fn private_network(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_private() || ip.is_link_local(),
-        Some(url::Host::Ipv6(ip)) => ip.segments()[0] & 0xfe00 == 0xfc00 || ip.segments()[0] & 0xffc0 == 0xfe80,
+        Some(url::Host::Ipv6(ip)) => ip.is_unique_local() || ip.is_unicast_link_local(),
         _ => false,
     }
 }

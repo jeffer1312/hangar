@@ -155,14 +155,14 @@ fn kill_pid(pid: u32) {
 }
 
 #[derive(Default)]
-struct Service {
+pub(crate) struct Service {
     refuse_login: bool,
     name_taken: bool,
     /// Resposta do registro da máquina; `None` é sucesso.
     machine_refusal: Option<StatusCode>,
     sessions: Mutex<Vec<Value>>,
     accounts: Mutex<Vec<Value>>,
-    machines: Mutex<Vec<(String, Value)>>,
+    pub(crate) machines: Mutex<Vec<(String, Value)>>,
 }
 
 async fn signup(State(service): State<Arc<Service>>, body: Bytes) -> (StatusCode, String) {
@@ -193,7 +193,7 @@ async fn register(State(service): State<Arc<Service>>, headers: HeaderMap, body:
         "frps_token": machine.frps_token, "service_public_key": machine.service_public_key}).to_string())
 }
 
-async fn spawn_service(refuse_login: bool) -> (Arc<Service>, SocketAddr) {
+pub(crate) async fn spawn_service(refuse_login: bool) -> (Arc<Service>, SocketAddr) {
     spawn_service_with(Service { refuse_login, ..Service::default() }).await
 }
 
@@ -281,7 +281,7 @@ async fn serve_bytes(bytes: Vec<u8>) -> (String, Arc<AtomicUsize>) {
     (format!("http://{addr}/package"), hits)
 }
 
-fn tar_gz(member: &str, content: &[u8]) -> Vec<u8> {
+pub(crate) fn tar_gz(member: &str, content: &[u8]) -> Vec<u8> {
     let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
     let mut entry = tar::Header::new_gnu();
     entry.set_size(content.len() as u64);
@@ -297,7 +297,7 @@ fn zip_of(member: &str, content: &[u8]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
-fn package(url: String, data: &[u8], member: &str) -> Package {
+pub(crate) fn package(url: String, data: &[u8], member: &str) -> Package {
     Package { version: "teste", url, member: member.to_owned(), file: "caddy".to_owned(), digest: sha256(data) }
 }
 
@@ -489,10 +489,11 @@ async fn unreadable_state_reaches_status_and_a_new_link_keeps_the_old_file() {
     assert!(supervisor.read_linked().await.is_err());
 
     // Registro recusado não tira o arquivo do lugar: pode ser um bom que falhou por um instante.
-    assert!(supervisor.link(request(refusing)).await.is_err());
+    assert!(supervisor.begin_link(request(refusing)).await.is_err());
     assert_eq!(std::fs::read_to_string(dir.join("connect.json")).unwrap(), "{quebrado");
 
-    supervisor.link(request(accepting)).await.unwrap();
+    let linking = supervisor.begin_link(request(accepting)).await.unwrap();
+    supervisor.finish_link(linking).await.unwrap();
     assert_eq!(std::fs::read_to_string(dir.join("connect.json.bad")).unwrap(), "{quebrado");
     assert!(state::read(dir).unwrap().is_some());
     assert_eq!(supervisor.status().error, None);

@@ -4,7 +4,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use axum::Router;
 use axum::body::to_bytes;
@@ -29,7 +29,8 @@ use hangar_api::status::ConnectStep;
 use crate::machine_peers::store::valid_id;
 use crate::routes::{AppState, cors, on_connect_port, owner_gate};
 use crate::session_write::json_response;
-use crate::share_reach::{Failure, Probe, check_answer_until};
+use crate::share::owner_routes::Reach;
+use crate::share_reach::{Failure, check_answer_until};
 use crate::voice::routes::preflight;
 
 const BODY_LIMIT: usize = 16 * 1024;
@@ -264,12 +265,13 @@ fn finished(st: &AppState, headers: &HeaderMap, outcome: Result<Result<(), Conne
 
 /// O porteiro recusa quem chega sem credencial: o 401 de fora prova que a internet chega a este servidor pelo Connect.
 pub fn outside_check() -> ReachCheck {
-    const EVERY: Duration = Duration::from_secs(5);
-    let probe = Arc::new(Probe::production());
+    // Sonda e intervalo da rota de alcance; o prazo vem de quem chama.
+    let Reach { probe, every, .. } = Reach::production();
+    let probe = Arc::new(probe);
     Arc::new(move |host, deadline| {
         let probe = probe.clone();
         Box::pin(async move {
-            check_answer_until(&probe, &host, 401, EVERY, deadline).await
+            check_answer_until(&probe, &host, 401, every, deadline).await
                 .map_err(|(Failure::Dns { detail } | Failure::Funnel { detail })| detail)
         })
     })

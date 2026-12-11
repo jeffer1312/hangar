@@ -368,7 +368,7 @@ async fn visit(pki: &Pki, vhost_https: u16) -> (SocketAddr, String) {
 
 /// Tudo de um caso: plugin, `frps`, frente TLS, site local e o túnel apontando para eles.
 struct Rig {
-    _dir: TempDir,
+    _dir: tempfile::TempDir,
     pki: Pki,
     plugin: mpsc::UnboundedReceiver<PluginCall>,
     config: FrpsConfig,
@@ -380,10 +380,10 @@ struct Rig {
 
 impl Rig {
     async fn start(name: &str, reject_login: Option<String>) -> Self {
-        let dir = TempDir::new(name);
+        let dir = tempfile::Builder::new().prefix(&format!("hangar-frps-interop-{name}-")).tempdir().unwrap();
         let pki = Pki::new(&["localhost", HOST]);
         let (plugin_port, plugin, plugin_task) = start_plugin(reject_login).await;
-        let config = write_frps_config(&dir.0, plugin_port);
+        let config = write_frps_config(dir.path(), plugin_port);
         let frps = Frps::start(&config).await;
         let (front_port, front_task) = start_front(&pki, config.bind).await;
         let (site, visits, site_task) = start_site(&pki).await;
@@ -461,24 +461,6 @@ impl Rig {
         for task in &self.tasks {
             task.abort();
         }
-    }
-}
-
-/// Pasta própria do caso, apagada no fim.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("hangar-frps-interop-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

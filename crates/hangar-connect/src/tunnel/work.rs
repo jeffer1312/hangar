@@ -148,9 +148,10 @@ async fn work(request: WorkRequest, sites: watch::Receiver<Vec<Site>>, local: Lo
     join(stream, local).await;
 }
 
-async fn send(stream: &mut MuxStream, msg: &Msg) -> io::Result<()> {
-    stream.write_all(&codec::encode(msg)).await?;
-    stream.flush().await
+/// Sem prazo: quem precisa de um é o canal de controle, que tem o próprio `send`.
+pub(super) async fn send<W: AsyncWrite + Unpin>(writer: &mut W, msg: &Msg) -> io::Result<()> {
+    writer.write_all(&codec::encode(msg)).await?;
+    writer.flush().await
 }
 
 /// FIN antes de soltar: o yamux solto aberto manda RST, e o do Go descarta o que o `frps` ainda não

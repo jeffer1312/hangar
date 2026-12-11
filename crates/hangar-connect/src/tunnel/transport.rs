@@ -148,12 +148,7 @@ impl fmt::Display for TransportError {
 impl std::error::Error for TransportError {}
 
 /// Primeiro proxy do ambiente para chegar a `target`. Nunca impede a subida: o que não dá para usar
-/// vira aviso e conexão direta.
-pub fn proxy_from_env(get: impl Fn(&str) -> Option<String>, target: &str) -> Option<Proxy> {
-    env_proxy(get, target).ok().flatten()
-}
-
-/// Como `proxy_from_env`, com a variável do proxy que ficou de fora no erro: a conexão direta que falhar a cita.
+/// vira aviso e conexão direta, e o erro traz a variável que ficou de fora para a conexão direta que falhar a citar.
 pub fn env_proxy(get: impl Fn(&str) -> Option<String>, target: &str) -> Result<Option<Proxy>, &'static str> {
     if NO_PROXY_VARS.iter().filter_map(|var| get(var)).any(|list| no_proxy_matches(&list, target)) {
         return Ok(None);
@@ -188,51 +183,36 @@ fn no_proxy_matches(list: &str, host: &str) -> bool {
 impl Proxy {
     /// O motivo do erro não traz o valor: a URL pode ter senha.
     fn parse(raw: &str) -> Result<Self, String> {
-        let (kind, rest) = match raw.split_once("://") {
-            None => (ProxyKind::Http, raw),
-            Some((scheme, rest)) => match scheme.to_ascii_lowercase().as_str() {
-                "http" => (ProxyKind::Http, rest),
+        // Sem esquema vale `http://`: o `Url` leria `host:porta` como o esquema `host`.
+        let (kind, url) = match raw.split_once("://") {
+            None => (ProxyKind::Http, format!("http://{raw}")),
+            Some((scheme, _)) => match scheme.to_ascii_lowercase().as_str() {
+                "http" => (ProxyKind::Http, raw.to_owned()),
                 // Nos dois o nome vai ao proxy, que resolve, como no `frpc`.
-                "socks5" | "socks5h" => (ProxyKind::Socks5, rest),
+                "socks5" | "socks5h" => (ProxyKind::Socks5, raw.to_owned()),
                 other => return Err(format!("esquema {other}:// sem suporte")),
             },
         };
-        let authority = rest.split('/').next().unwrap_or(rest);
-        let (auth, host_port) = match authority.rsplit_once('@') {
-            Some((userinfo, host_port)) => {
-                let (user, pass) = userinfo.split_once(':').unwrap_or((userinfo, ""));
-                let decoded = decode(user).zip(decode(pass));
-                (Some(decoded.ok_or("usuário ou senha com codificação inválida")?), host_port)
-            }
-            None => (None, authority),
-        };
+        let invalid = || "endereço do proxy inválido".to_owned();
+        let url = reqwest::Url::parse(&url).map_err(|_| invalid())?;
+        let host = url.host_str().filter(|host| !host.is_empty()).ok_or_else(invalid)?;
+        // O IPv6 sai entre colchetes, que a conexão não aceita.
+        let host = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
         let default_port = match kind {
             ProxyKind::Http => 80,
             ProxyKind::Socks5 => 1080,
         };
-        let (host, port) = split_host_port(host_port, default_port).ok_or("endereço do proxy inválido")?;
-        Ok(Self { kind, host, port, auth })
+        // O `Url` guarda usuário e senha ainda codificados.
+        let auth = match (url.username(), url.password()) {
+            ("", None) => None,
+            (user, pass) => Some(decode(user).zip(decode(pass.unwrap_or_default())).ok_or("usuário ou senha com codificação inválida")?),
+        };
+        Ok(Self { kind, host: host.to_owned(), port: url.port().unwrap_or(default_port), auth })
     }
 }
 
 fn decode(part: &str) -> Option<String> {
     percent_encoding::percent_decode_str(part).decode_utf8().ok().map(Into::into)
-}
-
-fn split_host_port(host_port: &str, default_port: u16) -> Option<(String, u16)> {
-    if let Some(rest) = host_port.strip_prefix('[') {
-        let (host, after) = rest.split_once(']')?;
-        let port = match after {
-            "" => default_port,
-            _ => after.strip_prefix(':')?.parse().ok()?,
-        };
-        return (!host.is_empty()).then(|| (host.to_owned(), port));
-    }
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((host, port)) => (host, port.parse().ok()?),
-        None => (host_port, default_port),
-    };
-    (!host.is_empty() && !host.contains(':')).then(|| (host.to_owned(), port))
 }
 
 /// Pede ao proxy o caminho até `host:port`. Lê só a resposta dele: o que vem depois é do TLS.
@@ -406,24 +386,10 @@ fn tls_config(extra_root: Option<CertificateDer<'static>>) -> Result<Arc<rustls:
     Ok(SYSTEM.get_or_init(|| config).clone())
 }
 
+// `alpn_protocols` fica vazio: com `h2` oferecido quem atende na 443 pode escolher HTTP/2, e o
+// WebSocket só sobe por HTTP/1.1.
 fn build_tls(extra_root: Option<CertificateDer<'static>>) -> Result<rustls::ClientConfig, TransportError> {
-    let tls_error = |e: rustls::Error| TransportError::Tls(io::Error::other(e));
-    let provider = rustls::crypto::CryptoProvider::get_default()
-        .cloned()
-        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
-    let verifier = match extra_root {
-        Some(root) => rustls_platform_verifier::Verifier::new_with_extra_roots([root], provider.clone()),
-        None => rustls_platform_verifier::Verifier::new(provider.clone()),
-    }
-    .map_err(tls_error)?;
-    // `alpn_protocols` fica vazio: com `h2` oferecido quem atende na 443 pode escolher HTTP/2, e o
-    // WebSocket só sobe por HTTP/1.1.
-    Ok(rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(rustls::ALL_VERSIONS)
-        .map_err(tls_error)?
-        .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth())
+    hangar_core::net::platform_tls(extra_root).map_err(|e| TransportError::Tls(io::Error::other(e)))
 }
 
 async fn ws_handshake<S>(io: S, host: &str) -> Result<WebSocketStream<S>, TransportError>
@@ -500,10 +466,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WsIo<S> {
     }
 }
 
-enum Request {
-    Open(oneshot::Sender<yamux::Result<yamux::Stream>>),
-    Close,
-}
+/// Pedido de stream novo à tarefa da sessão.
+type OpenRequest = oneshot::Sender<yamux::Result<yamux::Stream>>;
 
 fn mux_closed() -> TransportError {
     TransportError::Mux(yamux::ConnectionError::Closed)
@@ -512,7 +476,7 @@ fn mux_closed() -> TransportError {
 /// Abre streams na sessão; clonável para as conexões de trabalho.
 #[derive(Clone)]
 pub struct Opener {
-    requests: mpsc::UnboundedSender<Request>,
+    requests: mpsc::UnboundedSender<OpenRequest>,
     slots: Arc<Semaphore>,
 }
 
@@ -521,7 +485,7 @@ impl Opener {
     pub async fn open(&self) -> Result<MuxStream, TransportError> {
         let slot = self.slots.clone().try_acquire_owned().map_err(|_| TransportError::TooManyStreams)?;
         let (reply, opened) = oneshot::channel();
-        self.requests.send(Request::Open(reply)).map_err(|_| mux_closed())?;
+        self.requests.send(reply).map_err(|_| mux_closed())?;
         let stream = opened.await.map_err(|_| mux_closed())?.map_err(TransportError::Mux)?;
         Ok(MuxStream { io: stream.compat(), _slot: Some(slot) })
     }
@@ -587,12 +551,6 @@ impl Mux {
             Err(_) => "a sessão do túnel foi encerrada".to_owned(),
         }
     }
-
-    /// Avisa o servidor (GoAway) e fecha a sessão; quem espera em `closed` acorda.
-    pub async fn close(&self) {
-        let _ = self.opener.requests.send(Request::Close);
-        self.closed().await;
-    }
 }
 
 impl Drop for Mux {
@@ -604,20 +562,20 @@ impl Drop for Mux {
 /// A `Connection` da libp2p não é compartilhável: só esta tarefa a toca, e os pedidos chegam por canal.
 async fn drive<T>(
     mut connection: yamux::Connection<Compat<T>>,
-    mut requests: mpsc::UnboundedReceiver<Request>,
+    mut requests: mpsc::UnboundedReceiver<OpenRequest>,
     inbound: Option<mpsc::UnboundedSender<MuxStream>>,
 ) -> String
 where
     T: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut opening = VecDeque::<oneshot::Sender<yamux::Result<yamux::Stream>>>::new();
+    let mut opening = VecDeque::<OpenRequest>::new();
     let mut closing = false;
     std::future::poll_fn(|cx| {
         while !closing {
             match requests.poll_recv(cx) {
-                Poll::Ready(Some(Request::Open(reply))) => opening.push_back(reply),
+                Poll::Ready(Some(reply)) => opening.push_back(reply),
                 // Sem `Mux` nem `Opener` vivos, ninguém mais usa a sessão.
-                Poll::Ready(Some(Request::Close) | None) => closing = true,
+                Poll::Ready(None) => closing = true,
                 Poll::Pending => break,
             }
         }
@@ -912,6 +870,10 @@ mod tests {
         acker.abort();
     }
 
+    fn proxy_from_env(get: impl Fn(&str) -> Option<String>, target: &str) -> Option<Proxy> {
+        env_proxy(get, target).ok().flatten()
+    }
+
     fn proxy_env(name: &str) -> Option<String> {
         (name == "https_proxy").then(|| format!("http://{}@proxy.local:3128/", "ana:s%40nha"))
     }
@@ -987,6 +949,22 @@ mod tests {
         for raw in ["https://proxy.local:3129", "ntlm://proxy.local:3128", "http://proxy.local:porta"] {
             let proxy = proxy_from_env(vars(vec![("HTTPS_PROXY", raw.to_owned())]), "connect.example");
             assert!(proxy.is_none(), "{raw}: {proxy:?}");
+        }
+    }
+
+    #[test]
+    fn proxy_parse_le_host_porta_e_usuario() {
+        let parsed = |raw: &str| Proxy::parse(raw).map(|p| (p.kind, p.host, p.port, p.auth));
+        let auth = Some(("ana".to_owned(), "s@nha".to_owned()));
+        let userinfo = "ana:s%40nha";
+        assert_eq!(parsed("proxy.local"), Ok((ProxyKind::Http, "proxy.local".to_owned(), 80, None)));
+        assert_eq!(parsed(&format!("{userinfo}@proxy.local:3128")), Ok((ProxyKind::Http, "proxy.local".to_owned(), 3128, auth.clone())));
+        assert_eq!(parsed("http://[::1]"), Ok((ProxyKind::Http, "::1".to_owned(), 80, None)));
+        assert_eq!(parsed("socks5://[::1]:1081"), Ok((ProxyKind::Socks5, "::1".to_owned(), 1081, None)));
+        assert_eq!(parsed(&format!("SOCKS5H://{userinfo}@proxy.local")), Ok((ProxyKind::Socks5, "proxy.local".to_owned(), 1080, auth)));
+        let bad_encoding = format!("http://{}@proxy.local", "ana:%ff");
+        for bad in ["http://", "http://:3128", "http://proxy.local:99999", &bad_encoding] {
+            assert!(parsed(bad).is_err(), "{bad}");
         }
     }
 

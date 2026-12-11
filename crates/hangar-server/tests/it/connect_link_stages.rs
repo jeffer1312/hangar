@@ -1,20 +1,18 @@
 //! Passos da ligação ao Connect (`stage`): a resposta sai depois da conta, e o resto vem pelo `GET /api/connect`.
 //! Conta, pacote do Caddy e `frps` são falsos; as rotas são chamadas pelo roteador, sem servidor na frente.
-use crate::connect_supervisor::{frps, supervisor_with};
+use crate::connect_supervisor::{frps, package, spawn_service, supervisor_with, tar_gz};
 use crate::fake::{OWNER, config};
 
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::{Body, Bytes, to_bytes};
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, Request, StatusCode};
-use axum::routing::post;
+use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
+use axum::http::Request;
 use hangar_api::status::{ConnectStage, ConnectStep};
 use hangar_connect::tunnel::Dialer;
-use hangar_server::connect::binaries::{Digest, Package};
 use hangar_server::connect::devices::Store;
 use hangar_server::connect::supervisor::{ReachCheck, Supervisor};
 use hangar_server::routes::AppState;
@@ -27,48 +25,6 @@ const HOST: &str = "pc1.acme.hangar.dev.br";
 const PASSWORD: &str = "senha-da-conta-de-teste";
 /// Teto que só estoura com o código travado.
 const PATIENCE: Duration = Duration::from_secs(20);
-
-/// A conta e o registro do serviço do Connect; guarda cada registro de máquina.
-#[derive(Default)]
-struct Service {
-    registered: Mutex<usize>,
-}
-
-async fn session(_: Bytes) -> (StatusCode, String) {
-    (StatusCode::OK, json!({"token": "sessao-de-teste"}).to_string())
-}
-
-async fn register(State(service): State<Arc<Service>>, _: HeaderMap, _: Bytes) -> (StatusCode, String) {
-    *service.registered.lock().unwrap() += 1;
-    let machine = crate::connect_supervisor::linked();
-    (StatusCode::OK, json!({"machine_id": machine.machine_id, "machine_key": machine.machine_key, "host": machine.host,
-        "guest_host": machine.guest_host, "preview_host": machine.preview_host, "frps_addr": machine.frps_addr,
-        "frps_token": machine.frps_token, "service_public_key": machine.service_public_key}).to_string())
-}
-
-async fn spawn_service() -> (Arc<Service>, SocketAddr) {
-    let service = Arc::new(Service::default());
-    let app = axum::Router::new().route("/v1/sessions", post(session)).route("/v1/machines", post(register)).with_state(service.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    (service, addr)
-}
-
-fn tar_gz(member: &str, content: &[u8]) -> Vec<u8> {
-    let mut builder = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
-    let mut entry = tar::Header::new_gnu();
-    entry.set_size(content.len() as u64);
-    entry.set_mode(0o755);
-    builder.append_data(&mut entry, member, content).unwrap();
-    builder.into_inner().unwrap().finish().unwrap()
-}
-
-fn package(url: String, data: &[u8]) -> Package {
-    let hash = ring::digest::digest(&ring::digest::SHA256, data);
-    let hex = hash.as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
-    Package { version: "teste", url, member: "caddy".to_owned(), file: "caddy".to_owned(), digest: Digest::Sha256(hex) }
-}
 
 /// Como o servidor do pacote responde.
 enum Serve {
@@ -139,7 +95,7 @@ fn downloading_machine(url: String, data: &[u8]) -> Machine {
     let dir = tempfile::tempdir().unwrap();
     let devices = Arc::new(Store::new(dir.path().to_path_buf(), None));
     let supervisor = Supervisor::new(dir.path().to_path_buf(), dir.path().join("logs"), devices.clone(), 8765)
-        .with_programs(dir.path().join("sem-caddy-local"), unreachable_frps()).with_caddy_package(package(url, data));
+        .with_programs(dir.path().join("sem-caddy-local"), unreachable_frps()).with_caddy_package(package(url, data, "caddy"));
     machine_with(dir, supervisor, devices)
 }
 
@@ -180,7 +136,7 @@ fn certificate(dir: &Path) {
 
 #[tokio::test]
 async fn link_answers_with_the_host_and_the_download_step() {
-    let (_service, address) = spawn_service().await;
+    let (_service, address) = spawn_service(false).await;
     let data = tar_gz("caddy", b"programa");
     let release = Arc::new(Notify::new());
     let url = serve_package(Serve::Halves(data.clone(), release.clone())).await;
@@ -198,7 +154,7 @@ async fn link_answers_with_the_host_and_the_download_step() {
 
 #[tokio::test]
 async fn the_download_shows_its_bytes_and_then_the_tunnel_login() {
-    let (_service, address) = spawn_service().await;
+    let (_service, address) = spawn_service(false).await;
     let data = tar_gz("caddy", b"programa do caddy de teste");
     let release = Arc::new(Notify::new());
     let url = serve_package(Serve::Halves(data.clone(), release.clone())).await;
@@ -222,7 +178,7 @@ async fn the_download_shows_its_bytes_and_then_the_tunnel_login() {
 
 #[tokio::test]
 async fn a_download_that_fails_ends_in_failed_with_its_code() {
-    let (_service, address) = spawn_service().await;
+    let (_service, address) = spawn_service(false).await;
     let data = tar_gz("caddy", b"programa");
     let url = serve_package(Serve::NotFound).await;
     let machine = downloading_machine(url, &data);
@@ -238,7 +194,7 @@ async fn a_download_that_fails_ends_in_failed_with_its_code() {
 
 #[tokio::test]
 async fn no_certificate_in_time_fails_with_the_tunnel_and_the_caddy_still_up() {
-    let (_service, address) = spawn_service().await;
+    let (_service, address) = spawn_service(false).await;
     let dir = tempfile::tempdir().unwrap();
     let devices = Arc::new(Store::new(dir.path().to_path_buf(), None));
     let frps = frps();
@@ -260,7 +216,7 @@ async fn no_certificate_in_time_fails_with_the_tunnel_and_the_caddy_still_up() {
 
 #[tokio::test]
 async fn retry_starts_again_from_the_download_and_keeps_the_saved_link() {
-    let (service, address) = spawn_service().await;
+    let (service, address) = spawn_service(false).await;
     let dir = tempfile::tempdir().unwrap();
     let devices = Arc::new(Store::new(dir.path().to_path_buf(), None));
     let frps = frps();
@@ -284,6 +240,6 @@ async fn retry_starts_again_from_the_download_and_keeps_the_saved_link() {
     assert_eq!(std::fs::read(dir.join("connect.json")).unwrap(), saved, "a ligação gravada ficou como estava");
     assert!(dir.join("caddy/certificates/acme-v02.api.letsencrypt.org-directory").join(HOST).join(format!("{HOST}.crt")).is_file(),
         "o certificado ficou: pedir outro gastaria o limite semanal");
-    assert_eq!(*service.registered.lock().unwrap(), 1, "tentar de novo não registra a máquina outra vez");
+    assert_eq!(service.machines.lock().unwrap().len(), 1, "tentar de novo não registra a máquina outra vez");
     machine.supervisor.stop().await;
 }

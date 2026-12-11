@@ -148,28 +148,7 @@ pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectEr
 
 #[cfg(test)]
 mod tests {
-    use base64::Engine;
-
     use super::*;
-
-    fn linked() -> Linked {
-        Linked {
-            service_url: "https://connect.hangar.dev.br".into(),
-            account: "acme".into(),
-            machine_id: "pc-a".into(),
-            machine_key: "chave-da-maquina-0123".into(),
-            host: "pc-a.acme.hangar.dev.br".into(),
-            guest_host: "pc-a--guest.acme.hangar.dev.br".into(),
-            preview_host: "pc-a--preview.acme.hangar.dev.br".into(),
-            hook_host: None,
-            frps_addr: "connect.hangar.dev.br:443".into(),
-            frps_token: "token-do-frps-0123456".into(),
-            service_public_key: base64::engine::general_purpose::STANDARD.encode([7u8; 32]),
-            guest_published: false,
-            preview_published: false,
-            hook_published: false,
-        }
-    }
 
     fn env(vars: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {
         move |name| vars.iter().find(|(var, _)| *var == name).map(|(_, value)| value.clone())
@@ -178,9 +157,9 @@ mod tests {
     /// A 18443 só existe no loopback: o HTTP/3 anunciado mandava o iPhone a uma porta UDP que ninguém atende.
     #[test]
     fn caddy_never_offers_http3_and_clears_the_old_offer() {
-        let caddyfile = render_caddyfile(&linked(), Path::new("/tmp/connect")).unwrap();
+        let caddyfile = render_caddyfile(&Linked::sample(), Path::new("/tmp/connect")).unwrap();
         assert!(caddyfile.contains("\t\tprotocols h1 h2\n"), "{caddyfile}");
-        for site in [caddyfile.as_str(), &render_guest_site(&linked()), &render_preview_site(&linked())] {
+        for site in [caddyfile.as_str(), &render_guest_site(&Linked::sample()), &render_preview_site(&Linked::sample())] {
             assert!(site.contains("\theader Alt-Svc clear\n"), "{site}");
         }
     }
@@ -188,7 +167,7 @@ mod tests {
     /// Proxy sem suporte no túnel não impede a subida: o `frpc` nem lia `HTTPS_PROXY`.
     #[test]
     fn proxy_https_no_ambiente_sobe_direto() {
-        let endpoint = frps_with(&linked(), env(vec![("HTTPS_PROXY", "https://proxy.local:3129".into())]))
+        let endpoint = frps_with(&Linked::sample(), env(vec![("HTTPS_PROXY", "https://proxy.local:3129".into())]))
             .expect("proxy sem suporte impediu a subida");
         assert_eq!((endpoint.server_addr.as_str(), endpoint.port), ("connect.hangar.dev.br", 443));
         assert!(endpoint.proxy.is_none(), "{:?}", endpoint.proxy);
@@ -198,7 +177,7 @@ mod tests {
     #[test]
     fn no_proxy_cobrindo_o_servidor_vai_direto() {
         let endpoint = frps_with(
-            &linked(),
+            &Linked::sample(),
             env(vec![("HTTPS_PROXY", "http://corp.local:3128".into()), ("NO_PROXY", "localhost, .hangar.dev.br".into())]),
         )
         .unwrap();
@@ -207,7 +186,7 @@ mod tests {
 
     #[test]
     fn proxy_http_do_ambiente_continua_valendo() {
-        let endpoint = frps_with(&linked(), env(vec![("https_proxy", "http://corp.local:3128".into())])).unwrap();
+        let endpoint = frps_with(&Linked::sample(), env(vec![("https_proxy", "http://corp.local:3128".into())])).unwrap();
         let proxy = endpoint.proxy.expect("o proxy http sumiu");
         assert_eq!((proxy.host.as_str(), proxy.port), ("corp.local", 3128));
     }

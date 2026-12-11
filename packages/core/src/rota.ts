@@ -4,7 +4,7 @@ import { apiEnv } from './apiEnv';
 import { errorClass, registrar as registrarDiag } from './diag';
 import { hmacSha256Hex, sha256Hex } from './hmac';
 import type { LanInfo, Server } from './servers';
-import { tailscaleHost } from './share';
+import { ipPrivado, tailscaleHost } from './share';
 
 // Rede local responde em poucos ms; fora dela o IP não existe ou é outra máquina.
 const PRAZO_LAN_MS = 800;
@@ -196,7 +196,7 @@ export async function discoverConnectRoute(server: Server): Promise<LanInfo | nu
 function isPrivateNetworkUrl(url: string): boolean {
   let host: string;
   try { host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return false; }
-  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return /^(10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return ipPrivado(host) || host.startsWith('169.254.');
   return /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host);
 }
 
