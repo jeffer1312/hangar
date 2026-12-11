@@ -1,8 +1,7 @@
-import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createHash, createHmac } from 'node:crypto';
 import { apiEnv, configureApi, _resetApiEnvForTests } from './apiEnv';
 import { fetchCostsForServer, openEventStream, openEventStreamForServer, openSessionsStream, probeServerResponse } from './api';
-import { configureDiag, _resetDiagForTests, type Evento } from './diag';
 import { hmacSha256Hex, sha256Hex } from './hmac';
 import { baseOf, decidirRota, discoverConnectRoute, discoverRemoteRoute, esquecerRota, readConnectUrl, routeKind, routeLabel, subscribeRoutes, verifyServerIdentity, _resetRotasForTests } from './rota';
 import type { LanInfo, Server } from './servers';
@@ -510,17 +509,6 @@ describe('rota do Connect', () => {
     rede({ [CONNECT]: { ...maqDevice, proofKey: 'outra-chave' } });
     await decidirRota(device());
     expect(baseOf(device())).toBe(TS);
-  });
-
-  it('Connect que não prova deixa a rota no salvo com rastro no diário', async () => {
-    env(null);
-    const eventos: Evento[] = [];
-    configureDiag({ registrar: (ev) => { eventos.push(ev); }, novoReq: () => '' });
-    onTestFinished(() => _resetDiagForTests());
-    rede({ [TS]: maqDevice, [CONNECT]: { ...maqDevice, proofKey: 'outra-chave' } });
-    await decidirRota(device());
-    expect(baseOf(device())).toBe(TS);
-    expect(eventos).toContainEqual(expect.objectContaining({ evento: 'rota.falhou', nivel: 'aviso', codigo: 'connect_unproven' }));
   });
 
   it('Connect provado em 100 ms: o endereço salvo nem é tentado', async () => {

@@ -359,8 +359,6 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     if (await lanProof) preferred = s.lan!.url;
     else {
       const connected = await Promise.race([connectProof, giveUp]);
-      // Sem prova, a rota cai no salvo: o rastro diz que o Connect existia e ficou de fora.
-      if (!connected) registrarDiag({ evento: 'rota.falhou', nivel: 'aviso', codigo: 'connect_unproven' }, s.baseUrl);
       // Provado, o Connect responde o identificador no lugar do salvo e ensina a rede local nova.
       preferred = discovered ?? (connected ? await inspect(connect.url, CONNECT_GRACE_MS).catch(() => connect.url) : null);
     }
