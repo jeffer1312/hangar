@@ -770,7 +770,10 @@ impl CodexSharedPool {
         }
         let Ok(cano) = serde_json::from_value::<Cano>(recorded_cano.clone()) else { return Err(error) };
         tracing::warn!(pool_key = %old, code = %error.code, "o pool antigo não soltou a thread; encerrado");
-        self.inner.backend.kill(&cano, old, sidecar_dir).await?;
+        if let Err(kill) = self.inner.backend.kill(&cano, old, sidecar_dir).await {
+            tracing::warn!(pool_key = %old, code = %kill.code, "o pool antigo não encerrou");
+            return Err(error);
+        }
         let (dir, key) = (sidecar_dir.to_owned(), old.to_owned());
         let _ = tokio::task::spawn_blocking(move || remove_record(&dir, &key)).await;
         Ok(true)
