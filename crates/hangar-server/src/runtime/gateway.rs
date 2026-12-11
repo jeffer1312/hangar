@@ -2204,9 +2204,11 @@ impl RuntimeRegistry {
     /// com a fila parada, porque o que estiver nela seria recusado também.
     pub fn auth_failed(&self,name:&str,config_dir:Option<std::path::PathBuf>,code:&str) {
         let dir=config_dir.filter(|dir|!dir.as_os_str().is_empty()).unwrap_or_else(||self.codex_environment().claude_base.clone());
-        let mut fields=crate::accounts::claude_refresh::login_facts(&dir).fields();
+        let facts=crate::accounts::claude_refresh::login_facts(&dir);
+        let mut fields=facts.fields();
         fields["conta_id"]=crate::accounts::claude_config::account_id(&dir).into();
         self.diag.report_with("rust.claude_auth_failed",name,code,"a API recusou o login da conta",fields);
+        crate::accounts::claude_refresh::report_login_lost(&dir,&facts,code,Some(name));
         let Some(sink)=self.auth_refusals.get() else {
             self.diag.report("runtime.limit_sink_closed",name,"auth_sink_absent","o vigia da troca de conta não existe; a recusa do login se perdeu");
             return;

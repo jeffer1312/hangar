@@ -8,4 +8,4 @@ pub mod protocol;
 pub mod surface;
 pub mod tree;
 
-pub use claude::{ClaudeEngine, auth_error};
+pub use claude::{AUTH_ERRORS, ClaudeEngine, auth_error};
