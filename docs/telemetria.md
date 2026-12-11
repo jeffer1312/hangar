@@ -323,6 +323,7 @@ vínculo ainda chegando, não sai).
 | `server_stopped` | o servidor foi parado sem o Hangar pedir (o reinício e a atualização do Hangar ficam fora) | `system`: sinal ou evento do console; `unknown`: parada sem causa gravada |
 | `terminal_fallen` | o terminal de uma sessão foi encerrado pelo sistema | `out_of_memory`, `died` |
 | `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa e conta (`login_needed_*`, uma vez por credencial, até ela mudar ou o servidor reiniciar) | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…), `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) ou `quick_cli` (a renovação rápida pelo CLI não trocou o token; a espera depois dela não conta) |
+| `claude_login_lost` | o login de uma conta Claude foi recusado ou apagado, uma vez por minuto por sessão (na renovação do Hangar, por conta) | quem viu a recusa: a sessão, com o código da API (`authentication_failed`, `api_401`, `wake_login_needed`, `relaunch_login_refused`, `oauth_org_not_allowed`…), ou `hangar_renewal` (o CLI que a renovação do Hangar rodou apagou o token). O retrato leva `credential` (`cleared` quando o CLI apagou o login), `access_left` e `login_left` |
 | `erro_criacao_sessao` | a sessão pedida não abriu | pasta fora do permitido, tmux recusou, terminal fechou ao nascer, conta inválida… |
 
 As causas `unbound_*` de `plugin_identity_missing` dizem qual conferência recusou a entrada aberta que tem a chave do plugin:
