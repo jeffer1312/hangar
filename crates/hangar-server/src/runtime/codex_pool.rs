@@ -176,6 +176,31 @@ fn remove_record_if_pid(codex_dir: &Path, cano_key: &str, expected_pid: u32) {
     }
 }
 
+/// Algum sidecar aponta para o pool com thread fora de `mine`; arquivo que não se lê conta como sim.
+fn pool_used_by_others(codex_dir: &Path, cano_key: &str, mine: &HashSet<String>) -> bool {
+    let entries = match std::fs::read_dir(codex_dir) {
+        Ok(entries) => entries,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(meta) = super::queue::read_replaced(&path).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()) else {
+            return true;
+        };
+        if meta["headless"] == true
+            && shared_pool_key(&meta["cano"]) == Some(cano_key)
+            && known_threads_from_meta(&meta).iter().any(|tid| !mine.contains(tid))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Coleta todas as threads persistidas em sidecars Codex que apontam para `cano_key`, para segurar
 /// pedidos de aprovação enquanto os atores ainda estão reanexando após reinício do servidor.
 fn sidecar_threads_for_pool(codex_dir: &Path, cano_key: &str) -> HashSet<String> {
@@ -758,13 +783,20 @@ impl CodexSharedPool {
             return Ok(true);
         };
         // Sem outra sessão nele (anexada ou gravada), encerrar o app-server antigo é o que solta a thread.
-        let in_use = self.pool_key_for_cano_key(old)
-            .and_then(|key| self.live_slot(&key))
-            .is_some_and(|slot| slot.leases.load(Ordering::Acquire) > 0);
+        // A trava de abertura do pool antigo impede um anexo novo entre a conferência e o `kill`.
+        let old_key = match self.pool_key_for_cano_key(old) {
+            Some(key) => Some(key),
+            None => {
+                let (dir, key) = (sidecar_dir.to_owned(), old.to_owned());
+                tokio::task::spawn_blocking(move || load_record(&dir, &key).map(|record| record.key)).await.ok().flatten()
+            }
+        };
+        let Some(old_key) = old_key else { return Err(error) };
+        let lock = self.opening_lock(&old_key);
+        let _guard = lock.lock().await;
+        let in_use = self.live_slot(&old_key).is_some_and(|slot| slot.leases.load(Ordering::Acquire) > 0);
         let (dir, key, mine) = (sidecar_dir.to_owned(), old.to_owned(), known_threads.clone());
-        let others = tokio::task::spawn_blocking(move || sidecar_threads_for_pool(&dir, &key).iter().any(|tid| !mine.contains(tid)))
-            .await
-            .unwrap_or(true);
+        let others = tokio::task::spawn_blocking(move || pool_used_by_others(&dir, &key, &mine)).await.unwrap_or(true);
         if in_use || others {
             return Err(error);
         }
@@ -3921,6 +3953,25 @@ mod tests {
         let error = pool.release_stale(&recorded, &new_key, &sidecars, &HashSet::from(["thr-a".to_owned()])).await.unwrap_err();
         assert_eq!(error.code, "codex_pool_unsubscribe");
         assert_eq!(backend.kills.load(Ordering::SeqCst), 0, "o turno da sessão B no pool antigo não é derrubado");
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn release_stale_does_not_kill_when_a_session_file_cannot_be_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
+        let recorded = surviving_old_pool(&backend, &sidecars, &old_key, 4848);
+        std::fs::write(sidecars.join("b.json"), "{ meio gravado").unwrap();
+        let (_seen, server_task) = unsubscribe_server(connected_rx, true);
+
+        let pool = CodexSharedPool::with_backend(Duration::from_secs(60), backend.clone());
+        let error = pool.release_stale(&recorded, &new_key, &sidecars, &HashSet::from(["thr-a".to_owned()])).await.unwrap_err();
+        assert_eq!(error.code, "codex_pool_unsubscribe");
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 0, "sessão que não se lê pode estar no pool antigo");
         server_task.abort();
     }
 }
