@@ -256,7 +256,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   [plataforma.md](#o-python-fora-do-arquivo-de-estado-da-fila).
 - **O lote de preparo e despacho da fila grava sem fsync.** `Prepare`, `BindDispatch` e `BeginDispatch`
   saem numa transação SQLite em `synchronous = NORMAL` antes dos bytes irem ao agente; `FULL` fica para
-  `flush_slot`, o encerramento e a migração (barreira antes de apagar os arquivos legados). Risco aceito:
+  `flush_slot`, o fechamento do WAL e a migração (barreira antes de apagar os arquivos legados). Risco aceito:
   queda de energia ou do sistema logo depois do envio pode reenviar a mensagem, duplicada; queda só do
   processo não perde nada. Evidência em
   [plataforma.md](#lote-de-despacho-da-fila-sem-fsync-11122026).
@@ -886,7 +886,7 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 
 PR #920. O `send_ack` espera o `exec_batch` de preparo+despacho (`runtime/actor.rs`), e esse lote fazia um fsync
 do WAL a cada envio (`synchronous = FULL` em todo commit imediato). O PR passou o caminho comum para `NORMAL`
-e deixou `FULL` no `flush_slot` e no encerramento (`hangar-runtime-queue/src/wal.rs`).
+e deixou `FULL` no `flush_slot` e no fechamento do WAL (`hangar-runtime-queue/src/wal.rs`).
 
 A spec da migração (`docs/migracao-rust/parte2b/spec.md`) pedia fsync do `BeginDispatch` antes dos bytes. Em modo
 WAL com `NORMAL`, o commit sobrevive à queda do processo; o que se perde é o último commit numa queda de energia

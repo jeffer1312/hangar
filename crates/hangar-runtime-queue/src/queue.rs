@@ -715,7 +715,7 @@ impl Store {
         self.exec_held(generation, call_id, clock, action, false)
     }
 
-    /// `hold`: grava com fsync mas não publica a projeção; ela segue segurada só pelo `BindDispatch`
+    /// `hold`: grava no SQLite (sem fsync, `NORMAL`) mas não publica a projeção; ela segue segurada só pelo `BindDispatch`
     /// seguinte, e qualquer outra ação (o `BeginDispatch` que marca entregue, o `Finish` que adia) a publica.
     pub fn exec_held(&mut self, generation: u64, call_id: &str, clock: ClockSample, action: Action, hold: bool) -> io::Result<Value> {
         self.exec_validated(generation,call_id,clock,action,hold,None)
@@ -839,7 +839,7 @@ impl Store {
             };
             let next_state = Arc::new(state);
             self.fenced = true;
-            // `exec_batch` promete gravação durável antes de publicar projeção ou retornar.
+            // `exec_batch` grava no SQLite (sem fsync, `NORMAL`) antes de publicar projeção ou retornar.
             self.wal.persist(&self.slot, Arc::clone(&next_state), dirty, false, crate::wal::Urgency::Immediate)?;
             if let Some(observer) = self.observer && (observer.tracks)(&next_state.name) {
                 for row in newly_confirmed(&self.state, &next_state) {
