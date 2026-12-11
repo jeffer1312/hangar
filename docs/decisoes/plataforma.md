@@ -363,9 +363,14 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
 - **Rede local, depois Connect, depois o endereço salvo: `baseUrl` é identidade, a rota é `baseOf(s)`.**
   Toda URL de chamada a um servidor sai por `baseOf` (ou `getBaseUrl` do `ApiEnv`); `s.baseUrl` cru
   ignora a rota calado. O token só vai ao endereço local e ao Connect depois da prova HMAC
-  (`/api/peers/prova`). Sem Connect, o local só vence se provar antes de o principal responder (IP
+  (`/api/peers/prova`). Com Connect e endereço salvo fora da rede local (IP privado ou de enlace), o
+  salvo e o Tailscale aprendido são reserva: só começam quando a primeira prova do Connect falha ou
+  depois de 2 s sem resposta dela (`CONNECT_HEAD_START_MS`, `CONNECT_HEAD_START` no nativo); Connect
+  provado antes disso deixa o salvo sem pedido nenhum, e a rede local nova é lida no identificador do
+  próprio Connect. Sem Connect, o local só vence se provar antes de o principal responder (IP
   local via VPN é mais lento). No nativo, o que o Connect recusa ou atende só como aparelho (bilhete de
-  página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`). Entre servidores a
+  página, pareamento, peers, Connect) sai pelo endereço salvo que respondeu (`route::owner_route`); com a rota no
+  Connect e o salvo ainda não perguntado, ele é perguntado na hora, uma vez por decisão (`route::reach_owner`). Entre servidores a
   ordem é a mesma, menos o pedido que pode levar senha (`send_secret`), que começa pelo endereço salvo.
   Prova do Connect sem resposta (rede ou prazo de 4 s) é repetida uma vez, 1 s depois, antes de a decisão
   desistir: o celular voltando do fundo perde a primeira com a rede ainda acordando (`routeWaitMs`).
@@ -3705,12 +3710,13 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   valendo para máquina sem Connect; com Connect, um IP local alcançado por VPN ganha dele.
 - Connect mudo não segura a decisão: depois de o salvo responder, espera 1,5 s por ele. No nativo, se o salvo
   responde durante a prova da rede local, o prazo só começa quando ela termina: até 2,3 s depois da resposta.
-- Sem rede local conhecida, o nativo espera o salvo por até 1,5 s para descobri-la antes de aceitar o Connect. No
-  core, a rede local descoberta e provada antes de o Connect responder vence.
+- Com o salvo na rede local e sem rede local conhecida, o nativo espera o salvo por até 1,5 s para descobri-la antes
+  de aceitar o Connect. No core, a rede local que o salvo descobre e prova antes de o Connect responder vence (com o
+  salvo fora da rede local, só depois da vez dele, abaixo).
 - O Connect recusa o bilhete de página e parte das rotas do dono (`/api/alcance/pareamento`, `/api/peers/*/token`,
   `/api/connect/link`, `/api/device-install/*`) e atende outras como aparelho, com menos do que o dono pode. O nativo
   guarda se o salvo respondeu desde a última decisão e manda por ele `connect`, `device-install` e `peers` (menos
-  `identificador`); sem ele, a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
+  `identificador`); salvo ainda não perguntado é perguntado na hora, e sem resposta a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
   que provar a identidade.
 - Sem Connect e sem rede local conhecida, o nativo dá à prova da rede local o tempo que o salvo levou para responder.
 - Entre servidores (`groups/peers.rs`), endereço salvo da rede local vem primeiro e o de fora vem depois
@@ -3718,6 +3724,19 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   Connect cai ou estoura o prazo já conectado (o pedido não se repete). O pedido que pode levar senha (`send_secret`: valores
   do cofre, imagem e texto do login no navegador, missão) começa pelo salvo: a VPS invadida é limite aceito do Connect, e
   senha não vai por ele sem necessidade. Salvo que não conectou espera 5 min, para não pagar o prazo dele a cada pedido.
+
+**O endereço salvo vira reserva do Connect (10/12/2026, decisão do dono).** Com Connect conhecido e o endereço salvo
+fora da rede local (IP privado ou de enlace), o salvo e o Tailscale aprendido (`remote`) só começam quando a primeira
+prova do Connect falha (recusa ou sem resposta) ou depois de 2 s sem resposta dela. Connect provado antes disso deixa o
+salvo sem pedido. A prova da rede local continua em paralelo e vencendo; a segunda prova do Connect segue, e o salvo
+que responde antes dela vence como antes. Motivo: o dono não usa mais o Tailscale, e cada abertura do app mandava ao
+endereço salvo uma tentativa inútil, que falhava em milissegundos e enchia o diário de `machines.request_failed`.
+Custo: quem usa o Tailscale com o Connect mudo espera 2 s a mais. O que antes vinha da resposta do salvo vem de outro
+jeito: com o Connect provado, o `/api/peers/identificador` é lido pelo próprio Connect (credencial de aparelho) e a
+rede local nova (IP trocado por DHCP, primeira vez) é aprendida e provada ali, vencendo na mesma decisão quando
+responde. No nativo, o que o Connect recusa (bilhete de página, pareamento, token de peers, `/api/connect/link`,
+`device-install`) pergunta ao salvo na hora quando a decisão não o perguntou, uma vez por decisão; o botão "Abrir no
+navegador" aparece enquanto essa pergunta não foi feita, e sem resposta a recusa aparece como antes.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa
