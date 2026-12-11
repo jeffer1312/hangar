@@ -29,7 +29,7 @@ pub fn compare_page(store: &Store, name: &str, id: &str, lang: &str, nonce: &str
     if !pair.html { return Ok(None) }
     let read = |kind: &str| std::fs::read_to_string(store.doc(name, id, kind)?);
     let (before, after) = (read("before.html")?, read("after.html")?);
-    let diff: HtmlDiff = read("html-diff.json").ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+    let diff: HtmlDiff = serde_json::from_str(&read("html-diff.json")?).map_err(io::Error::other)?;
     let data = serde_json::json!({"before": before, "after": after, "diff": diff, "vw": pair.vw, "vh": pair.vh, "url": pair.url});
     let lang = if lang == "en" { "en" } else { "pt" };
     Ok(Some(SHELL.replace("{{CSP}}", &csp(nonce)).replace("{{NONCE}}", nonce).replace("{{LANG}}", lang).replace("{{TITLE}}", &escape(&pair.url))
@@ -55,6 +55,7 @@ mod tests {
         store.save("s", "1-0", "after", &png([200, 2, 3, 255])).unwrap();
         store.save_doc("s", "1-0", "before.html", b"<p>antes</p></script><script>alert(1)</script>").unwrap();
         store.save_doc("s", "1-0", "after.html", b"<p>depois</p>").unwrap();
+        store.save_doc("s", "1-0", "html-diff.json", br#"{"added":[],"changed":[1],"styled":[],"removed":[]}"#).unwrap();
         let none = ViewportMasks::default();
         store.complete_captured("s", CompleteMeta { id: "1-0", url: "http://localhost:5173/?a=<b>", source: "tool", created_at: 1,
             life: store.life("s"), before_masks: &none, after_masks: &none, vw: 1280, vh: 800, html_error: None }, true).unwrap();

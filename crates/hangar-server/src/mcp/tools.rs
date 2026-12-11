@@ -2305,7 +2305,8 @@ impl Tools {
                 }
                 let ids: Vec<&str> = pairs.iter().flatten().map(|pair| pair.id.as_str()).collect();
                 // A comparação em HTML só abre no navegador desta máquina: o `nav` remoto não resolve o caminho relativo.
-                let remote = self.remote_browser(&me, &self.home()).unwrap_or(false);
+                // Na dúvida, não manda abrir um endereço que talvez não exista no app de lá.
+                let remote = self.remote_browser(&me, &self.home()).unwrap_or(true);
                 let compare: Vec<String> = pairs.iter().flatten().filter(|pair| pair.html)
                     .map(|pair| format!("/api/sessions/{}/visual/{}/compare", percent_encoding::utf8_percent_encode(&me, percent_encoding::NON_ALPHANUMERIC), pair.id)).collect();
                 if !compare.is_empty() {

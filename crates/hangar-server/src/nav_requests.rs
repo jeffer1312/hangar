@@ -263,7 +263,7 @@ pub(crate) async fn serve(st: &Arc<AppState>, req: Request) -> Response {
         return detail(StatusCode::NOT_FOUND, "sessão não encontrada");
     }
     // A comparação de prints aponta para o loopback deste servidor: no app de outra máquina ela não abre.
-    if VISUAL_COMPARE.is_match(body.url.trim()) && matches!(crate::visual::browser_elsewhere(st, &name), Ok(true)) {
+    if VISUAL_COMPARE.is_match(body.url.trim()) && !matches!(crate::visual::browser_elsewhere(st, &name), Ok(false)) {
         return detail(StatusCode::CONFLICT, "o navegador desta sessão está no app de outra máquina: abra a comparação pelo cartão nela");
     }
     let url = match resolve_url(&name, &body.url, st.cfg.listen, &st.list.nav.tickets, now() as u64) {

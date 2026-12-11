@@ -32,7 +32,7 @@ fn browser_button(id: SharedString, pair_id: String, cx: &mut Context<Hangar>) -
     div().flex_shrink_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(Button::new(id).ghost().size(px(22.)).icon(chrome::small_icon(IconName::Globe, 12., theme::muted()))
             .tooltip(label.clone()).accessibility_label(label)
-            .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.open_visual_in_browser(pair_id.clone(), cx); })))
+            .on_click(cx.listener(move |this, _, window, cx| { cx.stop_propagation(); this.open_visual_in_browser(pair_id.clone(), window, cx); })))
         .into_any_element()
 }
 
@@ -523,16 +523,16 @@ impl Hangar {
     }
 
     /// A mesma comparação numa aba nova do navegador da sessão (aparece também com ele destacado).
-    pub(in crate::app) fn open_visual_in_browser(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(in crate::app) fn open_visual_in_browser(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some((server, name)) = self.visual.owner.clone() else { return };
         let Some(api) = self.api_for(&server).filter(|api| api.is_loopback()) else { return };
         let path = format!("/api/sessions/{}/visual/{id}/compare?lang={}", crate::composer::encode_component(&name), compare_lang());
-        self.runtime.spawn(async move {
-            if let Err(e) = api.server_send(reqwest::Method::POST, &["sessions", &name, "nav"], Some(serde_json::json!({"url": path})), 15).await {
-                crate::log_line(&format!("visual.open_browser_failed status={:?} code={}", e.status, e.code.as_deref().unwrap_or("-")));
-            }
+        let request = async move { api.server_send(reqwest::Method::POST, &["sessions", &name, "nav"], Some(serde_json::json!({"url": path})), 15).await };
+        run(&self.runtime, request, window, cx, |this: &mut Hangar, result, _, _| if let Err(e) = result {
+            crate::log_line(&format!("visual.open_browser_failed status={:?} code={}", e.status, e.code.as_deref().unwrap_or("-")));
+            // A falha aparece onde a pessoa clicou: no diálogo da comparação e no aviso da seção Telas.
+            this.visual.mask_error = Some(if e.detail.is_empty() { tr_shared("visual_page_failed", &[]) } else { e.detail });
         });
-        cx.notify();
     }
 
     /// Abre a comparação nos pares `ids` (na ordem dada), começando no `at`.

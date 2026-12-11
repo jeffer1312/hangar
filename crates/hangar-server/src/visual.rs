@@ -173,8 +173,8 @@ async fn compare_route(st: Arc<AppState>, peer: SocketAddr, name: String, id: St
         }
         Ok(Ok(None)) => refuse(StatusCode::NOT_FOUND, "visual_no_html", "este par não tem a cópia em HTML"),
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => refuse(StatusCode::NOT_FOUND, "visual_no_html", "este par não tem a cópia em HTML"),
-        Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "visual_compare_failed", &e.to_string()),
-        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "visual_compare_failed", &e.to_string()),
+        Ok(Err(e)) => { tracing::warn!(%e, "comparação em HTML não montou"); refuse(StatusCode::INTERNAL_SERVER_ERROR, "visual_compare_failed", "não deu para montar a comparação") }
+        Err(e) => { tracing::warn!(%e, "comparação em HTML não montou"); refuse(StatusCode::INTERNAL_SERVER_ERROR, "visual_compare_failed", "não deu para montar a comparação") }
     };
     finish(&headers, response)
 }
@@ -223,7 +223,10 @@ pub async fn mark_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
                     let current = hangar_visual::Browser::verb(&browser, &name, "url", &[]).await.ok()
                         .and_then(|a| a.strip_prefix("ok:").map(|v| v.trim().to_owned()))
                         .map(|v| serde_json::from_str::<String>(&v).unwrap_or(v));
-                    let pairs = st.visual.after(&browser, &name, Origin::Owner, current.as_deref()).await;
+                    let Some(current) = current else {
+                        return finish(&headers, refuse(StatusCode::CONFLICT, "visual_no_page", "não deu para ler a página aberta no navegador da sessão"));
+                    };
+                    let pairs = st.visual.after(&browser, &name, Origin::Owner, Some(&current)).await;
                     let errors: Vec<&str> = pairs.iter().filter_map(|r| r.as_ref().err().map(String::as_str)).collect();
                     let done: Vec<&hangar_visual::Pair> = pairs.iter().filter_map(|r| r.as_ref().ok()).collect();
                     if pairs.is_empty() {

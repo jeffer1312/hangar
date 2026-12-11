@@ -13242,8 +13242,6 @@
   "visual_html_changed": "{count} mudanças marcadas",
   "native_tour_tip_visual_mark_title": "Compare a tela você mesmo",
   "native_tour_tip_visual_mark_body": "Marque o antes, faça a mudança e clique em Comparar: a página inteira aparece com o que mudou marcado.",
-  "mobile_tour_tip_visual_page_title": "A página inteira, não só o print",
-  "mobile_tour_tip_visual_page_body": "Em Página, a comparação rola a tela toda e marca o que mudou.",
   "visual_page": "Página",
   "visual_page_hint": "Comparar o HTML da página inteira, com o que mudou marcado",
   "visual_page_failed": "A comparação em página não abriu",

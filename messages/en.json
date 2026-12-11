@@ -13242,8 +13242,6 @@
   "visual_html_changed": "{count} changes highlighted",
   "native_tour_tip_visual_mark_title": "Compare the screen yourself",
   "native_tour_tip_visual_mark_body": "Mark the before, make the change and click Compare: the whole page shows up with the changes highlighted.",
-  "mobile_tour_tip_visual_page_title": "The whole page, not just a screenshot",
-  "mobile_tour_tip_visual_page_body": "In Page, the comparison scrolls the whole screen and highlights what changed.",
   "visual_page": "Page",
   "visual_page_hint": "Compare the whole page HTML, with the changes highlighted",
   "visual_page_failed": "The page comparison did not open",

@@ -648,7 +648,10 @@ impl Visual {
         let mut out = Vec::new();
         for p in taken {
             // Antes apagado do disco (a limpeza de pastas sem par, depois de um dia): é como não haver antes.
-            if !self.store.file(name, &p.id, "before").is_ok_and(|f| f.exists()) { continue }
+            if !self.store.file(name, &p.id, "before").is_ok_and(|f| f.exists()) {
+                if origin != Origin::Auto { out.push(Err("o print de antes foi apagado pela limpeza de pastas antigas: marque ou tire o antes de novo".into())); }
+                continue
+            }
             let keep_unchanged = origin != Origin::Auto || p.source != "auto";
             match self.finish(b, name, &p, origin, keep_unchanged, wait_override).await {
                 Ok(FinishOutcome::Done(pair)) => {
@@ -778,7 +781,11 @@ impl Visual {
             match pair {
                 Ok(pair) => {
                     let diff = self.store.file(name, &pair.id, "diff").map(|p| p.display().to_string()).unwrap_or_default();
-                    let html = pair.html_changes.map(|c| format!(" No HTML: {} novo(s) ou alterado(s), {} só de estilo, {} saíram.", c.added + c.changed, c.styled, c.removed)).unwrap_or_default();
+                    let html = match (&pair.html_changes, &pair.html_error) {
+                        (Some(c), _) => format!(" No HTML: {} novo(s) ou alterado(s), {} só de estilo, {} saíram.", c.added + c.changed, c.styled, c.removed),
+                        (None, Some(error)) => format!(" Sem a comparação em HTML: {error}."),
+                        (None, None) => String::new(),
+                    };
                     lines.push(format!("- {}: {} da tela mudou em {} região(ões). Diferença: {diff}{html}", pair.url, percent(pair.changed), pair.regions.len()));
                 }
                 Err(e) => lines.push(format!("- o print de depois falhou: {e}")),

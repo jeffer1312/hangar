@@ -14,7 +14,6 @@ import {
 import { useServers } from '../../stores/servers';
 import { Icon } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { TourAnchor } from '../tour/TourAnchor';
 import { toast } from '../../ui/Toast';
 import { SwipeCompare } from '../workReview/CompareCurtain';
 import { applyVisualPair, useVisualStore, visualKey } from './store';
@@ -80,6 +79,8 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
   if (!pair || !server || !sources) return null;
   // Par sem a cópia em HTML (mais velho, ou a cópia falhou): a vista Página não existe para ele.
   const shown: VisualMode = mode === 'page' && !pair.html ? 'swipe' : mode;
+  const pageSource = visualCompareSource(server, name, pair.id);
+  const pageBase = pageSource.uri.split('?')[0]!;
 
   const openInBrowser = () => {
     if (opening) return;
@@ -148,12 +149,16 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
           </Pressable>
         </View>
 
-        <VisualModePicker mode={shown} onPick={pick} page={pair.html === true} anchor />
+        <VisualModePicker mode={shown} onPick={pick} page={pair.html === true} />
 
         <View style={styles.stage} onLayout={onLayout}>
           {shown === 'page' ? (
-            <WebView key={pair.id} source={visualCompareSource(server, name, pair.id)} originWhitelist={['*']}
-              style={styles.page} accessibilityLabel={m.visual_page_hint()} setSupportMultipleWindows={false} />
+            <WebView key={pair.id} source={pageSource} originWhitelist={['*']} startInLoadingState
+              style={styles.page} accessibilityLabel={m.visual_page_hint()} setSupportMultipleWindows={false}
+              // Só a comparação e as cópias dentro dela: link da página copiada não leva o WebView para outro site.
+              onShouldStartLoadWithRequest={(req) => req.url.startsWith(pageBase) || req.url.startsWith('about:')}
+              onError={() => toast.erro(m.visual_page_failed())}
+              onHttpError={() => toast.erro(m.visual_page_failed())} />
           ) : content ? (
             <ZoomStage key={`${pair.id}:${shown}:${width}x${height}`} width={width} height={height} twoFingerPan={shown === 'swipe'}>{content}</ZoomStage>
           ) : null}
@@ -217,23 +222,17 @@ export function VisualCompareSheet({ serverId, name, ids, index, onIndex, onClos
 }
 
 /** Os quatro modos; a novidade da atualização desenha o mesmo seletor andando sozinho. */
-export function VisualModePicker({ mode, onPick, page = false, anchor = false }: {
-  mode: VisualMode; onPick: (mode: VisualMode) => void; page?: boolean;
-  /** A dica do tour aponta a opção Página; a cópia da animação da novidade não registra a âncora. */
-  anchor?: boolean;
-}) {
+export function VisualModePicker({ mode, onPick, page = false }: { mode: VisualMode; onPick: (mode: VisualMode) => void; page?: boolean }) {
   const modes = page ? [...MODES, PAGE_MODE] : MODES;
   return (
     <View style={styles.modes} accessibilityRole="radiogroup" accessibilityLabel={m.visual_title()}>
       {modes.map((o) => {
         const on = o.v === mode;
         return (
-          <TourAnchor key={o.v} id={anchor && o.v === 'page' ? 'visual-page' : null} style={styles.modeSlot}>
-            <Pressable onPress={() => onPick(o.v)} accessibilityRole="radio" accessibilityLabel={o.label()}
-              accessibilityState={{ selected: on }} style={[styles.mode, on && styles.modeOn]}>
-              <Text style={[styles.modeText, on && styles.modeTextOn]} numberOfLines={1} adjustsFontSizeToFit>{o.label()}</Text>
-            </Pressable>
-          </TourAnchor>
+          <Pressable key={o.v} onPress={() => onPick(o.v)} accessibilityRole="radio" accessibilityLabel={o.label()}
+            accessibilityState={{ selected: on }} style={[styles.mode, on && styles.modeOn]}>
+            <Text style={[styles.modeText, on && styles.modeTextOn]} numberOfLines={1} adjustsFontSizeToFit>{o.label()}</Text>
+          </Pressable>
         );
       })}
     </View>
@@ -375,7 +374,6 @@ const styles = StyleSheet.create((theme) => ({
   busy: { opacity: 0.5 },
   modes: { flexDirection: 'row', padding: theme.base.space[0.5], gap: theme.base.space[0.5], borderRadius: theme.base.radius.sm,
     borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: theme.tokens.fillSubtle },
-  modeSlot: { flex: 1 },
   mode: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.base.space[1],
     borderRadius: theme.base.radius.xs },
   modeOn: { backgroundColor: theme.tokens.accent.dim },

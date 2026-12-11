@@ -595,8 +595,8 @@ impl Render for Compare {
             if here {
                 row = row.child(Button::new("visual-open-browser").ghost().xsmall().icon(IconName::Globe).label(tr_shared("visual_open_browser", &[]))
                     .tooltip(tr_shared("visual_open_browser_hint", &[]))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let _ = this.hangar.update(cx, |h, cx| h.open_visual_in_browser(id.clone(), cx));
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let _ = this.hangar.update(cx, |h, cx| h.open_visual_in_browser(id.clone(), window, cx));
                     })));
             }
             row
