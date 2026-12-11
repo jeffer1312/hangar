@@ -603,8 +603,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   let countedHttpFailure = false;
   let discovered = false;
   let connectChecked = false;
-  // A leitura do Connect desta conexão voltou sem rota: o host anunciado de novo merece outra leitura.
-  let connectMissed = false;
+  // Uma leitura desta conexão já achou a rota do Connect: o primeiro aviso do host não precisa de outra.
+  let connectFound = false;
   const failed = (alreadyCounted = false) => {
     if (countedFailure) return;
     countedFailure = true;
@@ -651,11 +651,9 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       }
       const route = await discoverConnectRoute(server);
       // Sem rota ainda (o alcance pode chegar depois do evento): o mesmo host, quando vier de novo, tenta outra vez.
-      if (!route) {
-        connectHosts.delete(s.id);
-        connectMissed = true;
-      }
+      if (!route) connectHosts.delete(s.id);
       if (!route || !isCurrent(attempt)) return;
+      connectFound = true;
       const learned = useServers.getState().rememberConnect(server.id, route, server);
       // Connect já gravado: só reabre fora da rede local e do próprio Connect, que já vencem a decisão.
       const stale = returned && server.connect?.url === route.url && routeKind(server) !== 'local' && routeKind(server) !== 'connect';
@@ -665,7 +663,6 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       }
     }).catch((error: unknown) => {
       connectHosts.delete(s.id);
-      connectMissed = true;
       registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed',
         classe: errorClass(error) });
     });
@@ -927,8 +924,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const previous = connectHosts.get(s.id);
       connectHosts.set(s.id, event.host);
       if (!event.host || (known && previous === event.host)) return;
-      // Primeiro aviso do host depois da lista: a leitura dela já o cobre, salvo se voltou sem rota.
-      if (!known && connectChecked && !connectMissed) return;
+      // Primeiro aviso do host: só a leitura que já achou a rota o cobre; em andamento ela pode voltar sem rota.
+      if (!known && connectFound) return;
       forgetReach(s.id);
       connectChecked = true;
       refreshConnect(known);

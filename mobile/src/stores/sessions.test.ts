@@ -367,6 +367,30 @@ describe('credencial de aparelho e rota do Connect', () => {
     release();
   });
 
+  test('evento connect durante a primeira leitura, que volta sem rota, ainda leva ao Connect', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let connect: string | null = null;
+    let releaseFirst: (() => void) | undefined;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (new URL(url).pathname !== '/api/alcance') return answer(url, init);
+      const body = { enderecos: [], connect };
+      // A primeira leitura sai antes do túnel e só volta depois do evento.
+      if (!releaseFirst) await new Promise<void>((resolve) => { releaseFirst = resolve; });
+      return response(body);
+    });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+    connect = connectUrl;
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    releaseFirst?.();
+    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
+    release();
+  });
+
   test('primeira lista seguida do evento connect lê o alcance uma vez só', async () => {
     machine(connectUrl);
     useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });
