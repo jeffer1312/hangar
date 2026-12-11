@@ -4,6 +4,7 @@
 
 pub mod acp;
 pub mod env;
+pub mod form;
 pub mod hooks;
 pub mod inbox;
 pub mod login;
