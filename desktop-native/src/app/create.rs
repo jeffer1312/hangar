@@ -586,6 +586,9 @@ pub(in crate::app) struct NewSession {
     difference: bool,
     create_seq: u64,
     pub(super) creating: bool,
+    /// Quanto o diálogo foi arrastado pelo título a partir do centro, e onde o arrasto começou (ponteiro e deslocamento).
+    pub(super) offset: Point<Pixels>,
+    drag_start: Option<(Point<Pixels>, Point<Pixels>)>,
     started: Option<Instant>,
     step: String,
     pub(super) error: Option<String>,
@@ -760,7 +763,7 @@ impl NewSession {
             config: None, config_pick: None, customizations: Default::default(), customizations_search,
             customizations_focus: cx.focus_handle().tab_stop(true), codex: Remote::default(), codex_account: String::new(), codex_pick: None,
             agy: Remote::default(), agy_account: String::new(), agy_pick: None, headless: true, headless_owner: None, headless_touched: false, headless_saving: false,
-            difference: false, create_seq: 0, creating: false, started: None,
+            difference: false, create_seq: 0, creating: false, offset: Point::default(), drag_start: None, started: None,
             step: String::new(), error: None, clock: None, models: Remote::default(), model: String::new(), model_choice_touched: false, account_touched: false, account_suggested: false, switched_from: None, force_account: false, effort: String::new(), service_tier: None,
             permission: String::new(), saved_default: None, defaults_ready: false, default_saving: false, default_save_seq: 0, permission_touched: false, subagent: String::new(), engine: String::new(), engine_account: String::new(), engine_account_pick: None, model_pick: None, effort_pick: None,
             permission_pick: None, subagent_pick: None, engine_pick: None, engines: Remote::default(), jev: Remote::default(), jev_on: false,
@@ -2051,6 +2054,14 @@ pub(super) fn choice(id: impl Into<ElementId>, on: bool, cx: &App) -> Button {
         .border_1().border_color(if on { theme::accent() } else { theme::border() }).when(on, |b| b.bg(theme::accent_dim()))
 }
 
+/// Ação secundária do seletor de pasta: contorno fino do tema, sem bloco cinza; sob o ponteiro, só o fundo mais escuro
+/// do tema. O contorno do kit pintava o fundo com a cor da borda.
+pub(crate) fn line_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+        .hover(theme::inset()).active(theme::inset()))
+        .border_1().border_color(theme::control_border())
+}
+
 /// Escolha sem borda do diálogo (abas de raiz, linhas de pasta): realce de passagem neutro; a escolhida com o fundo de
 /// destaque suave, que não muda sob o ponteiro, para seleção e passagem não se confundirem.
 pub(super) fn soft_choice(id: impl Into<ElementId>, on: bool, idle: Hsla, cx: &App) -> Button {
@@ -2130,18 +2141,22 @@ impl NewSession {
     }
 
     fn render_left(&self, cx: &mut Context<Self>) -> Div {
-        let title = div().text_xl().font_weight(FontWeight::SEMIBOLD).child(if self.scheduled { tr_shared("scheduled_folder", &[]) } else { tr(if self.baton.is_some() { "create_baton_title" } else { "create_title" }) });
+        // O título é a alça do diálogo: arrastá-lo leva a janela junto.
+        let title = div().id("create-drag-title").cursor_grab().text_xl().font_weight(FontWeight::SEMIBOLD)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| this.drag_start = Some((event.position, this.offset))))
+            .on_drag(DialogDrag, |_, _, _, cx| cx.new(|_| DialogDrag))
+            .child(if self.scheduled { tr_shared("scheduled_folder", &[]) } else { tr(if self.baton.is_some() { "create_baton_title" } else { "create_title" }) });
         let column = div().w(relative(0.45)).flex_shrink_0().h_full().min_h_0().pr(px(20.)).border_r_1().border_color(theme::border()).flex().flex_col()
             .gap(px(14.)).child(match &self.baton {
                 Some(b) => div().flex().flex_col().gap(px(4.)).child(title)
                     .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("create_baton_origin").replace("{n}", &b.name))),
-                None => title,
+                None => div().child(title),
             });
         // Com uma conversa escolhida, a coluna larga vira a leitura dela: a pasta já está escolhida.
         if let Some(c) = self.target() { return column.child(self.render_preview(c, cx)); }
         column
             .children(self.render_machines(cx))
-            .child(self.picker.update(cx, |picker, cx| picker.render_dialog(cx)))
+            .child({ let machine = self.server_label(); self.picker.update(cx, |picker, cx| picker.render_dialog(&machine, cx)) })
     }
 
     fn render_codex_account(&self, cx: &mut Context<Self>) -> Div {
@@ -3339,15 +3354,14 @@ impl Render for NewSession {
         if self.is_transfer() { return self.render_transfer(window, cx); }
         // A tela sem sessão é desenhada pelo `Hangar` (`render_new_chat`), em volta do compositor dele.
         if self.compact { return div(); }
-        // Topo, margem de baixo do kit e o preenchimento do diálogo: o resto da janela, até a altura do web.
-        let height = (window.viewport_size().height - px(DIALOG_TOP + 16. + 40.)).min(px(760.)).max(px(320.));
+        let height = body_height(window.viewport_size().height);
         if matches!(self.purpose,SessionDialogPurpose::Tickets) {
-            return div().h(height).w_full().flex().flex_col().gap(px(12.))
+            return self.dialog_drag(div().h(height).w_full().flex().flex_col().gap(px(12.))
                 .child(self.render_left(cx).w_full().flex_1().min_h_0())
                 .child(div().text_sm().text_color(theme::muted()).whitespace_normal()
                     .child(self.picked.clone().unwrap_or_else(||tr("mission_repository_hint"))))
                 .child(Button::new("tickets-repository-save").primary().label(tr("mission_repository_save")).disabled(self.picked.is_none() || self.creating)
-                    .on_click(cx.listener(|this,_,_,cx|this.choose_ticket_repository(cx))));
+                    .on_click(cx.listener(|this,_,_,cx|this.choose_ticket_repository(cx)))), cx);
         }
         let right = match self.picked.clone() {
             _ if self.customizations.is_open() => self.render_customizations(cx),
@@ -3359,8 +3373,45 @@ impl Render for NewSession {
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("create_empty_title")))
                 .child(div().max_w(px(320.)).text_center().text_sm().text_color(theme::muted()).whitespace_normal().child(tr(if self.scheduled {"mission_folder_hint"} else {"create_empty_sub"}))),
         };
-        div().h(height).w_full().flex().child(self.render_left(cx)).child(right)
+        self.dialog_drag(div().h(height).w_full().flex().child(self.render_left(cx)).child(right), cx)
     }
+}
+
+impl NewSession {
+    /// O título arrasta o diálogo. O deslocamento guardado é só o que cabe na janela: excesso faria o arrasto seguinte
+    /// começar parado na borda, desfazendo a sobra.
+    fn dialog_drag(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        body.on_drag_move(cx.listener(|this, event: &DragMoveEvent<DialogDrag>, window, cx| {
+            use gpui_kit::component::ActiveTheme;
+            let Some((start, base)) = this.drag_start else { return };
+            let view = window.viewport_size();
+            let tickets = matches!(this.purpose, SessionDialogPurpose::Tickets);
+            // O preenchimento de 20 e a borda do `popup::dialog` e, nos seletores de agendado e Tickets, a linha do título.
+            let chrome = px(if this.scheduled { 42. + 44. } else { 42. });
+            // O kit mantém o diálogo a essa distância das bordas: o que passar dela não move nada.
+            let margin = cx.theme().spacing_tokens().lg;
+            let room = point(((view.width - dialog_width(view.width, tickets)) / 2. - margin).max(px(0.)),
+                ((view.height - body_height(view.height) - chrome) / 2. - margin).max(px(0.)));
+            let moved = base + (event.event.position - start);
+            this.offset = point(moved.x.max(-room.x).min(room.x), moved.y.max(-room.y).min(room.y));
+            // A posição é do diálogo, desenhado pela raiz da janela: só ela redesenhando o move.
+            window.refresh();
+        }))
+    }
+}
+
+/// A largura do diálogo da Nova sessão e dos seletores de pasta que o reaproveitam.
+fn dialog_width(view: Pixels, tickets: bool) -> Pixels { (view * 0.94).min(px(if tickets { 760. } else { 1320. })) }
+
+/// A altura do corpo: o resto da janela abaixo do topo, até a altura do web.
+fn body_height(view: Pixels) -> Pixels { (view - px(DIALOG_TOP + 16. + 40.)).min(px(760.)).max(px(320.)) }
+
+/// O arrasto do diálogo pelo título; não desenha nada sob o ponteiro, quem anda é o próprio diálogo.
+#[derive(Clone)]
+struct DialogDrag;
+
+impl Render for DialogDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { Empty }
 }
 
 impl Hangar {
@@ -3406,12 +3457,12 @@ impl Hangar {
         });
         self.new_session = Some(dialog.clone());
         let weak = cx.entity().downgrade();
-        let width = (window.viewport_size().width * 0.94).min(px(if tickets {760.} else {1320.}));
+        let width = dialog_width(window.viewport_size().width, tickets);
         window.open_dialog(cx, move |d, _, cx| {
             let weak = weak.clone();
             let busy = dialog.read(cx).creating;
             let closed_view=dialog.clone();
-            popup::dialog(d).w(width).margin_top(px(DIALOG_TOP)).title(if tickets {tr("mission_folder_options")} else {tr_shared("scheduled_advanced", &[])}).keyboard(!busy).close_button(!busy)
+            popup::dialog(d).w(width).centered().offset(dialog.read(cx).offset).title(if tickets {tr("mission_folder_options")} else {tr_shared("scheduled_advanced", &[])}).keyboard(!busy).close_button(!busy)
                 .child(dialog.clone()).overlay_closable(false).on_ok(enter_to_focused)
                 .on_close(move |_, _, cx| { let submitted=closed_view.read(cx).creating; let _ = weak.update(cx, |this, cx| { this.new_session = None;
                     if tickets && !submitted {this.cancel_ticket_action();}
@@ -3735,19 +3786,22 @@ impl Hangar {
         dialog.update(cx, |d, cx| { d.prewarm.host = Some(host); d.load(window, cx) });
         self.new_session = Some(dialog.clone());
         let weak = cx.entity().downgrade();
-        let width = (window.viewport_size().width * 0.94).min(px(1320.));
+        let width = dialog_width(window.viewport_size().width, false);
         window.open_dialog(cx, move |d, _, cx| {
             // Criando, o diálogo não fecha: ele é o único lugar onde o resultado aparece, como o Adicionar de Máquinas.
             let busy = dialog.read(cx).creating || dialog.read(cx).headless_saving;
             let (weak, me) = (weak.clone(), dialog.entity_id());
             let (cancel, closing) = (dialog.clone(), dialog.downgrade());
-            popup::dialog(d).w(width).margin_top(px(DIALOG_TOP)).child(dialog.clone()).keyboard(!busy).overlay_closable(!busy).close_button(!busy)
+            popup::dialog(d).w(width).centered().offset(dialog.read(cx).offset).child(dialog.clone()).keyboard(!busy).overlay_closable(!busy).close_button(!busy)
                 .on_ok(enter_to_focused)
                 .on_cancel(move |_, window, cx| !cancel.update(cx, |dialog, cx| dialog.cancel_customizations(window, cx)))
                 .on_close(move |_, _, cx| {
                     let _ = closing.update(cx, |dialog, _| { dialog.prewarm.closed = true; drop(dialog.prewarm.release()); });
                     let _ = weak.update(cx, |this, _| {
-                        if this.new_session.as_ref().is_some_and(|d| d.entity_id() == me) { this.new_session = None; }
+                        if this.new_session.as_ref().is_some_and(|d| d.entity_id() == me) {
+                            this.popup_tip_closed();
+                            this.new_session = None;
+                        }
                     });
                 })
         });

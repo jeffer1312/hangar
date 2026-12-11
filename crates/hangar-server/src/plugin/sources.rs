@@ -221,7 +221,7 @@ impl Sources for NativeSources {
             let state = self.state()?;
             let name = &identity.name;
             Ok(match moment {
-                VisualMoment::Start => { state.visual.reset(name); None }
+                VisualMoment::Start => { state.visual.reset_turn(name); None }
                 VisualMoment::Before => {
                     // O plugin desiste em 12 s e a edição segue: um antes tirado depois disso já mostraria a mudança. O
                     // print segue noutra tarefa para a página sempre descongelar; passado o prazo, ele não fica pendente.
@@ -255,6 +255,9 @@ impl Sources for NativeSources {
                     for error in pairs.iter().filter_map(|p| p.as_ref().err()) {
                         tracing::warn!(session = %name, %error, "print de depois falhou");
                         state.diag.report("visual.after", name, "visual_after_failed", "o print de depois da tela falhou");
+                    }
+                    for error in pairs.iter().filter_map(|p| p.as_ref().ok()?.html_error.as_deref()) {
+                        tracing::warn!(session = %name, %error, "par sem a cópia em HTML");
                     }
                     state.visual.report(name, &pairs)
                 }

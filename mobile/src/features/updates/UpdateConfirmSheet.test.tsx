@@ -23,6 +23,7 @@ vi.mock('./LetteredAnswersAnimation', () => ({ LetteredAnswersAnimation: () => n
 vi.mock('./SessionOrderAnimation', () => ({ SessionOrderAnimation: () => null }));
 vi.mock('./WeekLimitAnimation', () => ({ WeekLimitAnimation: () => null }));
 vi.mock('./VisualScreensAnimation', () => ({ VisualScreensAnimation: () => null }));
+vi.mock('./VisualPageAnimation', () => ({ VisualPageAnimation: () => null }));
 vi.mock('./VisualCardDismissAnimation', () => ({ VisualCardDismissAnimation: () => null }));
 vi.mock('./MachineMoveAnimation', () => ({ MachineMoveAnimation: () => null }));
 vi.mock('./MachineRailAnimation', () => ({ MachineRailAnimation: () => null }));
@@ -33,6 +34,7 @@ vi.mock('./RowLayoutAnimation', () => ({ RowLayoutAnimation: () => null }));
 vi.mock('./GroupTagsAnimation', () => ({ GroupTagsAnimation: () => null }));
 vi.mock('./ConnectEmailAnimation', () => ({ ConnectEmailAnimation: () => null }));
 vi.mock('./SessionDescriptionAnimation', () => ({ SessionDescriptionAnimation: () => null }));
+vi.mock('./PendingQuestionPillAnimation', () => ({ PendingQuestionPillAnimation: () => null }));
 vi.mock('./LimitSwitchAnimation', () => ({ LimitSwitchAnimation: () => null }));
 vi.mock('./AntigravityExtraAccountAnimation', () => ({ AntigravityExtraAccountAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
@@ -69,6 +71,7 @@ vi.mock('./LinkedChildrenAnimation', () => ({ LinkedChildrenAnimation: () => nul
 vi.mock('./resource-catalog-animation', () => ({ ResourceCatalogAnimation: () => null }));
 vi.mock('./TourAnimation', () => ({ TourAnimation: () => null }));
 vi.mock('./CompanyConnectAnimation', () => ({ CompanyConnectAnimation: () => null }));
+vi.mock('./NewFolderRootAnimation', () => ({ NewFolderRootAnimation: () => null }));
 // O `Notice` vem de machines/parts, que importa a folha e o teclado nativos.
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));

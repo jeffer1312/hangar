@@ -251,23 +251,23 @@ pub(super) fn dock_wanted(minimized: bool, declined: bool, detached: bool, fits:
     !minimized && !declined && detached && fits
 }
 
-fn title(minimized: bool, progress: String) -> Div {
+fn title(progress: String) -> Div {
     if theme::before_themes() {
         return div().flex().items_center().gap_2().px_3().py_2()
             .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_2()
-                .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(tr(if minimized { "ask_pending" } else { "ask_title" })))
+                .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(tr("ask_title")))
                 .child(div().text_xs().text_color(theme::muted()).child(progress)));
     }
     div().flex().items_center().gap_2().px_3().py_2().bg(theme::ask_card_header_bg())
         .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(theme::ask_highlight()).flex_shrink_0())
         .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap_2()
             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::ask_highlight_text())
-                .child(tr(if minimized { "ask_pending" } else { "ask_title" })))
+                .child(tr("ask_title")))
             .child(div().text_xs().text_color(theme::muted()).child(progress)))
 }
 
 /// Moldura comum: cabeçalho, abas e ações ficam parados e só o corpo encolhe e rola.
-fn frame(id: &'static str, header: Div, parts: Option<(Option<AnyElement>, AnyElement, AnyElement)>, scroll: &ScrollHandle, max_height: f32) -> Stateful<Div> {
+fn frame(id: &'static str, header: Div, (tabs, body, footer): (Option<AnyElement>, AnyElement, AnyElement), scroll: &ScrollHandle, max_height: f32) -> Stateful<Div> {
     // Antes dos temas: moldura simples, sem a faixa de cima e com a divisória neutra.
     let before = theme::before_themes();
     div().id(id).debug_selector(move || id.into()).max_h(px(max_height)).min_h_0().rounded(px(12.)).border_1()
@@ -276,7 +276,7 @@ fn frame(id: &'static str, header: Div, parts: Option<(Option<AnyElement>, AnyEl
         .shadow(theme::card_shadow()).flex().flex_col().text_sm()
         .when(!before, |el| el.child(div().h(px(3.)).w_full().flex_shrink_0().bg(theme::ask_highlight())))
         .child(header.flex_shrink_0())
-        .when_some(parts, |el, (tabs, body, footer)| {
+        .map(|el| {
             let divider = if before { theme::border() } else { theme::ask_highlight().opacity(0.28) };
             let body = div().relative().flex_shrink_1().min_h_0().flex().flex_col().border_t_1().border_color(divider)
                 .child(div().id("ask-body-scroll").flex_shrink_1().min_h_0().overflow_y_scroll().track_scroll(scroll).p_3().pr_6().child(body))
@@ -290,7 +290,6 @@ fn frame(id: &'static str, header: Div, parts: Option<(Option<AnyElement>, AnyEl
 /// O cartão cabe em `max_height`: cabeçalho, abas e ações ficam parados e só o corpo encolhe e rola.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn card(
-    minimized: bool,
     progress: String,
     tabs: Option<AnyElement>,
     body: AnyElement,
@@ -299,26 +298,32 @@ pub(super) fn card(
     max_height: f32,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    card_with_toggle(minimized, AskParts { progress, tabs, body, footer }, scroll, max_height, card_toggle(minimized).on_click(on_toggle))
+    card_with_toggle(AskParts { progress, tabs, body, footer }, scroll, max_height, card_toggle().on_click(on_toggle))
 }
 
-/// O Minimizar (ou Reabrir) do cabeçalho do cartão, sem o clique.
-pub(crate) fn card_toggle(minimized: bool) -> Button {
-    let toggle_id = if minimized { "ask-reopen" } else { "ask-minimize" };
-    Button::new(toggle_id).debug_selector(move || toggle_id.into()).small().ghost()
-        .icon(if minimized { IconName::ChevronDown } else { IconName::Minus })
-        .label(tr(if minimized { "ask_reopen" } else { "ask_minimize" }))
+/// A pergunta minimizada, no lugar do cartão acima do compositor, sem o clique: o material da pílula "Ir para o fim",
+/// com a borda na cor das perguntas e a etapa em que a pessoa parou.
+pub(crate) fn reopen_pill(tab: usize, total: usize, cx: &App) -> Button {
+    let label = tr_shared("ask_pilula_pergunta", &[]);
+    let label = if total > 1 { format!("{label} {}/{total}", tab.min(total - 1) + 1) } else { label };
+    floating_pill("ask-pill", theme::ask_highlight(), cx).debug_selector(|| "ask-pill".into()).pl(px(9.))
+        .icon(Icon::new(IconName::CircleQuestionMark).size(px(14.)).text_color(theme::ask_highlight())).label(label)
+}
+
+/// O Minimizar do cabeçalho do cartão, sem o clique.
+pub(crate) fn card_toggle() -> Button {
+    Button::new("ask-minimize").debug_selector(|| "ask-minimize".into()).small().ghost().icon(IconName::Minus).label(tr("ask_minimize"))
 }
 
 /// O cartão com o botão do cabeçalho já montado: a conversa põe o clique, a miniatura das novidades o deixa sem foco.
-pub(crate) fn card_with_toggle(minimized: bool, parts: AskParts, scroll: &ScrollHandle, max_height: f32, toggle: Button) -> AnyElement {
-    let header = title(minimized, parts.progress).child(toggle);
-    frame("ask-card", header, (!minimized).then_some((parts.tabs, parts.body, parts.footer)), scroll, max_height).into_any_element()
+pub(crate) fn card_with_toggle(parts: AskParts, scroll: &ScrollHandle, max_height: f32, toggle: Button) -> AnyElement {
+    let header = title(parts.progress).child(toggle);
+    frame("ask-card", header, (parts.tabs, parts.body, parts.footer), scroll, max_height).into_any_element()
 }
 
 /// A mesma pergunta no painel da direita, sem minimizar: lá ela não disputa espaço com a conversa.
 pub(crate) fn panel(parts: AskParts, scroll: &ScrollHandle, max_height: f32) -> Stateful<Div> {
-    frame("ask-panel", title(false, parts.progress), Some((parts.tabs, parts.body, parts.footer)), scroll, max_height)
+    frame("ask-panel", title(parts.progress), (parts.tabs, parts.body, parts.footer), scroll, max_height)
 }
 
 /// Chegada ao painel: desliza da esquerda, aparece e a borda pulsa uma vez.
@@ -697,7 +702,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{card, field, member_context, new_input, CONTEXT_CHARS};
+    use super::{card, field, member_context, new_input, reopen_pill, CONTEXT_CHARS};
     use crate::api::dto::ChatEvent;
 
     #[test]
@@ -729,14 +734,18 @@ mod tests {
     impl Render for QuestionSurface {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let max = self.space.unwrap_or(f32::from(window.viewport_size().height));
-            let card = card(self.minimized, "1 de 2 respondidas".into(),
+            // Como na conversa: minimizada, a pergunta é a pílula; o clique nela traz o cartão de volta.
+            if self.minimized {
+                return div().id("space").child(reopen_pill(0, 2, cx).on_click(cx.listener(|this, _, _, cx| { this.minimized = false; cx.notify(); })));
+            }
+            let card = card("1 de 2 respondidas".into(),
                 Some(div().debug_selector(|| "question-tabs".into()).child("Item 1  Item 2").into_any_element()),
                 div().debug_selector(|| "question-body".into())
                     .when(self.long_question, |el| el.child(div().h(px(1500.)).child("Pergunta longa")))
                     .child(Textarea::new(&self.input)).into_any_element(),
                 div().debug_selector(|| "question-footer".into()).child("Enviar").into_any_element(),
                 &self.scroll, self.card_max.unwrap_or(max),
-                cx.listener(|this, _, _, cx| { this.minimized = !this.minimized; cx.notify(); }));
+                cx.listener(|this, _, _, cx| { this.minimized = true; cx.notify(); }));
             div().id("space").debug_selector(|| "space".into()).w_full().flex().flex_col().max_h(px(max)).overflow_y_scroll()
                 .child(crate::app::in_column_with(card, true))
         }
@@ -764,8 +773,8 @@ mod tests {
         draw(cx);
         assert!(cx.debug_bounds("question-body").is_none());
         assert!(cx.debug_bounds("question-footer").is_none());
-        let reopen = cx.debug_bounds("ask-reopen").expect("a faixa precisa permitir reabrir");
-        assert!(reopen.size.height <= px(40.), "a faixa minimizada ocupa uma linha");
+        let reopen = cx.debug_bounds("ask-pill").expect("a pílula precisa permitir reabrir");
+        assert!(reopen.size.height <= px(40.), "a pergunta minimizada ocupa uma linha");
         cx.simulate_click(reopen.center(), Modifiers::default());
         draw(cx);
         assert!(cx.debug_bounds("question-body").is_some());
@@ -854,7 +863,7 @@ mod tests {
                     .into_any_element(),
                 footer: div().debug_selector(|| "question-footer".into()).child("Enviar").into_any_element(),
             };
-            let top = (!docked).then(|| { let p = parts(); card(false, p.progress, p.tabs, p.body, p.footer, &self.scroll, 360., |_, _, _| {}) });
+            let top = (!docked).then(|| { let p = parts(); card(p.progress, p.tabs, p.body, p.footer, &self.scroll, 360., |_, _, _| {}) });
             let height = f32::from(window.viewport_size().height);
             let panel = width.filter(|_| docked).map(|width| div().debug_selector(|| "side-panel".into()).w(px(width)).h_full().p_3()
                 .child(super::panel(parts(), &self.scroll, height - super::SIDE_CHROME)));
@@ -969,4 +978,27 @@ mod tests {
             assert_eq!(parse_color_spans(plain), vec![Text(plain)], "{plain}");
         }
     }
+
+    struct PillSurface { opened: usize }
+
+    impl Render for PillSurface {
+        fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(reopen_pill(1, 2, cx).on_click(cx.listener(|this, _, _, cx| { this.opened += 1; cx.notify(); })))
+        }
+    }
+
+    #[gpui::test]
+    fn the_minimized_question_pill_shows_where_it_stopped_and_reopens(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (view, cx) = cx.add_window_view(|window, _| { window.retain_a11y_tree(true); PillSurface { opened: 0 } });
+        draw(cx);
+        let pill = cx.debug_bounds("ask-pill").expect("a pílula precisa aparecer");
+        assert!(pill.size.height <= px(32.), "a pílula ocupa uma linha, como o Ir para o fim");
+        let snapshot = cx.update(|window, cx| { let _ = window.draw(cx); window.a11y_snapshot(None).unwrap() });
+        assert!(snapshot.contains(&crate::i18n::tr_shared("ask_pilula_pergunta", &[])) && snapshot.contains("2/2"), "rótulo e etapa: {snapshot}");
+        cx.simulate_click(pill.center(), Modifiers::default());
+        draw(cx);
+        assert_eq!(view.read_with(cx, |view, _| view.opened), 1);
+    }
+
 }

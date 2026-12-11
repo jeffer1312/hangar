@@ -270,6 +270,28 @@ fn refuse(st: &AppState, session: &str, route: &str, code: &'static str, motivo:
     resp
 }
 
+/// `POST /api/fs/roots`: a pasta entra no `scan_roots` e volta como a aba que a lista vai mostrar.
+async fn add_root(st: &Arc<AppState>, session: &str, tail: &str, method: &Method, raw: &Value) -> Response {
+    use crate::worktree_context::RootRefusal;
+    let payload = match crate::workspace_http::payload(tail, method, raw) {
+        Ok(value) => crate::orchestration::codec::ValueGuard(value), Err(response) => return response,
+    };
+    let typed = payload["path"].as_str().unwrap_or_default().to_owned();
+    let source = st.clone();
+    let refused = |status, code: &str, msg: &str| response(json!({"detail":{"code":code,"params":{},"msg":msg}}), status);
+    match tokio::task::spawn_blocking(move || crate::worktree_context::add_root(&source, &typed)).await {
+        Ok(Ok(path)) => match hangar_workspace::files::roots(&[path]) {
+            Ok(mut list) => response(list[0].take(), 200),
+            Err(_) => refuse(st, session, tail, CONTEXT, "leitura"),
+        },
+        Ok(Err(RootRefusal::Comma)) => refused(400, "erro_raiz_virgula", "o caminho não pode ter vírgula"),
+        Ok(Err(RootRefusal::Missing)) => refused(404, "erro_raiz_inexistente", "a pasta não existe nesta máquina"),
+        Ok(Err(RootRefusal::Listed)) => refused(409, "erro_raiz_ja_listada", "a pasta já está na lista"),
+        Ok(Err(RootRefusal::Config(reason))) => refuse(st, session, tail, CONTEXT, reason),
+        Err(_) => refuse(st, session, tail, CONTEXT, "leitura"),
+    }
+}
+
 pub(crate) fn login_fs_path(req: &Request) -> Option<String> {
     if req.method() != Method::GET
         || req.extensions().get::<crate::login_guests::gate::Login>().is_none()
@@ -341,6 +363,16 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
             Err(response) => response,
             Ok(_) => response(json!({"detail":{"code":"erro_fora_do_convite","params":{},"msg":"fora da sessao compartilhada"}}), 403),
         };
+    }
+    // Acrescentar pasta grava a configuração da máquina: só o dono.
+    if name.is_none() && tail == "/api/fs/roots" && auth_request.method() == Method::POST {
+        if !owner {
+            return match crate::routes::owner_gate(&st, peer, &auth_request).await {
+                Err(response) => response,
+                Ok(_) => response(json!({"detail":{"code":"erro_so_dono","params":{},"msg":"só o dono acrescenta pastas"}}), 403),
+            };
+        }
+        return add_root(&st, &session, &tail, auth_request.method(), &raw).await;
     }
     let (parts, _) = auth_request.into_parts();
     let guest = parts.extensions.get::<crate::login_guests::gate::Login>()

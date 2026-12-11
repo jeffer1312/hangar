@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::diff::{Options, Rect, compare};
 
+/// Os arquivos da cópia em HTML de um par.
+pub const DOCS: [&str; 4] = ["before.html", "after.html", "before.tree.json", "html-diff.json"];
+
 /// Pares guardados por sessão; o mais velho sai.
 pub const KEPT: usize = 30;
 
@@ -16,7 +19,7 @@ pub const KEPT: usize = 30;
 pub struct Pair {
     pub id: String,
     pub url: String,
-    /// "auto" (hooks do turno) ou "tool" (visual_check).
+    /// "auto" (hooks do turno), "tool" (visual_check) ou "owner" (botões do dono no navegador).
     pub source: String,
     pub created_at: u64,
     pub width: u32,
@@ -27,6 +30,20 @@ pub struct Pair {
     pub regions: Vec<Rect>,
     #[serde(default)]
     pub masks: Vec<Rect>,
+    /// Há `before.html` e `after.html`: a comparação em HTML abre.
+    #[serde(default)]
+    pub html: bool,
+    /// Por que a cópia em HTML não saiu (o par fica só com os prints).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html_error: Option<String>,
+    /// Largura e altura da janela em que a página foi vista, em pixels CSS.
+    #[serde(default)]
+    pub vw: u32,
+    #[serde(default)]
+    pub vh: u32,
+    /// Quantos elementos a comparação em HTML marcou, por tipo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html_changes: Option<crate::html_diff::HtmlCounts>,
 }
 
 /// Teto de máscaras automáticas geradas na captura (o mesmo teto da rota PUT `/masks`).
@@ -50,6 +67,9 @@ pub struct CompleteMeta<'a> {
     pub life: u64,
     pub before_masks: &'a ViewportMasks,
     pub after_masks: &'a ViewportMasks,
+    pub vw: u32,
+    pub vh: u32,
+    pub html_error: Option<&'a str>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -141,6 +161,22 @@ impl Store {
         Ok(self.dir(name, id)?.join(format!("{side}.png")))
     }
 
+    /// Caminho de um dos arquivos da cópia em HTML do par (lista fechada: nunca um caminho vindo de fora).
+    pub fn doc(&self, name: &str, id: &str, kind: &str) -> io::Result<PathBuf> {
+        if !DOCS.contains(&kind) { return Err(invalid("arquivo invalido")) }
+        Ok(self.dir(name, id)?.join(kind))
+    }
+
+    pub fn save_doc(&self, name: &str, id: &str, kind: &str, bytes: &[u8]) -> io::Result<()> {
+        let path = self.doc(name, id, kind)?;
+        std::fs::create_dir_all(path.parent().unwrap_or(&self.root))?;
+        hangar_core::fs::atomic_write(&path, bytes)
+    }
+
+    pub fn drop_doc(&self, name: &str, id: &str, kind: &str) {
+        if let Ok(path) = self.doc(name, id, kind) { let _ = std::fs::remove_file(path); }
+    }
+
     /// A escolha da conversa; sem ela, ligado.
     pub fn session_choice(&self, name: &str) -> Option<bool> {
         read::<Settings>(&self.session(name).join("settings.json")).and_then(|s| s.enabled)
@@ -160,6 +196,18 @@ impl Store {
         Ok(path)
     }
 
+    /// O antes de um par vira o antes de outro id, para comparar de novo contra ele.
+    pub fn copy_before(&self, name: &str, from: &str, to: &str) -> io::Result<()> {
+        let target = self.file(name, to, "before")?;
+        std::fs::create_dir_all(target.parent().unwrap_or(&self.root))?;
+        link_or_copy(&self.file(name, from, "before")?, &target)?;
+        for kind in DOCS.iter().filter(|kind| kind.starts_with("before.")) {
+            let source = self.doc(name, from, kind)?;
+            if source.exists() { link_or_copy(&source, &self.doc(name, to, kind)?)?; }
+        }
+        Ok(())
+    }
+
     /// Descarta um par começado (turno interrompido, depois que falhou).
     pub fn discard(&self, name: &str, id: &str) -> io::Result<()> { remove_tree(&self.dir(name, id)?) }
 
@@ -170,7 +218,7 @@ impl Store {
     /// vida do nome quando o print começou; encerrada, nada é publicado.
     pub fn complete(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Pair> {
         let none = ViewportMasks::default();
-        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none }, true)?
+        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none, vw: 0, vh: 0, html_error: None }, true)?
             .ok_or_else(|| io::Error::other("par inesperado descartado"))
     }
 
@@ -178,7 +226,7 @@ impl Store {
     /// devolve `Ok(None)`.
     pub fn complete_if_changed(&self, name: &str, id: &str, url: &str, source: &str, created_at: u64, life: u64) -> io::Result<Option<Pair>> {
         let none = ViewportMasks::default();
-        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none }, false)
+        self.complete_captured(name, CompleteMeta { id, url, source, created_at, life, before_masks: &none, after_masks: &none, vw: 0, vh: 0, html_error: None }, false)
     }
 
     /// Conclui um par com máscaras automáticas medidas na viewport (ex.: selo de dev do Next.js) e controle sobre manter
@@ -186,7 +234,12 @@ impl Store {
     pub fn complete_captured(&self, name: &str, meta: CompleteMeta<'_>, keep_unchanged: bool) -> io::Result<Option<Pair>> {
         let mut pair = Pair { id: meta.id.to_owned(), url: meta.url.to_owned(), source: meta.source.to_owned(), created_at: meta.created_at,
             width: 0, height: 0, before_bytes: size(&self.file(name, meta.id, "before")?), after_bytes: size(&self.file(name, meta.id, "after")?),
-            changed: 0.0, regions: Vec::new(), masks: Vec::new() };
+            changed: 0.0, regions: Vec::new(), masks: Vec::new(),
+            html: meta.html_error.is_none() && self.doc(name, meta.id, "before.html")?.exists() && self.doc(name, meta.id, "after.html")?.exists(),
+            html_error: meta.html_error.map(str::to_owned), vw: meta.vw, vh: meta.vh, html_changes: None };
+        if pair.html {
+            pair.html_changes = read::<crate::html_diff::HtmlDiff>(&self.doc(name, meta.id, "html-diff.json")?).map(|d| d.counts());
+        }
         let png = self.analyze(name, &mut pair, Some((meta.before_masks, meta.after_masks)), keep_unchanged)?;
         let lives = self.lives();
         if !lives.is(name, meta.life) { return Err(ended()) }
@@ -339,6 +392,11 @@ fn scale_masks(before: &ViewportMasks, before_px: (u32, u32), after: &ViewportMa
     rects.sort_by_key(|r| (r.y, r.x));
     rects.truncate(MAX_AUTO_MASKS);
     rects
+}
+
+/// Os arquivos de um par nunca mudam no mesmo id: o link basta, e a cópia fica para disco que não aceita link.
+fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(|_| ()))
 }
 
 fn size(path: &Path) -> u64 { std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) }
@@ -537,7 +595,7 @@ mod tests {
         let before_masks = ViewportMasks { width: 100.0, height: 50.0, rects: vec![[4.0, 38.0, 30.0, 10.0]] };
         let after_masks = ViewportMasks { width: 100.0, height: 50.0, rects: vec![[4.0, 38.0, 10.0, 10.0]] };
         let meta = CompleteMeta { id: "1-0", url: "u", source: "auto", created_at: 1, life: store.life("s"),
-            before_masks: &before_masks, after_masks: &after_masks };
+            before_masks: &before_masks, after_masks: &after_masks, vw: 100, vh: 50, html_error: None };
         assert_eq!(store.complete_captured("s", meta, false).unwrap(), None, "só o selo mudou: descarta como 0%");
         assert!(store.list("s").is_empty());
 
@@ -546,7 +604,7 @@ mod tests {
         store.save("s", "2-0", "before", &encode(&before_img)).unwrap();
         store.save("s", "2-0", "after", &encode(&after_img)).unwrap();
         let meta = CompleteMeta { id: "2-0", url: "u", source: "auto", created_at: 2, life: store.life("s"),
-            before_masks: &before_masks, after_masks: &after_masks };
+            before_masks: &before_masks, after_masks: &after_masks, vw: 100, vh: 50, html_error: None };
         let kept = store.complete_captured("s", meta, false).unwrap().unwrap();
         assert_eq!(kept.masks, vec![Rect { x: 8, y: 76, w: 60, h: 20 }]);
         assert_eq!(kept.regions, vec![Rect { x: 100, y: 10, w: 40, h: 20 }]);
@@ -561,5 +619,37 @@ mod tests {
         assert_ne!(folder("web.1"), folder("web-1"));
         assert_eq!(folder("minha_sessao"), "minha_sessao");
         assert_ne!(folder("Web").to_lowercase(), folder("web").to_lowercase(), "caixa diferente não divide pasta");
+    }
+
+    #[test]
+    fn a_pair_saved_before_the_html_copy_is_still_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_owned());
+        let pair_dir = store.dir("s", "1-0").unwrap();
+        std::fs::create_dir_all(&pair_dir).unwrap();
+        std::fs::write(pair_dir.join("pair.json"), r#"{"id":"1-0","url":"u","source":"auto","created_at":1,"width":10,"height":10,
+            "before_bytes":1,"after_bytes":1,"changed":0.5,"regions":[],"masks":[]}"#).unwrap();
+        let listed = store.list("s");
+        assert_eq!(listed.len(), 1);
+        assert!(!listed[0].html);
+    }
+
+    #[test]
+    fn the_pair_opens_as_html_only_with_both_copies() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().to_owned());
+        let (red, blue) = (png([200, 0, 0, 255]), png([0, 0, 200, 255]));
+        let none = ViewportMasks::default();
+        for (id, docs) in [("1-0", &["before.html", "after.html"][..]), ("2-0", &["before.html"][..])] {
+            store.save("s", id, "before", &red).unwrap();
+            store.save("s", id, "after", &blue).unwrap();
+            for kind in docs { store.save_doc("s", id, kind, b"<p>x</p>").unwrap(); }
+            let meta = CompleteMeta { id, url: "u", source: "tool", created_at: 1, life: store.life("s"), before_masks: &none,
+                after_masks: &none, vw: 1280, vh: 800, html_error: None };
+            let pair = store.complete_captured("s", meta, true).unwrap().unwrap();
+            assert_eq!(pair.html, docs.len() == 2, "{id}");
+            assert_eq!((pair.vw, pair.vh), (1280, 800));
+        }
+        assert!(store.doc("s", "1-0", "../pair.json").is_err(), "lista fechada de arquivos");
     }
 }

@@ -42,6 +42,8 @@ pub(super) enum PanelEvent {
     Close { key: String },
     /// Abrir a URL atual no navegador do sistema (com túnel automático quando a sessão é de outra máquina).
     OpenOut { key: String, url: String },
+    /// "Marcar antes" (`before`) ou "Comparar" (`!before`): o par de prints do dono, sem passar pelo agente.
+    VisualMark { key: String, before: bool },
     /// Destacar o navegador embutido em janela própria ou encaixá-lo de volta no painel (Linux).
     #[cfg(target_os = "linux")]
     TogglePopout { key: String },
@@ -506,6 +508,12 @@ pub(super) struct BrowserPanel {
     /// Download concluído desde a última vez que a lista foi aberta: o ponto verde do botão.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     downloads_unseen: bool,
+    /// Página em que o dono marcou o antes ("Marcar antes"); nela o botão vira "Comparar", que fecha o par.
+    visual_marked: Option<String>,
+    /// Falha do último "Marcar antes" ou "Comparar", na barra até o próximo clique.
+    visual_note: Option<String>,
+    /// Pedido de marcar em curso: o botão espera.
+    visual_busy: bool,
     #[cfg(not(target_os = "macos"))]
     controller: Option<Rc<crate::browser::control::Controller<crate::browser::control::CdpPage>>>,
     /// CDP do motor, que o controlador usa.
@@ -721,6 +729,7 @@ impl BrowserPanel {
             #[cfg(not(target_os = "macos"))] _downloads: downloads,
             #[cfg(not(target_os = "macos"))] relayed: Rc::new(Cell::new(1)), #[cfg(not(target_os = "macos"))] screencast: RefCell::default(),
             downloads: Vec::new(), download_line: None, downloads_open: false, downloads_unseen: false,
+            visual_marked: None, visual_note: None, visual_busy: false,
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
             #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, detached: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
@@ -3083,6 +3092,44 @@ impl BrowserPanel {
     }
 }
 
+impl BrowserPanel {
+    /// "Marcar antes" tira o print de antes da página aberta; marcado, vira "Comparar", que fecha o par e põe o cartão na
+    /// conversa. Os dois ficam aqui porque a janela destacada mostra este mesmo painel.
+    fn visual_mark_button(&self, ready: bool, cx: &mut Context<Self>) -> AnyElement {
+        let before = self.visual_marked.is_none() || self.visual_marked != self.page.url;
+        let (label, hint) = if before { ("visual_mark_before", "visual_mark_hint") } else { ("visual_compare_now", "visual_compare_hint") };
+        let button = Button::new("browser-visual-mark").xsmall().flex_shrink_0()
+            .icon(Icon::new(if before { IconName::Image } else { IconName::Check }).size(px(13.)))
+            .label(tr_shared(label, &[])).tooltip(tr_shared(hint, &[]))
+            .disabled(!ready || self.page.url.is_none() || self.visual_busy)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.visual_note = None;
+                this.visual_busy = true;
+                cx.emit(PanelEvent::VisualMark { key: this.key.clone(), before });
+                cx.notify();
+            }));
+        let button = if before { button.ghost() } else { button.primary() };
+        div().flex_shrink_0().flex().items_center().gap_1()
+            .child(button)
+            .children(self.visual_note.clone().map(|note| div().max_w(px(220.)).truncate().text_size(px(11.)).text_color(theme::warning()).child(note)))
+            .into_any_element()
+    }
+
+    /// A resposta do servidor ao "Marcar antes" ou ao "Comparar".
+    /// `lost`: o servidor não tem mais o antes (reiniciou, sessão renomeada); o botão volta a "Marcar antes".
+    pub(super) fn visual_marked(&mut self, before: bool, result: Result<(), (String, bool)>, cx: &mut Context<Self>) {
+        self.visual_busy = false;
+        match result {
+            Ok(()) => self.visual_marked = if before { self.page.url.clone() } else { None },
+            Err((note, lost)) => {
+                if lost { self.visual_marked = None; }
+                self.visual_note = Some(note);
+            }
+        }
+        cx.notify();
+    }
+}
+
 impl Render for BrowserPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ready = self.engine().is_some();
@@ -3124,7 +3171,8 @@ impl Render for BrowserPanel {
                 .child(div().size(px(6.)).rounded_full().bg(theme::danger()))
                 .child(if self.error_count == 1 { tr("browser_errors_one") } else { tr("browser_errors_count").replace("{n}", &self.error_count.to_string()) })
                 .on_click(cx.listener(|this, _, _, cx| { this.errors_open = !this.errors_open; cx.notify(); }))))
-            .child(copy).child(open_out);
+            .child(copy).child(open_out)
+            .child(self.maybe_anchor(div().flex_shrink_0(), crate::tour::anchors::VISUAL_MARK).child(self.visual_mark_button(ready, cx)));
         #[cfg(target_os = "linux")]
         {
             let popout_btn = chrome::icon_button(
@@ -3598,6 +3646,7 @@ impl Hangar {
             }
             PanelEvent::Close { key } => { this.drop_browser(key, cx); }
             PanelEvent::OpenOut { key, url } => { this.open_browser_url_outside(key, url.clone(), false, window, cx); }
+            PanelEvent::VisualMark { key, before } => { this.visual_mark(browser.clone(), key, *before, window, cx); }
             #[cfg(target_os = "linux")]
             PanelEvent::TogglePopout { key } => { this.toggle_browser_popout(key, false, window, cx); }
         }).detach();
@@ -3631,6 +3680,25 @@ impl Hangar {
         }
     }
 
+    /// Os botões do dono na barra do navegador: `POST .../visual/mark` na sessão dona do painel.
+    fn visual_mark(&mut self, browser: Entity<BrowserPanel>, key: &str, before: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (server, name) = key.rsplit_once("::").map(|(s, n)| (s.to_owned(), n.to_owned())).unwrap_or_default();
+        let Some(api) = self.api_for(&server) else {
+            browser.update(cx, |panel, cx| panel.visual_marked(before, Err((tr_shared("visual_mark_failed", &[("reason", &tr_shared("visual_no_server", &[]))]), false)), cx));
+            return;
+        };
+        let body = serde_json::json!({"moment": if before { "before" } else { "after" }});
+        let request = async move { api.server_send(reqwest::Method::POST, &["sessions", &name, "visual", "mark"], Some(body), 90).await };
+        super::run(&self.runtime, request, window, cx, move |_: &mut Hangar, result, _, cx| {
+            let result = result.map(|_| ()).map_err(|error| {
+                let reason = error.detail.clone();
+                crate::log_line(&format!("visual.mark_failed status={:?} code={}", error.status, error.code.as_deref().unwrap_or("-")));
+                (tr_shared("visual_mark_failed", &[("reason", &reason)]), error.code.as_deref() == Some("visual_no_before"))
+            });
+            browser.update(cx, |panel, cx| panel.visual_marked(before, result, cx));
+        });
+    }
+
     /// `hangar-preview open` → backend → evento `nav` na lista da máquina `server` (chave normalizada), ativa ou não.
     /// Com a sessão na tela a aba Navegador vem à frente; fora dela o navegador nasce escondido, o CLI já o dirige, e a
     /// aba aparece quando a sessão for aberta.
@@ -3649,6 +3717,9 @@ impl Hangar {
         // Pausado pela pessoa, o agente não troca a página dela; o `open` do CLI pergunta o `estado` e devolve o erro.
         update_browser_in_window(&browser, window, cx, |panel, window, cx| if panel.agent_paused() {
             crate::log_line(&format!("nav: nav_paused: pedido de {name} ignorado, navegador pausado pela pessoa"));
+        } else if nav_route::opens_in_new_tab(&url) {
+            // A comparação de prints abre ao lado: a aba da página em edição continua onde estava.
+            let _ = panel.open_tab(Some(url), By::Agent, window, cx);
         } else { panel.go(url, By::Agent, window, cx) });
         if self.browser_key().as_deref() == Some(key.as_str()) { self.show_browser_tab(window, cx); } else {
             self.side.browser_open.insert(key.clone());

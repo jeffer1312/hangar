@@ -1137,6 +1137,7 @@ impl Hangar {
             ConnectReply::Loaded(seq, result) => {
                 let result = result.map_err(|error| failure_text(&error)).and_then(parse_status);
                 if !self.connect.status.finish(seq, result) { return; }
+                if let Some(Ok(status)) = &self.connect.status.value && matches!(phase(status), Phase::Ready) { self.wake_company_inbox(); }
             }
             ConnectReply::Saved(result) => {
                 // A conta nasceu (mesmo que a ligação tenha falhado depois): o código já foi ao e-mail.
@@ -1148,7 +1149,7 @@ impl Hangar {
                 }
                 match self.connect.saved(result, creating) {
                     Some(Phase::Unlinked) => {}
-                    Some(_) => self.load_account_machines(cx),
+                    Some(_) => { self.wake_company_inbox(); self.load_account_machines(cx); }
                     // O envio pode ter estourado o prazo com o servidor já ligado: relê em vez de supor.
                     None => { self.load_connect(cx); self.load_account_machines(cx); }
                 }

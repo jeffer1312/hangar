@@ -610,6 +610,13 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   ao agente como bloqueio do Stop, no máximo 3 vezes por turno; os outros agentes usam a tool
   `visual_check`. A diferença é calculada e guardada no servidor (`diff.png`), refeita só quando as
   máscaras mudam; os clientes só exibem. [Decisão](#prints-de-antes-e-depois-da-tela-05122026).
+- **Junto dos prints vai a cópia em HTML da página (`assets/snapshot.js`), sem script, sem `on*` e sem
+  senha.** A comparação em HTML (`GET .../visual/{id}/compare`) embute as duas cópias em iframes
+  `sandbox="allow-same-origin"` sem `allow-scripts`; o único script é o da casca, com nonce. Abre para o
+  dono ou com o bilhete `visual:<id>` do `nav` (10 min, só aquele par), em aba nova do navegador da sessão.
+  O que mudou sai da árvore (`html_diff.rs`), não do texto. Página do próprio Hangar (`/api/sessions/...`)
+  nunca é a tela em edição. O `after` da tool repete contra o mesmo antes (par de id novo); o antes do dono
+  (`POST .../visual/mark`, `source: "owner"`) sobrevive ao turno do agente. [Decisão](#comparação-em-html-11122026).
 
 ### Diagnóstico, telemetria, avisos e segredos
 
@@ -8052,6 +8059,36 @@ e na Revisão do celular.
   avisa que a lista mudou.
 - **Limites conhecidos:** o antes mostra a tela só no estado em que estava aberta; edição por Bash ou pelo Code Mode
   não dispara o antes; o desktop nativo como tela a fotografar fica para outra etapa.
+
+
+## Comparação em HTML (11/12/2026)
+
+Pedido do dono: o print era só a área visível (o `shot` sem `captureBeyondViewport`), e na cortina não dava para
+rolar a página. Protótipo com os dois caminhos numa página de telemetria: o print da página inteira rola, mas a barra
+lateral fixa sai só no topo e a coluna fica vazia embaixo; a cópia em HTML rola com a barra no lugar, deixa passar o
+mouse e selecionar texto, e marca no próprio documento o que mudou. Ele escolheu o HTML, visto no modal e no
+navegador da sessão (também destacado), com o cartão e a seção Telas como hoje (nada abre sozinho).
+
+- **Captura.** `snapshot.js` roda depois do print, com prazo próprio (1,5 s no antes automático, que segura a
+  edição; 3 s nos demais). Percorre a página e o clone em paralelo e só escreve no clone. Copia as regras aplicadas
+  de cada folha (inclusive `insertRule`) com `url()` absoluto, raiz de sombra aberta como template declarativo,
+  canvas como imagem e imagens e fontes da mesma origem como `data:` até 8 MiB. Senha e campos com `autocomplete` de
+  credencial saem vazios. Na página de teste: 22 ms, 44 KB, a página viva sem nenhuma marca.
+- **Diferença.** Por posição na árvore: os filhos casam pela subárvore inteira (LCS) e os que sobram por tag e id, em
+  ordem. Na página de teste, comparar pelo texto deixava passar "ativa → parada" e a troca de cor; pela árvore
+  saíram as 9 mudanças certas, sem marcar linha igual.
+- **Por que `allow-same-origin`.** A casca precisa ler o DOM dos iframes para rolar junto e marcar. Sem
+  `allow-scripts`, o documento copiado não roda nada, então não lê o endereço (o bilhete sai dele antes, pelo mesmo
+  `STRIP_TOKEN` das páginas), a página pai nem o armazenamento. Diferente da página da conversa, que roda script e por
+  isso vai em `blob:` sem mesma origem ([Documentos ativos sem acesso ao token](#documentos-ativos-sem-acesso-ao-token)).
+- **Aba nova sem campo novo no `nav`.** O app reconhece o caminho `/visual/<id>/compare` e abre ao lado: o pedido que
+  volta depois de reconectar continua igual, e a aba da página em edição fica.
+- **Fácil de chamar.** O `after` repetido no mesmo turno virava "não há print de antes"; agora compara de novo (par
+  de id novo, porque os PNG de um id são `immutable`). O pendente copiado não é fechado pelo fim de turno automático.
+  O antes do dono fica à parte: o começo do turno e o Stop não o tocam; fechar ou trocar o nome da sessão o apaga.
+  Pasta sem par completo ainda sai em 24 h, inclusive a do antes do dono esquecido.
+- **Limites aceitos.** O JavaScript da página não roda na comparação; rolagem dentro de caixa interna não
+  sincroniza; raiz de sombra fechada não aparece; recurso de outra origem pode faltar com o servidor de dev parado.
 
 ## Temas do nativo como dado (05/12/2026)
 

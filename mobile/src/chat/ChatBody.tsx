@@ -31,6 +31,8 @@ import { SessionVaultRequests } from '../features/vault/VaultRequests';
 import { PairAccessRequestBanner, PairGuestCard } from '../features/pair/PairAccess';
 import { SessionIntegrationRequests } from '../features/integrations/IntegrationRequests';
 import { SessionOutboxRequests } from '../features/whatsapp/OutboxRequests';
+import { AskReopenPill } from '../features/ask/AskReopenPill';
+import { askDraftScope, readAskDraft } from '../features/ask/askDraft';
 import { OptionButtons } from './OptionButtons';
 import { PendingPlan } from './PendingPlan';
 import { SessionProblem, showsSessionProblem } from './SessionProblem';
@@ -41,7 +43,7 @@ import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiC
 import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, isEmptyBand } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
-import type { LivePage, Provider, SessionInfo, VisualPair } from '@hangar/core';
+import type { AskQuestionPayload, LivePage, Provider, SessionInfo, StateEvent, VisualPair } from '@hangar/core';
 import { useVisual } from '../features/visual/store';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
@@ -93,6 +95,29 @@ export interface ChatBodyProps {
   onTogglePanel?: () => void;
   panelOpen?: boolean;
   maxReading?: number;
+}
+
+/**
+ * A pergunta guardada ainda espera resposta. Respondida noutro aparelho com este fora do ar, ela fica no store sem
+ * aviso de remoção; o estado da sessão, que volta na reconexão, é quem diz que ela passou: esperando outra coisa
+ * (outra identidade), ela ficou para trás. A pergunta assíncrona do Codex espera com o turno rodando, e o servidor
+ * a tira com um aviso próprio.
+ */
+function askPending(payload: AskQuestionPayload | null, state: StateEvent | null): boolean {
+  if (!payload) return false;
+  if (payload.provider === 'codex') return true;
+  const asked = payload.interaction_id, waiting = state?.interaction_id;
+  return state?.state === 'awaiting_input' && (asked == null || waiting == null || asked === waiting);
+}
+
+/**
+ * Os botões de opção repetem a pergunta da folha só quando o estado é o mesmo pedido (mesma identidade). No Codex
+ * eles são outro pedido (a aprovação de um comando, com a pergunta assíncrona pendente ao lado), e sem identidade
+ * não há como saber: nos dois casos continuam à vista, para nunca esconder o único jeito de responder.
+ */
+function askCoversOptions(payload: AskQuestionPayload | null, state: StateEvent | null): boolean {
+  return askPending(payload, state) && payload!.provider !== 'codex'
+    && payload!.interaction_id != null && payload!.interaction_id === state?.interaction_id;
 }
 
 export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpenMore, header = 'phone', onTogglePanel, panelOpen, maxReading }: ChatBodyProps) {
@@ -373,8 +398,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     chat.openAsk(listForm);
   }, [listForm, askOpen, askPayload, chat]);
 
-  // quem responde: OptionButtons quando awaiting_input com question/options e sem stepper aberto
-  const showOptions = !!(!askOpen && stateEvent?.state === 'awaiting_input' && stateEvent.question && stateEvent.options?.length);
+  // quem responde: OptionButtons quando awaiting_input com question/options e sem a folha da mesma pergunta (aberta
+  // ou na pílula que a reabre); senão os botões repetiriam só a pergunta que a tela do terminal mostra.
+  const showOptions = !!(!askOpen && !askCoversOptions(askPayload, stateEvent) && stateEvent?.state === 'awaiting_input' && stateEvent.question && stateEvent.options?.length);
   const optionKey = JSON.stringify([serverId, name, showOptions, stateEvent?.interaction_id ?? [stateEvent?.question, stateEvent?.options]]);
   const optionScope = useRef({ key: optionKey, generation: 0 });
   if (optionScope.current.key !== optionKey) {
@@ -385,7 +411,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const liveOptionKey = () => {
     const live = chat.use.getState();
     return JSON.stringify([
-      serverId, name, !live.askOpen && live.stateEvent?.state === 'awaiting_input'
+      serverId, name, !live.askOpen && !askCoversOptions(live.askPayload, live.stateEvent) && live.stateEvent?.state === 'awaiting_input'
         && !!live.stateEvent.question && !!live.stateEvent.options?.length,
       live.stateEvent?.interaction_id ?? [live.stateEvent?.question, live.stateEvent?.options],
     ]);
@@ -731,6 +757,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               onLoadOlder={chat.loadOlder}
               pending={pending}
               optionsSlot={optionsSlot}
+              floating={!servidorSumiu && !askOpen && askPayload && askPending(askPayload, stateEvent)
+                ? <AskReopenPill total={askPayload.questions?.length ?? 0} step={readAskDraft(askDraftScope(serverId, name), askPayload)?.step ?? 0}
+                    onPress={chat.reopenAsk} /> : undefined}
               sessionName={name}
               serverId={serverId}
               bottomInset={overlayH}
@@ -754,11 +783,6 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               {m.chat_sse_tentar()}
             </Text>
           </View>
-        ) : null}
-        {!servidorSumiu && !askOpen && askPayload?.provider === 'codex' ? (
-          <Text style={styles.retry} onPress={() => chat.openAsk(askPayload)} accessibilityRole="button">
-            {m.ask_perguntas()}
-          </Text>
         ) : null}
         {!servidorSumiu ? <TuiPill serverId={serverId} name={name} overlay={!!stateEvent?.overlay} login={!!stateEvent?.login} /> : null}
         {!servidorSumiu && recarregavel && semTerminal ? <RecarregarPill motivo={stateEvent?.recarregar_motivo} bloqueado={recarregarBloqueado} onPress={recarregar} /> : null}

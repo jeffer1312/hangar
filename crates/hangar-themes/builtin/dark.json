@@ -56,7 +56,8 @@
       "type": "#fcd34d",
       "string": "#86efac",
       "comment": "#858585"
-    }
+    },
+    "input_background": "#ffffff09"
   },
   "fonts": {
     "ui": "Inter",

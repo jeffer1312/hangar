@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-0.9.1/MODIFICADO.md gpui-component-0.9.1/MODIFICADO.md
 --- gpui-component-0.9.1/MODIFICADO.md
 +++ gpui-component-0.9.1/MODIFICADO.md
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,61 @@
 +# Cópia modificada do gpui-component 0.9.1
 +
 +Origem: crate `gpui-component` 0.9.1 do crates.io (repositório `longbridge/gpui-kit`), checksum `e155c4914bd809d966660610d596f7b57c5cd38979ca2c132215057a91f23f03`, licença Apache-2.0 (`LICENSE-APACHE`). Entra pelo `[patch.crates-io]` de `desktop-native/Cargo.toml`.
@@ -23,6 +23,13 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +  do conteúdo, cobrindo todo o cartão. Na 0.7.0 o cartão fica dentro do `Positioner::corner` do gpui-base e o
 +  pintor continua como primeiro filho do cartão. Sem opt-in, o fundo original permanece. Motivo:
 +  permitir vidro desfocado no diálogo do app sem alterar o comportamento do kit.
++
++- `src/dialog/dialog.rs`: `Dialog::offset` desloca o diálogo do lugar em que ele ficaria, centrado ou no topo, e a
++  margem da janela continua valendo. Sem chamada, o deslocamento é zero. Motivo: arrastar o diálogo da Nova sessão
++  pelo título.
++
++- `src/theme/mod.rs`: `Theme::input_fill` opcional, o fundo dos campos de texto no modo escuro. `None` mantém a mistura
++  da borda do campo que o kit usa. Motivo: o tema do app escolhe o fundo dos campos sem o bloco cinza do kit.
 +
 +- `src/popover.rs` e `src/menu/popup_menu.rs`: global opcional `PopupSurface` com um pintor do app. Com ele,
 +  `dropdown_popup` (Select, Combobox, DatePicker) e o `PopupMenu` tiram o próprio fundo e a sombra, e o pintor roda
@@ -173,10 +180,11 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
  use gpui::{
 -    Action, Anchor, AnyElement, App, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
-+    Action, Anchor, AnyElement, App, Bounds, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
-     InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
 -    StyleRefinement, Styled, Window, WindowControlArea, anchored, div, hsla, point,
 -    prelude::FluentBuilder, px,
++    Action, Anchor, AnyElement, App, Bounds, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
++    InteractiveElement, IntoElement, ParentElement, Pixels, Point, RenderOnce, SharedString,
 +    StatefulInteractiveElement as _, StyleRefinement, Styled, Window, WindowControlArea, anchored,
 +    canvas, div, hsla, point, prelude::FluentBuilder, px,
  };
@@ -200,7 +208,24 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
  #[derive(Clone)]
  pub(crate) struct DialogProps {
-@@ -320,6 +322,7 @@
+@@ -206,6 +208,8 @@
+     max_width: Option<Pixels>,
+     margin_top: Option<Pixels>,
+     centered: bool,
++    // Modified for Hangar: displacement from the resting place, for a dialog dragged by its title.
++    offset: Point<Pixels>,
+     close_button: bool,
+ 
+     overlay: bool,
+@@ -220,6 +224,7 @@
+         Self {
+             margin_top: None,
+             centered: false,
++            offset: Point::default(),
+             width: px(448.),
+             max_width: None,
+             overlay: true,
+@@ -320,6 +325,7 @@
      pub(crate) header: Option<AnyElement>,
      pub(crate) footer: Option<AnyElement>,
      pub(crate) content_builder: Option<ContentBuilderFn>,
@@ -208,7 +233,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      pub(crate) props: DialogProps,
  
      pub(super) button_props: DialogButtonProps,
-@@ -371,6 +374,7 @@
+@@ -371,6 +377,7 @@
              header: None,
              footer: None,
              content_builder: None,
@@ -216,7 +241,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              props: DialogProps::default(),
              children: Vec::new(),
              layer_ix: 0,
-@@ -398,6 +402,15 @@
+@@ -398,6 +405,15 @@
          self
      }
  
@@ -232,7 +257,21 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Sets the title of the dialog.
      pub fn title(mut self, title: impl IntoElement) -> Self {
          self.title = Some(title.into_any_element());
-@@ -572,7 +585,8 @@
+@@ -497,6 +513,13 @@
+         self
+     }
+ 
++    /// Modified for Hangar: moves the dialog from where it would rest by
++    /// `offset`; the window edge margin still keeps it on screen.
++    pub fn offset(mut self, offset: Point<Pixels>) -> Self {
++        self.props.offset = offset;
++        self
++    }
++
+     /// Sets the width of the dialog, defaults to 448px.
+     ///
+     /// The dialog is never wider than the viewport minus a margin on each side.
+@@ -572,7 +595,8 @@
          // Use the same curve in both directions: changing the curve at the
          // reversal would resample the entrance at a different position.
          if self.props.entrance == DialogEntrance::SlideDown {
@@ -242,7 +281,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          } else {
              let easing = cx.theme().motion_tokens().easing_enter.clone();
              transition.ease(move |delta| easing.sample(delta).clamp(0., 1.))
-@@ -613,6 +627,7 @@
+@@ -613,6 +637,7 @@
          let style = self.style.clone();
          let props = self.props.clone();
          let button_props = self.button_props.clone();
@@ -250,7 +289,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          gpui_base::DialogTrigger::new(trigger)
              .on_open(move |window, cx| {
-@@ -620,8 +635,9 @@
+@@ -620,8 +645,9 @@
                  let style = style.clone();
                  let props = props.clone();
                  let button_props = button_props.clone();
@@ -261,7 +300,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                          .refine_style(&style)
                          .button_props(button_props.clone())
                          .with_props(props.clone())
-@@ -634,7 +650,9 @@
+@@ -634,7 +660,9 @@
                                      content
                                  }
                              }
@@ -272,7 +311,25 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  });
              })
              .into_any_element()
-@@ -719,6 +737,7 @@
+@@ -672,7 +700,7 @@
+             let y = self.props.margin_top.unwrap_or(view_size.height / 10.);
+             (Anchor::TopLeft, y)
+         };
+-        let y = y + layer_offset;
++        let y = y + layer_offset + self.props.offset.y;
+         let entrance = self.props.entrance;
+         let motion = cx.theme().motion_tokens();
+         let closing = self.motion.is_some_and(|motion| motion.closing);
+@@ -685,7 +713,7 @@
+             .props
+             .width
+             .min((view_size.width - margin * 2.).max(px(0.)));
+-        let x = (view_size.width - width) / 2.;
++        let x = (view_size.width - width) / 2. + self.props.offset.x;
+         let max_height = (view_size.height - margin * 2. - layer_offset).max(px(0.));
+ 
+         let base_size = window.text_style().font_size;
+@@ -719,6 +747,7 @@
              .child(
                  div()
                      .id("dialog")
@@ -280,7 +337,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      .test_support()
                      // A closing dialog is leaving: it must not swallow input
                      // aimed at what is already usable again beneath it.
-@@ -790,6 +809,19 @@
+@@ -790,6 +819,19 @@
                                          .w(width)
                                          .when_some(self.props.max_width, |this, w| this.max_w(w))
                                          .max_h(max_height)
@@ -300,7 +357,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                          .child(
                                              v_flex()
                                                  .flex_1()
-@@ -912,7 +944,8 @@
+@@ -912,7 +954,8 @@
                                      |positioner| {
                                          positioner.position(point(
                                              window_paddings.left + x,
@@ -1098,6 +1155,37 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Set extra style for the table container.
      ///
      /// Set `overflow_x: scroll` on the refinement for adaptive layout: cells
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-0.9.1/src/theme/mod.rs gpui-component-0.9.1/src/theme/mod.rs
+--- gpui-component-0.9.1/src/theme/mod.rs
++++ gpui-component-0.9.1/src/theme/mod.rs
+@@ -202,6 +202,10 @@
+     #[serde(default = "default_true")]
+     pub focus_ring: bool,
+     pub transparent: Hsla,
++    /// Modified for Hangar: fill of text fields in dark mode. `None` keeps
++    /// the kit's fill, a mix of the field border.
++    #[serde(skip)]
++    pub input_fill: Option<Hsla>,
+     /// Show the scrollbar mode, default: Scrolling
+     #[serde(alias = "scrollbar_show")]
+     pub scrollbar_mode: ScrollbarMode,
+@@ -492,7 +496,7 @@
+     #[inline]
+     pub fn input_background(&self) -> Hsla {
+         if self.is_dark() {
+-            self.input.mix_oklab(self.transparent, 0.3)
++            self.input_fill.unwrap_or_else(|| self.input.mix_oklab(self.transparent, 0.3))
+         } else {
+             self.background
+         }
+@@ -775,6 +779,7 @@
+         Theme {
+             mode: ThemeMode::default(),
+             transparent: Hsla::transparent_black(),
++            input_fill: None,
+             font_family: ".SystemUIFont".into(),
+             font_size: px(16.),
+             mono_font_family: mono_font::default_mono_font_family(),
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-component-0.9.1/src/window_ext.rs gpui-component-0.9.1/src/window_ext.rs
 --- gpui-component-0.9.1/src/window_ext.rs
 +++ gpui-component-0.9.1/src/window_ext.rs

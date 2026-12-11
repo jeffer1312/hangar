@@ -37,7 +37,12 @@ No CLI: saída `ok: ...` ou `erro: ...` (exit 1 em `erro:` ou falha de transport
   página e restaura só a rolagem, use para telas/URLs que sobrevivem ao reload (abrir a tela antes da
   edição, comparar várias telas ou em agentes sem captura automática; para estados transitórios como
   modais abertos, use `shot`). No Claude, com o interruptor da conversa ligado e página local aberta,
-  editar sem chamar `visual_check` tira o par automaticamente no fim do turno.
+  editar sem chamar `visual_check` tira o par automaticamente no fim do turno (também no Code Mode;
+  edição por comando de shell, como `sed`, não dispara). Pedido "compara a tela" = `before` com a
+  `url`, a mudança, `after`; o `after` pode ser chamado de novo no mesmo turno. O `after` devolve
+  em `compare` o caminho da comparação em HTML (página inteira, o que mudou marcado), que o dono abre
+  pelo cartão e o agente abre com `browser_open`. Tool ausente nos primeiros segundos da sessão: o MCP
+  ainda está conectando; procure de novo.
 - **`batch`** — várias ações com refs já conhecidas (linhas no stdin; para no 1º erro; ignora
   vazias e `#`; `fill`, `type`, `eval` e `wait` tomam o resto da linha como 1 arg sem aspas).
 

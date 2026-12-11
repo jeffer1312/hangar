@@ -433,6 +433,10 @@
           "$ref": "#/$defs/color",
           "description": "Borda da caixa de texto do compositor (inclusive focada); sem ela, usa accent_focus / border_strong."
         },
+        "input_background": {
+          "$ref": "#/$defs/color",
+          "description": "Fundo dos campos de texto e dos botões de contorno no tema escuro; sem ele, o app mistura 30% do contorno."
+        },
         "link": {
           "$ref": "#/$defs/color"
         },

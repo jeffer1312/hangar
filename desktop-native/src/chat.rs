@@ -1,9 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use serde_json::Value;
 use crate::{api::dto::{ChatEvent, ChatEventExt, Preview, SessionState}, app::page_card::{PageRef, page_from_result}, interaction::Ask};
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct LiveTool { pub name: String, pub input: Value }
 
 #[derive(Default)]
 pub struct Chat {
@@ -14,7 +10,6 @@ pub struct Chat {
     /// Pergunta nativa vista neste aguardo: depois de respondida o pane ainda mostra o menu dela por um instante.
     ask_seen: bool,
     pub live_thinking: String,
-    pub live_tool: Option<LiveTool>,
     /// O motor avisou o fim do bloco que a prévia mostra: ela espera a resposta gravada, e um quadro novo é outro bloco.
     preview_ended: bool,
     /// Chegou resposta gravada desde que o bloco da prévia começou: no fim do bloco, ela é o registro dele.
@@ -32,7 +27,6 @@ pub struct Chat {
     pub turn_done_pending_latch: bool,
     // Último registro durável que consolidou um item em voo; barra o quadro atrasado do mesmo item.
     settled_thinking: String,
-    settled_tool: Option<(LiveTool, Option<String>)>,
     removed: HashSet<String>,
     /// Bolhas `queued-…` cujo `queue_confirmed` já chegou, mantidas brevemente até o `user_msg` real chegar.
     pending_confirmed: HashSet<String>,
@@ -302,14 +296,6 @@ impl Chat {
                 } else if !self.live_thinking.is_empty() { self.thinking_seen = true; }
                 self.settled_thinking = text;
             }
-            "tool_use" => {
-                let durable = LiveTool { name: event.tool_name.clone().unwrap_or_default(), input: event.tool_input.clone().map(Value::Object).unwrap_or(Value::Null) };
-                if self.live_tool.as_ref().is_some_and(|live| tool_matches(live, &durable)) { self.live_tool = None; }
-                self.settled_tool = Some((durable, event.tool_use_id.clone()));
-            }
-            "tool_result" => {
-                if self.settled_tool.as_ref().is_some_and(|(_, id)| id.is_some() && *id == event.tool_use_id) { self.settled_tool = None; }
-            }
             _ => {}
         }
     }
@@ -335,19 +321,13 @@ impl Chat {
         true
     }
 
-    pub fn update_live_tool(&mut self, tool: LiveTool) -> bool {
-        if self.settled_tool.as_ref().is_some_and(|(settled, _)| tool_matches(&tool, settled)) { return false; }
-        self.live_tool = Some(tool);
-        true
-    }
-
     /// Mescla uma página de `/history` preservando o prefixo já sincronizado e eventos ao vivo.
     /// Distingue alteração em `self.events` de mudança só no estado ao vivo para evitar `sync_rows` à toa.
     pub fn merge_history(&mut self, history: Vec<ChatEvent>) -> MergeResult {
         // Mantém os eventos ao vivo e as baixas que chegaram enquanto o HTTP estava em voo.
         // Reaplicar o histórico não é evento novo: o que está em voo continua como estava.
-        let live = (self.preview.clone(), self.live_thinking.clone(), self.live_tool.clone(),
-            self.settled_thinking.clone(), self.settled_tool.clone(), (self.preview_ended, self.preview_seen, self.thinking_ended, self.thinking_seen));
+        let live = (self.preview.clone(), self.live_thinking.clone(), self.settled_thinking.clone(),
+            (self.preview_ended, self.preview_seen, self.thinking_ended, self.thinking_seen));
         let history: Vec<_> = history.into_iter().filter(|e| !self.removed.contains(&e.id)).collect();
         let ids: HashSet<String> = history.iter().map(|e| e.id.clone()).collect();
         // O(history.len()) pelo índice já mantido, sem clonar nem varrer os eventos antigos.
@@ -470,15 +450,13 @@ impl Chat {
         self.version = next_version();
     }
 
-    /// Limpa só o estado em voo (prévia, pergunta, fila, pensamento/ferramenta) mantendo as mensagens na tela.
+    /// Limpa só o estado em voo (prévia, pergunta, fila, pensamento) mantendo as mensagens na tela.
     pub fn clear_transient(&mut self) {
         self.clear_preview();
         self.live_thinking.clear();
-        self.live_tool = None;
         self.thinking_ended = false;
         self.thinking_seen = false;
         self.settled_thinking.clear();
-        self.settled_tool = None;
         self.ask = None;
         self.ask_seen = false;
         self.state.options = None;
@@ -500,8 +478,8 @@ impl Chat {
 
     /// Troca os eventos inteiros de uma vez (reset ou troca de harness), sem esvaziar a tela antes da resposta.
     pub fn replace_history(&mut self, history: Vec<ChatEvent>) {
-        let live = (self.preview.clone(), self.live_thinking.clone(), self.live_tool.clone(),
-            self.settled_thinking.clone(), self.settled_tool.clone(), (self.preview_ended, self.preview_seen, self.thinking_ended, self.thinking_seen));
+        let live = (self.preview.clone(), self.live_thinking.clone(), self.settled_thinking.clone(),
+            (self.preview_ended, self.preview_seen, self.thinking_ended, self.thinking_seen));
         let history: Vec<_> = history.into_iter().filter(|e| !self.removed.contains(&e.id)).collect();
         self.events.clear();
         self.index.clear();
@@ -567,10 +545,9 @@ impl Chat {
         changed
     }
 
-    #[allow(clippy::type_complexity)]
-    fn restore_live(&mut self, live: (Preview, String, Option<LiveTool>, String, Option<(LiveTool, Option<String>)>, (bool, bool, bool, bool))) {
+    fn restore_live(&mut self, live: (Preview, String, String, (bool, bool, bool, bool))) {
         let marks;
-        (self.preview, self.live_thinking, self.live_tool, self.settled_thinking, self.settled_tool, marks) = live;
+        (self.preview, self.live_thinking, self.settled_thinking, marks) = live;
         (self.preview_ended, self.preview_seen, self.thinking_ended, self.thinking_seen) = marks;
         self.reconcile_live();
     }
@@ -744,11 +721,6 @@ fn thought_covers(durable: &str, live: &str) -> bool {
     let flat = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
     let live = flat(live);
     !live.is_empty() && flat(durable).contains(&live)
-}
-
-fn tool_matches(live: &LiveTool, durable: &LiveTool) -> bool {
-    let empty = |v: &Value| v.is_null() || v.as_object().is_some_and(|m| m.is_empty());
-    live.name == durable.name && (live.input == durable.input || empty(&live.input))
 }
 
 fn claim_text(text: &str, needle: &str, size: usize) -> Option<(u8, usize)> {
@@ -1249,15 +1221,11 @@ mod tests {
     }
 
     #[test]
-    fn durable_thinking_and_tool_replace_live_rows() {
+    fn durable_thinking_replaces_the_live_row() {
         let mut chat = Chat::default();
         chat.live_thinking = "draft".into();
-        chat.live_tool = Some(LiveTool { name: "Bash".into(), input: Value::Null });
         chat.apply(event("thinking", "t", "draft"));
         assert!(chat.live_thinking.is_empty());
-        assert!(chat.live_tool.is_some());
-        chat.apply(ChatEvent { kind: "tool_use".into(), id: "u".into(), tool_name: Some("Bash".into()), ..Default::default() });
-        assert!(chat.live_tool.is_none());
     }
 
     #[test]
@@ -1268,12 +1236,10 @@ mod tests {
         chat.apply(a.clone());
         chat.apply(call_a.clone());
         assert!(chat.update_live_thinking("thought B".into()));
-        assert!(chat.update_live_tool(LiveTool { name: "Bash".into(), input: serde_json::json!({"command": "ls"}) }));
         chat.apply(a.clone());
         chat.apply(call_a.clone());
         chat.merge_history(vec![event("user_msg", "q", "question"), a, call_a]);
         assert_eq!(chat.live_thinking, "thought B");
-        assert!(chat.live_tool.is_some());
         chat.apply(event("thinking", "b", "thought B, finished"));
         assert!(chat.live_thinking.is_empty());
         assert!(!chat.update_live_thinking("thought B".into()));
@@ -1352,19 +1318,6 @@ mod tests {
         assert_eq!(chat.waiting("codex", false), 1);
         assert_eq!(chat.waiting("claude", true), 1);
         assert_eq!(chat.waiting("kimi", false), 2);
-    }
-
-    #[test]
-    fn late_tool_frame_after_record_is_ignored_until_its_result() {
-        let mut chat = Chat::default();
-        let tool = LiveTool { name: "Bash".into(), input: serde_json::json!({"command": "ls"}) };
-        chat.update_live_tool(tool.clone());
-        chat.apply(ChatEvent { kind: "tool_use".into(), id: "u".into(), tool_name: Some("Bash".into()),
-            tool_input: serde_json::json!({"command": "ls"}).as_object().cloned(), tool_use_id: Some("x".into()), ..Default::default() });
-        assert!(chat.live_tool.is_none());
-        assert!(!chat.update_live_tool(tool.clone()));
-        chat.apply(ChatEvent { kind: "tool_result".into(), id: "r".into(), tool_use_id: Some("x".into()), ..Default::default() });
-        assert!(chat.update_live_tool(tool));
     }
 
     #[test]

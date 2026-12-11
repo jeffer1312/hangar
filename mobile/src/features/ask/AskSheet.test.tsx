@@ -56,6 +56,7 @@ vi.mock('../../stores/aparencia', () => ({
 
 import AskSheet from '../../../app/s/[server]/[name]/ask';
 import { AskStepper } from './AskStepper';
+import { _resetAskDraftsForTests } from './askDraft';
 import { semEmoji } from '../../ui/semEmoji';
 
 let root: Root;
@@ -84,6 +85,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   _resetChatsForTests();
+  _resetAskDraftsForTests();
   vi.unstubAllGlobals();
 });
 
@@ -279,7 +281,7 @@ test.each(['review', 'text'])('cancelar Expo guarda o token exibido mesmo com ob
     questions: step === 'text' ? [{ ...payload.questions[0], options: [] }] : payload.questions };
   const onClose = vi.fn();
   await act(async () => root.render(React.createElement(AskStepper, {
-    payload: displayed, onSubmit: vi.fn(), onClose,
+    scope: 'srv/sess', payload: displayed, onSubmit: vi.fn(), onClose,
   })));
   if (step === 'review') await click('Primeira');
   displayed.interaction_id = 'form-b';
@@ -292,7 +294,7 @@ test.each(['review', 'text'])('cancelar Expo guarda o token exibido mesmo com ob
 test('enviar Expo transmite a pergunta exibida mesmo com objeto reutilizado', async () => {
   const displayed: AskQuestionPayload = { ...payload, request_id: 'same-native-id', interaction_id: 'form-a' };
   const onSubmit = vi.fn(async () => {});
-  await act(async () => root.render(React.createElement(AskStepper, { payload: displayed, onSubmit })));
+  await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/sess', payload: displayed, onSubmit })));
   await click('Primeira');
   displayed.interaction_id = 'form-b';
   await click(m.lista_enviar());
@@ -452,7 +454,7 @@ test('troca a pergunta aberta pelo ID novo e protege texto secreto na entrada e 
 
 test('marcar opção vibra seleção; envio vibra sucesso ou erro', async () => {
   const onSubmit = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('x'));
-  await act(async () => root.render(React.createElement(AskStepper, { payload, onSubmit })));
+  await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/sess', payload, onSubmit })));
   await click('Primeira');
   expect(haptic.selection).toHaveBeenCalledTimes(1);
   await click(m.lista_enviar());
@@ -477,7 +479,7 @@ test('Antigravity segue o contrato do desktop: respeita isOther, omite conversar
   };
   const typeAnswer = semEmoji(m.askq_digitar_resposta());
   const chatAbout = semEmoji(m.askq_conversar_sobre());
-  await act(async () => root.render(React.createElement(AskStepper, { payload: agyBase, onSubmit })));
+  await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/sess', payload: agyBase, onSubmit })));
   expect(container.textContent).not.toContain(typeAnswer);
   expect(container.textContent).not.toContain(chatAbout);
   await click('Postgres');
@@ -486,7 +488,7 @@ test('Antigravity segue o contrato do desktop: respeita isOther, omite conversar
 
   // 2) Escolha única com isOther: mostra "Digitar resposta" e segue sem "Conversar sobre isso".
   await act(async () => root.render(React.createElement(AskStepper, {
-    payload: { ...agyBase, interaction_id: 'agy-2', questions: [{ ...agyBase.questions[0], isOther: true }] },
+    scope: 'srv/sess', payload: { ...agyBase, interaction_id: 'agy-2', questions: [{ ...agyBase.questions[0], isOther: true }] },
     onSubmit,
   })));
   expect(container.textContent).toContain(typeAnswer);
@@ -494,16 +496,86 @@ test('Antigravity segue o contrato do desktop: respeita isOther, omite conversar
 
   // 3) Múltipla escolha com isOther: não oferece campo livre (no agy Enter em Other enviaria o menu).
   await act(async () => root.render(React.createElement(AskStepper, {
-    payload: { ...agyBase, interaction_id: 'agy-3', questions: [{ ...agyBase.questions[0], multiSelect: true, isOther: true }] },
+    scope: 'srv/sess', payload: { ...agyBase, interaction_id: 'agy-3', questions: [{ ...agyBase.questions[0], multiSelect: true, isOther: true }] },
     onSubmit,
   })));
   expect(container.textContent).not.toContain(typeAnswer);
   expect(container.textContent).not.toContain(chatAbout);
 
+  // 3b) Pelo formulário do ACP (sem terminal), a múltipla escolha aceita o texto.
+  await act(async () => root.render(React.createElement(AskStepper, {
+    scope: 'srv/sess', payload: { ...agyBase, form: true, interaction_id: 'agy-3b', questions: [{ ...agyBase.questions[0], multiSelect: true, isOther: true }] },
+    onSubmit,
+  })));
+  expect(container.textContent).toContain(typeAnswer);
+
   // 4) Sem opções: abre campo de texto diretamente.
   await act(async () => root.render(React.createElement(AskStepper, {
-    payload: { ...agyBase, interaction_id: 'agy-4', questions: [{ ...agyBase.questions[0], options: [] }] },
+    scope: 'srv/sess', payload: { ...agyBase, interaction_id: 'agy-4', questions: [{ ...agyBase.questions[0], options: [] }] },
     onSubmit,
   })));
   expect(container.querySelector('input')).not.toBeNull();
+});
+
+test('fechar e reabrir a folha volta na mesma pergunta com as escolhas feitas', async () => {
+  const two: AskQuestionPayload = {
+    provider: 'antigravity', interaction_id: 'draft-1',
+    questions: [
+      { id: 'q1', header: '', question: 'Cor?', multiSelect: false, options: [{ label: 'Azul', description: '' }, { label: 'Verde', description: '' }] },
+      { id: 'q2', header: '', question: 'Frutas?', multiSelect: true, options: [{ label: 'Maçã', description: '' }, { label: 'Uva', description: '' }] },
+    ],
+  };
+  const onSubmit = vi.fn(async () => {});
+  await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/sess', payload: two, onSubmit })));
+  await click('Azul');
+  expect(container.textContent).toContain('Frutas?');
+  await act(async () => root.render(React.createElement('div')));
+  await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/sess', payload: { ...two }, onSubmit })));
+  expect(container.textContent).toContain('Frutas?');
+  expect(container.textContent).not.toContain('Cor?');
+  // A mesma pergunta noutra conversa (Pi e Kimi não mandam identidade) começa do zero.
+  await act(async () => root.render(React.createElement('div')));
+  await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/outra', payload: { ...two }, onSubmit })));
+  expect(container.textContent).toContain('Cor?');
+});
+
+test('a resposta livre em digitação volta com a folha reaberta', async () => {
+  const one: AskQuestionPayload = {
+    provider: 'antigravity', interaction_id: 'draft-3',
+    questions: [{ id: 'q1', header: '', question: 'Cor?', multiSelect: false, isOther: true, options: [{ label: 'Azul', description: '' }] }],
+  };
+  const reopen = async () => {
+    await act(async () => root.render(React.createElement('div')));
+    await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/sess', payload: { ...one }, onSubmit: async () => {} })));
+  };
+  await reopen();
+  await click(semEmoji(m.askq_digitar_resposta()));
+  await act(async () => {
+    const input = container.querySelector('input')!;
+    input.value = 'Roxo';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await reopen();
+  expect(container.querySelector('input')?.value).toBe('Roxo');
+});
+
+test('o rascunho só sai quando a resposta foi entregue', async () => {
+  const one: AskQuestionPayload = {
+    provider: 'antigravity', interaction_id: 'draft-2',
+    questions: [{ id: 'q1', header: '', question: 'Cor?', multiSelect: false, options: [{ label: 'Azul', description: '' }, { label: 'Verde', description: '' }] }],
+  };
+  const reopen = async (onSubmit: () => Promise<boolean | void>) => {
+    await act(async () => root.render(React.createElement('div')));
+    await act(async () => root.render(React.createElement(AskStepper, { scope: 'srv/sess', payload: { ...one }, onSubmit })));
+  };
+  await reopen(async () => {});
+  await click('Azul');
+  await click(m.lista_enviar());
+  // Falha de envio ou consentimento recusado: a folha reaberta continua na revisão.
+  await reopen(async () => true);
+  expect(container.textContent).toContain(m.askq_revisar());
+  await click(m.lista_enviar());
+  await reopen(async () => true);
+  expect(container.textContent).not.toContain(m.askq_revisar());
+  expect(container.textContent).toContain('Cor?');
 });

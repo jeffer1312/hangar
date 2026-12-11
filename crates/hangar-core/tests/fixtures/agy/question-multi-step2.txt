@@ -1,0 +1,18 @@
+? Dois túneis salvos do mesmo analista podem usar a mesma
+porta local?
+? Frutas?
+
+Question
+────────────────────────────────────────────────────────────
+
+Question 2/2: Frutas?
+
+> 1. [ ] Maçã
+  2. [ ] Uva
+  3. [ ] Pera
+  4. Write-in...
+
+  ↑/↓ Navigate · ← Back · space Toggle · enter Submit All ·
+esc to cancel			 auto · Gemini 4 Neon · high
+
+

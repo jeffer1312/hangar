@@ -1,4 +1,5 @@
 import { KimiPermissionsAnimation } from './kimi-permissions-animation';
+import { VisualPageAnimation } from './VisualPageAnimation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ScheduledSessionAnimation } from './ScheduledSessionAnimation';
 import { ScheduledMachinesAnimation } from './ScheduledMachinesAnimation';
@@ -70,6 +71,8 @@ import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
 import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
 import { MachineMoveAnimation } from './MachineMoveAnimation';
 import { AgentMcpsAnimation } from './AgentMcpsAnimation';
+import { NewFolderRootAnimation } from './NewFolderRootAnimation';
+import { PendingQuestionPillAnimation } from './PendingQuestionPillAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -137,6 +140,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'ordem-manual': SessionOrderAnimation,
   'empresa-connect': CompanyConnectAnimation,
   'antes-e-depois-da-tela': VisualScreensAnimation,
+  'comparacao-em-pagina': VisualPageAnimation,
   'dispensar-cartao-visual': VisualCardDismissAnimation,
   'company-invites-bar': CompanyInvitesBarAnimation,
   'fotos-da-empresa': CompanyPhotosAnimation,
@@ -144,6 +148,8 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
   'mcps-dos-agentes': AgentMcpsAnimation,
+  'nova-pasta-raiz': NewFolderRootAnimation,
+  'pergunta-na-pilula': PendingQuestionPillAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

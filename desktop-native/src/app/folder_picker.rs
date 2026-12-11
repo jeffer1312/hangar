@@ -3,7 +3,8 @@
 //! par usam o mesmo; quem o mostra decide o que fazer com a pasta pelos eventos.
 use super::*;
 use super::chrome::Skeleton;
-use super::create::{alert, choice, muted, recents, soft_choice};
+use super::create::{alert, choice, line_button, muted, recents, soft_choice};
+use gpui_kit::component::popover::Popover;
 use super::device::Remote;
 use super::settings::Disclosure;
 use super::sidebar::wrap_step;
@@ -113,6 +114,124 @@ fn folder_time(mtime: f64) -> String {
         .format(if crate::i18n::english() { "%m/%d/%Y" } else { "%d/%m/%Y" }).to_string()).unwrap_or_default()
 }
 
+/// Nome que o servidor aceita (`/api/fs/mkdir`): não vazio, sem ponto no começo e sem separador.
+fn folder_name_ok(name: &str) -> bool {
+    let name = name.trim();
+    !(name.is_empty() || name.starts_with('.') || name.contains(['/', '\\', '\0']))
+}
+
+/// A recusa do `mkdir` em frase: o servidor responde só o status.
+fn mkdir_failure(failure: &Failure) -> String {
+    match failure.status {
+        Some(409) => tr("create_new_folder_exists"),
+        Some(400) => tr("create_new_folder_invalid"),
+        Some(403) => tr("create_new_folder_denied"),
+        _ => tr("create_new_folder_failed").replace("{erro}", &Hangar::fetch_failure(failure)),
+    }
+}
+
+/// A recusa do "+" em frase; 405 é o servidor de antes da rota.
+fn add_root_failure(failure: &Failure) -> String {
+    match failure.status {
+        Some(409) => tr("create_add_root_exists"),
+        Some(404) => tr("create_add_root_missing"),
+        Some(400) => tr("create_add_root_comma"),
+        Some(405) => tr("create_add_root_old_server"),
+        _ => tr("create_add_root_failed").replace("{erro}", &Hangar::fetch_failure(failure)),
+    }
+}
+
+/// A trilha das raízes: no diálogo, abas numa pílula afundada; no menu compacto, botões soltos.
+/// A trilha quebra em mais linhas quando as abas não cabem: raio fixo, que numa linha só dá a pílula.
+pub(crate) fn roots_track(compact: bool) -> Div {
+    div().flex().flex_wrap().items_center()
+        .map(|el| if compact { el.gap(px(8.)) } else { el.self_start().gap(px(2.)).p(px(3.)).rounded(px(18.)).bg(theme::inset()) })
+}
+
+/// Uma aba de raiz; a animação da novidade usa a mesma.
+pub(crate) fn root_tab(id: impl Into<ElementId>, name: String, on: bool, compact: bool, cx: &App) -> Button {
+    if compact { choice(id, on, cx) } else { soft_choice(id, on, theme::muted(), cx).px(px(14.)) }
+        .small().rounded_full().label(name.clone()).accessibility_label(name)
+}
+
+/// O "+" no fim das abas, que abre o popover da raiz nova.
+pub(crate) fn add_root_trigger(id: impl Into<ElementId>) -> Button {
+    Button::new(id).ghost().small().rounded_full().icon(IconName::Plus).tooltip(tr("create_add_root")).accessibility_label(tr("create_add_root"))
+}
+
+/// "Nova pasta" no rodapé do seletor.
+pub(crate) fn new_folder_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    line_button(id, cx).small().icon(IconName::Plus).label(tr("create_new_folder"))
+}
+
+/// A linha do nome da pasta nova: campo, Criar e Cancelar, e onde ela vai nascer.
+pub(crate) fn new_folder_row(id: impl Into<ElementId>, field: AnyElement, create: Button, cancel: Button, place: &str) -> Stateful<Div> {
+    div().id(id).flex_shrink_0().flex().flex_col().gap(px(6.))
+        .child(div().flex().items_center().gap(px(8.)).p(px(6.)).rounded(px(10.)).border_1().border_color(theme::accent()).bg(theme::accent_dim())
+            .child(chrome::small_icon(IconName::Plus, 14., theme::accent_text()))
+            .child(div().flex_1().min_w_0().child(field))
+            .child(create).child(cancel))
+        .child(div().px(px(6.)).text_size(px(12.)).font_family(theme::MONO).text_color(theme::muted())
+            .child(tr("create_new_folder_where").replace("{pasta}", &format!("{place}/"))))
+}
+
+/// O botão da linha de pasta, sem o miolo. `soft`: o do diálogo.
+pub(crate) fn folder_button(id: impl Into<ElementId>, on: bool, soft: bool, cx: &App) -> Button {
+    if soft { soft_choice(id, on, theme::text(), cx).py(px(8.)).rounded(px(10.)) } else { choice(id, on, cx).py(px(6.)).rounded(px(8.)) }
+}
+
+/// O que a linha de pasta mostra.
+pub(crate) struct FolderLine { pub name: String, pub path: String, pub git: bool, pub claude_md: bool, pub time: Option<String> }
+
+/// O miolo da linha de pasta: ícone, nome, caminho, etiquetas e quando mudou. `soft`: o do diálogo, sem borda.
+pub(crate) fn folder_content(line: FolderLine, on: bool, soft: bool) -> Div {
+    let badge = |text: &str| div().px(px(6.)).rounded(px(if soft { 5. } else { 4. })).text_size(px(10.5)).font_family(theme::MONO)
+        .map(|el| if soft { el.py(px(1.)).bg(theme::hover()).text_color(theme::faint()) } else { el.border_1().border_color(theme::border()).text_color(theme::muted()) })
+        .child(text.to_owned());
+    div().w_full().min_w_0().flex().items_center().gap(px(12.))
+        .when(soft, |el| el.child(div().size(px(32.)).flex_shrink_0().rounded(px(8.)).bg(if on { theme::accent_dim() } else { theme::hover() })
+            .flex().items_center().justify_center()
+            .child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., if on { theme::accent() } else { theme::muted() }))))
+        .when(!soft, |el| el.child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., theme::accent())))
+        .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(2.))
+            .child(div().w_full().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(line.name))
+            .child(div().w_full().flex().items_center().gap(px(6.))
+                .child(div().flex_1().min_w_0().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(line.path))
+                .when(line.git, |el| el.child(badge("git")))
+                .when(line.claude_md, |el| el.child(badge("CLAUDE.md")))
+                .when_some(line.time, |el, t| el.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme::faint()).child(t)))))
+}
+
+/// Formulário de uma linha que abre dentro do seletor ("Nova pasta", raiz nova): aberto, o texto, o pedido em voo e a
+/// recusa.
+struct InlineForm { open: bool, input: Entity<InputState>, busy: bool, error: Option<String> }
+
+impl InlineForm {
+    fn new(placeholder: String, window: &mut Window, cx: &mut App) -> Self {
+        Self { open: false, input: cx.new(|cx| InputState::new(window, cx).placeholder(placeholder)), busy: false, error: None }
+    }
+
+    /// Abre limpo, com o foco no campo.
+    fn show(&mut self, window: &mut Window, cx: &mut App) {
+        (self.open, self.error) = (true, None);
+        self.input.update(cx, |input, cx| { input.set_value("", window, cx); input.focus(window, cx); });
+    }
+
+    fn close(&mut self) { (self.open, self.error) = (false, None); }
+
+    fn value(&self, cx: &App) -> String { self.input.read(cx).value().trim().to_owned() }
+
+    /// Digitar limpa a recusa; Enter envia.
+    fn events(&self, form: fn(&mut FolderPicker) -> &mut InlineForm, submit: fn(&mut FolderPicker, &mut Context<FolderPicker>),
+        cx: &mut Context<FolderPicker>) -> Subscription {
+        cx.subscribe(&self.input, move |this: &mut FolderPicker, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => { form(this).error = None; cx.notify() }
+            InputEvent::PressEnter { .. } => submit(this, cx),
+            _ => {}
+        })
+    }
+}
+
 /// A resposta de uma leitura do seletor, entregue pelo canal de quem o mostra (`FolderPicker::receive`).
 pub(super) enum PickerReply {
     /// Raízes e a última raiz escolhida neste aparelho.
@@ -121,6 +240,10 @@ pub(super) enum PickerReply {
     Scan(u64, Result<Scan, String>),
     RootScan(u64, String, u64, Result<Scan, String>),
     Repos(u64, Result<Vec<super::worktrees::WorktreeRepo>, String>),
+    /// A pasta criada por "Nova pasta", ou a frase da recusa; o número é a máquina do pedido (`api_epoch`).
+    FolderMade(u64, Result<String, String>),
+    /// A raiz acrescentada ao `scan_roots`, no caminho que o servidor lista, ou a frase da recusa.
+    RootAdded(u64, Result<String, String>),
 }
 
 /// Roda a leitura fora da janela e devolve a resposta pelo canal de quem mostra o seletor.
@@ -189,6 +312,14 @@ pub(super) struct FolderPicker {
     /// Repositórios com as cópias abertas, e com as já mescladas à mostra.
     copies_open: HashSet<String>,
     merged_open: HashSet<String>,
+    /// "Nova pasta": a linha do nome no topo da lista.
+    new_folder: InlineForm,
+    /// "+" das raízes: o popover com o caminho.
+    new_root: InlineForm,
+    /// A raiz recém-acrescentada, no caminho real que o servidor devolveu: abre quando a lista relida a trouxer.
+    pending_root: Option<String>,
+    /// Sobe a cada troca de máquina: resposta de "Nova pasta" ou do "+" pedida na anterior é descartada.
+    api_epoch: u64,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -198,6 +329,8 @@ impl FolderPicker {
     pub(super) fn new(api: Api, runtime: Arc<Runtime>, send: PickerSend, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_search")));
         let manual = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_path_placeholder")));
+        let new_folder = InlineForm::new(tr("create_new_folder_name"), window, cx);
+        let new_root = InlineForm::new(tr("create_path_placeholder"), window, cx);
         let subscriptions = vec![
             cx.subscribe_in(&query, window, |this: &mut Self, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Change => { this.refilter(cx); cx.notify() }
@@ -209,6 +342,8 @@ impl FolderPicker {
                 InputEvent::PressEnter { .. } => this.use_typed(cx),
                 _ => {}
             }),
+            new_folder.events(|this| &mut this.new_folder, Self::make_folder, cx),
+            new_root.events(|this| &mut this.new_root, Self::add_root, cx),
         ];
         let (search_all, search_error) = match appearance::search_all_folders() {
             Ok(value) => (value, None),
@@ -219,7 +354,8 @@ impl FolderPicker {
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(), folder_active: None,
             folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_root: None, roots_failure_logged: None,
             picked_query: String::new(), picked_dir: String::new(), choosing: false, choose_error: None, manual_open: false, manual,
-            repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(), _subscriptions: subscriptions,
+            repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(),
+            new_folder, new_root, pending_root: None, api_epoch: 0, _subscriptions: subscriptions,
         }
     }
 
@@ -229,7 +365,12 @@ impl FolderPicker {
     /// Outra máquina: o que era da anterior sai, e `load` lê o desta.
     pub(super) fn set_api(&mut self, api: Api, cx: &mut Context<Self>) {
         self.api = api;
+        self.api_epoch += 1;
         (self.root, self.picked, self.picked_root, self.folder_active) = (None, None, None, None);
+        self.new_folder.close();
+        self.new_root.close();
+        (self.new_folder.busy, self.new_root.busy) = (false, false);
+        self.pending_root = None;
         self.dir.clear();
         self.folders.clear();
         self.repos.reset();
@@ -277,11 +418,15 @@ impl FolderPicker {
         // As raízes podem chegar depois de uma pasta já escolhida (bastão, clique, "Sem projeto"): a escolha fica.
         let matched = self.picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned();
         let found = matched.is_some();
-        let preferred = matched
+        // Releitura que falhou guarda a raiz pendente para a próxima tentativa.
+        let added = self.pending_root.as_ref().and_then(|path| list.iter().find(|r| &r.path == path)).cloned();
+        if self.roots.ok().is_some() { self.pending_root = None; }
+        let preferred = added.clone().or(matched)
             .or_else(|| list.iter().find(|r| Some(&r.path) == last.as_ref()).cloned())
             .or_else(|| list.first().cloned());
         // Abrir a primeira lista não é escolha: não grava a raiz lembrada e, com o aceite em voo, não vira a pasta.
-        if let Some(root) = preferred { self.open_root(root, self.picked.is_none() && !self.locked, false, cx); }
+        // A raiz que a pessoa acabou de acrescentar abre como escolhida por ela.
+        if let Some(root) = preferred { self.open_root(root, self.picked.is_none() && !self.locked, added.is_some(), cx); }
         cx.emit(FolderPickerEvent::RootsLoaded { matched: found });
         self.refilter(cx);
         cx.notify();
@@ -306,6 +451,32 @@ impl FolderPicker {
                     && cached.scan.finish(seq, result)
                 {
                     self.refilter(cx);
+                }
+            }
+            PickerReply::FolderMade(epoch, _) | PickerReply::RootAdded(epoch, _) if epoch != self.api_epoch => {}
+            PickerReply::FolderMade(_, made) => {
+                self.new_folder.busy = false;
+                match made {
+                    Ok(path) => {
+                        self.new_folder.close();
+                        let dir = self.dir.clone();
+                        self.scan_dir(dir, cx);
+                        self.choose(path, cx);
+                    }
+                    Err(error) => self.new_folder.error = Some(error),
+                }
+            }
+            PickerReply::RootAdded(_, added) => {
+                self.new_root.busy = false;
+                match added {
+                    Ok(path) => {
+                        self.new_root.close();
+                        self.pending_root = Some(path);
+                        self.load_roots(cx);
+                    }
+                    // Com o popover fechado, a recusa aparece no seletor, senão ninguém a veria.
+                    Err(error) if !self.new_root.open => self.choose_error = Some(error),
+                    Err(error) => self.new_root.error = Some(error),
                 }
             }
             PickerReply::Repos(seq, repos) => {
@@ -444,24 +615,93 @@ impl FolderPicker {
         if !path.is_empty() { self.choose(path, cx); }
     }
 
+    /// "Nova pasta": abre a linha do nome no topo da lista, já com o foco nela.
+    fn open_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked || self.root.is_none() { return; }
+        // A pasta nova nasce na pasta listada: a busca filtrava outra coisa e esconderia a linha do nome.
+        self.query.update(cx, |input, cx| input.set_value("", window, cx));
+        self.new_folder.show(window, cx);
+        cx.notify();
+    }
+
+    /// Cria a pasta dentro da pasta listada e a escolhe: a lista é relida e a nova vem realçada.
+    fn make_folder(&mut self, cx: &mut Context<Self>) {
+        if self.new_folder.busy || self.locked { return; }
+        let Some(root) = self.root_path() else { return };
+        let name = self.new_folder.value(cx);
+        if name.is_empty() { return; }
+        if !folder_name_ok(&name) { self.new_folder.error = Some(tr("create_new_folder_invalid")); cx.notify(); return; }
+        (self.new_folder.busy, self.new_folder.error) = (true, None);
+        let path = (self.dir != root).then(|| self.dir.clone());
+        let (api, epoch) = (self.api.clone(), self.api_epoch);
+        (self.send)(Box::pin(async move {
+            let body = serde_json::json!({ "root": root, "path": path, "name": name });
+            // Prazo largo: estourar depois de o servidor criar mostraria falha de uma pasta que existe.
+            let made = api.server_send(reqwest::Method::POST, &["fs", "mkdir"], Some(body), 20).await
+                .map_err(|failure| mkdir_failure(&failure))
+                .and_then(|entry| entry["path"].as_str().map(str::to_owned).ok_or_else(|| tr("invalid_response")));
+            PickerReply::FolderMade(epoch, made)
+        }));
+        cx.notify();
+    }
+
+    /// "+" das raízes: o servidor confere a pasta, a grava no `scan_roots` e devolve o caminho real, que vira uma aba.
+    fn add_root(&mut self, cx: &mut Context<Self>) {
+        if self.new_root.busy || self.locked { return; }
+        let path = self.new_root.value(cx);
+        if path.is_empty() { return; }
+        (self.new_root.busy, self.new_root.error, self.choose_error) = (true, None, None);
+        let (api, epoch) = (self.api.clone(), self.api_epoch);
+        (self.send)(Box::pin(async move {
+            let added = api.server_send(reqwest::Method::POST, &["fs", "roots"], Some(serde_json::json!({ "path": path })), 20).await
+                .map_err(|failure| add_root_failure(&failure))
+                .and_then(|root| root["path"].as_str().map(str::to_owned).ok_or_else(|| tr("invalid_response")));
+            PickerReply::RootAdded(epoch, added)
+        }));
+        cx.notify();
+    }
+
+    /// O popover da raiz: abrir limpa o que ficou da vez anterior.
+    fn open_add_root(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if open && !self.locked { self.new_root.show(window, cx); } else { self.new_root.close(); }
+        cx.notify();
+    }
+
+    /// "Abrir pasta…" do popover da raiz: o seletor do sistema só preenche o caminho; quem acrescenta é "Adicionar".
+    fn browse_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.system_folder(window, cx, |this, chosen, window, cx| match chosen {
+            Ok(Some(path)) => this.new_root.input.update(cx, |input, cx| input.set_value(path, window, cx)),
+            Ok(None) => {}
+            Err(error) => this.new_root.error = Some(error),
+        });
+    }
+
+    /// O seletor de pasta do sistema; `done` recebe a pasta (nenhuma, se cancelou) ou a falha em frase.
+    fn system_folder(&mut self, window: &mut Window, cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, Result<Option<String>, String>, &mut Window, &mut Context<Self>) + 'static) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
+        cx.spawn_in(window, async move |this, cx| {
+            let chosen = match prompt.await {
+                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.first().map(|p| p.to_string_lossy().into_owned()))),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(_) => Err(tr("picker_failed")),
+            };
+            let _ = this.update_in(cx, |this, window, cx| { done(this, chosen, window, cx); cx.notify(); });
+        }).detach();
+    }
+
     /// "Pasta do computador": o seletor do sistema. A pasta é desta máquina; com o backend em outra, o erro vem na criação.
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.choosing || self.locked { return; }
         (self.choosing, self.choose_error) = (true, None);
-        let prompt = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = prompt.await;
-            let _ = this.update(cx, |this, cx| {
-                this.choosing = false;
-                match chosen {
-                    Ok(Ok(Some(paths))) => if let Some(path) = paths.first() { this.choose(path.to_string_lossy().into_owned(), cx); },
-                    Ok(Ok(None)) => {}
-                    Ok(Err(error)) => this.choose_error = Some(error.to_string()),
-                    Err(_) => this.choose_error = Some(tr("picker_failed")),
-                }
-                cx.notify();
-            });
-        }).detach();
+        self.system_folder(window, cx, |this, chosen, _, cx| {
+            this.choosing = false;
+            match chosen {
+                Ok(Some(path)) => this.choose(path, cx),
+                Ok(None) => {}
+                Err(error) => this.choose_error = Some(error),
+            }
+        });
         cx.notify();
     }
 
@@ -511,7 +751,8 @@ impl FolderPicker {
 
     /// O seletor do diálogo cheio: raízes, busca, migalhas com "Usar esta pasta", a lista e o rodapé com a pasta do
     /// computador e o caminho digitado.
-    pub(super) fn render_dialog(&self, cx: &mut Context<Self>) -> Div {
+    /// `machine`: o nome do servidor, dito no popover da raiz nova.
+    pub(super) fn render_dialog(&self, machine: &str, cx: &mut Context<Self>) -> Div {
         let drilled = self.root.as_ref().filter(|r| r.path != self.dir && !self.global_search(cx));
         let path_row = drilled.map(|root| div().flex().flex_col().gap(px(8.))
             .child(div().id("create-crumbs").aria_label(tr("create_path")).flex().flex_wrap().items_center().gap(px(2.))
@@ -519,14 +760,18 @@ impl FolderPicker {
                     .when(n > 0, |el| el.child(div().text_color(theme::faint()).text_size(px(12.)).child("/")))
                     .child(Button::new(SharedString::from(format!("create-crumb-{n}"))).ghost().xsmall().label(text).disabled(self.locked)
                         .on_click(cx.listener(move |this, _, window, cx| this.drill(path.clone(), window, cx)))))))
-            .child(div().child(Button::new("create-use-here").outline().small().icon(IconName::FolderOpen).label(tr("create_use_folder")).disabled(self.locked)
+            .child(div().child(line_button("create-use-here", cx).small().icon(IconName::FolderOpen).label(tr("create_use_folder")).disabled(self.locked)
                 .on_click(cx.listener(|this, _, _, cx| { let dir = this.dir.clone(); this.choose(dir, cx); })))));
         let manual_ready = !self.manual.read(cx).value().trim().is_empty();
-        let footer = div().flex_shrink_0().pt(px(12.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(8.))
+        // O respiro de baixo é do anel de foco do campo do caminho: sem ele, a borda do diálogo o cortava.
+        let footer = div().flex_shrink_0().pt(px(12.)).pb(px(4.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(8.))
             .child(div().flex().items_center().gap(px(8.))
-                .when(self.computer, |el| el.child(Button::new("create-computer-folder").outline().small().icon(IconName::Folder)
+                .when(self.computer, |el| el.child(line_button("create-computer-folder", cx).small().icon(IconName::Folder)
                     .label(tr("create_computer_folder")).disabled(self.locked)
                     .loading(self.choosing).on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx)))))
+                .child(popup::anchor(new_folder_button("create-new-folder", cx), crate::tour::anchors::NEW_FOLDER)
+                    .disabled(self.locked || self.root.is_none() || self.global_search(cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_folder(window, cx))))
                 .child(div().flex_1())
                 .child({
                     let this = cx.entity().downgrade();
@@ -536,13 +781,14 @@ impl FolderPicker {
             .when_some(self.choose_error.clone(), |el, error| el.child(alert("create-choose-error", error)))
             .when(self.manual_open, |el| el.child(div().flex().items_center().gap(px(8.))
                 .child(div().flex_1().min_w_0().child(Input::new(&self.manual).small().font_family(theme::MONO).aria_label(tr("create_path_aria"))))
-                .child(Button::new("create-use-typed").outline().small().label(tr("create_use")).disabled(!manual_ready || self.locked)
+                .child(line_button("create-use-typed", cx).small().label(tr("create_use")).disabled(!manual_ready || self.locked)
                     .on_click(cx.listener(|this, _, _, cx| this.use_typed(cx))))));
         div().flex_1().min_h_0().flex().flex_col().gap(px(14.))
-            .child(self.render_roots(cx))
+            .child(self.render_roots(Some(machine), cx))
             .children(self.folder_search(Input::new(&self.query).rounded(px(10.)).cleanable(true)
                 .prefix(chrome::small_icon(IconName::Search, 14., theme::muted())), cx))
             .children(path_row)
+            .children(self.new_folder.open.then(|| self.render_new_folder(cx)))
             // A lista de pastas rola sozinha; carregando, vazia ou com erro, a caixa é que rola.
             .child(div().id("create-folders").flex_1().min_h_0().flex().flex_col()
                 .when(self.folders.is_empty() || self.scan.loading, |el| el.overflow_y_scroll()).child(self.render_rows(cx)))
@@ -554,7 +800,7 @@ impl FolderPicker {
     /// `full`: ocupa a largura de quem o mostra, em vez da do menu suspenso.
     pub(super) fn render_compact(&self, full: bool, cx: &mut Context<Self>) -> Div {
         div().map(|el| if full { el.w_full() } else { el.w(rems(28.)).max_w_full() }).flex().flex_col().gap_3()
-            .child(self.render_roots(cx))
+            .child(self.render_roots(None, cx))
             .children(self.folder_search(Input::new(&self.query).small().cleanable(true)
                 .prefix(chrome::small_icon(IconName::Search, 14., theme::faint())), cx))
             // Buscando em todas as raízes, o caminho navegado não diz de onde vêm as linhas.
@@ -577,25 +823,74 @@ impl FolderPicker {
             .when_some(self.choose_error.clone(), |el, error| el.child(alert("new-chat-choose-error", error)))
     }
 
-    fn render_roots(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// A linha do nome da pasta nova, no topo da lista: onde ela vai nascer e a recusa, quando houver.
+    fn render_new_folder(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ready = !self.new_folder.value(cx).is_empty();
+        let place = self.root.as_ref().map(|root| crumbs(root, &self.dir).into_iter().map(|(text, _)| text).collect::<Vec<_>>().join("/"))
+            .unwrap_or_default();
+        let field = Input::new(&self.new_folder.input).small().aria_label(tr("create_new_folder_name")).into_any_element();
+        let create = Button::new("create-new-folder-create").primary().small().label(tr("create_new_folder_create"))
+            .loading(self.new_folder.busy).disabled(!ready || self.locked)
+            .on_click(cx.listener(|this, _, _, cx| this.make_folder(cx)));
+        // Com o pedido em voo, fechar esconderia a recusa e deixaria a resposta escolher a pasta depois.
+        let cancel = line_button("create-new-folder-cancel", cx).small().label(tr("cancel")).disabled(self.new_folder.busy)
+            .on_click(cx.listener(|this, _, _, cx| { this.new_folder.close(); cx.notify(); }));
+        new_folder_row("create-new-folder-row", field, create, cancel, &place)
+            .when_some(self.new_folder.error.clone(), |el, error| el.child(alert("create-new-folder-error", error)))
+    }
+
+    /// O "+" no fim das abas das raízes: o popover com o caminho, o seletor do sistema e "Adicionar".
+    fn add_root_button(&self, machine: &str, cx: &mut Context<Self>) -> Popover {
+        let picker = cx.entity();
+        let machine = machine.to_owned();
+        let trigger = popup::anchor(add_root_trigger("create-add-root").disabled(self.locked), crate::tour::anchors::ADD_ROOT);
+        Popover::new("create-add-root-popover").anchor(Anchor::TopLeft).open(self.new_root.open)
+            .on_open_change({ let picker = picker.clone(); move |open, window, cx| picker.update(cx, |this, cx| this.open_add_root(*open, window, cx)) })
+            .trigger(trigger)
+            .content(move |_, _, cx| picker.update(cx, |this, cx| this.render_add_root(&machine, cx)))
+    }
+
+    fn render_add_root(&self, machine: &str, cx: &mut Context<Self>) -> Div {
+        let ready = !self.new_root.value(cx).is_empty();
+        div().w(px(320.)).flex().flex_col().gap(px(10.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(tr("create_add_root")))
+            .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("create_add_root_help").replace("{maquina}", machine)))
+            .child(Input::new(&self.new_root.input).small().font_family(theme::MONO).aria_label(tr("create_add_root")))
+            .when_some(self.new_root.error.clone(), |el, error| el.child(alert("create-add-root-error", error)))
+            .child(div().flex().items_center().gap(px(8.))
+                .when(self.computer, |el| el.child(line_button("create-add-root-browse", cx).small().icon(IconName::Folder)
+                    .label(tr("create_computer_folder")).on_click(cx.listener(|this, _, window, cx| this.browse_root(window, cx)))))
+                .child(div().flex_1())
+                .child(line_button("create-add-root-cancel", cx).small().label(tr("cancel"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_add_root(false, window, cx))))
+                .child(Button::new("create-add-root-add").primary().small().label(tr("create_add_root_add"))
+                    .loading(self.new_root.busy).disabled(!ready)
+                    .on_click(cx.listener(|this, _, _, cx| this.add_root(cx)))))
+    }
+
+    /// `machine`: só no diálogo cheio, que ganha o "+" para acrescentar raiz.
+    fn render_roots(&self, machine: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         if self.roots.loading || self.roots.value.is_none() {
             return div().flex().gap(px(8.)).children((0..2usize).map(|i| Skeleton::new(("create-root-skeleton", i)).w(px(96.)).h(px(32.)).rounded_full())).into_any_element();
         }
+        let plus = machine.filter(|_| !self.compact).map(|machine| self.add_root_button(machine, cx));
         match self.roots.value.as_ref() {
             Some(Err(error)) => alert("create-roots-error", format!("{} {error}", tr("create_roots_failed"))).into_any_element(),
-            Some(Ok(list)) if list.is_empty() => muted(tr("create_no_roots")).into_any_element(),
+            // Sem raiz nenhuma, o "+" é o caminho para a primeira.
+            Some(Ok(list)) if list.is_empty() => div().flex().items_center().gap(px(8.)).child(muted(tr("create_no_roots")))
+                .children(plus).into_any_element(),
             // No diálogo, as raízes são abas numa trilha em pílula; no menu de pasta da tela sem sessão, ficam como estavam.
-            _ => div().id("create-roots").role(Role::Group).aria_label(tr("create_roots")).flex().flex_wrap()
-                .map(|el| if self.compact { el.gap(px(8.)) } else { el.self_start().gap(px(2.)).p(px(3.)).rounded_full().bg(theme::inset()) })
+            _ => roots_track(self.compact).id("create-roots").role(Role::Group).aria_label(tr("create_roots"))
                 .children(self.roots.ok().into_iter().flatten().enumerate().map(|(n, root)| {
                     let on = self.root.as_ref().is_some_and(|r| r.path == root.path);
                     let pick = root.clone();
-                    let id = SharedString::from(format!("create-root-{n}"));
-                    if self.compact { choice(id, on, cx) } else { soft_choice(id, on, theme::muted(), cx).px(px(14.)) }
-                        .small().rounded_full().label(root.name.clone()).disabled(self.locked)
-                        .accessibility_label(root.name.clone()).tooltip(root.path.clone())
+                    root_tab(SharedString::from(format!("create-root-{n}")), root.name.clone(), on, self.compact, cx).disabled(self.locked)
+                        .tooltip(root.path.clone())
                         .on_click(cx.listener(move |this, _, _, cx| this.select_root(pick.clone(), cx)))
-                })).into_any_element(),
+                        .into_any_element()
+                }))
+                .children(plus)
+                .into_any_element(),
         }
     }
 
@@ -843,11 +1138,8 @@ impl FolderPicker {
         let display_path = if self.global_search(cx) { format!("{} · {relative_path}", root.name) } else { relative_path };
         // No diálogo, linha sem borda com o ícone da pasta à frente e etiquetas apagadas; o menu da tela sem sessão fica como estava.
         let soft = !self.compact;
-        let badge = |text: &str| div().px(px(6.)).rounded(px(if soft { 5. } else { 4. })).text_size(px(10.5)).font_family(theme::MONO)
-            .map(|el| if soft { el.py(px(1.)).bg(theme::hover()).text_color(theme::faint()) } else { el.border_1().border_color(theme::border()).text_color(theme::muted()) })
-            .child(text.to_owned());
         let id = SharedString::from(format!("create-folder-{}", entry.path));
-        let row = if soft { soft_choice(id, on, theme::text(), cx).py(px(8.)).rounded(px(10.)) } else { choice(id, on, cx).py(px(6.)).rounded(px(8.)) };
+        let row = folder_button(id, on, soft, cx);
         // A linha da lista virtual não estica sozinha como o filho da coluna esticava.
         // O ponteiro que passa leva o realce: teclado e mouse nunca acendem duas linhas.
         Some(div().w_full().flex().items_center().gap(px(4.)).pb(px(2.))
@@ -855,19 +1147,8 @@ impl FolderPicker {
                 if this.folder_active.as_deref() != Some(hover_path.as_str()) { this.folder_active = Some(hover_path.clone()); cx.notify(); }
             }))
             .child(row.when(active, |el| el.bg(theme::hover())).disabled(self.locked).flex_1().min_w_0().h_auto().px(px(10.)).accessibility_label(entry.name.clone()).selected(on)
-                .child(div().w_full().min_w_0().flex().items_center().gap(px(12.))
-                .when(soft, |el| el.child(div().size(px(32.)).flex_shrink_0().rounded(px(8.)).bg(if on { theme::accent_dim() } else { theme::hover() })
-                    .flex().items_center().justify_center()
-                    .child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., if on { theme::accent() } else { theme::muted() }))))
-                .when(!soft, |el| el.child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., theme::accent())))
-                .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(2.))
-                    .child(div().w_full().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(entry.name.clone()))
-                    .child(div().w_full().flex().items_center().gap(px(6.))
-                        .child(div().flex_1().min_w_0().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted())
-                            .child(display_path))
-                        .when(entry.is_git, |el| el.child(badge("git")))
-                        .when(entry.has_claude_md, |el| el.child(badge("CLAUDE.md")))
-                        .when_some(entry.mtime, |el, t| el.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme::faint()).child(folder_time(t)))))))
+                .child(folder_content(FolderLine { name: entry.name.clone(), path: display_path, git: entry.is_git,
+                    claude_md: entry.has_claude_md, time: entry.mtime.map(folder_time) }, on, soft))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_folder(pick_root.clone(), pick.clone(), cx))))
             .children(self.copies_badge(&entry.path, &entry.name, cx))
             .child(Button::new(SharedString::from(format!("create-open-{}", entry.path))).ghost().small().flex_shrink_0().disabled(self.locked)
@@ -977,6 +1258,36 @@ mod tests {
         let windows = Root { name: "Projetos".into(), path: r"C:\Projetos".into() };
         assert_eq!(crumbs(&windows, r"C:\Projetos\app\src"), [("Projetos".into(), r"C:\Projetos".into()),
             ("app".into(), r"C:\Projetos\app".into()), ("src".into(), r"C:\Projetos\app\src".into())]);
+    }
+
+    #[test]
+    fn new_folder_names_follow_the_server_rule() {
+        assert!(folder_name_ok("app"));
+        assert!(folder_name_ok("  meu projeto "));
+        for bad in ["", "   ", ".git", ".oculta", "a/b", r"a\b", "a\0b"] {
+            assert!(!folder_name_ok(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn mkdir_refusals_become_a_sentence() {
+        let refused = |status| Failure { status: Some(status), detail: "could not create folder".into(), retry_after: None, uncertain: false, code: None };
+        assert_eq!(mkdir_failure(&refused(409)), tr("create_new_folder_exists"));
+        assert_eq!(mkdir_failure(&refused(400)), tr("create_new_folder_invalid"));
+        assert_eq!(mkdir_failure(&refused(403)), tr("create_new_folder_denied"));
+        assert!(mkdir_failure(&refused(500)).starts_with(&tr("create_new_folder_failed").replace("{erro}", "")));
+    }
+
+
+
+
+    #[test]
+    fn add_root_refusals_become_a_sentence() {
+        let refused = |status| Failure { status: Some(status), detail: "x".into(), retry_after: None, uncertain: false, code: None };
+        for (status, key) in [(409, "create_add_root_exists"), (404, "create_add_root_missing"), (400, "create_add_root_comma"), (405, "create_add_root_old_server")] {
+            assert_eq!(add_root_failure(&refused(status)), tr(key));
+        }
+        assert!(add_root_failure(&refused(500)).starts_with(&tr("create_add_root_failed").replace("{erro}", "")));
     }
 
     #[test]

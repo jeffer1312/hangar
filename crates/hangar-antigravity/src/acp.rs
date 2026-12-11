@@ -29,6 +29,8 @@ pub enum Event {
     ToolUpdated { id: String, status: Option<String>, output: Option<String> },
     /// `rpc_id` volta igual na resposta: o agy manda texto (`"1"`), não número.
     PermissionAsked { rpc_id: Value, tool_call_id: Option<String>, title: Option<String>, input: Option<Value>, options: Vec<PermissionOption>, warning: Option<String> },
+    /// Perguntas do `ask_question` pelo formulário (`elicitation/create`); a resposta vai por `form::accept`.
+    QuestionsAsked { rpc_id: Value },
     TurnEnded { stop_reason: String, usage: Option<Value> },
     ModeChanged(String),
     ModelChanged(String),
@@ -36,6 +38,11 @@ pub enum Event {
     Title(String),
     ContextUsage { used: u64, size: u64 },
     Failed { stage: Stage, code: Option<i64>, message: String },
+}
+
+impl Event {
+    /// Pedido do agy que espera a escolha da pessoa (permissão ou formulário de perguntas).
+    pub fn is_request(&self) -> bool { matches!(self, Event::PermissionAsked { .. } | Event::QuestionsAsked { .. }) }
 }
 
 const MODEL_FAILURE: &str = "⚠ agent executor error:";
@@ -135,6 +142,13 @@ pub struct Session {
     prompting: bool,
 }
 
+/// O que o Hangar declara no `initialize`.
+/// Com `readTextFile` ligado o agy pede `fs/read_text_file` ao cliente e o turno espera a resposta.
+/// Sem `elicitation.form` o `ask_question` vira texto no chat e a mensagem seguinte responde todas as perguntas.
+pub fn client_capabilities() -> Value {
+    json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "elicitation": { "form": {} } })
+}
+
 impl Session {
     pub fn new(cwd: impl Into<String>, resume: Option<String>) -> Self {
         Self { next_id: 1, waiting: HashMap::new(), cwd: cwd.into(), resume, session_id: None, tier: None, prompting: false }
@@ -147,8 +161,7 @@ impl Session {
     pub fn start(&mut self) -> Vec<Out> {
         vec![self.request("initialize", json!({
             "protocolVersion": PROTOCOL_VERSION,
-            // Com `readTextFile` ligado o agy pede `fs/read_text_file` ao cliente e o turno espera a resposta.
-            "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+            "clientCapabilities": client_capabilities(),
             "clientInfo": { "name": "hangar", "version": env!("CARGO_PKG_VERSION") },
         }), Waiting::Initialize)]
     }
@@ -208,6 +221,11 @@ impl Session {
     }
 
     fn agent_request(&mut self, method: &str, rpc_id: Value, params: &Value) -> Vec<Out> {
+        if method == crate::form::METHOD {
+            if crate::form::parse(params).is_some() { return vec![Out::Event(Event::QuestionsAsked { rpc_id })]; }
+            // Formulário que o cartão não mostra (outro formato, link): fechado sem resposta, senão prende o turno.
+            return vec![Out::Write(line(&json!({ "jsonrpc": "2.0", "id": rpc_id, "result": crate::form::cancel() })))];
+        }
         if method != "session/request_permission" {
             // Pedido que não sabemos atender responde erro: pendurado, ele prende o turno.
             return vec![Out::Write(line(&json!({ "jsonrpc": "2.0", "id": rpc_id, "error": { "code": -32601, "message": format!("method not supported: {method}") } })))];

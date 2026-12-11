@@ -5,7 +5,7 @@ use std::{rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
     Action, Anchor, AnyElement, App, Bounds, BoxShadow, ClickEvent, Edges, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Point, RenderOnce, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Window, WindowControlArea, anchored,
     canvas, div, hsla, point, prelude::FluentBuilder, px,
 };
@@ -208,6 +208,8 @@ pub(crate) struct DialogProps {
     max_width: Option<Pixels>,
     margin_top: Option<Pixels>,
     centered: bool,
+    // Modified for Hangar: displacement from the resting place, for a dialog dragged by its title.
+    offset: Point<Pixels>,
     close_button: bool,
 
     overlay: bool,
@@ -222,6 +224,7 @@ impl Default for DialogProps {
         Self {
             margin_top: None,
             centered: false,
+            offset: Point::default(),
             width: px(448.),
             max_width: None,
             overlay: true,
@@ -510,6 +513,13 @@ impl Dialog {
         self
     }
 
+    /// Modified for Hangar: moves the dialog from where it would rest by
+    /// `offset`; the window edge margin still keeps it on screen.
+    pub fn offset(mut self, offset: Point<Pixels>) -> Self {
+        self.props.offset = offset;
+        self
+    }
+
     /// Sets the width of the dialog, defaults to 448px.
     ///
     /// The dialog is never wider than the viewport minus a margin on each side.
@@ -690,7 +700,7 @@ impl RenderOnce for Dialog {
             let y = self.props.margin_top.unwrap_or(view_size.height / 10.);
             (Anchor::TopLeft, y)
         };
-        let y = y + layer_offset;
+        let y = y + layer_offset + self.props.offset.y;
         let entrance = self.props.entrance;
         let motion = cx.theme().motion_tokens();
         let closing = self.motion.is_some_and(|motion| motion.closing);
@@ -703,7 +713,7 @@ impl RenderOnce for Dialog {
             .props
             .width
             .min((view_size.width - margin * 2.).max(px(0.)));
-        let x = (view_size.width - width) / 2.;
+        let x = (view_size.width - width) / 2. + self.props.offset.x;
         let max_height = (view_size.height - margin * 2. - layer_offset).max(px(0.));
 
         let base_size = window.text_style().font_size;

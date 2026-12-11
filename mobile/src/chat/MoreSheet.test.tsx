@@ -303,3 +303,19 @@ test('mudar de máquina aparece só com outra máquina do dono no app e abre a f
   const asGuest = await render(guest.id);
   expect(asGuest.container.querySelector(label())).toBeNull();
 });
+
+test('"Sua resposta" reabre a folha da pergunta pendente pelo store, sem empurrar a rota sozinho', async () => {
+  const { chatStore } = await import('../stores/chat');
+  const chat = chatStore(own.id, 'conversation');
+  const pending = { provider: 'antigravity' as const, interaction_id: 'i1',
+    questions: [{ id: 'q1', header: '', question: 'Cor?', multiSelect: false, options: [{ label: 'Azul', description: '' }] }] };
+  chat.use.setState({ askPayload: pending, askOpen: false });
+  const { container, finishDismiss } = await render(own.id, false, 'conversation', 'antigravity', { temPergunta: true });
+  const answer = container.querySelector<HTMLButtonElement>(`[aria-label="${m.askq_sua_resposta()}"]`);
+  expect(answer).not.toBeNull();
+  await act(async () => { answer!.click(); });
+  await finishDismiss();
+  expect(chat.use.getState().askOpen).toBe(true);
+  expect(chat.use.getState().askPayload).toBe(pending);
+  expect(boundary.push).not.toHaveBeenCalled();
+});

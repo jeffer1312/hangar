@@ -22,6 +22,12 @@ pub(super) fn nav_target(server: &str, owner_loopback: Option<bool>, data: &serd
     }
 }
 
+/// A comparação em HTML de prints de antes e depois (`/api/sessions/<nome>/visual/<id>/compare`) abre em aba nova.
+pub(super) fn opens_in_new_tab(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    path.contains("/api/sessions/") && path.contains("/visual/") && path.ends_with("/compare")
+}
+
 /// Dona da sessão `name` pedida por `/cdp/browser/<nome>`, que chega pelo loopback sem dizer a máquina: a primeira
 /// máquina em loopback que tem a sessão na lista. `machines`: (chave, conexão em loopback, sessão na lista).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -79,5 +85,12 @@ mod tests {
         assert_eq!(cdp_owner("api", Vec::new()).unwrap_err().0, 503);
         let twice = vec![(LOCAL.to_owned(), true, true), ("http://127.0.0.1:9765".to_owned(), true, true)];
         assert_eq!(cdp_owner("api", twice).unwrap_err().0, 409, "dois servidores locais com a sessão: nenhum é escolhido calado");
+    }
+
+    #[test]
+    fn only_the_print_comparison_opens_in_a_new_tab() {
+        assert!(opens_in_new_tab("http://127.0.0.1:8765/api/sessions/web/visual/17-2/compare?page_ticket=x"));
+        assert!(!opens_in_new_tab("http://127.0.0.1:8765/api/sessions/web/pages/abc?page_ticket=x"));
+        assert!(!opens_in_new_tab("http://localhost:5173/visual/compare"));
     }
 }
