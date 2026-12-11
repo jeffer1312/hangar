@@ -79,7 +79,7 @@ export function FormButton({ label, primary = false, disabled = false, busy = fa
                  const down = pressed || highlighted;
                  return primary
                    ? [styles.formBtn, { backgroundColor: c.accent }, down && styles.pressed, disabled && styles.disabled]
-                   : [styles.formBtn, down && { backgroundColor: c.hover }];
+                   : [styles.formBtn, down && { backgroundColor: c.hover }, disabled && styles.disabled];
                }}>
       <Text style={[styles.formBtnTxt, primary ? styles.primaryTxt : { color: c.muted }]}>{label}</Text>
     </Pressable>
@@ -120,7 +120,7 @@ export function NewFolderForm({ name, error, busy, where, onEdit, onCancel, onSu
           returnKeyType="done"
           style={styles.grow}
         />
-        <FormButton label={m.comum_cancelar()} onPress={onCancel} />
+        <FormButton label={m.comum_cancelar()} disabled={busy} onPress={onCancel} />
         <FormButton label={m.arquivo_criar_pasta()} primary disabled={!valid} busy={busy} highlighted={creating} onPress={submit} />
       </View>
       <FormError text={error} />
@@ -156,7 +156,7 @@ export function AddRootForm({ machine, error, busy, onEdit, onCancel, onSubmit }
       />
       <FormError text={error} />
       <View style={styles.rootFormActions}>
-        <FormButton label={m.comum_cancelar()} onPress={onCancel} />
+        <FormButton label={m.comum_cancelar()} disabled={busy} onPress={onCancel} />
         <FormButton label={m.native_create_add_root_add()} primary disabled={!valid} busy={busy} onPress={submit} />
       </View>
     </View>

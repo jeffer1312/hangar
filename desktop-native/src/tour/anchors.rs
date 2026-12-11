@@ -78,10 +78,13 @@ pub const HEALTH_ICON: &str = "hangar-health";
 pub const HEALTH_MACHINES: &str = "hangar-health-machines";
 /// As peças de dentro do popover de saúde.
 pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
+/// As peças que só existem no diálogo da Nova sessão.
+const CREATE_DIALOG_ONLY: &[&str] = &[NEW_FOLDER, ADD_ROOT];
 /// As peças da Nova sessão, que abre num diálogo: as dicas delas aparecem por cima dele.
 pub const CREATE_DIALOG: &[&str] = &[NEW_FOLDER, ADD_ROOT, CREATE_AGY_ACCOUNT];
-/// As peças de cada painel suspenso; o painel novo com dica entra aqui e no `popup_tip_anchors`.
-const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, CREATE_DIALOG];
+/// As peças de cada painel suspenso; o painel novo com dica entra aqui e no `popup_tip_anchors`. A pílula da conta do
+/// Antigravity fica de fora: ela também existe no compositor da conversa nova, sem diálogo.
+const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, CREATE_DIALOG_ONLY];
 
 /// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
 pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }

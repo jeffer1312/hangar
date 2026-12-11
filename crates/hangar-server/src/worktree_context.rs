@@ -55,12 +55,15 @@ pub(crate) fn add_root(st: &AppState, typed: &str) -> Result<String, RootRefusal
     let path = hangar_workspace::real(&expanded(typed, env));
     if typed.is_empty() || !path.is_dir() { return Err(RootRefusal::Missing); }
     let path = path.to_string_lossy().into_owned();
+    // Um atalho sem vírgula pode levar a uma pasta com vírgula.
+    if path.contains(',') { return Err(RootRefusal::Comma); }
     let config = crate::config_sync::runtime::RuntimeConfig::from_state(st).map_err(|_| RootRefusal::Config("configuracao"))?;
     config.update_scan_roots(|saved| {
         let listed = effective_roots(&config, saved, env).map_err(RootRefusal::Config)?;
         if listed.contains(&path) { return Err(RootRefusal::Listed); }
         let mut kept: Vec<String> = saved.split(',').map(str::trim).filter(|entry| !entry.is_empty()).map(str::to_owned).collect();
-        if kept.is_empty() { kept = listed; }
+        // Raiz real com vírgula não cabe na string: gravada, viraria duas pastas que não existem.
+        if kept.is_empty() { kept = listed.into_iter().filter(|root| !root.contains(',')).collect(); }
         kept.push(path.clone());
         Ok((kept.join(","), path))
     }).map_err(|_| RootRefusal::Config("gravacao"))?

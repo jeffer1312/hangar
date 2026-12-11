@@ -3381,14 +3381,17 @@ impl NewSession {
     /// O título arrasta o diálogo. O deslocamento guardado é só o que cabe na janela: excesso faria o arrasto seguinte
     /// começar parado na borda, desfazendo a sobra.
     fn dialog_drag(&self, body: Div, cx: &mut Context<Self>) -> Div {
-        body.on_drag_move(cx.listener(|this, event: &DragMoveEvent<DialogDrag>, window, _| {
+        body.on_drag_move(cx.listener(|this, event: &DragMoveEvent<DialogDrag>, window, cx| {
+            use gpui_kit::component::ActiveTheme;
             let Some((start, base)) = this.drag_start else { return };
             let view = window.viewport_size();
             let tickets = matches!(this.purpose, SessionDialogPurpose::Tickets);
-            // O corpo, o preenchimento do kit e, nos seletores de agendado e Tickets, a linha do título.
-            let chrome = px(if this.scheduled { 32. + 44. } else { 32. });
-            let room = point(((view.width - dialog_width(view.width, tickets)) / 2.).max(px(0.)),
-                ((view.height - body_height(view.height) - chrome) / 2.).max(px(0.)));
+            // O preenchimento de 20 e a borda do `popup::dialog` e, nos seletores de agendado e Tickets, a linha do título.
+            let chrome = px(if this.scheduled { 42. + 44. } else { 42. });
+            // O kit mantém o diálogo a essa distância das bordas: o que passar dela não move nada.
+            let margin = cx.theme().spacing_tokens().lg;
+            let room = point(((view.width - dialog_width(view.width, tickets)) / 2. - margin).max(px(0.)),
+                ((view.height - body_height(view.height) - chrome) / 2. - margin).max(px(0.)));
             let moved = base + (event.event.position - start);
             this.offset = point(moved.x.max(-room.x).min(room.x), moved.y.max(-room.y).min(room.y));
             // A posição é do diálogo, desenhado pela raiz da janela: só ela redesenhando o move.
@@ -3795,7 +3798,10 @@ impl Hangar {
                 .on_close(move |_, _, cx| {
                     let _ = closing.update(cx, |dialog, _| { dialog.prewarm.closed = true; drop(dialog.prewarm.release()); });
                     let _ = weak.update(cx, |this, _| {
-                        if this.new_session.as_ref().is_some_and(|d| d.entity_id() == me) { this.new_session = None; }
+                        if this.new_session.as_ref().is_some_and(|d| d.entity_id() == me) {
+                            this.popup_tip_closed();
+                            this.new_session = None;
+                        }
                     });
                 })
         });

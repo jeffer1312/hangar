@@ -267,7 +267,9 @@ export function CwdPicker({
   };
 
   const listed = activeRoot ? path || activeRoot.path : '';
+  // Com o pedido em voo, fechar esconderia a recusa e deixaria a resposta escolher a pasta depois.
   const toggleNewFolder = () => {
+    if (newBusy) return;
     setNewOpen((v) => !v);
     setNewError('');
     setQuery('');
@@ -299,6 +301,7 @@ export function CwdPicker({
   };
 
   const toggleAddRoot = () => {
+    if (rootBusy) return;
     setRootOpen((v) => !v);
     setRootError('');
   };
@@ -309,7 +312,9 @@ export function CwdPicker({
     try {
       // O servidor confere a pasta e grava; a aba nova é a do caminho real que ele devolve.
       const added = await addRootForServer(server, typed);
-      const fresh = await getRootsForServer(server);
+      // A pasta já está gravada: sem a releitura, ela entra na lista que a tela tem, e repetir daria "já listada".
+      const fresh = await getRootsForServer(server)
+        .catch(() => (roots.some((r) => r.path === added.path) ? roots : [...roots, added]));
       if (!alive.current) return;
       addedRoots.current = fresh;
       setRoots(fresh);

@@ -1272,6 +1272,15 @@ async fn owner_adds_a_scan_root_and_the_server_confirms_the_real_folder() {
         assert_eq!(refused.status(),status,"{path}");
         assert_eq!(refused.json::<Value>().await.unwrap()["detail"]["code"],code,"{path}");
     }
+    #[cfg(unix)]
+    {
+        // O atalho não tem vírgula, mas a pasta real tem.
+        std::fs::create_dir(home.join("a,b")).unwrap();
+        std::os::unix::fs::symlink(home.join("a,b"),home.join("alias")).unwrap();
+        let refused=c.post(&url).bearer_auth(OWNER).json(&json!({"path":"~/alias"})).send().await.unwrap();
+        assert_eq!(refused.status(),400);
+        assert_eq!(refused.json::<Value>().await.unwrap()["detail"]["code"],"erro_raiz_virgula");
+    }
     assert_eq!(saved(),Some(json!(joined)));
     let listed=c.get(&url).bearer_auth(OWNER).send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(listed[1],json!({"name":"one","path":home.join("one")}));

@@ -468,6 +468,11 @@ mod tests {
         tour.show_news(Note { anchor: anchors::NEW_FOLDER.to_owned(), ..tip("nova-pasta-e-raiz") });
         assert_eq!(tour.next_surface(&CREATE_OPEN).map(|s| (s.id, s.kind)), Some(("nova-pasta-e-raiz".to_owned(), Kind::News)),
             "o Mostrar no app aponta a peça com o diálogo aberto");
+        // A pílula da conta do Antigravity também mora no compositor da conversa nova, sem diálogo.
+        let mut tour = Tour::new(Seen::default());
+        tour.offer_tip(Note { anchor: anchors::CREATE_AGY_ACCOUNT.to_owned(), ..tip("agy-account") });
+        assert_eq!(tour.next_surface(&FREE).map(|s| s.id), Some("agy-account".to_owned()));
+        assert_eq!(tour.next_surface(&CREATE_OPEN).map(|s| s.id), Some("agy-account".to_owned()));
     }
 
     #[test]

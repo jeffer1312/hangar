@@ -832,7 +832,8 @@ impl FolderPicker {
         let create = Button::new("create-new-folder-create").primary().small().label(tr("create_new_folder_create"))
             .loading(self.new_folder.busy).disabled(!ready || self.locked)
             .on_click(cx.listener(|this, _, _, cx| this.make_folder(cx)));
-        let cancel = line_button("create-new-folder-cancel", cx).small().label(tr("cancel"))
+        // Com o pedido em voo, fechar esconderia a recusa e deixaria a resposta escolher a pasta depois.
+        let cancel = line_button("create-new-folder-cancel", cx).small().label(tr("cancel")).disabled(self.new_folder.busy)
             .on_click(cx.listener(|this, _, _, cx| { this.new_folder.close(); cx.notify(); }));
         new_folder_row("create-new-folder-row", field, create, cancel, &place)
             .when_some(self.new_folder.error.clone(), |el, error| el.child(alert("create-new-folder-error", error)))

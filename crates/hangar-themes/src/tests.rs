@@ -83,6 +83,28 @@ fn input_background_is_measured_with_its_alpha_over_the_surfaces_it_sits_on() {
 }
 
 #[test]
+fn input_background_covers_the_sidebar_and_the_placeholder_and_only_the_dark_mode() {
+    // O filtro da barra lateral: o campo sobre ela é o único abaixo do mínimo.
+    let mut theme = tokyo_night();
+    let p = theme.dark.as_mut().unwrap();
+    p.sidebar = Color::parse("#303030").unwrap();
+    p.input_background = Some(Color::parse("#ffffff28").unwrap());
+    let errors = validate(&theme, &[]).errors;
+    assert!(errors.iter().any(|e| e.starts_with("dark.text_muted sobre input_background")), "{errors:?}");
+    // O placeholder usa o texto apagado: passa sobre o fundo, mas não sobre o campo.
+    let mut theme = tokyo_night();
+    let p = theme.dark.as_mut().unwrap();
+    p.text_faint = Color::parse("#606060").unwrap();
+    p.input_background = Some(Color::parse("#ffffff18").unwrap());
+    let errors = validate(&theme, &[]).errors;
+    assert!(errors.iter().any(|e| e.starts_with("dark.text_faint sobre input_background")), "{errors:?}");
+    // No modo claro o kit ignora o token e o campo fica no fundo.
+    let mut theme = builtin::get("claro").unwrap().clone();
+    theme.light.as_mut().unwrap().input_background = Some(Color::parse("#1d1d1b").unwrap());
+    assert!(validate(&theme, &[]).ok());
+}
+
+#[test]
 fn package_file_read_stops_one_byte_past_the_limit() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("grande.hangar-theme");
