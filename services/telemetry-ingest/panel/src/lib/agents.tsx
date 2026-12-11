@@ -7,9 +7,9 @@ import omp from "../../../../../desktop-native/assets/providers/omp.svg?raw";
 import pi from "../../../../../desktop-native/assets/providers/pi.svg?raw";
 import { AGENTS } from "./labels";
 
-export const AGENT_ORDER = ["claude", "pi", "codex", "kimi", "omp"] as const;
+export const AGENT_ORDER = ["claude", "pi", "codex", "kimi", "omp", "antigravity"] as const;
 export type AgentKey = (typeof AGENT_ORDER)[number] | "outro";
-export const AGENT_COLOR: Record<AgentKey, string> = { claude: "#d97757", pi: "#8b5cf6", codex: "#10a37f", kimi: "#4f8fe0", omp: "#c08a1c", outro: "#857c81" };
+export const AGENT_COLOR: Record<AgentKey, string> = { claude: "#d97757", pi: "#8b5cf6", codex: "#10a37f", kimi: "#4f8fe0", omp: "#c08a1c", antigravity: "#c0479c", outro: "#857c81" };
 export const agentKey = (p: unknown): AgentKey => (AGENT_ORDER as readonly string[]).includes(p as string) ? (p as AgentKey) : "outro";
 export const agentName = (k: string) => (k === "outro" ? "Outros" : AGENTS[k] ?? k);
 

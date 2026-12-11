@@ -100,7 +100,7 @@ async fn post_declined(State(ingest): State<Ingest>, body: Bytes) -> Response {
     }
     match store::count_refusal(&ingest.pool, &refusal).await {
         Ok(()) => {
-            // O cartão de aceite do painel aberto relê na hora.
+            // O cartão de aceite do painel aberto relê quando o resumo guardado for refeito.
             let _ = ingest.live.notify.send(());
             reply(StatusCode::OK, r#"{"ok":true}"#.to_owned())
         }
@@ -925,6 +925,9 @@ mod tests {
         // Toda assinatura devolvida está no período, então tem ao menos um dia na minibarra (campos nulos casam também).
         assert!(data["records"].as_array().unwrap().iter().all(|r| !r["daily"].as_array().unwrap().is_empty()));
         assert!(data["records_total"].as_i64().unwrap() >= 302, "{}", data["records_total"]);
+        let shown: i64 = data["records"].as_array().unwrap().iter().map(|r| r["count"].as_i64().unwrap()).sum();
+        let total = data["records_count_total"].as_i64().unwrap();
+        assert!(total >= 302 && total > shown, "o total de vezes conta também as falhas cortadas: {total} contra {shown}");
         forget(&pool, &ids).await;
     }
 

@@ -47,9 +47,9 @@ pub trait OpenHost: Send + Sync {
     fn release_name<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), OpenError>>;
     /// Depois do pane: grupo e par externo do nome antigo, transcript semeado, lista. Devolve avisos.
     fn born<'a>(&'a self, born: &'a Born) -> BoxFuture<'a, Vec<String>>;
-    /// O Codex sem terminal que acabou de ganhar sidecar sobe agora (falha só avisa: o próximo envio
-    /// abre) e recebe a primeira mensagem. Devolve avisos.
-    fn warm_codex<'a>(&'a self, name: &'a str, initial_prompt: Option<&'a str>) -> BoxFuture<'a, Vec<String>>;
+    /// O Codex sem terminal que acabou de ganhar sidecar sobe em segundo plano e drena a fila durável
+    /// (falha fica no canal ao vivo da sessão e o próximo envio tenta de novo). Não espera.
+    fn warm_codex(&self, name: &str);
     fn diary(&self, events: Vec<Value>);
     /// Os eventos `conta.reconciliar.*`: o servidor grava no diário dele; o comando de terminal, que não
     /// grava os da criação, no arquivo dos comandos de conta.
@@ -68,7 +68,7 @@ pub trait OpenHost: Send + Sync {
     fn live_sessions(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, OpenError>>;
     /// A sessão sem terminal recém-criada sobe em segundo plano (os hooks de SessionStart rodam enquanto
     /// a pessoa digita) e entrega o que está na fila. Não espera.
-    fn wake(&self, name: &str);
+    fn wake(&self, spec: &SessionSpec);
     /// As reservas pré-aquecidas deste servidor; `None` onde não há (comando de terminal, harness).
     fn prewarm(&self) -> Option<&crate::prewarm::Store>;
     /// A telemetria do servidor, só quando conta; `None` no comando de terminal e no harness.
@@ -446,6 +446,10 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
     orphan: Option<&super::fallen::Fallen>)
     -> Result<Opened, OpenError> {
     let Resolved { mut spec, mut warnings, provider_source, initial_prompt, remember_provider, previous_non_plan, resume, fork, restore } = resolved;
+    // A do convidado nunca volta num modo que age sozinho, nem pelo spec gravado.
+    if matches!(caller, OpenCaller::Guest { .. }) && spec.keep_guest_mode() {
+        warnings.push("o modo gravado agia sem pedir aprovação; a sessão do convidado voltou ao que pergunta".into());
+    }
     let _claim = match adopting.as_deref_mut().and_then(|a| a.claim_for(&spec.name)) {
         Some(claim) => claim,
         None => claim_name(host, &spec.name).await?,
@@ -523,8 +527,13 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
             if timed { crate::telemetry_hooks::speed_launched(&spec.name, prewarm); }
             // A reserva pré-aquecida adotada já estava pronta.
             if timed && prewarm { crate::telemetry_hooks::speed_ready(&spec.name); }
-            // O Codex sem terminal já subiu dentro da abertura (`warm_codex`).
-            if spec.surface == Surface::Headless && matches!(spec.provider, AgentProvider::Claude | AgentProvider::Antigravity) { host.wake(&spec.name); }
+            if spec.surface == Surface::Headless {
+                match spec.provider {
+                    AgentProvider::Claude | AgentProvider::Antigravity => host.wake(&spec),
+                    AgentProvider::Codex => host.warm_codex(&spec.name),
+                    _ => {}
+                }
+            }
             // A sessão nova com o nome desliga a recusa "foi para outra máquina" de uma mudança antiga dele.
             crate::machine_move::outgoing::release_name(host.home(), &spec.name);
             let life = host.session_life(&spec.name).await;
@@ -608,9 +617,8 @@ fn wire_session(spec: &SessionSpec) -> (hangar_telemetry::events::Provider, hang
 /// Modelo e esforço do spec nas listas fechadas; motor sai `engine`, nunca o nome dele.
 pub(crate) fn telemetry_profile(spec: &SessionSpec) -> hangar_telemetry::speed::Profile {
     use hangar_telemetry::events::{Code, EFFORTS, model};
-    let (provider, _) = wire_session(spec);
     let engine = matches!(spec.account, Account::Engine { .. });
-    hangar_telemetry::speed::Profile { model: model(provider, spec.model.as_deref().unwrap_or("default"), engine),
+    hangar_telemetry::speed::Profile { model: model(spec.model.as_deref().unwrap_or("default"), engine),
         effort: Code::known(spec.effort.as_deref().unwrap_or("default"), EFFORTS) }
 }
 
@@ -649,7 +657,7 @@ pub(crate) fn count_open_failed(telemetry: Option<&hangar_telemetry::Telemetry>,
 /// Provedor, superfície e modelo do spec, para o registro da abertura que falhou: a sessão não existe para o retrato.
 pub(crate) fn failure_ctx(spec: &SessionSpec) -> Vec<(&'static str, String)> {
     let (provider, surface) = wire_session(spec);
-    let model = hangar_telemetry::events::model(provider, spec.model.as_deref().unwrap_or("default"), matches!(spec.account, Account::Engine { .. }));
+    let model = telemetry_profile(spec).model;
     vec![("provider", provider.as_str().to_owned()), ("surface", surface.as_str().to_owned()), ("model", model.as_str().to_owned())]
 }
 
@@ -878,6 +886,38 @@ fn enqueue_first(queue_dir: &Path, key: &str, name: &str, text: &str) -> std::io
     Ok(())
 }
 
+fn first_queue_dir(host: &dyn OpenHost) -> PathBuf {
+    crate::accounts::environment::AccountEnvironment::from_map(host.env().clone()).claude_base.join(".hangar-queue")
+}
+
+/// A tentativa que não gravou o sidecar não deixa a primeira mensagem na fila da chave dela, que ninguém mais abre.
+async fn forget_first_prompt(host: &dyn OpenHost, spec: &SessionSpec, initial_prompt: Option<&str>) {
+    if initial_prompt.is_none_or(str::is_empty) { return; }
+    let (runtime, key) = (first_queue_dir(host).join("runtime"), spec.key.clone());
+    let forgotten = tokio::task::spawn_blocking(move || {
+        use crate::runtime::queue::{acquire_lease_within, discard};
+        let _lease = acquire_lease_within(&runtime.join(format!("{key}.lock")), Duration::from_secs(3))?;
+        discard(&runtime.join(format!("{key}.json")), &runtime, false)
+    }).await.unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+    if let Err(error) = forgotten { tracing::warn!(kind = ?error.kind(), "a primeira mensagem ficou na fila da criação que falhou"); }
+}
+
+/// Coloca a primeira mensagem na fila durável antes do sidecar existir: quem sobe a sessão
+/// (`wake`/`warm_codex`, subida do servidor ou próxima escrita) a entrega sem perda nem corrida.
+async fn enqueue_first_prompt(host: &dyn OpenHost, spec: &SessionSpec, initial_prompt: Option<&str>, diary: &mut Diary) -> Result<(), OpenError> {
+    let Some(text) = initial_prompt.filter(|p| !p.is_empty()) else { return Ok(()) };
+    progress_step(&spec.name, "recado", json!({}));
+    let queue_dir = first_queue_dir(host);
+    let (key, name, text) = (spec.key.clone(), spec.name.clone(), text.to_owned());
+    let queued = tokio::task::spawn_blocking(move || enqueue_first(&queue_dir, &key, &name, &text)).await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+    if let Err(error) = queued {
+        diary.refused("erro", "fila_nao_gravada", Some("sidecar_gravado"), Some(&error.kind().to_string()));
+        return Err(OpenError::new(500, "erro_criacao_sessao", format!("a primeira mensagem não entrou na fila: {error}")).because("first_message_unqueued"));
+    }
+    Ok(())
+}
+
 /// Do `validar` ao `sessao.criada` do Claude sem terminal: grava a primeira mensagem, o registro e o
 /// sidecar. O processo sobe depois (`OpenHost::wake`), pelo spec; com a reserva adotada, o sidecar já
 /// aponta o cano vivo dela e a subida só conecta.
@@ -919,28 +959,21 @@ async fn headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, previous_non
     if let Err(error) = claude::pretrust_async(claude::claude_json(host.terminal(), host.home(), spec.account.config_dir()), spec.cwd.clone(), host.terminal().windows).await {
         diary.trust_failed(&error);
     }
+    // Delimita `confiar_pasta` ao pretrust (como `criar_terminal` faz no caminho com terminal).
+    diary.step("gravar_sidecar");
     // Antes do sidecar: depois dele o runtime pode adotar a sessão nova no meio da limpeza.
     host.release_name(&spec.name).await?;
-    // A primeira mensagem já está na fila durável quando a criação responde; quem sobe a sessão
-    // (o acordar, a subida do servidor, a próxima escrita) a entrega, e falhar a subida não a perde.
-    if let Some(text) = initial_prompt.filter(|p| !p.is_empty()) {
-        progress_step(&spec.name, "recado", json!({}));
-        let queue_dir = crate::accounts::environment::AccountEnvironment::from_map(host.env().clone()).claude_base.join(".hangar-queue");
-        let (key, name, text) = (spec.key.clone(), spec.name.clone(), text.to_owned());
-        let queued = tokio::task::spawn_blocking(move || enqueue_first(&queue_dir, &key, &name, &text)).await
-            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
-        if let Err(error) = queued {
-            diary.refused("erro", "fila_nao_gravada", Some("sidecar_gravado"), Some(&error.kind().to_string()));
-            return Err(OpenError::new(500, "erro_criacao_sessao", format!("a primeira mensagem não entrou na fila: {error}")).because("first_message_unqueued"));
-        }
-    }
     let mut meta = headless_sidecar(spec, &sid, previous_non_plan, settings.as_ref(), route.as_ref()).as_object().cloned().unwrap_or_default();
     if let Some(reserve) = adopting.as_deref().and_then(super::adopt::Adopting::reserve) {
         // O `cano` inteiro, como a subida grava: o `wake` acha o processo vivo e conecta sem subir outro.
         let cano = serde_json::to_value(&reserve.cano).map_err(|e| OpenError::new(500, "erro_criacao_sessao", format!("o processo da reserva não foi gravado: {e}")).because("prewarm_unwritten"))?;
         meta.insert("cano".into(), cano);
     }
-    persist(host, spec, diary, "sidecar_gravado", &sidecars.join("claude-headless"), &meta)?;
+    enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
+    if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &sidecars.join("claude-headless"), &meta) {
+        forget_first_prompt(host, spec, initial_prompt).await;
+        return Err(error);
+    }
     if let Some(adopting) = adopting.as_deref_mut() { adopting.adopted().await; }
     let jsonl = claude::transcript(spec, &sid, &host.server_projects()).to_string_lossy().into_owned();
     let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: Some(jsonl.clone()), remember_provider, codex_terminal: None, restored: false, first_message: false };
@@ -1013,19 +1046,10 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
     let mut warnings = host.leave_old_group(&spec.name).await?;
     spec.conversation = resume.map(str::to_owned);
     diary.step("confiar_pasta");
-    agents::agy_pretrust(host.home(), host.env(), &spec.account, &spec.cwd);
+    agents::agy_pretrust_async(host.home(), host.env(), &spec.account, &spec.cwd).await;
+    diary.step("gravar_sidecar");
     host.release_name(&spec.name).await?;
-    if let Some(text) = initial_prompt.filter(|p| !p.is_empty()) {
-        progress_step(&spec.name, "recado", json!({}));
-        let queue_dir = crate::accounts::environment::AccountEnvironment::from_map(host.env().clone()).claude_base.join(".hangar-queue");
-        let (key, name, text) = (spec.key.clone(), spec.name.clone(), text.to_owned());
-        let queued = tokio::task::spawn_blocking(move || enqueue_first(&queue_dir, &key, &name, &text)).await
-            .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
-        if let Err(error) = queued {
-            diary.refused("erro", "fila_nao_gravada", Some("sidecar_gravado"), Some(&error.kind().to_string()));
-            return Err(OpenError::new(500, "erro_criacao_sessao", format!("a primeira mensagem não entrou na fila: {error}")).because("first_message_unqueued"));
-        }
-    }
+    enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
     let account = agents::agy_account(&spec.account);
     let created = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let mut meta = json!({"name": spec.name, "provider": "antigravity", "headless": true, "key": spec.key, "cwd": spec.cwd,
@@ -1033,15 +1057,18 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
         "model": spec.model, "permission_mode": spec.permission_mode.unwrap_or(PermissionMode::Manual).name(), "jev": spec.jev, "created": created});
     worktree_origin(spec, &mut meta);
     let meta = meta.as_object().cloned().unwrap_or_default();
-    persist(host, spec, diary, "sidecar_gravado", &crate::runtime::antigravity_sidecar::dir(host.home()), &meta)?;
+    if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &crate::runtime::antigravity_sidecar::dir(host.home()), &meta) {
+        forget_first_prompt(host, spec, initial_prompt).await;
+        return Err(error);
+    }
     let jsonl = resume.and_then(|id| account.transcript_path(host.home(), id)).map(|p| p.to_string_lossy().into_owned());
     let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), remember_provider, codex_terminal: None, restored: false, first_message: false };
     warnings.extend(announce(host, spec, diary, &born, "sidecar_gravado").await);
     Ok((jsonl, warnings))
 }
 
-/// `_create_codex_headless`: o sidecar sem terminal (com a chave do spec) e o registro; o processo
-/// sobe logo depois pelo runtime (`warm_codex`), como o aquecimento da criação no Python.
+/// O Codex sem terminal: grava a primeira mensagem na fila durável, o registro e o sidecar; o processo
+/// sobe em segundo plano logo depois (`OpenHost::warm_codex`), como o `wake` do Claude sem terminal.
 async fn codex_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, codex_home: &str, initial_prompt: Option<&str>, diary: &mut Diary,
                              remember_provider: bool, resume: Option<&str>) -> Result<Vec<String>, OpenError> {
     spec.conversation = resume.map(str::to_owned);
@@ -1050,15 +1077,19 @@ async fn codex_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, codex_
     let mut warnings = host.leave_old_group(&spec.name).await?;
     diary.step("confiar_pasta");
     super::codex::pretrust(Path::new(codex_home), &spec.cwd);
+    // Delimita `confiar_pasta` ao pretrust (como `criar_terminal` faz no caminho com terminal).
+    diary.step("gravar_sidecar");
     host.release_name(&spec.name).await?;
+    enqueue_first_prompt(host, spec, initial_prompt, diary).await?;
     let mut meta = super::codex::headless_sidecar(spec, codex_home);
     // A thread que já existe: a subida a retoma (`thread/resume`) em vez de abrir outra.
     if let Some(thread) = resume { meta.insert("thread_id".into(), json!(thread)); }
-    persist(host, spec, diary, "confiar_pasta", &crate::runtime::codex_sidecar::dir(host.home()), &meta)?;
+    if let Err(error) = persist(host, spec, diary, "sidecar_gravado", &crate::runtime::codex_sidecar::dir(host.home()), &meta) {
+        forget_first_prompt(host, spec, initial_prompt).await;
+        return Err(error);
+    }
     let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: None, remember_provider, codex_terminal: None, restored: false, first_message: false };
     warnings.extend(announce(host, spec, diary, &born, "sidecar_gravado").await);
-    if initial_prompt.is_some_and(|p| !p.is_empty()) { progress_step(&spec.name, "recado", json!({})); }
-    warnings.extend(host.warm_codex(&spec.name, initial_prompt).await);
     Ok(warnings)
 }
 
@@ -1131,7 +1162,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             agents::kimi_pretrust(&kimi, &spec.cwd, now);
             crate::harness_setup::persona::sync_kimi(host.home(), &kimi);
         }
-        AgentProvider::Antigravity => agents::agy_pretrust(host.home(), host.env(), &spec.account, &spec.cwd),
+        AgentProvider::Antigravity => agents::agy_pretrust_async(host.home(), host.env(), &spec.account, &spec.cwd).await,
         AgentProvider::Codex => {
             super::codex::pretrust(Path::new(codex_home.unwrap_or_default()), &spec.cwd);
         }

@@ -82,7 +82,7 @@ pub fn argv(meta:&Value) -> Result<Vec<String>,RuntimeError> {
     Ok(argv)
 }
 
-/// Regra do destino do Jev; muda junto com as outras cópias, listadas no CLAUDE.md ("Uma configuração do Jev…").
+/// Regra do destino do Jev; muda junto com as outras cópias, listadas em docs/decisoes/plataforma.md ("Uma configuração do Jev…").
 fn jev_destination(key:&str,endpoint:&str,model:&str) -> (String,String) {
     let (endpoint,model) = (endpoint.trim(),model.trim());
     let or = |value:&str,fallback:&str|if value.is_empty() { fallback.to_owned() } else { value.to_owned() };
@@ -149,17 +149,85 @@ pub fn environment(base:&AccountEnvironment,meta:&Value,config:&Value) -> Result
 /// trocado depois de abrir só está nele. O `codex` sai sem resolver: o `process::spawn` o acha pelo
 /// PATH deste ambiente, com a mesma regra do `shutil.which`.
 pub fn launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Result<Launch,RuntimeError> {
-    let mut meta = meta.clone();
-    let current = meta["name"].as_str().and_then(|name|codex_sidecar::load(&codex_sidecar::path(sidecar_dir,name)));
-    if let (Some(current),Value::Object(fields)) = (current,&mut meta) && current.get("key").is_some_and(|key|Some(key) == fields.get("key")) {
-        fields.extend(current);
-    }
+    let meta = merged_meta(sidecar_dir,meta);
     let config = runtime_config(base);
     let env = environment(base,&meta,&config)?;
     let mut program = argv(&meta)?;
     program.extend(identity(&env));
     program.extend(context_overrides(Path::new(&env["CODEX_HOME"]),&config).into_iter().flat_map(|value|["-c".to_owned(),value]));
     Ok(Launch { program,env })
+}
+
+fn merged_meta(sidecar_dir:&Path,meta:&Value) -> Value {
+    let mut meta = meta.clone();
+    let current = meta["name"].as_str().and_then(|name|codex_sidecar::load(&codex_sidecar::path(sidecar_dir,name)));
+    if let (Some(current),Value::Object(fields)) = (current,&mut meta) && current.get("key").is_some_and(|key|Some(key) == fields.get("key")) {
+        fields.extend(current);
+    }
+    meta
+}
+
+/// Overrides por thread passados em `thread/start` e `thread/resume` sem terminal: mantém a identidade
+/// da sessão no shell de comandos e o limite de saída mesmo sobre um processo compartilhado.
+pub fn thread_config(meta:&Value) -> Option<serde_json::Map<String,Value>> {
+    let mut map = serde_json::Map::new();
+    if let Some(name) = meta["name"].as_str().filter(|s|!s.is_empty()) {
+        map.insert("shell_environment_policy.set.CP_SESSION_NAME".into(),json!(name));
+    }
+    if let Some(key) = meta["key"].as_str().filter(|s|!s.is_empty()) {
+        map.insert("shell_environment_policy.set.CP_SESSION_KEY".into(),json!(key));
+        map.insert("shell_environment_policy.set.HANGAR_CANO_KEY".into(),json!(key));
+    }
+    if let Some(limit) = meta["tool_output_token_limit"].as_u64().filter(|limit|*limit > 0) {
+        map.insert("tool_output_token_limit".into(),json!(limit));
+    }
+    (!map.is_empty()).then_some(map)
+}
+
+/// Comando, ambiente e chave de agrupamento do `codex app-server` compartilhado por conta: exclui
+/// configurações por sessão (passadas em `thread/start` e `thread/resume`) e descarrega threads ao
+/// encerrar a assinatura (`thread_unload_delay_secs=0`).
+pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -> Result<(super::codex_pool::PoolKey,Launch),RuntimeError> {
+    let meta = merged_meta(sidecar_dir,meta);
+    // Valida modo e limite antes de adquirir o pool para nunca aceitar sidecar estragado.
+    let _ = argv(&meta)?;
+    let config = runtime_config(base);
+    let id = match &meta["codex_account"] {
+        Value::Null=>"default",
+        Value::String(id) if id.is_empty()=>"default",
+        Value::String(id)=>id.as_str(),
+        _=>return Err(refused("codex_account_invalid_name","conta Codex do sidecar não é texto")),
+    };
+    let account = AccountService::new(base.clone()).resolve(Provider::Codex,id)
+        .map_err(|error|refused(error.code,&format!("conta Codex indisponível: {}",error.code)))?;
+    let mut env = base.codex(&account);
+    env.remove("TMUX");
+    env.remove("TMUX_PANE");
+    env.insert("HANGAR_CANO_OWNER".into(),base.home.to_string_lossy().into_owned());
+    for var in STALE_AUX_VARS { env.remove(var); }
+    let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key|base.base.get(key).cloned());
+    env.extend(jev_env(meta["jev"].as_bool() == Some(true),&config,proxy.as_ref()));
+
+    let account_home = std::path::PathBuf::from(
+        env.get("CODEX_HOME")
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| refused("codex_account_invalid", "CODEX_HOME ausente no ambiente da conta"))?,
+    );
+    let mut extra_args = vec!["-c".to_owned(),"thread_unload_delay_secs=0".to_owned()];
+    extra_args.extend(context_overrides(&account_home,&config).into_iter().flat_map(|value|["-c".to_owned(),value]));
+    let mut program = vec!["codex".to_owned(),"app-server".to_owned(),"--stdio".to_owned()];
+    program.extend(extra_args.clone());
+
+    let codex_bin = super::process::resolve_program("codex",env.iter())
+        .unwrap_or_else(||std::path::PathBuf::from("codex"));
+    let pool_key = super::codex_pool::PoolKey {
+        account_home,
+        codex_bin,
+        extra_args,
+        env_fingerprint:super::codex_pool::env_fingerprint(&env),
+    };
+    env.insert("HANGAR_CANO_KEY".into(),pool_key.cano_key());
+    Ok((pool_key,Launch { program,env }))
 }
 
 /// Contexto de 1M e compactação de 900 mil, os valores que `codex_opcoes.py` grava ao ligar.
@@ -387,5 +455,44 @@ mod tests {
         assert!(launch_env(&base,&dir,&meta).unwrap().program.contains(&"sandbox_mode=\"read-only\"".to_owned()),"modo trocado depois de abrir");
         std::fs::write(codex_sidecar::path(&dir,"cx"),json!({"name":"cx","key":"k2","permission_mode":"Ask for approval"}).to_string()).unwrap();
         assert!(launch_env(&base,&dir,&meta).unwrap().program.contains(&"sandbox_mode=\"danger-full-access\"".to_owned()),"outra vida não conta");
+    }
+
+    #[test]
+    fn pool_launch_shares_key_across_sessions_of_same_account_and_isolates_jev_and_accounts() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = codex_sidecar::dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let other = home.path().join(".codex-work");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(crate::accounts::storage::CODEX_MARKER),json!({"version":1,"id":"work"}).to_string()).unwrap();
+        let base = base(home.path());
+
+        let (key_a, launch_a) = pool_launch_env(&base,&dir,&json!({"name":"s1","key":"k1","permission_mode":"Full Access","tool_output_token_limit":4096})).unwrap();
+        let (key_b, launch_b) = pool_launch_env(&base,&dir,&json!({"name":"s2","key":"k2","permission_mode":"Ask for approval"})).unwrap();
+        assert_eq!(key_a, key_b, "duas sessões da mesma conta e mesmo Jev compartilham PoolKey");
+        assert!(launch_a.program.windows(2).any(|w| w == ["-c","thread_unload_delay_secs=0"]), "{:?}", launch_a.program);
+        assert!(!launch_a.program.iter().any(|a| a.contains("sandbox_mode") || a.contains("CP_SESSION_NAME")), "configs de sessão vão no thread/start, não no argv do pool");
+        assert_eq!(launch_a.env.get("HANGAR_CANO_KEY").map(String::as_str), Some(key_a.cano_key().as_str()));
+        assert!(!launch_a.env.contains_key("CP_SESSION_NAME") && !launch_a.env.contains_key("CP_SESSION_KEY"));
+        assert_eq!(launch_a.env, launch_b.env);
+
+        let (key_jev, _) = pool_launch_env(&base,&dir,&json!({"name":"s3","key":"k3","jev":true})).unwrap();
+        assert_ne!(key_a, key_jev, "Jev ligado isola em outro PoolKey");
+
+        let (key_work, _) = pool_launch_env(&base,&dir,&json!({"name":"s4","key":"k4","codex_account":"work"})).unwrap();
+        assert_ne!(key_a, key_work, "outra conta isola em outro PoolKey");
+
+        let err = pool_launch_env(&base,&dir,&json!({"name":"bad","key":"kb","permission_mode":"unknown"})).unwrap_err();
+        assert_eq!(err.code, "launch_permission_mode");
+    }
+
+    #[test]
+    fn thread_config_carries_session_identity_and_tool_output_limit() {
+        let cfg = thread_config(&json!({"name":"cx","key":"k1","tool_output_token_limit":9000})).unwrap();
+        assert_eq!(cfg["shell_environment_policy.set.CP_SESSION_NAME"], "cx");
+        assert_eq!(cfg["shell_environment_policy.set.CP_SESSION_KEY"], "k1");
+        assert_eq!(cfg["shell_environment_policy.set.HANGAR_CANO_KEY"], "k1");
+        assert_eq!(cfg["tool_output_token_limit"], 9000);
+        assert!(thread_config(&json!({})).is_none());
     }
 }

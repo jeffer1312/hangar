@@ -17,36 +17,60 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStderr, ChildStdin, Command};
+use tokio::process::{ChildStderr, Command};
 use tokio::sync::{Notify, mpsc, watch};
 
 use protocol::Tracker;
 
 enum Frame {
     Line(Vec<u8>),
-    /// Linha acima do teto, já consumida até o `\n` sem ser guardada; o valor é o tamanho dela sem o `\n`.
-    Oversized(usize),
+    /// Linha acima do teto, já consumida até o `\n` sem ser guardada.
+    Oversized,
 }
+
+const REUSE_BUF_CAP: usize = 64 * 1024;
 
 async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> io::Result<Option<Frame>> {
     let mut frame = Vec::new();
+    match read_frame_into(reader, &mut frame, limit).await? {
+        None => Ok(None),
+        Some(ReadResult::Line) => Ok(Some(Frame::Line(frame))),
+        Some(ReadResult::Oversized(_)) => Ok(Some(Frame::Oversized)),
+    }
+}
+
+enum ReadResult {
+    Line,
+    Oversized(usize),
+}
+
+async fn read_frame_into<R: tokio::io::AsyncBufRead + Unpin>(
+    reader: &mut R,
+    frame: &mut Vec<u8>,
+    limit: usize,
+) -> io::Result<Option<ReadResult>> {
+    frame.clear();
+    if frame.capacity() > REUSE_BUF_CAP {
+        frame.shrink_to(REUSE_BUF_CAP);
+    }
     let mut skipped: Option<usize> = None;
     loop {
         let bytes = reader.fill_buf().await?;
-        if bytes.is_empty() { return Ok(skipped.map(Frame::Oversized)); }
+        if bytes.is_empty() { return Ok(skipped.map(ReadResult::Oversized)); }
         let end = bytes.iter().position(|b| *b == b'\n');
         let take = end.map_or(bytes.len(), |n| n + 1);
         if let Some(size) = skipped.as_mut() {
             *size += take;
         } else if frame.len() + take > limit + 1 {
             skipped = Some(frame.len() + take);
-            frame = Vec::new();
+            frame.clear();
+            frame.shrink_to(REUSE_BUF_CAP);
         } else {
             frame.extend_from_slice(&bytes[..take]);
         }
         reader.consume(take);
         if end.is_some() {
-            return Ok(Some(match skipped { Some(size) => Frame::Oversized(size - 1), None => Frame::Line(frame) }));
+            return Ok(Some(match skipped { Some(size) => ReadResult::Oversized(size - 1), None => ReadResult::Line }));
         }
     }
 }
@@ -58,6 +82,12 @@ const EXIT_DEADLINE: Duration = Duration::from_secs(5); // cano.py:185
 const LINGER: Duration = Duration::from_secs(60); // cano.py:33
 // O rc sai com a cauda do stderr completa; filho que deixou um neto segurando o stderr não trava o rc.
 const STDERR_GRACE: Duration = Duration::from_secs(1);
+// Prazo máximo para o cliente novo esperar o lock do stdin antes de assumir o controle.
+const STDIN_TAKEOVER_WAIT: Duration = Duration::from_millis(500);
+// Folga total única para concluir uma escrita parcial já iniciada no pipe quando outro cliente toma o lugar.
+const STDIN_PARTIAL_GRACE: Duration = Duration::from_millis(200);
+// Teto rígido mesmo para frames críticos: evita crescimento sem freio se o cliente travar sem ler.
+const CRITICAL_QUEUE_LIMIT: usize = QUEUE_LIMIT * 4;
 
 // ── log (cano.py:58) ───────────────────────────────────────────────────────────────────────
 
@@ -141,7 +171,8 @@ fn parse_args(raw: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
 // ── estado compartilhado (cano.py:37-54) ───────────────────────────────────────────────────
 
 enum Out {
-    Line(String),
+    /// Linha já terminada em `\n`, pronta para uma única escrita no socket.
+    Line(Vec<u8>),
     Exit(String),
 }
 
@@ -150,6 +181,8 @@ struct Client {
     tx: mpsc::UnboundedSender<Out>,
     queued: Arc<AtomicUsize>,
     full_warned: bool,
+    // Sinalizado antes do takeover para interromper leitura ou escrita travada no stdin do cliente antigo.
+    cancel: watch::Sender<bool>,
     // Cair do estado (troca ou saída) derruba leitor e escritor dele: os dois esperam este canal fechar.
     _alive: watch::Sender<()>,
 }
@@ -166,24 +199,61 @@ struct State {
 
 impl State {
     /// `cano.py:162`. Só enfileira; quem escreve no socket é a tarefa do cliente. Sem cliente, a
-    /// linha é descartada: o snapshot carrega o que importa.
-    fn send(&mut self, line: String) {
+    /// linha é descartada: o snapshot carrega o que importa. Quando a fila enche, apenas frames
+    /// descartáveis (deltas de streaming) são descartados primeiro; frames críticos têm folga maior.
+    /// `build` só roda quando há cliente com folga na fila, evitando serialização desperdiçada.
+    fn send_bytes(&mut self, droppable: bool, build: impl FnOnce() -> Vec<u8>) {
         let Some(c) = self.client.as_mut() else { return };
-        if c.queued.load(Ordering::Relaxed) >= QUEUE_LIMIT {
+        let limit = if droppable { QUEUE_LIMIT } else { CRITICAL_QUEUE_LIMIT };
+        if c.queued.load(Ordering::Relaxed) >= limit {
             if !c.full_warned {
                 c.full_warned = true;
-                log("fila de saída cheia: cliente não lê; descartando");
+                log(if droppable {
+                    "fila de saída cheia: cliente não lê; descartando deltas"
+                } else {
+                    "fila de saída crítica cheia: cliente não lê; descartando"
+                });
             }
             return;
         }
+        let payload = build();
         c.queued.fetch_add(1, Ordering::Relaxed);
-        let _ = c.tx.send(Out::Line(line));
+        let _ = c.tx.send(Out::Line(payload));
+    }
+
+    fn send(&mut self, mut line: String, droppable: bool) {
+        self.send_bytes(droppable, move || {
+            line.push('\n');
+            line.into_bytes()
+        });
+    }
+}
+
+type StdinPipe = Box<dyn AsyncWrite + Unpin + Send>;
+
+struct PendingTail {
+    remaining: Vec<u8>,
+    /// Linha original e revisão do filho quando começou, para o `Tracker` observá-la exatamente uma vez
+    /// somente depois que toda a cauda terminar de drenar no pipe.
+    line: String,
+    before_revision: u64,
+}
+
+struct StdinState {
+    pipe: StdinPipe,
+    /// Resto de uma linha NDJSON interrompida no meio durante takeover: precisa drenar antes de novo frame.
+    pending_tail: Option<PendingTail>,
+}
+
+impl StdinState {
+    fn new(pipe: StdinPipe) -> Self {
+        Self { pipe, pending_tail: None }
     }
 }
 
 struct Inner {
     state: Mutex<State>,
-    stdin: tokio::sync::Mutex<Option<ChildStdin>>,
+    stdin: tokio::sync::Mutex<Option<StdinState>>,
     delivered: Notify,
     token: Option<String>,
     pid: u32,
@@ -228,12 +298,13 @@ async fn pump_stdout<R: AsyncRead + Unpin>(
     mut rc: watch::Receiver<Option<i64>>,
 ) {
     let mut r = BufReader::new(out);
+    let mut buf = Vec::new();
     loop {
-        let buf = match read_frame(&mut r, protocol::MAX_FRAME).await {
+        match read_frame_into(&mut r, &mut buf, protocol::MAX_FRAME).await {
             Ok(None) => break,
-            Ok(Some(Frame::Line(buf))) => buf,
+            Ok(Some(ReadResult::Line)) => {}
             // O eco de um tool_result enorme (`--replay-user-messages`) passa do teto: só ele se perde.
-            Ok(Some(Frame::Oversized(size))) => {
+            Ok(Some(ReadResult::Oversized(size))) => {
                 log(&format!("linha do claude acima do teto pulada: {size} bytes"));
                 continue;
             }
@@ -244,15 +315,15 @@ async fn pump_stdout<R: AsyncRead + Unpin>(
                 push_stderr(&mut inner.state(), &reason);
                 break;
             }
-        };
+        }
         let text = String::from_utf8_lossy(&buf);
         let line = text.trim_end_matches(['\r', '\n']);
         if line.is_empty() {
             continue;
         }
         let mut st = inner.state();
-        st.tracker.observe_child(line);
-        st.send(serde_json::json!({"type":"cano_output","frame":line}).to_string());
+        let droppable = st.tracker.observe_child(line);
+        st.send_bytes(droppable, || protocol::output_line(line));
     }
     let code = rc.wait_for(Option::is_some).await.ok().and_then(|v| *v).unwrap_or(-1);
     let _ = tokio::time::timeout(STDERR_GRACE, stderr_task).await;
@@ -286,7 +357,7 @@ fn push_stderr(st: &mut State, line: &str) {
         st.stderr_tail.pop_front();
     }
     st.stderr_tail.push_back(line.to_owned());
-    st.send(protocol::stderr_line(line));
+    st.send(protocol::stderr_line(line), false);
 }
 
 /// Código de saída como o `Popen.returncode`: sinal vira negativo, e no Windows o DWORD fica sem sinal.
@@ -333,9 +404,14 @@ where
     }
     let (tx, rx) = mpsc::unbounded_channel();
     let (alive_tx, alive_rx) = watch::channel(());
+    let (cancel_tx, cancel_rx) = watch::channel(false);
     let queued = Arc::new(AtomicUsize::new(0));
-    // O snapshot da transferência inclui toda escrita antiga já terminada no filho.
-    let stdin_guard = inner.stdin.lock().await;
+    // Sinaliza o cliente antigo antes de esperar o stdin: evita deadlock se ele estiver travado em pipe.write().
+    if let Some(previous) = inner.state().client.as_ref() {
+        let _ = previous.cancel.send(true);
+    }
+    // O snapshot da transferência inclui toda escrita antiga já terminada no filho; o teto impede deadlock.
+    let stdin_guard = tokio::time::timeout(STDIN_TAKEOVER_WAIT, inner.stdin.lock()).await.ok();
     let claimed = {
         let mut st = inner.state();
         let snapshot = st.tracker.snapshot(inner.pid, &st.stderr_tail, st.exited);
@@ -344,7 +420,7 @@ where
         } else {
             st.next_client += 1;
             let id = st.next_client;
-            st.client = Some(Client { id, tx, queued: queued.clone(), full_warned: false, _alive: alive_tx });
+            st.client = Some(Client { id, tx, queued: queued.clone(), full_warned: false, cancel: cancel_tx, _alive: alive_tx });
             if st.exited.is_some() { send_exit(&mut st, &inner); }
             Some((id, snapshot))
         }
@@ -353,7 +429,7 @@ where
     let Some((id, snapshot)) = claimed else { return };
     log("cliente conectado");
     tokio::spawn(write_client(inner.clone(), id, w, snapshot, rx, queued, alive_rx.clone()));
-    read_client(&inner, id, r, alive_rx).await;
+    read_client(&inner, id, r, alive_rx, cancel_rx).await;
     inner.drop_client_if(id);
     log("cliente saiu");
 }
@@ -371,9 +447,9 @@ async fn write_client<W: AsyncWrite + Unpin>(
         write_line(&mut w, &snapshot).await?;
         while let Some(out) = rx.recv().await {
             match out {
-                Out::Line(line) => {
+                Out::Line(bytes) => {
                     queued.fetch_sub(1, Ordering::Relaxed);
-                    write_line(&mut w, &line).await?;
+                    w.write_all(&bytes).await?;
                 }
                 Out::Exit(line) => {
                     write_line(&mut w, &line).await?;
@@ -401,16 +477,158 @@ async fn write_line<W: AsyncWrite + Unpin>(w: &mut W, line: &str) -> io::Result<
     w.write_all(&bytes).await
 }
 
+async fn wait_cancel(cancel: &mut watch::Receiver<bool>) {
+    if *cancel.borrow() { return; }
+    let _ = cancel.wait_for(|cancelled| *cancelled).await;
+}
+
+/// Prazo único de `STDIN_PARTIAL_GRACE` contado uma vez a partir do momento em que `cancel` dispara.
+async fn wait_grace(cancel: &mut watch::Receiver<bool>, deadline: &mut Option<tokio::time::Instant>) {
+    if let Some(until) = *deadline {
+        tokio::time::sleep_until(until).await;
+        return;
+    }
+    wait_cancel(cancel).await;
+    let until = tokio::time::Instant::now() + STDIN_PARTIAL_GRACE;
+    *deadline = Some(until);
+    tokio::time::sleep_until(until).await;
+}
+
+/// Escreve uma linha NDJSON completa no `stdin` do filho preservando integridade do framing:
+/// - No Unix (fd não bloqueante), cancelar com `written == 0` garante `not_written`; uma escrita parcial
+///   interrompida guarda o restante em `pending_tail` para drenar antes de qualquer próximo frame.
+/// - No Windows (`Blocking<File>`), dropar `write` não cancela o `WriteFile` em thread de fundo, então
+///   uma interrupção após o primeiro poll invalida o pipe e devolve `unknown` (nunca `not_written`).
+async fn write_stdin_frame(
+    stdin: &mut Option<StdinState>,
+    bytes: &[u8],
+    line: &str,
+    before_revision: u64,
+    cancel: &mut watch::Receiver<bool>,
+) -> (&'static str, Option<(String, u64)>) {
+    let Some(state) = stdin.as_mut() else { return ("not_written", None) };
+    let mut grace_deadline: Option<tokio::time::Instant> = None;
+    let mut completed_tail: Option<(String, u64)> = None;
+
+    // Se um takeover anterior interrompeu uma linha pela metade, drena a cauda antes de iniciar outro JSON.
+    if let Some(mut tail) = state.pending_tail.take() {
+        let mut tail_written = 0usize;
+        while tail_written < tail.remaining.len() {
+            let step = tokio::select! {
+                biased;
+                r = state.pipe.write(&tail.remaining[tail_written..]) => r,
+                _ = wait_grace(cancel, &mut grace_deadline) => {
+                    tail.remaining = tail.remaining[tail_written..].to_vec();
+                    state.pending_tail = Some(tail);
+                    return ("not_written", None);
+                }
+            };
+            match step {
+                Ok(0) | Err(_) => {
+                    tail.remaining = tail.remaining[tail_written..].to_vec();
+                    state.pending_tail = Some(tail);
+                    return ("not_written", None);
+                }
+                Ok(n) => tail_written += n,
+            }
+        }
+        completed_tail = Some((tail.line, tail.before_revision));
+    }
+
+    #[cfg(unix)]
+    {
+        let mut written = 0usize;
+        while written < bytes.len() {
+            let step = if written == 0 {
+                tokio::select! {
+                    biased;
+                    _ = wait_cancel(cancel) => return ("not_written", completed_tail),
+                    r = state.pipe.write(&bytes[written..]) => r,
+                }
+            } else {
+                tokio::select! {
+                    biased;
+                    r = state.pipe.write(&bytes[written..]) => r,
+                    _ = wait_grace(cancel, &mut grace_deadline) => {
+                        state.pending_tail = Some(PendingTail {
+                            remaining: bytes[written..].to_vec(),
+                            line: line.to_owned(),
+                            before_revision,
+                        });
+                        return ("unknown", completed_tail);
+                    }
+                }
+            };
+            match step {
+                Ok(0) | Err(_) => {
+                    if written == 0 { return ("not_written", completed_tail); }
+                    state.pending_tail = Some(PendingTail {
+                        remaining: bytes[written..].to_vec(),
+                        line: line.to_owned(),
+                        before_revision,
+                    });
+                    return ("unknown", completed_tail);
+                }
+                Ok(n) => written += n,
+            }
+        }
+        let outcome = tokio::select! {
+            biased;
+            r = state.pipe.flush() => if r.is_ok() { "written" } else { "unknown" },
+            _ = wait_grace(cancel, &mut grace_deadline) => "unknown",
+        };
+        (outcome, completed_tail)
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = (line, before_revision);
+        if *cancel.borrow() { return ("not_written", completed_tail); }
+        let mut written = 0usize;
+        let mut polled = false;
+        while written < bytes.len() {
+            polled = true;
+            let step = tokio::select! {
+                biased;
+                r = state.pipe.write(&bytes[written..]) => r,
+                _ = wait_grace(cancel, &mut grace_deadline) => {
+                    *stdin = None;
+                    return ("unknown", completed_tail);
+                }
+            };
+            match step {
+                Ok(0) | Err(_) => {
+                    if !polled || written == 0 { return ("not_written", completed_tail); }
+                    *stdin = None;
+                    return ("unknown", completed_tail);
+                }
+                Ok(n) => written += n,
+            }
+        }
+        let outcome = tokio::select! {
+            biased;
+            r = state.pipe.flush() => if r.is_ok() { "written" } else { "unknown" },
+            _ = wait_grace(cancel, &mut grace_deadline) => {
+                *stdin = None;
+                "unknown"
+            }
+        };
+        (outcome, completed_tail)
+    }
+}
+
 async fn read_client<R: AsyncRead + Unpin>(
     inner: &Inner,
     id: u64,
     mut r: BufReader<R>,
     mut alive: watch::Receiver<()>,
+    mut cancel: watch::Receiver<bool>,
 ) {
     loop {
         let read = tokio::select! {
             r = read_frame(&mut r, protocol::MAX_ENVELOPE) => r,
             _ = alive.changed() => return,
+            _ = wait_cancel(&mut cancel) => return,
         };
         // Envelope acima do teto derruba o cliente, como antes: o servidor nunca manda um.
         let buf = match read { Ok(Some(Frame::Line(buf))) => buf, _ => return };
@@ -426,37 +644,34 @@ async fn read_client<R: AsyncRead + Unpin>(
             || !serde_json::from_str::<serde_json::Value>(&line).is_ok_and(|v| v.is_object()) {
             continue;
         }
-        let mut stdin = inner.stdin.lock().await;
-        if !inner.state().client.as_ref().is_some_and(|c| c.id == id) { return; }
+        let mut stdin = tokio::select! {
+            biased;
+            _ = alive.changed() => return,
+            _ = wait_cancel(&mut cancel) => return,
+            guard = inner.stdin.lock() => guard,
+        };
+        if *cancel.borrow() || !inner.state().client.as_ref().is_some_and(|c| c.id == id) { return; }
         let before = inner.state().tracker.child_revision;
         let mut bytes = Vec::with_capacity(line.len() + 1);
         bytes.extend_from_slice(line.as_bytes());
         bytes.push(b'\n');
-        let mut written = 0;
-        let outcome = if inner.state().exited.is_some() || stdin.is_none() { "not_written" } else {
-            let pipe = stdin.as_mut().unwrap();
-            let result = async {
-                while written < bytes.len() {
-                    let n = pipe.write(&bytes[written..]).await?;
-                    if n == 0 { return Err(io::Error::from(io::ErrorKind::WriteZero)); }
-                    written += n;
-                }
-                pipe.flush().await
-            }.await;
-            match result {
-                Ok(()) => "written",
-                Err(_) if written == 0 => "not_written",
-                Err(_) => "unknown",
-            }
+        let (outcome, completed_tail) = if inner.state().exited.is_some() || stdin.is_none() {
+            ("not_written", None)
+        } else {
+            write_stdin_frame(&mut stdin, &bytes, &line, before, &mut cancel).await
         };
         let mut st = inner.state();
+        if let Some((tail_line, tail_before)) = completed_tail {
+            st.tracker.observe_client(&tail_line);
+            if st.tracker.result_revision > tail_before { st.tracker.turn_open = false; }
+        }
         if outcome == "written" {
             st.tracker.observe_client(&line);
             if st.tracker.result_revision > before { st.tracker.turn_open = false; }
         }
         else { log("stdin do filho sem confirmação de escrita"); }
-        if let Some(operation_id) = operation {
-            st.send(serde_json::json!({"type":"cano_input_ack","operation_id":operation_id,"outcome":outcome}).to_string());
+        if let Some(operation_id) = operation && st.client.as_ref().is_some_and(|c| c.id == id) {
+            st.send_bytes(false, || protocol::input_ack_line(&operation_id, outcome));
         }
     }
 }
@@ -501,6 +716,13 @@ fn listen(spec: &str) -> io::Result<Listener> {
     Ok(Listener::Tcp(sock.listen(2)?))
 }
 
+/// Desliga Nagle no socket TCP aceito, para não atrasar quadros pequenos com Delayed ACK.
+fn configure_tcp_stream(stream: &tokio::net::TcpStream) {
+    if let Err(e) = stream.set_nodelay(true) {
+        log(&format!("TCP_NODELAY falhou no socket aceito: {e}"));
+    }
+}
+
 /// Uma tarefa por cliente: em série, quem chega só recebe o snapshot quando o ligado sai, e o
 /// backend que não recebe snapshot a tempo mata o cano como mudo.
 async fn accept_loop(listener: Listener, inner: Arc<Inner>) {
@@ -511,6 +733,7 @@ async fn accept_loop(listener: Listener, inner: Arc<Inner>) {
                 tokio::spawn(serve_client(inner.clone(), s));
             }),
             Listener::Tcp(l) => l.accept().await.map(|(s, _)| {
+                configure_tcp_stream(&s);
                 tokio::spawn(serve_client(inner.clone(), s));
             }),
         };
@@ -587,7 +810,7 @@ async fn run(args: Args) -> i32 {
     let stderr = child.stderr.take().expect("stderr em pipe");
     let inner = Arc::new(Inner {
         state: Mutex::new(State::default()),
-        stdin: tokio::sync::Mutex::new(child.stdin.take()),
+        stdin: tokio::sync::Mutex::new(child.stdin.take().map(|s| StdinState::new(Box::new(s)))),
         delivered: Notify::new(),
         token: args.token.clone(),
         pid,
@@ -683,15 +906,16 @@ mod tests {
     async fn a_stdout_read_error_reaches_the_server_without_killing_the_child() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let (alive, _) = watch::channel(());
+        let (cancel, _) = watch::channel(false);
         let mut state = State::default();
-        state.client = Some(Client { id: 1, tx, queued: Arc::new(AtomicUsize::new(0)), full_warned: false, _alive: alive });
+        state.client = Some(Client { id: 1, tx, queued: Arc::new(AtomicUsize::new(0)), full_warned: false, cancel, _alive: alive });
         let inner = Arc::new(Inner { state: Mutex::new(state), stdin: tokio::sync::Mutex::new(None),
             delivered: Notify::new(), token: None, pid: 0 });
         let (rc_tx, rc_rx) = watch::channel(None);
         tokio::spawn(pump_stdout(inner, Broken, tokio::spawn(async {}), rc_rx));
         let wait = Duration::from_secs(5);
         let Some(Out::Line(line)) = tokio::time::timeout(wait, rx.recv()).await.unwrap() else { panic!("sem aviso") };
-        let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let line: serde_json::Value = serde_json::from_slice(&line).unwrap();
         assert_eq!(line["type"], "cano_stderr");
         assert!(line["linha"].as_str().unwrap().contains("pipe quebrado"), "{line}");
         rc_tx.send(Some(-9)).unwrap();
@@ -707,5 +931,329 @@ mod tests {
         assert!(args(&["--escuta", "unix:/x", "--"]).is_err());
         assert!(args(&["--", "claude"]).is_err());
         assert!(args(&["--escuta", "unix:/x", "--outra", "v", "--", "claude"]).is_err());
+    }
+
+    #[tokio::test]
+    async fn burst_of_stream_events_does_not_drop_critical_frames() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (alive, _) = watch::channel(());
+        let (cancel, _) = watch::channel(false);
+        let mut state = State::default();
+        state.client = Some(Client {
+            id: 1,
+            tx,
+            queued: Arc::new(AtomicUsize::new(0)),
+            full_warned: false,
+            cancel,
+            _alive: alive,
+        });
+        let inner = Arc::new(Inner {
+            state: Mutex::new(state),
+            stdin: tokio::sync::Mutex::new(None),
+            delivered: Notify::new(),
+            token: None,
+            pid: 0,
+        });
+        let (rc_tx, rc_rx) = watch::channel(None);
+        let (mut child_out_tx, child_out_rx) = tokio::io::duplex(256 * 1024);
+        let pump = tokio::spawn(pump_stdout(inner.clone(), child_out_rx, tokio::spawn(async {}), rc_rx));
+
+        // Enche acima de QUEUE_LIMIT com stream_event descartáveis e envia frames críticos em seguida.
+        let mut payload = String::new();
+        for i in 0..(QUEUE_LIMIT + 40) {
+            payload.push_str(&format!(
+                "{{\"type\":\"stream_event\",\"event\":{{\"type\":\"content_block_delta\",\"delta\":{{\"type\":\"text_delta\",\"text\":\"{i}\"}}}}}}\n"
+            ));
+        }
+        let critical_child_frames = [
+            r#"{"type":"system","subtype":"init","session_id":"sid-1"}"#,
+            r#"{"type":"stream_event","event":{"type":"message_start"}}"#,
+            r#"{"type":"stream_event","event":{"type":"message_delta","usage":{"output_tokens":42}}}"#,
+            r#"{"type":"command_lifecycle","command_uuid":"u-1","state":"started"}"#,
+            r#"{"type":"user","isReplay":true,"uuid":"u-1","message":{"role":"user","content":"oi"}}"#,
+            r#"{"type":"control_request","request_id":"req-1","request":{"subtype":"can_use_tool","tool_name":"Bash"}}"#,
+            r#"{"type":"control_cancel_request","request_id":"req-1"}"#,
+            r#"{"type":"control_response","response":{"subtype":"success","request_id":"req-2","response":{}}}"#,
+            r#"{"type":"result","subtype":"success","is_error":false}"#,
+        ];
+        for line in critical_child_frames {
+            payload.push_str(line);
+            payload.push('\n');
+        }
+        let writer = tokio::spawn(async move {
+            child_out_tx.write_all(payload.as_bytes()).await.unwrap();
+            drop(child_out_tx);
+        });
+        writer.await.unwrap();
+        // Também simula cano_input_ack chegando com a fila cheia.
+        rc_tx.send(Some(0)).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), pump).await.unwrap().unwrap();
+        {
+            let mut st = inner.state();
+            st.send(serde_json::json!({"type":"cano_input_ack","operation_id":"op-1","outcome":"written"}).to_string(), false);
+        }
+
+        let mut received = Vec::new();
+        while let Ok(out) = rx.try_recv() {
+            if let Out::Line(line) = out {
+                received.push(String::from_utf8(line).unwrap());
+            }
+        }
+        let has_child = |needle: &str| received.iter().any(|l| l.contains(needle));
+        assert!(has_child("cano_input_ack"), "cano_input_ack não pode ser descartado com fila cheia");
+        assert!(has_child(r#"\"type\":\"result\""#), "result não pode ser descartado com fila cheia");
+        assert!(has_child(r#"\"type\":\"control_request\""#), "control_request não pode ser descartado");
+        assert!(has_child(r#"\"type\":\"control_response\""#), "control_response não pode ser descartado");
+        assert!(has_child(r#"\"type\":\"control_cancel_request\""#), "control_cancel_request não pode ser descartado");
+        assert!(has_child(r#"\"type\":\"command_lifecycle\""#), "command_lifecycle não pode ser descartado");
+        assert!(has_child(r#"\"isReplay\":true"#), "eco user não pode ser descartado");
+        assert!(has_child(r#"\"subtype\":\"init\""#), "system/init não pode ser descartado");
+        assert!(has_child(r#"\"message_start\""#), "stream_event message_start não pode ser descartado");
+        assert!(has_child(r#"\"message_delta\""#), "stream_event message_delta não pode ser descartado");
+        // Stream events excedentes (content_block_delta) foram realmente descartados.
+        let delta_count = received.iter().filter(|l| l.contains(r#"\"content_block_delta\""#)).count();
+        assert_eq!(delta_count, QUEUE_LIMIT, "exatamente QUEUE_LIMIT content_block_delta devem passar");
+    }
+
+    struct StalledStdin {
+        entered: Arc<Notify>,
+        release: Arc<std::sync::atomic::AtomicBool>,
+        notified: bool,
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl AsyncWrite for StalledStdin {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            if !self.release.load(Ordering::Acquire) {
+                if !self.notified {
+                    self.notified = true;
+                    self.entered.notify_one();
+                }
+                return std::task::Poll::Pending;
+            }
+            self.written.lock().unwrap().extend_from_slice(buf);
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn reconnect_does_not_deadlock_while_old_client_is_blocked_writing_stdin() {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let stalled = StalledStdin {
+            entered: entered.clone(),
+            release: release.clone(),
+            notified: false,
+            written: written.clone(),
+        };
+        let inner = Arc::new(Inner {
+            state: Mutex::new(State::default()),
+            stdin: tokio::sync::Mutex::new(Some(StdinState::new(Box::new(stalled)))),
+            delivered: Notify::new(),
+            token: Some("tok".into()),
+            pid: 42,
+        });
+
+        // Cliente 1 conecta, lê snapshot e dispara uma escrita que trava no stdin.
+        let (mut c1_client, c1_server) = tokio::io::duplex(4096);
+        let t1 = tokio::spawn(serve_client(inner.clone(), c1_server));
+        c1_client.write_all(b"tok\n").await.unwrap();
+        let (c1_r, mut c1_w) = tokio::io::split(c1_client);
+        let mut c1_r = BufReader::new(c1_r);
+        let snap1 = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c1_r, protocol::MAX_FRAME))
+            .await.unwrap().unwrap();
+        assert!(matches!(snap1, Some(Frame::Line(_))));
+        let cmd = serde_json::json!({"type":"cano_input","operation_id":"op-stuck","frame":"{\"type\":\"user\"}"});
+        c1_w.write_all(format!("{cmd}\n").as_bytes()).await.unwrap();
+        // Aguarda sinal determinístico de que cliente 1 está segurando inner.stdin dentro de poll_write.
+        tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
+
+        // Cliente 2 reconecta: deve receber o snapshot sem deadlock e assumir o stdin limpo.
+        let (mut c2_client, c2_server) = tokio::io::duplex(4096);
+        let t2 = tokio::spawn(serve_client(inner.clone(), c2_server));
+        c2_client.write_all(b"tok\n").await.unwrap();
+        let (c2_r, mut c2_w) = tokio::io::split(c2_client);
+        let mut c2_r = BufReader::new(c2_r);
+        let snap2 = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME))
+            .await
+            .expect("reconexão não pode dar deadlock com cliente antigo preso no stdin")
+            .unwrap();
+        assert!(matches!(snap2, Some(Frame::Line(_))), "cliente novo deve receber snapshot");
+
+        // Libera o pipe para o cliente 2 e valida o comportamento por plataforma:
+        // - Unix: o lock foi solto com 0 bytes escritos e o cliente 2 escreve normalmente (`written`).
+        // - Windows: a interrupção de escrita já iniciada em Blocking<File> invalida o pipe (`not_written`).
+        release.store(true, Ordering::Release);
+        let cmd2 = serde_json::json!({"type":"cano_input","operation_id":"op-new","frame":"{\"type\":\"user\",\"ok\":true}"});
+        c2_w.write_all(format!("{cmd2}\n").as_bytes()).await.unwrap();
+        let ack = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME))
+            .await.unwrap().unwrap();
+        let Some(Frame::Line(ack_bytes)) = ack else { panic!("esperava cano_input_ack") };
+        let ack_json: serde_json::Value = serde_json::from_slice(&ack_bytes).unwrap();
+        assert_eq!(ack_json["type"], "cano_input_ack");
+        assert_eq!(ack_json["operation_id"], "op-new");
+        #[cfg(unix)]
+        {
+            assert_eq!(ack_json["outcome"], "written");
+            assert_eq!(String::from_utf8(written.lock().unwrap().clone()).unwrap(), "{\"type\":\"user\",\"ok\":true}\n");
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(ack_json["outcome"], "not_written");
+            assert!(inner.stdin.lock().await.is_none(), "no Windows, takeover interrompido invalida o pipe");
+        }
+
+        drop(c2_w);
+        drop(c2_r);
+        drop(c1_w);
+        drop(c1_r);
+        let _ = tokio::time::timeout(Duration::from_secs(5), t1).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), t2).await;
+    }
+
+    struct PartialThenStalledStdin {
+        first_chunk: usize,
+        entered_stall: Arc<Notify>,
+        release: Arc<std::sync::atomic::AtomicBool>,
+        notified: bool,
+        written: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl AsyncWrite for PartialThenStalledStdin {
+        fn poll_write(
+            mut self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            if self.first_chunk > 0 {
+                let take = self.first_chunk.min(buf.len());
+                self.first_chunk -= take;
+                self.written.lock().unwrap().extend_from_slice(&buf[..take]);
+                return std::task::Poll::Ready(Ok(take));
+            }
+            if !self.release.load(Ordering::Acquire) {
+                if !self.notified {
+                    self.notified = true;
+                    self.entered_stall.notify_one();
+                }
+                return std::task::Poll::Pending;
+            }
+            self.written.lock().unwrap().extend_from_slice(buf);
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+        fn poll_flush(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: std::pin::Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_write_interrupted_on_reconnect_preserves_ndjson_framing() {
+        let entered = Arc::new(Notify::new());
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let pipe = PartialThenStalledStdin {
+            first_chunk: 5,
+            entered_stall: entered.clone(),
+            release: release.clone(),
+            notified: false,
+            written: written.clone(),
+        };
+        let mut state = State::default();
+        // Simula uma permissão pendente no Tracker para provar que `control_response` interrompida no meio
+        // só limpa `pendentes` depois que a cauda terminar de drenar no pipe.
+        state.tracker.observe_child(r#"{"type":"control_request","request_id":"perm-1","request":{"subtype":"can_use_tool","tool_name":"Bash"}}"#);
+        let inner = Arc::new(Inner {
+            state: Mutex::new(state),
+            stdin: tokio::sync::Mutex::new(Some(StdinState::new(Box::new(pipe)))),
+            delivered: Notify::new(),
+            token: Some("tok".into()),
+            pid: 42,
+        });
+
+        let (mut c1_client, c1_server) = tokio::io::duplex(4096);
+        let t1 = tokio::spawn(serve_client(inner.clone(), c1_server));
+        c1_client.write_all(b"tok\n").await.unwrap();
+        let (c1_r, mut c1_w) = tokio::io::split(c1_client);
+        let mut c1_r = BufReader::new(c1_r);
+        let _ = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c1_r, protocol::MAX_FRAME)).await.unwrap().unwrap();
+        let resp_frame = r#"{"type":"control_response","response":{"subtype":"success","request_id":"perm-1","response":{}}}"#;
+        let cmd1 = serde_json::json!({"type":"cano_input","operation_id":"op-1","frame":resp_frame});
+        c1_w.write_all(format!("{cmd1}\n").as_bytes()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
+
+        // Cliente 2 assume durante escrita parcial travada: a permissão ainda NÃO foi respondida por inteiro.
+        let (mut c2_client, c2_server) = tokio::io::duplex(4096);
+        let t2 = tokio::spawn(serve_client(inner.clone(), c2_server));
+        c2_client.write_all(b"tok\n").await.unwrap();
+        let (c2_r, mut c2_w) = tokio::io::split(c2_client);
+        let mut c2_r = BufReader::new(c2_r);
+        let snap2 = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME)).await.unwrap().unwrap();
+        let Some(Frame::Line(snap2_bytes)) = snap2 else { panic!("esperava snapshot") };
+        let snap2_json: serde_json::Value = serde_json::from_slice(&snap2_bytes).unwrap();
+        assert_eq!(snap2_json["pendentes"].as_array().map(Vec::len), Some(1),
+            "permissão não pode ser marcada como respondida antes da cauda drenar");
+
+        // Quando o pipe volta a drenar:
+        // - Unix: o próximo frame termina a linha anterior (observada no Tracker) antes de escrever o novo JSON.
+        // - Windows: o pipe foi invalidado no takeover, então a nova escrita recebe `not_written`.
+        release.store(true, Ordering::Release);
+        let cmd2 = serde_json::json!({"type":"cano_input","operation_id":"op-2","frame":"{\"type\":\"user\",\"n\":2}"});
+        c2_w.write_all(format!("{cmd2}\n").as_bytes()).await.unwrap();
+        let ack = tokio::time::timeout(Duration::from_secs(5), read_frame(&mut c2_r, protocol::MAX_FRAME)).await.unwrap().unwrap();
+        let Some(Frame::Line(ack_bytes)) = ack else { panic!("esperava cano_input_ack") };
+        let ack_json: serde_json::Value = serde_json::from_slice(&ack_bytes).unwrap();
+        assert_eq!(ack_json["operation_id"], "op-2");
+        #[cfg(unix)]
+        {
+            assert_eq!(ack_json["outcome"], "written");
+            let out = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+            let lines: Vec<serde_json::Value> = out.lines().map(|l| serde_json::from_str(l).expect("cada linha precisa ser JSON válido")).collect();
+            assert_eq!(lines, vec![
+                serde_json::from_str::<serde_json::Value>(resp_frame).unwrap(),
+                serde_json::json!({"type":"user","n":2}),
+            ]);
+            let after_snap: serde_json::Value = serde_json::from_str(
+                &inner.state().tracker.snapshot(42, &VecDeque::new(), None)
+            ).unwrap();
+            assert_eq!(after_snap["pendentes"].as_array().map(Vec::len), Some(0),
+                "depois que a cauda de control_response drena, o Tracker deve limpar a permissão");
+        }
+        #[cfg(not(unix))]
+        {
+            assert_eq!(ack_json["outcome"], "not_written");
+            assert!(inner.stdin.lock().await.is_none(), "no Windows, escrita parcial interrompida invalida o pipe");
+        }
+
+        drop(c2_w);
+        drop(c2_r);
+        drop(c1_w);
+        drop(c1_r);
+        let _ = tokio::time::timeout(Duration::from_secs(5), t1).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), t2).await;
+    }
+
+    #[tokio::test]
+    async fn tcp_accept_enables_nodelay() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connect = tokio::spawn(async move { tokio::net::TcpStream::connect(addr).await.unwrap() });
+        let (accepted, _) = listener.accept().await.unwrap();
+        configure_tcp_stream(&accepted);
+        assert!(accepted.nodelay().unwrap(), "socket aceito pelo cano deve ligar TCP_NODELAY");
+        let _client = connect.await.unwrap();
     }
 }

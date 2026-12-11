@@ -228,17 +228,53 @@ pub struct DirectoryState {
     in_repo: bool,
 }
 
+fn has_git_discovery_env() -> bool {
+    crate::repo_layout::DISCOVERY_VARS
+        .iter()
+        .any(|k| std::env::var_os(k).is_some())
+}
+
+fn repo_prefix(cwd: &Path) -> Result<(bool, String)> {
+    if !has_git_discovery_env() {
+        match crate::repo_layout::layout(cwd) {
+            crate::repo_layout::Layout::NotRepo => return Ok((false, String::new())),
+            crate::repo_layout::Layout::Repo { toplevel, .. } => {
+                if let Ok(rel) = real(cwd).strip_prefix(&toplevel) {
+                    if rel.components().any(|c| c.as_os_str() == ".git") {
+                        return Ok((false, String::new()));
+                    }
+                    let mut prefix = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    if !prefix.is_empty() {
+                        prefix.push('/');
+                    }
+                    return Ok((true, prefix));
+                }
+            }
+            crate::repo_layout::Layout::Unknown => {}
+        }
+    }
+    let in_repo = repository(cwd)?;
+    if !in_repo {
+        return Ok((false, String::new()));
+    }
+    let prefix = git::command(cwd, &["rev-parse", "--show-prefix"])
+        .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?
+        .stdout
+        .trim()
+        .to_owned();
+    Ok((true, prefix))
+}
+
 pub fn directory_state(cwd: &Path) -> Result<DirectoryState> {
     let mut marks = serde_json::Map::new();
     let mut nums = HashMap::new();
-    let in_repo = repository(cwd)?;
+    let (in_repo, prefix) = repo_prefix(cwd)?;
     if in_repo {
-        let prefix = git::command(cwd, &["rev-parse", "--show-prefix"])
-            .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?
-            .stdout
-            .trim()
-            .to_owned();
-        for item in git::changed(cwd)
+        for item in git::changed_strict(cwd)
             .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?
             .as_array()
             .unwrap()
@@ -258,27 +294,8 @@ pub fn directory_state(cwd: &Path) -> Result<DirectoryState> {
                             .to_string()
                     ),
                 );
-            }
-        }
-        let head = git::command(cwd, &["rev-parse", "--verify", "-q", "HEAD"])
-            .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?;
-        if head.code != 1 || !head.stderr.trim().is_empty() {
-            if head.code != 0 {
-                return Err(file_error(
-                    500,
-                    "erro_arq_lista_falhou",
-                    "não deu para consultar HEAD",
-                ));
-            }
-            let out = git::checked(
-                cwd,
-                &["-c", "core.quotePath=false", "diff", "--numstat", "HEAD"],
-                500,
-            )
-            .map_err(|e| git_error(e, "erro_arq_lista_falhou"))?;
-            for (p, n) in git::numstat(&out.stdout) {
-                if let Some(p) = p.strip_prefix(&prefix) {
-                    nums.insert(p.to_owned(), n);
+                if let (Some(a), Some(r)) = (item["added"].as_u64(), item["removed"].as_u64()) {
+                    nums.insert(p.to_owned(), (a, r));
                 }
             }
         }
@@ -382,9 +399,57 @@ pub fn list_with_state(
                 .iter()
                 .map(|p| nums.get(*p).map(|v| v.1).unwrap_or(0))
                 .sum(),
+            ignored: false,
         });
     }
+    if state.in_repo && !modified && !entries.is_empty() {
+        // Consulta na própria pasta listada (`&target`) com os nomes diretos: assim submódulos e repos aninhados
+        // usam o próprio worktree sem erro 128, e entradas já modificadas no Git nunca somem como ignoradas.
+        let candidates: Vec<String> = entries
+            .iter()
+            .filter_map(|entry| entry.changed.is_none().then(|| entry.name.clone()))
+            .collect();
+        let ignored = git_ignored(&target, &candidates);
+        if !ignored.is_empty() {
+            for entry in &mut entries {
+                if entry.changed.is_none() {
+                    entry.ignored = ignored.contains(&entry.name);
+                }
+            }
+        }
+    }
     Ok(json!({"entries":entries,"truncated":truncated}))
+}
+
+/// Consulta ao Git quais nomes diretos da pasta `dir` estão ignorados pelas regras do repositório e globais.
+/// Usa bytes brutos em `-z` para preservar `\r` em nomes no Unix; sem `--no-index`, rastreados ficam de fora.
+fn git_ignored(dir: &Path, names: &[String]) -> HashSet<String> {
+    if names.is_empty() {
+        return HashSet::new();
+    }
+    let mut stdin = Vec::with_capacity(names.iter().map(|p| p.len() + 1).sum());
+    for name in names {
+        stdin.extend_from_slice(name.as_bytes());
+        stdin.push(0);
+    }
+    let Ok((code, stdout)) = git::command_raw_with_stdin(
+        dir,
+        &["-c", "core.quotePath=false", "check-ignore", "--stdin", "-z"],
+        &stdin,
+    ) else {
+        return HashSet::new();
+    };
+    if code != 0 {
+        return HashSet::new();
+    }
+    stdout
+        .split(|&b| b == 0)
+        .filter(|chunk| !chunk.is_empty())
+        .map(|chunk| {
+            let trimmed = chunk.strip_suffix(b"/").unwrap_or(chunk);
+            String::from_utf8_lossy(trimmed).into_owned()
+        })
+        .collect()
 }
 pub fn repo_files(cwd: &Path) -> Result<Vec<String>> {
     let p = git::command(
@@ -1089,5 +1154,167 @@ mod tests {
         assert!(folder.get("size").is_none() && folder.get("mtime").is_none());
         let gone = super::with_stat(serde_json::json!({"relativo": null, "real": dir.path().join("sumiu.txt")}));
         assert!(gone.get("size").is_none());
+    }
+
+    #[test]
+    fn list_marks_git_ignored_entries_and_preserves_tracked_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::real(dir.path());
+        let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        // O git do Windows recusa `NUL` como core.excludesFile; um arquivo vazio isola as regras globais em todo sistema.
+        let outside = tempfile::tempdir().unwrap();
+        let no_excludes = outside.path().join("excludes");
+        std::fs::write(&no_excludes, "").unwrap();
+        let no_excludes = no_excludes.to_str().unwrap();
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .env("GIT_CONFIG_GLOBAL", null)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} falhou");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "core.excludesFile", no_excludes]);
+
+        std::fs::create_dir_all(root.join("build")).unwrap();
+        std::fs::create_dir_all(root.join("forced")).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("build/out.o"), b"bin").unwrap();
+        std::fs::write(root.join("forced/keep.txt"), b"v1\n").unwrap();
+        std::fs::write(root.join("src/main.rs"), b"fn main() {}\n").unwrap();
+        std::fs::write(root.join("tracked.log"), b"ok\n").unwrap();
+        run_git(&["add", "src/main.rs", "tracked.log", "forced/keep.txt"]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        std::fs::write(root.join(".gitignore"), "build/\nforced/\n*.log\n!keep.log\n").unwrap();
+        std::fs::write(root.join("forced/keep.txt"), b"v2\n").unwrap();
+        std::fs::write(root.join("debug.log"), b"tmp\n").unwrap();
+        std::fs::write(root.join("keep.log"), b"keep\n").unwrap();
+        std::fs::write(root.join("src/sub.log"), b"sub\n").unwrap();
+
+        let listed = super::list(&root, None, false).unwrap();
+        let entries = listed["entries"].as_array().unwrap();
+        let ignored_of = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("entrada ausente: {name}"))
+                .get("ignored")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
+        assert!(ignored_of("build"), "pasta ignorada deve vir marcada");
+        assert!(!ignored_of("forced"), "pasta ignorada com arquivo rastreado modificado não deve ser ocultada");
+        assert!(ignored_of("debug.log"), "arquivo ignorado deve vir marcado");
+        assert!(!ignored_of("keep.log"), "regra de negação não é ignorada");
+        assert!(!ignored_of("tracked.log"), "arquivo rastreado pelo git não é ignorado");
+        assert!(!ignored_of("src"), "pasta normal não é ignorada");
+        // Contrato: entradas não ignoradas omitem a chave no JSON.
+        assert!(entries.iter().find(|e| e["name"] == "src").unwrap().get("ignored").is_none());
+
+        // Subpasta também marca os ignorados dela.
+        let sub = super::list(&root, Some("src"), false).unwrap();
+        let sub_entries = sub["entries"].as_array().unwrap();
+        let sub_ignored = |name: &str| {
+            sub_entries
+                .iter()
+                .find(|e| e["name"].as_str() == Some(name))
+                .unwrap()
+                .get("ignored")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
+        assert!(sub_ignored("sub.log"));
+        assert!(!sub_ignored("main.rs"));
+
+        // Submódulo ou repositório aninhado usa o próprio worktree para marcar ignorados.
+        let sub_repo = root.join("nested");
+        std::fs::create_dir_all(&sub_repo).unwrap();
+        let run_sub = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&sub_repo)
+                .env("GIT_CONFIG_GLOBAL", null)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git nested {args:?} falhou");
+        };
+        run_sub(&["init", "-q"]);
+        run_sub(&["config", "user.email", "test@example.com"]);
+        run_sub(&["config", "user.name", "Test"]);
+        run_sub(&["config", "core.excludesFile", no_excludes]);
+        std::fs::write(sub_repo.join(".gitignore"), "*.tmp\n").unwrap();
+        std::fs::write(sub_repo.join("ok.rs"), b"fn f() {}\n").unwrap();
+        std::fs::write(sub_repo.join("drop.tmp"), b"x\n").unwrap();
+        let nested_list = super::list(&root, Some("nested"), false).unwrap();
+        let nested_entries = nested_list["entries"].as_array().unwrap();
+        let nested_ignored = |name: &str| {
+            nested_entries
+                .iter()
+                .find(|e| e["name"].as_str() == Some(name))
+                .unwrap()
+                .get("ignored")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
+        assert!(nested_ignored("drop.tmp"), "ignorado em submódulo/repo aninhado deve vir marcado");
+        assert!(!nested_ignored("ok.rs"));
+
+        // Fora de repositório git nenhuma entrada é marcada como ignorada.
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::write(plain.path().join("a.log"), b"x").unwrap();
+        let plain_list = super::list(plain.path(), None, false).unwrap();
+        assert!(plain_list["entries"][0].get("ignored").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_preserves_cr_in_nul_delimited_check_ignore_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::real(dir.path());
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} falhou");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.email", "test@example.com"]);
+        run_git(&["config", "user.name", "Test"]);
+        run_git(&["config", "core.excludesFile", "/dev/null"]);
+
+        std::fs::write(root.join("same\n.log"), b"tracked\n").unwrap();
+        run_git(&["add", "same\n.log"]);
+        run_git(&["commit", "-q", "-m", "init"]);
+
+        std::fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        std::fs::write(root.join("same\r.log"), b"ignored\n").unwrap();
+
+        let listed = super::list(&root, None, false).unwrap();
+        let entries = listed["entries"].as_array().unwrap();
+        let ignored_of = |name: &str| {
+            entries
+                .iter()
+                .find(|e| e["name"].as_str() == Some(name))
+                .unwrap_or_else(|| panic!("entrada ausente: {name:?}"))
+                .get("ignored")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+        };
+        assert!(!ignored_of("same\n.log"), "arquivo rastreado com \\n não pode ser marcado como ignorado");
+        assert!(ignored_of("same\r.log"), "arquivo ignorado com \\r deve ser marcado");
     }
 }

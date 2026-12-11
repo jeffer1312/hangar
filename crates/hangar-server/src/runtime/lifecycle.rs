@@ -145,7 +145,7 @@ pub async fn kill_terminal(io:&dyn TerminalIo,procs:&dyn ProcessView,binding:&Te
     }
     if !found {return Err(failure("lifecycle_process_binding"));}
     let after=pane(io,binding).await?;
-    if after.pid!=before.pid || procs.recipe(agent_pid).map_err(|_|failure("lifecycle_process_read"))?!=recipe {return Err(failure("lifecycle_process_changed"));}
+    if after.pid!=before.pid || !procs.recipe(agent_pid).map_err(|_|failure("lifecycle_process_read"))?.same_process(&recipe) {return Err(failure("lifecycle_process_changed"));}
     let target=if binding.windows {binding.name.clone()} else {format!("={}",binding.name)};
     let output=mux(io,binding,vec!["kill-session".into(),"-t".into(),target]).await?;
     if !output.success {return Err(failure("lifecycle_kill"));}
@@ -171,7 +171,7 @@ pub async fn wait_absent(procs:&dyn ProcessView,pid:i64,birth:f64,alive:&str)->R
 
 pub async fn kill_pane(io:&dyn TerminalIo,binding:&TerminalBinding,expected:&ProcessRecipe,procs:&dyn ProcessView)->Result<(),RuntimeError> {
     let current=pane(io,binding).await?;
-    if current.dead || current.copy || procs.recipe(expected.pid).map_err(|_|failure("lifecycle_process_read"))?!=*expected {return Err(failure("lifecycle_process_changed"));}
+    if current.dead || current.copy || !procs.recipe(expected.pid).map_err(|_|failure("lifecycle_process_read"))?.same_process(expected) {return Err(failure("lifecycle_process_changed"));}
     let output=mux(io,binding,vec!["kill-pane".into(),"-t".into(),binding.pane.clone()]).await?;
     if !output.success {return Err(failure("lifecycle_kill"));}
     wait_absent(procs,expected.pid,expected.birth,"lifecycle_kill").await
@@ -233,21 +233,34 @@ pub fn native_conversation(config:&std::path::Path,pid:i64,birth:f64,procs:&dyn 
     if procs.recipe(pid).map_err(|_|failure("lifecycle_process_read"))?!=before {return Err(failure("lifecycle_native_binding"));}
     Ok(sid)
 }
-pub fn launched_agent(procs:&dyn ProcessView,root:i64,_conversation:&str)->Result<(i64,f64),RuntimeError> {
+pub fn launched_agent(procs:&dyn ProcessView,root:i64,conversation:&str)->Result<(i64,f64),RuntimeError> {
+    let (recipe,_)=launched_agent_recipe(procs,root,conversation)?;
+    Ok(recipe.agent_identity())
+}
+
+/// Como [`launched_agent`], devolvendo já a `Recipe` capturada e o id de conversa do argv: uma varredura
+/// acha o agente e outra só confirma o escolhido (antes eram três leituras da tabela do SO na subida).
+pub(super) fn launched_agent_recipe(procs:&dyn ProcessView,root:i64,_conversation:&str)->Result<(super::claude_relaunch::Recipe,String),RuntimeError> {
     let children=procs.children(Duration::ZERO).map_err(|_|failure("lifecycle_process_read"))?;
     let mut pending=vec![(root,0usize)];let mut found=Vec::new();let mut seen=std::collections::HashSet::new();
     while let Some((pid,depth))=pending.pop() {
         if !seen.insert(pid) {continue;}
         if let Ok(recipe)=procs.recipe(pid) {
             if let Ok(sid)=super::claude_relaunch::Recipe::argument_conversation(&recipe)
-                && super::claude_relaunch::Recipe::capture(procs,root,pid,recipe.birth,&sid,false).is_ok() {found.push((depth,pid,recipe.birth));}
+                && let Ok(captured)=super::claude_relaunch::Recipe::capture_with_children(&children,procs,root,pid,recipe.birth,&sid,false) {
+                found.push((depth,captured,sid));
+            }
         }
         pending.extend(children.get(&pid).into_iter().flatten().map(|pid|(*pid,depth+1)));
     }
     let depth=found.iter().map(|(depth,_,_)|*depth).min().ok_or_else(||failure("relaunch_agent_identity"))?;
-    let owners:Vec<_>=found.iter().filter(|(at,_,_)|*at==depth).collect();
+    let mut owners:Vec<_>=found.into_iter().filter(|(at,_,_)|*at==depth).collect();
     if owners.len()!=1 {return Err(failure("relaunch_agent_identity"));}
-    Ok((owners[0].1,owners[0].2))
+    let (_,recipe,sid)=owners.remove(0);
+    // A árvore lida antes dos processos não vê um pid que morreu e foi reaproveitado: relê-a para o escolhido.
+    let (pid,birth)=recipe.agent_identity();
+    let recipe=super::claude_relaunch::Recipe::capture(procs,root,pid,birth,&sid,false)?;
+    Ok((recipe,sid))
 }
 pub async fn permission_mode(io:&dyn TerminalIo,binding:&TerminalBinding)->Result<String,RuntimeError> {
     pane(io,binding).await?;
@@ -389,7 +402,7 @@ mod tests {
                 let call=self.calls.fetch_add(1,std::sync::atomic::Ordering::SeqCst);
                 if call==2 {return Err(std::io::ErrorKind::PermissionDenied.into());}
                 let alive=call<4;
-                Ok(crate::list::procs::ProcessRecipe {pid,birth:if alive {7.0} else {8.0},executable:"claude".into(),cwd:"/".into(),argv:vec![],environ:vec![],cgroup:None})
+                Ok(crate::list::procs::ProcessRecipe {pid,birth:if alive {7.0} else {12.0},executable:"claude".into(),cwd:"/".into(),argv:vec![],environ:vec![],cgroup:None})
             }
         }
         let line=|| CommandOutput {success:true,stdout:b"session\t%2\t1000\t10\t0\t0\t0".to_vec()};
@@ -411,7 +424,7 @@ mod tests {
         }
         // Rust lê o nascimento em f64; o psutil do Python, em inteiro: sub-microssegundo de diferença.
         assert_eq!(process_absent(&Procs(1792762169.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(false));
-        assert_eq!(process_absent(&Procs(1792762170.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(true),"outro processo no mesmo pid");
+        assert_eq!(process_absent(&Procs(1792762174.8483868),11,1792762169.8483875).map_err(|e|e.code),Ok(true),"outro processo no mesmo pid");
     }
     #[tokio::test]
     async fn missing_capture_is_not_definitive_death() {

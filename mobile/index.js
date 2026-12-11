@@ -18,5 +18,9 @@ installFatalErrorCapture({
   },
 });
 
+// Inicia a leitura do cofre de servidores em paralelo ao carregamento das rotas do Router.
+const { useServers } = require('./src/stores/servers');
+void useServers.getState().load();
+
 // O Router carrega as telas; a captura precisa estar pronta antes de qualquer uma delas.
 require('expo-router/entry');

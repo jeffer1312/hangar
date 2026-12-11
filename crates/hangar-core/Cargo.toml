@@ -11,6 +11,7 @@ axum = { workspace = true }
 base64 = "=0.23.1"
 chrono = { workspace = true }
 flate2 = { workspace = true }
+zstd = { workspace = true }
 form_urlencoded = { workspace = true }
 futures-util = { workspace = true }
 # Tipos do contrato de API (crate folha): a pessoa da empresa mora no registro do convite.

@@ -49,6 +49,8 @@ mod a11y_snapshot_tests {
     use gpui_kit::accesskit;
     include!("../vendor/gpui-pre-0.3.12/src/window/a11y/snapshot.rs");
 }
+#[cfg(test)]
+mod markdown_streaming_tests;
 use gpui_kit::{component::{Root, Theme, ThemeMode}, *};
 use std::{borrow::Cow, sync::{Arc, LazyLock}, time::Instant};
 
@@ -136,6 +138,8 @@ impl AssetSource for AppAssets {
             "providers/pi.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/pi.svg")))),
             "providers/omp.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/omp.svg")))),
             "providers/antigravity.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/antigravity.svg")))),
+            "editors/vscode.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/vscode.svg")))),
+            "editors/zed.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/editors/zed.svg")))),
             _ => {}
         }
         if let Some(bytes) = fileicons::load(path).or_else(|| install_guide(path)).or_else(|| integration_logo(path)) { return Ok(Some(Cow::Borrowed(bytes))); }

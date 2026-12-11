@@ -676,6 +676,9 @@ impl Engine {
         self.report(self.view.set_visible(true));
     }
 
+    /// Página saiu da área visível ao rolar a conversa.
+    pub fn pause(&self) { self.hide(); }
+
     pub fn hide(&self) {
         #[cfg(target_os = "windows")]
         if let Some(page) = &self.page { return page.hide(); }
@@ -717,6 +720,14 @@ impl Engine {
         match &self.page {
             Some(page) => page.cdp.fire("Runtime.evaluate", serde_json::json!({"expression": expression})),
             None => self.report(self.view.evaluate_script(expression)),
+        }
+    }
+    /// Atualiza a cor de fundo padrão da página da conversa (opaca atrás do cartão, ou transparente).
+    #[cfg(target_os = "windows")]
+    pub fn set_background(&self, background: Option<(u8, u8, u8)>) {
+        if let Some(page) = &self.page {
+            let (r, g, b, a) = background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
+            page.cdp.fire("Emulation.setDefaultBackgroundColorOverride", serde_json::json!({"color": {"r": r, "g": g, "b": b, "a": a}}));
         }
     }
     #[cfg(target_os = "windows")]

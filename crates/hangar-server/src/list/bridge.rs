@@ -293,6 +293,8 @@ pub struct ListBridge {
     pub tags: crate::tags::Feed,
     /// Avisos da CLI ignorados nesta máquina: a lista do dono publica o evento `notice_ignores`.
     pub notice_ignores: crate::notice_ignores::Feed,
+    /// Janelas flutuantes dos clientes do canal IPC externo: a lista do dono publica o evento `floats`.
+    pub floats: hangar_ext_channel::FloatBoard,
     /// Revisão do trabalho das sessões: a lista do dono publica o evento `work_reviews` e consome o `changed`.
     pub work_review: std::sync::OnceLock<Arc<hangar_work_review::Engine>>,
 }
@@ -310,7 +312,7 @@ impl ListBridge {
         let (caches, demoted) = (Arc::<Caches>::default(), Arc::<crate::state::demote::Demoted>::default());
         caches.classify.with(|c| c.hooks.set_demoted(demoted.clone()));
         let nav = Arc::new(crate::nav_requests::NavStore::load(env.dirs.as_ref().map(|d| d.home.as_path())));
-        Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
+        Self { nav, keyring: Arc::new(crate::keyring::Keyring::system()), tags: Default::default(), notice_ignores: Default::default(), floats: Default::default(), work_review: std::sync::OnceLock::new(), env: Arc::new(env), local: Mutex::default(), shortcuts: Default::default(), facts, caches, runtime: std::sync::OnceLock::new(),
             shares: std::sync::OnceLock::new(), scheduled: std::sync::OnceLock::new(), owner_clients: AtomicU32::new(0), seen: Mutex::default(),
             discovery: tokio::sync::Mutex::new(None),
             snapshot: tokio::sync::Mutex::new(None), last_good: Mutex::default(), git_running: Arc::default(),
@@ -698,6 +700,7 @@ impl ListBridge {
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
         super::current_tool::only_working(&mut changed);
+        super::reply::only_free(&mut changed, &super::reply::orq_groups(snap.rows.iter()));
         public_problems(&mut changed);
         list_facts::mark_stale(&mut changed, &snap.facts, snap.facts_ok);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
@@ -886,6 +889,9 @@ impl ListBridge {
         super::current_tool::only_working(&mut rows);
         public_problems(&mut rows);
         rows.extend(aside);
+        // Com a lista inteira: as linhas `orq` vêm em `aside`.
+        let orq = super::reply::orq_groups(rows.iter());
+        super::reply::only_free(&mut rows, &orq);
         list_facts::mark_stale(&mut rows, &facts, facts_ok);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         self.gate_problems(&mut rows, true);
@@ -960,7 +966,12 @@ impl ListBridge {
                     // A pasta só chega aqui com refs/índice mudados ou pelo teto: o resumo guardado por 3 s é o de antes.
                     hangar_workspace::git::invalidate(Path::new(&dir));
                     let summary = hangar_workspace::git::summary(Some(&dir), false);
-                    let diff = hangar_workspace::git::summary(Some(&dir), true);
+                    // Repositório limpo dispensa o `git diff --numstat HEAD` extra a cada rodada.
+                    let diff = if summary.is_object() && summary["dirty"].as_u64() == Some(0) {
+                        serde_json::json!({"added": 0, "removed": 0})
+                    } else {
+                        hangar_workspace::git::summary(Some(&dir), true)
+                    };
                     // Sem `.git` o nulo é "não é repositório"; com ele, a consulta falhou.
                     let failed = (summary.is_null() || diff.is_null()) && Path::new(&dir).join(".git").exists();
                     let mut git = lock(&caches.git);

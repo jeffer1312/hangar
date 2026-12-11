@@ -500,7 +500,8 @@ describe('rota do Connect', () => {
     await decidirRota(device());
 
     expect(baseOf(device())).toBe(CONNECT);
-    expect(chamadas.filter((c) => c.url.startsWith(CONNECT)).map((c) => [new URL(c.url).pathname, c.auth])).toEqual([['/api/peers/prova', null]]);
+    expect(chamadas.filter((c) => c.url.startsWith(CONNECT)).map((c) => [new URL(c.url).pathname, c.auth]))
+      .toEqual([['/api/peers/prova', null], ['/api/peers/identificador', 'Bearer device-token']]);
   });
 
   it('não entra pelo Connect que não prova a identidade', async () => {
@@ -510,34 +511,158 @@ describe('rota do Connect', () => {
     expect(baseOf(device())).toBe(TS);
   });
 
-  it('Connect provado vence o Tailscale que respondeu antes', async () => {
+  it('Connect provado em 100 ms: o endereço salvo nem é tentado', async () => {
     vi.useFakeTimers();
     env(null);
-    rede({ [TS]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 50 } });
-    const decided = decidirRota(device());
-    await vi.advanceTimersByTimeAsync(100);
+    const remote = { url: 'https://outra.tail.ts.net', id: 'maq' };
+    const chamadas = rede({ [TS]: maqDevice, [remote.url]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 100 } });
+    const decided = decidirRota(device({ remote }));
+    await vi.advanceTimersByTimeAsync(300);
     await decided;
-    expect(baseOf(device())).toBe(CONNECT);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(baseOf(device({ remote }))).toBe(CONNECT);
+    expect(chamadas.filter((c) => !c.url.startsWith(CONNECT))).toEqual([]);
   });
 
-  it.each([0, 30])('rede local descoberta e provada em %s ms, antes de o Connect responder, vence', async (atraso) => {
+  it.each([
+    { name: 'que responde vence na mesma decisão', reachable: true },
+    { name: 'fora do ar fica gravada, e o Connect segue', reachable: false },
+  ])('Connect provado ensina a rede local nova pelo próprio Connect, sem chamar o salvo: $name', async ({ reachable }) => {
+    vi.useFakeTimers();
+    const NEW_LAN = 'http://192.168.77.200:8765';
+    const lembrados = env(null);
+    const chamadas = rede({ [TS]: maqDevice, [CONNECT]: { ...maqDevice, lan_url: NEW_LAN }, ...(reachable ? { [NEW_LAN]: maqDevice } : {}) });
+    const old = { url: LAN, id: 'maq' };
+    const decided = decidirRota(device({ lan: old }));
+    await vi.advanceTimersByTimeAsync(1000);
+    await decided;
+    expect(lembrados.s1).toEqual({ url: NEW_LAN, id: 'maq' });
+    expect(baseOf(device({ lan: old }))).toBe(reachable ? NEW_LAN : CONNECT);
+    expect(chamadas.filter((c) => c.url.startsWith(TS))).toEqual([]);
+    expect(chamadas.filter((c) => c.url.startsWith(CONNECT)).map((c) => [new URL(c.url).pathname, c.auth]))
+      .toEqual([['/api/peers/prova', null], ['/api/peers/identificador', 'Bearer device-token']]);
+  });
+
+  it('Connect que recusa a prova: o endereço salvo é tentado na hora e vence', async () => {
     vi.useFakeTimers();
     env(null);
-    rede({ [TS]: { ...maqDevice, atraso: 10, lan_url: LAN }, [LAN]: { ...maqDevice, atraso }, [CONNECT]: { ...maqDevice, atraso: 300 } });
+    rede({ [TS]: { ...maqDevice, atraso: 10 }, [CONNECT]: { ...maqDevice, proofKey: 'outra-chave', atraso: 100 } });
+    let decided = false;
+    void decidirRota(device()).then(() => { decided = true; });
+    await vi.advanceTimersByTimeAsync(150);
+    expect(decided).toBe(true);
+    expect(baseOf(device())).toBe(TS);
+  });
+
+  it('endereço salvo da rede local não espera o Connect', async () => {
+    vi.useFakeTimers();
+    env(null);
+    const chamadas = rede({ [LAN]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 60_000 } });
+    const saved = device({ baseUrl: LAN });
+    const decided = decidirRota(saved);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(chamadas.some((c) => c.url.startsWith(LAN))).toBe(true);
+    await vi.advanceTimersByTimeAsync(4000);
+    await decided;
+    expect(baseOf(saved)).toBe(LAN);
+  });
+
+  it.each([0, 30])('Connect lento: a rede local que o endereço salvo descobre e prova em %s ms vence', async (atraso) => {
+    vi.useFakeTimers();
+    env(null);
+    rede({ [TS]: { ...maqDevice, atraso: 10, lan_url: LAN }, [LAN]: { ...maqDevice, atraso }, [CONNECT]: { ...maqDevice, atraso: 3000 } });
     const decided = decidirRota(device());
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(5000);
     await decided;
     expect(baseOf(device({ lan: { url: LAN, id: 'maq' } }))).toBe(LAN);
   });
 
-  it('Connect mudo não segura o Tailscale que responde', async () => {
+  it('Connect mudo: o endereço salvo começa em 2 s e vence', async () => {
     vi.useFakeTimers();
     env(null);
-    rede({ [TS]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 60_000 } });
+    const chamadas = rede({ [TS]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 60_000 } });
     const decided = decidirRota(device());
-    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(chamadas.filter((c) => c.url.startsWith(TS))).toEqual([]);
+    await vi.advanceTimersByTimeAsync(4000);
     await decided;
     expect(baseOf(device())).toBe(TS);
+  });
+
+  // Prazo pelo relógio falso: `AbortSignal.timeout` corre no relógio real.
+  function prazosNoRelogioFalso() {
+    return vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms);
+      return controller.signal;
+    });
+  }
+
+  // Rede do aparelho ainda acordando: as primeiras `vezes` provas em `origin` ficam sem resposta até o prazo.
+  function provaMuda(origin: string, vezes: number) {
+    const answer = vi.mocked(fetch).getMockImplementation()!;
+    let mudas = 0;
+    vi.stubGlobal('fetch', vi.fn((url: string, init?: RequestInit) => {
+      const u = new URL(url);
+      if (u.origin !== origin || u.pathname !== '/api/peers/prova' || mudas++ >= vezes) return answer(url, init);
+      return new Promise((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason), { once: true }));
+    }));
+    return () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith(`${CONNECT}/api/peers/prova`)).length;
+  }
+
+  it('repete uma vez a prova do Connect que estourou o prazo e entra por ele', async () => {
+    vi.useFakeTimers();
+    const prazos = prazosNoRelogioFalso();
+    env(null);
+    try {
+      rede({ [CONNECT]: maqDevice });
+      const provas = provaMuda(CONNECT, 1);
+      const decided = decidirRota(device());
+      await vi.advanceTimersByTimeAsync(10_000);
+      await decided;
+      expect(baseOf(device())).toBe(CONNECT);
+      expect(provas()).toBe(2);
+    } finally { prazos.mockRestore(); }
+  });
+
+  it('as duas provas do Connect sem resposta: fica sem rota provada, sem terceira tentativa', async () => {
+    vi.useFakeTimers();
+    const prazos = prazosNoRelogioFalso();
+    env(null);
+    try {
+      rede({ [CONNECT]: maqDevice });
+      const provas = provaMuda(CONNECT, Infinity);
+      const decided = decidirRota(device());
+      await vi.advanceTimersByTimeAsync(10_000);
+      await decided;
+      expect(baseOf(device())).toBe(TS);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(provas()).toBe(2);
+    } finally { prazos.mockRestore(); }
+  });
+
+  it('o Connect que responde com a prova errada não é repetido', async () => {
+    vi.useFakeTimers();
+    env(null);
+    rede({ [CONNECT]: { ...maqDevice, proofKey: 'outra-chave' } });
+    const decided = decidirRota(device());
+    await vi.advanceTimersByTimeAsync(10_000);
+    await decided;
+    expect(baseOf(device())).toBe(TS);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).startsWith(`${CONNECT}/api/peers/prova`))).toHaveLength(1);
+  });
+
+  it('a rede local provada vence o Connect mudo e o endereço salvo nem é tentado', async () => {
+    vi.useFakeTimers();
+    env(null);
+    const lan = { url: LAN, id: 'maq' };
+    const chamadas = rede({ [TS]: maqDevice, [LAN]: { ...maqDevice, atraso: 50 }, [CONNECT]: { ...maqDevice, atraso: 60_000 } });
+    const decided = decidirRota(device({ lan }));
+    await vi.advanceTimersByTimeAsync(100);
+    await decided;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(baseOf(device({ lan }))).toBe(LAN);
+    expect(chamadas.filter((c) => c.url.startsWith(TS))).toEqual([]);
   });
 
   it('a rede local provada continua vencendo com credencial de aparelho', async () => {

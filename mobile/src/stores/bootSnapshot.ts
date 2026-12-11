@@ -51,6 +51,7 @@ function sanitizeSession(session: SessionInfo): SessionInfo {
   if (session.last_reply_at !== undefined) out.last_reply_at = session.last_reply_at;
   if (session.description !== undefined) out.description = session.description;
   if (session.hidden_from_list) out.hidden_from_list = true;
+  if (session.awaiting_reply) out.awaiting_reply = true;
   if (session.asleep) out.asleep = true;
   if (session.auto_continue_off) out.auto_continue_off = true;
   if (session.pair_gid !== undefined) out.pair_gid = session.pair_gid;

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const calls = vi.hoisted(() => ({
-  roots: vi.fn(), scan: vi.fn(), sessions: vi.fn(), configs: vi.fn(), engines: vi.fn(), save: vi.fn(),
+  roots: vi.fn(), scan: vi.fn(), sessions: vi.fn(), configs: vi.fn(), engines: vi.fn(), save: vi.fn(), addRoot: vi.fn(),
   appState: 'active', appListeners: new Set<(state: string) => void>(), focused: true,
   startDictation: vi.fn(), stopDictation: vi.fn(), transcribe: vi.fn(),
   activeId: 'server-b', startPending: null as Promise<void> | null,
@@ -168,6 +168,7 @@ vi.mock('@hangar/core', async (original) => ({
   transcribeDictationForServer: calls.transcribe,
   listClaudeConfigsForServer: calls.configs,
   getRootsForServer: calls.roots, scanDirForServer: calls.scan, fetchSessionsForServer: calls.sessions,
+  addRootForServer: calls.addRoot,
   probeServerResponse: vi.fn().mockImplementation(async (_server: unknown, path: string) => path === '/api/cotas/sugestao'
     ? new Response(JSON.stringify(calls.suggestion ?? { detail: 'sem-conta-legivel' }), { status: calls.suggestion ? 200 : 404 })
     : new Response(JSON.stringify(calls.cotas))),
@@ -385,6 +386,7 @@ describe('CreateSessionSheet Codex', () => {
     calls.stopDictation.mockReset();
     calls.transcribe.mockReset().mockResolvedValue({ text: 'spoken-fixture' });
     calls.roots.mockReset().mockResolvedValue([{ name: 'Repo', path: '/repo' }]);
+    calls.addRoot.mockReset();
     calls.scan.mockReset().mockResolvedValue({ entries: [] });
     calls.sessions.mockReset().mockResolvedValue([]);
     calls.configs.mockReset().mockResolvedValue([]);
@@ -501,6 +503,109 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => Promise.resolve());
     return { container, root };
   }
+
+  it('no aceite de par o pedido sai sem pasta e sem reserva; a pasta escolhida entra e o × a tira', async () => {
+    const bodies: unknown[] = [];
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(CreateSessionSheet, { layout: 'pair', initial: { server: server.id }, onPairBody: (body: unknown) => bodies.push(body) })));
+    for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+    try {
+      const last = () => bodies[bodies.length - 1] as Record<string, unknown> | null;
+      expect(last()).toMatchObject({ provider: 'claude', remember_provider: true });
+      expect(last()).not.toHaveProperty('cwd');
+      expect(last()).not.toHaveProperty('name');
+      const field = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith('native_new_chat_folder:'))!;
+      await act(async () => field.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+      await act(async () => button(container, 'native_create_use_named')!.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+      expect(last()).toMatchObject({ provider: 'claude', cwd: '/repo' });
+      // A máquina é a da caixa: nem a regra de projeto nem a reserva pré-aquecida entram.
+      expect(calls.ruleOffer).not.toHaveBeenCalled();
+      expect(calls.prewarm).not.toHaveBeenCalled();
+      expect(calls.placement).not.toHaveBeenCalled();
+      const clear = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => ['Tirar a pasta', 'Clear folder'].includes(b.getAttribute('aria-label') ?? ''))!;
+      await act(async () => clear.click());
+      for (let i = 0; i < 2; i++) await act(async () => Promise.resolve());
+      expect(last()).not.toHaveProperty('cwd');
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  async function renderPair(pairName: string) {
+    const bodies: unknown[] = [];
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(CreateSessionSheet, { layout: 'pair', initial: { server: server.id }, pairName, onPairBody: (body: unknown) => bodies.push(body) })));
+    for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+    const last = () => bodies[bodies.length - 1] as Record<string, unknown> | null;
+    const pickRepo = async () => {
+      await openFolder(container);
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+      await act(async () => button(container, 'native_create_use_named')!.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+    };
+    const newWorktree = async () => {
+      const pill = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith('native_create_checkout_branch'))!;
+      await act(async () => pill.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+      const panel = container.querySelector('[data-testid="folder-panel"][aria-label="native_create_checkout_branch"]') as HTMLElement;
+      await act(async () => button(panel, 'native_where_new')!.click());
+      for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+    };
+    return { container, root, last, pickRepo, newWorktree };
+  }
+
+  it('no aceite de par a worktree nova sem branch digitada leva o nome do aceite, e é ele que o seletor confere', async () => {
+    const { root, last, pickRepo, newWorktree } = await renderPair('Revisão API');
+    try {
+      await pickRepo();
+      await newWorktree();
+      expect(last()).toMatchObject({ cwd: '/repo', new_branch: true, branch: 'Revisao-API' });
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('no aceite de par o nome que vira uma branch já aberta trava o pedido, como no Criar', async () => {
+    const { root, last, pickRepo, newWorktree } = await renderPair('main');
+    try {
+      await pickRepo();
+      await newWorktree();
+      expect(last()).toBeNull();
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('no aceite de par as opções não têm Nome, a recente não vira pasta lembrada e a cota antiga não aparece', async () => {
+    calls.configs.mockResolvedValue([{ path: '/a', label: 'Conta A', active: true }]);
+    const antiga: CotaContaResumo = { id: 'claude:/a', estado: 'lida', janelas: [{ rotulo: '5h', pct: 42 }], motivo: 'sem-resposta' };
+    calls.cotas = [antiga];
+    const session = (name: string, cwd: string, last_activity: number) => ({ name, cwd, last_activity, state: 'idle' });
+    useSessions.setState({ byServerRecord: { [server.id]: [session('a', '/repo/web', 40), session('b', '/repo/api', 30)] } } as never);
+    localStorage.removeItem(`create.project.v1:${server.id}`);
+    const { container, root } = await renderPair('revisao');
+    try {
+      await act(async () => button(container, 'native_new_chat_recent_aria:/repo/api')!.click());
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(localStorage.getItem(`create.project.v1:${server.id}`)).toBeNull();
+      await openOptions(container);
+      expect(container.querySelector('textarea[aria-label="comum_nome"]')).toBeNull();
+      expect(container.textContent).not.toContain(motivoCotaAntiga(antiga));
+    } finally {
+      useSessions.setState({ byServerRecord: {} } as never);
+      await act(async () => root.unmount());
+    }
+  });
+
+  it('no aceite de par sem a máquina da caixa na lista o motivo aparece no lugar das escolhas', async () => {
+    const bodies: unknown[] = [];
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    await act(async () => root.render(createElement(CreateSessionSheet, { layout: 'pair', initial: { server: 'fora-da-lista' }, onPairBody: (body: unknown) => bodies.push(body) })));
+    for (let i = 0; i < 3; i++) await act(async () => Promise.resolve());
+    try {
+      expect(container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+      expect(bodies).toEqual([]);
+    } finally { await act(async () => root.unmount()); }
+  });
 
   it('a pílula vem na máquina sugerida pelo balanceamento, com o motivo no menu, sem virar escolha lembrada', async () => {
     calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
@@ -881,6 +986,27 @@ describe('CreateSessionSheet Codex', () => {
       expect(button(container, 'destino')).toBeDefined();
       await act(async () => button(container, 'destino')!.click());
       expect(onPick).toHaveBeenLastCalledWith('/other/destino', '/other');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('o + abre a pasta gravada mesmo quando a releitura das raízes falha', async () => {
+    const m = await import('@hangar/core/src/paraglide/messages');
+    let saved = false;
+    calls.roots.mockImplementation(async () => { if (saved) throw new Error('offline'); return [{ name: 'Repo', path: '/repo' }]; });
+    calls.addRoot.mockImplementation(async () => { saved = true; return { name: 'novo', path: '/novo' }; });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onPick = vi.fn();
+    const { CwdPicker } = await import('./CwdPicker');
+    await act(async () => root.render(createElement(CwdPicker, { server, onPick, autoSelect: false })));
+    try {
+      await act(async () => button(container, m.native_create_add_root())!.click());
+      const field = container.querySelector<HTMLInputElement>(`[aria-label="${m.mobile_create_add_root_path()}"]`)!;
+      await act(async () => { field.value = '~/novo'; field.dispatchEvent(new Event('input', { bubbles: true })); });
+      await act(async () => button(container, m.native_create_add_root_add())!.click());
+      expect(calls.addRoot).toHaveBeenCalledWith(server, '~/novo');
+      expect(onPick).toHaveBeenLastCalledWith('/novo', '/novo');
+      expect(container.querySelector(`[aria-label="${m.mobile_create_add_root_path()}"]`)).toBeNull();
     } finally { act(() => root.unmount()); }
   });
 

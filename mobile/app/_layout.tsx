@@ -28,6 +28,11 @@ import { askAutoReport, askTelemetry } from '../src/features/machines/startupQue
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 import { trackStateSince } from '../src/features/sessions/rowParts';
+import { AiConsentHost } from '../src/features/aiConsent/AiConsentSheet';
+import { createForegroundReturnTracker } from '../src/net/foregroundTracker';
+import { holdDiagUploads } from '../src/net/diagHold';
+import { scheduleAfterFirstSessions } from '../src/net/startupDeferral';
+import { WorkingMarkPaused } from '../src/ui/WorkingMark';
 
 const DeferredOverlays = lazy(() => import('../src/features/layout/DeferredOverlays'));
 
@@ -90,6 +95,8 @@ export default function Layout() {
   const aviso = useServers((s) => s.aviso);
   const limparAviso = useServers((s) => s.limparAviso);
   const [overlaysReady, setOverlaysReady] = useState(false);
+  const [appForeground, setAppForeground] = useState(() => (AppState.currentState ?? 'active') !== 'background');
+  const [startupDeferredReady, setStartupDeferredReady] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -130,7 +137,8 @@ export default function Layout() {
 
   useEffect(() => {
     setMachineDiscovery((server) => { void discoverSavedMachines([server]); });
-    void useServers.getState().load();
+    // `mobile/index.js` já dispara o carregamento do cofre; aqui só garante caso a tela monte direto.
+    if (!useServers.getState().ready) void useServers.getState().load();
     return () => setMachineDiscovery(() => {});
   }, []);
 
@@ -153,21 +161,46 @@ export default function Layout() {
 
   useEffect(() => {
     const initial = AppState.currentState ?? 'active';
-    const apply = (state: AppStateStatus) => {
-      const active = state === 'active';
-      setChatsForeground(active);
-      setQueueDeliveryForeground(active);
-      useSessions.getState().setForeground(active);
-      if (active) retryExpoPushIfDenied(useServers.getState().servers).catch(reportPushError);
-    };
-    apply(initial);
-    const subscription = AppState.addEventListener('change', apply);
+    const tracker = createForegroundReturnTracker(initial);
+    const active = tracker.isForeground();
+    setAppForeground(active);
+    setChatsForeground(active);
+    setQueueDeliveryForeground(active);
+    useSessions.getState().setForeground(active);
+    const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
+      const { enteredBackground, returnedFromBackground } = tracker.onChange(state);
+      if (enteredBackground) {
+        setAppForeground(false);
+        setChatsForeground(false);
+        setQueueDeliveryForeground(false);
+        useSessions.getState().setForeground(false);
+      } else if (returnedFromBackground) {
+        holdDiagUploads();
+        setAppForeground(true);
+        setChatsForeground(true);
+        setQueueDeliveryForeground(true);
+        useSessions.getState().setForeground(true);
+        retryExpoPushIfDenied(useServers.getState().servers).catch(reportPushError);
+      }
+    });
     return () => subscription.remove();
   }, []);
 
-  // O que chegou ao servidor ativo, inclusive pela atualização automática: na abertura e na volta ao primeiro plano.
+  // Adia novidades, perguntas iniciais e push até a primeira lista viva chegar (ou prazo curto)
+  // para não disputar rede nem CPU com o primeiro `/api/sessions`.
   useEffect(() => {
-    if (!ready || withoutServer) return;
+    if (!ready || withoutServer || startupDeferredReady) return;
+    return scheduleAfterFirstSessions({
+      getState: () => useSessions.getState(),
+      subscribe: (listener) => useSessions.subscribe(listener),
+      getActiveId: () => useServers.getState().activeId,
+      onReady: () => setStartupDeferredReady(true),
+    });
+  }, [ready, withoutServer, startupDeferredReady]);
+
+  // O que chegou ao servidor ativo, inclusive pela atualização automática: após a primeira lista e no retorno real do fundo.
+  useEffect(() => {
+    if (!ready || withoutServer || !startupDeferredReady) return;
     dropLegacyPendingNews();
     let alive = true;
     const check = () => {
@@ -176,36 +209,40 @@ export default function Layout() {
       if (server) void loadArrivedNews(server).then((show) => { if (show && alive) router.push(whatsNewHref(server.id)); });
     };
     check();
-    const subscription = AppState.addEventListener('change', (state) => { if (state === 'active') check(); });
+    const tracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (tracker.onChange(state).returnedFromBackground) check();
+    });
     return () => { alive = false; subscription.remove(); };
-  }, [ready, withoutServer]);
+  }, [ready, withoutServer, startupDeferredReady]);
 
-  // Relatório automático da atualização e telemetria: uma pergunta de cada, na abertura, para as
+  // Relatório automático da atualização e telemetria: uma pergunta de cada, após a primeira lista, para as
   // máquinas próprias sem resposta. Uma depois da outra, para não empilhar dois avisos. A cadeia
   // não é cortada quando ready/withoutServer mudam: o ref já impede repetir, e cortar perderia a telemetria.
   const autoReportAsked = useRef(false);
   useEffect(() => {
-    if (!ready || withoutServer || autoReportAsked.current) return;
+    if (!ready || withoutServer || !startupDeferredReady || autoReportAsked.current) return;
     autoReportAsked.current = true;
-    const telemetryPending = telemetryUnanswered(servers);
+    const currentServers = useServers.getState().servers;
+    const telemetryPending = telemetryUnanswered(currentServers);
     void (async () => {
-      const report = await autoReportUnanswered(servers);
+      const report = await autoReportUnanswered(currentServers);
       if (report.length) await askAutoReport(report);
       const telemetry = await telemetryPending;
       if (telemetry.length) await askTelemetry(telemetry);
     })().catch((e) => {
       registrarDiag({ evento: 'startup.questions_failed', nivel: 'erro', codigo: 'startup_questions_failed', detalhe: e instanceof Error ? e.message : String(e) });
     });
-  }, [ready, withoutServer]);
+  }, [ready, withoutServer, startupDeferredReady]);
 
   useNotificationNavigation();
   // A lista se regrava por outros motivos (rede local aprendida); só servidor, nome ou idioma refazem o registro.
   useAparencia((s) => s.idioma); // re-renderiza para o getLocale abaixo ler o idioma novo
   const pushKey = pushRegistrationKey(servers, getLocale());
   useEffect(() => {
-    if (!ready || !pushKey) return;
+    if (!ready || !pushKey || (!startupDeferredReady && !withoutServer)) return;
     registerExpoPush(useServers.getState().servers).catch(reportPushError);
-  }, [ready, pushKey]);
+  }, [ready, pushKey, startupDeferredReady, withoutServer]);
 
   useEffect(() => {
     if (!ready) return;
@@ -231,6 +268,7 @@ export default function Layout() {
   }, [aviso, limparAviso]);
 
   return (
+    <WorkingMarkPaused.Provider value={!appForeground}>
     <KeyboardProvider>
       <TabletTextScaleSync />
       <GestureHandlerRootView style={{ flex: 1 }}>
@@ -279,6 +317,10 @@ export default function Layout() {
         </Stack>
         </ThemeProvider>
         </TabletShell>
+        {/* Fora dos overlays adiados: o primeiro envio pode sair antes deles montarem, e sem a folha ele é recusado. */}
+        <OverlayBoundary>
+          <AiConsentHost />
+        </OverlayBoundary>
         {overlaysReady ? (
           <OverlayBoundary>
             <Suspense fallback={null}>
@@ -289,5 +331,6 @@ export default function Layout() {
         <Toaster position="top-center" />
       </GestureHandlerRootView>
     </KeyboardProvider>
+    </WorkingMarkPaused.Provider>
   );
 }

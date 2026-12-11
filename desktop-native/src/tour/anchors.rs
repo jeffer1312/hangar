@@ -78,8 +78,13 @@ pub const HEALTH_ICON: &str = "hangar-health";
 pub const HEALTH_MACHINES: &str = "hangar-health-machines";
 /// As peças de dentro do popover de saúde.
 pub const HEALTH_POPOVER: &[&str] = &[HEALTH_MACHINES];
-/// As peças de cada painel suspenso; o painel novo com dica entra aqui e no `popup_tip_anchors`.
-const POPUPS: &[&[&str]] = &[HEALTH_POPOVER];
+/// As peças que só existem no diálogo da Nova sessão.
+const CREATE_DIALOG_ONLY: &[&str] = &[NEW_FOLDER, ADD_ROOT];
+/// As peças da Nova sessão, que abre num diálogo: as dicas delas aparecem por cima dele.
+pub const CREATE_DIALOG: &[&str] = &[NEW_FOLDER, ADD_ROOT, CREATE_AGY_ACCOUNT];
+/// As peças de cada painel suspenso; o painel novo com dica entra aqui e no `popup_tip_anchors`. A pílula da conta do
+/// Antigravity fica de fora: ela também existe no compositor da conversa nova, sem diálogo.
+const POPUPS: &[&[&str]] = &[HEALTH_POPOVER, CREATE_DIALOG_ONLY];
 
 /// A peça mora dentro de um painel suspenso: some com ele, e na saída dele ainda é desenhada por alguns quadros.
 pub fn in_popup(id: &str) -> bool { POPUPS.iter().any(|popup| popup.contains(&id)) }
@@ -98,6 +103,9 @@ pub const EXPANDED_TOP_ACTIONS: &str = "expanded-top-actions";
 /// A fase da mudança de máquina na linha da sessão; só existe enquanto uma sessão muda de máquina.
 pub const MACHINE_MOVE: &str = "session-machine-move";
 
+/// A marca do alerta de plugin recolhido, no canto de baixo; só existe depois de um "Agora não".
+pub const EXT_FLOAT_MARK: &str = "ext-float-mark";
+
 /// A galeria de temas da Aparência.
 pub const THEMES_GALLERY: &str = "settings-themes";
 /// A seção "Encontradas nos seus agentes" da página Integrações; só registra com algum MCP achado.
@@ -106,11 +114,17 @@ pub const INTEGRATIONS_FOUND: &str = "settings-integrations-found";
 pub const TOPBAR_CENTRAL: &str = "topbar-central";
 /// A caixa de conversa da Central (logo, texto, pasta, máquina, conta e terminal); só existe na tela da Central.
 pub const CENTRAL_COMPOSER: &str = "central-composer";
+/// O botão ⋯ do cabeçalho da árvore de arquivos, com ignorados pelo Git, editores e gerenciador de arquivos.
+pub const TREE_ACTIONS: &str = "tree-actions";
+/// O botão "Nova pasta" no rodapé do seletor de pasta da Nova sessão.
+pub const NEW_FOLDER: &str = "create-new-folder";
+/// O "+" no fim das abas de pastas da Nova sessão, que acrescenta uma pasta mapeada.
+pub const ADD_ROOT: &str = "create-add-root";
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_TOURS, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, SCHEDULED_BADGE, SCHEDULED_MACHINES, TOPBAR_REVIEWS,
     SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, BROWSER_USE, BROWSER_POPOUT, CODEX_HOOKS, CREATE_AGY_ACCOUNT, COSTS_WEEK, HEALTH_ICON, HEALTH_MACHINES, COMPANY, COMPANY_PHOTO, WEBHOOKS, CONTEXT_CARD, EXPANDED_TOP_ACTIONS, VISUAL_SCREENS, THEMES_GALLERY,
-    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL, CENTRAL_COMPOSER];
+    TOPBAR_COMPANY_INVITES, PAIR_ACCESS, MACHINE_MOVE, INTEGRATIONS_FOUND, TOPBAR_CENTRAL, CENTRAL_COMPOSER, EXT_FLOAT_MARK, TREE_ACTIONS, NEW_FOLDER, ADD_ROOT];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

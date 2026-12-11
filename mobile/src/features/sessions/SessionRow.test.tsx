@@ -16,9 +16,11 @@ vi.mock('../../stores/rowLayout', async () => {
 
 // O menu expõe os ids das ações: são o único caminho visível pro Git, Renomear e Excluir.
 vi.mock('@react-native-menu/menu', () => ({
-  MenuView: ({ children, actions, onPressAction }: { children: ReactNode; actions: { id: string; title: string }[];
-    onPressAction: (e: { nativeEvent: { event: string } }) => void }) =>
+  MenuView: ({ children, actions, onPressAction, onOpenMenu, onCloseMenu }: { children: ReactNode; actions: { id: string; title: string }[];
+    onPressAction: (e: { nativeEvent: { event: string } }) => void; onOpenMenu?: () => void; onCloseMenu?: () => void }) =>
     createElement('div', { 'data-menu': actions.map((a) => a.id).join(' ') }, children,
+      onOpenMenu ? createElement('span', { 'data-menu-open': true, onClick: onOpenMenu }) : null,
+      onCloseMenu ? createElement('span', { 'data-menu-close': true, onClick: onCloseMenu }) : null,
       ...actions.map((a) => createElement('button', { key: a.id, 'data-action': a.id,
         onClick: () => onPressAction({ nativeEvent: { event: a.id } }) }, a.title))),
 }));
@@ -445,11 +447,72 @@ describe('SessionRow', () => {
     }
   });
 
-  it('orquestrador sem pasta: selo próprio e sem menu de toque longo', async () => {
+  it('orquestrador sem pasta: selo próprio e sem ações de menu no toque longo', async () => {
     const { container, root } = await render({ ...base, name: 'g1-orq', provider: 'orq', pair_gid: 'g1', orq_arbiter: 'arb' });
     expect(container.textContent).toContain('orq_row_badge');
-    expect(container.querySelector('[data-menu]')).toBeNull();
+    expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('');
+    expect(container.querySelectorAll('[data-action]')).toHaveLength(0);
     act(() => root.unmount());
+  });
+
+  it('mantém o wrapper raiz estável quando o menu passa de 0 para >0 ações sem recriar a subárvore', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const orqNoCwd: AggSession = { ...base, name: 'g1-orq', provider: 'orq', pair_gid: 'g1', orq_arbiter: 'arb' };
+    const orqWithCwd: AggSession = { ...orqNoCwd, cwd: '/repo' };
+    try {
+      await act(async () => root.render(createElement(SessionRow, {
+        session: orqNoCwd, mostrarServidor: true, onPress: vi.fn(), onGit: vi.fn(), onRenomear: vi.fn(), onExcluir: vi.fn(),
+      })));
+      const buttonBefore = container.querySelector('button');
+      expect(buttonBefore).not.toBeNull();
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('');
+
+      await act(async () => root.render(createElement(SessionRow, {
+        session: orqWithCwd, mostrarServidor: true, onPress: vi.fn(), onGit: vi.fn(), onRenomear: vi.fn(), onExcluir: vi.fn(),
+      })));
+      const buttonAfter = container.querySelector('button');
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('git');
+      expect(buttonAfter).toBe(buttonBefore);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('congela as ações do MenuView enquanto o popup está aberto e sincroniza ao fechar', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onWorkReview = vi.fn();
+    const session: AggSession = { ...base, name: 'api' };
+    useVisualStore.setState({
+      entries: { [visualKey(session.serverId, session.name)]: { listing: { enabled: true, pairs: [{ id: 'p1', label: 'home', before: null, after: null, updated_at: 1 }] } } as never },
+    });
+    try {
+      await act(async () => root.render(createElement(SessionRow, {
+        session, mostrarServidor: true, onPress: vi.fn(), onWorkReview,
+      })));
+      const buttonBefore = container.querySelector('button');
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
+
+      // Abre o popup e remove a ação (chegou um badge de work_reviews) com o menu aberto.
+      await act(async () => { container.querySelector<HTMLElement>('[data-menu-open]')!.click(); });
+      await act(async () => {
+        setWorkReviewSummaries(session.serverId, { [session.name]: { state: 'done', badge: { text: 'OK', tone: 'ok' } } as never });
+      });
+      // Ação permanece congelada enquanto o popup está aberto, sem desmontar a linha.
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('visual');
+      expect(container.querySelector('button')).toBe(buttonBefore);
+
+      // Tocar na ação agora obsoleta não dispara onWorkReview e fecha/sincroniza o menu para vazio.
+      await act(async () => { container.querySelector<HTMLButtonElement>('[data-action="visual"]')!.click(); });
+      expect(onWorkReview).not.toHaveBeenCalled();
+      expect(container.querySelector('[data-menu]')?.getAttribute('data-menu')).toBe('');
+      expect(container.querySelector('button')).toBe(buttonBefore);
+    } finally {
+      clearWorkReviewSummaries();
+      useVisualStore.setState({ entries: {} });
+      act(() => root.unmount());
+    }
   });
 
   it('orquestrador com cwd: menu só com Git', async () => {

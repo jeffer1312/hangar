@@ -116,7 +116,9 @@ fn reply_of(message: &Value) -> Reply {
 pub struct Browser {
     wire: Arc<Wire>,
     /// Escala do processo (`--force-device-scale-factor`): a de todo quadro do screencast.
-    scale: u32,
+    scale: f32,
+    /// `true` quando o binário é `chrome-headless-shell` (sem barra de janela, `decoration = 0`).
+    is_shell: bool,
     /// (sessão, evento) → ouvintes.
     handlers: RefCell<HashMap<(String, String), Vec<Handler>>>,
     /// Evento do navegador (`Target.*`, `CLOSED`) → (sessão dona, ouvinte); sai junto com a sessão dona.
@@ -149,9 +151,11 @@ pub struct Browser {
 pub enum Kind { Panel, Pages }
 
 impl Kind {
-    /// O painel fica em 1 e emula a escala da janela por alvo. As páginas da conversa saem no dobro, reduzidas pela GPU:
-    /// em 1x o texto delas, sobre fundo transparente, só é suavizado em cinza e destoa do texto do app.
-    fn scale(self) -> u32 { match self { Kind::Panel => 1, Kind::Pages => 2 } }
+    /// O painel fica em 1 e emula a escala da janela por alvo. As páginas da conversa usam a escala nativa da janela
+    /// (passada ao abrir), evitando o downscale bilinear da GPU que borra texto e multiplica pixels.
+    fn resolve_scale(self, requested: f32) -> f32 {
+        match self { Kind::Panel => 1.0, Kind::Pages => launch::valid_scale(requested) }
+    }
 
     fn folder(self) -> &'static str { match self { Kind::Panel => "chromium", Kind::Pages => "chromium-pages" } }
 
@@ -261,22 +265,68 @@ fn settle(dest: &Path, name: &str, from: &Path, diary: fn(&str)) -> model::Downl
     }
 }
 
+/// Segura o Chromium das páginas após a última sair, evitando cold start ao trocar de conversa.
+const PAGES_IDLE_HOLD: Duration = Duration::from_secs(45);
+
 thread_local! {
     static SHARED: RefCell<[Weak<Browser>; 2]> = RefCell::new([Weak::new(), Weak::new()]);
+    static PAGES_HOLD: RefCell<Option<(Rc<Browser>, Task<()>)>> = const { RefCell::new(None) };
 }
 
 impl Browser {
+    /// Segura o processo `Kind::Pages` por `PAGES_IDLE_HOLD` se ainda estiver vivo; renova o prazo a cada chamada.
+    pub fn hold_pages_idle(executor: &ForegroundExecutor, background: &BackgroundExecutor) {
+        let Some(browser) = Self::current(Kind::Pages) else { return };
+        let weak = Rc::downgrade(&browser);
+        let timer = background.timer(PAGES_IDLE_HOLD);
+        let task = executor.spawn(async move {
+            timer.await;
+            let expired = PAGES_HOLD.with(|slot| {
+                let matches = slot.borrow().as_ref()
+                    .is_some_and(|(held, _)| weak.upgrade().is_some_and(|b| Rc::ptr_eq(held, &b)));
+                matches.then(|| slot.borrow_mut().take()).flatten()
+            });
+            drop(expired);
+        });
+        let old = PAGES_HOLD.with(|slot| slot.borrow_mut().replace((browser, task)));
+        drop(old);
+    }
+
+    /// Solta o processo `Kind::Pages` retido em ociosidade (ex.: janela escondida na bandeja).
+    pub fn drop_pages_idle() {
+        let old = PAGES_HOLD.with(|slot| slot.borrow_mut().take());
+        drop(old);
+    }
+
     /// O Chromium em uso, ou um novo, sem esperar o processo responder: o aperto de mão corre sozinho e `ready` o
     /// espera. Para a interface não congelar enquanto o Chromium nasce.
-    pub fn shared_async(executor: &ForegroundExecutor, background: &BackgroundExecutor, kind: Kind) -> Result<Rc<Browser>, String> {
-        if let Some(browser) = Self::current(kind) { return Ok(browser); }
+    pub fn shared_async(executor: &ForegroundExecutor, background: &BackgroundExecutor, kind: Kind, requested_scale: f32) -> Result<Rc<Browser>, String> {
+        let scale = kind.resolve_scale(requested_scale);
+        if let Some(browser) = Self::current(kind) {
+            if kind == Kind::Panel || (browser.scale - scale).abs() < 0.01 {
+                return Ok(browser);
+            }
+            // Escala da janela mudou (monitor diferente): se só o grace period segurava o processo antigo, encerra já
+            // de forma síncrona (sem corrida de SingletonLock) e sobe outro na escala nova.
+            let held = PAGES_HOLD.with(|slot| {
+                let matches = slot.borrow().as_ref().is_some_and(|(h, _)| Rc::ptr_eq(h, &browser));
+                matches.then(|| slot.borrow_mut().take()).flatten()
+            });
+            drop(held);
+            if Rc::strong_count(&browser) == 1 {
+                browser.retire("escala da janela mudou");
+                drop(browser);
+            } else {
+                return Ok(browser);
+            }
+        }
         // As páginas da conversa não fazem login: usam o shell leve quando instalado, mesmo com `full_chrome` ligado.
         let full = kind == Kind::Panel && crate::appearance::get().full_chrome;
         let bin = launch::find_for(full)?;
         let profile = Self::profile(kind)?;
         // Cookies trazidos do Chrome são do perfil do painel; o das páginas nem guarda login.
         let carry = (kind == Kind::Panel).then(|| super::carry::prepare(&profile)).flatten();
-        let browser = Self::spawn(bin, &profile, kind, executor)?;
+        let browser = Self::spawn(bin, &profile, kind, scale, executor)?;
         let handshake = browser.handshake(bin, background, kind).boxed_local().shared();
         if let Some(copy) = carry {
             let (ready, weak, background) = (handshake.clone(), Rc::downgrade(&browser), background.clone());
@@ -358,8 +408,7 @@ impl Browser {
     }
 
     /// Processo, thread de leitura e entrega dos eventos; nenhuma espera pelo CDP.
-    fn spawn(bin: &Path, profile: &Path, kind: Kind, executor: &ForegroundExecutor) -> Result<Rc<Browser>, String> {
-        let scale = kind.scale();
+    fn spawn(bin: &Path, profile: &Path, kind: Kind, scale: f32, executor: &ForegroundExecutor) -> Result<Rc<Browser>, String> {
         let launched = launch::spawn(bin, profile, scale, kind == Kind::Panel)
             .map_err(|e| format!("o Chromium ({}) nao abriu: {e}", bin.display()))?;
         let wire = Wire::new(launched.writer, Some(launched.child));
@@ -369,7 +418,7 @@ impl Browser {
             .spawn(move || read(launched.reader, &reading, &events))
             .map_err(|e| e.to_string())?;
         let browser = Rc::new(Browser {
-            wire, scale, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire, scale, is_shell: launch::is_shell(bin), handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
             version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
             downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
@@ -387,7 +436,9 @@ impl Browser {
 
     pub fn alive(&self) -> bool { self.wire.alive() }
 
-    pub fn scale(&self) -> u32 { self.scale }
+    pub fn scale(&self) -> f32 { self.scale }
+
+    pub fn is_shell(&self) -> bool { self.is_shell }
 
     pub fn version(&self) -> Value { self.version.borrow().clone() }
 
@@ -882,7 +933,7 @@ impl Port {
     /// Chromium de verdade num perfil descartável, sem a interface: os eventos dela são descartados.
     #[cfg(test)]
     pub(in crate::browser) fn launch(profile: &Path) -> (Port, Child) {
-        let launched = launch::spawn(launch::find().unwrap(), profile, Kind::Panel.scale(), true).unwrap();
+        let launched = launch::spawn(launch::find().unwrap(), profile, 1.0, true).unwrap();
         let wire = Wire::new(launched.writer, None);
         // O processo fica com o teste; o fim dele não vai ao diário de quem roda.
         wire.asked.store(true, Ordering::SeqCst);
@@ -932,7 +983,7 @@ impl Session {
     pub(crate) fn contract_peer(id: &str) -> (Rc<Self>, std::io::PipeReader) {
         let (wire, reader) = tests::wire();
         let browser = Rc::new(Browser {
-            wire, scale: 1, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire, scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
             proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
@@ -1138,7 +1189,7 @@ mod tests {
     fn page_mode_png_frames_keep_the_transparent_background() {
         let bin = launch::find_for(false).unwrap();
         let profile = std::env::temp_dir().join(format!("hangar-page-proof-{}", std::process::id()));
-        let launched = launch::spawn(bin, &profile, Kind::Pages.scale(), false).unwrap();
+        let launched = launch::spawn(bin, &profile, 1.0, false).unwrap();
         let wire = Wire::new(launched.writer, None);
         wire.asked.store(true, Ordering::SeqCst);
         let (events, _received) = async_channel::unbounded();
@@ -1438,7 +1489,7 @@ mod tests {
     fn auto_attached_popup_gets_hangar_user_agent_before_resuming_and_detaches_on_release() {
         let (wire, reader) = wire();
         let browser = Browser {
-            wire: wire.clone(), scale: 1, handlers: RefCell::default(), watchers: RefCell::default(),
+            wire: wire.clone(), scale: 1.0, is_shell: true, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
             ready: RefCell::default(),
             version: RefCell::new(json!({

@@ -23,6 +23,18 @@ pub struct ProcessRecipe {
     pub environ:Vec<OsString>,
     pub cgroup:Option<Vec<u8>>,
 }
+impl ProcessRecipe {
+    /// Mesmo processo e mesma receita: igualdade em todos os campos, com tolerância de relógio em `birth`.
+    pub(crate) fn same_process(&self, other: &Self) -> bool {
+        self.pid == other.pid
+            && crate::terminal_facts::same_birth(self.birth, other.birth)
+            && self.executable == other.executable
+            && self.cwd == other.cwd
+            && self.argv == other.argv
+            && self.environ == other.environ
+            && self.cgroup == other.cgroup
+    }
+}
 impl std::fmt::Debug for ProcessRecipe {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
         f.debug_struct("ProcessRecipe").field("pid",&self.pid).field("birth",&self.birth).finish_non_exhaustive()
@@ -52,6 +64,10 @@ pub trait ProcessView: Send + Sync {
     fn fds_checked(&self, pid: i64) -> io::Result<Vec<PathBuf>> { Ok(self.fds(pid)) }
     /// Leitura fresca completa; leitores sem essa prova não podem relançar um processo.
     fn recipe(&self, _pid:i64)->io::Result<ProcessRecipe> { Err(io::ErrorKind::Unsupported.into()) }
+    /// Leitura fresca completa mais o `ppid` lido no mesmo retrato do SO, sem varrer a tabela inteira.
+    fn recipe_with_parent(&self, pid: i64) -> io::Result<(ProcessRecipe, Option<i64>)> {
+        Ok((self.recipe(pid)?, None))
+    }
     /// Nome do executável (`comm` no Linux). Só a varredura de uso de conta pergunta.
     fn name(&self, _pid: i64) -> io::Result<String> { Err(io::ErrorKind::Unsupported.into()) }
     /// Ambiente coberto pelo título que o processo escreveu (Chromium/Electron): só zeros, ou pedaços
@@ -221,14 +237,22 @@ mod linux {
         }
 
         fn recipe(&self,pid:i64)->io::Result<ProcessRecipe> {
+            self.recipe_with_parent(pid).map(|(recipe, _)| recipe)
+        }
+
+        fn recipe_with_parent(&self, pid: i64) -> io::Result<(ProcessRecipe, Option<i64>)> {
             use std::os::unix::ffi::OsStringExt;
             let unreadable=||io::Error::new(io::ErrorKind::PermissionDenied,"receita do processo ilegível");
             let stat=std::fs::read(self.path(pid,"stat"))?;
-            let birth=self.start_time(pid).ok_or_else(unreadable)?;
             let end=stat.iter().rposition(|b|*b==b')').ok_or_else(unreadable)?;
-            if stat[end+1..].split(|b|b.is_ascii_whitespace()).find(|s|!s.is_empty())==Some(b"Z".as_slice()) {
+            let rest=String::from_utf8_lossy(&stat[end+1..]);
+            let mut fields=rest.split_whitespace();
+            if fields.next()==Some("Z") {
                 return Err(io::Error::new(io::ErrorKind::NotFound,ProcessExited));
             }
+            let ppid:i64=fields.next().and_then(|s|s.parse().ok()).ok_or_else(unreadable)?;
+            let ticks:u64=fields.nth(17).and_then(|s|s.parse().ok()).ok_or_else(unreadable)?;
+            let birth=self.btime().ok_or_else(unreadable)?+ticks as f64/clock_ticks().ok_or_else(unreadable)?;
             let split=|mut raw:Vec<u8>| {
                 if raw.last()==Some(&0) { raw.pop(); }
                 raw.split(|b|*b==0).map(|s|OsString::from_vec(s.to_vec())).collect::<Vec<_>>()
@@ -239,8 +263,8 @@ mod linux {
             let recipe=ProcessRecipe {pid,birth,executable:std::fs::read_link(self.path(pid,"exe"))?,
                 cwd:std::fs::read_link(self.path(pid,"cwd"))?,argv:split(argv),environ:split(environ),
                 cgroup:Some(std::fs::read(self.path(pid,"cgroup"))?)};
-            if self.start_time(pid)!=Some(birth) { return Err(io::Error::other("identidade do processo mudou")); }
-            Ok(recipe)
+            if self.start_time(pid) != Some(birth) { return Err(io::Error::other("identidade do processo mudou")); }
+            Ok((recipe, Some(ppid)))
         }
 
         fn argv_checked(&self, pid: i64) -> io::Result<Vec<String>> {
@@ -409,6 +433,10 @@ mod other {
         }
 
         fn recipe(&self,pid:i64)->io::Result<ProcessRecipe> {
+            self.recipe_with_parent(pid).map(|(recipe, _)| recipe)
+        }
+
+        fn recipe_with_parent(&self, pid: i64) -> io::Result<(ProcessRecipe, Option<i64>)> {
             let pid=Pid::from_u32(u32::try_from(pid).map_err(|_|io::ErrorKind::InvalidInput)?);
             // Retrato próprio: ausência no cache da lista não prova ausência de um relançamento.
             let mut system=System::new();
@@ -418,17 +446,19 @@ mod other {
             let p=system.process(pid).ok_or(io::ErrorKind::NotFound)?;
             let unreadable=||io::Error::new(io::ErrorKind::PermissionDenied,"receita do processo ilegível");
             if p.cmd().is_empty() || p.environ().is_empty() || p.start_time()==0 { return Err(unreadable()); }
+            let ppid=p.parent().map(as_i64);
             #[cfg(windows)] let birth=crate::terminal_facts::agent_birth(pid.as_u32()).ok_or_else(unreadable)?;
             #[cfg(not(windows))] let birth=p.start_time() as f64;
             let recipe=ProcessRecipe {pid:as_i64(pid),birth,
                 executable:p.exe().filter(|p|!p.as_os_str().is_empty()).ok_or_else(unreadable)?.to_owned(),
                 cwd:p.cwd().filter(|p|!p.as_os_str().is_empty()).ok_or_else(unreadable)?.to_owned(),
                 argv:p.cmd().to_vec(),environ:p.environ().to_vec(),cgroup:None};
+            #[cfg(not(windows))]
             system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]),true,ProcessRefreshKind::nothing());
             #[cfg(windows)] let current_birth=crate::terminal_facts::agent_birth(pid.as_u32());
             #[cfg(not(windows))] let current_birth=system.process(pid).map(|p|p.start_time() as f64);
-            if current_birth!=Some(recipe.birth) {return Err(io::Error::other("identidade do processo mudou"));}
-            Ok(recipe)
+            if !current_birth.is_some_and(|now| crate::terminal_facts::same_birth(now, recipe.birth)) {return Err(io::Error::other("identidade do processo mudou"));}
+            Ok((recipe, ppid))
         }
 
         /// Sumido do retrato é `NotFound` (corrida); vivo com argv vazio é o que o `sysinfo` devolve

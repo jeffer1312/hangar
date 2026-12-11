@@ -25,18 +25,64 @@ export function ComposerViewport({ children }: { children: ReactNode }) {
   </View>;
 }
 
+const dockCap = (available: number) => Math.max(96, available - 96);
+
 export function ComposerDock({ style, ...props }: ViewProps) {
   const availableHeight = useContext(ComposerSpace);
   const { height } = useWindowDimensions();
   // Fila e anexos também crescem: o teto do campo sozinho não preserva a conversa.
-  return <View {...props} testID="chat-dock" style={[style, { maxHeight: Math.max(96, (availableHeight ?? height) - 96), flexShrink: 1 }]} />;
+  return <View {...props} testID="chat-dock" style={[style, { maxHeight: dockCap(availableHeight ?? height), flexShrink: 1 }]} />;
 }
 
+// Cabe um anexo inteiro: o trecho com conteúdo nunca encolhe abaixo disso; quem cede é o campo, que rola por dentro.
+const SECTION_MIN_HEIGHT = 96;
+const FIELD_MIN_HEIGHT = 40;
+const RECORDING_MIN_HEIGHT = 92;
+
 // `footer`: os botões ficam fora da rolagem, sempre à vista no pé da caixa, por mais que o texto cresça.
-export function ComposerBox({ focused, children, footer }: { focused: boolean; children: ReactNode; footer?: ReactNode }) {
+// `field` também fica fora: com a caixa espremida ele encolhe e rola por dentro até o cursor, em vez de
+// sair do recorte; o que vem acima (`children`) e abaixo (`below`) dele rola no próprio trecho.
+export function ComposerBox({ focused, children, field, below, footer, recording = false }: {
+  focused: boolean; children?: ReactNode; field?: ReactNode; below?: ReactNode; footer?: ReactNode; recording?: boolean;
+}) {
   const { theme } = useUnistyles();
   const accent = hexParaRgb(theme.tokens.accent.base);
-  return <Glass variant="chrome" style={[styles.box, focused && accent ? { borderColor: `rgba(${accent.join(',')},0.45)` } : null]}>
+  const [aboveHeight, setAboveHeight] = useState(0);
+  // Numa tela baixa (deitado, com teclado) o mínimo cede, senão empurra os botões para fora da caixa.
+  const availableHeight = useContext(ComposerSpace);
+  const { height } = useWindowDimensions();
+  const sectionMin = Math.min(SECTION_MIN_HEIGHT, (availableHeight ?? Infinity) / 4);
+  const [belowHeight, setBelowHeight] = useState(0);
+  const [footerHeight, setFooterHeight] = useState(0);
+  const border = focused && accent ? { borderColor: `rgba(${accent.join(',')},0.45)` } : null;
+  if (field !== undefined) {
+    // Sem piso o Yoga espreme a caixa e o recorte do vidro come o Enviar; com ele, quem cede altura são os mods.
+    // O piso cabe no teto da doca: o que falta sai dos trechos de cima e de baixo, nunca do campo nem dos botões.
+    const gap = theme.base.space[1];
+    const fixed = theme.base.space[3] + (aboveHeight > 0 ? gap : 0) + (recording ? RECORDING_MIN_HEIGHT : FIELD_MIN_HEIGHT)
+      + (belowHeight > 0 ? gap : 0) + footerHeight + 2;
+    const wanted = Math.min(aboveHeight, sectionMin) + Math.min(belowHeight, sectionMin);
+    const room = Math.max(0, dockCap(availableHeight ?? height) - fixed);
+    const scale = wanted > room ? room / wanted : 1;
+    const aboveMin = Math.min(aboveHeight, sectionMin) * scale;
+    const belowMin = Math.min(belowHeight, sectionMin) * scale;
+    const minHeight = fixed + aboveMin + belowMin;
+    return <Glass variant="chrome" style={[styles.box, styles.splitBox, { minHeight }, border]}>
+      <ScrollView testID="composer-above" style={[styles.boxScroll, { minHeight: aboveMin }]} contentContainerStyle={styles.section}
+        keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setAboveHeight(h)}>
+        {children}
+      </ScrollView>
+      {aboveHeight > 0 ? <View style={styles.sectionGap} /> : null}
+      {field}
+      {belowHeight > 0 ? <View style={styles.sectionGap} /> : null}
+      <ScrollView testID="composer-below" style={[styles.boxScroll, { minHeight: belowMin }]} contentContainerStyle={styles.section}
+        keyboardShouldPersistTaps="handled" nestedScrollEnabled onContentSizeChange={(_w, h) => setBelowHeight(h)}>
+        {below}
+      </ScrollView>
+      {footer ? <View style={styles.splitFooter} onLayout={(e) => setFooterHeight(e.nativeEvent.layout.height)}>{footer}</View> : null}
+    </Glass>;
+  }
+  return <Glass variant="chrome" style={[styles.box, border]}>
     <ScrollView style={styles.boxScroll} contentContainerStyle={footer ? styles.boxContentAbove : styles.boxContent} keyboardShouldPersistTaps="handled" nestedScrollEnabled>
       {children}
     </ScrollView>
@@ -184,13 +230,17 @@ const styles = StyleSheet.create((theme) => ({
   boxContent: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3], paddingBottom: theme.base.space[2], gap: theme.base.space[1] },
   boxContentAbove: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3], gap: theme.base.space[1] },
   boxFooter: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
-  inputWrap: { flexShrink: 1, minHeight: 40, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
+  splitBox: { paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[3] },
+  section: { gap: theme.base.space[1] },
+  sectionGap: { height: theme.base.space[1] },
+  splitFooter: { paddingTop: theme.base.space[1], paddingBottom: theme.base.space[2] },
+  inputWrap: { flexShrink: 1, minHeight: FIELD_MIN_HEIGHT, justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   inputText: { ...theme.type.body, paddingVertical: theme.base.space[2], paddingHorizontal: theme.base.space[2] },
   shrinkInput: { flexShrink: 1 },
   measureText: { position: 'absolute', top: 0, left: theme.base.space[1], right: theme.base.space[1], opacity: 0 },
   // Montado e sem altura: com display none o Fabric desmonta o campo nativo e ele perde o foco.
   hidden: { height: 0, paddingVertical: 0, opacity: 0 },
-  recordingWrap: { minHeight: 92 },
+  recordingWrap: { minHeight: RECORDING_MIN_HEIGHT },
   wave: { justifyContent: 'center', paddingHorizontal: theme.base.space[1] },
   row: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   spacer: { flex: 1, minWidth: 0 },

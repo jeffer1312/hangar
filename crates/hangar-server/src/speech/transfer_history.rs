@@ -4,7 +4,10 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use hangar_api::{chat::{ChatEvent, ChatKind, HandoffDivider}, session::SessionRow};
@@ -125,6 +128,18 @@ fn latest_machine_move(home: &Path, name: &str) -> io::Result<Option<Value>> {
     Ok(None)
 }
 
+/// Troca de agente de uma sessão nova sem histórico anterior: não há fonte congelada nem prefixo injetado.
+fn is_empty_complete(record: &Value) -> bool {
+    record["phase"] == "complete" && record["source"].is_null() && record["boundary"].is_null()
+}
+
+/// Troca de agente de uma sessão nova em qualquer fase publicada (`imported`, `publishing`, `complete`).
+fn is_empty_published(record: &Value) -> bool {
+    matches!(record["phase"].as_str(), Some("imported" | "publishing" | "complete"))
+        && record["source"].is_null()
+        && record["boundary"].is_null()
+}
+
 fn latest_inline_for_session(
     home: &Path,
     name: &str,
@@ -145,6 +160,14 @@ fn latest_inline_for_session(
         let id = record.id.clone();
         let mut record = record_value(record)?;
         if !inline_life_matches(&record["destination_meta"], lifecycle_id) {
+            continue;
+        }
+        // Transferência vazia mais recente neste destino encerra a busca: não pode alcançar
+        // uma transferência anterior da mesma chave e ressuscitar histórico antigo.
+        if is_empty_published(&record) {
+            return Ok(None);
+        }
+        if record["source"].is_null() {
             continue;
         }
         if let Some(thread) = record["boundary"]["thread_id"].as_str().filter(|s| !s.is_empty()) {
@@ -182,6 +205,9 @@ fn inline_record_for(
         {
             return Err(invalid("A transferência não pertence à sessão."));
         }
+        if is_empty_published(&record) {
+            return Ok(None);
+        }
         return Ok(Some(record));
     }
     let st = hangar_conversation_transfer::Store::new(store(home));
@@ -196,6 +222,9 @@ fn inline_record_for(
                 | hangar_conversation_transfer::TransferPhase::Publishing
                 | hangar_conversation_transfer::TransferPhase::Complete
         ) {
+            if record.source.is_none() && record.boundary.is_none() {
+                return Ok(None);
+            }
             return serde_json::to_value(record)
                 .map(Some)
                 .map_err(|_| invalid("O registro da transferência está inválido."));
@@ -264,7 +293,8 @@ fn stable_read<T>(
         if signature(&std::fs::metadata(path)?) != before {
             continue;
         }
-        let mut reader = BufReader::new(file);
+        let cap = before.0.clamp(8 * 1024, 256 * 1024) as usize;
+        let mut reader = BufReader::with_capacity(cap, file);
         // O tamanho observado limita cada tentativa; um escritor não prolonga a leitura indefinidamente.
         let result = read(&mut reader, before.0);
         if signature(&reader.get_ref().metadata()?) == before
@@ -379,11 +409,23 @@ fn read_inline_transfer(row: &SessionRow, home: &Path, info: &InternalInfo, limi
                 if active.read_until(b'\n', &mut line)? == 0 || !line.ends_with(b"\n") {
                     break;
                 }
-                let clock = object(&line, "").ok().map(|v| super::timestamp(&v)).unwrap_or(0.);
+                let mut events = parser.feed(&line, pos);
+                // Em Pi/Omp `feed` pode devolver primeiro um evento retido de offset anterior: lê o relógio só da linha atual.
+                let clock = events
+                    .iter()
+                    .rev()
+                    .filter(|e| e.offset == Some(pos))
+                    .filter_map(|e| e.ts)
+                    .find(|t| *t != 0.)
+                    .unwrap_or_else(|| {
+                        object(&line, "")
+                            .ok()
+                            .map(|v| super::timestamp(&v))
+                            .unwrap_or(0.)
+                    });
                 if clock != 0. {
                     previous = clock;
                 }
-                let mut events = parser.feed(&line, pos);
                 for event in &mut events {
                     event.ts = Some(event.ts.filter(|t| *t != 0.).unwrap_or(previous));
                     commit_inline_keys(event, &mut committed);
@@ -395,6 +437,9 @@ fn read_inline_transfer(row: &SessionRow, home: &Path, info: &InternalInfo, limi
             }
             let mut flushed = parser.flush();
             for event in &mut flushed {
+                if let Some(t) = event.ts.filter(|t| *t != 0.) {
+                    previous = t;
+                }
                 event.ts = Some(event.ts.filter(|t| *t != 0.).unwrap_or(previous));
                 commit_inline_keys(event, &mut committed);
                 strip_inline_event(event);
@@ -432,6 +477,7 @@ fn read_claude_transfer(row:&SessionRow,home:&Path,info:&InternalInfo,limit:usiz
     // A fronteira existe desde a importação: o chat aberto durante a publicação já lê o histórico composto.
     if !matches!(record.phase, hangar_conversation_transfer::TransferPhase::Imported | hangar_conversation_transfer::TransferPhase::Publishing | hangar_conversation_transfer::TransferPhase::Complete)
         || record.destination_meta.as_ref().is_none_or(|meta|meta["provider"] != "claude") { return Err(invalid("A transferência não pertence à sessão.")); }
+    if record.source.is_none() && record.boundary.is_none() { return Ok(None); }
     let record = serde_json::to_value(record).map_err(|_|invalid("O registro da transferência está inválido."))?;
     let Some(path) = info.jsonl.as_deref() else {return Ok(None)};
     let boundary = &record["boundary"];
@@ -527,6 +573,9 @@ fn read_once(
         return Err(invalid(
             "A transferência não possui uma conversa concluída desta sessão.",
         ));
+    }
+    if is_empty_published(&record) {
+        return Ok(None);
     }
     let source = &record["source"];
     let boundary = &record["boundary"];
@@ -832,51 +881,289 @@ fn source_events(source: &Value, id: &str, limit: usize) -> io::Result<(Vec<Chat
     source_events_tagged(source, id, source_prefix_tag(source, ""), limit)
 }
 
+const SOURCE_CACHE_MAX_ENTRIES: usize = 8;
+const SOURCE_CACHE_MAX_BYTES: usize = 24 * 1024 * 1024;
+const SOURCE_CACHE_DEFAULT_CAP: usize = 800;
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct SourceCacheKey {
+    path: PathBuf,
+    signature: Signature,
+    digest: String,
+    selected_digest: String,
+    id: String,
+    tag: String,
+}
+
+struct CachedSource {
+    events: Arc<Vec<ChatEvent>>,
+    previous: f64,
+    start: f64,
+    cap: usize,
+    complete: bool,
+    approx_bytes: usize,
+    touched: u64,
+}
+
+static SOURCE_CACHE_TICK: AtomicU64 = AtomicU64::new(1);
+static SOURCE_SNAPSHOT_CACHE: LazyLock<Mutex<HashMap<SourceCacheKey, CachedSource>>> =
+    LazyLock::new(Default::default);
+
+fn seek_buffered(reader: &mut BufReader<File>, cursor: &mut u64, target: u64) -> io::Result<()> {
+    if *cursor != target {
+        if let Ok(delta) = i64::try_from(target).and_then(|t| i64::try_from(*cursor).map(|c| t - c))
+        {
+            reader.seek_relative(delta)?;
+        } else {
+            reader.seek(SeekFrom::Start(target))?;
+        }
+        *cursor = target;
+    }
+    Ok(())
+}
+
+fn approx_map_bytes(map: &serde_json::Map<String, Value>) -> usize {
+    48 + map.iter().map(|(k, v)| 24 + k.len() + approx_value_bytes(v)).sum::<usize>()
+}
+
+fn approx_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 16,
+        Value::String(s) => 24 + s.len(),
+        Value::Array(items) => 24 + items.iter().map(approx_value_bytes).sum::<usize>(),
+        Value::Object(map) => approx_map_bytes(map),
+    }
+}
+
+fn approx_event_bytes(event: &ChatEvent) -> usize {
+    let mut total = std::mem::size_of::<ChatEvent>()
+        + event.id.len()
+        + event.text.as_deref().map_or(0, str::len)
+        + event.result.as_deref().map_or(0, str::len)
+        + event.tool_name.as_deref().map_or(0, str::len)
+        + event.tool_use_id.as_deref().map_or(0, str::len)
+        + event.hook_error.as_deref().map_or(0, str::len)
+        + event.bg_agent_id.as_deref().map_or(0, str::len);
+    if let Some(handoff) = &event.handoff {
+        total += [&handoff.from_provider, &handoff.from_model, &handoff.to_provider, &handoff.to_model, &handoff.to_effort]
+            .into_iter()
+            .map(|field| field.as_deref().map_or(0, str::len))
+            .sum::<usize>();
+    }
+    if let Some(input) = &event.tool_input {
+        total += approx_map_bytes(input);
+    }
+    if let Some(hunks) = &event.patch {
+        total += hunks.iter().map(|h| {
+            std::mem::size_of_val(h) + h.lines.iter().map(|l| 24 + l.len()).sum::<usize>()
+        }).sum::<usize>();
+    }
+    if let Some(blocks) = &event.commit_blocks {
+        total += blocks.iter().map(|b| 24 + b.len()).sum::<usize>();
+    }
+    if let Some(meta) = &event.notice_meta {
+        total += approx_map_bytes(meta);
+    }
+    if let Some(skill) = &event.skill {
+        total += approx_map_bytes(skill);
+    }
+    if let Some(orq) = &event.orq {
+        total += approx_map_bytes(orq);
+    }
+    total
+}
+
+fn selected_uuids_digest(source: &Value) -> Option<String> {
+    let items = source.get("selected_uuids")?.as_array()?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    for item in items {
+        let s = item.as_str()?;
+        hash.update(s.as_bytes());
+        hash.update(&[0]);
+    }
+    Some(hex_digest(hash.finish()))
+}
+
 fn source_events_tagged(source: &Value, id: &str, tag: &str, limit: usize) -> io::Result<(Vec<ChatEvent>, f64, f64)> {
-    stable_read(Path::new(required(source, "path")?), |reader, length| {
-        let (_, offsets, selected) = selected_chain(reader, length, source)?;
-        let mut line = Vec::new();
-        let mut old = VecDeque::new();
-        let mut seen = HashSet::new();
-        let mut repl = crate::transcript::ReplLinks::default();
-        let mut previous = 0.;
-        let mut start = 0.;
-        for index in selected {
-            reader.seek(SeekFrom::Start(offsets[index]))?;
-            line.clear();
-            let end = offsets.get(index + 1).copied().unwrap_or(length);
-            (&mut *reader)
-                .take(end - offsets[index])
-                .read_until(b'\n', &mut line)?;
-            let row = object(&line, "O snapshot possui uma linha inválida.")?;
-            let clock = super::timestamp(&row);
-            if clock != 0. {
-                previous = clock;
+    let path = Path::new(required(source, "path")?);
+    let digest = required(source, "digest")?;
+    // Leituras pontuais de `limit <= 1` (ex.: varredura da aba Arquivo) não inflam nem expulsam sessões ativas do cache.
+    let use_cache = limit > 1;
+    let selected_digest = use_cache.then(|| selected_uuids_digest(source)).flatten();
+    let current_sig = if use_cache && selected_digest.is_some() {
+        std::fs::metadata(path).ok().map(|m| signature(&m))
+    } else {
+        None
+    };
+    if let (Some(sig), Some(sel_digest)) = (current_sig, selected_digest.clone()) {
+        let key = SourceCacheKey {
+            path: path.to_path_buf(),
+            signature: sig,
+            digest: digest.to_owned(),
+            selected_digest: sel_digest,
+            id: id.to_owned(),
+            tag: tag.to_owned(),
+        };
+        let hit = SOURCE_SNAPSHOT_CACHE.lock().ok().and_then(|mut cache| {
+            let entry = cache.get_mut(&key)?;
+            if entry.complete || limit <= entry.cap {
+                entry.touched = SOURCE_CACHE_TICK.fetch_add(1, Ordering::Relaxed);
+                Some((entry.events.clone(), entry.previous, entry.start))
+            } else {
+                None
             }
-            if start == 0. {
-                start = previous;
-            }
-            let mut events = if let Some(value) = row.get("hangar_handoff") {
-                let handoff:HandoffDivider = serde_json::from_value(value.clone()).map_err(|_|invalid("A fronteira histórica está inválida."))?;
-                vec![ChatEvent {kind:ChatKind::Other("handoff".into()),id:required(&row,"uuid")?.into(),handoff:Some(handoff),..ChatEvent::default()}]
-            } else {crate::transcript::parse_claude_object(row.as_object().unwrap())};
-            repl.apply(&mut events, None, 0);
-            for mut event in events {
-                if (event.id.starts_with("held:") || event.id.starts_with("delivery:"))
-                    && !seen.insert(event.id.clone())
-                {
-                    continue;
+        });
+        if let Some((shared, previous, start)) = hit {
+            let slice_start = shared.len().saturating_sub(limit);
+            return Ok((shared[slice_start..].to_vec(), previous, start));
+        }
+    }
+
+    let cache_limit = if !use_cache || limit == usize::MAX {
+        limit
+    } else {
+        limit.max(SOURCE_CACHE_DEFAULT_CAP)
+    };
+    let (events, previous, start, complete, verified_sig, approx_bytes, over_budget) =
+        stable_read(path, |reader, length| {
+            let verified_sig = signature(&reader.get_ref().metadata()?);
+            let (_, offsets, selected) = selected_chain(reader, length, source)?;
+            let mut line = Vec::new();
+            let mut old = VecDeque::new();
+            let mut seen = HashSet::new();
+            let mut repl = crate::transcript::ReplLinks::default();
+            let mut previous = 0.;
+            let mut start = 0.;
+            let mut dropped = false;
+            let mut old_bytes = 0usize;
+            let mut effective_limit = cache_limit;
+            let mut over_budget = false;
+            let mut cursor = reader.stream_position()?;
+            for index in selected {
+                let target = offsets[index];
+                seek_buffered(reader, &mut cursor, target)?;
+                line.clear();
+                let end = offsets.get(index + 1).copied().unwrap_or(length);
+                let read_n = (&mut *reader)
+                    .take(end - target)
+                    .read_until(b'\n', &mut line)?;
+                cursor += read_n as u64;
+                let row = object(&line, "O snapshot possui uma linha inválida.")?;
+                let clock = super::timestamp(&row);
+                if clock != 0. {
+                    previous = clock;
                 }
-                event.ts = Some(event.ts.filter(|t| *t != 0.).unwrap_or(previous));
-                prefix_event(&mut event, id, tag);
-                old.push_back(event);
-                if old.len() > limit {
-                    old.pop_front();
+                if start == 0. {
+                    start = previous;
+                }
+                let mut events = if let Some(value) = row.get("hangar_handoff") {
+                    let handoff: HandoffDivider = serde_json::from_value(value.clone())
+                        .map_err(|_| invalid("A fronteira histórica está inválida."))?;
+                    vec![ChatEvent {
+                        kind: ChatKind::Other("handoff".into()),
+                        id: required(&row, "uuid")?.into(),
+                        handoff: Some(handoff),
+                        ..ChatEvent::default()
+                    }]
+                } else {
+                    crate::transcript::parse_claude_object(row.as_object().unwrap())
+                };
+                repl.apply(&mut events, None, 0);
+                for mut event in events {
+                    if (event.id.starts_with("held:") || event.id.starts_with("delivery:"))
+                        && !seen.insert(event.id.clone())
+                    {
+                        continue;
+                    }
+                    event.ts = Some(event.ts.filter(|t| *t != 0.).unwrap_or(previous));
+                    prefix_event(&mut event, id, tag);
+                    let ev_bytes = if use_cache && !over_budget {
+                        approx_event_bytes(&event)
+                    } else {
+                        0
+                    };
+                    old_bytes = old_bytes.saturating_add(ev_bytes);
+                    old.push_back(event);
+                    loop {
+                        while old.len() > effective_limit {
+                            if let Some(ev) = old.pop_front()
+                                && use_cache
+                                && !over_budget
+                            {
+                                old_bytes = old_bytes.saturating_sub(approx_event_bytes(&ev));
+                            }
+                            dropped = true;
+                        }
+                        // Se a janela especulativa que fica passar do orçamento do cache, volta imediatamente para a pedida.
+                        if use_cache && !over_budget && old_bytes > SOURCE_CACHE_MAX_BYTES && effective_limit > limit {
+                            effective_limit = limit;
+                            over_budget = true;
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+            Ok((
+                old.into_iter().collect::<Vec<_>>(),
+                previous,
+                start,
+                !dropped,
+                verified_sig,
+                old_bytes,
+                over_budget,
+            ))
+        })?;
+
+    if !use_cache || over_budget {
+        return Ok((events, previous, start));
+    }
+
+    if let Some(sel_digest) = selected_digest
+        && approx_bytes <= SOURCE_CACHE_MAX_BYTES
+    {
+        let shared = Arc::new(events);
+        let slice_start = shared.len().saturating_sub(limit);
+        let out = shared[slice_start..].to_vec();
+        if let Ok(mut cache) = SOURCE_SNAPSHOT_CACHE.lock() {
+            let key = SourceCacheKey {
+                path: path.to_path_buf(),
+                signature: verified_sig,
+                digest: digest.to_owned(),
+                selected_digest: sel_digest,
+                id: id.to_owned(),
+                tag: tag.to_owned(),
+            };
+            let should_store = cache.get(&key).is_none_or(|existing| {
+                complete || (!existing.complete && cache_limit >= existing.cap)
+            });
+            if should_store {
+                let touched = SOURCE_CACHE_TICK.fetch_add(1, Ordering::Relaxed);
+                cache.insert(key, CachedSource {
+                    events: shared,
+                    previous,
+                    start,
+                    cap: cache_limit,
+                    complete,
+                    approx_bytes,
+                    touched,
+                });
+                let mut total_bytes: usize = cache.values().map(|e| e.approx_bytes).sum();
+                while cache.len() > SOURCE_CACHE_MAX_ENTRIES || (total_bytes > SOURCE_CACHE_MAX_BYTES && cache.len() > 1) {
+                    let Some(victim) = cache.iter().min_by_key(|(_, e)| e.touched).map(|(k, _)| k.clone()) else { break };
+                    if let Some(removed) = cache.remove(&victim) {
+                        total_bytes = total_bytes.saturating_sub(removed.approx_bytes);
+                    }
                 }
             }
         }
-        Ok((old.into_iter().collect(), previous, start))
-    })
+        return Ok((out, previous, start));
+    }
+
+    let mut events = events;
+    let cut = events.len().saturating_sub(limit);
+    events.drain(..cut);
+    Ok((events, previous, start))
 }
 
 fn retain_latest(items: &mut Vec<super::Item>, limit: usize) {
@@ -1005,11 +1292,14 @@ fn destination(record: &Value) -> Option<(&str, &str)> {
 pub(crate) fn native_record(home: &Path, provider: &str, thread: &str) -> io::Result<Option<Value>> {
     let record = hangar_conversation_transfer::Store::new(store(home)).for_conversation(provider, thread)
         .map_err(|_| invalid("O registro da transferência está ilegível."))?;
-    record.map(|record| {
+    record.and_then(|record| {
         if record.phase != hangar_conversation_transfer::TransferPhase::Complete {
-            return Err(invalid("A preparação ainda não é uma conversa concluída."));
+            return Some(Err(invalid("A preparação ainda não é uma conversa concluída.")));
         }
-        serde_json::to_value(record).map_err(|_| invalid("A transferência está inválida."))
+        if record.source.is_none() && record.boundary.is_none() {
+            return None;
+        }
+        Some(serde_json::to_value(record).map_err(|_| invalid("A transferência está inválida.")))
     }).transpose()
 }
 
@@ -1038,6 +1328,9 @@ fn indexed_record(home: &Path, codex_home: &Path, thread: &str, require_records:
         if destination(&record).is_some_and(|(h, t)| thread_key(Path::new(h), t) == key) {
             if record["phase"] != "complete" {
                 return Err(invalid("A preparação da thread não é uma conversa concluída."));
+            }
+            if is_empty_complete(&record) {
+                continue;
             }
             return Ok(Some(record));
         }
@@ -1121,13 +1414,16 @@ pub(crate) fn previous_source_rows_and_marker(
     let rows = stable_read(Path::new(required(source, "path")?), |reader, length| {
         let (_, offsets, selected) = selected_chain(reader, length, source)?;
         let mut rows = Vec::with_capacity(selected.len());
+        let mut cursor = reader.stream_position()?;
         for index in selected {
-            reader.seek(SeekFrom::Start(offsets[index]))?;
+            let target = offsets[index];
+            seek_buffered(reader, &mut cursor, target)?;
             let end = offsets.get(index + 1).copied().unwrap_or(length);
             let mut line = String::new();
             (&mut *reader)
-                .take(end - offsets[index])
+                .take(end - target)
                 .read_to_string(&mut line)?;
+            cursor += line.len() as u64;
             rows.push(line);
         }
         Ok(rows)
@@ -1196,6 +1492,9 @@ fn selected_rows(row: &SessionRow, home: &Path) -> io::Result<Option<SelectedRow
         None => indexed_record(home, owner, &crate::locate::session_key(&path.to_string_lossy()), true)?,
     };
     let Some(record) = record else { return Ok(None) };
+    if is_empty_complete(&record) {
+        return Ok(None);
+    }
     if record["phase"] != "complete" || !record["source"].is_object() || !record["boundary"].is_object() {
         return Err(invalid("A transferência não possui história concluída."));
     }
@@ -1206,11 +1505,14 @@ fn selected_rows(row: &SessionRow, home: &Path) -> io::Result<Option<SelectedRow
     let mut rows = stable_read(Path::new(required(source, "path")?), |reader, length| {
         let (_, offsets, selected) = selected_chain(reader, length, source)?;
         let mut rows = Vec::with_capacity(selected.len());
+        let mut cursor = reader.stream_position()?;
         for index in selected {
-            reader.seek(SeekFrom::Start(offsets[index]))?;
+            let target = offsets[index];
+            seek_buffered(reader, &mut cursor, target)?;
             let end = offsets.get(index + 1).copied().unwrap_or(length);
             let mut line = String::new();
-            (&mut *reader).take(end - offsets[index]).read_to_string(&mut line)?;
+            (&mut *reader).take(end - target).read_to_string(&mut line)?;
+            cursor += line.len() as u64;
             rows.push(line);
         }
         Ok(rows)
@@ -1393,7 +1695,9 @@ impl LiveContext {
     fn resolve_transfer(&self,path:&Path)->io::Result<Option<LiveFilter>> {
         let store = hangar_conversation_transfer::Store::new(self.home.join(".hangar/conversation-transfers"));
         let conversation = crate::locate::session_key(&path.to_string_lossy());
-        if let Some(record) = store.for_conversation("claude",&conversation).map_err(|_|invalid("A transferência está ilegível."))? {
+        if let Some(record) = store.for_conversation("claude",&conversation).map_err(|_|invalid("A transferência está ilegível."))?
+            && record.source.is_some()
+        {
             let record = serde_json::to_value(record).map_err(|_|invalid("A transferência está inválida."))?;
             let offset = stable_read(path,|reader,length|check_claude_prefix(reader,length,&record["boundary"]))?;
             let id = required(&record,"id")?;
@@ -1401,6 +1705,7 @@ impl LiveContext {
         }
         for provider in ["antigravity", "kimi"] {
             if let Some(record) = store.for_conversation(provider, &conversation).map_err(|_| invalid("A transferência está ilegível."))?
+                && record.source.is_some()
                 && matches!(record.phase, hangar_conversation_transfer::TransferPhase::Imported | hangar_conversation_transfer::TransferPhase::Publishing | hangar_conversation_transfer::TransferPhase::Complete)
             {
                 let record = serde_json::to_value(record).map_err(|_| invalid("A transferência está inválida."))?;
@@ -1455,6 +1760,7 @@ impl LiveContext {
             },
         };
         let Some(record)=record else {return Ok(None)};
+        if is_empty_published(&record) {return Ok(None);}
         let owner=owner.ok_or_else(||invalid("A conta da conversa transferida está indisponível."))?;
         // Uma conversa nova por /clear não herda a associação antiga conservada no sidecar.
         if !matches_rollout(&record,path,owner) {return Ok(None)};
@@ -1518,6 +1824,9 @@ pub(crate) fn historical_image(record: &Value, event_id: &str, index: i64) -> io
     let Some(rest) = event_id.strip_prefix(&format!("transfer:{id}:")) else { return Ok(None) };
     let Some((provider, uuid)) = rest.split_once(':') else { return Ok(None) };
     if !agent_name(provider) && provider != "origin" {
+        return Ok(None);
+    }
+    if is_empty_complete(&record) {
         return Ok(None);
     }
     let source = &record["source"];

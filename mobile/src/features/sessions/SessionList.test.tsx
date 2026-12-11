@@ -52,8 +52,8 @@ vi.mock('../../stores/servers', async () => {
 vi.mock('../../stores/aparencia', async () => {
   const { create } = await import('zustand');
   return {
-    useAparencia: create<{ agrupar: GroupBy; organizar: string; setAgrupar: (value: GroupBy) => void }>((set) => ({
-      agrupar: 'server', organizar: 'sessions', setAgrupar: (agrupar) => set({ agrupar }),
+    useAparencia: create<{ agrupar: GroupBy; organizar: string; machineOrder: string[]; setAgrupar: (value: GroupBy) => void; setMachineOrder: (value: string[]) => void }>((set) => ({
+      agrupar: 'server', organizar: 'sessions', machineOrder: [], setAgrupar: (agrupar) => set({ agrupar }), setMachineOrder: (machineOrder) => set({ machineOrder }),
     })),
     ehGroupBy: (value: unknown) => ['server', 'project', 'none'].includes(String(value)),
   };

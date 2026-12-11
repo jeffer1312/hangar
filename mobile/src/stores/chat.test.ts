@@ -470,6 +470,8 @@ test('notice_update troca a nota que está na tela e ignora a que não foi carre
 test('eventsRevision só conserva a revisão no append e invalida replace, remoção, histórico e reset', async () => {
   historyResponses = [
     [ev({ id: 'tail:1' })],
+    // Servidor sem o cursor: o pedido da página volta sem o cabeçalho, e o app pede o histórico inteiro.
+    [ev({ id: 'older:1' }), ev({ id: 'tail:1' })],
     [ev({ id: 'older:1' }), ev({ id: 'tail:1' })],
     [ev({ id: 'reset:1' })],
   ];
@@ -497,6 +499,7 @@ test('eventsRevision só conserva a revisão no append e invalida replace, remo�
   expect(chat.use.getState().events.some(e => e.id === 'queued-owner')).toBe(false);
   revision = chat.use.getState().eventsRevision;
   chat.loadOlder();
+  await tick();
   await tick();
   expect(chat.use.getState().eventsRevision).toBeGreaterThan(revision);
   expect(chat.use.getState().events[0].id).toBe('older:1');
@@ -1213,7 +1216,11 @@ test('aviso do Codex acompanha o estado sem virar pergunta', async () => {
   chat.release();
 });
 
-test('loadOlder prependa o histórico antigo; sem costura marca unjoinable', async () => {
+function historyUrl(input: RequestInfo | URL): string {
+  return input instanceof Request ? input.url : String(input);
+}
+
+test('servidor sem o cursor: loadOlder cai no histórico inteiro e costura pela tela', async () => {
   historyResponses = [
     [ev({ id: 't:5' }), ev({ id: 't:6' })],
     [ev({ id: 't:1' }), ev({ id: 't:2' }), ev({ id: 't:5' })],
@@ -1225,15 +1232,226 @@ test('loadOlder prependa o histórico antigo; sem costura marca unjoinable', asy
 
   chat.loadOlder();
   await tick();
+  await tick();
   expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:1', 't:2', 't:5', 't:6']);
   expect(chat.use.getState().olderFailed).toBe('');
+});
 
-  // segunda busca sem nenhum id em comum -> costura quebrada, avisa
-  historyCalls = 99; // fetch devolve a última resposta configurada
-  historyResponses[1] = [ev({ id: 'outro:9' })];
+test('servidor sem o cursor e histórico sem costura marca unjoinable', async () => {
+  historyResponses = [[ev({ id: 't:5' }), ev({ id: 't:6' })], [ev({ id: 'outro:9' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+
   chat.loadOlder();
   await tick();
+  await tick();
   expect(chat.use.getState().olderFailed).toBe('unjoinable');
+});
+
+test('loadOlder pede a página antes do primeiro evento e para no começo da conversa', async () => {
+  historyResponses = [[ev({ id: 't:5' }), ev({ id: 't:6' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  const pages: URL[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(historyUrl(input));
+    pages.push(url);
+    return pageResponse(pages.length === 1 ? [ev({ id: 't:3' }), ev({ id: 't:4' })] : []);
+  }));
+
+  chat.loadOlder();
+  expect(chat.use.getState().olderLoading).toBe(true);
+  await tick();
+  await tick();
+  expect(pages[0].searchParams.get('before')).toBe('t:5');
+  expect(pages[0].searchParams.get('limit')).toBe('400');
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:3', 't:4', 't:5', 't:6']);
+  expect(chat.use.getState().olderLoading).toBe(false);
+
+  // Página menor que a pedida é o começo da conversa: o topo não pede mais nada.
+  chat.loadOlder();
+  await tick();
+  expect(pages).toHaveLength(1);
+});
+
+test('evento que saiu do transcript (409) cai no histórico inteiro', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (new URL(historyUrl(input)).searchParams.has('before')) {
+      return new Response(JSON.stringify({ detail: { code: 'history_cursor_missing', params: {}, msg: 'x' } }), { status: 409 });
+    }
+    return new Response(JSON.stringify([ev({ id: 't:1' }), ev({ id: 't:5' })]), { status: 200 });
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:1', 't:5']);
+  expect(chat.use.getState().olderFailed).toBe('');
+});
+
+const abortError = () => Object.assign(new Error('abort'), { name: 'AbortError' });
+const pageResponse = (events: ChatEvent[]) =>
+  new Response(JSON.stringify(events), { status: 200, headers: { 'x-hangar-history-page': 'before' } });
+
+test('página cortada pelo fundo é pedida de novo quando o app volta', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  let first = true;
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    if (!new URL(historyUrl(input)).searchParams.has('before')) return Promise.resolve(new Response(null, { status: 304 }));
+    if (!first) return Promise.resolve(pageResponse([ev({ id: 't:1' })]));
+    first = false;
+    // Página que só termina quando alguém a cancela, como um fetch em voo.
+    return new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(abortError())));
+  }));
+
+  chat.loadOlder();
+  await tick();
+  chat.setForeground(false);
+  await tick();
+  expect(chat.use.getState().olderFailed).toBe('');
+  expect(chat.use.getState().olderLoading).toBe(false);
+
+  chat.setForeground(true);
+  await tick();
+  await tick();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:1', 't:5']);
+});
+
+test('página que estoura o teto vira "tocar pra tentar", não espera a volta do fundo', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  // O fetch do React Native rejeita o teto do AbortSignal.timeout como AbortError.
+  vi.stubGlobal('fetch', vi.fn(async () => { throw abortError(); }));
+
+  chat.loadOlder();
+  await tick();
+  expect(chat.use.getState().olderFailed).toBe('failed');
+  expect(chat.use.getState().olderLoading).toBe(false);
+});
+
+test('página vazia depois de uma falha tira o "tocar pra tentar"', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  let fail = true;
+  vi.stubGlobal('fetch', vi.fn(async () => {
+    if (fail) {
+      fail = false;
+      return new Response('{}', { status: 500 });
+    }
+    return pageResponse([]);
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().olderFailed).toBe('failed');
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().olderFailed).toBe('');
+});
+
+test('página que chega com a cauda em voo não fica depois dela quando a cauda troca a lista', async () => {
+  historyResponses = [[ev({ id: 'e5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  let releaseTail: (r: Response) => void = () => {};
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    if (new URL(historyUrl(input)).searchParams.has('before')) return Promise.resolve(pageResponse([ev({ id: 'e1' })]));
+    return new Promise<Response>((resolve) => { releaseTail = resolve; });
+  }));
+
+  chat.retry();
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['e1', 'e5']);
+
+  // A cauda nova não emenda com a tela: ela vira a lista, e a página antiga não sobra no fim.
+  releaseTail(new Response(JSON.stringify([ev({ id: 'e9' })]), { status: 200 }));
+  await tick();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['e9']);
+});
+
+test('a bolha da fila no começo da tela não vira cursor: o servidor não a conhece', async () => {
+  historyResponses = [[ev({ id: 'queued-velha', text: 'desistiu' }), ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  const pages: URL[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    pages.push(new URL(historyUrl(input)));
+    return pageResponse([]);
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(pages[0].searchParams.get('before')).toBe('t:5');
+});
+
+test('cauda vazia libera o topo para pedir páginas de novo', async () => {
+  historyResponses = [[ev({ id: 't:5' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  const pages: URL[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(historyUrl(input));
+    if (url.searchParams.has('before')) {
+      pages.push(url);
+      return pageResponse([]);
+    }
+    return new Response('[]', { status: 200 });
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(pages).toHaveLength(1);
+
+  // Conversa zerada no servidor: a lista esvazia e o "já chegou ao começo" da conversa velha não vale mais.
+  chat.retry();
+  await tick();
+  await tick();
+  expect(chat.use.getState().events).toEqual([]);
+  created[0].trigger('message', JSON.stringify(ev({ id: 't:9' })));
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(pages.map((u) => u.searchParams.get('before'))).toEqual(['t:5', 't:9']);
+});
+
+test('página só com o que a tela já tem cai no histórico inteiro', async () => {
+  historyResponses = [[ev({ id: 't:5' }), ev({ id: 't:6' })]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+    if (new URL(historyUrl(input)).searchParams.has('before')) return pageResponse([ev({ id: 't:6' })]);
+    return new Response(JSON.stringify([ev({ id: 't:1' }), ev({ id: 't:5' }), ev({ id: 't:6' })]), { status: 200 });
+  }));
+
+  chat.loadOlder();
+  await tick();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['t:1', 't:5', 't:6']);
 });
 
 test('(e) user_msg da fila (queued-) sai quando o real chega com o mesmo texto', async () => {

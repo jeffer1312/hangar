@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
 import type { SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
 import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
@@ -10,6 +10,7 @@ import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/wo
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { appStartedAt } from '../net/appStart';
+import { holdDiagUploads } from '../net/diagHold';
 import { clearBootSnapshot, loadBootSnapshot, saveBootSnapshot, type BootSnapshot, type SnapshotStorage } from './bootSnapshot';
 import { raceWarmProbe } from './warmResumeProbe';
 
@@ -60,6 +61,8 @@ const vaultRaw = new Map<string, string>();
 const integrationApprovalsRaw = new Map<string, string>();
 const whatsappOutboxRaw = new Map<string, string>();
 const workReviewsRaw = new Map<string, string>();
+// Último host do Connect que cada máquina anunciou: só a troca dispara a leitura de novo.
+const connectHosts = new Map<string, string | null>();
 const VAULT_STATES = new Set(['open', 'locked', 'absent', 'offline', 'key_lost']);
 /** Campos guardados por máquina a partir de um evento da lista. */
 type KeyedField = 'vault' | 'integrationApprovals' | 'whatsappOutbox';
@@ -96,6 +99,13 @@ const PARKED_CHECK_TIMEOUT_MS = 15_000;
 let parkedCheckTimer: ReturnType<typeof setTimeout> | undefined;
 const refused = new Map<string, number>();
 const warmResumePending = new Set<string>();
+// Janela curta de coalescência no warm resume com >1 servidor habilitado: evita N re-renders em cascata da Home.
+export const WARM_RESUME_COALESCE_MS = 350;
+let warmBatchPending = new Set<string>();
+let warmBatchTimer: ReturnType<typeof setTimeout> | undefined;
+let warmBatchDirty = false;
+let warmBatchSet: ((p: Partial<SessionsState>) => void) | null = null;
+let warmBatchGeneration = -1;
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let hidden = new Map<string, string | null>();
 let serversCache: Server[] = [];
@@ -280,6 +290,7 @@ function initialBootState(): Pick<SessionsState, 'rows' | 'byServer' | 'byServer
 }
 
 function pause() {
+  cancelWarmBatch();
   flushSnapshotSave();
   generation++;
   clearTimeout(parkedCheckTimer);
@@ -407,6 +418,51 @@ function stabilizeRows(agg: { rows: AggSession[]; byServer: ServerBucket[] }) {
   return { rows, byServer };
 }
 
+function cancelWarmBatch() {
+  if (warmBatchTimer !== undefined) {
+    clearTimeout(warmBatchTimer);
+    warmBatchTimer = undefined;
+  }
+  warmBatchPending.clear();
+  warmBatchDirty = false;
+  warmBatchSet = null;
+  warmBatchGeneration = -1;
+}
+
+function flushWarmBatch() {
+  const targetSet = warmBatchSet;
+  const dirty = warmBatchDirty;
+  cancelWarmBatch();
+  if (dirty && targetSet) recompute(targetSet);
+}
+
+function startWarmBatch(serverIds: string[], set: (p: Partial<SessionsState>) => void, batchGeneration: number) {
+  cancelWarmBatch();
+  if (serverIds.length <= 1) return;
+  warmBatchPending = new Set(serverIds);
+  warmBatchSet = set;
+  warmBatchDirty = false;
+  warmBatchGeneration = batchGeneration;
+  warmBatchTimer = setTimeout(flushWarmBatch, WARM_RESUME_COALESCE_MS);
+}
+
+function markWarmBatchServerDone(serverId: string, attemptGeneration: number) {
+  if (warmBatchTimer === undefined || attemptGeneration !== warmBatchGeneration) return;
+  warmBatchPending.delete(serverId);
+  if (warmBatchPending.size === 0) flushWarmBatch();
+}
+
+function recomputeFromServer(set: (p: Partial<SessionsState>) => void, serverId: string, settled: boolean, attemptGeneration: number) {
+  if (warmBatchTimer === undefined || attemptGeneration !== warmBatchGeneration) {
+    recompute(set);
+    return;
+  }
+  warmBatchDirty = true;
+  warmBatchSet = set;
+  if (settled) warmBatchPending.delete(serverId);
+  if (warmBatchPending.size === 0) flushWarmBatch();
+}
+
 function recompute(set: (p: Partial<SessionsState>) => void) {
   hidden = sweepHidden(hidden, slots);
   const overlay = snapshotOverlay(useServers.getState().ready);
@@ -507,9 +563,10 @@ export function anchoredPairs(serverId: string, name: string): ExternalPair[] {
   return pairSync.anchored(serverId, name);
 }
 
-function connect(list: Server[], get: () => SessionsState, set: (p: Partial<SessionsState>) => void, onlyId?: string) {
+function connect(list: Server[], get: () => SessionsState, set: (p: Partial<SessionsState>) => void, onlyId?: string): Server[] {
+  const started: Server[] = [];
   for (const id of slots.keys()) if (!list.some((s) => s.id === id)) slots.delete(id);
-  if (!foreground || refs === 0) { recompute(set); return; }
+  if (!foreground || refs === 0) { recompute(set); return started; }
   for (const s of list) {
     if (onlyId !== undefined && s.id !== onlyId) continue;
     // Recusa não muda por insistir; só a pessoa ou uma credencial nova liberam a conexão.
@@ -532,9 +589,12 @@ function connect(list: Server[], get: () => SessionsState, set: (p: Partial<Sess
     if (estaDesligado(s.id)) slots.set(s.id, failedSlot(s.id, 'offline'));
     const attempt = { server: { ...s }, generation, abort: new AbortController(), routing: true };
     connecting.set(s.id, attempt);
+    started.push(s);
     void synchronize(attempt, get, set);
   }
+  if (started.length > 0 && !appReadySettled) holdDiagUploads();
   recompute(set);
+  return started;
 }
 
 async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
@@ -543,6 +603,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   let countedHttpFailure = false;
   let discovered = false;
   let connectChecked = false;
+  // Uma leitura desta conexão já achou a rota do Connect: o primeiro aviso do host não precisa de outra.
+  let connectFound = false;
   const failed = (alreadyCounted = false) => {
     if (countedFailure) return;
     countedFailure = true;
@@ -577,8 +639,9 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       });
     }
   };
-  // Trocar o token reconecta o servidor; a rota do Connect é aprendida na conexão seguinte.
-  const refreshConnect = () => {
+  // Trocar o token reconecta o servidor; a rota do Connect é aprendida na conexão seguinte e reabre a lista por ela.
+  // `returned`: o túnel acabou de voltar, e a rota em uso foi decidida sem ele.
+  const refreshConnect = (returned = false) => {
     const current = useServers.getState().servers.find((server) => server.id === s.id);
     if (!current?.lan?.id) return;
     void upgradeToDevice(current).then(async (server) => {
@@ -587,9 +650,21 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         return;
       }
       const route = await discoverConnectRoute(server);
-      if (route && isCurrent(attempt)) useServers.getState().rememberConnect(server.id, route, server);
-    }).catch(() => {
-      registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed' });
+      // Sem rota ainda (o alcance pode chegar depois do evento): o mesmo host, quando vier de novo, tenta outra vez.
+      if (!route) connectHosts.delete(s.id);
+      if (!route || !isCurrent(attempt)) return;
+      const learned = useServers.getState().rememberConnect(server.id, route, server);
+      connectFound = true;
+      // Connect já gravado: só reabre fora da rede local e do próprio Connect, que já vencem a decisão.
+      const stale = returned && server.connect?.url === route.url && routeKind(server) !== 'local' && routeKind(server) !== 'connect';
+      if (learned || stale) {
+        disconnect(s.id);
+        connect(serversCache, get, set, s.id);
+      }
+    }).catch((error: unknown) => {
+      connectHosts.delete(s.id);
+      registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed',
+        classe: errorClass(error) });
     });
   };
   const receivedList = () => {
@@ -614,7 +689,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     if (s.invite && (status === 401 || status === 410)) {
       useServers.getState().markEnded(s.id);
       slots.delete(s.id);
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
       return true;
     }
     if (!s.invite && status === 401) {
@@ -624,9 +699,10 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         refused.set(s.id, status);
         slots.set(s.id, { sessions: null, error: refusedError(status) });
         dropServerFromSnapshot(s.id);
-        recompute(set);
+        recomputeFromServer(set, s.id, true, attempt.generation);
       } else {
         dropServerFromSnapshot(s.id);
+        markWarmBatchServerDone(s.id, attempt.generation);
       }
       return true;
     }
@@ -634,7 +710,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       refused.set(s.id, status);
       slots.set(s.id, { sessions: null, error: refusedError(status) });
       dropServerFromSnapshot(s.id);
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
       return true;
     }
     return false;
@@ -642,7 +718,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   try {
     if (!rotaDecidida(s.id)) {
       const route = decidirRota(s);
-      const deadline = routeDeadlines.get(route) ?? Date.now() + 6000;
+      const deadline = routeDeadlines.get(route) ?? Date.now() + routeWaitMs(s);
       routeDeadlines.set(route, deadline);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -707,7 +783,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (!Array.isArray(sessions)) throw new Error('invalid_sessions');
       endOutage(s.id);
       slots.set(s.id, patchSlot(slots, s.id, { sessions: reuseUnchanged(slots.get(s.id)?.sessions, sessions), error: null, keyring: undefined }));
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
     } catch (error) {
       if (!isCurrent(attempt)) return;
       lastFailureHttp.set(s.id, httpResponse);
@@ -724,7 +800,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         if (machineLooksOff(s.id) && useServers.getState().activeId !== s.id) httpFailed();
       }
       slots.set(s.id, failedSlot(s.id, httpResponse ? m.sessao_erro_servidor() : 'offline'));
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
       if (countedHttpFailure) {
         esquecerRota(s.id);
         scheduleRetry(s.id, get, set);
@@ -765,7 +841,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         registrarDiag({ evento: 'lista.falhou', nivel: 'erro', tela: 'lista', codigo: 'json_invalido' }, s.baseUrl);
         slots.set(s.id, patchSlot(slots, s.id, { error: m.sessao_erro_servidor() }));
       }
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
     });
     es.addEventListener('list_error', () => {
       if (!active()) return;
@@ -778,7 +854,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const sessions = slot?.sessions ?? null;
       if (sessions?.length && !slot?.error) return;
       slots.set(s.id, patchSlot(slots, s.id, { sessions, error: sessions?.length ? null : m.sessao_erro_servidor() }));
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
     });
     // Chaveiro `login` da máquina: chega na conexão e a cada troca; frame torto mantém o último.
     es.addEventListener('keyring', (e) => {
@@ -790,7 +866,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const slot = slots.get(s.id);
       if (slot?.keyring === state) return;
       slots.set(s.id, patchSlot(slots, s.id, { keyring: state }));
-      recompute(set);
+      recomputeFromServer(set, s.id, false, attempt.generation);
     });
     // Evento guardado por máquina: chega na conexão e a cada troca. Repetido ou torto mantém o último.
     const listenKeyed = <K extends KeyedField>(name: string, raw: Map<string, string>, parse: (data: string) => KeyedEvent<K> | null, field: K) => {
@@ -829,7 +905,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       const tags = parseTagsEvent(data);
       if (!tags) return;
       slots.set(s.id, patchSlot(slots, s.id, { tags, tagsRaw: data }));
-      recompute(set);
+      recomputeFromServer(set, s.id, false, attempt.generation);
     });
     // Avisos ignorados da máquina: chegam na conexão e a cada troca. Torto mantém a última lista.
     es.addEventListener('notice_ignores', (e) => {
@@ -837,6 +913,22 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       answered();
       const keys = parseNoticeIgnores(e.data);
       if (keys) setNoticeIgnores(s.id, keys);
+    });
+    // Connect conferido de fora: chega na conexão e a cada troca. Host novo relê o alcance já, sem esperar a guardada.
+    es.addEventListener('connect', (e) => {
+      if (!active()) return;
+      answered();
+      const event = parseConnectEvent(e.data);
+      if (!event) return;
+      const known = connectHosts.has(s.id);
+      const previous = connectHosts.get(s.id);
+      connectHosts.set(s.id, event.host);
+      if (!event.host || (known && previous === event.host)) return;
+      // Primeiro aviso do host: só a leitura que já achou a rota o cobre; em andamento ela pode voltar sem rota.
+      if (!known && connectFound) return;
+      forgetReach(s.id);
+      connectChecked = true;
+      refreshConnect(known);
     });
     // Revisões do trabalho da máquina: o mapa inteiro a cada troca. Repetido ou torto mantém o último.
     es.addEventListener('work_reviews', (e) => {
@@ -862,7 +954,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
       if (http && rejected(status)) return;
       httpFailed();
       slots.set(s.id, failedSlot(s.id, http ? m.sessao_erro_servidor() : 'offline'));
-      recompute(set);
+      recomputeFromServer(set, s.id, true, attempt.generation);
       esquecerRota(s.id);
       scheduleRetry(s.id, get, set);
     };
@@ -880,10 +972,11 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     failed();
     httpFailed();
     slots.set(s.id, failedSlot(s.id, 'offline'));
-    recompute(set);
+    recomputeFromServer(set, s.id, true, attempt.generation);
     esquecerRota(s.id);
     scheduleRetry(s.id, get, set);
   } finally {
+    markWarmBatchServerDone(s.id, attempt.generation);
     if (connecting.get(s.id) === attempt) {
       connecting.delete(s.id);
       if (!isCurrent(attempt)) {
@@ -925,6 +1018,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       vaultRaw.delete(s.id);
       integrationApprovalsRaw.delete(s.id);
       whatsappOutboxRaw.delete(s.id);
+      connectHosts.delete(s.id);
       const { [s.id]: _dropped, ...vault } = get().vault;
       const { [s.id]: _droppedApproval, ...integrationApprovals } = get().integrationApprovals;
       const { [s.id]: _droppedDrafts, ...whatsappOutbox } = get().whatsappOutbox;
@@ -935,6 +1029,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
     }
   }
   if (droppedServer) {
+    cancelWarmBatch();
     if (bootSnapshot && Object.keys(bootSnapshot.byServer).length === 0) bootSnapshot = null;
     persistSnapshotNow();
   }
@@ -1057,7 +1152,11 @@ export const useSessions = create<SessionsState>((set, get) => {
         }
         if (listAnswering(s.id)) warmResumePending.add(s.id);
       }
-      connect(serversCache, get, set);
+      if (refs > 0 && serversCache.length > 0) holdDiagUploads();
+      const batchGen = generation;
+      const started = connect(serversCache, get, set);
+      const enabledStarted = started.filter((s) => !s.disabled).map((s) => s.id);
+      if (enabledStarted.length > 1) startWarmBatch(enabledStarted, set, batchGen);
       scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
     }
   },
@@ -1066,10 +1165,12 @@ export const useSessions = create<SessionsState>((set, get) => {
     refresh(get, set);
   },
   markDeleting(serverId: string, name: string) {
+    cancelWarmBatch();
     hidden.set(`${serverId}::${name}`, jsonlDaSessao(slots, serverId, name));
     recompute(set);
   },
   unmarkDeleting(serverId: string, name: string) {
+    cancelWarmBatch();
     hidden.delete(`${serverId}::${name}`);
     recompute(set);
   },
@@ -1122,6 +1223,7 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   integrationApprovalsRaw.clear();
   whatsappOutboxRaw.clear();
   workReviewsRaw.clear();
+  connectHosts.clear();
   clearWorkReviewSummaries();
   clearKeptRowSummaries();
   hidden = new Map<string, string | null>();

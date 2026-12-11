@@ -29,7 +29,7 @@ pub(super) fn reveal_offset(current: f32, viewport: (f32, f32), tab: (f32, f32))
 }
 
 /// Espera a pessoa: pergunta, permissão ou menu aberto. Na ordem da barra vem antes das que trabalham, como na lista.
-fn waits(s: &SessionInfo) -> bool { s.state == "awaiting_input" || s.pending_questions > 0 }
+fn waits(s: &SessionInfo) -> bool { s.waits_for_user() }
 
 pub(super) fn bar_height() -> f32 { if appearance::get().tabs_full { 64. } else { 56. } }
 /// 8 px de folga em cima e embaixo: a máquina fica montada na borda de cima e as filhas do grupo na de baixo, metade para fora.
@@ -126,8 +126,10 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
         .map(|el| if beta && on {
             let active_bg = theme::tab_active_bg(if theme::legacy() { theme::text().alpha(0.08) } else { theme::selected_row() });
             let active_border = theme::tab_active_border(transparent_black());
+            // Na pílula a base só é reta entre as curvas: o traço fica nesse trecho, senão some nas pontas arredondadas.
+            let inset = theme::tab_radius(4., tab_height()).max(4.);
             el.relative().bg(active_bg).border_color(active_border).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD)
-                .child(div().absolute().left(px(4.)).right(px(4.)).bottom(px(-1.)).h(px(2.)).rounded_full().bg(theme::accent()))
+                .child(div().absolute().left(px(inset)).right(px(inset)).bottom(px(-1.)).h(px(2.)).rounded_full().bg(theme::accent()))
         } else if beta && waiting { el.bg(theme::waiting().alpha(0.10)).border_color(theme::waiting().alpha(0.55)).text_color(theme::text()) }
             else if roomy {
                 let default_border = if theme::legacy() { theme::border() } else { theme::control_border().opacity(0.62) };
@@ -685,7 +687,7 @@ impl Hangar {
         let remote = mother.server != self.active_key();
         let names: Vec<&str> = group.members.iter().map(|t| t.name.as_str()).collect();
         let short = short_names(&names);
-        let waits = |s: &SessionInfo| s.pending_questions > 0 || s.state == "awaiting_input" || s.limited == Some(true);
+        let waits = |s: &SessionInfo| s.waits_for_user() || s.limited == Some(true);
         let mut kids: Vec<(Target, &SessionInfo, String)> = group.members.iter().zip(short).skip(1)
             .filter_map(|(t, text)| self.target_session(t).map(|s| (t.clone(), s, text))).collect();
         // Quem espera a pessoa vem primeiro: com muitas filhas as últimas etiquetas ficam fora da aba.

@@ -2,60 +2,62 @@
   "format": 1,
   "id": "dark",
   "name": "Dark",
-  "description": "Preto puro com paleta neutra de cinzas, cores semânticas vivas, compositor minimalista, Inter e JetBrains Mono.",
+  "description": "Preto puro com as cores do tema escuro do T3 Code: cartões #111, campo de digitação #0e0e0e, bordas em branco translúcido, texto de alto contraste, Inter e JetBrains Mono.",
   "author": "Hangar",
   "dark": {
     "background": "#000000",
-    "sidebar": "#060606",
+    "sidebar": "#000000",
     "surface": "#111111",
-    "inset": "#0a0a0a",
-    "hover": "#1f1f1f",
-    "user_bubble": "#191919",
-    "selected": "#1a1a1a",
-    "popover": "#161616",
-    "raised": "#121212",
-    "text": "#ededed",
+    "inset": "#080808",
+    "hover": "#141414",
+    "user_bubble": "#1e1e1e",
+    "selected": "#141414",
+    "popover": "#111111",
+    "raised": "#111111",
+    "text": "#f5f5f5",
     "text_muted": "#a1a1a1",
-    "text_faint": "#7d7d7d",
-    "accent": "#4f8ff7",
-    "on_accent": "#050a14",
-    "line": "#262626",
-    "border": "#161616",
-    "border_strong": "#242424",
-    "accent_soft": "#4f8ff71f",
-    "accent_text": "#7ab2ff",
-    "tab_text": "#9a9a9a",
-    "tab_active_background": "#191919",
-    "tab_active_border": "#323232",
-    "tab_background": "#0a0a0a",
-    "tab_border": "#181818",
-    "composer_background": "#0f0f0f",
-    "composer_border": "#282828",
-    "link": "#7ab2ff",
-    "code_background": "#141414",
-    "code_text": "#d4d4d4",
+    "text_faint": "#8f8f8f",
+    "accent": "#346bf1",
+    "on_accent": "#ffffff",
+    "line": "#ffffff",
+    "line_strong": "#ffffff",
+    "border": "#ffffff14",
+    "border_strong": "#ffffff1c",
+    "accent_soft": "#346bf124",
+    "accent_text": "#51a2ff",
+    "tab_text": "#a1a1a1",
+    "tab_active_background": "#141414",
+    "tab_active_border": "#ffffff1c",
+    "tab_background": "#000000",
+    "tab_border": "#ffffff14",
+    "composer_background": "#0e0e0e",
+    "composer_border": "#ffffff0d",
+    "input_background": "#ffffff09",
+    "link": "#51a2ff",
+    "code_background": "#0a0a0a",
+    "code_text": "#f5f5f5",
     "success": {
-      "color": "#4ade80",
-      "background": "#22c55e21"
+      "color": "#00d492",
+      "background": "#00d49229"
     },
     "warning": {
-      "color": "#fbbf24",
-      "background": "#f59e0b21"
+      "color": "#ffb900",
+      "background": "#ffb90029"
     },
     "danger": {
-      "color": "#f87171",
-      "background": "#ef444424"
+      "color": "#ff6467",
+      "background": "#ff646729"
     },
     "info": {
-      "color": "#7ab2ff",
-      "background": "#4f8ff721"
+      "color": "#51a2ff",
+      "background": "#51a2ff29"
     },
     "syntax": {
       "keyword": "#e5e5e5",
       "function": "#93c5fd",
       "type": "#fcd34d",
       "string": "#86efac",
-      "comment": "#858585"
+      "comment": "#8f8f8f"
     }
   },
   "fonts": {
@@ -63,8 +65,9 @@
     "mono": "JetBrains Mono"
   },
   "radii": {
-    "panel": 16,
-    "control": 12
+    "panel": 14,
+    "control": 8,
+    "pill": true
   },
   "settings": {
     "panels": "attached",
@@ -73,6 +76,9 @@
     "tool_look": "terminal",
     "column": 100,
     "composer_button": "circle",
-    "composer_pills": "ghost"
+    "composer_pills": "ghost",
+    "surface_material": "opaque",
+    "transparency": 0,
+    "text_contrast": 100
   }
 }

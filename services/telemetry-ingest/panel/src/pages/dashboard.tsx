@@ -1,5 +1,5 @@
 import { LogOut, Search, UserPlus, X, Copy, Check } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { BlockSkeleton, DataVersion, ErrorBox, QueryScope } from "@/components/kit";
 import { Logo } from "@/components/logo";
 import { Button } from "@/components/ui/button";
@@ -9,8 +9,8 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api, isUnauthorized, useConnect, useLive, useSummary } from "@/lib/api";
 import { connectView } from "@/lib/connect";
 import { derive } from "@/lib/derive";
-import { compact, fmt } from "@/lib/format";
-import { SECTIONS } from "@/lib/sections";
+import { compact, fmt, quantity } from "@/lib/format";
+import { SECTIONS, TABS, section, tabOfHash, type TabId } from "@/lib/sections";
 import { cn } from "@/lib/utils";
 import { Overview } from "@/sections/overview";
 import { Log, Problems } from "@/sections/problems";
@@ -22,6 +22,10 @@ import { Connect } from "@/sections/connect";
 
 const PERIODS = [7, 30, 90];
 const initialDays = () => { const n = Number(new URLSearchParams(location.search).get("days")); return PERIODS.includes(n) ? n : 30; };
+const initialTab = (): TabId => {
+  const asked = new URLSearchParams(location.search).get("tab");
+  return tabOfHash(location.hash) ?? TABS.find(t => t.id === asked)?.id ?? "overview";
+};
 
 function useNow(ms: number) {
   const [now, setNow] = useState(Date.now());
@@ -159,11 +163,45 @@ export function Dashboard({ email }: { email: string }) {
   // A janela de 24 h anda a cada releitura, mesmo quando os dados vêm iguais.
   const connectFails = useMemo(() => (connect ? connectView(connect, Date.now()).fails24h : 0), [connect, connectQuery.dataUpdatedAt, connectQuery.errorUpdatedAt]);
   const needle = q.trim().toLowerCase();
-  const [current, setCurrent] = useState("overview");
+  const [tab, setTab] = useState<TabId>(initialTab);
+  const pending = useRef<string | null>(location.hash ? location.hash.slice(1) : null);
   const [found, setFound] = useState<{ hits: number; sections: Set<string> }>({ hits: 0, sections: new Set(SECTIONS.map(s => s.id)) });
   const main = useRef<HTMLElement>(null);
 
-  useEffect(() => { history.replaceState(null, "", "?days=" + days + location.hash); }, [days]);
+  useEffect(() => { history.replaceState(null, "", "?days=" + days + "&tab=" + tab + location.hash); }, [days, tab]);
+  const pick = (t: TabId) => {
+    history.replaceState(null, "", "?days=" + days + "&tab=" + t);
+    setQ("");
+    setTab(t);
+    window.scrollTo({ top: 0 });
+  };
+
+  // Link para uma seção de outra aba (o cartão de Falhas, um endereço antigo): troca a aba e rola até ela.
+  useEffect(() => {
+    // Voltar do navegador tira o hash: a aba vem do endereço.
+    const go = () => {
+      const asked = new URLSearchParams(location.search).get("tab");
+      const t = tabOfHash(location.hash) ?? TABS.find(x => x.id === asked)?.id;
+      if (!t) return;
+      const id = location.hash.slice(1);
+      // Seção já na tela (mesma aba): rola agora; senão, depois que a aba dela desenhar.
+      const here = id ? document.getElementById(id) : null;
+      pending.current = here ? null : id || null;
+      if (here) requestAnimationFrame(() => here.scrollIntoView());
+      setTab(t);
+    };
+    window.addEventListener("hashchange", go);
+    window.addEventListener("popstate", go);
+    return () => { window.removeEventListener("hashchange", go); window.removeEventListener("popstate", go); };
+  }, []);
+
+  // A seção pedida (link de outra aba ou endereço aberto direto) só existe depois que a aba dela desenha com dados.
+  useEffect(() => {
+    if (!d || !pending.current) return;
+    const id = pending.current;
+    pending.current = null;
+    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView());
+  }, [d, tab]);
 
   // Depois de desenhar: quais seções têm resultado e quantos achados a busca deu.
   useLayoutEffect(() => {
@@ -175,35 +213,36 @@ export function Dashboard({ email }: { email: string }) {
     setFound(f => (f.hits === hits && [...sections].join() === [...f.sections].join() ? f : { hits, sections }));
   });
 
-  // A seção na tela acende na navegação.
-  useEffect(() => {
-    const root = main.current;
-    if (!root) return;
-    const seen = new Map<string, boolean>();
-    const io = new IntersectionObserver(entries => {
-      for (const e of entries) seen.set((e.target as HTMLElement).dataset.section!, e.isIntersecting);
-      const first = SECTIONS.find(s => seen.get(s.id));
-      if (first) setCurrent(first.id);
-    }, { rootMargin: "-120px 0px -60% 0px" });
-    root.querySelectorAll("[data-section]").forEach(s => io.observe(s));
-    return () => io.disconnect();
-  }, [d, needle]);
-
   // Na faixa do celular, o item aceso nunca fica escondido de lado.
   useEffect(() => {
-    const chip = document.querySelector<HTMLElement>('[data-chip="' + current + '"]');
+    const chip = document.querySelector<HTMLElement>('[data-chip="' + tab + '"]');
     const strip = chip?.parentElement;
     if (!chip || !strip) return;
     const c = chip.getBoundingClientRect(), b = strip.getBoundingClientRect();
     if (c.left < b.left + 8 || c.right > b.right - 8) strip.scrollTo({ left: strip.scrollLeft + c.left - b.left - (b.width - c.width) / 2, behavior: "smooth" });
-  }, [current]);
+  }, [tab]);
 
-  const counts: Record<string, number | undefined> = d && data ? { problems: d.failTotal, log: data.logs.length, agents: d.messages,
-    trail: data.trail_days_total, speed: d.speed.length, machines: data.active.machines_30d, settings: d.settingCount, raw: data.counters.length } : {};
-  counts.connect = connectFails;
-  const hot: Record<string, boolean> = d && data ? { problems: d.hasErrors, log: data.logs.some(l => l.level === "error") } : {};
-  hot.connect = connectFails > 0;
-  const nav = SECTIONS.filter(s => found.sections.has(s.id) && (s.id !== "speed" || (d?.speed.length ?? 0) > 0));
+  const counts: Partial<Record<TabId, number>> = d && data ? { problems: d.failCount, usage: d.messages, speed: d.speed.length, machines: data.active.machines_30d } : {};
+  const hot: Partial<Record<TabId, boolean>> = d && data ? { problems: d.hasErrors || data.logs.some(l => l.level === "error") } : {};
+  const nav = TABS.filter(t => t.id !== "speed" || (d?.speed.length ?? 0) > 0);
+  // Aba escondida (Velocidade sem medida no período) cai na Visão geral, em vez de ficar escolhida sem item aceso.
+  const shown: TabId = d && !nav.some(t => t.id === tab) ? "overview" : tab;
+  // A aba fica sendo a mostrada: o endereço não guarda Velocidade escondida, e ela não volta sozinha num pacote ao vivo.
+  useEffect(() => { if (shown !== tab) setTab(shown); }, [shown, tab]);
+  // Setas, Home e End andam entre as abas, como num grupo de abas do sistema.
+  const arrows = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const vertical = e.currentTarget.getAttribute("aria-orientation") === "vertical";
+    const [prev, nextKey] = vertical ? ["ArrowUp", "ArrowDown"] : ["ArrowLeft", "ArrowRight"];
+    if (![prev, nextKey, "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    const i = nav.findIndex(t => t.id === shown), n = nav.length;
+    const next = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (i + (e.key === nextKey ? 1 : -1) + n) % n;
+    const list = e.currentTarget;
+    pick(nav[next].id);
+    requestAnimationFrame(() => list.querySelector<HTMLElement>('[data-tab="' + nav[next].id + '"]')?.focus());
+  };
+  // Buscando, a busca percorre todas as abas; fora dela, só a aba escolhida aparece.
+  const on = (id: string) => !!needle || section(id).tab === shown;
   const fresh = <Fresh live={live} updatedAt={query.dataUpdatedAt} failed={query.isError && !!data} fetching={query.isFetching} onRefresh={() => query.refetch()} />;
   const sub = data ? fmt.format(data.active.machines_30d) + (data.active.machines_30d === 1 ? " máquina · " : " máquinas · ") + fmt.format(data.active.owners_30d)
     + (data.active.owners_30d === 1 ? " pessoa" : " pessoas") + " · dados anônimos" : "dados anônimos, envio a cada hora";
@@ -215,15 +254,16 @@ export function Dashboard({ email }: { email: string }) {
           <Logo size={30} />
           <div className="min-w-0"><div className="text-[14px] font-semibold leading-tight">Telemetria</div><div className="truncate text-[11.5px] text-muted-foreground">do Hangar</div></div>
         </div>
-        <nav aria-label="Seções" className="flex-1 space-y-px overflow-y-auto px-2 pb-4">
-          {nav.map(s => (
-            <a key={s.id} href={"#s-" + s.id} aria-current={current === s.id ? "true" : undefined}
-              className={cn("flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-[13px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground",
-                current === s.id && "bg-accent text-foreground")}>
-              <s.icon className="size-4 shrink-0" style={{ color: s.hue }} strokeWidth={1.75} />
-              <span className="flex-1 truncate">{s.name}</span>
-              {counts[s.id] ? <span className={cn("rounded-md px-1.5 text-[11px] tabular", hot[s.id] ? "bg-destructive/15 text-destructive" : "text-faint")}>{compact.format(counts[s.id]!)}</span> : null}
-            </a>
+        <nav aria-label="Seções" role="tablist" aria-orientation="vertical" onKeyDown={arrows} className="flex-1 space-y-px overflow-y-auto px-2 pb-4">
+          {nav.map(t => (
+            <button key={t.id} type="button" role="tab" id={"aba-" + t.id} data-tab={t.id} aria-selected={shown === t.id} aria-controls="painel" tabIndex={shown === t.id ? 0 : -1} onClick={() => pick(t.id)}
+              className={cn("flex h-9 w-full items-center gap-2.5 rounded-lg px-2.5 text-left text-[13px] text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground",
+                shown === t.id && "bg-accent text-foreground")}>
+              <t.icon className="size-4 shrink-0" style={{ color: t.hue }} strokeWidth={1.75} />
+              <span className="flex-1 truncate">{t.name}</span>
+              {counts[t.id] ? <span className={cn("rounded-md px-1.5 text-[11px] tabular", hot[t.id] ? "bg-destructive/15 text-destructive" : "text-faint")}>{compact.format(counts[t.id]!)}</span> : null}
+              {t.id === "machines" && connectFails ? <span role="img" aria-label={quantity(connectFails, "falha de entrada", "falhas de entrada") + " no Connect nas últimas 24 h"} className="size-1.5 shrink-0 rounded-full bg-destructive" /> : null}
+            </button>
           ))}
         </nav>
         <div className="flex items-center gap-2 border-t px-3 py-3">
@@ -246,14 +286,15 @@ export function Dashboard({ email }: { email: string }) {
         {/* Faixa do entalhe: fixa e opaca, para nada passar por baixo do relógio do app instalado. */}
         <div aria-hidden="true" className="fixed inset-x-0 top-0 z-30 h-[var(--st)] bg-background lg:hidden" />
         <div className="sticky top-[var(--st)] z-20 border-y bg-background/92 backdrop-blur-md lg:hidden">
-          <nav aria-label="Seções" className="flex gap-1.5 overflow-x-auto overscroll-x-contain px-4 py-2 [scrollbar-width:none]">
-            {nav.map(s => (
-              <a key={s.id} data-chip={s.id} href={"#s-" + s.id} aria-current={current === s.id ? "true" : undefined}
+          <nav aria-label="Seções" role="tablist" onKeyDown={arrows} className="flex gap-1.5 overflow-x-auto overscroll-x-contain px-4 py-2 [scrollbar-width:none]">
+            {nav.map(t => (
+              <button key={t.id} type="button" role="tab" data-chip={t.id} data-tab={t.id} aria-selected={shown === t.id} aria-controls="painel" tabIndex={shown === t.id ? 0 : -1} onClick={() => pick(t.id)}
                 className={cn("inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[13px] text-muted-foreground",
-                  current === s.id && "border-transparent bg-accent text-foreground")}>
-                <s.icon className="size-3.5" style={{ color: s.hue }} strokeWidth={1.9} />{s.name}
-                {counts[s.id] ? <em className={cn("not-italic text-[11px] tabular", hot[s.id] ? "text-destructive" : "text-faint")}>{compact.format(counts[s.id]!)}</em> : null}
-              </a>
+                  shown === t.id && "border-transparent bg-accent text-foreground")}>
+                <t.icon className="size-3.5" style={{ color: t.hue }} strokeWidth={1.9} />{t.name}
+                {counts[t.id] ? <em className={cn("not-italic text-[11px] tabular", hot[t.id] ? "text-destructive" : "text-faint")}>{compact.format(counts[t.id]!)}</em> : null}
+                {t.id === "machines" && connectFails ? <span role="img" aria-label={quantity(connectFails, "falha de entrada", "falhas de entrada") + " no Connect nas últimas 24 h"} className="size-1.5 shrink-0 rounded-full bg-destructive" /> : null}
+              </button>
             ))}
           </nav>
         </div>
@@ -265,7 +306,7 @@ export function Dashboard({ email }: { email: string }) {
           {fresh}
         </div>
 
-        <main ref={main} data-searching={needle ? "" : undefined} aria-busy={query.isFetching}
+        <main ref={main} id="painel" role="tabpanel" aria-labelledby={"aba-" + shown} data-searching={needle ? "" : undefined} aria-busy={query.isFetching}
           className={cn("mx-auto max-w-[1360px] space-y-12 px-4 pt-5 pb-[calc(var(--sb)+48px)] transition-opacity sm:px-6 lg:pt-6 xl:px-8",
             query.isPlaceholderData && "opacity-60")}>
           {needle ? (
@@ -285,27 +326,30 @@ export function Dashboard({ email }: { email: string }) {
             )
           ) : (
             <DataVersion value={query.dataUpdatedAt}><QueryScope value={needle}>
-              {!needle ? <Overview data={data} d={d!} /> : null}
+              {/* Sem pacote no período, toda aba mostra o aviso da Visão geral em vez de ficar em branco. */}
+              {!needle && (shown === "overview" || !data.period.batches) ? <Overview data={data} d={d!} /> : null}
               {data.period.batches ? (
                 <>
-                  <Problems data={data} d={d!} />
-                  <Log data={data} />
-                  <Agents d={d!} />
-                  <Top d={d!} />
-                  <Effort d={d!} />
-                  <Places d={d!} />
-                  <Speed data={data} d={d!} />
-                  <Trail data={data} />
-                  <Machines data={data} d={d!} />
-                  <Settings d={d!} />
-                  <Raw data={data} />
+                  {on("problems") ? <Problems data={data} d={d!} /> : null}
+                  {on("log") ? <Log data={data} /> : null}
+                  {on("agents") ? <Agents d={d!} /> : null}
+                  {on("effort") ? <Effort d={d!} /> : null}
+                  {on("top") ? <Top d={d!} /> : null}
+                  {on("places") ? <Places d={d!} /> : null}
+                  {on("speed") ? <Speed data={data} d={d!} /> : null}
+                  {on("trail") ? <Trail data={data} /> : null}
+                  {on("machines") ? <Machines data={data} d={d!} /> : null}
+                  {on("settings") ? <Settings d={d!} /> : null}
+                  {on("raw") ? <Raw data={data} /> : null}
                 </>
               ) : null}
             </QueryScope></DataVersion>
           )}
-          <DataVersion value={connectQuery.dataUpdatedAt}><QueryScope value={needle}>
-            <Connect />
-          </QueryScope></DataVersion>
+          {on("connect") ? (
+            <DataVersion value={connectQuery.dataUpdatedAt}><QueryScope value={needle}>
+              <Connect />
+            </QueryScope></DataVersion>
+          ) : null}
         </main>
       </div>
     </div>

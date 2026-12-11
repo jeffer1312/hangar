@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AccessibilityInfo, ActivityIndicator, AppState, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import Animated, {
   Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withSpring, withTiming,
@@ -32,6 +32,7 @@ import { useHomeDictation } from './useHomeDictation';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourHidden, useTourAnchor } from '../tour/TourAnchor';
 import { reportTourAction } from '../tour/anchors';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const RISE_SPRING = { damping: 18, stiffness: 210, mass: 1 };
@@ -117,6 +118,7 @@ export function NewConversation({
   commandSource = null, forward = null,
 }: Props) {
   const collapsed = home?.mode === 'sessions';
+  const parentPaused = useContext(WorkingMarkPaused);
   const launcherAnchor = useTourAnchor(home && collapsed ? 'home-new' : null);
   const input = useRef<TextInput>(null);
   const focusedRequest = useRef(0);
@@ -376,7 +378,9 @@ export function NewConversation({
       <View style={styles.middle}>
       {home ? <Animated.View style={[styles.homeList, listStyle]} pointerEvents={collapsed ? 'auto' : 'none'}
         accessibilityElementsHidden={!collapsed} importantForAccessibility={collapsed ? 'auto' : 'no-hide-descendants'}>
-        <TourHidden.Provider value={!collapsed}>{home.sessions}</TourHidden.Provider>
+        <WorkingMarkPaused.Provider value={parentPaused || !collapsed}>
+          <TourHidden.Provider value={!collapsed}>{home.sessions}</TourHidden.Provider>
+        </WorkingMarkPaused.Provider>
       </Animated.View> : null}
       <Animated.View style={[styles.states, home && conversationStyle]} pointerEvents={collapsed ? 'none' : 'auto'}
         accessibilityElementsHidden={collapsed} importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'}>

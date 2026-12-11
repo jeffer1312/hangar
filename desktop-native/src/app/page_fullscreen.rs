@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Editor, EditorState};
 
 use super::page_card::{Miss, PageRef, miss, shot_width};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use super::page_card::{ErrorTally, GESTURE, HostMsg, Running, dialog_box, forward_key, parse_host};
+use super::page_card::{ErrorTally, GESTURE, HostMsg, Running, dialog_box, forward_key, fullscreen_background, parse_host};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::browser::{Engine, Pointer};
 
@@ -205,8 +205,8 @@ impl PageFullscreen {
             // Sem limite: o motor manda com `try_send` e quadro perdido não volta.
             let (events, received) = async_channel::unbounded();
             let (url, html, seq, width) = (self.source.start.clone(), self.source.html.clone(), self.seq, self.size.stage_w);
-            // Tema próprio nasce no branco do navegador, como a página foi desenhada.
-            let background = self.source.page.own_theme.then_some((255, 255, 255));
+            // Tema próprio nasce no branco; seguindo o app, usa o fundo sólido do palco em tela cheia.
+            let background = fullscreen_background(self.source.page.own_theme);
             self._load = cx.spawn(async move |this, cx| {
                 let engine = match url {
                     Some(url) => starter.start_url(url, events).await,
@@ -235,7 +235,11 @@ impl PageFullscreen {
             }
         });
         let tally = ErrorTally { engine: engine.clone(), api: self.host.api.clone(), runtime: self.host.runtime.clone() };
-        self.running = Some(Running { engine, _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: Some(tally) });
+        let mut running = Running { engine, _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: Some(tally) };
+        if !self.source.page.own_theme && self.source.page.url.is_none() {
+            running.push_theme(fullscreen_background(false));
+        }
+        self.running = Some(running);
         self.body = Body::Ready;
         cx.notify();
     }
@@ -390,8 +394,8 @@ impl Render for PageFullscreen {
             self.fetch_shot(cx);
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if let Some(running) = self.running.as_mut().filter(|r| r.framed && !self.source.page.own_theme && self.source.page.url.is_none()) {
-            running.push_theme();
+        if let Some(running) = self.running.as_mut().filter(|_| !self.source.page.own_theme && self.source.page.url.is_none()) {
+            running.push_theme(fullscreen_background(false));
         }
         let zoom = self.zoom;
         let has_source = self.source.page.url.is_none();
@@ -502,7 +506,7 @@ impl Render for PageFullscreen {
             self.source_view = Some(view);
         }
         let stage = div().id("page-full-stage").relative().w(px(size.stage_w)).h(px(size.stage_h)).overflow_hidden().rounded_md()
-            .bg(theme::inset());
+            .bg(theme::page_backdrop());
         if self.showing_source {
             let source = match (&self.source_text, &self.source_view) {
                 (Some(Err(())), _) => Self::note(tr_shared("page_source_error", &[]), Role::Alert, "page-full-source-error").into_any_element(),

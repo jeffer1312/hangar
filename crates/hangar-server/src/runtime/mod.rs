@@ -8,6 +8,7 @@ pub mod codex_sidecar;
 pub mod claude_sidecar;
 pub mod native_message;
 pub mod codex_launch;
+pub mod codex_pool;
 pub mod claude_launch;
 pub(crate) mod launch_cwd;
 pub mod codex_pane;

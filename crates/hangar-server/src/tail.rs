@@ -58,6 +58,11 @@ pub fn reset_frame() -> Bytes {
     sse_frame("reset", "{}", None)
 }
 
+/// Marca o fim do lote inicial (backfill + estado + fila + mods) para clientes que anunciam `settled=1`.
+pub fn caught_up_frame() -> Bytes {
+    sse_frame("caught_up", "{}", None)
+}
+
 /// Keep-alive em comentário, que o EventSource ignora.
 pub fn comment_frame() -> Bytes {
     Bytes::from(format!(": ping - {}\r\n\r\n", chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.6f+00:00")))
@@ -239,10 +244,17 @@ fn resume_offset(raw: &str, key: &str, size: u64) -> Option<u64> {
 }
 
 /// Cauda de UM aparelho, de onde ele pediu até `cut`, com parser próprio (cada leitor tem o seu).
-/// `resume` só vale com o stem desta sessão e dentro do arquivo; senão, as últimas 200 linhas.
+/// `resume` só vale com o stem desta sessão e dentro do arquivo; senão, as últimas `backfill_lines` linhas.
 /// Devolve também a posição do cursor que valeu (`None` = cauda).
-fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str>, cut: u64, transfer:Option<&LiveContext>)
-    -> std::io::Result<(Vec<Bytes>, LineParser, u64, Option<u64>)> {
+fn read_backfill(
+    path: &Path,
+    key: &str,
+    provider: Provider,
+    resume: Option<&str>,
+    cut: u64,
+    backfill_lines: usize,
+    transfer: Option<&LiveContext>,
+) -> std::io::Result<(Vec<Bytes>, LineParser, u64, Option<u64>)> {
     let measured = std::fs::metadata(path).map(|m| m.len()).ok();
     let size = measured.unwrap_or(0);
     let resumed = resume.and_then(|raw| resume_offset(raw, key, size));
@@ -250,7 +262,11 @@ fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str
     let shrunk = measured.is_some() && resumed.is_none() && resume.and_then(|raw| raw.rsplit_once(':'))
         .is_some_and(|(stem, off)| stem == key && off.trim().parse::<u64>().is_ok_and(|off| off > size));
     let restart = || if shrunk { vec![reset_frame()] } else { Vec::new() };
-    let start = resumed.map_or_else(|| tail_offset(path, BACKFILL_LINES), Ok)?;
+    let start = match resumed {
+        Some(off) => off,
+        None if backfill_lines == 0 => cut,
+        None => tail_offset(path, backfill_lines)?,
+    };
     let mut parser = LineParser::new(provider).with_path(path).with_notices();
     if start >= cut {
         return Ok((restart(), parser, cut, resumed));
@@ -268,7 +284,7 @@ fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str
 }
 
 pub fn backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str>, cut: u64) -> Vec<Bytes> {
-    let read = read_backfill(path, key, provider, resume, cut, None).and_then(|(mut frames, mut parser, end, _)| {
+    let read = read_backfill(path, key, provider, resume, cut, BACKFILL_LINES, None).and_then(|(mut frames, mut parser, end, _)| {
         frames.extend(event_frames(parser.flush(), key, end)?);
         Ok(frames)
     });
@@ -285,15 +301,18 @@ pub async fn backfill_guarded<F: std::future::Future<Output = ()>>(
     path: PathBuf, key: String, provider: Provider, resume: Option<String>, cut: u64,
     wait: impl FnOnce(Duration) -> F,
 ) -> Vec<Bytes> {
-    backfill_guarded_with_transfer(path,key,provider,resume,cut,wait,None).await.frames
+    backfill_guarded_with_transfer(path, key, provider, resume, cut, BACKFILL_LINES, wait, None).await.frames
 }
 
-pub(crate) async fn backfill_guarded_with_transfer<F:std::future::Future<Output=()>>(
-    path:PathBuf,key:String,provider:Provider,resume:Option<String>,cut:u64,
-    wait:impl FnOnce(Duration)->F,transfer:Option<LiveContext>,
-)->Backfill {
+pub(crate) async fn backfill_guarded_with_transfer<F: std::future::Future<Output = ()>>(
+    path: PathBuf, key: String, provider: Provider, resume: Option<String>, cut: u64,
+    backfill_lines: usize,
+    wait: impl FnOnce(Duration) -> F, transfer: Option<LiveContext>,
+) -> Backfill {
     let (read_path, read_key, read_transfer) = (path.clone(), key.clone(), transfer.clone());
-    let read = tokio::task::spawn_blocking(move || read_backfill(&read_path, &read_key, provider, resume.as_deref(), cut,read_transfer.as_ref())).await;
+    let read = tokio::task::spawn_blocking(move || {
+        read_backfill(&read_path, &read_key, provider, resume.as_deref(), cut, backfill_lines, read_transfer.as_ref())
+    }).await;
     let (mut frames, mut parser, end, resumed) = match read {
         Ok(Ok(batch)) => batch,
         Ok(Err(error)) => {
@@ -815,7 +834,7 @@ mod tests {
         let mut file=std::fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file,"{imported}\n{first}").unwrap();
         let cut=complete_end(&path).unwrap();
-        let frames=backfill_guarded_with_transfer(path.clone(),"thread".into(),Provider::Codex,None,cut,tokio::time::sleep,Some(context.clone())).await.frames;
+        let frames = backfill_guarded_with_transfer(path.clone(), "thread".into(), Provider::Codex, None, cut, BACKFILL_LINES, tokio::time::sleep, Some(context.clone())).await.frames;
         let decode=|frames:Vec<Bytes>|frames.into_iter().map(|frame| {
             let text=std::str::from_utf8(&frame).unwrap();let data=text.lines().find_map(|line|line.strip_prefix("data: ")).unwrap();serde_json::from_str::<Value>(data).unwrap()
         }).collect::<Vec<_>>();
@@ -837,6 +856,22 @@ mod tests {
         let raw=std::fs::read(&path).unwrap();let mut changed=raw.clone();changed[0]=b' ';changed.extend_from_slice(format!("{output}\n").as_bytes());
         let replaced=owner.join("thread.jsonl.new");std::fs::write(&replaced,changed).unwrap();std::fs::rename(&replaced,&path).unwrap();
         assert!(!state.poll(&tx));assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn backfill_limit_caps_fresh_connect_and_zero_skips_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.jsonl");
+        let lines: String = (0..30).map(|i| {
+            format!(r#"{{"type":"user","uuid":"u{i}","timestamp":"2026-12-09T10:00:{i:02}Z","message":{{"role":"user","content":"msg {i}"}}}}"#).to_owned() + "\n"
+        }).collect();
+        std::fs::write(&path, lines).unwrap();
+        let cut = complete_end(&path).unwrap();
+        let capped = backfill_guarded_with_transfer(path.clone(), "chat".into(), Provider::Claude, None, cut, 5, tokio::time::sleep, None).await.frames;
+        assert_eq!(capped.len(), 5, "backfill limitado devolve apenas a cauda pedida");
+        let zero = backfill_guarded_with_transfer(path, "chat".into(), Provider::Claude, None, cut, 0, tokio::time::sleep, None).await.frames;
+        assert!(zero.is_empty(), "backfill=0 pula a releitura do arquivo");
+        assert_eq!(caught_up_frame(), Bytes::from_static(b"event: caught_up\r\ndata: {}\r\n\r\n"));
     }
 
     #[test]

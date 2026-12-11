@@ -131,10 +131,28 @@ pub async fn sweep_once(share: &ShareState) {
     sync_tunnel(share).await;
 }
 
-pub async fn sweep_loop(share: Arc<ShareState>, every: Duration) {
+/// Varredura completa no servidor: revoga convites mortos/renascidos, desvincula e poda pares
+/// externos cuja raiz já foi revogada (mantendo coerência com os sidecars de grupo) e sincroniza o
+/// túnel.
+pub async fn sweep_once_for_app(
+    app: &crate::routes::AppState,
+    share: &ShareState,
+    remote: Arc<dyn super::pair_routes::Remote>,
+) {
+    if let Err(e) = life::sweep(&share.store, &share.lives).await {
+        tracing::warn!(%e, "[share] varredura de convites falhou");
+    }
+    if let Err(e) = super::pair_routes::prune_revoked_pairs(app, share, remote).await {
+        tracing::warn!(%e, "[share] poda de pares externos revogados incompleta");
+    }
+    sync_tunnel(share).await;
+}
+
+pub async fn sweep_loop(app: Arc<crate::routes::AppState>, share: Arc<ShareState>, every: Duration) {
+    let remote: Arc<dyn super::pair_routes::Remote> = Arc::new(super::pair_routes::Direct);
     loop {
         // Uma rodada ruim não mata o laço.
-        if AssertUnwindSafe(sweep_once(&share)).catch_unwind().await.is_err() {
+        if AssertUnwindSafe(sweep_once_for_app(&app, &share, remote.clone())).catch_unwind().await.is_err() {
             tracing::error!("[share] varredura entrou em pânico");
         }
         tokio::time::sleep(every).await;

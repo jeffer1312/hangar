@@ -840,6 +840,7 @@ impl Hangar {
         self.relabel_settings(window, cx);
         self.rebuild_accounts();
         // O texto preparado das mensagens de aviso e o separador decimal das tabelas dependem do idioma.
+        self.session_cache.clear();
         self.chat.invalidate();
         self.sync_rows(cx);
         self.list_state.remeasure();
@@ -1287,7 +1288,7 @@ pub(super) struct ClientTelemetry {
     visible: VisibleTime,
     visible_since: Option<(Instant, DateTime<Utc>)>,
     /// A conversa aberta esperando aparecer: quando o clique veio e a máquina dela.
-    chat_open: Option<(Instant, Api)>,
+    chat_open: Option<(Instant, Api, bool)>,
     /// `app.pronto` ainda pode sair: só a primeira lista da execução decide.
     app_ready_pending: bool,
     settings_probe: u64,
@@ -1472,26 +1473,37 @@ fn app_ready_batch(took: Duration, route: Option<RouteKind>, servers: usize) -> 
     telemetry_batch(event)
 }
 
-/// Sem cache de conversa neste app (abrir começa de `Chat::default`), `cache` não sai. `history`: os eventos desenhados.
-fn chat_opened_batch(took: Duration, session: &SessionInfo, route: Option<RouteKind>, history: usize) -> Value {
+/// `cache`: `warm` quando a conversa já estava em memória neste app; `cold` quando veio do servidor. `history`: os eventos desenhados.
+fn chat_opened_batch(took: Duration, session: &SessionInfo, route: Option<RouteKind>, history: usize, warm: bool) -> Value {
     let mut event = serde_json::json!({"evento": "chat.opened", "ms": millis(took), "history": history,
+        "cache": if warm { "warm" } else { "cold" },
         "surface": if session.headless { "headless" } else { "terminal" }});
     if !session.provider.is_empty() { event["provider"] = Value::from(session.provider.as_str()); }
     if let Some(route) = route { event["route"] = Value::from(route_name(route)); }
     telemetry_batch(event)
 }
 
-/// Carga de 1 min por núcleo e memória livre em % desta máquina, lidas na hora da medida (o servidor põe nas faixas).
+/// Número de núcleos do sistema inteiro, lido uma única vez no processo: evita `refresh_cpu_list` a cada evento.
+fn system_cpu_count() -> usize {
+    static SYSTEM_CPUS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *SYSTEM_CPUS.get_or_init(|| {
+        use sysinfo::{CpuRefreshKind, System};
+        let mut system = System::new();
+        system.refresh_cpu_list(CpuRefreshKind::nothing());
+        system.cpus().len()
+    })
+}
+
+/// Carga de 1 min por núcleo e memória livre em % desta máquina, lidas fora da thread de UI (o servidor põe nas faixas).
 /// O Windows não tem carga média: vai só a memória.
 /// Os núcleos são os do sistema inteiro, como no servidor: a carga média também é do sistema inteiro.
 fn with_machine_state(mut body: Value) -> Value {
-    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
+    use sysinfo::{MemoryRefreshKind, System};
     let Some(event) = body["eventos"].get_mut(0) else { return body };
     let mut system = System::new();
     system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-    system.refresh_cpu_list(CpuRefreshKind::nothing());
     if system.total_memory() > 0 { event["mem_free"] = Value::from(system.available_memory().saturating_mul(100) / system.total_memory()); }
-    let cpus = system.cpus().len();
+    let cpus = system_cpu_count();
     if !cfg!(windows) && cpus > 0 { event["load"] = Value::from(System::load_average().one / cpus as f64); }
     body
 }
@@ -1508,21 +1520,35 @@ fn route_name(kind: RouteKind) -> &'static str {
 /// Inteiro: o servidor descarta `ms` fracionário.
 fn millis(took: Duration) -> u64 { u64::try_from(took.as_millis()).unwrap_or(u64::MAX) }
 
+async fn post_telemetry_batch(api: Api, body: Value, unsent: Arc<Unsent>, give_back: impl FnOnce(&Unsent)) {
+    crate::api::diary::wait_upload_slot().await;
+    let events = body["eventos"].as_array().map_or(0, Vec::len);
+    let why = match api.server_send(reqwest::Method::POST, &["diag"], Some(body), 10).await {
+        Ok(reply) => (!written_all(&reply, events)).then(|| ("lote não gravado".to_owned(), true)),
+        Err(failure) => Some((failure.status.map_or_else(|| "sem resposta".to_owned(), |status| status.to_string()), false)),
+    };
+    match why {
+        None => unsent.sent(),
+        Some((why, rejected)) => if let Some(next) = unsent.failed(rejected, give_back) {
+            crate::log_line(&format!("telemetria: evento do app não chegou ao servidor ({why}); {next}"));
+        },
+    }
+}
+
 /// Sem retorno na tela: a falha (servidor sem a rota, fora do ar, lote não gravado) devolve o valor por `give_back`
 /// e vai ao `native.log`.
 fn send_telemetry(runtime: &tokio::runtime::Runtime, api: Api, body: Value, unsent: Arc<Unsent>, give_back: impl FnOnce(&Unsent) + Send + 'static) {
-    let events = body["eventos"].as_array().map_or(0, Vec::len);
+    drop(runtime.spawn(post_telemetry_batch(api, body, unsent, give_back)));
+}
+
+/// Coleta RAM/carga fora da thread principal da GPUI (`spawn_blocking`) no instante da medida e só sobe após o hold.
+fn send_telemetry_with_machine_state(runtime: &tokio::runtime::Runtime, api: Api, body: Value, unsent: Arc<Unsent>, give_back: impl FnOnce(&Unsent) + Send + 'static) {
     drop(runtime.spawn(async move {
-        let why = match api.server_send(reqwest::Method::POST, &["diag"], Some(body), 10).await {
-            Ok(reply) => (!written_all(&reply, events)).then(|| ("lote não gravado".to_owned(), true)),
-            Err(failure) => Some((failure.status.map_or_else(|| "sem resposta".to_owned(), |status| status.to_string()), false)),
+        let body = match tokio::task::spawn_blocking(move || with_machine_state(body)).await {
+            Ok(enriched) => enriched,
+            Err(_) => return,
         };
-        match why {
-            None => unsent.sent(),
-            Some((why, rejected)) => if let Some(next) = unsent.failed(rejected, give_back) {
-                crate::log_line(&format!("telemetria: evento do app não chegou ao servidor ({why}); {next}"));
-            },
-        }
+        post_telemetry_batch(api, body, unsent, give_back).await;
     }));
 }
 
@@ -1560,7 +1586,10 @@ impl Hangar {
         let runtime = self.runtime.clone();
         let read = runtime.spawn({
             let api = api.clone();
-            async move { api.server_read(&["telemetry"], &[], 8).await }
+            async move {
+                if !consent_saved { crate::api::diary::wait_upload_slot().await; }
+                api.server_read(&["telemetry"], &[], 8).await
+            }
         });
         cx.spawn(async move |this, cx| {
             let consent = match read.await {
@@ -1574,7 +1603,10 @@ impl Hangar {
                     || settings_values(&appearance::get(), &this.tour.seen), crate::update::confirm::device_id)
             });
             let Ok(Some((mark, body))) = captured else { return };
-            let sent = runtime.spawn(async move { api.server_send(reqwest::Method::POST, &["telemetry"], Some(body), 10).await }).await;
+            let sent = runtime.spawn(async move {
+                if !consent_saved { crate::api::diary::wait_upload_slot().await; }
+                api.server_send(reqwest::Method::POST, &["telemetry"], Some(body), 10).await
+            }).await;
             let Ok(Ok(reply)) = sent else {
                 crate::log_line("telemetria: retrato não confirmado pelo servidor");
                 return;
@@ -1596,34 +1628,37 @@ impl Hangar {
 
     /// Do início do processo à primeira lista desenhada, à máquina ativa e nunca a convite.
     pub(super) fn first_list_arrived(&mut self, ok: bool, window: &mut Window) {
+        crate::api::diary::set_connecting(false);
         let counts = ok && !self.active_invite();
         if !self.client_telemetry.take_app_ready(counts) { return; }
         let Some(api) = self.api.clone() else { return };
         let (runtime, unsent) = (self.runtime.clone(), self.client_telemetry.unsent.clone());
         let (route, servers) = (route_kind(&api.identity()), self.servers.iter().filter(|s| !s.ephemeral).count());
         window.on_next_frame(move |_, _| {
-            let batch = with_machine_state(app_ready_batch(crate::STARTED.elapsed(), route, servers));
-            send_telemetry(&runtime, api, batch, unsent, |_| {});
+            let batch = app_ready_batch(crate::STARTED.elapsed(), route, servers);
+            send_telemetry_with_machine_state(&runtime, api, batch, unsent, |_| {});
         });
     }
 
     /// Começa a medir a abertura da conversa, na máquina dela; convite fica de fora.
-    pub(super) fn chat_open_started(&mut self, opens_chat: bool) {
+    pub(super) fn chat_open_started(&mut self, opens_chat: bool, warm: bool) {
         let invite = self.server_entry(&self.open_server()).is_some_and(|s| s.invite);
-        self.client_telemetry.chat_open = self.session_api().filter(|_| opens_chat && !invite).map(|api| (Instant::now(), api));
+        self.client_telemetry.chat_open = self.session_api().filter(|_| opens_chat && !invite).map(|api| (Instant::now(), api, warm));
     }
 
     /// Histórico na tela: o tempo sai no quadro seguinte, o primeiro com a conversa desenhada. Abertura que deu erro não conta.
     pub(super) fn chat_open_rendered(&mut self, window: &mut Window) {
         if self.loading { return; }
-        let Some((started, api)) = self.client_telemetry.chat_open.take() else { return };
+        crate::api::diary::set_chat_loading(false);
+        let Some((started, api, warm)) = self.client_telemetry.chat_open.take() else { return };
         if self.error.is_some() { return; }
         let Some(session) = self.selected.clone() else { return };
         let (route, history) = (route_kind(&api.identity()), self.chat.events.len());
         let (runtime, unsent) = (self.runtime.clone(), self.client_telemetry.unsent.clone());
         window.on_next_frame(move |_, _| {
             // A medida vale para aquela abertura: perdida, não volta.
-            send_telemetry(&runtime, api, with_machine_state(chat_opened_batch(started.elapsed(), &session, route, history)), unsent, |_| {});
+            let batch = chat_opened_batch(started.elapsed(), &session, route, history, warm);
+            send_telemetry_with_machine_state(&runtime, api, batch, unsent, |_| {});
         });
     }
 }
@@ -1711,15 +1746,16 @@ mod telemetry_tests {
     }
 
     #[test]
-    fn telemetry_chat_opened_carries_the_session_route_and_history_but_no_cache() {
+    fn telemetry_chat_opened_carries_the_session_route_history_and_cache() {
         let session = crate::api::dto::SessionInfo { name: "nome-privado".into(), provider: "codex".into(), headless: true, ..Default::default() };
-        let mut batch = chat_opened_batch(Duration::from_millis(850), &session, Some(RouteKind::Tailscale), 42);
+        let mut batch = chat_opened_batch(Duration::from_millis(850), &session, Some(RouteKind::Tailscale), 42, false);
         assert!(batch["eventos"][0].as_object_mut().unwrap().remove("ts").is_some());
         assert_eq!(batch, serde_json::json!({"eventos": [stamped(serde_json::json!({"evento": "chat.opened", "ms": 850, "provider": "codex", "surface": "headless",
-            "route": "principal", "history": 42}))]}));
+            "route": "principal", "history": 42, "cache": "cold"}))]}));
         let terminal = crate::api::dto::SessionInfo { name: "x".into(), ..Default::default() };
-        let event = &chat_opened_batch(Duration::ZERO, &terminal, Some(RouteKind::Connect), 0)["eventos"][0];
-        assert_eq!((event["surface"].as_str(), event["route"].as_str(), event.get("provider")), (Some("terminal"), Some("connect"), None));
+        let event = &chat_opened_batch(Duration::ZERO, &terminal, Some(RouteKind::Connect), 0, true)["eventos"][0];
+        assert_eq!((event["surface"].as_str(), event["route"].as_str(), event["cache"].as_str(), event.get("provider")),
+            (Some("terminal"), Some("connect"), Some("warm"), None));
     }
 
     #[test]

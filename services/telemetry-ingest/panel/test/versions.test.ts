@@ -1,7 +1,7 @@
 // Roda com `npm test`: a conta de quantas versões cada máquina está atrás.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { compareVersions, standing, standingText, versionView } from "../src/lib/versions.ts";
+import { compareVersions, standing, standingText, versionSpan, versionView } from "../src/lib/versions.ts";
 import type { MachineLast, Published } from "../src/lib/types.ts";
 
 const rel = (version: string, os = "linux") => ({ version, os, at: "2026-11-28T19:16:19Z" });
@@ -13,6 +13,12 @@ const published: Published = { error: null, channels: {
 } };
 const m = (version: string, os = "linux", channel = "latest", label = "m", install: string | null = "package"): MachineLast =>
   ({ label, os, version, channel, install, last: "2026-11-28T15:00:00Z" });
+
+test("linha de log em muitas versões mostra a faixa, da mais velha à mais nova", () => {
+  assert.equal(versionSpan(["0.1.0.10", "0.1.0.9", "0.1.0.12706", "0.1.0"]), "4 versões, de 0.1.0 a 0.1.0.12706");
+  assert.equal(versionSpan(["0.1.0.9", "0.1.0.10", "0.1.0.11"]), "0.1.0.9, 0.1.0.10, 0.1.0.11", "até três aparecem todas");
+  assert.equal(versionSpan([]), "");
+});
 
 test("versão compara por número, não por texto", () => {
   assert.equal(compareVersions("0.1.0.9", "0.1.0.10"), -1);

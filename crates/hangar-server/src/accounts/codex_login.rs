@@ -153,6 +153,9 @@ impl AccountService {
             return Err(AccountError::io());
         }
         validate_storage(&current)?;
+        if let Some(runtime) = runtime.as_deref() {
+            runtime.drain_codex_pool(&current.home).await;
+        }
         let facts = self.usage(runtime.as_deref(), &key).await;
         facts.ensure_unused().map_err(|code| {
             AccountError::codex(
@@ -365,6 +368,9 @@ impl AccountService {
         let current = self.resolve(Provider::Codex, &account.id)?;
         if AccountKey::new(Provider::Codex, &current.home).ok().as_ref() != Some(&key) {
             return Err(AccountError::io());
+        }
+        if let Some(runtime) = runtime.as_deref() {
+            runtime.drain_codex_pool(&current.home).await;
         }
         self.usage(runtime.as_deref(), &key)
             .await

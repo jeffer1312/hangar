@@ -450,21 +450,33 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             Err(error) => tracing::warn!(code="startup_config_failed", %error, "preparação inicial sem configuração"),
         }
         step_done(StartupStep::UpdateSteps);
-        // Antes de liberar as rotas: o `settings.json` não pode ter dois escritores no começo da vida.
-        // O servidor de ensaio não grava hooks da máquina, como na varredura dos canos.
-        if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
-            && let Err(error) = tokio::task::spawn_blocking(move || hangar_server::harness_setup::sync_startup(&startup_accounts)).await {
-            tracing::warn!(code = "harness_startup_failed", error = &error as &dyn std::error::Error, "tarefa dos hooks e skills da subida falhou");
+        let allow_harness = std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1");
+        if allow_harness {
+            // A sonda de versão do Antigravity (`agy --version`) roda em segundo plano sem travar `startup::guard`.
+            let agy_env = startup_accounts.env.clone();
+            tokio::task::spawn_blocking(move || hangar_server::harness_setup::sync_agy_statusline(&agy_env));
         }
-        step_done(StartupStep::Harness);
-        startup_prewarm.clean_receipts().await;
-        hangar_server::startup::prepare_sessions(startup_environment).await;
-        step_done(StartupStep::PrepareSessions);
+        // Hooks/skills e preparação de sessões tocam arquivos disjuntos e rodam juntos antes de liberar as rotas.
+        let harness_step = async {
+            // Antes de liberar as rotas: o `settings.json` não pode ter dois escritores no começo da vida.
+            // O servidor de ensaio não grava hooks da máquina, como na varredura dos canos.
+            if allow_harness
+                && let Err(error) = tokio::task::spawn_blocking(move || hangar_server::harness_setup::sync_startup(&startup_accounts)).await
+            {
+                tracing::warn!(code = "harness_startup_failed", error = &error as &dyn std::error::Error, "tarefa dos hooks e skills da subida falhou");
+            }
+            step_done(StartupStep::Harness);
+        };
+        let sessions_step = async {
+            hangar_server::startup::prepare_sessions_with(startup_environment, Some(&startup_prewarm)).await;
+            step_done(StartupStep::PrepareSessions);
+        };
+        tokio::join!(harness_step, sessions_step);
         startup.finish();
     });
     let prewarm = state.prewarm.clone();
     let connect = state.connect_supervisor.clone();
-    // Fora do caminho da subida: baixar `frpc` e Caddy não segura a porta.
+    // Fora do caminho da subida: baixar o Caddy não segura a porta.
     let resuming = connect.clone();
     tokio::spawn(async move { resuming.resume().await });
     // A porta do convidado não entra no bind fatal acima: o filho anterior pode ainda segurá-la.

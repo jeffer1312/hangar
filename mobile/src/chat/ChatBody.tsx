@@ -37,7 +37,8 @@ import { SessionProblem, showsSessionProblem } from './SessionProblem';
 import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
-import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
+import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
+import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, isEmptyBand } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
 import type { LivePage, Provider, SessionInfo, VisualPair } from '@hangar/core';
@@ -45,6 +46,7 @@ import { useVisual } from '../features/visual/store';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 import { haptic } from '../ui/haptics';
+import { useMods } from '../stores/mods';
 
 // Tela de chat de uma sessão: histórico janelado + SSE ao vivo (store chat.ts).
 // A conversa para antes da curva de baixo da caixa: senão o texto vaza pelos cantos arredondados.
@@ -121,7 +123,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Sem mods, a conversa passa sob o vidro; com eles, a lista precisa parar antes da faixa.
   const [dockH, setDockH] = useState(0);
   const [modsH, setModsH] = useState(0);
-  const overlayH = modsH > 0 ? 0 : dockH;
+  // Pelo conteúdo, não só pela medida: espremidos pela caixa de mensagem, os mods podem medir 0 e a lista pularia.
+  const modsVisible = useMods(s => s.visible);
+  const modsShown = chat.use(s => modsVisible && !!s.pluginUi && (s.pluginUi.panes.length > 0 || !isEmptyBand(s.pluginUi.above)));
   const existe = useServers((s) => s.servers.some((x) => x.id === serverId));
   const ready = useServers((s) => s.ready);
   const retido = useRef(false); // só quem reteve solta; zera nos dois caminhos
@@ -173,6 +177,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const loading = chat.use((s) => s.loading);
   const error = chat.use((s) => s.error);
   const olderFailed = chat.use((s) => s.olderFailed);
+  const olderLoading = chat.use((s) => s.olderLoading);
   const sseRecusado = chat.use((s) => s.sseRecusado);
   const pending = chat.use((s) => s.pending);
   // O mesmo painel que o Composer desenha: as mensagens dele saem da conversa enquanto esperam.
@@ -310,7 +315,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     [provider, transcriptActivity, agentSubagents.subs, stateEvent?.codex_subagents]);
   const agentIds = useMemo(() => agentIdentities(events), [events, eventsRevision]);
   const agentesRodando = useMemo(() => activity.agents.filter(agent => agent.running && (provider !== 'codex'
-    ? !(agentSubagents.loaded && subagentEnded(matchAgentSubagent(agentSubagents.subs, agent, agentIds)))
+    ? !(agentSubagents.loaded && subagentEnded(matchAgentSubagent(agentSubagents.subs, agent, agentIds), agent.waiting, hasAgentIdentity(agent, agentIds)))
     : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
       || (agentSubagents.loaded && matchAgentSubagent(agentSubagents.subs, agent)?.state === 'running'))),
   [activity, provider, agentSubagents.loaded, agentSubagents.subs, stateEvent?.codex_subagents, agentIds]);
@@ -404,6 +409,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Cada ação copia o servidor da rota no toque: removido vira aviso, nunca cai no ativo.
   const destino = () => useServers.getState().servers.find((s) => s.id === serverId);
   const handleSelectOption = async (n: number, interactionId: string | null | undefined, text?: string) => {
+    // A resposta escrita à mão vai para o agente; só o número da opção não leva conteúdo.
+    if (text && !hasAiConsent() && !(await ensureAiConsent())) return;
     if (!optionCurrent()) return;
     const target = destino();
     if (!target) return mostrarAviso(m.chat_servidor_removido());
@@ -458,6 +465,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const recarregavel = !soLeitura && (currentSession?.provider === 'claude' || (currentSession?.provider === 'codex' && semTerminal));
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
   const dead = stateEvent?.state === 'dead';
+  const modsCanMount = !servidorSumiu && !codexPreThread && !dead && fetchedSession !== null;
+  const overlayH = modsH > 0 || modsShown && modsCanMount ? 0 : dockH;
   useEffect(() => {
     if (servidorSumiu) return;
     return useLiveVoice.getState().registerChat({ serverId, name,
@@ -526,9 +535,18 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     }
     return null;
   }, [provider, headless, proposedPlan, replyPlan, stateEvent?.claude_permission_mode, stateEvent?.state]);
+  // O plano atual depois do aviso: outro cliente pode ter trocado o plano enquanto ele estava aberto.
+  const decidablePlanRef = useRef(decidablePlan);
+  decidablePlanRef.current = decidablePlan;
   const implementPlan = async (plan: string) => {
+    const chosen = decidablePlan;
+    // Antes de tirar do modo plano: recusar o aviso não pode deixar a sessão fora dele sem nada enviado.
+    if (!hasAiConsent()) await requireAiConsent();
     const live = chat.use.getState();
-    if (live.stateEvent?.state !== 'idle' || plan !== decidablePlan?.plan) throw new Error(m.chat_plan_indisponivel());
+    const current = decidablePlanRef.current;
+    if (live.stateEvent?.state !== 'idle' || !chosen || plan !== chosen.plan || !current || current.id !== chosen.id || current.plan !== plan) {
+      throw new Error(m.chat_plan_indisponivel());
+    }
     const target = destino();
     if (!target) throw new Error(m.chat_servidor_removido());
     if (provider === 'codex') {
@@ -709,6 +727,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               eventsRevision={eventsRevision}
               session={currentSession}
               olderFailed={olderFailed}
+              olderLoading={olderLoading}
               onLoadOlder={chat.loadOlder}
               pending={pending}
               optionsSlot={optionsSlot}
@@ -746,8 +765,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         {!servidorSumiu ? <SessionVaultRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionIntegrationRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionOutboxRequests serverId={serverId} name={name} /> : null}
-        <View testID="mods-dock" onLayout={(e) => setModsH(e.nativeEvent.layout.height)}>
-          {!servidorSumiu && !codexPreThread && !dead && fetchedSession !== null
+        <View testID="mods-dock" style={styles.modsDock} onLayout={(e) => setModsH(e.nativeEvent.layout.height)}>
+          {modsCanMount
             ? <PluginUi key={rota} serverId={serverId} name={name} readOnly={soLeitura} /> : null}
         </View>
         {!servidorSumiu && !codexPreThread && fetchedSession !== null
@@ -802,6 +821,8 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
+  // Na doca apertada pelo teclado, a faixa dos mods cede altura junto com o composer: sem isso o campo saía do recorte.
+  modsDock: { flexShrink: 1 },
   carregando: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.base.space[2] },
   inner: {
     flex: 1,

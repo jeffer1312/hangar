@@ -20,7 +20,7 @@ fn the_six_ready_themes_keep_the_approved_text_contrast() {
     // Os pares medidos na referência aprovada: texto, secundário e apagado sobre o fundo.
     for (id, dark, pairs) in [
         ("tokyo-night", true, [(0xe5e7f0, 0x0e0f13), (0xb3b6c3, 0x0e0f13), (0x8a8ea0, 0x0e0f13)]),
-        ("dark", true, [(0xededed, 0x000000), (0xa1a1a1, 0x000000), (0x7d7d7d, 0x000000)]),
+        ("dark", true, [(0xf5f5f5, 0x000000), (0xa1a1a1, 0x000000), (0x8f8f8f, 0x000000)]),
         ("claro", false, [(0x1d1d1b, 0xf8f8f7), (0x4f4f4b, 0xf8f8f7), (0x63635e, 0xf8f8f7)]),
         ("claude", false, [(0x1f1d1a, 0xf2efe6), (0x46423b, 0xf2efe6), (0x575249, 0xf2efe6)]),
         ("fiorde", true, [(0xe5edf6, 0x0e1520), (0xb5c7da, 0x0e1520), (0x9babbf, 0x0e1520)]),
@@ -68,6 +68,40 @@ fn accent_text_and_inline_code_are_measured_on_the_soft_accent_they_sit_on() {
     p.code_text = Some(Color::parse("#757575").unwrap());
     let errors = validate(&theme, &[]).errors;
     assert!(errors.iter().any(|e| e.starts_with("dark.code_text sobre code_background")), "{errors:?}");
+}
+
+#[test]
+fn input_background_is_measured_with_its_alpha_over_the_surfaces_it_sits_on() {
+    let mut theme = tokyo_night();
+    theme.dark.as_mut().unwrap().input_background = Some(Color::parse("#c0caf5f0").unwrap());
+    let errors = validate(&theme, &[]).errors;
+    assert!(errors.iter().any(|e| e.starts_with("dark.text sobre input_background")), "{errors:?}");
+    // Branco quase transparente, como o Dark, clareia pouco o fundo e passa.
+    let mut theme = tokyo_night();
+    theme.dark.as_mut().unwrap().input_background = Some(Color::parse("#ffffff09").unwrap());
+    assert!(validate(&theme, &[]).ok());
+}
+
+#[test]
+fn input_background_covers_the_sidebar_and_the_placeholder_and_only_the_dark_mode() {
+    // O filtro da barra lateral: o campo sobre ela é o único abaixo do mínimo.
+    let mut theme = tokyo_night();
+    let p = theme.dark.as_mut().unwrap();
+    p.sidebar = Color::parse("#303030").unwrap();
+    p.input_background = Some(Color::parse("#ffffff28").unwrap());
+    let errors = validate(&theme, &[]).errors;
+    assert!(errors.iter().any(|e| e.starts_with("dark.text_muted sobre input_background")), "{errors:?}");
+    // O placeholder usa o texto apagado: passa sobre o fundo, mas não sobre o campo.
+    let mut theme = tokyo_night();
+    let p = theme.dark.as_mut().unwrap();
+    p.text_faint = Color::parse("#606060").unwrap();
+    p.input_background = Some(Color::parse("#ffffff18").unwrap());
+    let errors = validate(&theme, &[]).errors;
+    assert!(errors.iter().any(|e| e.starts_with("dark.text_faint sobre input_background")), "{errors:?}");
+    // No modo claro o kit ignora o token e o campo fica no fundo.
+    let mut theme = builtin::get("claro").unwrap().clone();
+    theme.light.as_mut().unwrap().input_background = Some(Color::parse("#1d1d1b").unwrap());
+    assert!(validate(&theme, &[]).ok());
 }
 
 #[test]

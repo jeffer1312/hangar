@@ -10,7 +10,7 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
     uploadFileForServer, transcribeFileForServer,
   } from '@hangar/core';
   import { ditadoEstilo } from '../lib/ditadoEstilo.svelte';
-  import { relativeTime, bubblesFromTail, contextRefsPlainText, pairColor, parsePeerMessage, parseRealtimeDelegation, providerTag, isOrq } from '@hangar/core';
+  import { relativeTime, bubblesFromTail, contextRefsPlainText, pairColor, parsePeerMessage, parseRealtimeDelegation, providerTag, isOrq, shownState } from '@hangar/core';
   import { parseStatusLine } from '@hangar/core';
   import { lerSubagenteCodex, rotuloSubagente } from '../lib/subagenteCodex';
   import { loopBadge, LOOP_TONE_COLOR, type ChatEvent } from '@hangar/core';
@@ -419,7 +419,7 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
   );
 </script>
 
-<article class="bcard" class:attention={session.state === 'awaiting_input'} class:fill>
+<article class="bcard" class:attention={shownState(session) === 'awaiting_input'} class:fill>
   {#if session.state === 'working'}
     <!-- Progresso indeterminado: o sinal de "trabalhando" do card. NÃO pulsa (só o dot da coluna
          "Precisa de você" pulsa no board inteiro). -->
@@ -437,7 +437,7 @@ import GroupGlyph from './icons/GroupGlyph.svelte';
          já diz e o pill viraria ruído repetido. O desenho (vocabulário --pill-* do design system)
          mora no StateChip; este card era o precedente dele.
          O estado 'dead' nunca chega aqui: a lista não o traz (classify() só devolve dead no SSE
-         por-sessão do Chat; ver CLAUDE.md). -->
+         por-sessão do Chat; ver docs/decisoes/frontend.md). -->
     {#if fill}
       <StateChip state={session.state} />
     {/if}

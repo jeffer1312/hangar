@@ -41,6 +41,7 @@ conversation_slot! {
     error: Option<String>,
     list_state: ListState,
     rail_hover: Option<usize>,
+    rail_rows: Vec<(usize, usize)>,
     follow: follow::Follow,
     row_ids: Vec<String>,
     row_signatures: Vec<String>,
@@ -53,7 +54,6 @@ conversation_slot! {
     table_column: HashMap<String, usize>,
     tables: HashMap<String, (String, std::rc::Rc<[crate::tables::Table]>)>,
     last_message: Option<usize>,
-    live_clear_epoch: [u64; 2],
     rich: HashMap<String, RichText>,
     prepared: HashMap<String, Prepared>,
     cites: CiteCheck,
@@ -110,10 +110,10 @@ impl ConversationSlot {
         Self {
             selected: Some(session), open_api: api, chat: Chat::default(), chat_online: true, loading: true, history_started: true,
             history_installed: false, replace_on_history: false, replace_retry: 0, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
-            list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, follow: Default::default(),
+            list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, rail_rows: Vec::new(), follow: Default::default(),
             row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(),
             expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
-            live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(),
+            rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(),
             visible_preview: Preview::default(), pages: page_card::Pages::new(window.window_handle()), turn_seen: None,
             arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false,
             stats: None, composer, composer_placeholder: String::new(), ask_form: AskForm::default(), ask_scroll: Default::default(),
@@ -244,7 +244,6 @@ impl Hangar {
                 // Quadro que chega depois do fim do turno não tem outro estado para tirá-lo.
                 if !matches!(self.chat.state.state.as_str(),"working"|"awaiting_input") {self.chat.live_thinking.clear();}
             }
-            ChatUpdate::LiveTool(tool)=>{if let Some(tool)=tool {self.chat.update_live_tool(tool);} else {self.chat.live_tool=None;}}
             ChatUpdate::CommandOutput(output)=>self.chat.command_output=output,
             // A conversa incorporada também tem pergunta aberta: o mock publicado no mesmo script aparece já.
             ChatUpdate::Page(page,ts)=>{self.chat.add_pending_page(page,ts);}
@@ -388,6 +387,9 @@ impl Hangar {
     /// pintado por cima da aba (o avatar animado) não a faz perder o mouse, e voltar à mesma aba depois de fechar reabre.
     pub(super) fn tab_pointer(&mut self, target: Option<Target>, window: &mut Window, cx: &mut Context<Self>) {
         if self.embedded_conversation() {return;}
+        if let Some(t) = target.as_ref().filter(|t| self.selected_target().as_ref() != Some(*t)) {
+            self.maybe_prefetch_hover(t);
+        }
         if !appearance::get().tab_preview { return; }
         self.tab_hover_moved = Instant::now();
         if self.tab_hover == target { return; }

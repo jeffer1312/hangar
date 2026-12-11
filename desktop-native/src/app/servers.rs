@@ -84,6 +84,27 @@ pub(crate) fn upsert(list: &mut Vec<ServerEntry>, entry: ServerEntry) {
     }
 }
 
+/// Máquina que entrou pela conta do Connect. A já salva por outro caminho (Tailscale, rede local), achada pelo
+/// identificador em `connect`, ganha o Connect na mesma entrada, como o `addConnected` do Expo: o endereço e a senha do
+/// dono ficam, e a credencial de aparelho só vai ao endereço do Connect. Devolve a entrada que ficou na lista.
+pub(crate) fn add_connected(list: &mut Vec<ServerEntry>, entry: ServerEntry, connect: Option<api::route::ConnectRoute>) -> ServerEntry {
+    let address = norm(&entry.address);
+    let saved = connect.as_ref().and_then(|c| list.iter_mut().find(|s| !s.invite && !s.ephemeral && norm(&s.address) != address
+        && s.lan.as_ref().is_some_and(|lan| !lan.id.is_empty() && lan.id == c.id)));
+    match (saved, connect) {
+        (Some(saved), Some(connect)) => {
+            saved.connect = Some(connect);
+            saved.disabled = false;
+            clear_connect_refusal(saved);
+            saved.clone()
+        }
+        _ => {
+            upsert(list, entry.clone());
+            entry
+        }
+    }
+}
+
 /// O dono trocou o endereço ou o token da máquina: a recusa do Connect deixa de valer, aqui e na tabela de rotas.
 pub(crate) fn clear_connect_refusal(entry: &mut ServerEntry) {
     entry.connect_refused = false;
@@ -160,6 +181,11 @@ impl Hangar {
             super::whatsapp_outbox::drop_outbox(&mut self.whatsapp_outbox, &key, cx);
         }
         self.tags.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key));
+        // A janela de plugin de máquina que saiu, ou cuja credencial mudou, ficaria na tela com botões que não alcançam
+        // ninguém; a lista nova a reenvia.
+        let remote = &self.remote;
+        self.ext_floats.retain(|key, _| *key == active || wanted.iter().any(|s| &norm(&s.address) == key
+            && remote.get(key).and_then(|list| list.scope.as_ref()) == Some(&RemoteScope::from_entry(s))));
         self.input_history.retain(|target, _| target.server == active || wanted.iter().any(|s| norm(&s.address) == target.server));
         for s in &self.servers { api::route::seed(&s.address, s.invite, s.lan.as_ref(), s.connect.as_ref(), s.connect_refused); }
         for entry in wanted {
@@ -300,6 +326,11 @@ impl Hangar {
         let moving = &self.sidebar.moving;
         let renaming = &self.sidebar.renaming;
         self.input_history.retain(|target, _| !history_of_closed(target, server, gone, open.as_deref(), moving.contains_key(target), renaming.contains(target)));
+        for name in gone {
+            if open.as_deref() != Some(name.as_str()) {
+                self.session_cache.evict_session(server, name);
+            }
+        }
         self.forget_closed_browsers(server, gone, cx);
     }
 
@@ -400,6 +431,20 @@ impl Hangar {
     /// Servidores trazidos de fora (o app Electron): entram na lista, gravada junto da conexão.
     pub(super) fn merge_servers(&mut self, incoming: Vec<ServerEntry>, cx: &mut Context<Self>) {
         for entry in incoming { upsert(&mut self.servers, entry); }
+        self.merged(cx);
+    }
+
+    /// Máquina vinda da conta do Connect (`add_connected`). Juntada a uma já salva, a rota dela é decidida de novo, já com
+    /// a credencial de aparelho. A credencial que ela já tinha dado fica: revogá-la levaria junto os aparelhos que ela
+    /// aprovou, às vezes a própria credencial nova.
+    pub(super) fn merge_connected(&mut self, entry: ServerEntry, connect: Option<api::route::ConnectRoute>, cx: &mut Context<Self>) -> ServerEntry {
+        let kept = add_connected(&mut self.servers, entry, connect);
+        self.merged(cx);
+        if kept.connect.is_some() { api::route::reroute(&kept.address); }
+        kept
+    }
+
+    fn merged(&mut self, cx: &mut Context<Self>) {
         self.servers_rev += 1;
         self.persist_servers();
         self.start_remote_lists(cx);
@@ -521,11 +566,12 @@ impl Hangar {
     }
 
     /// Cabeçalho do bloco de uma máquina, como o do web: seta, ponto na cor da máquina, nome em caixa alta e a contagem numa
-    /// pílula. Clicar recolhe; a falha vem por extenso embaixo.
+    /// pílula. Clicar recolhe; a falha vem por extenso embaixo. O clique direito e o arrasto mudam a ordem das máquinas.
     pub(super) fn render_server_header(&self, id: &str, key: &str, label: &str, count: usize, invite: bool, error: Option<String>, cx: &mut Context<Self>) -> AnyElement {
         let group = format!("server:{key}");
         let open = !self.sidebar.is_collapsed(&group);
-        div().id(SharedString::from(format!("server-header-{key}"))).flex_shrink_0().mt(px(8.)).px(px(8.)).py(px(4.)).rounded(px(8.))
+        let shown = self.sidebar_machine_keys();
+        let header = div().id(SharedString::from(format!("server-header-{key}"))).flex_shrink_0().mt(px(8.)).px(px(8.)).py(px(4.)).rounded(px(8.))
             .flex().flex_col().gap(px(2.)).cursor_pointer().text_color(theme::faint()).hover(|el| el.text_color(theme::muted()))
             .role(Role::Button).aria_expanded(open).aria_label(format!("{label} · {count}"))
             .child(div().flex().items_center().gap(px(8.))
@@ -537,11 +583,13 @@ impl Hangar {
                 .when(count > 0, |el| el.child(div().flex_shrink_0().min_w(px(18.)).px(px(6.)).rounded_full().bg(theme::inset())
                     .flex().justify_center().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(count.to_string()))))
             .when_some(error, |el, text| el.child(div().pl(px(24.)).text_xs().text_color(theme::warning()).truncate().child(text)))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_group(group.clone(), cx)));
+        self.machine_header_drag(header, key, label, shown.clone(), cx)
+            .context_menu(super::machine_order::machine_menu(cx.entity().downgrade(), key.to_owned(), shown))
             .into_any_element()
     }
 
-    /// Com mais de uma máquina, a barra separa por servidor (o "Servidor" padrão do web); a ativa vem na ordem da lista.
+    /// Com mais de uma máquina, a barra separa por servidor (o "Servidor" padrão do web); a ativa vem na ordem escolhida.
     /// Entrada só de par não conta: a sessão dela vai dentro do grupo, não numa seção.
     pub(super) fn multi_server(&self) -> bool {
         self.remote.keys().any(|key| self.servers.iter().any(|s| has_section(s) && norm(&s.address) == *key))
@@ -629,6 +677,26 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!((list[0].label.as_str(), list[0].token.as_str()), ("PC", "b"));
         assert_eq!(default_label("https://notebook-jefferson.tailcac351.ts.net"), "notebook-jefferson");
+    }
+
+    #[test]
+    fn connect_sign_in_joins_the_machine_already_saved_by_another_path() {
+        let saved = ServerEntry { id: "ts".into(), label: "casa".into(), address: "https://casa-join.tail1.ts.net".into(), token: "owner".into(),
+            lan: Some(api::route::Lan { url: String::new(), id: "casa".into() }), connect_refused: true, ..Default::default() };
+        let mut list = vec![saved];
+        let entered = ServerEntry { id: "srv-new".into(), label: "casa".into(), address: "https://casa.jeff.hangar.dev.br".into(), token: "device".into(), ..Default::default() };
+        let connect = api::route::ConnectRoute { url: "https://casa.jeff.hangar.dev.br".into(), id: "casa".into(), device_id: "d1".into(), token: "device".into() };
+        let kept = add_connected(&mut list, entered, Some(connect.clone()));
+        assert_eq!(list.len(), 1, "a mesma máquina não ganha segunda entrada");
+        assert_eq!((kept.id.as_str(), kept.address.as_str(), kept.token.as_str()), ("ts", "https://casa-join.tail1.ts.net", "owner"),
+            "o endereço e a senha do dono ficam");
+        assert_eq!(kept.connect, Some(connect), "a credencial de aparelho fica só no caminho do Connect");
+        assert!(!kept.connect_refused);
+        assert_eq!(list[0], kept);
+        // Outra máquina, ou sem o identificador lido, entra como entrada nova.
+        let other = ServerEntry { id: "srv-2".into(), address: "https://vps.jeff.hangar.dev.br".into(), token: "d2".into(), ..Default::default() };
+        assert_eq!(add_connected(&mut list, other.clone(), None), other);
+        assert_eq!(list.len(), 2);
     }
 
     #[test]

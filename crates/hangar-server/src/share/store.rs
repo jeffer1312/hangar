@@ -328,15 +328,31 @@ impl ShareStore {
         self.grant_many(root_id, &[(session.to_owned(), life)], kind)
     }
 
+    /// Como `grant`, mas distingue raiz ausente/revogada (`Ok(false)`) de falha de disco (`Err`).
+    pub fn try_grant(&self, root_id: &str, session: &str, life: Option<String>, kind: Kind) -> io::Result<bool> {
+        self.try_grant_many(root_id, &[(session.to_owned(), life)], kind)
+    }
+
     /// O `grant` de várias sessões `(sessão, vida)` sob a mesma raiz, gravando o arquivo uma vez.
     pub fn grant_many(&self, root_id: &str, sessions: &[(String, Option<String>)], kind: Kind) -> io::Result<()> {
-        if sessions.is_empty() { return Ok(()) }
+        if !self.try_grant_many(root_id, sessions, kind)? {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "par desconhecido ou encerrado"));
+        }
+        Ok(())
+    }
+
+    /// Como `grant_many`, mas devolve `Ok(false)` se a raiz estiver ausente ou revogada, reservando
+    /// `Err` exclusivamente para falhas reais de persistência em disco.
+    pub fn try_grant_many(&self, root_id: &str, sessions: &[(String, Option<String>)], kind: Kind) -> io::Result<bool> {
+        if sessions.is_empty() { return Ok(true) }
         let now = self.now();
         let mut state = self.lock();
-        let token = state.get(root_id)
+        let Some(token) = state.get(root_id)
             .filter(|r| r.kind == Kind::Pair && r.parent_id.is_none() && r.revoked_at.is_none())
             .and_then(|r| r.token_hash.clone())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "par desconhecido ou encerrado"))?;
+        else {
+            return Ok(false);
+        };
         // Quem já ligou a raiz pelo `attach` recebe também a sessão nova, senão o membro que
         // entrou depois só aparece no token do par.
         let mut all_holders: HashSet<String> = state.values()
@@ -360,7 +376,7 @@ impl ShareStore {
                 state.insert(child.id.clone(), child);
             }
         }
-        self.persist(state)
+        self.persist(state).map(|()| true)
     }
 
     /// Tira a sessão do par, cópias de outros tokens incluídas; `false` se ele não a dava.
@@ -385,6 +401,13 @@ impl ShareStore {
             .cloned().collect()
     }
 
+    /// `true` quando `id` é uma raiz de par ainda ativa e resgatada, apta a receber `grant`.
+    pub fn has_active_pair_root(&self, id: &str) -> bool {
+        self.lock().get(id).is_some_and(|r| {
+            r.kind == Kind::Pair && r.parent_id.is_none() && r.revoked_at.is_none() && r.token_hash.is_some()
+        })
+    }
+
     /// Por raiz de par: as sessões que o próprio token dela vê com acesso completo (filho `Share`
     /// vivo de `children`). Uma volta na loja para todos os pares.
     pub fn full_sessions(&self) -> HashMap<String, HashSet<String>> {
@@ -392,7 +415,7 @@ impl ShareStore {
         let mut out: HashMap<String, HashSet<String>> = HashMap::new();
         for x in state.values().filter(|x| x.kind == Kind::Share && x.revoked_at.is_none()) {
             let Some(root) = x.parent_id.as_ref().and_then(|p| state.get(p)) else { continue };
-            if root.token_hash.is_some() && x.token_hash == root.token_hash {
+            if root.revoked_at.is_none() && root.token_hash.is_some() && x.token_hash == root.token_hash {
                 out.entry(root.id.clone()).or_default().insert(x.session.clone());
             }
         }
@@ -462,11 +485,23 @@ impl ShareStore {
         let mut state = self.lock();
         // Com tipo é o "encerrar" de um recurso (convite ou par); o acesso dado pelo par só sai pelo par.
         let paired: HashSet<String> = state.values().filter(|x| under_pair(&state, x)).map(|x| x.id.clone()).collect();
+        let mut revoked_roots = HashSet::new();
         let mut count = 0;
         for x in state.values_mut() {
             if x.session == session && x.revoked_at.is_none() && kind.is_none_or(|k| x.kind == k && !paired.contains(&x.id)) {
                 x.revoked_at = Some(now);
                 count += 1;
+                if x.parent_id.is_none() {
+                    revoked_roots.insert(x.id.clone());
+                }
+            }
+        }
+        if !revoked_roots.is_empty() {
+            for x in state.values_mut() {
+                if x.revoked_at.is_none() && x.parent_id.as_deref().is_some_and(|p| revoked_roots.contains(p)) {
+                    x.revoked_at = Some(now);
+                    count += 1;
+                }
             }
         }
         if count > 0 {
@@ -541,6 +576,24 @@ impl ShareStore {
             if let Some(x) = state.get_mut(&id)
                 && x.revoked_at.is_none() && x.session == session && x.life == life
             {
+                x.revoked_at = Some(now);
+                revoked += 1;
+            }
+        }
+        // Revoga tanto filhos de raízes encerradas agora quanto filhos órfãos herdados cuja raiz já
+        // foi revogada ou expurgada anteriormente.
+        let orphan_children: Vec<String> = state
+            .values()
+            .filter(|x| {
+                x.revoked_at.is_none()
+                    && x.parent_id
+                        .as_deref()
+                        .is_some_and(|p| state.get(p).is_none_or(|r| r.revoked_at.is_some()))
+            })
+            .map(|x| x.id.clone())
+            .collect();
+        for id in orphan_children {
+            if let Some(x) = state.get_mut(&id) {
                 x.revoked_at = Some(now);
                 revoked += 1;
             }

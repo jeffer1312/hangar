@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/MODIFICADO.md gpui-base-0.9.1/MODIFICADO.md
 --- gpui-base-0.9.1/MODIFICADO.md
 +++ gpui-base-0.9.1/MODIFICADO.md
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,66 @@
 +# Cópia modificada do gpui-base 0.9.1
 +
 +Origem: crate `gpui-base` 0.9.1 do crates.io (repositório `longbridge/gpui-kit`), checksum `f3e9ae5237737cfd110d0ff513fcd9c20f97d98ebabd0a73164068177f0aca4f`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -67,6 +67,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +
 +- `src/text/inline_flow.rs` e `src/text/inline_object.rs`: o tamanho e a entrelinha medidos (que já trazem o deslocamento global do texto do `gpui-pre`, `text_offset`) voltam ao estilo sem ele, por `gpui::without_text_offset`. Sem isso o deslocamento entrava duas vezes: o trecho era pintado maior que a medida, e o código na linha ficava por cima do texto vizinho.
 +- `src/text/inline.rs`: o tamanho fixo do código na linha (`with_inline_code_style` com `text_size`) recebe o deslocamento, para crescer junto com a prosa. `src/text/node.rs`: a tabela tira o deslocamento do tamanho do corpo antes de reduzi-lo e reaplicá-lo, senão ele entrava duas vezes e a tabela ficava maior que o corpo.
++- `src/text/streaming.rs`, `src/text/state.rs`, `src/text/node.rs`, `src/text/markdown_ext.rs`, `src/text/text_view.rs` e `src/text/mod.rs`: parsing incremental por bloco estável (`TextViewState::set_streaming_text`, `find_stable_prefix` e `BlockScannerState`) com fallback conservador para parse completo quando há definições de referência/footnote ou fronteiras ambíguas, além de cache LRU global limitado em memória para syntax highlighting de `CodeBlock`. Motivo: durante o streaming de respostas extensas, fechamentos provisórios (`close_hanging`) e citações na cauda alteravam o final do texto e forçavam re-parse completo `O(N^2)` e re-highlight de todos os blocos anteriores.
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/button.rs gpui-base-0.9.1/src/button.rs
 --- gpui-base-0.9.1/src/button.rs
 +++ gpui-base-0.9.1/src/button.rs
@@ -801,7 +802,73 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/format/markdown.rs gpui-base-0.9.1/src/text/format/markdown.rs
 --- gpui-base-0.9.1/src/text/format/markdown.rs
 +++ gpui-base-0.9.1/src/text/format/markdown.rs
-@@ -1135,6 +1135,12 @@
+@@ -18,7 +18,12 @@
+ 
+ /// Parse Markdown into a tree of nodes.
+ pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
+-    let options = cx.markdown_extensions.parse_options();
++    let mut options = cx.markdown_extensions.parse_options();
++    // Modified for Hangar: frontmatter só existe no byte 0 do documento completo; ao parsear
++    // uma cauda incremental (`cx.offset > 0`), `---`/`+++` no meio do texto são regras horizontais.
++    if cx.offset > 0 {
++        options.constructs.frontmatter = false;
++    }
+     let mut root =
+         markdown::to_mdast(source, &options).map_err(|e| SharedString::from(e.to_string()))?;
+     let mut prose = options;
+@@ -961,26 +966,40 @@
+ 
+ /// Definitions may follow their references or live inside a container. The
+ /// parser normalizes identifiers; CommonMark uses the first definition.
+-fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>) {
+-    if let Node::Definition(def) = node {
+-        definitions
+-            .entry(def.identifier.clone())
+-            .or_insert_with(|| LinkMark {
+-                url: def.url.clone().into(),
+-                identifier: Some(def.identifier.clone().into()),
+-                title: def.title.clone().map(Into::into),
+-            });
++fn collect_definitions(
++    node: &Node,
++    definitions: &mut BTreeMap<String, LinkMark>,
++    has_footnote_defs: &mut bool,
++) {
++    match node {
++        Node::Definition(def) => {
++            definitions
++                .entry(def.identifier.clone())
++                .or_insert_with(|| LinkMark {
++                    url: def.url.clone().into(),
++                    identifier: Some(def.identifier.clone().into()),
++                    title: def.title.clone().map(Into::into),
++                });
++        }
++        // Modified for Hangar: rastreia definições de nota de rodapé no AST para invalidar
++        // o caminho incremental com exatidão caso uma nota chegue depois da referência.
++        Node::FootnoteDefinition(_) => {
++            *has_footnote_defs = true;
++        }
++        _ => {}
+     }
+     if let Some(children) = node.children() {
+         for child in children {
+-            collect_definitions(child, definitions);
++            collect_definitions(child, definitions, has_footnote_defs);
+         }
+     }
+ }
+ 
+ fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> ParsedDocument {
+     let mut definitions = BTreeMap::new();
+-    collect_definitions(&root, &mut definitions);
++    let mut has_footnote_defs = false;
++    collect_definitions(&root, &mut definitions, &mut has_footnote_defs);
++    cx.has_footnote_defs |= has_footnote_defs;
+     for (identifier, definition) in definitions {
+         cx.add_ref(identifier.into(), definition);
+     }
+@@ -1135,6 +1154,12 @@
      })
  }
  
@@ -814,7 +881,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockNode {
      let span = new_span(value.position().cloned(), cx);
      let parse_cx = MarkdownParseContext::new(source, cx.offset);
-@@ -1166,10 +1172,30 @@
+@@ -1166,10 +1191,30 @@
              }
          }
          Node::List(list) => {
@@ -846,7 +913,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  .collect();
              BlockNode::List {
                  ordered: list.ordered,
-@@ -1190,6 +1216,7 @@
+@@ -1190,6 +1235,7 @@
                  spread: val.spread,
                  checked: val.checked,
                  task_marker,
@@ -854,7 +921,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  span: new_span(val.position, cx),
              }
          }
-@@ -1879,6 +1906,19 @@
+@@ -1879,6 +1925,19 @@
      }
  
      #[test]
@@ -938,6 +1005,25 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              .unwrap_or(body * self.font_size_scale.unwrap_or(1.))
      }
  
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/markdown_ext.rs gpui-base-0.9.1/src/text/markdown_ext.rs
+--- gpui-base-0.9.1/src/text/markdown_ext.rs
++++ gpui-base-0.9.1/src/text/markdown_ext.rs
+@@ -403,6 +403,15 @@
+         self.revision
+     }
+ 
++    // Modified for Hangar: consultados pelo splitter incremental para preservar 100% de fidelidade.
++    pub(crate) fn mdx_enabled(&self) -> bool {
++        self.enable_mdx
++    }
++
++    pub(crate) fn frontmatter_enabled(&self) -> bool {
++        self.enable_frontmatter
++    }
++
+     /// Whether replacing these extension handles can change the parsed tree.
+     ///
+     /// Render methods commonly rebuild equivalent plugin closures every frame.
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/mod.rs gpui-base-0.9.1/src/text/mod.rs
 --- gpui-base-0.9.1/src/text/mod.rs
 +++ gpui-base-0.9.1/src/text/mod.rs
@@ -946,7 +1032,16 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  #[cfg(test)]
  mod block_surface_tests;
  mod document;
-@@ -25,7 +26,7 @@
+@@ -17,6 +18,8 @@
+ mod selection_adapter;
+ mod state;
+ mod stream_fade;
++// Modified for Hangar: streaming Markdown incremental por bloco e cache LRU de syntax highlighting.
++mod streaming;
+ mod style;
+ mod text_view;
+ mod utils;
+@@ -25,9 +28,13 @@
  pub use inline_element::*;
  pub use markdown_ext::*;
  pub use node::{CodeBlock, TableData};
@@ -954,7 +1049,13 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +pub use range_highlight::{MarkdownHeading, RangeHighlight, RangeHighlightError, RenderedText};
  pub use state::*;
  pub use stream_fade::TextViewMotion;
++pub use streaming::{
++    CodeHighlightCacheStats, StreamingParseStats, code_highlight_cache_stats,
++    reset_code_highlight_cache,
++};
  pub use style::*;
+ pub use text_view::*;
+ 
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/node.rs gpui-base-0.9.1/src/text/node.rs
 --- gpui-base-0.9.1/src/text/node.rs
 +++ gpui-base-0.9.1/src/text/node.rs
@@ -996,7 +1097,74 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      custom_cells: Vec<(usize, usize)>,
  }
  
-@@ -2643,6 +2649,79 @@
+@@ -2431,7 +2437,7 @@
+ 
+ struct CachedCodeBlockHighlights {
+     highlighter: Arc<CodeBlockHighlighterFn>,
+-    styles: Vec<(Range<usize>, HighlightStyle)>,
++    styles: Arc<[(Range<usize>, HighlightStyle)]>,
+ }
+ 
+ impl std::fmt::Debug for CachedCodeBlockHighlights {
+@@ -2541,10 +2547,12 @@
+             .unwrap_or(SourceRangeSelection::Unmapped)
+     }
+ 
+-    fn highlighted_styles(
++    // Modified for Hangar: reutiliza o cache inline do bloco e o cache LRU global de highlights
++    // para evitar re-executar tree-sitter em blocos de código fechados após re-parses ou trocas.
++    pub fn highlighted_styles(
+         &self,
+         highlighter: &Arc<CodeBlockHighlighterFn>,
+-    ) -> Vec<(Range<usize>, HighlightStyle)> {
++    ) -> Arc<[(Range<usize>, HighlightStyle)]> {
+         if let Ok(cache) = self.highlight_cache.lock()
+             && let Some(cache) = cache.as_ref()
+             && Arc::ptr_eq(&cache.highlighter, highlighter)
+@@ -2552,11 +2560,39 @@
+             return cache.styles.clone();
+         }
+ 
+-        let code_len = self.code().len();
+-        let styles = highlighter(self)
++        let code = self.code();
++        if let Some(cached) = super::streaming::lookup_code_highlight(
++            highlighter,
++            self.lang.as_ref(),
++            self.meta.as_ref(),
++            &code,
++        ) {
++            if let Ok(mut cache) = self.highlight_cache.lock() {
++                *cache = Some(CachedCodeBlockHighlights {
++                    highlighter: highlighter.clone(),
++                    styles: cached.clone(),
++                });
++            }
++            return cached;
++        }
++
++        let code_len = code.len();
++        let styles: Arc<[(Range<usize>, HighlightStyle)]> = highlighter(self)
+             .into_iter()
+             .filter(|(range, _)| range.start <= range.end && range.end <= code_len)
+-            .collect::<Vec<_>>();
++            .collect::<Vec<_>>()
++            .into();
++        // Blocos sem linguagem e sem destaque não entram no LRU global para não expulsar
++        // destaques reais de tree-sitter com blocos grandes de log/saída crua.
++        if self.lang.is_some() || !styles.is_empty() {
++            super::streaming::store_code_highlight(
++                highlighter,
++                self.lang.clone(),
++                self.meta.clone(),
++                code,
++                styles.clone(),
++            );
++        }
+         if let Ok(mut cache) = self.highlight_cache.lock() {
+             *cache = Some(CachedCodeBlockHighlights {
+                 highlighter: highlighter.clone(),
+@@ -2643,6 +2679,81 @@
                      .text_color(style.muted_foreground())
                      .child(lang)
              });
@@ -1012,11 +1180,13 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +                node_cx
 +                    .code_block_highlighter
 +                    .as_ref()
-+                    .map(|highlighter| self.highlighted_styles(highlighter))
-+                    .unwrap_or_default()
-+                    .into_iter()
-+                    .map(|(range, style)| (range, InlineHighlight::from(style)))
-+                    .collect(),
++                    .map(|highlighter| {
++                        self.highlighted_styles(highlighter)
++                            .iter()
++                            .map(|(range, style)| (range.clone(), InlineHighlight::from(*style)))
++                            .collect()
++                    })
++                    .unwrap_or_default(),
 +                node_cx.stream_fades(leaf_key),
 +            ),
 +            node_cx.link_click_handler.clone(),
@@ -1076,7 +1246,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          let block = div()
              .w_full()
-@@ -2662,26 +2741,7 @@
+@@ -2662,26 +2773,7 @@
              .line_height(relative(1.6))
              .relative()
              .refine_style(&style.code_block())
@@ -1104,7 +1274,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let actions = node_cx.code_block_actions.clone().map(|actions| {
              div()
                  .id("actions")
-@@ -2734,14 +2794,7 @@
+@@ -2734,14 +2826,7 @@
              }
          };
  
@@ -1120,7 +1290,14 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  }
  
-@@ -2757,6 +2810,7 @@
+@@ -2752,11 +2837,14 @@
+     /// Used for incremental updates.
+     pub(crate) offset: usize,
+     pub(crate) link_refs: HashMap<SharedString, LinkMark>,
++    // Modified for Hangar: indica presença de `Node::FootnoteDefinition` no AST parseado.
++    pub(crate) has_footnote_defs: bool,
+     pub(crate) style: Arc<TextViewStyle>,
+     pub(crate) code_block_actions: Option<Arc<CodeBlockActionsFn>>,
      pub(crate) code_block_highlighter: Option<Arc<CodeBlockHighlighterFn>>,
      pub(crate) table_actions: Option<Arc<TableActionsFn>>,
      pub(crate) image_source: Option<Arc<super::text_view::ImageSourceFn>>,
@@ -1128,7 +1305,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
      pub(crate) task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
      pub(crate) markdown_extensions: Arc<MarkdownExtensions>,
-@@ -2782,12 +2836,12 @@
+@@ -2782,12 +2870,12 @@
      fn image_source(&self, image: &ImageNode) -> ImageSource {
          match &self.image_source {
              Some(resolve) => resolve(&image.url),
@@ -1143,7 +1320,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  
      /// The fade ranges of the text leaf `key`, in its rendered byte space.
-@@ -2877,11 +2931,13 @@
+@@ -2877,11 +2965,13 @@
              strikethrough: style.text.strikethrough,
              ..Default::default()
          });
@@ -1161,7 +1338,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  .unwrap_or_else(|| cx.theme().tokens.typography.mono.clone()),
          );
      }
-@@ -3510,6 +3566,9 @@
+@@ -3510,6 +3600,9 @@
  /// shaped with the runs the cell renders with, plus the cell's padding and
  /// border. Never capped: a cap would clip overflowing text *and* leave it
  /// outside the scrollable width, making it unreachable.
@@ -1171,7 +1348,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  fn measure_table_columns(
      table: &Table,
      col_count: usize,
-@@ -3517,10 +3576,22 @@
+@@ -3517,10 +3610,22 @@
      window: &mut Window,
      cx: &mut App,
  ) -> Vec<f32> {
@@ -1194,7 +1371,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      let cached = table.column_widths_cache.0.lock().ok().and_then(|cache| {
          cache
              .as_ref()
-@@ -3530,12 +3601,13 @@
+@@ -3530,12 +3635,13 @@
                      && cached.rem_size == rem_size
                      && cached.mono_family == mono_family
                      && cached.inline_code == inline_code
@@ -1209,7 +1386,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              measure_table_text_columns(table, col_count, &text_styles, node_cx, window, cx);
          let measured = Arc::new(TableColumnWidths {
              text_system: text_system_id(window),
-@@ -3543,7 +3615,9 @@
+@@ -3543,7 +3649,9 @@
              rem_size,
              mono_family,
              inline_code,
@@ -1219,7 +1396,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              custom_cells,
          });
          if let Ok(mut cache) = table.column_widths_cache.0.lock() {
-@@ -3556,6 +3630,7 @@
+@@ -3556,6 +3664,7 @@
      // unchanged. Keep callbacks outside the cache lock and do not retain their
      // widths: a loaded image or a plugin can get narrower as well as wider.
      let mut col_w = measured.widths.clone();
@@ -1227,7 +1404,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      for &(row_ix, ix) in &measured.custom_cells {
          let cell = &table.children[row_ix].children[ix];
          let items = cell.children.inline_flow_items(None, &[], &[], node_cx, cx);
-@@ -3569,8 +3644,9 @@
+@@ -3569,8 +3678,9 @@
              0.
          };
          col_w[ix] = col_w[ix].max(f32::from(width) + CELL_PAD_PX + border);
@@ -1238,7 +1415,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  }
  
  // The first measurement still visits all ordinary cells. This cache avoids
-@@ -3582,14 +3658,16 @@
+@@ -3582,14 +3692,16 @@
      node_cx: &NodeContext,
      window: &mut Window,
      cx: &mut App,
@@ -1257,7 +1434,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  continue;
              };
              if cell
-@@ -3604,6 +3682,7 @@
+@@ -3604,6 +3716,7 @@
              let text = cell.children.text();
              let highlights = cell.children.inline_highlights(node_cx, cx);
              let mut w = 0.0_f32;
@@ -1265,7 +1442,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              let mut line_start = 0;
              for line in text.split('\n') {
                  let start = line_start + (line.len() - line.trim_start().len());
-@@ -3641,8 +3720,29 @@
+@@ -3641,8 +3754,29 @@
                      let runs = text_runs(range.len(), text_style, &highlights);
                      line_w += window
                          .text_system()
@@ -1296,7 +1473,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }
                  w = w.max(f32::from(line_w));
              }
-@@ -3654,9 +3754,10 @@
+@@ -3654,9 +3788,10 @@
                  0.
              };
              *slot = slot.max(w + CELL_PAD_PX + border);
@@ -1308,7 +1485,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  }
  
  impl Paragraph {
-@@ -3771,8 +3872,12 @@
+@@ -3771,8 +3906,12 @@
                  .iter()
                  .enumerate()
                  .map(|(i, child)| {
@@ -1322,7 +1499,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      } else {
                          "- ".to_string()
                      };
-@@ -3841,6 +3946,7 @@
+@@ -3841,6 +3980,7 @@
      fn render_list_item_row(
          content: AnyElement,
          ix: usize,
@@ -1330,7 +1507,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          options: NodeRenderOptions,
          checked: Option<bool>,
          task_toggle: Option<(Arc<TaskToggleHandlerFn>, TaskToggleEvent)>,
-@@ -3868,6 +3974,7 @@
+@@ -3868,6 +4008,7 @@
                          .refine_style(style.list_style())
                          .child(
                              list_item_prefix(
@@ -1338,7 +1515,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                  ix,
                                  options.list_start,
                                  options.ordered,
-@@ -3960,10 +4067,12 @@
+@@ -3960,10 +4101,12 @@
                  spread,
                  checked,
                  task_marker,
@@ -1352,7 +1529,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  let task_toggle = match (&node_cx.task_toggle_handler, checked, span, task_marker) {
                      (Some(handler), Some(checked), Some(item), Some(marker)) => Some((
                          handler.clone(),
-@@ -4026,6 +4135,7 @@
+@@ -4026,6 +4169,7 @@
                                      items.push(Self::render_list_item_row(
                                          text,
                                          ix,
@@ -1360,7 +1537,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                          options,
                                          *checked,
                                          task_toggle.clone(),
-@@ -4071,6 +4181,7 @@
+@@ -4071,6 +4215,7 @@
                                          items.push(Self::render_list_item_row(
                                              block,
                                              ix,
@@ -1368,7 +1545,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                                              options,
                                              *checked,
                                              task_toggle.clone(),
-@@ -4135,14 +4246,10 @@
+@@ -4135,14 +4280,10 @@
          window: &mut Window,
          cx: &mut App,
      ) -> impl IntoElement {
@@ -1387,7 +1564,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          const TABLE_BORDER_PX: f32 = 2.0; // the frame's border_1, left + right
  
          let table = match item {
-@@ -4157,7 +4264,8 @@
+@@ -4157,7 +4298,8 @@
              .map(|row| row.children.len())
              .max()
              .unwrap_or(0);
@@ -1397,7 +1574,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let scroll = matches!(style.table().overflow.x, Some(Overflow::Scroll));
          let nowrap = style.table_cell().text.white_space == Some(WhiteSpace::Nowrap);
          let rem_size = window.rem_size();
-@@ -4177,8 +4285,8 @@
+@@ -4177,8 +4319,8 @@
                  let floor = if scroll && nowrap {
                      w
                  } else if scroll {
@@ -1408,7 +1585,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                          .min(w)
                  } else {
                      w.min(wrap_min_px)
-@@ -4238,7 +4346,12 @@
+@@ -4238,7 +4380,12 @@
                  // shrink-to-fit (their text wrapping), the definite
                  // `w(min_total_w)` keeps the floors once they are reached,
                  // letting the track exceed the viewport and scroll.
@@ -1422,7 +1599,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              )
              .into_any_element()
          } else {
-@@ -4672,7 +4785,9 @@
+@@ -4672,7 +4819,9 @@
                  // columns are measured while rendering, so they are measured
                  // at the same size the cells are laid out with; the actions
                  // row below keeps the body size.
@@ -1433,7 +1610,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  window.with_text_style(
                      Some(TextStyleRefinement {
                          font_size: Some(text_size.into()),
-@@ -6009,6 +6124,7 @@
+@@ -6009,6 +6158,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1441,7 +1618,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let unselected_item = BlockNode::ListItem {
-@@ -6018,6 +6134,7 @@
+@@ -6018,6 +6168,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1449,7 +1626,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let list = BlockNode::List {
-@@ -6036,6 +6153,7 @@
+@@ -6036,6 +6187,7 @@
              spread: false,
              checked: None,
              task_marker: None,
@@ -1457,7 +1634,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              span: None,
          };
          let list = BlockNode::List {
-@@ -6102,6 +6220,7 @@
+@@ -6102,6 +6254,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1465,7 +1642,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6109,6 +6228,7 @@
+@@ -6109,6 +6262,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1473,7 +1650,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6131,6 +6251,7 @@
+@@ -6131,6 +6285,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1481,7 +1658,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6138,6 +6259,7 @@
+@@ -6138,6 +6293,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1489,7 +1666,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6161,6 +6283,7 @@
+@@ -6161,6 +6317,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1497,7 +1674,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6168,6 +6291,7 @@
+@@ -6168,6 +6325,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1505,7 +1682,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6182,6 +6306,7 @@
+@@ -6182,6 +6340,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1513,7 +1690,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6189,6 +6314,7 @@
+@@ -6189,6 +6348,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1521,7 +1698,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6211,6 +6337,7 @@
+@@ -6211,6 +6371,7 @@
                      spread: true,
                      checked: None,
                      task_marker: None,
@@ -1529,7 +1706,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6218,6 +6345,7 @@
+@@ -6218,6 +6379,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1537,7 +1714,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6242,6 +6370,7 @@
+@@ -6242,6 +6404,7 @@
                  spread: false,
                  checked: None,
                  task_marker: None,
@@ -1545,7 +1722,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  span: None,
              }],
          };
-@@ -6255,6 +6384,7 @@
+@@ -6255,6 +6418,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1553,7 +1730,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6262,6 +6392,7 @@
+@@ -6262,6 +6426,7 @@
                      spread: false,
                      checked: None,
                      task_marker: None,
@@ -1561,7 +1738,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6284,6 +6415,7 @@
+@@ -6284,6 +6449,7 @@
                      spread: false,
                      checked: Some(true),
                      task_marker: None,
@@ -1569,7 +1746,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
                  BlockNode::ListItem {
-@@ -6291,6 +6423,7 @@
+@@ -6291,6 +6457,7 @@
                      spread: false,
                      checked: Some(false),
                      task_marker: None,
@@ -1577,7 +1754,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      span: None,
                  },
              ],
-@@ -6747,6 +6880,7 @@
+@@ -6747,6 +6914,7 @@
                              spread: false,
                              checked: None,
                              task_marker: None,
@@ -1585,7 +1762,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                              span: None,
                          },
                          BlockNode::ListItem {
-@@ -6754,6 +6888,7 @@
+@@ -6754,6 +6922,7 @@
                              spread: false,
                              checked: None,
                              task_marker: None,
@@ -1709,7 +1886,15 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          document::ParsedDocument,
          format,
          node::{self, NodeContext},
-@@ -113,6 +115,8 @@
+@@ -33,6 +35,7 @@
+         },
+         selection_adapter::TextViewSelectionAdapter,
+         stream_fade::{StreamFadeTracker, TextViewMotion},
++        streaming::{self, BlockScannerState, StreamingParseStats},
+     },
+     touch_selection::caret_line_box,
+     v_flex,
+@@ -113,6 +116,8 @@
      entity_id: EntityId,
      pub(super) focus_handle: FocusHandle,
      pub(super) list_state: ListState,
@@ -1718,7 +1903,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
      /// The bounds of the text view
      bounds: Bounds<Pixels>,
-@@ -131,6 +135,7 @@
+@@ -131,6 +136,7 @@
      pub(super) code_block_highlighter: Option<std::sync::Arc<CodeBlockHighlighterFn>>,
      pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
      pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
@@ -1726,7 +1911,16 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
      pub(super) link_tooltip: Option<std::sync::Arc<super::text_view::LinkTooltipFn>>,
      pub(super) hovered_link_tooltip: Option<(SharedString, gpui::AnyView)>,
-@@ -179,16 +184,36 @@
+@@ -171,6 +177,8 @@
+     compatible_layout_update: bool,
+     layout_text_style: Option<(gpui::TextStyle, Pixels)>,
+     parsed_error: Option<SharedString>,
++    // Modified for Hangar: métricas acumuladas do parser incremental de Markdown.
++    streaming_stats: Arc<Mutex<StreamingParseStats>>,
+     tx: Sender<UpdateOptions>,
+     _parse_task: Task<()>,
+     _receive_task: Task<()>,
+@@ -179,16 +187,36 @@
  impl TextViewState {
      /// Create a Markdown TextViewState.
      pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
@@ -1766,7 +1960,22 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let focus_handle = cx.focus_handle();
          let selection_adapter = TextViewSelectionAdapter::new(cx.entity().downgrade(), cx);
  
-@@ -236,6 +261,7 @@
+@@ -216,7 +244,13 @@
+             }
+         });
+ 
+-        let _parse_task = cx.background_spawn(UpdateFuture::new(format, rx, tx_result));
++        let streaming_stats = Arc::new(Mutex::new(StreamingParseStats::default()));
++        let _parse_task = cx.background_spawn(UpdateFuture::new(
++            format,
++            rx,
++            tx_result,
++            streaming_stats.clone(),
++        ));
+ 
+         let mut this = Self {
+             entity_id: cx.entity_id(),
+@@ -236,6 +270,7 @@
              // as zero height until scrolled into view, which makes the
              // scrollbar jitter as more blocks get measured during scrolling.
              list_state: ListState::new(0, gpui::ListAlignment::Top, px(1000.)).measure_all(),
@@ -1774,7 +1983,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              text_view_style: Arc::default(),
              code_block_actions: None,
              code_block_highlighter: None,
-@@ -246,7 +272,8 @@
+@@ -246,7 +281,8 @@
              link_tooltip_target: None,
              task_toggle_handler: None,
              image_source: None,
@@ -1784,7 +1993,106 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              is_selecting: false,
              preserve_inline_selection: false,
              auto_scroll: AutoScroll::default(),
-@@ -506,6 +533,7 @@
+@@ -267,6 +303,7 @@
+             selection_revision: 0,
+             compatible_layout_update: false,
+             layout_text_style: None,
++            streaming_stats,
+             tx,
+             _parse_task,
+             _receive_task,
+@@ -383,6 +420,90 @@
+         self.increment_update(new_text, true, cx);
+     }
+ 
++    // Modified for Hangar: atualiza Markdown em streaming preservando o prefixo estável mesmo
++    // quando fechamentos provisórios (`close_hanging`) ou citações alteram o final da cauda.
++    /// Atualiza o conteúdo durante streaming preservando blocos estáveis já parseados.
++    pub fn set_streaming_text(&mut self, text: &str, cx: &mut Context<Self>) {
++        if self.text.as_str() == text {
++            return;
++        }
++        if self.format == TextViewFormat::Markdown
++            && self.parsed_error.is_none()
++            && !self.text.is_empty()
++        {
++            if let Some(delta) = text.strip_prefix(self.text.as_str()) {
++                self.push_str(delta, cx);
++                return;
++            }
++            let common = streaming::common_prefix_len(&self.text, text);
++            // Só usa reescrita incremental de cauda quando há prefixo estrutural compartilhado;
++            // uma troca para resposta diferente que por acaso começa igual cai em `set_text`.
++            let keeps_prefix = self.text[..common].contains('\n')
++                || (common >= 4 && common * 2 >= self.text.len());
++            if keeps_prefix {
++                self.stream_fade.note_extend(common);
++                self.text.truncate(common);
++                self.text.push_str(&text[common..]);
++                self.tail_replace_update(common, &text[common..], cx);
++                return;
++            }
++        }
++        self.set_text(text, cx);
++    }
++
++    // Modified for Hangar: estatísticas do parser incremental desta view.
++    /// Retorna os contadores de parses incrementais, completos e blocos reaproveitados.
++    pub fn streaming_parse_stats(&self) -> StreamingParseStats {
++        self.streaming_stats
++            .lock()
++            .map(|stats| *stats)
++            .unwrap_or_default()
++    }
++
++    // Modified for Hangar: retrato estrutural dos blocos parseados (texto, markdown e span).
++    /// Retorna `(texto_plano, markdown_reconstruido, span)` de cada bloco top-level atual.
++    pub fn parsed_blocks_snapshot(&self) -> Vec<(String, String, Option<Range<usize>>)> {
++        self.parsed_content
++            .document
++            .blocks
++            .iter()
++            .map(|block| {
++                (
++                    block.text(),
++                    block.to_markdown(),
++                    block.span().map(|span| span.start..span.end),
++                )
++            })
++            .collect()
++    }
++
++    // Modified for Hangar: aplica `highlighter` aos blocos de código do documento atual
++    // (inclusive aninhados), exercitando o cache de syntax highlighting por bloco e LRU.
++    /// Executa `highlighter` nos blocos de código já parseados e retorna quantos existem.
++    pub fn highlight_code_blocks(&self, highlighter: &Arc<CodeBlockHighlighterFn>) -> usize {
++        fn visit(blocks: &[node::BlockNode], highlighter: &Arc<CodeBlockHighlighterFn>) -> usize {
++            let mut count = 0;
++            for block in blocks {
++                match block {
++                    node::BlockNode::CodeBlock(code) => {
++                        let _ = code.highlighted_styles(highlighter);
++                        count += 1;
++                    }
++                    node::BlockNode::Blockquote { children, .. }
++                    | node::BlockNode::Surface { children, .. }
++                    | node::BlockNode::List { children, .. }
++                    | node::BlockNode::ListItem { children, .. }
++                    | node::BlockNode::Root { children, .. } => {
++                        count += visit(children, highlighter);
++                    }
++                    _ => {}
++                }
++            }
++            count
++        }
++        visit(&self.parsed_content.document.blocks, highlighter)
++    }
++
+     /// Set the motion policy; see [`TextViewMotion`].
+     pub fn motion(mut self, motion: TextViewMotion) -> Self {
+         self.set_motion(motion);
+@@ -506,6 +627,7 @@
      /// while keeping their old sizes as hints, so the scrollbar does not
      /// collapse in the frame before the next layout measures the real heights.
      fn invalidate_measured_heights(&self) {
@@ -1792,7 +2100,164 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          let count = self.list_state.item_count();
          if count > 0 {
              self.list_state.remeasure_items(0..count);
-@@ -1135,6 +1163,11 @@
+@@ -542,6 +664,8 @@
+         let update_options = UpdateOptions {
+             revision: self.revision,
+             append,
++            tail_prefix_len: None,
++            baseline: None,
+             mode: if append {
+                 ParseMode::Compatible
+             } else if parse_synchronously {
+@@ -557,8 +681,25 @@
+         // the exact content height. Larger replacements use the existing
+         // background parser, bounding synchronous parser input on the UI thread.
+         if parse_synchronously {
+-            match parse_content(self.format, ParsedContent::default(), &update_options) {
+-                Ok(content) => {
++            let mut scanner = BlockScannerState::default();
++            let mut delta_stats = StreamingParseStats::default();
++            let mut synced_baseline = None;
++            match parse_content_with_state(
++                self.format,
++                ParsedContent::default(),
++                &update_options,
++                &mut scanner,
++                Some(&mut delta_stats),
++            ) {
++                Ok((content, _)) => {
++                    if let Ok(mut stats) = self.streaming_stats.lock() {
++                        stats.total_parses += delta_stats.total_parses;
++                        stats.incremental_parses += delta_stats.incremental_parses;
++                        stats.full_parses += delta_stats.full_parses;
++                        stats.reused_blocks += delta_stats.reused_blocks;
++                        stats.reparsed_blocks += delta_stats.reparsed_blocks;
++                    }
++                    synced_baseline = Some(content.clone());
+                     self.reconcile_range_highlights(&content.document, self.revision, false);
+                     self.stream_fade.record(
+                         &self.parsed_content.document,
+@@ -580,7 +721,9 @@
+             // Keep the background parser's accumulated document in sync so a
+             // later append extends this baseline instead of parsing the delta
+             // as a standalone document.
+-            _ = self.tx.try_send(update_options);
++            let mut ack_options = update_options;
++            ack_options.baseline = synced_baseline;
++            _ = self.tx.try_send(ack_options);
+             cx.notify();
+             return;
+         }
+@@ -588,6 +731,27 @@
+         _ = self.tx.try_send(update_options);
+     }
+ 
++    // Modified for Hangar: envia reescrita só da cauda para o parser em background, mantendo
++    // a seleção, o fade e os blocos assentados no prefixo comum.
++    fn tail_replace_update(
++        &mut self,
++        prefix_len: usize,
++        tail: &str,
++        _cx: &mut Context<Self>,
++    ) {
++        self.revision += 1;
++        let update_options = UpdateOptions {
++            revision: self.revision,
++            append: true,
++            tail_prefix_len: Some(prefix_len),
++            baseline: None,
++            mode: ParseMode::Compatible,
++            pending_text: tail.to_string(),
++            markdown_extensions: self.markdown_extensions.clone(),
++        };
++        _ = self.tx.try_send(update_options);
++    }
++
+     /// Whether [`Self::commit_parsed_update`] commits `parsed_update`: it is
+     /// not older than what is committed or than the last replacement, nor
+     /// the background parser acknowledging a synchronous parse.
+@@ -598,7 +762,19 @@
+             return false;
+         }
+         debug_assert!(!parsed_update.baseline_ack || parsed_update.full_parse);
+-        !parsed_update.baseline_ack
++        if parsed_update.baseline_ack {
++            return false;
++        }
++        // Modified for Hangar: rejeita resultados em trânsito cuja cauda já foi reescrita por
++        // uma revisão mais nova e deixou de ser prefixo da fonte atual, evitando publicar texto
++        // intermediário divergente sem precisar avançar `full_update_revision`.
++        if parsed_update.revision < self.revision
++            && let Ok(content) = &parsed_update.result
++            && !self.text.starts_with(content.document.source.as_str())
++        {
++            return false;
++        }
++        true
+     }
+ 
+     /// Commit a result of the background parser.
+@@ -618,9 +794,17 @@
+             Ok(content) => {
+                 let append = parsed_update.selection_compatible && !parsed_update.full_parse;
+                 if append && self.full_update_revision <= self.committed_revision {
+-                    self.splice_appended_blocks(&content.document);
++                    self.splice_appended_blocks(&content.document, parsed_update.preserved_blocks);
+                 }
+-                self.reconcile_range_highlights(&content.document, parsed_update.revision, append);
++                // Só usa o atalho `tail_only` de `range_highlight` quando o append puro garantiu
++                // que todos os blocos anteriores ao último permaneceram intactos (sem fallback).
++                let old_blocks_len = self.parsed_content.document.blocks.len();
++                let tail_only = append
++                    && parsed_update.pure_append
++                    && parsed_update
++                        .preserved_blocks
++                        .is_some_and(|keep| keep + 1 >= old_blocks_len);
++                self.reconcile_range_highlights(&content.document, parsed_update.revision, tail_only);
+                 self.stream_fade.record(
+                     &self.parsed_content.document,
+                     &content.document,
+@@ -780,19 +964,21 @@
+     /// which scrolled a streaming view back to the top and measured every
+     /// block again on each new block. Only a grown block count is handled
+     /// here; anything else is left to that reset.
+-    fn splice_appended_blocks(&self, new: &ParsedDocument) {
++    fn splice_appended_blocks(&self, new: &ParsedDocument, preserved_blocks: Option<usize>) {
+         let old = &self.parsed_content.document.blocks;
+         let (old_count, new_count) = (old.len(), new.blocks.len());
+-        if old_count == 0 || new_count <= old_count || self.list_state.item_count() != old_count {
++        if old_count == 0 || new_count < old_count || self.list_state.item_count() != old_count {
+             return;
+         }
+ 
+-        // The last block is always measured again: it was parsed again, and
+-        // it is no longer the last one.
++        // Limita o reuso de alturas aos blocos comprovadamente preservados pelo parser; quando
++        // um fallback exigiu parse completo (ex.: definição de link), invalida os blocos antigos
++        // sem perder a posição de rolagem da lista.
++        let preserved_limit = preserved_blocks.unwrap_or(0).min(old_count - 1);
+         let unchanged = old
+             .iter()
+             .zip(new.blocks.iter())
+-            .take(old_count - 1)
++            .take(preserved_limit)
+             .take_while(|(old_block, new_block)| {
+                 old_block
+                     .span()
+@@ -803,8 +989,10 @@
+         // inside them, and has the next layout measure only the blocks that
+         // are not measured.
+         self.list_state.remeasure_items(unchanged..old_count);
+-        self.list_state
+-            .splice(old_count..old_count, new_count - old_count);
++        if new_count > old_count {
++            self.list_state
++                .splice(old_count..old_count, new_count - old_count);
++        }
+     }
+ 
+     /// Save bounds and unselect if bounds changed.
+@@ -1135,10 +1323,16 @@
              }));
          }
          let (reveal, reveal_block) = self.reveal_frame(cx.background_executor().now(), window);
@@ -1804,7 +2269,12 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          // Built every frame, so everything in it is shared, not copied.
          let node_cx = NodeContext {
              offset: self.parsed_content.node_cx.offset,
-@@ -1146,6 +1179,7 @@
+             link_refs: self.parsed_content.node_cx.link_refs.clone(),
++            has_footnote_defs: self.parsed_content.node_cx.has_footnote_defs,
+             style: self.text_view_style.clone(),
+             code_block_actions: self.code_block_actions.clone(),
+             code_block_highlighter: self.code_block_highlighter.clone(),
+@@ -1146,6 +1340,7 @@
              link_click_handler: self.link_click_handler.clone(),
              task_toggle_handler: self.task_toggle_handler.clone(),
              image_source: self.image_source.clone(),
@@ -1812,7 +2282,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              markdown_extensions: self.markdown_extensions.clone(),
              stream_fade,
              range_highlights: self.range_highlights.clone(),
-@@ -1166,6 +1200,9 @@
+@@ -1166,6 +1361,9 @@
                      } else {
                          None
                      },
@@ -1822,21 +2292,1264 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                      &node_cx,
                      window,
                      cx,
-@@ -1402,6 +1439,14 @@
+@@ -1242,6 +1440,9 @@
+ struct UpdateFuture {
+     format: TextViewFormat,
+     content: ParsedContent,
++    scanner: BlockScannerState,
++    peeked: Option<UpdateOptions>,
++    streaming_stats: Arc<Mutex<StreamingParseStats>>,
+     rx: Pin<Box<Receiver<UpdateOptions>>>,
+     tx_result: Sender<ParsedUpdate>,
+ }
+@@ -1251,10 +1452,14 @@
+         format: TextViewFormat,
+         rx: Receiver<UpdateOptions>,
+         tx_result: Sender<ParsedUpdate>,
++        streaming_stats: Arc<Mutex<StreamingParseStats>>,
+     ) -> Self {
+         Self {
+             format,
+             content: Default::default(),
++            scanner: BlockScannerState::default(),
++            peeked: None,
++            streaming_stats,
+             rx: Box::pin(rx),
+             tx_result,
+         }
+@@ -1266,23 +1471,59 @@
+ 
+     fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+         loop {
+-            match self.rx.as_mut().poll_next(cx) {
++            let next_options = if let Some(peeked) = self.peeked.take() {
++                Poll::Ready(Some(peeked))
++            } else {
++                self.rx.as_mut().poll_next(cx)
++            };
++            match next_options {
+                 Poll::Ready(Some(mut options)) => {
+-                    let hit_coalesce_budget =
++                    let (hit_coalesce_budget, deferred) =
+                         merge_pending_options(&mut options, self.rx.as_ref().get_ref());
++                    self.peeked = deferred;
+ 
+-                    let res = parse_content(self.format, self.content.clone(), &options);
++                    let mut delta_stats = StreamingParseStats::default();
++                    let record_stats = options.mode != ParseMode::BaselineAck;
++                    let this = self.as_mut().get_mut();
++                    // Reaproveita o resultado já parseado sincronamente na UI sem duplicar o
++                    // parse no background nem descartar caches inline de `CodeBlock`/`InlineState`.
++                    let (res, preserved_blocks) = if options.mode == ParseMode::BaselineAck
++                        && let Some(baseline) = options.baseline.take()
++                    {
++                        this.scanner.reset();
++                        (Ok(baseline), None)
++                    } else {
++                        match parse_content_with_state(
++                            this.format,
++                            this.content.clone(),
++                            &options,
++                            &mut this.scanner,
++                            record_stats.then_some(&mut delta_stats),
++                        ) {
++                            Ok((content, preserved)) => (Ok(content), preserved),
++                            Err(err) => (Err(err), None),
++                        }
++                    };
+                     if let Ok(content) = &res {
+-                        self.content = content.clone();
++                        this.content = content.clone();
++                        if record_stats && let Ok(mut stats) = this.streaming_stats.lock() {
++                            stats.total_parses += delta_stats.total_parses;
++                            stats.incremental_parses += delta_stats.incremental_parses;
++                            stats.full_parses += delta_stats.full_parses;
++                            stats.reused_blocks += delta_stats.reused_blocks;
++                            stats.reparsed_blocks += delta_stats.reparsed_blocks;
++                        }
+                     }
+-                    _ = self.tx_result.try_send(ParsedUpdate {
++                    _ = this.tx_result.try_send(ParsedUpdate {
+                         revision: options.revision,
+                         full_parse: !options.append,
++                        pure_append: options.append && options.tail_prefix_len.is_none(),
++                        preserved_blocks,
+                         selection_compatible: options.mode == ParseMode::Compatible,
+                         baseline_ack: options.mode == ParseMode::BaselineAck,
+                         result: res,
+                     });
+-                    if hit_coalesce_budget {
++                    if hit_coalesce_budget || this.peeked.is_some() {
+                         cx.waker().wake_by_ref();
+                         return Poll::Pending;
+                     }
+@@ -1300,27 +1541,80 @@
+     revision: usize,
+     pending_text: String,
+     append: bool,
++    // Modified for Hangar: quando presente, `pending_text` substitui apenas a cauda a partir
++    // deste byte offset, permitindo reuso incremental mesmo quando o fim do texto muda.
++    tail_prefix_len: Option<usize>,
++    // Modified for Hangar: resultado do parse síncrono entregue no `BaselineAck` para o
++    // `UpdateFuture` reutilizar os mesmos nós sem re-parsear o texto inicial no background.
++    baseline: Option<ParsedContent>,
+     mode: ParseMode,
+     markdown_extensions: Arc<MarkdownExtensions>,
+ }
+ 
+ impl UpdateOptions {
++    #[cfg(test)]
+     fn merge(&mut self, next: UpdateOptions) {
+-        if next.append {
++        if let Err(unmerged) = self.try_merge(next) {
++            *self = unmerged;
++        }
++    }
++
++    fn try_merge(&mut self, next: UpdateOptions) -> Result<(), UpdateOptions> {
++        if !next.append {
++            *self = next;
++            return Ok(());
++        }
++        let Some(next_prefix) = next.tail_prefix_len else {
+             self.pending_text.push_str(&next.pending_text);
++            self.baseline = None;
+             self.revision = next.revision;
+             if self.mode != ParseMode::Replace {
+                 self.mode = ParseMode::Compatible;
+             }
+-        } else {
+-            *self = next;
++            return Ok(());
++        };
++
++        if !self.append {
++            if next_prefix <= self.pending_text.len()
++                && self.pending_text.is_char_boundary(next_prefix)
++            {
++                self.pending_text.truncate(next_prefix);
++                self.pending_text.push_str(&next.pending_text);
++                self.baseline = None;
++                self.revision = next.revision;
++                if self.mode != ParseMode::Replace {
++                    self.mode = ParseMode::Compatible;
++                }
++                return Ok(());
++            }
++            return Err(next);
++        }
++
++        if let Some(self_prefix) = self.tail_prefix_len
++            && next_prefix >= self_prefix
++        {
++            let rel = next_prefix - self_prefix;
++            if rel <= self.pending_text.len() && self.pending_text.is_char_boundary(rel) {
++                self.pending_text.truncate(rel);
++                self.pending_text.push_str(&next.pending_text);
++                self.revision = next.revision;
++                return Ok(());
++            }
+         }
++
++        // Quando um `TailReplace` recua além do trecho pendente atual, adia para o próximo
++        // ciclo do `UpdateFuture` onde `self.content.document.source` já estará atualizado.
++        Err(next)
+     }
+ }
+ 
+ struct ParsedUpdate {
+     revision: usize,
+     full_parse: bool,
++    pure_append: bool,
++    // Modified for Hangar: quantos blocos iniciais do documento anterior foram preservados
++    // literalmente sem re-parse (`None` indica que houve parse completo).
++    preserved_blocks: Option<usize>,
+     selection_compatible: bool,
+     baseline_ack: bool,
+     result: Result<ParsedContent, SharedString>,
+@@ -1333,37 +1627,153 @@
+     Compatible,
+ }
+ 
+-fn merge_pending_options(options: &mut UpdateOptions, rx: &Receiver<UpdateOptions>) -> bool {
++fn merge_pending_options(
++    options: &mut UpdateOptions,
++    rx: &Receiver<UpdateOptions>,
++) -> (bool, Option<UpdateOptions>) {
+     let mut update_count = 1;
+ 
+     while update_count < MAX_COALESCED_UPDATES_PER_PARSE {
+         match rx.try_recv() {
+             Ok(next_options) => {
+-                options.merge(next_options);
++                if let Err(deferred) = options.try_merge(next_options) {
++                    return (false, Some(deferred));
++                }
+                 update_count += 1;
+             }
+-            Err(_) => return false,
++            Err(_) => return (false, None),
+         }
+     }
+ 
+-    true
++    (true, None)
+ }
+ 
++#[cfg(test)]
+ fn parse_content(
+     format: TextViewFormat,
+-    mut content: ParsedContent,
++    content: ParsedContent,
+     options: &UpdateOptions,
+ ) -> Result<ParsedContent, SharedString> {
++    let mut scanner = BlockScannerState::default();
++    parse_content_with_state(format, content, options, &mut scanner, None)
++        .map(|(parsed, _)| parsed)
++}
++
++// Modified for Hangar: parsing incremental por bloco estável para Markdown com fallback seguro
++// para parse completo quando há definições de referência/footnote ou fronteira ambígua.
++fn parse_content_with_state(
++    format: TextViewFormat,
++    mut content: ParsedContent,
++    options: &UpdateOptions,
++    scanner: &mut BlockScannerState,
++    mut stats: Option<&mut StreamingParseStats>,
++) -> Result<(ParsedContent, Option<usize>), SharedString> {
++    if format == TextViewFormat::Markdown {
++        let full_source: std::borrow::Cow<'_, str> = if options.append {
++            if let Some(prefix_len) = options.tail_prefix_len {
++                let mut prefix = prefix_len.min(content.document.source.len());
++                while prefix > 0 && !content.document.source.is_char_boundary(prefix) {
++                    prefix -= 1;
++                }
++                let mut combined = String::with_capacity(prefix + options.pending_text.len());
++                combined.push_str(&content.document.source[..prefix]);
++                combined.push_str(&options.pending_text);
++                std::borrow::Cow::Owned(combined)
++            } else {
++                let mut combined =
++                    String::with_capacity(content.document.source.len() + options.pending_text.len());
++                combined.push_str(&content.document.source);
++                combined.push_str(&options.pending_text);
++                std::borrow::Cow::Owned(combined)
++            }
++        } else {
++            std::borrow::Cow::Borrowed(options.pending_text.as_str())
++        };
++
++        let can_incremental = !content.document.blocks.is_empty()
++            && content.node_cx.link_refs.is_empty()
++            && !content.node_cx.has_footnote_defs
++            && !options.markdown_extensions.mdx_enabled()
++            && content
++                .node_cx
++                .markdown_extensions
++                .has_same_parser_configuration(&options.markdown_extensions);
++
++        if can_incremental {
++            let common_prefix = if options.append {
++                options
++                    .tail_prefix_len
++                    .map_or(content.document.source.len(), |prefix_len| {
++                        let mut p = prefix_len.min(content.document.source.len());
++                        while p > 0 && !content.document.source.is_char_boundary(p) {
++                            p -= 1;
++                        }
++                        p
++                    })
++            } else {
++                streaming::common_prefix_len(&content.document.source, &full_source)
++            };
++
++            if let Some((keep, tail_start)) = streaming::find_stable_prefix(
++                &content.document.source,
++                &content.document.blocks,
++                &full_source,
++                common_prefix,
++                options.markdown_extensions.frontmatter_enabled(),
++                scanner,
++            ) {
++                let mut tail_cx = NodeContext {
++                    offset: tail_start,
++                    markdown_extensions: options.markdown_extensions.clone(),
++                    ..NodeContext::default()
++                };
++                let tail_doc = format::markdown::parse(&full_source[tail_start..], &mut tail_cx)?;
++                // Se a cauda introduziu definições de link ou nota de rodapé, cai no parse
++                // completo para resolver eventuais referências em blocos anteriores.
++                if tail_cx.link_refs.is_empty() && !tail_cx.has_footnote_defs {
++                    let tail_blocks = Arc::unwrap_or_clone(tail_doc.blocks);
++                    let reparsed_count = tail_blocks.len();
++                    let blocks = Arc::make_mut(&mut content.document.blocks);
++                    blocks.truncate(keep);
++                    blocks.extend(tail_blocks);
++                    content.document.source = full_source.into_owned().into();
++                    content.node_cx.markdown_extensions = options.markdown_extensions.clone();
++                    if let Some(stats) = stats.as_deref_mut() {
++                        stats.total_parses += 1;
++                        stats.incremental_parses += 1;
++                        stats.reused_blocks += keep;
++                        stats.reparsed_blocks += reparsed_count;
++                    }
++                    return Ok((content, Some(keep)));
++                }
++            }
++        }
++
++        // Fallback seguro: parse completo do documento inteiro.
++        scanner.reset();
++        let mut node_cx = NodeContext {
++            markdown_extensions: options.markdown_extensions.clone(),
++            ..NodeContext::default()
++        };
++        let new_document = format::markdown::parse(&full_source, &mut node_cx)?;
++        let reparsed_count = new_document.blocks.len();
++        content.document = new_document;
++        content.node_cx.link_refs = node_cx.link_refs;
++        content.node_cx.has_footnote_defs = node_cx.has_footnote_defs;
++        content.node_cx.markdown_extensions = options.markdown_extensions.clone();
++        if let Some(stats) = stats.as_deref_mut() {
++            stats.total_parses += 1;
++            stats.full_parses += 1;
++            stats.reparsed_blocks += reparsed_count;
++        }
++        return Ok((content, None));
++    }
++
+     let mut node_cx = NodeContext {
+         markdown_extensions: options.markdown_extensions.clone(),
+         ..NodeContext::default()
+     };
+ 
+-    // Re-parse the last block together with the appended text, so a block the
+-    // new text continues (an unclosed list, a fenced code block) is not split
+-    // in two. A block without a span cannot be located in `source` — the HTML
+-    // parser never records spans — so it is left in place and only the
+-    // appended text is parsed, positioned at the end of the current source.
+     let last_span = options
+         .append
+         .then(|| {
+@@ -1388,10 +1798,7 @@
+         source.push_str(&options.pending_text);
+     }
+ 
+-    let new_document = match format {
+-        TextViewFormat::Markdown => format::markdown::parse(&source, &mut node_cx),
+-        TextViewFormat::Html => format::html::parse(&source, &mut node_cx),
+-    }?;
++    let new_document = format::html::parse(&source, &mut node_cx)?;
+ 
+     if options.append {
+         content.document.source =
+@@ -1402,7 +1809,15 @@
          content.document = new_document;
      }
  
+-    Ok(content)
 +    if options.append {
-+        // A first definition wins, as in a full parse.
 +        for (identifier, link) in node_cx.link_refs {
 +            content.node_cx.link_refs.entry(identifier).or_insert(link);
 +        }
 +    } else {
 +        content.node_cx.link_refs = node_cx.link_refs;
 +    }
-     Ok(content)
++    content.node_cx.markdown_extensions = options.markdown_extensions.clone();
++    Ok((content, None))
  }
  
+ #[cfg(test)]
+@@ -1884,12 +2299,16 @@
+             revision,
+             pending_text: chunk.to_string(),
+             append: true,
++            tail_prefix_len: None,
++            baseline: None,
+             mode: ParseMode::Compatible,
+             markdown_extensions: Arc::default(),
+         };
+         ParsedUpdate {
+             revision,
+             full_parse: false,
++            pure_append: true,
++            preserved_blocks: None,
+             selection_compatible: true,
+             baseline_ack: false,
+             result: parse_content(TextViewFormat::Markdown, baseline, &options),
+@@ -2166,6 +2585,8 @@
+             revision: 1,
+             pending_text: "old".to_string(),
+             append: true,
++            tail_prefix_len: None,
++            baseline: None,
+             mode: ParseMode::Compatible,
+             markdown_extensions: Arc::default(),
+         };
+@@ -2174,6 +2595,8 @@
+             revision: 2,
+             pending_text: "new".to_string(),
+             append: false,
++            tail_prefix_len: None,
++            baseline: None,
+             mode: ParseMode::BaselineAck,
+             markdown_extensions: Arc::default(),
+         });
+@@ -2181,6 +2604,8 @@
+             revision: 3,
+             pending_text: " text".to_string(),
+             append: true,
++            tail_prefix_len: None,
++            baseline: None,
+             mode: ParseMode::Compatible,
+             markdown_extensions: Arc::default(),
+         });
+@@ -2196,6 +2621,8 @@
+             revision: 1,
+             pending_text: "new".to_string(),
+             append: false,
++            tail_prefix_len: None,
++            baseline: None,
+             mode: ParseMode::Replace,
+             markdown_extensions: Arc::default(),
+         };
+@@ -2204,6 +2631,8 @@
+             revision: 2,
+             pending_text: " text".to_string(),
+             append: true,
++            tail_prefix_len: None,
++            baseline: None,
+             mode: ParseMode::Compatible,
+             markdown_extensions: Arc::default(),
+         });
+@@ -2225,6 +2654,8 @@
+                 revision,
+                 pending_text: format!("{revision}\n"),
+                 append: revision != 1,
++                tail_prefix_len: None,
++                baseline: None,
+                 mode: if revision == 1 {
+                     ParseMode::BaselineAck
+                 } else {
+@@ -2235,7 +2666,12 @@
+             .unwrap();
+         }
+ 
+-        let mut future = Box::pin(UpdateFuture::new(TextViewFormat::Markdown, rx, tx_result));
++        let mut future = Box::pin(UpdateFuture::new(
++            TextViewFormat::Markdown,
++            rx,
++            tx_result,
++            Arc::default(),
++        ));
+         let waker = futures::task::noop_waker();
+         let mut task_cx = std::task::Context::from_waker(&waker);
+ 
+@@ -2341,6 +2777,8 @@
+             revision: 1,
+             pending_text: "first\n\nsecond".to_string(),
+             append: false,
++            tail_prefix_len: None,
++            baseline: None,
+             mode: ParseMode::Replace,
+             markdown_extensions: Arc::default(),
+         };
+@@ -2353,6 +2791,8 @@
+                 revision: 2,
+                 pending_text: "\n\n**écho**".to_string(),
+                 append: true,
++                tail_prefix_len: None,
++                baseline: None,
+                 mode: ParseMode::Compatible,
+                 markdown_extensions: Arc::default(),
+             },
+@@ -2378,6 +2818,8 @@
+                 revision: 1,
+                 pending_text: "3. three".to_string(),
+                 append: false,
++                tail_prefix_len: None,
++                baseline: None,
+                 mode: ParseMode::Replace,
+                 markdown_extensions: Arc::default(),
+             },
+@@ -2390,6 +2832,8 @@
+                 revision: 2,
+                 pending_text: "\n4. four".to_string(),
+                 append: true,
++                tail_prefix_len: None,
++                baseline: None,
+                 mode: ParseMode::Compatible,
+                 markdown_extensions: Arc::default(),
+             },
+@@ -2806,6 +3250,8 @@
+                 revision: 0,
+                 pending_text: "FIRST\n\nsecond".to_string(),
+                 append: false,
++                tail_prefix_len: None,
++                baseline: None,
+                 mode: ParseMode::Replace,
+                 markdown_extensions: Arc::default(),
+             };
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/streaming.rs gpui-base-0.9.1/src/text/streaming.rs
+--- gpui-base-0.9.1/src/text/streaming.rs
++++ gpui-base-0.9.1/src/text/streaming.rs
+@@ -0,0 +1,756 @@
++//! Incremental block-level Markdown splitting and bounded LRU syntax-highlight cache
++//! for streaming responses in `TextViewState`.
++
++use std::{
++    collections::{HashMap, hash_map::DefaultHasher},
++    hash::{Hash, Hasher},
++    ops::Range,
++    sync::{
++        Arc, Mutex, OnceLock, Weak,
++        atomic::{AtomicU64, Ordering},
++    },
++};
++
++use gpui::{HighlightStyle, SharedString};
++
++use crate::text::{CodeBlockHighlighterFn, node::BlockNode};
++
++/// Teto de entradas no cache LRU global de destaques de blocos de código.
++const CODE_HIGHLIGHT_CACHE_MAX_ENTRIES: usize = 128;
++/// Teto de memória aproximada (texto + intervalos) retida pelo cache LRU de destaques.
++const CODE_HIGHLIGHT_CACHE_MAX_BYTES: usize = 2 * 1024 * 1024;
++/// Bloco individual maior que este limite não entra no cache para não expulsar os demais.
++const CODE_HIGHLIGHT_MAX_SINGLE_CODE_BYTES: usize = 128 * 1024;
++
++/// Estatísticas de parsing incremental acumuladas por uma `TextViewState`.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct StreamingParseStats {
++    pub total_parses: usize,
++    pub incremental_parses: usize,
++    pub full_parses: usize,
++    pub reused_blocks: usize,
++    pub reparsed_blocks: usize,
++}
++
++/// Estatísticas globais do cache LRU de syntax highlighting de blocos de código.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct CodeHighlightCacheStats {
++    pub hits: u64,
++    pub misses: u64,
++    pub evictions: u64,
++    pub entries: usize,
++    pub bytes: usize,
++}
++
++/// Estado de containers abertos ao longo do prefixo já validado de um documento Markdown.
++///
++/// Mantido entre passos do streaming para validar novas fronteiras em tempo proporcional
++/// apenas ao trecho novo (`O(delta)`), sem re-escanear o documento desde o byte zero.
++#[derive(Clone, Debug)]
++pub(crate) struct BlockScannerState {
++    fence: Option<(u8, usize)>,
++    html_end_marker: Option<HtmlBlockEnd>,
++    frontmatter: Option<(u8, usize)>,
++    at_start: bool,
++    scanned_len: usize,
++}
++
++impl Default for BlockScannerState {
++    fn default() -> Self {
++        Self {
++            fence: None,
++            html_end_marker: None,
++            frontmatter: None,
++            at_start: true,
++            scanned_len: 0,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++enum HtmlBlockEnd {
++    Literal(&'static str),
++    ClosingTag(&'static str),
++}
++
++struct HighlightCacheEntry {
++    highlighter: Weak<CodeBlockHighlighterFn>,
++    lang: Option<SharedString>,
++    meta: Option<SharedString>,
++    code: SharedString,
++    styles: Arc<[(Range<usize>, HighlightStyle)]>,
++    approx_bytes: usize,
++    last_used: u64,
++}
++
++#[derive(Default)]
++struct CodeHighlightCache {
++    entries: HashMap<u64, Vec<HighlightCacheEntry>>,
++    total_entries: usize,
++    total_bytes: usize,
++    tick: u64,
++}
++
++static CODE_HIGHLIGHT_CACHE: OnceLock<Mutex<CodeHighlightCache>> = OnceLock::new();
++static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
++static CACHE_MISSES: AtomicU64 = AtomicU64::new(0);
++static CACHE_EVICTIONS: AtomicU64 = AtomicU64::new(0);
++
++impl BlockScannerState {
++    pub(crate) fn reset(&mut self) {
++        *self = Self::default();
++    }
++
++    pub(crate) fn is_open(&self) -> bool {
++        self.fence.is_some() || self.html_end_marker.is_some() || self.frontmatter.is_some()
++    }
++
++    /// Avança o estado de containers até `target_offset` (que deve estar em início de linha
++    /// ou no fim da string). Se `target_offset` recuou antes de `scanned_len`, reinicia do zero.
++    pub(crate) fn advance_to(
++        &mut self,
++        source: &str,
++        target_offset: usize,
++        frontmatter_enabled: bool,
++    ) {
++        let target = target_offset.min(source.len());
++        if target < self.scanned_len {
++            self.reset();
++        }
++        if target == self.scanned_len {
++            return;
++        }
++        let slice = &source[self.scanned_len..target];
++        for line in slice.split_inclusive('\n') {
++            self.feed_line(line, frontmatter_enabled);
++        }
++        self.scanned_len = target;
++    }
++
++    fn feed_line(&mut self, raw_line: &str, frontmatter_enabled: bool) {
++        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
++        let line = line.strip_suffix('\r').unwrap_or(line);
++        let is_first_line = self.at_start;
++        self.at_start = false;
++
++        if let Some((marker, len)) = self.frontmatter {
++            if is_closing_frontmatter(line, marker, len) {
++                self.frontmatter = None;
++            }
++            return;
++        }
++
++        if is_first_line
++            && frontmatter_enabled
++            && let Some(fm) = parse_opening_frontmatter(line)
++        {
++            self.frontmatter = Some(fm);
++            return;
++        }
++
++        if let Some((marker, len)) = self.fence {
++            if is_closing_fence(line, marker, len) {
++                self.fence = None;
++            }
++            return;
++        }
++
++        if let Some(end_marker) = self.html_end_marker {
++            if html_end_matches(line, end_marker) {
++                self.html_end_marker = None;
++            }
++            return;
++        }
++
++        if let Some(opening) = parse_opening_fence(line) {
++            self.fence = Some(opening);
++            return;
++        }
++
++        if let Some(end_marker) = parse_opening_html_block(line)
++            && !html_end_matches(line, end_marker)
++        {
++            self.html_end_marker = Some(end_marker);
++        }
++    }
++}
++
++/// Comprimento em bytes do maior prefixo comum entre `a` e `b`, alinhado em fronteira UTF-8.
++pub(crate) fn common_prefix_len(a: &str, b: &str) -> usize {
++    let ab = a.as_bytes();
++    let bb = b.as_bytes();
++    let min_len = ab.len().min(bb.len());
++
++    // Compara blocos de 8 bytes primeiro para reduzir o custo em mensagens extensas.
++    let mut i = 0;
++    while i + 8 <= min_len && ab[i..i + 8] == bb[i..i + 8] {
++        i += 8;
++    }
++    while i < min_len && ab[i] == bb[i] {
++        i += 1;
++    }
++    while i > 0 && !a.is_char_boundary(i) {
++        i -= 1;
++    }
++    i
++}
++
++/// Encontra o maior prefixo de blocos já parseados em `prev_blocks` que permanece 100% imutável
++/// ao trocar `prev_source` por `new_source`, dado que ambos coincidem nos primeiros `common_prefix`
++/// bytes.
++///
++/// Retorna `Some((keep_blocks, tail_start))`, onde `prev_blocks[..keep_blocks]` podem ser
++/// reaproveitados diretamente e apenas `&new_source[tail_start..]` precisa ser re-parseado.
++pub(crate) fn find_stable_prefix(
++    prev_source: &str,
++    prev_blocks: &[BlockNode],
++    new_source: &str,
++    common_prefix: usize,
++    frontmatter_enabled: bool,
++    scanner: &mut BlockScannerState,
++) -> Option<(usize, usize)> {
++    if prev_blocks.is_empty() || common_prefix == 0 {
++        return None;
++    }
++
++    // Só blocos cujo span inteiro cai dentro do prefixo comum podem sobreviver sem re-parse.
++    let mut limit = prev_blocks.partition_point(|block| {
++        block
++            .span()
++            .is_some_and(|span| span.end <= common_prefix && span.end <= prev_source.len())
++    });
++
++    while limit > 0 {
++        let candidate = &prev_blocks[limit - 1];
++        let Some(candidate_span) = candidate.span() else {
++            limit -= 1;
++            continue;
++        };
++
++        if !is_sealable_block(candidate, prev_source, candidate_span) {
++            limit -= 1;
++            continue;
++        }
++
++        let tail_start = candidate_tail_start(
++            prev_blocks,
++            limit,
++            candidate_span.end,
++            new_source,
++            common_prefix,
++        );
++        let Some(tail_start) = tail_start else {
++            limit -= 1;
++            continue;
++        };
++
++        // Valida containers abertos apenas uma vez no primeiro candidato com separador limpo;
++        // se estiver aberto (ex.: cerca dentro de lista interpretada como abertura), cai direto
++        // no parse completo em vez de re-escanear desde o byte 0 a cada bloco anterior.
++        scanner.advance_to(new_source, tail_start, frontmatter_enabled);
++        if !scanner.is_open() {
++            return Some((limit, tail_start));
++        }
++        return None;
++    }
++
++    None
++}
++
++/// Consulta o cache LRU global de highlights para um bloco de código.
++pub(crate) fn lookup_code_highlight(
++    highlighter: &Arc<CodeBlockHighlighterFn>,
++    lang: Option<&SharedString>,
++    meta: Option<&SharedString>,
++    code: &SharedString,
++) -> Option<Arc<[(Range<usize>, HighlightStyle)]>> {
++    if code.len() > CODE_HIGHLIGHT_MAX_SINGLE_CODE_BYTES {
++        return None;
++    }
++    let key = highlight_key_hash(
++        highlighter,
++        lang.map(SharedString::as_ref),
++        meta.map(SharedString::as_ref),
++        code.as_ref(),
++    );
++    let mut cache = cache_mutex().lock().unwrap_or_else(|e| e.into_inner());
++    cache.tick = cache.tick.wrapping_add(1);
++    let tick = cache.tick;
++
++    let mut expired = 0usize;
++    let mut freed_bytes = 0usize;
++    let mut found = None;
++
++    if let Some(bucket) = cache.entries.get_mut(&key) {
++        let mut idx = 0;
++        while idx < bucket.len() {
++            let Some(live) = bucket[idx].highlighter.upgrade() else {
++                let removed = bucket.swap_remove(idx);
++                expired += 1;
++                freed_bytes += removed.approx_bytes;
++                continue;
++            };
++            if Arc::ptr_eq(&live, highlighter)
++                && bucket[idx].lang.as_ref() == lang
++                && bucket[idx].meta.as_ref() == meta
++                && bucket[idx].code == *code
++            {
++                bucket[idx].last_used = tick;
++                found = Some(bucket[idx].styles.clone());
++                break;
++            }
++            idx += 1;
++        }
++        if bucket.is_empty() {
++            cache.entries.remove(&key);
++        }
++    }
++
++    cache.total_entries = cache.total_entries.saturating_sub(expired);
++    cache.total_bytes = cache.total_bytes.saturating_sub(freed_bytes);
++
++    if found.is_some() {
++        CACHE_HITS.fetch_add(1, Ordering::Relaxed);
++    } else {
++        CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
++    }
++    found
++}
++
++/// Armazena os estilos destacados de um bloco de código no cache LRU global com teto de memória.
++pub(crate) fn store_code_highlight(
++    highlighter: &Arc<CodeBlockHighlighterFn>,
++    lang: Option<SharedString>,
++    meta: Option<SharedString>,
++    code: SharedString,
++    styles: Arc<[(Range<usize>, HighlightStyle)]>,
++) {
++    if code.len() > CODE_HIGHLIGHT_MAX_SINGLE_CODE_BYTES {
++        return;
++    }
++    let approx_bytes = code.len()
++        + lang.as_ref().map_or(0, |l| l.len())
++        + meta.as_ref().map_or(0, |m| m.len())
++        + styles.len() * std::mem::size_of::<(Range<usize>, HighlightStyle)>();
++    if approx_bytes > CODE_HIGHLIGHT_CACHE_MAX_BYTES {
++        return;
++    }
++
++    let key = highlight_key_hash(
++        highlighter,
++        lang.as_ref().map(SharedString::as_ref),
++        meta.as_ref().map(SharedString::as_ref),
++        code.as_ref(),
++    );
++    let mut cache = cache_mutex().lock().unwrap_or_else(|e| e.into_inner());
++    cache.tick = cache.tick.wrapping_add(1);
++    let tick = cache.tick;
++
++    // Atualiza no lugar se já existir entrada equivalente, descartando referências expiradas.
++    let mut updated_old_bytes = None;
++    let mut expired = 0usize;
++    let mut freed_bytes = 0usize;
++    if let Some(bucket) = cache.entries.get_mut(&key) {
++        let mut idx = 0;
++        while idx < bucket.len() {
++            let Some(live) = bucket[idx].highlighter.upgrade() else {
++                let removed = bucket.swap_remove(idx);
++                expired += 1;
++                freed_bytes += removed.approx_bytes;
++                continue;
++            };
++            if Arc::ptr_eq(&live, highlighter)
++                && bucket[idx].lang == lang
++                && bucket[idx].meta == meta
++                && bucket[idx].code == code
++            {
++                updated_old_bytes = Some(bucket[idx].approx_bytes);
++                bucket[idx].styles = styles.clone();
++                bucket[idx].approx_bytes = approx_bytes;
++                bucket[idx].last_used = tick;
++                break;
++            }
++            idx += 1;
++        }
++    }
++    cache.total_entries = cache.total_entries.saturating_sub(expired);
++    cache.total_bytes = cache.total_bytes.saturating_sub(freed_bytes);
++    if let Some(old_bytes) = updated_old_bytes {
++        cache.total_bytes = cache
++            .total_bytes
++            .saturating_sub(old_bytes)
++            .saturating_add(approx_bytes);
++        evict_if_needed(&mut cache);
++        return;
++    }
++
++    cache
++        .entries
++        .entry(key)
++        .or_default()
++        .push(HighlightCacheEntry {
++            highlighter: Arc::downgrade(highlighter),
++            lang,
++            meta,
++            code,
++            styles,
++            approx_bytes,
++            last_used: tick,
++        });
++    cache.total_entries += 1;
++    cache.total_bytes += approx_bytes;
++
++    evict_if_needed(&mut cache);
++}
++
++/// Retorna as métricas atuais do cache LRU de syntax highlighting.
++pub fn code_highlight_cache_stats() -> CodeHighlightCacheStats {
++    let cache = cache_mutex().lock().unwrap_or_else(|e| e.into_inner());
++    CodeHighlightCacheStats {
++        hits: CACHE_HITS.load(Ordering::Relaxed),
++        misses: CACHE_MISSES.load(Ordering::Relaxed),
++        evictions: CACHE_EVICTIONS.load(Ordering::Relaxed),
++        entries: cache.total_entries,
++        bytes: cache.total_bytes,
++    }
++}
++
++/// Limpa o cache LRU global de highlights e zera os contadores (útil em testes e troca de tema).
++pub fn reset_code_highlight_cache() {
++    let mut cache = cache_mutex().lock().unwrap_or_else(|e| e.into_inner());
++    cache.entries.clear();
++    cache.total_entries = 0;
++    cache.total_bytes = 0;
++    cache.tick = 0;
++    CACHE_HITS.store(0, Ordering::Relaxed);
++    CACHE_MISSES.store(0, Ordering::Relaxed);
++    CACHE_EVICTIONS.store(0, Ordering::Relaxed);
++}
++
++fn cache_mutex() -> &'static Mutex<CodeHighlightCache> {
++    CODE_HIGHLIGHT_CACHE.get_or_init(|| Mutex::new(CodeHighlightCache::default()))
++}
++
++fn highlight_key_hash(
++    highlighter: &Arc<CodeBlockHighlighterFn>,
++    lang: Option<&str>,
++    meta: Option<&str>,
++    code: &str,
++) -> u64 {
++    let mut hasher = DefaultHasher::new();
++    let ptr = Arc::as_ptr(highlighter) as *const () as usize;
++    ptr.hash(&mut hasher);
++    lang.hash(&mut hasher);
++    meta.hash(&mut hasher);
++    code.hash(&mut hasher);
++    hasher.finish()
++}
++
++fn evict_if_needed(cache: &mut CodeHighlightCache) {
++    // Primeiro descarta referências expiradas (temas antigos que já saíram da memória).
++    if cache.total_entries > CODE_HIGHLIGHT_CACHE_MAX_ENTRIES
++        || cache.total_bytes > CODE_HIGHLIGHT_CACHE_MAX_BYTES
++    {
++        let mut empty_keys = Vec::new();
++        for (&key, bucket) in cache.entries.iter_mut() {
++            let mut idx = 0;
++            while idx < bucket.len() {
++                if bucket[idx].highlighter.strong_count() == 0 {
++                    let removed = bucket.swap_remove(idx);
++                    cache.total_entries = cache.total_entries.saturating_sub(1);
++                    cache.total_bytes = cache.total_bytes.saturating_sub(removed.approx_bytes);
++                } else {
++                    idx += 1;
++                }
++            }
++            if bucket.is_empty() {
++                empty_keys.push(key);
++            }
++        }
++        for key in empty_keys {
++            cache.entries.remove(&key);
++        }
++    }
++
++    while cache.total_entries > CODE_HIGHLIGHT_CACHE_MAX_ENTRIES
++        || cache.total_bytes > CODE_HIGHLIGHT_CACHE_MAX_BYTES
++    {
++        let victim = cache
++            .entries
++            .iter()
++            .flat_map(|(&key, bucket)| {
++                bucket
++                    .iter()
++                    .enumerate()
++                    .map(move |(idx, entry)| (entry.last_used, key, idx))
++            })
++            .min_by_key(|(last_used, _, _)| *last_used);
++        let Some((_, key, idx)) = victim else {
++            break;
++        };
++        if let Some(bucket) = cache.entries.get_mut(&key) {
++            let removed = bucket.swap_remove(idx);
++            cache.total_entries = cache.total_entries.saturating_sub(1);
++            cache.total_bytes = cache.total_bytes.saturating_sub(removed.approx_bytes);
++            CACHE_EVICTIONS.fetch_add(1, Ordering::Relaxed);
++            if bucket.is_empty() {
++                cache.entries.remove(&key);
++            }
++        }
++    }
++}
++
++/// Verifica se o bloco anterior pode ser selado após uma linha em branco sem risco de
++/// fundir-se com o conteúdo que vier depois dela em CommonMark/GFM.
++fn is_sealable_block(
++    block: &BlockNode,
++    source: &str,
++    span: crate::text::node::Span,
++) -> bool {
++    let Some(slice) = source.get(span.start..span.end) else {
++        return false;
++    };
++    match block {
++        BlockNode::Paragraph(_)
++        | BlockNode::Heading { .. }
++        | BlockNode::Blockquote { .. }
++        | BlockNode::Surface { .. }
++        | BlockNode::Table(_)
++        | BlockNode::HorizontalRule { .. } => true,
++        // Apenas blocos de código cercados (``` ou ~~~) ou math $$ fecham definitivamente;
++        // blocos recuados (4+ espaços/tab) podem se fundir através de linhas em branco.
++        BlockNode::CodeBlock(_) | BlockNode::Custom { .. } => starts_with_fence(slice),
++        // Listas podem virar loose lists se o próximo bloco for item ou continuação recuada;
++        // HTML blocks, definições e blocos desconhecidos também recuam por segurança.
++        BlockNode::List { .. }
++        | BlockNode::ListItem { .. }
++        | BlockNode::Root { .. }
++        | BlockNode::Definition { .. }
++        | BlockNode::Break { .. }
++        | BlockNode::Unknown => false,
++    }
++}
++
++fn starts_with_fence(slice: &str) -> bool {
++    let first_line = slice.lines().next().unwrap_or("");
++    parse_opening_fence(first_line).is_some()
++}
++
++/// Encontra o offset `tail_start` em início de linha após uma linha em branco entre `prev_end`
++/// e `common_prefix`, garantindo que o intervalo `prev_end..tail_start` contenha apenas espaços
++/// e quebras de linha.
++fn candidate_tail_start(
++    prev_blocks: &[BlockNode],
++    limit: usize,
++    prev_end: usize,
++    new_source: &str,
++    common_prefix: usize,
++) -> Option<usize> {
++    if limit < prev_blocks.len()
++        && let Some(next_span) = prev_blocks[limit].span()
++        && next_span.start <= common_prefix
++        && next_span.start > prev_end
++        && next_span.start <= new_source.len()
++    {
++        let gap = new_source.get(prev_end..next_span.start)?;
++        if is_blank_line_separator(gap) {
++            // Alinha ao início da linha onde `next_span` começa (ex.: se o próximo bloco
++            // tem 1..=3 espaços de indentação antes do marcador).
++            let line_start = line_start_at(new_source, next_span.start);
++            if line_start >= prev_end
++                && line_start <= common_prefix
++                && is_blank_line_separator(new_source.get(prev_end..line_start)?)
++            {
++                return Some(line_start);
++            }
++        }
++    }
++
++    // Caso o bloco candidato seja o último conhecido (ou o próximo já tenha sofrido mutação),
++    // procura a primeira linha em branco inteira ainda dentro de `common_prefix`.
++    let gap_slice = new_source.get(prev_end..common_prefix)?;
++    let offset = first_blank_line_end(gap_slice)?;
++    let tail_start = prev_end + offset;
++    if tail_start <= common_prefix && (tail_start == 0 || new_source.as_bytes()[tail_start - 1] == b'\n') {
++        Some(tail_start)
++    } else {
++        None
++    }
++}
++
++fn line_start_at(source: &str, offset: usize) -> usize {
++    source[..offset].rfind('\n').map_or(0, |pos| pos + 1)
++}
++
++/// Retorna `true` se `gap` contém apenas espaços/tabs/quebras de linha e pelo menos uma linha
++/// em branco completa (isto é, um `\n` encerrando a linha do bloco anterior e outro `\n` de uma
++/// linha vazia em seguida).
++fn is_blank_line_separator(gap: &str) -> bool {
++    let mut saw_newline = false;
++    let mut saw_blank_line = false;
++    for byte in gap.bytes() {
++        match byte {
++            b' ' | b'\t' | b'\r' => {}
++            b'\n' => {
++                if saw_newline {
++                    saw_blank_line = true;
++                } else {
++                    saw_newline = true;
++                }
++            }
++            _ => return false,
++        }
++    }
++    saw_blank_line
++}
++
++/// Retorna o fim (offset relativo a `gap`) da primeira linha em branco completa composta apenas
++/// de espaços/tabs/quebras de linha a partir do início de `gap`.
++fn first_blank_line_end(gap: &str) -> Option<usize> {
++    let mut saw_newline = false;
++    for (idx, byte) in gap.bytes().enumerate() {
++        match byte {
++            b' ' | b'\t' | b'\r' => {}
++            b'\n' => {
++                if saw_newline {
++                    return Some(idx + 1);
++                }
++                saw_newline = true;
++            }
++            _ => return None,
++        }
++    }
++    None
++}
++
++fn leading_spaces_up_to_3(line: &str) -> Option<&str> {
++    let bytes = line.as_bytes();
++    let mut spaces = 0;
++    while spaces < bytes.len() && bytes[spaces] == b' ' {
++        spaces += 1;
++        if spaces > 3 {
++            return None;
++        }
++    }
++    Some(&line[spaces..])
++}
++
++/// Reconhece abertura de cerca de código (```` ``` ```` ou `~~~`, mínimo 3) ou bloco matemático
++/// (`$$`, mínimo 2), seguindo a mesma regra do `markdown-rs`: crases e cifrões não podem aparecer
++/// novamente no restante da linha de abertura.
++fn parse_opening_fence(line: &str) -> Option<(u8, usize)> {
++    let rest = leading_spaces_up_to_3(line)?;
++    let first = *rest.as_bytes().first()?;
++    let min_len = match first {
++        b'`' | b'~' => 3,
++        b'$' => 2,
++        _ => return None,
++    };
++    let count = rest.bytes().take_while(|&b| b == first).count();
++    if count < min_len {
++        return None;
++    }
++    if first != b'~' && rest[count..].as_bytes().contains(&first) {
++        return None;
++    }
++    Some((first, count))
++}
++
++fn is_closing_fence(line: &str, marker: u8, open_len: usize) -> bool {
++    let Some(rest) = leading_spaces_up_to_3(line) else {
++        return false;
++    };
++    let count = rest.bytes().take_while(|&b| b == marker).count();
++    count >= open_len && rest[count..].bytes().all(|b| b == b' ' || b == b'\t')
++}
++
++fn parse_opening_frontmatter(line: &str) -> Option<(u8, usize)> {
++    let first = *line.as_bytes().first()?;
++    if first != b'-' && first != b'+' {
++        return None;
++    }
++    let count = line.bytes().take_while(|&b| b == first).count();
++    if count == 3 && line[count..].bytes().all(|b| b == b' ' || b == b'\t') {
++        Some((first, count))
++    } else {
++        None
++    }
++}
++
++fn is_closing_frontmatter(line: &str, marker: u8, open_len: usize) -> bool {
++    let count = line.bytes().take_while(|&b| b == marker).count();
++    count == open_len && line[count..].bytes().all(|b| b == b' ' || b == b'\t')
++}
++
++fn parse_opening_html_block(line: &str) -> Option<HtmlBlockEnd> {
++    let rest = leading_spaces_up_to_3(line)?;
++    if !rest.starts_with('<') {
++        return None;
++    }
++    if rest.starts_with("<!--") {
++        // Comentários curtos auto-fechados na mesma linha (`<!-->` e `<!--->`) não permanecem abertos.
++        if rest.starts_with("<!-->") || rest.starts_with("<!--->") {
++            return None;
++        }
++        return Some(HtmlBlockEnd::Literal("-->"));
++    }
++    if rest.starts_with("<?") {
++        return Some(HtmlBlockEnd::Literal("?>"));
++    }
++    if rest.starts_with("<![CDATA[") {
++        return Some(HtmlBlockEnd::Literal("]]>"));
++    }
++    if rest.starts_with("<!")
++        && rest
++            .as_bytes()
++            .get(2)
++            .is_some_and(u8::is_ascii_alphabetic)
++    {
++        return Some(HtmlBlockEnd::Literal(">"));
++    }
++    if rest.starts_with("<hangar-ref")
++        && rest
++            .as_bytes()
++            .get("<hangar-ref".len())
++            .is_none_or(|b| matches!(b, b' ' | b'\t' | b'>'))
++    {
++        return Some(HtmlBlockEnd::ClosingTag("</hangar-ref>"));
++    }
++
++    for (tag, closing) in [
++        ("pre", "</pre>"),
++        ("script", "</script>"),
++        ("style", "</style>"),
++        ("textarea", "</textarea>"),
++    ] {
++        let Some(candidate) = rest.get(1..1 + tag.len()) else {
++            continue;
++        };
++        if candidate.eq_ignore_ascii_case(tag)
++            && rest
++                .as_bytes()
++                .get(1 + tag.len())
++                .is_none_or(|b| matches!(b, b' ' | b'\t' | b'>'))
++        {
++            return Some(HtmlBlockEnd::ClosingTag(closing));
++        }
++    }
++    None
++}
++
++fn html_end_matches(line: &str, end: HtmlBlockEnd) -> bool {
++    match end {
++        HtmlBlockEnd::Literal(marker) => line.contains(marker),
++        HtmlBlockEnd::ClosingTag(tag) => contains_ascii_case_insensitive(line, tag),
++    }
++}
++
++fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
++    let hb = haystack.as_bytes();
++    let nb = needle.as_bytes();
++    if nb.is_empty() || nb.len() > hb.len() {
++        return false;
++    }
++    hb.windows(nb.len())
++        .any(|window| window.eq_ignore_ascii_case(nb))
++}
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/style.rs gpui-base-0.9.1/src/text/style.rs
 --- gpui-base-0.9.1/src/text/style.rs
 +++ gpui-base-0.9.1/src/text/style.rs
@@ -1951,7 +3664,17 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-base-0.9.1/src/text/text_view.rs gpui-base-0.9.1/src/text/text_view.rs
 --- gpui-base-0.9.1/src/text/text_view.rs
 +++ gpui-base-0.9.1/src/text/text_view.rs
-@@ -105,6 +105,7 @@
+@@ -21,7 +21,8 @@
+ pub(crate) type CodeBlockActionsFn =
+     dyn Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement + Send + Sync;
+ 
+-pub(crate) type CodeBlockHighlighterFn =
++// Modified for Hangar: visibilidade pública para permitir reutilizar o highlighter nos testes e caches de código.
++pub type CodeBlockHighlighterFn =
+     dyn Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync;
+ 
+ /// Application-wide defaults for TextViews that do not provide explicit
+@@ -105,6 +106,7 @@
      dyn Fn(&TableData, &mut Window, &mut App) -> AnyElement + Send + Sync;
  
  pub(crate) type ImageSourceFn = dyn Fn(&gpui::SharedUri) -> gpui::ImageSource + Send + Sync;
@@ -1959,7 +3682,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
  pub(crate) type LinkClickHandlerFn =
      dyn Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync;
-@@ -213,6 +214,7 @@
+@@ -213,6 +215,7 @@
      link_tooltip: Option<Arc<LinkTooltipFn>>,
      task_toggle_handler: Option<Arc<TaskToggleHandlerFn>>,
      image_source: Option<Arc<ImageSourceFn>>,
@@ -1967,7 +3690,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      reveal_handler: Option<Rc<RevealHandlerFn>>,
      markdown_extensions: Arc<MarkdownExtensions>,
      motion: Option<TextViewMotion>,
-@@ -265,6 +267,7 @@
+@@ -265,6 +268,7 @@
              link_tooltip: None,
              task_toggle_handler: None,
              image_source: None,
@@ -1975,7 +3698,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              reveal_handler: None,
              markdown_extensions: Arc::default(),
              motion: None,
-@@ -294,6 +297,7 @@
+@@ -294,6 +298,7 @@
              link_tooltip: None,
              task_toggle_handler: None,
              image_source: None,
@@ -1983,7 +3706,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              reveal_handler: None,
              markdown_extensions: Arc::default(),
              motion: None,
-@@ -323,6 +327,7 @@
+@@ -323,6 +328,7 @@
              link_tooltip: None,
              task_toggle_handler: None,
              image_source: None,
@@ -1991,7 +3714,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              reveal_handler: None,
              markdown_extensions: Arc::default(),
              motion: None,
-@@ -366,6 +371,15 @@
+@@ -366,6 +372,15 @@
          self
      }
  
@@ -2007,7 +3730,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Set [`TextViewStyle`].
      pub fn style(mut self, style: TextViewStyle) -> Self {
          self.text_view_style = Some(style);
-@@ -835,6 +849,7 @@
+@@ -835,6 +850,7 @@
              state.link_tooltip = self.link_tooltip.clone();
              state.task_toggle_handler = self.task_toggle_handler.clone();
              state.image_source = self.image_source.clone();
@@ -2015,7 +3738,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              state.set_markdown_extensions(self.markdown_extensions.clone(), cx);
              if let Some(motion) = &self.motion {
                  state.set_motion(motion.clone());
-@@ -2704,6 +2719,46 @@
+@@ -2704,6 +2720,46 @@
          );
      }
  

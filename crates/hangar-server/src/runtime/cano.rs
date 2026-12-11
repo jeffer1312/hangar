@@ -1,5 +1,8 @@
 use super::protocol::*;
-use serde_json::{Value, json};
+use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,6 +10,8 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
+
+const REUSE_BUF_CAP: usize = 64 * 1024;
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
@@ -42,6 +47,16 @@ pub struct CanoConnection {
     stream: BufReader<Socket>,
 }
 
+#[cfg(test)]
+impl CanoConnection {
+    pub(crate) fn from_stream<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+        snapshot: CanoSnapshot,
+        stream: S,
+    ) -> Self {
+        Self { snapshot, stream: BufReader::new(Box::new(stream) as Socket) }
+    }
+}
+
 pub struct IoTasks {
     pub writer: mpsc::Sender<WireFrame>,
     /// Canal próprio dos pedidos `ui_*`: o escritor sempre tira antes a conversa (`writer`).
@@ -49,6 +64,8 @@ pub struct IoTasks {
     pub events: mpsc::Receiver<IoEvent>,
     // Visíveis no runtime: o transporte WebSocket monta as mesmas tarefas.
     pub(super) stop: watch::Sender<bool>,
+    pub(super) preserve_threads: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(super) stop_outcome: Option<Arc<Mutex<Option<Result<(), RuntimeError>>>>>,
     pub(super) reader_task: JoinHandle<()>,
     pub(super) writer_task: JoinHandle<()>,
 }
@@ -74,18 +91,44 @@ impl IoTasks {
         let _ = self.stop.send(true);
         let _ = tokio::join!(self.reader_task, self.writer_task);
     }
+
+    /// Encerra a conexão e devolve o desfecho do `thread/unsubscribe` quando há pool compartilhado.
+    pub async fn stop_checked(self) -> Result<(), RuntimeError> {
+        let outcome = self.stop_outcome.clone();
+        self.stop().await;
+        outcome
+            .and_then(|slot| slot.lock().unwrap_or_else(|e| e.into_inner()).take())
+            .unwrap_or(Ok(()))
+    }
+
+    /// Desconecta do pool compartilhado sem enviar `thread/unsubscribe` (reinício do servidor ou rename).
+    pub async fn stop_preserving_threads(self) {
+        if let Some(flag) = &self.preserve_threads {
+            flag.store(true, std::sync::atomic::Ordering::Release);
+        }
+        self.stop().await;
+    }
 }
 
 pub async fn read_bounded<R: AsyncBufRead + Unpin>(reader: &mut R, limit: usize) -> Result<Option<Value>, RuntimeError> {
     let mut frame = Vec::new();
-    read_into(reader, &mut frame, limit).await
+    if !read_line_into(reader, &mut frame, limit).await? {
+        return Ok(None);
+    }
+    let value: Value = serde_json::from_slice(&frame)
+        .map_err(|_| RuntimeError::new("frame_json", "linha do cano inválida"))?;
+    if !value.is_object() { return Err(RuntimeError::new("frame_shape", "linha do cano inválida")); }
+    Ok(Some(value))
 }
 
-async fn read_into<R: AsyncBufRead + Unpin>(reader: &mut R, frame: &mut Vec<u8>, limit: usize) -> Result<Option<Value>, RuntimeError> {
+/// Lê até `\n` acumulando em `frame` sem limpar na entrada, mantendo cancel-safety no
+/// `tokio::select!`. Quem chama limpa `frame` somente após consumir a linha completa.
+/// Devolve `Ok(false)` em EOF limpo.
+async fn read_line_into<R: AsyncBufRead + Unpin>(reader: &mut R, frame: &mut Vec<u8>, limit: usize) -> Result<bool, RuntimeError> {
     loop {
         let bytes = reader.fill_buf().await.map_err(|_| RuntimeError::new("cano_read", "conexão do cano encerrada"))?;
         if bytes.is_empty() {
-            return if frame.is_empty() { Ok(None) } else { Err(RuntimeError::new("partial_frame", "linha incompleta no cano")) };
+            return if frame.is_empty() { Ok(false) } else { Err(RuntimeError::new("partial_frame", "linha incompleta no cano")) };
         }
         let end = bytes.iter().position(|b| *b == b'\n');
         let take = end.map_or(bytes.len(), |n| n + 1);
@@ -95,12 +138,15 @@ async fn read_into<R: AsyncBufRead + Unpin>(reader: &mut R, frame: &mut Vec<u8>,
         frame.extend_from_slice(&bytes[..take]);
         reader.consume(take);
         if end.is_some() {
-            let raw = std::mem::take(frame);
-            let value: Value = serde_json::from_slice(&raw)
-                .map_err(|_| RuntimeError::new("frame_json", "linha do cano inválida"))?;
-            if !value.is_object() { return Err(RuntimeError::new("frame_shape", "linha do cano inválida")); }
-            return Ok(Some(value));
+            return Ok(true);
         }
+    }
+}
+
+fn reset_reusable_buf(buf: &mut Vec<u8>) {
+    buf.clear();
+    if buf.capacity() > REUSE_BUF_CAP {
+        buf.shrink_to(REUSE_BUF_CAP);
     }
 }
 
@@ -148,6 +194,7 @@ async fn open(binding: &CanoBinding) -> Result<BufReader<Socket>, RuntimeError> 
 #[cfg(test)]
 mod guard_tests {
     use super::*;
+    use serde_json::json;
     use std::{pin::Pin,task::{Context,Poll},sync::atomic::{AtomicBool,Ordering}};
 
     struct DelayedWriter { current:Arc<AtomicBool>, bytes:Arc<Mutex<Vec<u8>>>, waited:bool, partial:bool }
@@ -292,15 +339,167 @@ mod guard_tests {
         let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
         assert!(text.contains("code=frame_limit"),"{text}");
     }
+
+    /// Um surrogate UTF-16 solto na saída da CLI (`\ud83d` cortado) não pode derrubar `result`,
+    /// `control_request` nem eco `user`: o escape solto vira U+FFFD e o frame chega ao motor.
+    #[tokio::test]
+    async fn cano_output_with_lone_surrogate_is_scrubbed_and_delivered() {
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let snapshot = CanoSnapshot { kind: "cano_snapshot".into(), versao: 2, pid: 1, init: None, aberto: true, pendentes: vec![],
+            ultimo_result: None, rate_limit: None, stderr_tail: vec![], saiu: None, inflight: json!({}) };
+        let mut tasks = CanoConnection { snapshot, stream: BufReader::new(Box::new(ours)) }.start(1, 8);
+        let result_raw = r#"{"type":"result","result":"\ud83d \udc00 \ud83d\ude00 \\ud83d"}"#;
+        let control_raw = r#"{"type":"control_request","request_id":"r1","request":{"tool":"Bash","input":"\ud83d"}}"#;
+        let broken_raw = r#"{"type":"result", quebrado"#;
+        let user_raw = r#"{"type":"user","message":{"content":"eco \ud83d"}}"#;
+        for raw in [result_raw, control_raw, broken_raw, user_raw] {
+            let envelope = json!({"type": "cano_output", "frame": raw});
+            theirs.write_all(format!("{envelope}\n").as_bytes()).await.unwrap();
+        }
+        theirs.shutdown().await.unwrap();
+
+        let first = tokio::time::timeout(Duration::from_secs(5), tasks.events.recv()).await.unwrap().unwrap();
+        match first {
+            IoEvent::Line(frame) => {
+                assert_eq!(frame["type"], "result");
+                assert_eq!(frame["result"], "\u{FFFD} \u{FFFD} \u{1F600} \\ud83d");
+            }
+            _ => panic!("esperava IoEvent::Line para result com surrogate solto"),
+        }
+        let second = tokio::time::timeout(Duration::from_secs(5), tasks.events.recv()).await.unwrap().unwrap();
+        match second {
+            IoEvent::Line(frame) => {
+                assert_eq!(frame["type"], "control_request");
+                assert_eq!(frame["request"]["input"], "\u{FFFD}");
+            }
+            _ => panic!("esperava IoEvent::Line para control_request com surrogate solto"),
+        }
+        let third = tokio::time::timeout(Duration::from_secs(5), tasks.events.recv()).await.unwrap().unwrap();
+        match third {
+            IoEvent::Line(frame) => {
+                assert_eq!(frame["type"], "user");
+                assert_eq!(frame["message"]["content"], "eco \u{FFFD}");
+            }
+            _ => panic!("esperava IoEvent::Line para eco user depois de frame quebrado"),
+        }
+        tasks.stop().await;
+    }
+
+    /// Reconexão/reattach ao cano com surrogate UTF-16 solto em `ultimo_result` ou `pendentes`
+    /// limpa o escape antes de `CanoSnapshot::parse` e de `hydrate`, evitando erro `snapshot_line`.
+    #[tokio::test]
+    async fn cano_snapshot_with_lone_surrogate_is_scrubbed_and_parsed() {
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let raw_snapshot = json!({
+            "type": "cano_snapshot",
+            "versao": 2,
+            "pid": 1,
+            "init": r#"{"type":"system","subtype":"init","cwd":"ok \ud83d"}"#,
+            "aberto": true,
+            "pendentes": [r#"{"type":"control_request","request_id":"r1","request":{"input":"\ud83d"}}"#],
+            "ultimo_result": r#"{"type":"result","result":"fim \udc00 \ud83d\ude00"}"#,
+            "rate_limit": r#"{"type":"rate_limit_event","note":"\ud83d"}"#,
+            "stderr_tail": [],
+            "saiu": null,
+            "inflight": {},
+        });
+        theirs.write_all(format!("{raw_snapshot}\n").as_bytes()).await.unwrap();
+        let mut reader = BufReader::new(Box::new(ours) as Socket);
+        let parsed = snapshot(&mut reader).await.expect("snapshot com surrogate solto deve ser aceito");
+        let last: Value = serde_json::from_str(parsed.ultimo_result.as_deref().unwrap()).unwrap();
+        assert_eq!(last["result"], "fim \u{FFFD} \u{1F600}");
+        let pending: Value = serde_json::from_str(&parsed.pendentes[0]).unwrap();
+        assert_eq!(pending["request"]["input"], "\u{FFFD}");
+        let init: Value = serde_json::from_str(parsed.init.as_deref().unwrap()).unwrap();
+        assert_eq!(init["cwd"], "ok \u{FFFD}");
+    }
+
+    /// `cano_output` aceita também `frame` já como objeto JSON (passo único sem escape/unescape),
+    /// preservando a limpeza de surrogates UTF-16 soltos e a rejeição de envelopes fora do formato.
+    #[tokio::test]
+    async fn cano_output_accepts_object_frame_in_single_pass_including_surrogate() {
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let snapshot = CanoSnapshot { kind: "cano_snapshot".into(), versao: 2, pid: 1, init: None, aberto: true, pendentes: vec![],
+            ultimo_result: None, rate_limit: None, stderr_tail: vec![], saiu: None, inflight: json!({}) };
+        let mut tasks = CanoConnection { snapshot, stream: BufReader::new(Box::new(ours)) }.start(1, 8);
+        theirs.write_all(b"{\"type\":\"cano_output\",\"frame\":{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"oi\"}}}}\n").await.unwrap();
+        theirs.write_all(b"{\"type\":\"cano_output\",\"frame\":{\"type\":\"result\",\"result\":\"fim \\ud83d\"}}\n").await.unwrap();
+        theirs.shutdown().await.unwrap();
+
+        let first = tokio::time::timeout(Duration::from_secs(5), tasks.events.recv()).await.unwrap().unwrap();
+        match first {
+            IoEvent::Line(frame) => {
+                assert_eq!(frame["type"], "stream_event");
+                assert_eq!(frame["event"]["delta"]["text"], "oi");
+            }
+            _ => panic!("esperava IoEvent::Line para frame objeto"),
+        }
+        let second = tokio::time::timeout(Duration::from_secs(5), tasks.events.recv()).await.unwrap().unwrap();
+        match second {
+            IoEvent::Line(frame) => {
+                assert_eq!(frame["type"], "result");
+                assert_eq!(frame["result"], "fim \u{FFFD}");
+            }
+            _ => panic!("esperava IoEvent::Line para frame objeto com surrogate solto"),
+        }
+        tasks.stop().await;
+    }
+
+    #[test]
+    fn write_input_envelope_matches_v2_contract() {
+        let mut buf = Vec::new();
+        let frame = r#"{"type":"user","message":{"content":"olá \"mundo\""}}"#;
+        write_input_envelope(&mut buf, "op-1", frame);
+        assert!(buf.ends_with(b"\n"));
+        let parsed: Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(parsed, json!({"type": "cano_input", "operation_id": "op-1", "frame": frame}));
+    }
+
+    /// Cancelamento no meio de uma linha (ex.: deadline vencendo no `tokio::select!`) preserva o
+    /// prefixo já consumido em `frame` até o restante do quadro chegar.
+    #[tokio::test]
+    async fn read_line_into_is_cancel_safe_across_select_interruptions() {
+        let (ours, mut theirs) = tokio::io::duplex(4096);
+        let mut reader = BufReader::new(ours);
+        let mut frame = Vec::new();
+        let full = "{\"type\":\"cano_output\",\"frame\":\"{\\\"type\\\":\\\"result\\\"}\"}\n";
+        let (head, tail) = full.split_at(20);
+        theirs.write_all(head.as_bytes()).await.unwrap();
+        let (cancel_tx, mut cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        cancel_tx.send(()).unwrap();
+        let first = tokio::select! {
+            biased;
+            r = read_line_into(&mut reader, &mut frame, MAX_ENVELOPE) => Some(r),
+            _ = &mut cancel_rx => None,
+        };
+        assert!(first.is_none(), "select cancelado antes do \\n não pode descartar prefixo");
+        assert_eq!(frame.as_slice(), head.as_bytes(), "prefixo parcial precisa ficar preservado em frame após cancelamento");
+        theirs.write_all(tail.as_bytes()).await.unwrap();
+        let done = read_line_into(&mut reader, &mut frame, MAX_ENVELOPE).await.unwrap();
+        assert!(done);
+        let parsed = parse_envelope(&frame).unwrap();
+        reset_reusable_buf(&mut frame);
+        assert!(frame.is_empty());
+        assert!(matches!(parsed, ParsedEnvelope::Output(v) if v["type"] == "result"));
+    }
+
+    #[test]
+    fn parse_envelope_rejects_positional_arrays_before_and_after_scrub() {
+        let err = parse_envelope(br#"["cano_saiu",null,null,null,null,0]"#).err().expect("array não é envelope");
+        assert_eq!(err.code, "frame_shape");
+        let err_scrub = parse_envelope(br#"["cano_saiu","\ud83d",null,null,null,0]"#).err().expect("array com surrogate também não é envelope");
+        assert_eq!(err_scrub.code, "frame_shape");
+    }
 }
 
 /// Quanto o `open` espera o cano lançado começar a escutar, como o Python antigo antes de matá-lo.
 const LISTEN_WAIT: Duration = Duration::from_secs(10);
 
 async fn snapshot(reader: &mut BufReader<Socket>) -> Result<CanoSnapshot, RuntimeError> {
-    let value = tokio::time::timeout(Duration::from_secs(10), read_bounded(reader, MAX_FRAME)).await
+    let mut value = tokio::time::timeout(Duration::from_secs(10), read_bounded(reader, MAX_FRAME)).await
         .map_err(|_| RuntimeError::new("cano_timeout", "snapshot não respondeu"))??
         .ok_or_else(|| RuntimeError::new("cano_eof", "cano encerrou antes do snapshot"))?;
+    scrub_snapshot_lines(&mut value);
     CanoSnapshot::parse(value)
 }
 
@@ -364,49 +563,56 @@ impl CanoConnection {
                     loop {
                         let deadline = pending.lock().unwrap().values().copied().min()
                             .unwrap_or_else(|| Instant::now() + Duration::from_secs(30));
-                        let value = tokio::select! {
-                            result = read_into(&mut read, &mut frame, MAX_ENVELOPE) => match result {
-                                Ok(Some(value)) => Some(value),
-                                Ok(None) => { tracing::debug!("cano encerrou a conexão (EOF)"); lost.notify_one(); return; }
+                        let has_line = tokio::select! {
+                            result = read_line_into(&mut read, &mut frame, MAX_ENVELOPE) => match result {
+                                Ok(true) => true,
+                                Ok(false) => { tracing::debug!("cano encerrou a conexão (EOF)"); lost.notify_one(); return; }
                                 Err(error) => {
                                     tracing::warn!(code=%error.code,reason=%error.message,"leitura do cano falhou; conexão dada como perdida");
                                     lost.notify_one(); return;
                                 }
                             },
-                            _ = tokio::time::sleep_until(deadline) => None,
+                            _ = tokio::time::sleep_until(deadline) => false,
                             _ = stopping.changed() => return,
                         };
-                        if let Some(value) = value {
-                            let event = match value["type"].as_str() {
-                                Some("cano_output") => {
-                                    let Some(raw) = value["frame"].as_str().filter(|r| r.len() <= MAX_FRAME) else {
-                                        tracing::warn!("cano_output com envelope inválido; leitor encerrado");
-                                        let _ = events.send(IoEvent::End { code:None }).await; return;
-                                    };
-                                    let frame = match serde_json::from_str::<Value>(raw) {
-                                        Ok(frame) if frame.is_object()=>frame,
-                                        _=>{ tracing::warn!("mensagem da CLI fora do JSON esperado; leitura continua"); continue; },
-                                    };
-                                    IoEvent::Line(frame)
+                        if has_line {
+                            let parsed_result = parse_envelope(&frame);
+                            reset_reusable_buf(&mut frame);
+                            let parsed = match parsed_result {
+                                Ok(parsed) => parsed,
+                                Err(error) => {
+                                    tracing::warn!(code=%error.code,reason=%error.message,"leitura do cano falhou; conexão dada como perdida");
+                                    lost.notify_one(); return;
                                 }
-                                Some("cano_input_ack") => {
-                                    let Some(operation_id) = value["operation_id"].as_str() else {
-                                        tracing::warn!("ACK sem identificador; leitor encerrado");
-                                        let _ = events.send(IoEvent::End { code:None }).await; return;
-                                    };
-                                    let Ok(outcome) = serde_json::from_value::<WriteOutcome>(value["outcome"].clone()) else {
-                                        tracing::warn!("ACK com resultado inválido; leitor encerrado");
-                                        let _ = events.send(IoEvent::End { code:None }).await; return;
-                                    };
-                                    if pending.lock().unwrap().remove(operation_id).is_none() && !timed_out.remove(operation_id) { continue; }
-                                    IoEvent::WriteAck { operation_id: operation_id.to_owned(), outcome }
+                            };
+                            let event = match parsed {
+                                ParsedEnvelope::Output(frame) => IoEvent::Line(frame),
+                                ParsedEnvelope::OutputInvalidJson => {
+                                    tracing::warn!("mensagem da CLI fora do JSON esperado; leitura continua");
+                                    continue;
                                 }
-                                Some("cano_stderr") => IoEvent::Stderr(value["linha"].as_str().unwrap_or("").to_owned()),
-                                Some("cano_saiu") => IoEvent::End { code: value["rc"].as_i64() },
-                                _ => {
+                                ParsedEnvelope::OutputInvalidEnvelope => {
+                                    tracing::warn!("cano_output com envelope inválido; leitor encerrado");
+                                    let _ = events.send(IoEvent::End { code:None }).await; return;
+                                }
+                                ParsedEnvelope::InputAck { operation_id, outcome } => {
+                                    if pending.lock().unwrap().remove(&operation_id).is_none() && !timed_out.remove(&operation_id) { continue; }
+                                    IoEvent::WriteAck { operation_id, outcome }
+                                }
+                                ParsedEnvelope::InputAckMissingId => {
+                                    tracing::warn!("ACK sem identificador; leitor encerrado");
+                                    let _ = events.send(IoEvent::End { code:None }).await; return;
+                                }
+                                ParsedEnvelope::InputAckInvalidOutcome => {
+                                    tracing::warn!("ACK com resultado inválido; leitor encerrado");
+                                    let _ = events.send(IoEvent::End { code:None }).await; return;
+                                }
+                                ParsedEnvelope::Stderr(line) => IoEvent::Stderr(line),
+                                ParsedEnvelope::Exit(code) => IoEvent::End { code },
+                                ParsedEnvelope::Unknown => {
                                     tracing::warn!("envelope desconhecido do cano; leitor encerrado");
                                     let _ = events.send(IoEvent::End { code:None }).await; return;
-                                },
+                                }
                             };
                             let end = matches!(&event, IoEvent::End { .. });
                             if events.send(event).await.is_err() || end { return; }
@@ -430,6 +636,7 @@ impl CanoConnection {
             let mut stop = stop_rx;
             let work = async {
                 let mut used = HashSet::new();
+                let mut raw = Vec::new();
                 loop {
                     // A conversa sai sempre antes: uma rajada de desenhos não atrasa a mensagem da pessoa.
                     let command = tokio::select! {
@@ -448,9 +655,9 @@ impl CanoConnection {
                         }
                         continue;
                     }
-                    let envelope = json!({"type":"cano_input","operation_id":command.operation_id,"frame":frame});
-                    let raw = format!("{envelope}\n");
+                    write_input_envelope(&mut raw, &command.operation_id, &frame);
                     if raw.len() > MAX_ENVELOPE + 1 {
+                        reset_reusable_buf(&mut raw);
                         if !ephemeral {
                             let _ = events_tx.send(IoEvent::WriteAck { operation_id: command.operation_id, outcome: WriteOutcome::NotWritten }).await;
                         }
@@ -458,7 +665,9 @@ impl CanoConnection {
                     }
                     if !ephemeral { pending.lock().unwrap().insert(command.operation_id.clone(), Instant::now() + Duration::from_secs(30)); }
                     write_state.lock().unwrap().prepare(command.guard);
-                    if let Err((outcome, error)) = guarded_bytes(&mut write, raw.as_bytes(), &write_state).await {
+                    let write_result = guarded_bytes(&mut write, &raw, &write_state).await;
+                    reset_reusable_buf(&mut raw);
+                    if let Err((outcome, error)) = write_result {
                         if !ephemeral {
                             pending.lock().unwrap().remove(&command.operation_id);
                             let event = match error {
@@ -475,6 +684,271 @@ impl CanoConnection {
             tokio::select! { _ = work => {}, _ = stop.changed() => {}, _ = lost.notified() => {} }
             let _ = write.shutdown().await;
         });
-        IoTasks { writer, ui_writer, events, stop, reader_task, writer_task }
+        IoTasks { writer, ui_writer, events, stop, preserve_threads: None, stop_outcome: None, reader_task, writer_task }
+    }
+}
+
+/// Serializa `cano_input` direto no buffer reutilizável sem alocar `serde_json::Value`.
+fn write_input_envelope(out: &mut Vec<u8>, operation_id: &str, frame: &str) {
+    out.clear();
+    out.reserve(operation_id.len() + frame.len() + 64);
+    out.extend_from_slice(br#"{"type":"cano_input","operation_id":"#);
+    serde_json::to_writer(&mut *out, operation_id).expect("serializar string em Vec nunca falha");
+    out.extend_from_slice(br#","frame":"#);
+    serde_json::to_writer(&mut *out, frame).expect("serializar string em Vec nunca falha");
+    out.extend_from_slice(b"}\n");
+}
+
+enum ParsedEnvelope {
+    Output(Value),
+    OutputInvalidJson,
+    OutputInvalidEnvelope,
+    InputAck { operation_id: String, outcome: WriteOutcome },
+    InputAckMissingId,
+    InputAckInvalidOutcome,
+    Stderr(String),
+    Exit(Option<i64>),
+    Unknown,
+}
+
+enum MaybeStr<'a> {
+    Str(Cow<'a, str>),
+    Other,
+}
+
+impl MaybeStr<'_> {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_ref()),
+            Self::Other => None,
+        }
+    }
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for MaybeStr<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MaybeStr<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("qualquer valor JSON") }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> { Ok(MaybeStr::Str(Cow::Borrowed(v))) }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(MaybeStr::Str(Cow::Owned(v))) }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(MaybeStr::Str(Cow::Owned(v.to_owned()))) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(MaybeStr::Other) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(MaybeStr::Other) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(MaybeStr::Other) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(MaybeStr::Other) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(MaybeStr::Other) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(MaybeStr::Other) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(MaybeStr::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(MaybeStr::Other)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+enum MaybeI64 {
+    Num(i64),
+    Other,
+}
+
+impl MaybeI64 {
+    fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Num(n) => Some(*n),
+            Self::Other => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MaybeI64 {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MaybeI64;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("qualquer valor JSON") }
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> { Ok(MaybeI64::Num(v)) }
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> { Ok(i64::try_from(v).map_or(MaybeI64::Other, MaybeI64::Num)) }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(MaybeI64::Other) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(MaybeI64::Other) }
+            fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(MaybeI64::Other) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(MaybeI64::Other) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(MaybeI64::Other) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(MaybeI64::Other)
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(MaybeI64::Other)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+enum RawFrame<'a> {
+    Str(Cow<'a, str>),
+    Obj(Map<String, Value>),
+    Other,
+}
+
+impl<'de: 'a, 'a> Deserialize<'de> for RawFrame<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = RawFrame<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("string ou objeto JSON") }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> { Ok(RawFrame::Str(Cow::Borrowed(v))) }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(RawFrame::Str(Cow::Owned(v))) }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(RawFrame::Str(Cow::Owned(v.to_owned()))) }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                Map::deserialize(de::value::MapAccessDeserializer::new(map)).map(RawFrame::Obj)
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(RawFrame::Other) }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(RawFrame::Other) }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(RawFrame::Other) }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(RawFrame::Other) }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(RawFrame::Other) }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(RawFrame::Other) }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(RawFrame::Other)
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+/// Exige objeto JSON (rejeitando arrays posicionais aceitos pelo `Deserialize` derivado de struct).
+struct MapOnly<T>(T);
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for MapOnly<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> Visitor<'de> for V<T> {
+            type Value = MapOnly<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("objeto JSON")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                T::deserialize(de::value::MapAccessDeserializer::new(map)).map(MapOnly)
+            }
+        }
+        deserializer.deserialize_map(V(std::marker::PhantomData))
+    }
+}
+
+#[derive(Deserialize)]
+struct RawEnvelope<'a> {
+    #[serde(rename = "type", default, borrow)]
+    kind: Option<MaybeStr<'a>>,
+    #[serde(default, borrow)]
+    frame: Option<RawFrame<'a>>,
+    #[serde(default, borrow)]
+    operation_id: Option<MaybeStr<'a>>,
+    #[serde(default)]
+    outcome: Option<Value>,
+    #[serde(default, borrow)]
+    linha: Option<MaybeStr<'a>>,
+    #[serde(default)]
+    rc: Option<MaybeI64>,
+}
+
+/// Decodifica o envelope do cano sem montar `serde_json::Map` para o invólucro externo.
+/// Aceita `cano_output.frame` como string (protocolo v2 padrão) ou já como objeto JSON.
+fn parse_envelope(raw: &[u8]) -> Result<ParsedEnvelope, RuntimeError> {
+    let scrubbed: Cow<'_, [u8]> = match serde_json::from_slice::<MapOnly<RawEnvelope<'_>>>(raw) {
+        Ok(env) => return Ok(interpret_envelope(env.0, raw.len())),
+        Err(_) => match crate::session_write::input::scrub_lone_surrogates(raw) {
+            Cow::Owned(clean) => Cow::Owned(clean),
+            Cow::Borrowed(_) => {
+                if serde_json::from_slice::<Value>(raw).is_ok_and(|v| !v.is_object()) {
+                    return Err(RuntimeError::new("frame_shape", "linha do cano inválida"));
+                }
+                return Err(RuntimeError::new("frame_json", "linha do cano inválida"));
+            }
+        },
+    };
+    let env = serde_json::from_slice::<MapOnly<RawEnvelope<'_>>>(&scrubbed).map_err(|_| {
+        if serde_json::from_slice::<Value>(&scrubbed).is_ok_and(|v| !v.is_object()) {
+            RuntimeError::new("frame_shape", "linha do cano inválida")
+        } else {
+            RuntimeError::new("frame_json", "linha do cano inválida")
+        }
+    })?.0;
+    Ok(interpret_envelope(env, scrubbed.len()))
+}
+
+fn interpret_envelope(env: RawEnvelope<'_>, raw_len: usize) -> ParsedEnvelope {
+    match env.kind.as_ref().and_then(MaybeStr::as_str) {
+        Some("cano_output") => match env.frame {
+            Some(RawFrame::Str(raw)) if raw.len() <= MAX_FRAME => match parse_cli_frame(&raw) {
+                Some(frame) => ParsedEnvelope::Output(frame),
+                None => ParsedEnvelope::OutputInvalidJson,
+            },
+            // Cabe o envelope além do objeto, por isso a folga em `MAX_FRAME + 64`.
+            Some(RawFrame::Obj(map)) if raw_len <= MAX_FRAME + 64 => ParsedEnvelope::Output(Value::Object(map)),
+            _ => ParsedEnvelope::OutputInvalidEnvelope,
+        },
+        Some("cano_input_ack") => {
+            let Some(operation_id) = env.operation_id.as_ref().and_then(MaybeStr::as_str) else {
+                return ParsedEnvelope::InputAckMissingId;
+            };
+            let Some(outcome) = env.outcome.and_then(|v| serde_json::from_value::<WriteOutcome>(v).ok()) else {
+                return ParsedEnvelope::InputAckInvalidOutcome;
+            };
+            ParsedEnvelope::InputAck { operation_id: operation_id.to_owned(), outcome }
+        }
+        Some("cano_stderr") => ParsedEnvelope::Stderr(
+            env.linha.as_ref().and_then(MaybeStr::as_str).unwrap_or("").to_owned(),
+        ),
+        Some("cano_saiu") => ParsedEnvelope::Exit(env.rc.as_ref().and_then(MaybeI64::as_i64)),
+        _ => ParsedEnvelope::Unknown,
+    }
+}
+
+/// Decodifica o JSON de uma linha da CLI em `cano_output`, trocando surrogates UTF-16 soltos
+/// por U+FFFD para não descartar `result`, `control_request` nem eco `user`.
+fn parse_cli_frame(raw: &str) -> Option<Value> {
+    let parsed = match serde_json::from_str::<Value>(raw) {
+        Ok(value) => Ok(value),
+        Err(err) => match crate::session_write::input::scrub_lone_surrogates(raw.as_bytes()) {
+            std::borrow::Cow::Owned(scrubbed) => serde_json::from_slice::<Value>(&scrubbed),
+            std::borrow::Cow::Borrowed(_) => Err(err),
+        },
+    };
+    parsed.ok().filter(Value::is_object)
+}
+
+/// O `hangar-cano` guarda as linhas cruas da CLI no snapshot; limpa surrogates UTF-16 soltos
+/// antes de `CanoSnapshot::parse` e `hydrate`/`reattach` para não quebrar a reconexão.
+fn scrub_snapshot_lines(value: &mut Value) {
+    let Some(map) = value.as_object_mut() else { return };
+    for key in ["init", "ultimo_result", "rate_limit"] {
+        if let Some(Value::String(raw)) = map.get_mut(key) {
+            scrub_json_string(raw);
+        }
+    }
+    if let Some(Value::Array(items)) = map.get_mut("pendentes") {
+        for item in items {
+            if let Value::String(raw) = item {
+                scrub_json_string(raw);
+            }
+        }
+    }
+}
+
+fn scrub_json_string(raw: &mut String) {
+    if let std::borrow::Cow::Owned(bytes) = crate::session_write::input::scrub_lone_surrogates(raw.as_bytes())
+        && let Ok(clean) = String::from_utf8(bytes)
+    {
+        *raw = clean;
     }
 }

@@ -158,8 +158,10 @@ struct Slot {
     unseen: bool,
     /// Esta superfície já está na fila do pool ou sendo decodificada agora: impede dois workers no mesmo alvo.
     scheduled: bool,
-    /// Avança em `hide`/`close`: descarta quadro cuja decodificação já estava em voo antes de esconder.
+    /// Avança em `pause`/`hide`/`close`: descarta quadro cuja decodificação já estava em voo antes de pausar/esconder.
     hide_gen: u64,
+    /// Avança só em `hide`/`close`: zera a textura `shown` quando a página realmente sai da memória (bandeja/fechamento).
+    clear_gen: u64,
     /// Número do quadro decodificado, confirmado quando a tela o desenhar.
     drawn: Option<Value>,
     /// Quadros trocados antes de decodificar, confirmados junto com o próximo desenho: confirmar na hora liberaria o
@@ -236,7 +238,7 @@ impl Surface {
 
     /// Decodifica um único quadro desta superfície numa thread do pool compartilhado.
     fn decode_one(self: &Arc<Self>, bytes: &mut Vec<u8>, pixels: &mut Vec<u8>) {
-        let (data, id, page, generation) = {
+        let (data, id, page, generation, clear_gen) = {
             let mut slot = lock(&self.slot);
             if slot.closed {
                 slot.scheduled = false;
@@ -246,7 +248,7 @@ impl Surface {
                 slot.scheduled = false;
                 return;
             };
-            (data, id, page, slot.hide_gen)
+            (data, id, page, slot.hide_gen, slot.clear_gen)
         };
         let started = std::time::Instant::now();
         #[cfg(test)]
@@ -261,8 +263,8 @@ impl Surface {
                 let stale = {
                     let mut slot = lock(&self.slot);
                     if slot.closed || slot.hide_gen != generation {
-                        // Mantém `scheduled = true` até descartar a textura recém-escrita em `shown`.
-                        Some(!slot.closed)
+                        // Mantém `scheduled = true` até finalizar o descarte (se `clear_gen` avançou, solta `shown`).
+                        Some((!slot.closed, slot.closed || slot.clear_gen != clear_gen))
                     } else {
                         trace::add(&trace::DECODED, 1);
                         trace::add(&trace::DECODE_US, started.elapsed().as_micros() as u64);
@@ -272,8 +274,8 @@ impl Surface {
                         None
                     }
                 };
-                if let Some(should_ack) = stale {
-                    *lock(&self.shown) = None;
+                if let Some((should_ack, drop_shown)) = stale {
+                    if drop_shown { *lock(&self.shown) = None; }
                     let push = {
                         let mut slot = lock(&self.slot);
                         slot.scheduled = false;
@@ -314,13 +316,31 @@ impl Surface {
         if push { self.pool.push(Arc::clone(self)); }
     }
 
-    /// Página fora da tela: solta a textura na GPU, descarta quadro ainda na fila e pede encolhimento dos buffers do pool.
+    /// Tamanho lógico em px CSS e dimensões em pixels da textura do último quadro exibido.
+    fn shown_frame_size(&self) -> Option<((f32, f32), (u32, u32))> {
+        lock(&self.shown).as_ref().and_then(|s| Some((s.page?, (s.texture.width(), s.texture.height()))))
+    }
+
+    /// Página saiu da área visível da lista ao rolar: confirma pendentes e descarta fila, mas preserva a última textura
+    /// na GPU para a volta ao scroll não piscar vazio.
+    fn pause(&self) {
+        let (pending, drawn, owed) = {
+            let mut slot = lock(&self.slot);
+            slot.unseen = false;
+            slot.hide_gen = slot.hide_gen.wrapping_add(1);
+            (slot.data.take().map(|(_, id, _)| id), slot.drawn.take(), std::mem::take(&mut slot.owed))
+        };
+        for id in pending.into_iter().chain(drawn).chain(owed) { (self.ack)(id); }
+    }
+
+    /// Página fora da tela (bandeja, recolhida, aba oculta): solta a textura na GPU, descarta quadro ainda na fila e pede encolhimento dos buffers do pool.
     fn hide(&self) {
         *lock(&self.shown) = None;
         let (pending, drawn, owed) = {
             let mut slot = lock(&self.slot);
             slot.unseen = false;
             slot.hide_gen = slot.hide_gen.wrapping_add(1);
+            slot.clear_gen = slot.clear_gen.wrapping_add(1);
             (slot.data.take().map(|(_, id, _)| id), slot.drawn.take(), std::mem::take(&mut slot.owed))
         };
         for id in pending.into_iter().chain(drawn).chain(owed) { (self.ack)(id); }
@@ -334,6 +354,7 @@ impl Surface {
             slot.closed = true;
             slot.unseen = false;
             slot.hide_gen = slot.hide_gen.wrapping_add(1);
+            slot.clear_gen = slot.clear_gen.wrapping_add(1);
             slot.data = None;
             slot.drawn = None;
             slot.owed.clear();
@@ -416,10 +437,11 @@ const BORN_DEAD: &str = "page_crashed_at_start";
 /// Início do erro de um `adopt` cujo popup já tinha fechado.
 pub const POPUP_GONE: &str = "popup_closed_before_adopted";
 
-/// A janela da GPUI não entra: o Chromium não tem janela. Guarda os executores para os eventos do pipe e os prazos.
+/// A janela da GPUI não entra: o Chromium não tem janela. Guarda os executores e a escala do monitor atual.
 pub struct Starter {
     executor: ForegroundExecutor,
     background: BackgroundExecutor,
+    scale: f32,
 }
 
 /// Mantém o Chromium compartilhado de pé enquanto existir, para a primeira página não esperar o processo nascer.
@@ -487,6 +509,13 @@ pub struct Engine {
     background: BackgroundExecutor,
     surface: Arc<Surface>,
     placed: Cell<Option<(Size<Pixels>, f32)>>,
+    /// Tamanho novo ainda aguardando `settle` (arrasto interrompido antes de aplicar).
+    bounds_pending: Rc<Cell<bool>>,
+    /// Instante do último resize: distingue mudança discreta de arrasto contínuo.
+    last_resize: Cell<Option<std::time::Instant>>,
+    /// Último `mouseMoved` coalescido e flag de envio agendado (máximo ~60 Hz no pipe CDP).
+    pending_move: Rc<RefCell<Option<(f64, f64, &'static str, i32, u8)>>>,
+    move_scheduled: Rc<Cell<bool>>,
     /// Conta os tamanhos pedidos durante um arrasto: só o último, parado por um instante, chega ao Chromium.
     resizes: Rc<Cell<u64>>,
     visible: Rc<Cell<bool>>,
@@ -517,18 +546,24 @@ pub struct Engine {
 impl Engine {
     pub fn available() -> Result<(), String> { launch::find().map(|_| ()) }
 
-    pub fn prepare(_window: &Window, cx: &App) -> Result<Starter, String> {
-        Ok(Starter { executor: cx.foreground_executor().clone(), background: cx.background_executor().clone() })
+    pub fn prepare(window: &Window, cx: &App) -> Result<Starter, String> {
+        Ok(Starter { executor: cx.foreground_executor().clone(), background: cx.background_executor().clone(), scale: window.scale_factor() })
     }
 
     /// Sobe o Chromium do painel agora, sem esperar ele responder.
-    pub fn warm(_window: &Window, cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Panel) }
+    pub fn warm(_window: &Window, cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Panel, 1.0) }
 
-    /// Sobe o Chromium das páginas da conversa agora, sem esperar ele responder.
-    pub fn warm_pages(cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Pages) }
+    /// Sobe o Chromium das páginas da conversa na escala nativa da janela, sem esperar ele responder.
+    pub fn warm_pages(scale: f32, cx: &App) -> Result<Warm, String> { Self::warm_kind(cx, Kind::Pages, scale) }
 
-    fn warm_kind(cx: &App, kind: Kind) -> Result<Warm, String> {
-        Browser::shared_async(cx.foreground_executor(), cx.background_executor(), kind).map(|browser| Warm { _browser: browser })
+    /// Segura o processo `Kind::Pages` vivo por um intervalo curto após a última página sair.
+    pub fn hold_pages_idle(cx: &App) { Browser::hold_pages_idle(cx.foreground_executor(), cx.background_executor()); }
+
+    /// Solta o processo `Kind::Pages` em ociosidade (ex.: bandeja).
+    pub fn drop_pages_idle() { Browser::drop_pages_idle(); }
+
+    fn warm_kind(cx: &App, kind: Kind, scale: f32) -> Result<Warm, String> {
+        Browser::shared_async(cx.foreground_executor(), cx.background_executor(), kind, scale).map(|browser| Warm { _browser: browser })
     }
 }
 
@@ -605,17 +640,13 @@ impl Starter {
     }
 
     async fn browser(&self, kind: Kind) -> Result<Rc<Browser>, String> {
-        let browser = Browser::shared_async(&self.executor, &self.background, kind)?;
+        let browser = Browser::shared_async(&self.executor, &self.background, kind, self.scale)?;
         browser.ready().await?;
         Ok(browser)
     }
 
     async fn browser_call(&self, browser: &Browser, method: &str, params: Value) -> Result<Value, String> {
         answer(&self.background, method, browser.call(None, method, params)).await
-    }
-
-    async fn page_call(&self, session: &Session, method: &str, params: Value) -> Result<Value, String> {
-        answer(&self.background, method, session.call(method, params)).await
     }
 
     /// Alvo do painel (com `downloads`: JPEG na escala da tela) ou da conversa (PNG no dobro). Falhou depois de nascer:
@@ -681,7 +712,8 @@ impl Starter {
                 Engine {
                 session, publish, state, announced, target: target.to_owned(), window, decoration, executor: self.executor.clone(), background: self.background.clone(),
                 surface, dead, asleep: Rc::new(Cell::new(false)), sleep_gen: Rc::new(Cell::new(0)), waking: Rc::default(), nav_gen: Rc::new(Cell::new(0)),
-                page_scale: (!panel).then(|| browser.scale() as f32), context, placed: Cell::new(None), resizes: Rc::default(), visible: Rc::default(),
+                page_scale: (!panel).then(|| browser.scale()), context, placed: Cell::new(None), bounds_pending: Rc::default(), last_resize: Cell::new(None),
+                pending_move: Rc::default(), move_scheduled: Rc::default(), resizes: Rc::default(), visible: Rc::default(),
                 pressed: Cell::new(false), zoom: Cell::new(1.), exceptions, downloads,
             }}),
             Err(e) => { surface.close(); Err(e) }
@@ -689,43 +721,73 @@ impl Starter {
     }
 
     /// Janela, domínios e documento do alvo; devolve a janela e o desconto da barra.
+    /// Comandos independentes saem juntos no pipe antes do `.await` para evitar dezenas de roundtrips em série.
     async fn setup_target(&self, browser: &Rc<Browser>, session: &Session, target: &str, document: &Option<Document>, proxied: bool)
         -> Result<(i64, f32), String> {
-        let window = self.browser_call(browser, "Browser.getWindowForTarget", json!({"targetId": target})).await?["windowId"]
-            .as_i64().ok_or("getWindowForTarget sem windowId")?;
-        self.page_call(session, "Page.enable", json!({})).await?;
+        let win_call = browser.call(None, "Browser.getWindowForTarget", json!({"targetId": target}));
+        let page_en = session.call("Page.enable", json!({}));
         // Queda do renderer chega só por aqui (`Inspector.targetCrashed`, na sessão da página).
-        self.page_call(session, "Inspector.enable", json!({})).await?;
-        if let Some((_, _, background)) = &document {
-            self.page_call(session, "Runtime.enable", json!({})).await?;
-            self.page_call(session, "Runtime.addBinding", json!({"name": "hangarHost"})).await?;
+        let insp_en = session.call("Inspector.enable", json!({}));
+        let doc_calls = document.as_ref().map(|(_, _, background)| {
+            let rt_en = session.call("Runtime.enable", json!({}));
+            let bind = session.call("Runtime.addBinding", json!({"name": "hangarHost"}));
             let (r, g, b, a) = background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
-            self.page_call(session, "Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}})).await?;
-        }
+            let bg_ov = session.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}}));
+            let tree = session.call("Page.getFrameTree", json!({}));
+            (rt_en, bind, bg_ov, tree)
+        });
         // Várias páginas abertas não disputam o foco: `focus`/`release_focus` contam com isto.
-        self.page_call(session, "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
+        let focus_en = session.call("Emulation.setFocusEmulationEnabled", json!({"enabled": true}));
         // Aplica o User-Agent antes da 1ª navegação (e em popups OAuth): esperar o `Controller::start` deixava a
         // primeira requisição sair como `HeadlessChrome`.
-        if document.is_none() {
+        let ua_ov = if document.is_none() {
             let agent = crate::browser::control::desktop_agent(&browser.version());
-            if agent["userAgent"].as_str().is_some_and(|u| !u.is_empty()) {
-                self.page_call(session, "Emulation.setUserAgentOverride", agent).await?;
-            }
-        }
+            agent["userAgent"].as_str().is_some_and(|u| !u.is_empty()).then(|| session.call("Emulation.setUserAgentOverride", agent))
+        } else {
+            None
+        };
         browser.release_auto_session(target);
         // Mesma regra de endereço do painel: só web (http/https sem usuário e senha); o resto não carrega.
         let mut patterns = vec![json!({"resourceType": "Document", "requestStage": "Request"})];
         // Com SOCKS, `0.0.0.0` e `[::]` iriam direto a este computador: todo pedido a eles para e vira `localhost`.
         if proxied { patterns.extend(["*://0.0.0.0*", "*://[::]*"].map(|p| json!({"urlPattern": p, "requestStage": "Request"}))); }
-        self.page_call(session, "Fetch.enable", json!({"patterns": patterns})).await?;
+        let fetch_en = session.call("Fetch.enable", json!({"patterns": patterns}));
+
+        let window = answer(&self.background, "Browser.getWindowForTarget", win_call).await?["windowId"]
+            .as_i64().ok_or("getWindowForTarget sem windowId")?;
+        answer(&self.background, "Page.enable", page_en).await?;
+        answer(&self.background, "Inspector.enable", insp_en).await?;
+        let frame = if let Some((rt_en, bind, bg_ov, tree)) = doc_calls {
+            answer(&self.background, "Runtime.enable", rt_en).await?;
+            answer(&self.background, "Runtime.addBinding", bind).await?;
+            answer(&self.background, "Emulation.setDefaultBackgroundColorOverride", bg_ov).await?;
+            answer(&self.background, "Page.getFrameTree", tree).await?["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned()
+        } else {
+            String::new()
+        };
+        answer(&self.background, "Emulation.setFocusEmulationEnabled", focus_en).await?;
+        if let Some(ua_ov) = ua_ov { answer(&self.background, "Emulation.setUserAgentOverride", ua_ov).await?; }
+        answer(&self.background, "Fetch.enable", fetch_en).await?;
+
         let (width, height) = document.as_ref().map_or((1280, 800), |(_, width, _)| (width.round() as i64, 600));
-        self.browser_call(browser, "Browser.setWindowBounds", json!({"windowId": window, "bounds": {"width": width, "height": height}})).await?;
-        let measured = self.page_call(session, "Runtime.evaluate", json!({"expression": "outerHeight-innerHeight", "returnByValue": true})).await?;
+        let bounds_call = browser.call(None, "Browser.setWindowBounds", json!({"windowId": window, "bounds": {"width": width, "height": height}}));
+        if browser.is_shell() {
+            // O `chrome-headless-shell` não tem barra de janela (`decoration = 0`): pula a medição e envia o HTML junto.
+            let set_doc = document.as_ref().map(|(html, _, _)| session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html})));
+            answer(&self.background, "Browser.setWindowBounds", bounds_call).await?;
+            if let Some(set_doc) = set_doc {
+                answer(&self.background, "Page.setDocumentContent", set_doc).await?;
+            }
+            return Ok((window, 0.));
+        }
+        // Chrome completo pode ter barra de janela mesmo em headless: aplica bounds antes de medir `outerHeight-innerHeight`.
+        answer(&self.background, "Browser.setWindowBounds", bounds_call).await?;
+        let measured = answer(&self.background, "Runtime.evaluate",
+            session.call("Runtime.evaluate", json!({"expression": "outerHeight-innerHeight", "returnByValue": true}))).await?;
         let decoration = measured["result"]["value"].as_f64().unwrap_or(0.).max(0.) as f32;
         if let Some((html, _, _)) = &document {
-            let tree = self.page_call(session, "Page.getFrameTree", json!({})).await?;
-            let frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
-            self.page_call(session, "Page.setDocumentContent", json!({"frameId": frame, "html": &**html})).await?;
+            let set_doc = session.call("Page.setDocumentContent", json!({"frameId": frame, "html": &**html}));
+            answer(&self.background, "Page.setDocumentContent", set_doc).await?;
         }
         Ok((window, decoration))
     }
@@ -1011,7 +1073,7 @@ impl Engine {
 
     fn adopt_as(&self, target: String, events: async_channel::Sender<Event>, downloads: Option<DownloadSink>, tab: bool)
         -> impl Future<Output = Result<Engine, String>> + use<> {
-        let starter = Starter { executor: self.executor.clone(), background: self.background.clone() };
+        let starter = Starter { executor: self.executor.clone(), background: self.background.clone(), scale: self.page_scale.unwrap_or(1.0) };
         let browser = self.session.browser().clone();
         // O popup nasce no contexto de quem o abriu: o do servidor remoto continua com a troca do `0.0.0.0`.
         let context = match &self.context { Context::Proxied(id) => Context::Proxied(id.clone()), _ => Context::Profile };
@@ -1118,6 +1180,12 @@ impl Engine {
     /// Roda um script na página sem esperar o resultado.
     pub fn evaluate(&self, expression: &str) { self.send("Runtime.evaluate", json!({"expression": expression})); }
 
+    /// Atualiza a cor de fundo padrão do alvo (opaca atrás do cartão, ou transparente).
+    pub fn set_background(&self, background: Option<(u8, u8, u8)>) {
+        let (r, g, b, a) = background.map_or((0, 0, 0, 0), |(r, g, b)| (r, g, b, 1));
+        self.send("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}}));
+    }
+
     async fn finish_load(call: impl Future<Output = Result<Value, String>>, publish: Publish, target: String) {
         // Falha de rede: o Chromium mostra a página de erro dele, e a barra o motivo.
         // ABORTED = a página não saiu do lugar (download, 204, navegação trocada por outra); BLOCKED_BY_CLIENT já
@@ -1212,20 +1280,24 @@ impl Engine {
         // Avança a contagem: um ajuste de arrasto ainda esperando levaria o zoom antigo e desfaria este.
         let turn = self.resizes.get() + 1;
         self.resizes.set(turn);
-        // Escondida, o próximo `place` já aplica o zoom novo; aqui o screencast voltaria sem ninguém olhando.
-        if !self.visible.get() { return; }
+        // Escondida, invalida `placed` para o próximo `place` reaplicar bounds/metrics com o zoom novo sem ligar o screencast agora.
+        if !self.visible.get() {
+            self.placed.set(None);
+            return;
+        }
         let Some((size, scale)) = self.placed.get() else { return };
         let fit = self.fit(size, scale);
         fit.apply(true);
+        self.bounds_pending.set(false);
         self.settle(turn, fit, false, None);
     }
 
-    /// Página parada não manda quadro sozinha, e o que o screencast manda ao ser pedido sai antes do relayout, no
-    /// tamanho ou zoom anterior; os que vêm sem confirmação no meio de uma série são descartados. Depois de assentar, se
-    /// nada mudou e a página segue à vista: aplica o tamanho (`apply`, o do arrasto) e reinicia o screencast (aguardando
-    /// `wake` quando a página acabou de sair de `frozen`).
+    /// Página parada não manda quadro sozinha, e o que o screencast manda ao ser pedido pode sair antes do relayout, no
+    /// tamanho ou zoom anterior. Depois de assentar, se nada mudou e a página segue à vista: aplica o tamanho (`apply`,
+    /// durante arrasto contínuo) e só reinicia o screencast se nenhum quadro no tamanho pedido tiver chegado.
     fn settle(&self, turn: u64, fit: Fit, apply: bool, wake: Option<Wake>) {
-        let (resizes, visible, background) = (self.resizes.clone(), self.visible.clone(), self.background.clone());
+        let (resizes, visible, background, surface, bounds_pending) =
+            (self.resizes.clone(), self.visible.clone(), self.background.clone(), self.surface.clone(), self.bounds_pending.clone());
         let current = move || resizes.get() == turn && visible.get();
         let wait = move || background.timer(Duration::from_millis(RESIZE_SETTLE_MS));
         self.executor.spawn(async move {
@@ -1233,17 +1305,20 @@ impl Engine {
                 wait().await;
                 if !current() { return; }
                 fit.apply(true);
+                bounds_pending.set(false);
             }
             wait().await;
             if let Some(wake) = wake { wake.await; }
-            if current() { fit.restart(); }
+            if !current() { return; }
+            if !fit.matches(surface.shown_frame_size()) { fit.restart(); }
         }).detach();
     }
 
     /// Chamado na pintura da página, a cada quadro visível.
     pub fn place(&self, bounds: Bounds<Pixels>, window: &mut Window) {
         let scale = window.scale_factor();
-        let resized = self.placed.get() != Some((bounds.size, scale));
+        let prev = self.placed.get();
+        let resized = prev != Some((bounds.size, scale));
         let first = !self.visible.replace(true);
         if resized { self.placed.set(Some((bounds.size, scale))); }
         if first || resized {
@@ -1251,10 +1326,27 @@ impl Engine {
             let fit = self.fit(bounds.size, scale);
             let turn = self.resizes.get() + 1;
             self.resizes.set(turn);
-            // O tamanho aplicado antes de esconder pode ter ficado para trás (ajuste pendente descartado). Durante um
-            // arrasto o Chromium só recebe o tamanho em que ele parou.
-            if first { fit.apply(true); }
-            self.settle(turn, fit, !first, wake);
+            let now = std::time::Instant::now();
+            let dragging = resized && !first
+                && self.last_resize.replace(Some(now)).is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(RESIZE_SETTLE_MS));
+            if first {
+                // Só pula `bounds/metrics` se o tamanho atual já foi aplicado; volta de `hide()` mantém `settle`.
+                let needs_bounds = resized || prev.is_none() || self.bounds_pending.get();
+                fit.apply(needs_bounds);
+                if needs_bounds { self.bounds_pending.set(false); }
+                if needs_bounds || wake.is_some() || !fit.matches(self.surface.shown_frame_size()) {
+                    self.settle(turn, fit, false, wake);
+                }
+            } else if !dragging {
+                // Mudança discreta (ex.: aba alterando a altura): aplica na hora; `settle` só reinicia se o quadro não vier.
+                fit.apply(true);
+                self.bounds_pending.set(false);
+                self.settle(turn, fit, false, wake);
+            } else {
+                // Durante um arrasto contínuo o Chromium só recebe o tamanho em que ele parou.
+                self.bounds_pending.set(true);
+                self.settle(turn, fit, true, wake);
+            }
         }
         // Antes de ler: um quadro que chegue no meio ainda avisa a tela.
         self.surface.seen();
@@ -1280,7 +1372,13 @@ impl Engine {
     /// A textura mudou desde a última pergunta: um desenho guardado ainda mostraria a antiga.
     pub fn texture_replaced(&self) -> bool { self.surface.replaced.swap(false, Ordering::SeqCst) }
 
-    /// Página fora da tela: sem screencast, sem a textura na GPU e com os buffers de decodificação encolhidos.
+    /// Para o screencast mantendo a textura na GPU para a volta não piscar vazio.
+    pub fn pause(&self) {
+        if self.visible.replace(false) { self.send("Page.stopScreencast", json!({})); }
+        self.surface.pause();
+    }
+
+    /// Página fora da tela (bandeja, recolhida, aba oculta): sem screencast, sem a textura na GPU e com os buffers de decodificação encolhidos.
     pub fn hide(&self) {
         if self.visible.replace(false) { self.send("Page.stopScreencast", json!({})); }
         self.surface.hide();
@@ -1293,21 +1391,46 @@ impl Engine {
     /// `at` relativo à origem da página, em px lógicos. Botão esquerdo, com os modificadores do clique.
     pub fn pointer(&self, kind: Pointer, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) { self.mouse(kind, MouseButton::Left, at, clicks, modifiers) }
 
+    /// Envia imediatamente um `mouseMoved` coalescido antes de clique, roda ou teclado.
+    fn flush_move(&self) {
+        if let Some((x, y, button, buttons, mods)) = self.pending_move.borrow_mut().take() {
+            self.send("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y, "button": button, "buttons": buttons,
+                "clickCount": 0, "modifiers": mods}));
+        }
+    }
+
     /// Qualquer botão, com os modificadores. O `clickCount` da soltura repete o do aperto: sem ele o Chromium não
-    /// dispara `dblclick`. Arrasto só se acompanha com o esquerdo.
+    /// dispara `dblclick`. Arrasto só se acompanha com o esquerdo. `mouseMoved` é coalescido a ~60 Hz.
     pub fn mouse(&self, kind: Pointer, button: MouseButton, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) {
         let at = crate::browser::unzoom(at, self.zoom.get());
         let (x, y) = (f32::from(at.x) as f64, f32::from(at.y) as f64);
         let (name, bit) = match button { MouseButton::Right => ("right", 2), MouseButton::Middle => ("middle", 4), _ => ("left", 1) };
         let left = name == "left";
+        let mods = modifier_bits(modifiers);
+        if kind == Pointer::Move {
+            let (btn, btns) = if self.pressed.get() { ("left", 1) } else { ("none", 0) };
+            *self.pending_move.borrow_mut() = Some((x, y, btn, btns, mods));
+            if !self.move_scheduled.replace(true) {
+                let (pending, scheduled, session, background) = (self.pending_move.clone(), self.move_scheduled.clone(), Rc::downgrade(&self.session), self.background.clone());
+                self.executor.spawn(async move {
+                    background.timer(Duration::from_millis(16)).await;
+                    scheduled.set(false);
+                    if let (Some((x, y, button, buttons, mods)), Some(session)) = (pending.borrow_mut().take(), session.upgrade()) {
+                        drop(session.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y, "button": button, "buttons": buttons,
+                            "clickCount": 0, "modifiers": mods})));
+                    }
+                }).detach();
+            }
+            return;
+        }
+        self.flush_move();
         let (kind, button, buttons, clicks) = match kind {
             Pointer::Down => { if left { self.pressed.set(true) } ("mousePressed", name, bit, clicks.max(1)) }
             Pointer::Up => { if left { self.pressed.set(false) } ("mouseReleased", name, 0, clicks.max(1)) }
-            Pointer::Move if self.pressed.get() => ("mouseMoved", "left", 1, 0),
-            Pointer::Move => ("mouseMoved", "none", 0, 0),
+            Pointer::Move => unreachable!(),
         };
         self.send("Input.dispatchMouseEvent", json!({"type": kind, "x": x, "y": y, "button": button, "buttons": buttons,
-            "clickCount": clicks, "modifiers": modifier_bits(modifiers)}));
+            "clickCount": clicks, "modifiers": mods}));
     }
 
     /// `delta` em px lógicos; `delta.y > 0` avança a página. Quem chama já inverteu o sinal da GPUI.
@@ -1315,6 +1438,7 @@ impl Engine {
 
     /// Com modificadores: Ctrl+roda é zoom da página e Shift+roda rola de lado.
     pub fn scroll(&self, at: Point<Pixels>, delta: Point<Pixels>, modifiers: &Modifiers) {
+        self.flush_move();
         let (at, delta) = (crate::browser::unzoom(at, self.zoom.get()), crate::browser::unzoom(delta, self.zoom.get()));
         self.send("Input.dispatchMouseEvent", json!({
             "type": "mouseWheel", "x": f32::from(at.x), "y": f32::from(at.y),
@@ -1323,10 +1447,14 @@ impl Engine {
     }
 
     pub fn key(&self, down: bool, keystroke: &Keystroke) {
+        self.flush_move();
         if let Some(event) = key_event(down, keystroke) { self.send("Input.dispatchKeyEvent", event); }
     }
 
-    pub fn insert_text(&self, text: &str) { self.send("Input.insertText", json!({"text": text})); }
+    pub fn insert_text(&self, text: &str) {
+        self.flush_move();
+        self.send("Input.insertText", json!({"text": text}));
+    }
 
     /// A página finge estar sempre focada (`setFocusEmulationEnabled`): o foco do painel não precisa ir a ela.
     pub fn focus(&self, _focused: bool) {}
@@ -1339,6 +1467,23 @@ const RESIZE_SETTLE_MS: u64 = 120;
 fn zoomed_metrics(w: f32, h: f32, frame_scale: f32, zoom: f32) -> (u32, u32, f32) {
     let zoom = crate::browser::valid_zoom(zoom);
     ((w / zoom).round() as u32, (h / zoom).round() as u32, frame_scale * zoom)
+}
+
+/// Confere se o quadro já na GPU tem tanto o tamanho lógico (`metadata`) quanto os pixels esperados do screencast.
+fn frame_matches_target(
+    shown: Option<((f32, f32), (u32, u32))>,
+    want_page: (u32, u32),
+    process_scale: f32,
+    cap: (i64, i64),
+) -> bool {
+    let Some(((page_w, page_h), (tex_w, tex_h))) = shown else { return false };
+    let (want_w, want_h) = (want_page.0 as f32, want_page.1 as f32);
+    if (page_w - want_w).abs() > 2. || (page_h - want_h).abs() > 2. { return false; }
+    let raw_w = (want_w * process_scale).max(1.);
+    let raw_h = (want_h * process_scale).max(1.);
+    let ratio = (cap.0.max(1) as f32 / raw_w).min(cap.1.max(1) as f32 / raw_h).min(1.);
+    let (want_px_w, want_px_h) = (raw_w * ratio, raw_h * ratio);
+    (tex_w as f32 - want_px_w).abs() <= 3. && (tex_h as f32 - want_px_h).abs() <= 3.
 }
 
 /// Tamanho e escala da página no painel, e como pedir ao Chromium.
@@ -1361,10 +1506,12 @@ impl Fit {
                     "width": width, "height": height, "deviceScaleFactor": density, "mobile": false,
                 })));
             }
+            // Sem parar antes, o Chromium mantém o `maxWidth`/`maxHeight` do screencast anterior e reduz quadros maiores.
+            drop(session.call("Page.stopScreencast", json!({})));
         }
-        let (pw, ph) = ((w * frame_scale).round() as i64, (h * frame_scale).round() as i64);
+        let (pw, ph) = self.screencast_cap();
         // PNG: o painel tem que mostrar a página como o navegador mostra; JPEG borrava o texto.
-        let params = json!({"format": "png", "maxWidth": pw.max(1), "maxHeight": ph.max(1), "everyNthFrame": 1});
+        let params = json!({"format": "png", "maxWidth": pw, "maxHeight": ph, "everyNthFrame": 1});
         drop(session.call("Page.startScreencast", params));
     }
 
@@ -1372,6 +1519,16 @@ impl Fit {
     fn restart(&self) {
         drop(self.session.call("Page.stopScreencast", json!({})));
         self.apply(false);
+    }
+
+    fn matches(&self, shown: Option<((f32, f32), (u32, u32))>) -> bool {
+        if self.session.viewport.held.get() { return false; }
+        let (want_w, want_h, _) = zoomed_metrics(self.w, self.h, self.frame_scale, self.zoom);
+        frame_matches_target(shown, (want_w, want_h), self.session.browser().scale(), self.screencast_cap())
+    }
+
+    fn screencast_cap(&self) -> (i64, i64) {
+        ((self.w * self.frame_scale).round().max(1.) as i64, (self.h * self.frame_scale).round().max(1.) as i64)
     }
 }
 
@@ -1576,6 +1733,42 @@ mod tests {
         assert_eq!(super::zoomed_metrics(1000., 600., 2., 0.), (1000, 600, 2.), "zoom inválido vale 1");
     }
 
+    #[test]
+    fn fit_apply_stops_screencast_before_restarting_on_resize() {
+        let (session, reader) = super::Session::contract_peer("S");
+        let fit = super::Fit { session: session.clone(), window: 7, decoration: 0., w: 1896., h: 880., frame_scale: 1., zoom: 1. };
+        fit.apply(true);
+        fit.apply(false);
+        session.viewport.held.set(true);
+        fit.apply(true);
+        drop((fit, session));
+        let methods: Vec<String> = super::super::pipe::written(reader).into_iter()
+            .filter(|m| m["sessionId"] == "S")
+            .map(|m| m["method"].as_str().unwrap_or("").to_owned())
+            .collect();
+        assert_eq!(methods, [
+            "Emulation.setDeviceMetricsOverride",
+            "Page.stopScreencast",
+            "Page.startScreencast",
+            "Page.startScreencast",
+            "Page.stopScreencast",
+            "Page.startScreencast",
+        ]);
+    }
+
+    #[test]
+    fn frame_matches_target_rejects_downscaled_texture_even_when_metadata_matches() {
+        assert!(!super::frame_matches_target(None, (1896, 880), 1., (1896, 880)));
+        assert!(!super::frame_matches_target(Some(((1896., 880.), (900, 418))), (1896, 880), 1., (1896, 880)));
+        assert!(super::frame_matches_target(Some(((1896., 880.), (1896, 880))), (1896, 880), 1., (1896, 880)));
+        // Painel em monitor 1,25×: processo em 1× entrega 1200×800 mesmo com teto 1500×1000.
+        assert!(super::frame_matches_target(Some(((1200., 800.), (1200, 800))), (1200, 800), 1., (1500, 1000)));
+        // Página em 1,25× com zoom 1,5×.
+        assert!(super::frame_matches_target(Some(((800., 533.6), (1000, 667))), (800, 533), 1.25, (1500, 1000)));
+        // Zoom out 0,5× limitado pelo teto do screencast.
+        assert!(super::frame_matches_target(Some(((2000., 1200.), (1000, 600))), (2000, 1200), 1., (1000, 600)));
+    }
+
     /// Prova de ponta a ponta com o Chromium da máquina e a GPUI sem janela, num perfil e num HOME descartáveis:
     /// processo morto (SIGSEGV) e processo doente (sem zygote, toda página nova cai ao nascer) são trocados pela
     /// abertura seguinte, e aberturas simultâneas sobem um processo só.
@@ -1592,7 +1785,7 @@ mod tests {
         let out = outcome.clone();
         gpui_kit::platform::headless().run(move |cx| {
             let (executor, background) = (cx.foreground_executor().clone(), cx.background_executor().clone());
-            let starter = move || super::Starter { executor: executor.clone(), background: background.clone() };
+            let starter = move || super::Starter { executor: executor.clone(), background: background.clone(), scale: 1.0 };
             cx.spawn(async move |cx| {
                 *out.borrow_mut() = Some(scenario(starter).await);
                 let _ = cx.update(|cx| cx.quit());
@@ -1663,7 +1856,7 @@ mod tests {
         let out = outcome.clone();
         gpui_kit::platform::headless().run(move |cx| {
             let (executor, background) = (cx.foreground_executor().clone(), cx.background_executor().clone());
-            let starter = move || super::Starter { executor: executor.clone(), background: background.clone() };
+            let starter = move || super::Starter { executor: executor.clone(), background: background.clone(), scale: 1.0 };
             cx.spawn(async move |cx| {
                 *out.borrow_mut() = Some(scenario(starter).await);
                 let _ = cx.update(|cx| cx.quit());
@@ -1749,7 +1942,7 @@ mod tests {
         let out = outcome.clone();
         gpui_kit::platform::headless().run(move |cx| {
             let (executor, background) = (cx.foreground_executor().clone(), cx.background_executor().clone());
-            let starter = move || super::Starter { executor: executor.clone(), background: background.clone() };
+            let starter = move || super::Starter { executor: executor.clone(), background: background.clone(), scale: 1.0 };
             cx.spawn(async move |cx| {
                 *out.borrow_mut() = Some(scenario(starter, base).await);
                 let _ = cx.update(|cx| cx.quit());
@@ -1962,6 +2155,10 @@ mod tests {
             background: cx.background_executor.clone(),
             surface,
             placed: Cell::new(None),
+            bounds_pending: Rc::default(),
+            last_resize: Cell::new(None),
+            pending_move: Rc::default(),
+            move_scheduled: Rc::default(),
             resizes: Rc::default(),
             visible: Rc::new(Cell::new(false)),
             pressed: Cell::new(false),
@@ -2060,7 +2257,7 @@ mod tests {
         let out = outcome.clone();
         gpui_kit::platform::headless().run(move |cx| {
             let (executor, background) = (cx.foreground_executor().clone(), cx.background_executor().clone());
-            let starter = move || super::Starter { executor: executor.clone(), background: background.clone() };
+            let starter = move || super::Starter { executor: executor.clone(), background: background.clone(), scale: 1.0 };
             cx.spawn(async move |cx| {
                 *out.borrow_mut() = Some(scenario(starter, base).await);
                 let _ = cx.update(|cx| cx.quit());

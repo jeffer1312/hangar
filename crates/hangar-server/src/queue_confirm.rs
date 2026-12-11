@@ -33,7 +33,7 @@ pub(crate) fn user_msg_text(frame: &[u8]) -> Option<String> {
         .then(|| v.get("text").and_then(Value::as_str).unwrap_or_default().to_owned())
 }
 
-fn confirm_match_score(real: &str, queued: &str) -> Option<u8> {
+fn confirm_match_score_once(real: &str, queued: &str) -> Option<u8> {
     let real = real.trim();
     let queued = queued.trim();
     if queued.is_empty() || real.is_empty() {
@@ -48,6 +48,18 @@ fn confirm_match_score(real: &str, queued: &str) -> Option<u8> {
     let size = queued.chars().count();
     (size >= 8 && (real.lines().any(|line| line.trim().starts_with(queued)) || real.contains(queued)))
         .then_some(1)
+}
+
+fn confirm_match_score(real: &str, queued: &str) -> Option<u8> {
+    let trimmed = real.trim();
+    let base = confirm_match_score_once(trimmed, queued);
+    let stripped = trimmed
+        .strip_prefix("/plan ")
+        .and_then(|rest| confirm_match_score_once(rest, queued));
+    match (base, stripped) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 fn queue_frame_text(data: &str) -> Option<String> {
@@ -191,7 +203,7 @@ impl GateClock {
 
 pub(crate) enum DrainResult {
     Closed,
-    Ok { ready: Vec<QueueFrame>, codex_trigger: bool },
+    Ok { ready: Vec<QueueFrame>, confirm_trigger: bool },
 }
 
 pub(crate) fn drain_tail(
@@ -201,28 +213,28 @@ pub(crate) fn drain_tail(
     now: Duration,
 ) -> DrainResult {
     let Some(rx) = tail.as_mut() else {
-        return DrainResult::Ok { ready: Vec::new(), codex_trigger: false };
+        return DrainResult::Ok { ready: Vec::new(), confirm_trigger: false };
     };
     let mut ready = Vec::new();
-    let mut codex_trigger = false;
+    let mut confirm_trigger = false;
     loop {
         match rx.try_recv() {
             Ok(Out::Close) | Err(TryRecvError::Closed) => return DrainResult::Closed,
             Err(TryRecvError::Empty) => break,
             Err(TryRecvError::Lagged(_)) => {
                 ready.extend(gate.flush_all());
-                codex_trigger = true;
+                confirm_trigger = true;
             }
             Ok(Out::Tail(g, frame)) if g == generation => {
                 if let Some(text) = user_msg_text(&frame) {
                     ready.extend(gate.on_user_msg(text, now));
-                    codex_trigger = true;
+                    confirm_trigger = true;
                 }
             }
             Ok(_) => {}
         }
     }
-    DrainResult::Ok { ready, codex_trigger }
+    DrainResult::Ok { ready, confirm_trigger }
 }
 
 pub(crate) fn publish_all(hub: &Hub, generation: u64, frames: &[QueueFrame]) -> bool {
@@ -254,17 +266,17 @@ async fn tail_next(tail: &mut Option<broadcast::Receiver<Out>>, generation: u64)
 pub(crate) enum WaitOutcome {
     Closed,
     Poll,
-    ConfirmCodex,
+    ConfirmHeadless,
 }
 
 pub(crate) struct FeedTarget<'a> {
     pub hub: &'a Weak<Hub>,
     pub generation: u64,
-    pub codex_headless: bool,
+    pub headless_confirm: bool,
 }
 
 /// Executa `fut` mantendo o prazo de 800 ms das confirmações retidas ativo durante esperas longas
-/// (como `confirm_codex` ou releitura da projeção). Devolve `false` se o hub fechou no meio.
+/// (como `confirm_headless` ou releitura da projeção). Devolve `false` se o hub fechou no meio.
 pub(crate) async fn run_while_flushing<T, F: std::future::Future<Output = T>>(
     fut: F,
     hub: &Weak<Hub>,
@@ -332,8 +344,8 @@ pub(crate) async fn wait_next_round(
                                 return WaitOutcome::Closed;
                             }
                         }
-                        if target.codex_headless {
-                            return WaitOutcome::ConfirmCodex;
+                        if target.headless_confirm {
+                            return WaitOutcome::ConfirmHeadless;
                         }
                     }
                     TailEvent::UserMsg(text) => {
@@ -344,8 +356,8 @@ pub(crate) async fn wait_next_round(
                                 return WaitOutcome::Closed;
                             }
                         }
-                        if target.codex_headless {
-                            return WaitOutcome::ConfirmCodex;
+                        if target.headless_confirm {
+                            return WaitOutcome::ConfirmHeadless;
                         }
                     }
                 }

@@ -68,7 +68,8 @@ fn clear_starts_a_fresh_headless_conversation_without_sending_a_prompt() {
     let effects = engine.command(clear,clock(11.0)).unwrap();
     let start = frames(&effects)[0].clone();
     assert_eq!(start["method"],"thread/start");
-    assert_eq!(start["params"],json!({"cwd":"/work","model":"gpt-6","approvalPolicy":"on-request","sandbox":"workspace-write","serviceTier":"priority"}));
+    assert_eq!(start["params"],json!({"cwd":"/work","model":"gpt-6","approvalPolicy":"on-request","sandbox":"workspace-write","serviceTier":"priority",
+        "config":{"shell_environment_policy.set.CP_SESSION_NAME":"session"}}));
     assert_eq!(engine.control_view()["deliverable"],false);
     let opened = line(&mut engine,json!({"id":start["id"],"result":{"thread":{"id":"thread-2","path":"/new.jsonl","turns":[]},"model":"gpt-6"}}),12.0);
     let settings = frames(&opened)[0].clone();
@@ -1207,7 +1208,8 @@ fn resume_carries_cwd_policy_sandbox_and_tier_like_python() {
     let (_,sent) = bootstrapped(json!({"name":"s","thread_id":"t1","headless":true,"cwd":"/p",
         "permission_mode":"Ask for approval","service_tier":"priority"}));
     assert_eq!(find_method(&sent,"thread/resume")["params"],
-        json!({"threadId":"t1","cwd":"/p","approvalPolicy":"on-request","sandbox":"read-only","serviceTier":"priority"}));
+        json!({"threadId":"t1","cwd":"/p","approvalPolicy":"on-request","sandbox":"read-only","serviceTier":"priority",
+            "config":{"shell_environment_policy.set.CP_SESSION_NAME":"s"}}));
 }
 
 #[test]

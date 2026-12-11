@@ -13,7 +13,7 @@ export function waitsInQueue(e: ChatEvent, provider?: string | null, headless = 
   // Codex e Claude sem terminal: a fila é do processo, entregue não conta mais como espera.
   const filaDoProcesso = provider === 'codex' || headless;
   return e.kind === 'user_msg' && e.id.startsWith('queued-') && !e.desistiu && !e.queued_consumed
-    && !inConversation(e) && (!filaDoProcesso || !e.queued_delivered);
+    && !e.queued_confirmed && !inConversation(e) && (!filaDoProcesso || !e.queued_delivered);
 }
 
 /** "Na conversa" só depois de escrita; antes (limite, escrita incerta, adiada) ela espera como a da Fila, no painel. */
@@ -49,7 +49,7 @@ export const writeHeld = (problem?: string | null): boolean =>
 /** Entrega da fila que saiu sem prova e segura a fila (aviso "sem prova"). */
 export function holdsQueue(e: ChatEvent, problem?: string | null): boolean {
   return writeHeld(problem) && e.id.startsWith('queued-') && e.queued_delivered === true
-    && !e.queued_consumed && !e.desistiu;
+    && !e.queued_consumed && !e.queued_confirmed && !e.desistiu;
 }
 
 /** Descartar não tira o texto do campo do terminal: com texto lá, a pessoa apaga ou envia antes. */
@@ -72,6 +72,13 @@ export function prependOlder(full: ChatEvent[], current: ChatEvent[]): ChatEvent
   const cut = full.findIndex((e) => have.has(e.id));
   if (cut <= 0) return null;
   return [...full.slice(0, cut), ...current];
+}
+
+/** Página anterior vinda pelo cursor + o que está na tela: entra só o que ainda não está, antes de tudo. */
+export function prependPage(page: ChatEvent[], current: ChatEvent[]): ChatEvent[] {
+  const have = new Set(current.map((e) => e.id));
+  const older = page.filter((e) => !have.has(e.id));
+  return older.length ? [...older, ...current] : current;
 }
 
 /** Ha um evento em comum entre o historico recem-lido e o que esta na tela? E o que distingue os
@@ -100,6 +107,10 @@ export function appendTail(tail: ChatEvent[], current: ChatEvent[]): ChatEvent[]
   return fresh.length ? [...current, ...fresh] : current;
 }
 
+/** O Antigravity grava o carimbo em segundos inteiros: o eco de uma entrada entregue pode ficar até 1 s antes do
+ *  `queued_ts` fracionário. Carimbo com fração e entrada não entregue comparam sem folga. */
+const TRUNCATED_TS_SLACK_S = 1;
+
 /** Mensagem real que chegou pelo REST aposenta a bolha da fila dona da linha, como o caminho do SSE
  *  (Chat.svelte). Só reais que não estavam na tela, e só bolhas enfileiradas antes dela; a real cuja
  *  bolha o Chat já aposentou (`retiredBefore`) não leva outra junto. */
@@ -114,7 +125,7 @@ function retireQueuedCoveredBy(events: ChatEvent[], fresh: ReadonlySet<string>, 
     if (consumed >= 0) { pending = pending.filter((_, i) => i !== consumed); continue; }
     const filas = out.flatMap((e, i) => (e.kind === 'user_msg' && e.id.startsWith('queued-') && e.text
       && (!eligibleQueued || eligibleQueued.has(e.id))
-      && (real.ts == null || e.queued_ts == null || real.ts >= e.queued_ts) ? [{ i, text: e.text }] : []));
+      && (real.ts == null || e.queued_ts == null || real.ts + (e.queued_delivered === true && Number.isInteger(real.ts) ? TRUNCATED_TS_SLACK_S : 0) >= e.queued_ts) ? [{ i, text: e.text }] : []));
     const dono = donoDaLinha(real.text, filas.map((f) => f.text));
     if (dono < 0) continue;
     retired.push(out[filas[dono].i].id);

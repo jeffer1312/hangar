@@ -1,11 +1,11 @@
 //! As pastas recentes da tela sem sessão e as cópias (worktrees) de cada repositório no menu de pasta, como no app do
 //! celular (`folderGroups.ts`).
 use crate::api::dto::SessionInfo;
-use super::Root;
+use super::super::folder_picker::Root;
 use super::super::worktrees::{inside, WorktreeRepo, WorktreeStatus};
 
 /// A raiz autorizada mais específica que contém `path`.
-pub(super) fn root_containing<'a>(roots: &'a [Root], path: &str) -> Option<&'a Root> {
+pub(in crate::app) fn root_containing<'a>(roots: &'a [Root], path: &str) -> Option<&'a Root> {
     roots.iter()
         .filter(|r| inside(path, &r.path))
         .max_by_key(|r| r.path.trim_end_matches(['/', '\\']).len())
@@ -56,7 +56,7 @@ pub(in crate::app) fn recent_cwds(sessions: &[SessionInfo]) -> Vec<RecentCwd> {
 /// Worktree conhecida conta como o repositório dela: a worktree some depois do merge, o projeto fica.
 /// Worktree sem repositório conhecido (apagada ou fora de `/api/worktrees`) e pasta fora das raízes
 /// ficam de fora, para o clique nunca abrir uma pasta inválida ou errada.
-pub(super) fn recent_projects(
+pub(in crate::app) fn recent_projects(
     cwds: &[RecentCwd],
     repos: &[WorktreeRepo],
     roots: Option<&[Root]>,
@@ -82,7 +82,7 @@ pub(super) fn recent_projects(
 
 /// As cópias de `repo`: as que ainda importam (com sessão ou não mescladas, as com sessão primeiro) e as já mescladas,
 /// que ficam atrás de um clique.
-pub(super) fn copies_of<'a>(repos: &'a [WorktreeRepo], repo: &str) -> (Vec<&'a WorktreeStatus>, Vec<&'a WorktreeStatus>) {
+pub(in crate::app) fn copies_of<'a>(repos: &'a [WorktreeRepo], repo: &str) -> (Vec<&'a WorktreeStatus>, Vec<&'a WorktreeStatus>) {
     let Some(found) = repos.iter().find(|r| same_path(&r.repo, repo)) else { return (Vec::new(), Vec::new()) };
     let (mut visible, merged): (Vec<_>, Vec<_>) = found.worktrees.iter()
         .filter(|w| w.exists && !same_path(&w.path, &found.repo))
@@ -92,7 +92,7 @@ pub(super) fn copies_of<'a>(repos: &'a [WorktreeRepo], repo: &str) -> (Vec<&'a W
 }
 
 /// Pasta listada que é worktree de um repositório também listado: entra dentro dele, não solta na lista.
-pub(super) fn nested_in_listed(repos: &[WorktreeRepo], listed: &[&str], path: &str) -> bool {
+pub(in crate::app) fn nested_in_listed(repos: &[WorktreeRepo], listed: &[&str], path: &str) -> bool {
     repos.iter().any(|r| !same_path(&r.repo, path) && listed.iter().any(|l| same_path(l, &r.repo))
         && r.worktrees.iter().any(|w| same_path(&w.path, path)))
 }

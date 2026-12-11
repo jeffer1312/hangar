@@ -15,8 +15,8 @@ import { toast } from '../../src/ui/Toast';
 import { useServers } from '../../src/stores/servers';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { setTipsOff, useTour } from '../../src/features/tour/store';
+import { PRIVACY_URL } from '../../src/features/config/privacy';
 const REPO = 'https://github.com/jeffer1312/hangar';
-const PRIVACY_URL = 'https://hangar.dev.br/privacy';
 const SPONSOR_URL = 'https://pmedico.com';
 // O backend expõe a versão dele em `somente_leitura`, mas o nome da chave já mudou de mão:
 // mostrar a primeira que vier evita uma tela muda a cada renomeação lá.

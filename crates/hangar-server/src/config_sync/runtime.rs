@@ -49,6 +49,17 @@ impl RuntimeConfig {
         let current=read_for_write(&self.path)?;
         Ok(self.effective(key,&current))
     }
+    /// Troca o `scan_roots` pelo que `change` devolver a partir do valor efetivo, sob a trava das outras escritas: duas
+    /// inclusões ao mesmo tempo não apagam uma à outra. `Ok(None)` e o erro de `change` não gravam nada.
+    pub(crate) fn update_scan_roots<T, E>(&self, change: impl FnOnce(&str) -> Result<(String, T), E>) -> Result<Result<T, E>, RuntimeError> {
+        let _guard=WRITES.lock().unwrap_or_else(|e|e.into_inner());
+        let mut current=read_for_write(&self.path)?;
+        let value=ValueGuard(self.effective("scan_roots",&current));
+        let (next, answer) = match change(value.as_str().unwrap_or("")) { Ok(next) => next, Err(error) => return Ok(Err(error)) };
+        current.insert("scan_roots".into(), json!(next));
+        write_values(&self.path,&current)?;
+        Ok(Ok(answer))
+    }
     /// Configuração efetiva compartilhada pela transcrição e pela organização do ditado.
     pub(crate) fn transcription_snapshot(&self) -> ValueGuard {
         // Uma leitura só: uma escrita no meio não mistura duas versões do arquivo.

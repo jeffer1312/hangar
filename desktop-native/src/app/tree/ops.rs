@@ -13,13 +13,19 @@ pub(super) struct ItemTarget { pub session: Option<String>, pub open: String, pu
 
 fn item(hangar: &WeakEntity<Hangar>, label: String, icon: IconName, run: impl Fn(&mut Hangar, &mut Window, &mut Context<Hangar>) + 'static) -> PopupMenuItem {
     let hangar = hangar.clone();
-    PopupMenuItem::new(label).icon(icon).on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| run(this, window, cx)); })
+    PopupMenuItem::element(move |_, _| tree_action_menu_row(
+        Some(chrome::small_icon(icon, 14., theme::muted()).into_any_element()),
+        label.clone(),
+    )).on_click(move |_, window, cx| { let _ = hangar.update(cx, |this, cx| run(this, window, cx)); })
 }
 
 pub(super) fn item_menu(hangar: WeakEntity<Hangar>, target: ItemTarget) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     move |menu, _, cx| {
         let Some(entity) = hangar.upgrade() else { return menu };
-        let ops = entity.read(cx).tree_writable() && target.session.is_some();
+        let (ops, editors) = {
+            let hangar = entity.read(cx);
+            (hangar.tree_writable() && target.session.is_some(), hangar.tree.editors.available())
+        };
         let t = target.clone();
         let (open, full, rel, disk, dir) = (t.open.clone(), t.full.clone(), t.session.clone(), t.disk.clone(), t.dir);
         let trash_label = tr("tree_trash");
@@ -33,9 +39,22 @@ pub(super) fn item_menu(hangar: WeakEntity<Hangar>, target: ItemTarget) -> impl 
                     .item(item(&hangar, tr("tree_new_folder"), IconName::Folder, move |this, window, cx| this.tree_create_dialog(b.clone(), true, window, cx)))
             })
             .when_some(disk, |m, disk| {
+                let disk = crate::app::disk::plain_path_buf(disk);
                 let shown = disk.clone();
-                m.when(!dir, |m| { let disk = disk.clone(); m.item(item(&hangar, tr("tree_open_system"), IconName::ExternalLink, move |_, _, cx| cx.open_with_system(&disk))) })
-                    .item(item(&hangar, tr("tree_reveal"), IconName::FolderOpen, move |_, _, cx| cx.reveal_path(&shown)))
+                let mut m = m
+                    .when(!dir, |m| { let disk = disk.clone(); m.item(item(&hangar, tr("tree_open_system"), IconName::ExternalLink, move |_, _, cx| cx.open_with_system(&disk))) })
+                    .item(item(&hangar, tr("tree_reveal"), IconName::FolderOpen, move |_, _, cx| cx.reveal_path(&shown)));
+                for editor in &editors {
+                    let (editor, disk, label, kind) = (editor.clone(), disk.clone(), tr(editor.kind.menu_label_key()), editor.kind);
+                    let weak = hangar.clone();
+                    m = m.item(PopupMenuItem::element(move |_, _| tree_action_menu_row(
+                        Some(editors::editor_icon(kind).into_any_element()),
+                        label.clone(),
+                    )).on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| this.tree_open_in_editor(editor.clone(), disk.clone(), window, cx));
+                    }));
+                }
+                m
             })
             .separator()
             .item({
@@ -48,8 +67,10 @@ pub(super) fn item_menu(hangar: WeakEntity<Hangar>, target: ItemTarget) -> impl 
                 let renamed = t.clone();
                 m.separator()
                     .item(item(&hangar, tr("tree_rename"), IconName::Pencil, move |this, window, cx| this.tree_rename_dialog(renamed.clone(), window, cx)))
-                    .item(PopupMenuItem::element(move |_, _| div().text_color(theme::danger()).child(trash_label.clone()))
-                        .icon(chrome::small_icon(IconName::Trash, 14., theme::danger()))
+                    .item(PopupMenuItem::element(move |_, _| tree_action_menu_row(
+                        Some(chrome::small_icon(IconName::Trash, 14., theme::danger()).into_any_element()),
+                        trash_label.clone(),
+                    ).text_color(theme::danger()))
                         .on_click(move |_, window, cx| { let _ = weak.update(cx, |this, cx| this.tree_confirm_trash(trash_target.clone(), window, cx)); }))
             })
     }

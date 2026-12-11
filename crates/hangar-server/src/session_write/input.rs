@@ -67,10 +67,27 @@ pub fn classify(p: &Params, sent: &Result<RuntimeReply, RuntimeError>) -> (Sent,
     let entry = p.steer && queued;
     let unknown = reply.disposition == Disposition::Unknown;
     // Com terminal a entrega incerta é confirmada depois pelo transcript, uma vez, sem reenvio.
+    // Sem terminal, queda do transporte (`transport_lost`) ou escrita incerta (`write_outcome == "unknown"`)
+    // em mensagem já na fila reconciliam pelo transcript sem 400 espúrio e sem orientar de novo pela fila.
     let proved_later = unknown && queued && p.terminal;
-    if unknown && (proved_later || reply.payload["transport_lost"] == true) {
-        let code = payload_code(reply).unwrap_or(if proved_later { "terminal_delivery_unknown" } else { "transport_lost" });
-        return (Sent::Done { delivered: false, native: false, entry }, Some(("runtime.send_uncertain", diary_code(code))));
+    let transport_lost = unknown && queued && reply.payload["transport_lost"] == true;
+    let write_unknown = unknown && queued && reply.payload["write_outcome"] == "unknown";
+    // Orientação inline (`steer_attempted`) já gravou a entrada na fila: `Unknown` sem `transport_lost`
+    // (ex.: timeout de 30 s ou queda RPC no Codex) reconcilia sem devolver 400 nem disparar `SteerQueue`.
+    let steer_unknown = unknown && queued && reply.payload["steer_attempted"] == true;
+    if proved_later || transport_lost || write_unknown || steer_unknown {
+        let fallback = if proved_later {
+            "terminal_delivery_unknown"
+        } else if transport_lost {
+            "transport_lost"
+        } else {
+            "headless_delivery_unknown"
+        };
+        let code = payload_code(reply).unwrap_or(fallback);
+        return (
+            Sent::Done { delivered: false, native: false, entry: false },
+            Some(("runtime.send_uncertain", diary_code(code))),
+        );
     }
     match reply.disposition {
         Disposition::Unknown => failed("unknown".into(), MSG_UNKNOWN.into()),
@@ -207,7 +224,64 @@ pub fn steer_terminal_done(promoted: bool, confirm: &Result<Value, RuntimeError>
 /// O `/compact` do Codex é controle do motor (`thread/compact/start`), não texto, com e sem terminal.
 pub fn is_codex_compact(provider: &str, text: &str) -> bool { provider == "codex" && text.split_whitespace().next() == Some("/compact") }
 
+/// `/reload-plugins` sem argumentos no Claude sem terminal tenta `control_request: reload_plugins` ao vivo (~50 ms);
+/// ocupado ou sem suporte na CLI cai de volta no envio comum.
+pub fn is_claude_reload_plugins(provider: &str, terminal: bool, text: &str) -> bool {
+    provider == "claude" && !terminal && text.trim() == "/reload-plugins"
+}
+
+async fn try_claude_reload_plugins(target: &WriteTarget) -> Option<(StatusCode, Value)> {
+    let command = RuntimeCommand {
+        operation_id: random_hex(16),
+        kind: OperationKind::ReloadPlugins,
+        payload: json!({"from_slash": true}),
+    };
+    let Ok(reply) = target.handle.command(command).await else { return None };
+    if reply.disposition != Disposition::Accepted { return None; }
+    Some((
+        StatusCode::OK,
+        json!({"ok": true, "delivered": true, "native": true, "consumed": true, "reloaded": true}),
+    ))
+}
+
 pub fn is_codex_clear(provider: &str, text: &str) -> bool { provider == "codex" && text.split_whitespace().next() == Some("/clear") }
+
+/// No Antigravity sem terminal (`agy acp`), `/clear` abre conversa nova pelo protocolo (`session/new`).
+pub fn is_antigravity_headless_clear(provider: &str, terminal: bool, text: &str) -> bool {
+    provider == "antigravity" && !terminal && text.split_whitespace().next() == Some("/clear")
+}
+
+async fn clear_antigravity_headless_sent(st: &AppState, name: &str, target: &WriteTarget, text: &str) -> Result<RuntimeReply, RuntimeError> {
+    let failed = |message: &str| RuntimeError::new("antigravity_clear", message);
+    if text.trim() != "/clear" { return Err(failed("O /clear do Antigravity não aceita argumentos.")); }
+    let handle = match &target.handle {
+        crate::runtime::gateway::EntryHandle::Headless(handle) => handle,
+        _ => return Err(failed("Esta sessão não é do Antigravity sem terminal.")),
+    };
+    let _turns = handle.hold_turns().await?;
+    let before = handle.view().await?;
+    if before["deliverable"] != true || before["public_state"]["state"] != "idle" {
+        return Err(failed("Espere o Antigravity terminar e responda às perguntas antes de limpar a conversa."));
+    }
+    let rows = handle.queue(random_hex(16), crate::runtime::queue::Action::Load).await?;
+    if rows.as_array().is_some_and(|rows| rows.iter().any(crate::runtime::queue::row_waits)) {
+        return Err(failed("Há mensagens na fila esperando entrega. Envie ou descarte antes de limpar a conversa."));
+    }
+    let (_, inline_action) = prepare_inline_delivery_async(&st.accounts.env.home, name, &target.provider, &target.key, text).await;
+    let sent = handle.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::Clear, payload: json!({}) }).await;
+    let succeeded = matches!(&sent, Ok(reply) if reply.disposition == Disposition::Accepted);
+    finish_inline_delivery_async(&st.accounts.env.home, inline_action, succeeded, false).await;
+    sent
+}
+
+/// O incerto do `/clear` é a troca de conversa, não uma entrada guardada na fila.
+fn antigravity_clear_answer(sent: &Result<RuntimeReply, RuntimeError>) -> (StatusCode, Value) {
+    if matches!(sent, Ok(reply) if reply.disposition == Disposition::Unknown) {
+        let unconfirmed = RuntimeError::new("antigravity_clear_unconfirmed", "Não foi possível confirmar a conversa nova. Confira a sessão antes de repetir o /clear.");
+        return super::codex::compact_answer(&Err(unconfirmed));
+    }
+    super::codex::compact_answer(sent)
+}
 
 /// Emoji cortado no ditado ou na colagem chega como `\ud83d` solto, que o serde recusa: vira U+FFFD e a
 /// mensagem sai, como no Python. Par completo e `\\u` literal ficam como estão.
@@ -542,14 +616,24 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
     let mut payload = json!({"text": effective_text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
-    let sent = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
-    let delivery_uncertain = unproven(&sent);
-    let unreached = never_reached(&sent);
+    // Claude/Codex sem terminal e Codex com terminal: leva a intenção de orientação suave no próprio
+    // `Input` para o ator orientar direto durante turno aberto sem o ciclo `Deferred -> SteerQueue -> Steer`.
+    let inline_steer = steer && (queued(text) || params.codex)
+        && matches!(target.handle, crate::runtime::gateway::EntryHandle::Headless(_) | crate::runtime::gateway::EntryHandle::CodexTerminal { .. });
+    if inline_steer {
+        payload["steer"] = json!(true);
+        if let Some(expected) = &expected_turn { payload["expected_turn"] = expected.clone(); }
+    }
+    let sent_raw = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
+    let delivery_uncertain = unproven(&sent_raw);
+    let unreached = never_reached(&sent_raw);
     let uncertain = include_uncertain && delivery_uncertain;
-    let (sent, diary) = classify(&params, &sent);
+    let inline_steered = sent_raw.as_ref().is_ok_and(|reply| reply.disposition == Disposition::Accepted && reply.payload["steered"] == true);
+    let inline_steer_attempted = sent_raw.as_ref().is_ok_and(|reply| reply.disposition == Disposition::Deferred && reply.payload["steer_attempted"] == true);
+    let (sent, diary) = classify(&params, &sent_raw);
     report(st, name, diary);
-    let (mut steered, mut unconfirmed) = (false, false);
-    if wants_steer_queue(&params, &sent) {
+    let (mut steered, mut unconfirmed) = (inline_steered, false);
+    if !inline_steered && !inline_steer_attempted && wants_steer_queue(&params, &sent) {
         let mut payload = json!({"entry_id": operation_id});
         if let Some(expected) = expected_turn { payload["expected_turn"] = expected; }
         if let crate::runtime::gateway::EntryHandle::Terminal { handle, .. } = &target.handle {
@@ -614,6 +698,14 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     if is_codex_clear(&ctx.target.provider, &text) {
         return answer(&ctx, super::codex::clear(&ctx.target, &text, Some(ctx.st.term.clone())).await);
     }
+    if is_antigravity_headless_clear(&ctx.target.provider, ctx.target.terminal, &text) {
+        let sent = clear_antigravity_headless_sent(&ctx.st, &ctx.name, &ctx.target, &text).await;
+        let mut result = antigravity_clear_answer(&sent);
+        if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
+        if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text); }
+        crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
+        return answer(&ctx, result);
+    }
     if is_codex_compact(&ctx.target.provider, &text) {
         let result = super::codex::compact(&ctx.st, &ctx.name, &ctx.target, &text).await;
         return answer(&ctx, result);
@@ -622,6 +714,13 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let sent = super::codex::slash_sent(&ctx.target, &text).await;
         let mut result = super::codex::slash_answer(&sent);
         if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
+        return answer(&ctx, result);
+    }
+    if is_claude_reload_plugins(&ctx.target.provider, ctx.target.terminal, &text)
+        && let Some(mut result) = try_claude_reload_plugins(&ctx.target).await
+    {
+        if wants_conversation { result.1["conversation"] = json!(false); }
+        crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
         return answer(&ctx, result);
     }
     let (steer, note, expected_turn) = if let Some((task, message)) = task.filter(|_| !text.trim_start().starts_with('/')) {
@@ -897,6 +996,10 @@ async fn send_bound_target(st:&AppState,name:&str,key:&str,conversation:Option<&
         let sent=super::codex::clear_conversation(target,text,Some(st.term.clone())).await;
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
     }
+    else if is_antigravity_headless_clear(&target.provider, target.terminal, text) {
+        let sent = clear_antigravity_headless_sent(st, name, target, text).await;
+        with_receipt(antigravity_clear_answer(&sent), unproven(&sent))
+    }
     else if is_codex_compact(&target.provider,text) {
         let sent=super::codex::compact_sent(st,name,target,text).await;
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
@@ -969,6 +1072,11 @@ async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -
             let result = super::codex::clear(&target, text, Some(st.term.clone())).await;
             drop(held);
             result
+        }
+        Write::Rust(held, target) if is_antigravity_headless_clear(&target.provider, target.terminal, text) => {
+            let sent = clear_antigravity_headless_sent(st, name, &target, text).await;
+            drop(held);
+            antigravity_clear_answer(&sent)
         }
         // O /compact do Codex é do motor, como no handler.
         Write::Rust(held, target) if is_codex_compact(&target.provider, text) => {
@@ -1573,5 +1681,83 @@ mod broadcast_tests {
         let (second, action) = prepare_inline_delivery(home, "sess-volta", "kimi", key, "Segunda");
         assert_eq!(second, "Segunda", "o dossiê da visita anterior não entra depois do atual");
         assert!(action.is_none());
+    }
+
+    #[test]
+    fn headless_unknown_with_transport_lost_or_write_outcome_reconciles_without_steer_queue() {
+        let params = |text: &'static str, steer: bool| Params {
+            text,
+            steer,
+            terminal: false,
+            codex: false,
+            kimi: false,
+            operation_id: "op-1",
+        };
+        let reply = |payload: Value| Ok(RuntimeReply {
+            operation_id: "op-1".into(),
+            disposition: Disposition::Unknown,
+            payload,
+        });
+
+        // Queda do cano (`transport_lost: true` vindo do `uncertain_wire`): 200 incerto e sem disparar SteerQueue.
+        for steer in [false, true] {
+            let p = params("oi", steer);
+            let (sent, diary) = classify(&p, &reply(json!({"error": "a conexão com o cano caiu", "transport_lost": true})));
+            assert!(!wants_steer_queue(&p, &sent), "resultado incerto não pode disparar SteerQueue (steer={steer})");
+            let (status, body) = input_answer(&sent, false);
+            assert_eq!((status, body), (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
+            assert_eq!(diary, Some(("runtime.send_uncertain", "transport_lost".into())));
+        }
+
+        // `WriteOutcome::Unknown` em mensagem já gravada na fila: reconcilia pelo transcript sem 400 espúrio.
+        for steer in [false, true] {
+            let p = params("oi", steer);
+            let (sent, diary) = classify(&p, &reply(json!({"write_outcome": "unknown"})));
+            assert!(!wants_steer_queue(&p, &sent), "write_outcome=unknown não pode disparar SteerQueue (steer={steer})");
+            let (status, body) = input_answer(&sent, false);
+            assert_eq!((status, body), (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
+            assert_eq!(diary, Some(("runtime.send_uncertain", "headless_delivery_unknown".into())));
+        }
+
+        // `steer_attempted: true` com `Unknown` sem `transport_lost`/`write_outcome` (ex.: prazo 30 s ou
+        // queda RPC no Codex durante inline steer) mantém 200 incerto sem 400 e sem `SteerQueue`.
+        let p = params("oi", true);
+        let (sent, diary) = classify(&p, &reply(json!({"error": "operação sem resposta", "steer_attempted": true})));
+        assert!(!wants_steer_queue(&p, &sent), "inline steer Unknown não pode disparar SteerQueue");
+        let (status, body) = input_answer(&sent, false);
+        assert_eq!((status, body), (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})));
+        assert_eq!(diary, Some(("runtime.send_uncertain", "headless_delivery_unknown".into())));
+
+        // Comando de barra (sem linha na fila) com write_outcome=unknown ou transport_lost continua sendo falha 400.
+        for payload in [json!({"write_outcome": "unknown"}), json!({"transport_lost": true})] {
+            let (slash_sent, slash_diary) = classify(&params("/model opus", false), &reply(payload));
+            assert_eq!(input_answer(&slash_sent, false).0, StatusCode::BAD_REQUEST);
+            assert_eq!(slash_diary.as_ref().map(|(event, _)| *event), Some("runtime.send_failed"));
+        }
+
+        // Payload vazio (contrato congelado em input.json) segue 400.
+        let (empty_sent, empty_diary) = classify(&params("oi", false), &reply(json!({})));
+        assert_eq!(input_answer(&empty_sent, false).0, StatusCode::BAD_REQUEST);
+        assert_eq!(empty_diary.as_ref().map(|(event, _)| *event), Some("runtime.send_failed"));
+    }
+
+    #[test]
+    fn claude_reload_plugins_only_matches_headless_slash_without_args() {
+        assert!(is_claude_reload_plugins("claude", false, "/reload-plugins"));
+        assert!(is_claude_reload_plugins("claude", false, "  /reload-plugins  "));
+        assert!(!is_claude_reload_plugins("claude", false, "/reload-plugins --force"));
+        assert!(!is_claude_reload_plugins("claude", true, "/reload-plugins"));
+        assert!(!is_claude_reload_plugins("codex", false, "/reload-plugins"));
+    }
+
+    #[test]
+    fn antigravity_headless_clear_only_matches_headless_antigravity() {
+        assert!(is_antigravity_headless_clear("antigravity", false, "/clear"));
+        assert!(is_antigravity_headless_clear("antigravity", false, "  /clear  "));
+        assert!(is_antigravity_headless_clear("antigravity", false, "/clear extra"));
+        assert!(!is_antigravity_headless_clear("antigravity", true, "/clear"));
+        assert!(!is_antigravity_headless_clear("codex", false, "/clear"));
+        assert!(!is_antigravity_headless_clear("claude", false, "/clear"));
+        assert!(!is_antigravity_headless_clear("antigravity", false, "/compact"));
     }
 }

@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'vitest';
-import { bindQueued, reconcilePending, settleQueued, type PendingMsg } from './pending';
+import { bindQueued, reconcilePending, sameMessage, settleQueued, type PendingMsg } from './pending';
 import type { ChatEvent } from '@hangar/core';
 
 function p(text: string, id = `pending-${text.slice(0, 5)}`): PendingMsg {
@@ -10,6 +10,16 @@ function incoming(text: string, id = 'a:1'): ChatEvent {
 }
 
 describe('reconcilePending', () => {
+  test('comando digitado pelo apelido sai com o nome que o transcript grava', () => {
+    const typed = '/plugin:abrir-tarefa  https://tracker.example/t/1';
+    expect(reconcilePending([p(typed)], incoming('/plugin:abrir_tarefa https://tracker.example/t/1'))).toEqual([]);
+    expect(reconcilePending([p(typed)], incoming('/plugin:abrir_tarefa https://tracker.example/t/2'))).toHaveLength(1);
+    expect(sameMessage(typed, '/plugin:abrir_tarefa https://tracker.example/t/1')).toBe(true);
+    expect(sameMessage('/plugin:abrir-tarefa', '/plugin:fechar_tarefa')).toBe(false);
+    expect(sameMessage('/tmp/a-b', '/tmp/a_b')).toBe(false);
+    expect(sameMessage('/cmd a\nb', '/cmd a b')).toBe(false);
+  });
+
   test('mesmo texto sai', () => {
     const pending = [p('oi')];
     expect(reconcilePending(pending, incoming('oi'))).toEqual([]);
@@ -146,5 +156,16 @@ describe('eco que passa pela fila', () => {
   test('entrada apagada leva o eco preso a ela', () => {
     const solid = { ...p('oi'), solid: true, entry: 'queued-2' };
     expect(settleQueued([solid], [], ['queued-2'])).toEqual([]);
+  });
+
+  test('casa /plan <texto> e espaços equivalentes do Antigravity sem confundir comandos slash', () => {
+    expect(sameMessage('revisar o plano', '/plan revisar o plano')).toBe(true);
+    expect(sameMessage('revisar o plano', 'revisar   o\tplano')).toBe(true);
+    expect(sameMessage('revisar o plano', '/plan revisar\n  o plano')).toBe(true);
+    expect(sameMessage('/cmd a\nb', '/cmd a b')).toBe(false);
+
+    const list = [p('revisar o plano', 'p-plan')];
+    expect(reconcilePending(list, incoming('/plan revisar o plano', 'agy:1'))).toEqual([]);
+    expect(reconcilePending(list, incoming('revisar   o\tplano', 'agy:2'))).toEqual([]);
   });
 });

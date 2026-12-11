@@ -58,6 +58,11 @@ fn task_attempts(output: &str) -> Vec<serde_json::Value> {
 /// A tentativa em que a porta do backend abriu.
 fn backend_up(attempt: &str) -> bool { attempt.contains(" porta=sim ") }
 
+/// A saída do `Restart-HangarTasks` já mostra o backend de pé.
+pub(crate) fn backend_started(output: &str) -> bool {
+    output.lines().any(|line| line.trim().strip_prefix("hangar-tarefa: hangar-backend ").is_some_and(backend_up))
+}
+
 impl SystemRestarter {
     /// O comando de reinício desta máquina; `None` na mão. `scripts`: a versão de onde vem o script do
     /// Windows, quando não é a do `current`.
@@ -128,19 +133,19 @@ impl SystemRestarter {
         let mut attempts = task_attempts(&run.output);
         // Preso depois de o backend subir (o resto do script, o PowerShell saindo): desfazer derrubaria
         // uma versão de pé. Quem decide é a espera da saúde da versão nova.
-        let stuck_up = run.code.is_none()
-            && run.output.lines().any(|line| line.trim().strip_prefix("hangar-tarefa: hangar-backend ").is_some_and(backend_up));
+        let stuck_up = run.code.is_none() && backend_started(&run.output);
         if stuck_up {
             // O diário pode não gravar; o log fica como segunda prova do prazo que virou sucesso.
-            tracing::warn!(saida = %tail(&run.output), "o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide");
+            tracing::warn!(linhas = run.output.lines().count(), "o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide");
             attempts.push(serde_json::json!({
                 "evento": "rust.update_restart_stuck",
                 "nivel": "aviso",
-                "detalhe": format!("o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide: {}", tail(&run.output)),
+                "detalhe": format!("o reinício estourou o prazo depois de o backend subir; a saúde da versão nova decide ({} linhas de saída)", run.output.lines().count()),
             }));
         }
         if !attempts.is_empty() {
-            let _ = crate::diag::record(self.diary_dir.clone(), attempts, "início da tarefa").await;
+            let label = if stuck_up { "início da tarefa e reinício preso" } else { "início da tarefa" };
+            let _ = crate::diag::record(self.diary_dir.clone(), attempts, label).await;
         }
         match run.code {
             Some(0) => Ok(()),

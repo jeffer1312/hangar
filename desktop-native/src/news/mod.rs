@@ -45,9 +45,11 @@ mod claude_providers;
 mod new_chat_mode;
 mod new_conversation;
 mod no_project;
+mod new_folder_root;
 mod password_vault;
 mod placement_suggest;
 mod plugins;
+mod plugin_float;
 mod questions_panel;
 mod ready_themes;
 mod resource_catalog;
@@ -80,6 +82,7 @@ mod session_vault;
 mod telemetry_consent;
 mod tour;
 mod tours_by_area;
+mod tree_actions;
 mod updates_manual;
 mod visual_card_dismiss;
 mod visual_screens;
@@ -137,6 +140,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "revelacao-imagem" => Some(image_reveal::render),
         "adormecer-ocultas" => Some(sleep_hidden::render),
         "sem-projeto" => Some(no_project::render),
+        "nova-pasta-raiz" => Some(new_folder_root::render),
         "modo-da-conversa" => Some(new_chat_mode::render),
         "pilula-do-ditado" => Some(dictation_pill::render),
         "pausar-fala" => Some(speech_pause::render),
@@ -209,6 +213,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "central-bento" => Some(central_bento::render),
         "central-caixa-de-conversa" => Some(central_composer::render),
         "central-widgets" => Some(central_widgets::render),
+        "janela-de-plugin" => Some(plugin_float::render),
+        "acoes-arvore-arquivos" => Some(tree_actions::render),
         _ => None,
     }
 }

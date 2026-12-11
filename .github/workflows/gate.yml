@@ -1,4 +1,4 @@
-# Portão de merge: um check só, `merge-gate`. Barra o pull request que descumpre uma regra do CLAUDE.md que a máquina
+# Portão de merge: um check só, `merge-gate`. Barra o pull request que descumpre uma regra do AGENTS.md que a máquina
 # consegue conferir e o que não compila ou quebra um teste do que ele mudou: crates mudados e os que dependem deles
 # (o hangar-server em fatias paralelas), o desktop inteiro e os testes do Expo ligados aos arquivos mudados. As suítes
 # inteiras rodam no push da main e do canal (server.yml, server-windows.yml, native.yml e o mobile-suite daqui).
@@ -250,6 +250,19 @@ jobs:
         env:
           PACOTES: ${{ needs.areas.outputs.rust_packages }}
         run: python3 -I scripts/rust-pr-tests.py rest $PACOTES
+      # O túnel do Connect contra o frps de verdade: o pacote oficial do frps 0.71.0 para
+      # linux/amd64, conferido pelo SHA-256 abaixo (o Connect não baixa mais o frpc).
+      - name: Túnel do Connect contra o frps 0.71.0
+        if: ${{ !cancelled() && contains(format(' {0} ', needs.areas.outputs.rust_packages), ' hangar-connect ') }}
+        working-directory: crates
+        run: |
+          frps_dir="$RUNNER_TEMP/frps-0.71.0"
+          mkdir -p "$frps_dir"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -o "$frps_dir/frp.tar.gz" \
+            https://github.com/fatedier/frp/releases/download/v0.71.0/frp_0.71.0_linux_amd64.tar.gz
+          echo "84f27e39f11169f7adcef8e8b70c9329de17747b1f14dad9fb95eef5682ea716  $frps_dir/frp.tar.gz" | sha256sum -c -
+          tar -xzf "$frps_dir/frp.tar.gz" -C "$frps_dir" --strip-components=1 frp_0.71.0_linux_amd64/frps
+          HANGAR_FRPS_BIN="$frps_dir/frps" mold -run cargo test --locked -p hangar-connect --features frps-interop --test frps_interop
       - name: Estatísticas do sccache
         if: always() && env.RUSTC_WRAPPER != ''
         run: '"$RUSTC_WRAPPER" --show-stats || true'

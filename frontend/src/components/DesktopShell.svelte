@@ -20,7 +20,7 @@ import * as m from '../paraglide/messages';
   import Canvas from '../screens/Canvas.svelte';
   import Orq from '../screens/Orq.svelte';
   import { sessionsStore } from '../lib/sessionsStore.svelte';
-  import { getConfig, getAtualizacao } from '@hangar/core';
+  import { getConfig, getAtualizacao, waitsForUser } from '@hangar/core';
   import { atualizarUI } from '../lib/atualizarUI.svelte';
   import AtualizarSheet from './AtualizarSheet.svelte';
   import { getActiveId, selectServer } from '../lib/auth';
@@ -139,7 +139,7 @@ import * as m from '../paraglide/messages';
       });
   });
   const rows = $derived<AggSession[]>(sessionsStore.rows);
-  const hasAttention = $derived(rows.some((row) => row.state === 'awaiting_input'));
+  const hasAttention = $derived(rows.some(waitsForUser));
 
   // O shell é o dono do chrome global (navegação/paleta/atenção), então também segura uma referência
   // ao store agregado. O singleton continua abrindo só 1 EventSource por servidor mesmo com

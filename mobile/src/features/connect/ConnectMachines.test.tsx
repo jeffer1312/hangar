@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, installCode, type ConnectMachine, type Server } from '@hangar/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>() }));
+const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>(), sheetEvents: [] as string[] }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: async (key: string) => mocks.vault.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => { mocks.vault.set(key, value); },
@@ -14,7 +14,14 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 vi.mock('expo-router', () => ({ useFocusEffect: () => {}, useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
+// Como a nativa: `open={false}` fecha a folha e avisa `onDismiss`; desmontar aberta não avisa nada.
+vi.mock('../../ui/Sheet', async () => {
+  const { useEffect } = await import('react');
+  return { Sheet: ({ children, open, onDismiss }: { children: React.ReactNode; open?: boolean; onDismiss?: () => void }) => {
+    useEffect(() => { if (open === false) { mocks.sheetEvents.push('sheet-dismissed'); onDismiss?.(); } }, [open]);
+    return open === false ? null : children;
+  } };
+});
 vi.mock('./ConnectHero', () => ({ ConnectMark: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
@@ -32,6 +39,7 @@ import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectMachines } from './ConnectMachines';
 import { useAnchors } from '../tour/anchors';
+import { haptic } from '../../ui/haptics';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -49,6 +57,12 @@ let emailState: { email: string | null; pending: string | null } | null = { emai
 // Status da remoção de computador no serviço; 204 tira o computador da lista.
 let removeStatus = 204;
 let devicesFail = false;
+// Senha que o serviço aceita para excluir a conta; `deletedWith` guarda a que chegou.
+const ACCOUNT_PASSWORD = 'senha-da-conta';
+let deletedWith: string | null = null;
+let deleteSessionDead = false;
+// Segura a resposta do DELETE até o teste soltar: abre a janela de trocar de conta no meio.
+let deleteGate: Promise<void> | null = null;
 // Relógio fixo: a linha calcula "pediu há" a partir dele; o pedido chegou dois minutos antes.
 const CREATED_AT = 1_794_000_000;
 const NOW = new Date((CREATED_AT + 120) * 1000);
@@ -81,6 +95,9 @@ beforeEach(async () => {
   mocks.prefs.clear();
   removeStatus = 204;
   devicesFail = false;
+  deletedWith = null;
+  deleteSessionDead = false;
+  deleteGate = null;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
     if (url.origin !== CONNECT_SERVICE_URL) return json({});
@@ -103,6 +120,14 @@ beforeEach(async () => {
     if (removing && init?.method === 'DELETE') {
       if (removeStatus !== 204) return json({ error: 'eco' }, removeStatus);
       machineList = machineList.filter((item) => item.machine_id !== removing);
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/v1/accounts' && init?.method === 'DELETE') {
+      const { password } = JSON.parse(String(init.body));
+      if (deleteGate) await deleteGate;
+      if (deleteSessionDead) return json({ error: 'não autorizado', reason: null }, 401);
+      if (password !== ACCOUNT_PASSWORD) return json({ error: 'senha incorreta', reason: 'wrong_password' }, 401);
+      deletedWith = password;
       return new Response(null, { status: 204 });
     }
     if (init?.method === 'DELETE') return new Response(null, { status: 204 });
@@ -434,4 +459,103 @@ it('com um e-mail ainda pendente não mostra o aviso: a linha da conta já diz q
   await render();
   await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_pending({ email: 'ana@example.com' })));
   expect(el.textContent).not.toContain(m.connect_email_banner());
+});
+
+describe('excluir conta', () => {
+  const open = async () => {
+    mocks.vault.set('cp_connect_account_v1', JSON.stringify({ name: 'acme', token: 'account-token', serviceUrl: CONNECT_SERVICE_URL }));
+    machinesFail = false;
+    await render();
+    await act(async () => button(m.connect_delete_account())!.click());
+  };
+  const confirmButton = () => button(m.connect_delete_account_confirm());
+
+  it('fecha a folha antes de sair da conta: a folha nativa desmontada aberta fica presa na tela', async () => {
+    mocks.sheetEvents.length = 0;
+    await open();
+    const stop = useConnect.subscribe((s) => { if (!s.account && !mocks.sheetEvents.includes('account-gone')) mocks.sheetEvents.push('account-gone'); });
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
+    stop();
+    expect(mocks.sheetEvents).toEqual(['sheet-dismissed', 'account-gone']);
+  });
+
+  it('o X só pede para fechar: quem conclui é o fechamento nativo da folha', async () => {
+    mocks.sheetEvents.length = 0;
+    await open();
+    await act(async () => button(m.sessao_fechar())!.click());
+    expect(mocks.sheetEvents).toEqual(['sheet-dismissed']);
+    expect(button(m.connect_delete_account_confirm())).toBeFalsy();
+  });
+
+  it('folha fechada pelo X durante o pedido não segura a saída da conta', async () => {
+    await open();
+    let answer: (r: Response) => void = () => {};
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => (new URL(String(input)).pathname === '/v1/accounts' && init?.method === 'DELETE'
+      ? new Promise<Response>((resolve) => { answer = resolve; }) : original(input, init)));
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await act(async () => button(m.sessao_fechar())!.click());
+    await act(async () => answer(new Response(null, { status: 204 })));
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull(), { timeout: 1000 });
+  });
+
+  it('pede a senha, exclui a conta no serviço e sai dela com o aviso', async () => {
+    const success = vi.spyOn(haptic, 'success');
+    await open();
+    expect(el.textContent).toContain(m.connect_delete_account_body({ name: 'acme' }));
+    const before = confirmButton()!;
+    expect(before.disabled || before.getAttribute('aria-disabled') === 'true').toBe(true);
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
+    expect(deletedWith).toBe(ACCOUNT_PASSWORD);
+    expect(useConnect.getState().notice).toBe(m.connect_account_deleted());
+    expect(mocks.vault.has('cp_connect_account_v1')).toBe(false);
+    expect(success).toHaveBeenCalled();
+    success.mockRestore();
+  });
+
+  it('senha errada mantém a conta e a folha aberta com o erro', async () => {
+    await open();
+    await type(m.connect_delete_account_password(), 'senha-errada');
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_error_wrong_password()));
+    expect(useConnect.getState().account?.name).toBe('acme');
+    expect(deletedWith).toBeNull();
+    expect(confirmButton()).toBeTruthy();
+  });
+
+  it('sessão já vencida no serviço sai da conta com o aviso de sessão encerrada, sem dizer senha errada', async () => {
+    const success = vi.spyOn(haptic, 'success');
+    await open();
+    deleteSessionDead = true;
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
+    expect(useConnect.getState().notice).toBe(m.connect_session_ended());
+    expect(deletedWith).toBeNull();
+    expect(success).not.toHaveBeenCalled();
+    success.mockRestore();
+  });
+
+  it.each([['excluída', false], ['com a sessão vencida', true]])('conta trocada enquanto a exclusão de outra corria fica aberta (%s)', async (_, dead) => {
+    await open();
+    deleteSessionDead = dead;
+    let release = () => {};
+    deleteGate = new Promise<void>((resolve) => { release = resolve; });
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(serviceCalls().some((call) => call.method === 'DELETE' && call.url.pathname === '/v1/accounts')).toBe(true));
+    const other = { name: 'beta', token: 'beta-token', serviceUrl: CONNECT_SERVICE_URL };
+    mocks.vault.set('cp_connect_account_v1', JSON.stringify(other));
+    useConnect.setState({ account: other });
+    release();
+    await vi.waitFor(() => expect(useConnect.getState().account).toEqual(other));
+    await act(async () => { await Promise.resolve(); });
+    expect(useConnect.getState().account).toEqual(other);
+    expect(mocks.vault.get('cp_connect_account_v1')).toBe(JSON.stringify(other));
+  });
 });

@@ -1,10 +1,12 @@
-//! `frpc.toml` e `Caddyfile`. Os valores entram crus nos dois arquivos: a validação é o que impede injeção.
+//! `Caddyfile` e o que o túnel publica. Os valores entram crus no Caddyfile: a validação é o que impede injeção.
 use std::path::Path;
 
 use axum::http::StatusCode;
 
 use super::preview::PREVIEW_PORT;
 use super::state::Linked;
+use super::tunnel::Site;
+use super::tunnel::transport::{self, Endpoint};
 use super::{CONNECT_PORT, ConnectError, GUEST_PORT, WEBHOOK_PORT};
 
 // Fixas: porta sorteada pode ser tomada antes de o Caddy subir, e `kill_leftover` solta justamente estas.
@@ -42,35 +44,35 @@ pub fn frps_endpoint(addr: &str) -> Option<(&str, u16)> {
     valid_host(host).then_some((host, port))
 }
 
-fn frpc_proxy(host: &str) -> String {
-    format!(r#"[[proxies]]
-name = "{host}"
-type = "https"
-localIP = "127.0.0.1"
-localPort = {CADDY_HTTPS_PORT}
-customDomains = ["{host}"]
-transport.proxyProtocolVersion = "v2"
-"#)
+/// Os hosts que o túnel publica: o do dono e os sites já publicados.
+pub fn tunnel_sites(linked: &Linked) -> Result<Vec<Site>, ConnectError> {
+    linked.validate()?;
+    let mut hosts = vec![linked.host.clone()];
+    if linked.guest_published {
+        hosts.push(linked.guest_host.clone());
+    }
+    if linked.preview_published {
+        hosts.push(linked.preview_host.clone());
+    }
+    if linked.hook_published && let Some(hook) = linked.resolved_hook_host() {
+        hosts.push(hook);
+    }
+    Ok(hosts.into_iter().map(|host| Site { host }).collect())
 }
 
-pub fn render_frpc(linked: &Linked) -> Result<String, ConnectError> {
-    linked.validate()?;
-    let (server, server_port) = frps_endpoint(&linked.frps_addr).ok_or_else(Linked::invalid)?;
-    let (token, key, proxy) = (&linked.frps_token, &linked.machine_key, frpc_proxy(&linked.host));
-    let extra = |published: bool, host: &str| if published { format!("\n{}", frpc_proxy(host)) } else { String::new() };
-    let (guest, preview) = (extra(linked.guest_published, &linked.guest_host), extra(linked.preview_published, &linked.preview_host));
-    let hook = linked.resolved_hook_host().map_or_else(String::new, |host| extra(linked.hook_published, &host));
-    // heartbeatInterval: com multiplexação o frpc não manda Ping, e conta vencida seguiria no ar.
-    Ok(format!(r#"serverAddr = "{server}"
-serverPort = {server_port}
-transport.protocol = "wss"
-auth.method = "token"
-auth.token = "{token}"
-loginFailExit = false
-metadatas.key = "{key}"
-transport.heartbeatInterval = 30
+/// O `frps` da ligação, pelo proxy HTTP ou SOCKS5 do ambiente quando há um. O certificado dele é público.
+pub fn frps(linked: &Linked) -> Result<Endpoint, ConnectError> {
+    frps_with(linked, |name| std::env::var(name).ok())
+}
 
-{proxy}{guest}{preview}{hook}"#))
+fn frps_with(linked: &Linked, env: impl Fn(&str) -> Option<String>) -> Result<Endpoint, ConnectError> {
+    linked.validate()?;
+    let (server, port) = frps_endpoint(&linked.frps_addr).ok_or_else(Linked::invalid)?;
+    let (proxy, ignored_proxy) = match transport::env_proxy(env, server) {
+        Ok(proxy) => (proxy, None),
+        Err(var) => (None, Some(var)),
+    };
+    Ok(Endpoint { server_addr: server.to_owned(), port, extra_root: None, proxy, ignored_proxy })
 }
 
 fn caddy_site(host: &str, port: u16) -> String {
@@ -81,6 +83,7 @@ fn caddy_site(host: &str, port: u16) -> String {
 \t\t\tdisable_http_challenge
 \t\t}}
 \t}}
+\theader Alt-Svc clear
 \treverse_proxy 127.0.0.1:{port}
 }}
 ")
@@ -111,6 +114,8 @@ pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectEr
             format!("a pasta do Connect não cabe no Caddyfile: {storage}")));
     }
     let site = caddy_site(&linked.host, CONNECT_PORT);
+    // Sem HTTP/3: a VPS só repassa TCP, e o anúncio do Caddy apontava a porta UDP local, que de fora não responde
+    // (o iPhone esperava nela até o prazo). O `Alt-Svc: clear` apaga o anúncio que os aparelhos guardaram.
     // Conexão presa no cabeçalho ou no corpo não pode ficar para sempre: a 18443 é da internet. `read_body` conta
     // o envio inteiro, por isso folga para o maior anexo em rede ruim. `write` e `idle` cortariam SSE e WebSocket.
     Ok(format!("{{
@@ -127,6 +132,7 @@ pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectEr
 \t\t\t}}
 \t\t\ttls
 \t\t}}
+\t\tprotocols h1 h2
 \t\ttimeouts {{
 \t\t\tread_header 10s
 \t\t\tread_body 1h
@@ -138,4 +144,50 @@ pub fn render_caddyfile(linked: &Linked, dir: &Path) -> Result<String, ConnectEr
 }}
 
 {site}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env(vars: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {
+        move |name| vars.iter().find(|(var, _)| *var == name).map(|(_, value)| value.clone())
+    }
+
+    /// A 18443 só existe no loopback: o HTTP/3 anunciado mandava o iPhone a uma porta UDP que ninguém atende.
+    #[test]
+    fn caddy_never_offers_http3_and_clears_the_old_offer() {
+        let caddyfile = render_caddyfile(&Linked::sample(), Path::new("/tmp/connect")).unwrap();
+        assert!(caddyfile.contains("\t\tprotocols h1 h2\n"), "{caddyfile}");
+        for site in [caddyfile.as_str(), &render_guest_site(&Linked::sample()), &render_preview_site(&Linked::sample())] {
+            assert!(site.contains("\theader Alt-Svc clear\n"), "{site}");
+        }
+    }
+
+    /// Proxy sem suporte no túnel não impede a subida: o `frpc` nem lia `HTTPS_PROXY`.
+    #[test]
+    fn proxy_https_no_ambiente_sobe_direto() {
+        let endpoint = frps_with(&Linked::sample(), env(vec![("HTTPS_PROXY", "https://proxy.local:3129".into())]))
+            .expect("proxy sem suporte impediu a subida");
+        assert_eq!((endpoint.server_addr.as_str(), endpoint.port), ("connect.hangar.dev.br", 443));
+        assert!(endpoint.proxy.is_none(), "{:?}", endpoint.proxy);
+        assert_eq!(endpoint.ignored_proxy, Some("HTTPS_PROXY"), "a falha da conexão direta não diria que o proxy ficou de fora");
+    }
+
+    #[test]
+    fn no_proxy_cobrindo_o_servidor_vai_direto() {
+        let endpoint = frps_with(
+            &Linked::sample(),
+            env(vec![("HTTPS_PROXY", "http://corp.local:3128".into()), ("NO_PROXY", "localhost, .hangar.dev.br".into())]),
+        )
+        .unwrap();
+        assert!(endpoint.proxy.is_none(), "{:?}", endpoint.proxy);
+    }
+
+    #[test]
+    fn proxy_http_do_ambiente_continua_valendo() {
+        let endpoint = frps_with(&Linked::sample(), env(vec![("https_proxy", "http://corp.local:3128".into())])).unwrap();
+        let proxy = endpoint.proxy.expect("o proxy http sumiu");
+        assert_eq!((proxy.host.as_str(), proxy.port), ("corp.local", 3128));
+    }
 }

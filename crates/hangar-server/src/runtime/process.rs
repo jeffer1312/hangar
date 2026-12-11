@@ -269,6 +269,11 @@ fn new_listen(key: &str, dir: &Path) -> String {
 
 /// Sobe o cano e só devolve quando ele escuta; sem escuta em 10 s, mata o que subiu.
 pub async fn spawn(spec: &LaunchSpec) -> Result<Cano, ProcessError> {
+    spawn_with_connection(spec).await.map(|(cano, _)| cano)
+}
+
+/// Como [`spawn`], mantendo a primeira conexão aberta ao cano para o ator reutilizá-la sem reconectar.
+pub(crate) async fn spawn_with_connection(spec: &LaunchSpec) -> Result<(Cano, super::cano::CanoConnection), ProcessError> {
     let bin = tokio::task::spawn_blocking(cano_binary).await.map_err(|_| ProcessError::NoCano)??;
     #[cfg(unix)]
     let prefix: &[std::ffi::OsString] = tokio::task::spawn_blocking(scope_prefix).await.unwrap_or_else(|e| {
@@ -277,7 +282,7 @@ pub async fn spawn(spec: &LaunchSpec) -> Result<Cano, ProcessError> {
     });
     #[cfg(not(unix))]
     let prefix: &[std::ffi::OsString] = &[];
-    spawn_recipe(prepared(spec, bin, prefix.to_vec(), Map::new())?).await
+    spawn_recipe_connected(prepared(spec, bin, prefix.to_vec(), Map::new())?).await
 }
 
 fn prepared(spec: &LaunchSpec, bin: PathBuf, prefix: Vec<std::ffi::OsString>, extra: Map<String, Value>) -> Result<PreparedRecipe, ProcessError> {
@@ -319,7 +324,7 @@ impl Drop for RelaunchGuard {
         tokio::spawn(async move {
             if let Err(error)=kill(&cano,&key,&dir).await {
                 tracing::warn!(key,code=error.code(),"cano sem confirmação não foi encerrado; settings privados conservados");
-                while liveness(cano.pid,&key)==Liveness::Ours && cano.extra.get("process_birth").and_then(Value::as_f64).is_some_and(|birth|crate::terminal_facts::agent_birth(cano.pid)==Some(birth)) {tokio::time::sleep(Duration::from_secs(1)).await;}
+                while liveness(cano.pid,&key)==Liveness::Ours && cano.extra.get("process_birth").and_then(Value::as_f64).is_some_and(|birth|crate::terminal_facts::agent_birth(cano.pid).is_some_and(|now|crate::terminal_facts::same_birth(now,birth))) {tokio::time::sleep(Duration::from_secs(1)).await;}
             }
             drop(settings);
         });
@@ -327,10 +332,14 @@ impl Drop for RelaunchGuard {
 }
 
 pub async fn spawn_recipe(spec:PreparedRecipe)->Result<Cano,ProcessError> {
+    spawn_recipe_connected(spec).await.map(|(cano, _)| cano)
+}
+
+pub(crate) async fn spawn_recipe_connected(spec:PreparedRecipe)->Result<(Cano, super::cano::CanoConnection),ProcessError> {
     let mut waits = scope_retry_waits().iter();
     loop {
         match spawn_once(&spec).await {
-            Ok(cano) => return Ok(cano),
+            Ok(started) => return Ok(started),
             Err(Started::Failed(error)) => return Err(error),
             Err(Started::UnitMissing(refusal)) => {
                 let Some(wait) = waits.next() else {
@@ -366,7 +375,7 @@ fn spawn_outside_job(cmd: &mut tokio::process::Command) -> std::io::Result<tokio
     }
 }
 
-async fn spawn_once(spec:&PreparedRecipe)->Result<Cano,Started> {
+async fn spawn_once(spec:&PreparedRecipe)->Result<(Cano, super::cano::CanoConnection),Started> {
     use std::io::{Read,Seek};
     let escuta = new_listen(&spec.key, &spec.sidecar_dir);
     let token = crate::mods::state::random_hex(16);
@@ -429,7 +438,7 @@ async fn spawn_once(spec:&PreparedRecipe)->Result<Cano,Started> {
         // Só para não deixar zumbi.
         tokio::spawn(async move { let _ = child.wait().await; });
         cano.versao = connection.snapshot.versao;
-        return Ok(cano);
+        return Ok((cano, connection));
     }
     let stderr = scope_err.map(|mut file| {
         let mut text = Vec::new();
@@ -465,7 +474,7 @@ pub async fn kill(cano: &Cano, key: &str, sidecar_dir: &Path) -> Result<(), Proc
     let (pid, key_owned) = (cano.pid, key.to_owned());
     let state = tokio::task::spawn_blocking(move || identify(pid, &key_owned)).await
         .map_err(|_| ProcessError::StillAlive)?;
-    if state==Liveness::Ours && cano.extra.get("process_birth").and_then(Value::as_f64).is_some_and(|birth|crate::terminal_facts::agent_birth(pid)!=Some(birth)) {
+    if state==Liveness::Ours && cano.extra.get("process_birth").and_then(Value::as_f64).is_some_and(|birth|!crate::terminal_facts::agent_birth(pid).is_some_and(|now|crate::terminal_facts::same_birth(now,birth))) {
         return Err(ProcessError::StillAlive);
     }
     match state {
@@ -508,8 +517,16 @@ fn terminate_one(pid: u32) -> Result<(), ProcessError> {
 #[cfg(windows)]
 fn terminate_one(pid: u32) -> Result<(), ProcessError> { signal_group(pid) }
 
+/// SIGKILL ao grupo `group` (o pid de quem o criou), para o que ignorou o [`signal_group`].
 #[cfg(unix)]
-fn signal_group(pid: u32) -> Result<(), ProcessError> {
+pub(crate) fn kill_group(group: u32) {
+    // SAFETY: sinal num grupo dado por quem chama; o grupo que já saiu só devolve ESRCH.
+    unsafe { libc::killpg(group as i32, libc::SIGKILL) };
+}
+
+/// Sinal de término ao grupo do processo (no Windows, à árvore dele).
+#[cfg(unix)]
+pub(crate) fn signal_group(pid: u32) -> Result<(), ProcessError> {
     // SAFETY: chamadas sem memória compartilhada; erro lido logo depois.
     let group = unsafe { libc::getpgid(pid as i32) };
     if group <= 0 || unsafe { libc::killpg(group, libc::SIGTERM) } != 0 {
@@ -522,7 +539,7 @@ fn signal_group(pid: u32) -> Result<(), ProcessError> {
 }
 
 #[cfg(windows)]
-fn signal_group(pid: u32) -> Result<(), ProcessError> {
+pub(crate) fn signal_group(pid: u32) -> Result<(), ProcessError> {
     let status = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())
         .status().map_err(|_| ProcessError::StillAlive)?;
@@ -633,9 +650,14 @@ pub fn sweep_orphans(claude_dir: &Path, codex_dir: &Path, antigravity_dir: &Path
             };
             if codex && meta["headless"] != true { continue; }
             if let Some(key) = meta["key"].as_str().filter(|key| !key.is_empty()) { live.insert(key.to_owned()); }
+            if codex && let Some(pool_key) = super::codex_pool::shared_pool_key(&meta["cano"]) {
+                live.insert(pool_key.to_owned());
+            }
         }
     }
-    Some(kill_orphans(&live, owner))
+    let killed = kill_orphans(&live, owner);
+    super::codex_pool::prune_orphaned_records(codex_dir, &live);
+    Some(killed)
 }
 
 #[cfg(target_os = "linux")]

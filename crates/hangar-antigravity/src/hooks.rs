@@ -13,6 +13,7 @@ pub const EVENTS: [&str; 4] = ["SessionStart", "PreInvocation", "PostInvocation"
 const TIMEOUT_S: u64 = 10;
 /// As ferramentas que a guarda confere: o shell (tmux e o arquivo do cofre) e a leitura de arquivo.
 pub const GUARD_MATCHER: &str = "run_command|view_file|grep_search";
+static HOOKS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug)]
 pub enum Error {
@@ -47,6 +48,7 @@ pub fn entry(state: &str, guard: &str) -> Value {
 
 /// `true` quando gravou. Arquivo ausente nasce só com a entrada do Hangar.
 pub fn install(path: &Path, state: &str, guard: &str) -> Result<bool, Error> {
+    let _guard = HOOKS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut doc = read(path)?;
     let wanted = entry(state, guard);
     if doc.get(ENTRY) == Some(&wanted) { return Ok(false); }
@@ -57,6 +59,7 @@ pub fn install(path: &Path, state: &str, guard: &str) -> Result<bool, Error> {
 
 /// Tira só a entrada do Hangar; `true` quando havia.
 pub fn uninstall(path: &Path) -> Result<bool, Error> {
+    let _guard = HOOKS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut doc = read(path)?;
     if doc.remove(ENTRY).is_none() { return Ok(false); }
     write(path, &doc)?;

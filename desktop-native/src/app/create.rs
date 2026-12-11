@@ -19,9 +19,9 @@ use super::device::Remote;
 use std::cell::Cell;
 use super::machines::{FocusOnClick, enter_to_focused};
 use super::settings::Disclosure;
-use super::sidebar::{Target, wrap_step};
+use super::sidebar::Target;
 use gpui_kit::component::{IndexPath, WindowExt, popover::Popover, select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
-use super::chrome::Skeleton;
+use super::folder_picker::{EnterAction, FolderPicker, FolderPickerEvent, PickerReply, PickerSend, enter_action};
 use serde::Deserialize;
 use std::{future::Future, pin::Pin, rc::Rc};
 
@@ -77,49 +77,6 @@ pub(super) fn provider_name(p: &str) -> &'static str {
 /// O agente que escolhe entre com e sem terminal.
 pub(crate) fn has_surfaces(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "antigravity") }
 
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct Root { pub(super) name: String, pub(super) path: String }
-
-#[derive(Clone, Debug, Deserialize)]
-pub(super) struct Entry {
-    pub(super) name: String,
-    pub(super) path: String,
-    #[serde(default)] is_git: bool,
-    #[serde(default)] has_claude_md: bool,
-    mtime: Option<f64>,
-}
-
-/// Uma pasta lida: as subpastas, ou o motivo de não haver lista (código do backend já em texto).
-pub(super) struct Scan { pub(super) entries: Vec<Entry>, pub(super) error: Option<String> }
-
-struct RootScan { root: Root, scan: Remote<Scan> }
-/// Linha da lista de pastas. No menu da tela sem sessão, as cópias de um repositório aberto vêm logo abaixo dele:
-/// `parent` é a posição da linha do repositório.
-enum FolderIndex { Current(usize), Root(usize, usize), Copy { parent: usize, path: String }, Merged { parent: usize, count: usize } }
-
-#[derive(Debug, PartialEq, Eq)]
-enum EnterAction { Pick, Submit, Nothing }
-
-/// O que o Enter faz no diálogo. `edited`: só na busca, se o texto mudou desde a escolha da pasta (`None` no Nome). A tela
-/// sem sessão e a transferência têm o próprio botão de seguir, e ali o Enter só escolhe a pasta.
-fn enter_action(locked: bool, picked: bool, edited: Option<bool>) -> EnterAction {
-    match edited {
-        Some(edited) if locked || !picked || edited => EnterAction::Pick,
-        None if locked || !picked => EnterAction::Nothing,
-        _ => EnterAction::Submit,
-    }
-}
-
-/// A busca saiu da pasta escolhida: outro texto, outra pasta listada (entrou numa subpasta) ou o realce noutra linha, pelas
-/// setas ou pelo ponteiro. Aí o Enter escolhe a realçada em vez de começar a sessão.
-fn search_moved(query: &str, picked_query: &str, dir: &str, picked_dir: &str, active: Option<&str>, picked: Option<&str>) -> bool {
-    query != picked_query || dir != picked_dir || active.is_some_and(|active| Some(active) != picked)
-}
-
-fn next_root(current: usize, count: usize, reverse: bool) -> Option<usize> {
-    if count == 0 { return None; }
-    Some(if reverse { (current + count - 1) % count } else { (current + 1) % count })
-}
 
 #[derive(Clone, Debug, Deserialize)]
 struct Probe { disponivel: bool, #[serde(default)] default: bool }
@@ -410,11 +367,8 @@ fn successor(origin: &str, taken: &HashSet<String>) -> String {
 }
 
 pub(super) enum CreateReply {
-    /// Raízes e a última raiz escolhida neste aparelho.
-    Roots(u64, Result<Value, Failure>, Option<String>),
-    /// A pasta já convertida na tarefa do tokio: a lista grande não é lida na thread da janela.
-    Scan(u64, Result<Scan, String>),
-    RootScan(u64, String, u64, Result<Scan, String>),
+    /// Uma leitura do seletor de pasta.
+    Picker(PickerReply),
     Branches(u64, Result<Option<Checkout>, String>),
     Sessions(u64, Result<Vec<SessionInfo>, Failure>),
     Providers(u64, Result<Value, Failure>),
@@ -454,8 +408,6 @@ pub(super) enum CreateReply {
     GitElsewhere(String),
     /// As worktrees do servidor, para a pílula de branch mostrar as do repositório da pasta.
     Worktrees(u64, Result<Value, Failure>),
-    /// Todos os repositórios com worktrees da máquina, para as cópias do menu de pasta e as recentes.
-    Repos(u64, Result<Value, Failure>),
     /// "Em todas as minhas máquinas": o resultado de uma máquina (chave) na rodada `u64`.
     Spread(choices::SpreadOf, u64, String, choices::Applied),
     /// A máquina sugerida pelo balanceamento e o motivo, no pedido `u64`.
@@ -467,6 +419,12 @@ pub(super) enum CreateReply {
 /// A regra do backend (`names.sanitize_session_name`): acento vira a letra sem ele, o que não for letra, número, `_` ou `-` vira `-`,
 /// e as pontas perdem os `-`.
 // ponytail: o NFKD do Latin-1 e do Latin Extended-A em tabela; letra fora dela some, como no `encode("ascii", "ignore")` do backend.
+/// A branch automática de um nome de sessão: o nome normalizado como o servidor faz, que o Git aceita.
+fn branch_from_name(name: &str) -> String {
+    let branch = sanitize(name);
+    if branch.is_empty() { "sessao".to_owned() } else { branch }
+}
+
 pub(super) fn sanitize(name: &str) -> String {
     let folded: String = name.trim().chars().map(|c| if c.is_ascii() { c.to_string() } else { base_letters(c).to_owned() }).collect();
     folded.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '-' }).collect::<String>().trim_matches('-').to_owned()
@@ -494,60 +452,6 @@ const NO_PROJECT_CWD: &str = "~";
 
 // A pasta pode ser de um servidor Windows: `\` também separa.
 fn basename(path: &str) -> &str { crate::composer::basename(path) }
-
-/// Caminho relativo ao pai da raiz: "pessoal/hangar".
-fn rel_path(root: &str, path: &str) -> String {
-    let parent = root.rsplit_once('/').map(|(p, _)| p).unwrap_or_default();
-    if !parent.is_empty() { path.strip_prefix(&format!("{parent}/")).unwrap_or(path).to_owned() } else { path.to_owned() }
-}
-
-/// Migalhas da raiz até a pasta atual: rótulo e caminho de cada nível.
-pub(super) fn crumbs(root: &Root, path: &str) -> Vec<(String, String)> {
-    let mut out = vec![(root.name.clone(), root.path.clone())];
-    let mut acc = root.path.clone();
-    for part in path.strip_prefix(&root.path).unwrap_or_default().split('/').filter(|s| !s.is_empty()) {
-        acc = format!("{acc}/{part}");
-        out.push((part.to_owned(), acc.clone()));
-    }
-    out
-}
-
-fn shown(query: &str, root: &str, entry: &Entry) -> bool {
-    let q = query.trim().to_lowercase();
-    q.is_empty() || entry.name.to_lowercase().contains(&q) || rel_path(root, &entry.path).to_lowercase().contains(&q)
-}
-
-/// A leitura de uma pasta: a recusa de fronteira do backend vira o motivo dela, como o `scanDir` do web.
-pub(super) fn scan_of(result: Result<Value, Failure>) -> Result<Scan, String> {
-    let code = match result {
-        Ok(value) => {
-            let entries = serde_json::from_value(value.get("entries").cloned().unwrap_or_default()).map_err(|_| tr("invalid_response"))?;
-            return Ok(Scan { entries, error: value.get("error").and_then(Value::as_str).map(scan_error) });
-        }
-        Err(error) => match error.status {
-            Some(400) => "invalid_path", Some(403) => "root_not_allowed", Some(404) => "not_found",
-            Some(401) => return Err(tr("auth_error")),
-            None => return Err(Hangar::fetch_failure(&error)),
-            Some(_) => "unknown",
-        },
-    };
-    Ok(Scan { entries: Vec::new(), error: Some(scan_error(code)) })
-}
-
-fn scan_error(code: &str) -> String {
-    tr(match code {
-        "permission_denied" => "create_scan_permission", "unreadable" => "create_scan_unreadable", "root_not_allowed" => "create_scan_root",
-        "invalid_path" => "create_scan_invalid", "not_found" => "create_scan_missing", _ => "create_scan_failed",
-    })
-}
-
-/// Data da pasta como o `relativeTime` do web: "há N min", "há N h", e a data a partir de um dia.
-fn folder_time(mtime: f64) -> String {
-    let now = chrono::Local::now().timestamp() as f64;
-    if now - mtime < 86_400. { return super::side::ago(now - mtime); }
-    chrono::DateTime::from_timestamp(mtime as i64, 0).map(|t| t.with_timezone(&chrono::Local)
-        .format(if crate::i18n::english() { "%m/%d/%Y" } else { "%d/%m/%Y" }).to_string()).unwrap_or_default()
-}
 
 fn step_text(value: &Value) -> Option<String> {
     let key = match value.get("step").and_then(Value::as_str)? {
@@ -608,6 +512,10 @@ pub(in crate::app) struct NewSession {
     purpose: SessionDialogPurpose,
     transfer_blocked: bool,
     compact: bool,
+    /// A nova sessão do aceite de par: a máquina é a da caixa da Empresa e a pasta é opcional.
+    pair: bool,
+    /// O nome digitado no aceite de par.
+    pair_name: String,
     scheduled: bool,
     scheduled_template: Option<Value>,
     scheduled_original: Option<Value>,
@@ -618,26 +526,10 @@ pub(in crate::app) struct NewSession {
     /// A busca dos menus de lista (máquina, modelo, conta, branch); a pasta usa a `query` da lista de pastas.
     menu_query: Entity<InputState>,
     servers: Remote<Vec<ServerChoice>>,
-    roots: Remote<Vec<Root>>,
-    root: Option<Root>,
-    /// A pasta listada à esquerda.
-    dir: String,
-    scan: Remote<Scan>,
-    /// Pastas da leitura que casam com a busca, na ordem da lista: refeito quando a busca ou a leitura mudam, não a cada quadro.
-    folders: Vec<FolderIndex>,
-    /// A pasta realçada pelas setas, guardada pelo caminho: a lista refeita (leitura que chega, busca) não a troca de linha.
-    folder_active: Option<String>,
-    folder_scroll: UniformListScrollHandle,
-    root_scans: Vec<RootScan>,
-    search_all: bool,
-    search_error: Option<String>,
-    query: Entity<InputState>,
+    /// Raízes, busca e lista de pastas da máquina de destino.
+    pub(in crate::app) picker: Entity<FolderPicker>,
     /// A pasta escolhida: é ela que o formulário configura.
     picked: Option<String>,
-    /// O texto da busca quando a pasta foi escolhida: o Enter com a busca igual começa a sessão, com outra escolhe a pasta.
-    picked_query: String,
-    /// A pasta listada quando a pasta foi escolhida: entrar numa subpasta troca a lista sem mudar a busca.
-    picked_dir: String,
     /// O Enter atual é repetição de tecla segurada: só a primeira pressão escolhe ou começa a sessão.
     enter_repeat: bool,
     /// Enter dado enquanto o nome sugerido ainda chegava: a sessão começa quando ele chegar.
@@ -692,12 +584,11 @@ pub(in crate::app) struct NewSession {
     headless_touched: bool,
     headless_saving: bool,
     difference: bool,
-    manual_open: bool,
-    manual: Entity<InputState>,
-    choosing: bool,
-    choose_error: Option<String>,
     create_seq: u64,
     pub(super) creating: bool,
+    /// Quanto o diálogo foi arrastado pelo título a partir do centro, e onde o arrasto começou (ponteiro e deslocamento).
+    pub(super) offset: Point<Pixels>,
+    drag_start: Option<(Point<Pixels>, Point<Pixels>)>,
     started: Option<Instant>,
     step: String,
     pub(super) error: Option<String>,
@@ -783,13 +674,6 @@ pub(in crate::app) struct NewSession {
     prewarm: prewarm::Reserve,
     /// Etiquetas por máquina, cópia do evento `tags` que o app guarda: a pílula e os menus mostram a mesma marca das abas.
     pub(in crate::app) tags: HashMap<String, super::tags::Event>,
-    /// Pastas das sessões desta máquina, da mais recente, vindas da lista que a janela já recebe.
-    pub(in crate::app) recent: Vec<recents::RecentCwd>,
-    /// Repositórios com worktrees desta máquina: as cópias no menu de pasta e as recentes dobradas no repositório.
-    repos: Remote<Vec<super::worktrees::WorktreeRepo>>,
-    /// Repositórios com as cópias abertas no menu de pasta, e com as já mescladas à mostra.
-    copies_open: HashSet<String>,
-    merged_open: HashSet<String>,
     /// Medidas do último desenho da tela sem sessão: altura da área, do conteúdo e da linha das recentes, largura da área
     /// e a largura da área em que a linha foi medida.
     pub(in crate::app) room: Rc<Cell<[f32; 5]>>,
@@ -812,9 +696,7 @@ pub(in crate::app) struct NewSession {
 
 impl NewSession {
     fn new(link: Link, baton: Option<Baton>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_search")));
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_name_placeholder")));
-        let manual = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_path_placeholder")));
         let omp = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_omp_profile_hint")));
         let account_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_account_placeholder")));
         let menu_query = cx.new(|cx| InputState::new(window, cx).placeholder(tr("ctl_search")));
@@ -822,11 +704,24 @@ impl NewSession {
         let new_branch_name = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("worktree_nome_branch", &[])));
         let customizations_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("create_customizations_search")));
         // Com a pasta escolhida e o formulário à vista, o Enter na busca e no Nome começa a sessão, como o botão de baixo.
+        let send: PickerSend = {
+            let (me, tx, connection, runtime) = (cx.entity_id(), link.tx.clone(), link.connection, link.runtime.clone());
+            Rc::new(move |read| {
+                let tx = tx.clone();
+                runtime.spawn(async move {
+                    let reply = read.await;
+                    let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Create(me, CreateReply::Picker(reply)) }).await;
+                });
+            })
+        };
+        let picker = cx.new(|cx| FolderPicker::new(link.api.clone(), link.runtime.clone(), send, window, cx));
         let subscriptions = vec![
-            cx.subscribe_in(&query, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => { this.refilter(cx); cx.notify() }
-                InputEvent::PressEnter { .. } => this.enter_in_search(window, cx),
-                _ => {}
+            cx.subscribe_in(&picker, window, |this: &mut Self, _, event: &FolderPickerEvent, window, cx| this.folder_event(event, window, cx)),
+            cx.observe(&picker, |_, _, cx| cx.notify()),
+            // O seletor trava junto com a criação: cada mudança da tela passa a trava a ele.
+            cx.observe_self(|this, cx| {
+                let locked = this.creating;
+                this.picker.update(cx, |picker, cx| if picker.locked != locked { picker.locked = locked; cx.notify(); });
             }),
             cx.subscribe(&name, |this: &mut Self, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => cx.notify(),
@@ -851,26 +746,16 @@ impl NewSession {
                 InputEvent::PressEnter { .. } => this.git_create(cx),
                 _ => {}
             }),
-            cx.subscribe_in(&manual, window, |this: &mut Self, _, event: &InputEvent, window, cx| match event {
-                InputEvent::Change => cx.notify(),
-                InputEvent::PressEnter { .. } => this.use_typed(window, cx),
-                _ => {}
-            }),
             cx.subscribe(&account_name, |this: &mut Self, _, event: &InputEvent, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => this.add_account(cx),
                 _ => {}
             }),
         ];
-        let (search_all, search_error) = match appearance::search_all_folders() {
-            Ok(value) => (value, None),
-            Err(error) => (true, Some(format!("{} {error}", tr("create_search_preference_failed")))),
-        };
         let prewarm = prewarm::Reserve::new(link.runtime.clone());
         let mut dialog = Self {
-            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
-            roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(),
-            folder_active: None, folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_query: String::new(), picked_dir: String::new(), enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, agy_send_ready: false,
+            link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, pair: false, pair_name: String::new(), scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
+            picker, picked: None, enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
             git: Default::default(), git_name,
@@ -878,7 +763,7 @@ impl NewSession {
             config: None, config_pick: None, customizations: Default::default(), customizations_search,
             customizations_focus: cx.focus_handle().tab_stop(true), codex: Remote::default(), codex_account: String::new(), codex_pick: None,
             agy: Remote::default(), agy_account: String::new(), agy_pick: None, headless: true, headless_owner: None, headless_touched: false, headless_saving: false,
-            difference: false, manual_open: false, manual, choosing: false, choose_error: None, create_seq: 0, creating: false, started: None,
+            difference: false, create_seq: 0, creating: false, offset: Point::default(), drag_start: None, started: None,
             step: String::new(), error: None, clock: None, models: Remote::default(), model: String::new(), model_choice_touched: false, account_touched: false, account_suggested: false, switched_from: None, force_account: false, effort: String::new(), service_tier: None,
             permission: String::new(), saved_default: None, defaults_ready: false, default_saving: false, default_save_seq: 0, permission_touched: false, subagent: String::new(), engine: String::new(), engine_account: String::new(), engine_account_pick: None, model_pick: None, effort_pick: None,
             permission_pick: None, subagent_pick: None, engine_pick: None, engines: Remote::default(), jev: Remote::default(), jev_on: false,
@@ -888,7 +773,6 @@ impl NewSession {
             archive: Remote::default(), want_resume: false, conversation: String::new(), before: None, preview: Remote::default(),
             preview_scroll: ScrollHandle::new(), resuming: false, baton, baton_by_model: false, baton_open: false,
             baton_preview: Remote::default(), suggested_name: String::new(), prewarm, tags: HashMap::new(),
-            recent: Vec::new(), repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(),
             room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
             rule_offer: None, rule_seq: 0, born_on: None, wish: None,
             _subscriptions: subscriptions,
@@ -901,6 +785,8 @@ impl NewSession {
         account: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut dialog = Self::new(link, None, window, cx);
         dialog.purpose = SessionDialogPurpose::TransferConversation { target, source_life, source_jsonl };
+        // A transferência tem o próprio botão de seguir: o Enter na busca só escolhe a pasta.
+        dialog.picker.update(cx, |picker, _| picker.submit_on_enter = false);
         dialog.provider_touched = true;
         dialog.permission_touched = true;
         if let Some(path) = account.strip_prefix("claude:") {
@@ -917,6 +803,20 @@ impl NewSession {
         dialog.request(cx, move |api, send| Box::pin(async move {
             send(CreateReply::Quotas(seq, api.server_read(&["cotas"], &[], 30).await)).await
         }));
+        dialog
+    }
+
+    /// As escolhas da sessão que o aceite de par abre: pílulas da tela sem sessão, máquina fixa e pasta opcional, sem
+    /// reserva pré-aquecida (a abertura vai pelo aceite, que não a adota).
+    pub(in crate::app) fn for_pair_accept(link: Link, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let computer = link.api.is_loopback();
+        let mut dialog = Self::new(link, None, window, cx);
+        (dialog.compact, dialog.pair) = (true, true);
+        dialog.prewarm.closed = true;
+        dialog.picker.update(cx, |picker, _| {
+            picker.set_compact(true);
+            (picker.pick_root, picker.computer, picker.remember_roots) = (false, computer, false);
+        });
         dialog
     }
 
@@ -1024,19 +924,11 @@ impl NewSession {
     pub(super) fn server_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating { return; }
         let failed = |value: Option<bool>| value == Some(true);
-        if failed(self.roots.value.as_ref().map(Result::is_err)) { self.load_roots(cx); }
+        self.picker.update(cx, |picker, cx| if picker.roots_failed() { picker.load_roots(cx) });
         if failed(self.providers.value.as_ref().map(Result::is_err)) { self.load_providers(cx); }
         if failed(self.configs.value.as_ref().map(Result::is_err)) { self.load_configs(cx); }
         else if failed(self.models.value.as_ref().map(Result::is_err)) { self.load_models(window, cx); }
         cx.notify();
-    }
-
-    fn load_roots(&mut self, cx: &mut Context<Self>) {
-        let seq = self.roots.start();
-        self.request(cx, move |api, send| Box::pin(async move {
-            let last = tokio::task::spawn_blocking(crate::appearance::last_root).await.ok().flatten();
-            send(CreateReply::Roots(seq, api.server_read(&["fs", "roots"], &[], 15).await, last)).await
-        }));
     }
 
     /// As máquinas vêm da lista do app, já na mão: nada a buscar.
@@ -1049,6 +941,7 @@ impl NewSession {
     /// Escolher outra máquina troca só o destino deste diálogo e relê o que é dela (raízes, pastas, contas, modelos); o app
     /// continua na máquina ativa até a sessão nascer, como o `targetServer` do web.
     fn pick_machine(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pair { return; }
         // Troca à mão desfaz o atalho em espera; o próprio atalho troca a máquina antes de guardar o dele.
         self.wish = None;
         self.machine_touched = true;
@@ -1062,26 +955,20 @@ impl NewSession {
             Ok(api) => self.link.api = api,
             Err(error) => { self.error = Some(Hangar::failure(&error)); cx.notify(); return; }
         }
-        (self.root, self.picked, self.config, self.config_pick) = (None, None, None, None);
+        (self.picked, self.config, self.config_pick) = (None, None, None);
+        let api = self.link.api.clone();
+        self.picker.update(cx, |picker, cx| picker.set_api(api, cx));
         (self.same_folder, self.error, self.notice, self.created_path, self.asking, self.confirming) = (false, None, None, None, false, false);
         self.headless = true;
         self.headless_owner = None;
         self.headless_touched = false;
         self.headless_saving = false;
-        self.dir.clear();
-        self.folders.clear();
-        self.folder_active = None;
         self.branch.clear();
         (self.new_branch, self.base) = (false, String::new());
         (self.existing, self.preset) = (None, None);
         (self.picking, self.agents_open) = (false, false);
         self.worktrees.reset();
-        self.repos.reset();
-        (self.copies_open, self.merged_open) = (HashSet::new(), HashSet::new());
         self.new_branch_name.update(cx, |input, cx| input.set_value("", window, cx));
-        self.roots.reset();
-        self.root_scans.clear();
-        self.scan.reset();
         self.checkout.reset();
         self.sessions.reset();
         self.providers.reset();
@@ -1149,13 +1036,12 @@ impl NewSession {
 
     /// O que é da máquina de destino. Contas Codex e o contexto delas só com o Codex escolhido.
     fn load_target(&mut self, cx: &mut Context<Self>) {
-        self.load_roots(cx);
+        self.picker.update(cx, |picker, cx| picker.load(cx));
         self.load_providers(cx);
         self.load_configs(cx);
         if self.provider == "codex" { self.load_codex(cx); self.load_context(cx); }
         if self.provider == "antigravity" { self.load_agy(cx); }
         self.load_extras(cx);
-        if self.compact { self.load_repos(cx); }
     }
 
     /// A Nova conversa abre na máquina que o balanceamento sugere ao servidor ativo (`active`), com o motivo na dica da pílula.
@@ -1173,7 +1059,7 @@ impl NewSession {
     /// A pasta escolhida pode ir para outra máquina, pela regra de projeto ou pela carga: pergunta à máquina marcada. Pasta nova refaz a pergunta.
     fn ask_rule(&mut self, cx: &mut Context<Self>) {
         (self.rule_offer, self.rule_seq) = (None, self.rule_seq + 1);
-        if self.baton.is_some() || self.scheduled { return; }
+        if self.baton.is_some() || self.scheduled || self.pair { return; }
         let Some(cwd) = self.picked.clone().filter(|cwd| cwd != NO_PROJECT_CWD) else { return };
         let (seq, machines) = (self.rule_seq, self.link.servers.clone());
         self.request(cx, move |api, send| Box::pin(async move {
@@ -1226,18 +1112,10 @@ impl NewSession {
                 }))))
     }
 
-    /// Uma leitura por máquina escolhida, sem medir o disco: o menu de pasta não mostra espaço.
-    fn load_repos(&mut self, cx: &mut Context<Self>) {
-        let seq = self.repos.start();
-        self.request(cx, move |api, send| Box::pin(async move {
-            send(CreateReply::Repos(seq, api.server_read(&["worktrees"], &[("sizes", "false")], 30).await)).await
-        }));
-    }
-
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_servers(window, cx);
         self.load_target(cx);
-        self.ask_placement(self.link.api.clone(), cx);
+        if !self.pair { self.ask_placement(self.link.api.clone(), cx); }
         if self.compact { return; }
         // A continuação trabalha na mesma árvore: a pasta da origem já vem escolhida. Sem pasta conhecida, o nome sai já e a
         // pasta fica por escolher.
@@ -1297,74 +1175,37 @@ impl NewSession {
         (self.agy_account, self.agy_pick) = (String::new(), None);
     }
 
-    fn select_root(&mut self, root: Root, window: &mut Window, cx: &mut Context<Self>) { self.open_root(root, true, window, cx); }
-
-    fn open_root(&mut self, root: Root, pick: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let path = root.path.clone();
-        // A pasta da criação em voo não muda: a coluna da esquerda fica parada até a resposta.
-        if self.creating { return; }
-        self.root = Some(root);
-        if self.compact && pick { self.picked = Some(path.clone()); self.reset_git(); self.load_branches(window, cx); self.ask_rule(cx); }
-        let remember = path.clone();
-        self.link.runtime.spawn_blocking(move || crate::appearance::remember_root(&remember));
-        self.scan_dir(path, cx);
-    }
-
-    pub(super) fn root_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn root_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) -> bool {
         let key = &event.keystroke;
         self.enter_repeat = event.is_held && key.key == "enter";
+        let repeat = self.enter_repeat;
+        self.picker.update(cx, |picker, _| picker.enter_repeat = repeat);
         if self.compact || self.is_transfer() || key.key != "tab" || !key.modifiers.control || key.modifiers.alt || key.modifiers.platform { return false; }
         if self.creating || self.headless_saving { return true; }
-        let Some(roots) = self.roots.ok() else { return true; };
-        let current = roots.iter().position(|root| self.root.as_ref().is_some_and(|r| r.path == root.path)).unwrap_or(0);
-        if let Some(index) = next_root(current, roots.len(), key.modifiers.shift) {
-            let root = roots[index].clone();
-            self.select_root(root, window, cx);
-        }
+        let reverse = key.modifiers.shift;
+        self.picker.update(cx, |picker, cx| picker.cycle_root(reverse, cx));
         true
-    }
-
-    fn scan_dir(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some(root) = self.root.as_ref().map(|r| r.path.clone()) else { return };
-        self.dir = path.clone();
-        let seq = self.scan.start();
-        self.request(cx, move |api, send| Box::pin(async move {
-            let query: Vec<(&str, &str)> = if path == root { vec![("root", root.as_str())] } else { vec![("root", root.as_str()), ("path", path.as_str())] };
-            send(CreateReply::Scan(seq, scan_of(api.server_read(&["fs", "scan"], &query, 15).await))).await
-        }));
-        cx.notify();
-    }
-
-    fn drill(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.creating { return; }
-        self.query.update(cx, |input, cx| input.set_value("", window, cx));
-        self.scan_dir(path, cx);
-    }
-
-    /// A raiz autorizada mais específica que contém `path`.
-    fn root_for(&self, path: &str) -> Option<Root> {
-        recents::root_containing(self.roots.ok()?, path).cloned()
     }
 
     /// Escolher a pasta lê as sessões: o nome sugerido não pode repetir, e a pasta com sessão ganha o aviso.
     fn pick(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating { return; }
-        // Recentes, bastão ou seletor podem apontar para outra raiz: só troca quando a raiz atual não contém a pasta.
-        if path != NO_PROJECT_CWD
-            && self.root.as_ref().is_none_or(|r| !super::worktrees::inside(&path, &r.path))
-            && let Some(root) = self.root_for(&path)
-        {
-            self.open_root(root, false, window, cx);
-        }
+        let shown = path.clone();
+        self.picker.update(cx, |picker, cx| picker.select(shown, cx));
+        self.picked_here(path, window, cx);
+    }
+
+    /// O que a pasta escolhida muda nesta tela; a lista do seletor já a mostra.
+    fn picked_here(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.creating { return; }
         self.scheduled_touch(&["cwd"]);
-        // A escolhida vira a realçada: um realce velho de antes da escolha não rouba o Enter seguinte.
-        (self.folder_active, self.picked, self.error, self.same_folder) = (Some(path.clone()), Some(path), None, false);
-        (self.picked_query, self.picked_dir, self.create_when_ready) = (self.query.read(cx).value().to_string(), self.dir.clone(), false);
+        (self.picked, self.error, self.same_folder, self.create_when_ready) = (Some(path), None, false, false);
         self.ask_rule(cx);
         if self.compact {
             self.menu.set(None);
             self.reset_git();
             self.load_branches(window, cx);
+            self.nudge_prewarm(cx);
             cx.notify();
             return;
         }
@@ -1374,33 +1215,39 @@ impl NewSession {
         self.load_branches(window, cx);
         self.load_archive(window, cx);
         self.sync_customizations(window, cx);
+        self.nudge_prewarm(cx);
         cx.notify();
     }
 
-    fn use_typed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.manual.read(cx).value().trim().to_owned();
-        if !path.is_empty() { self.pick(path, window, cx); }
-    }
-
-    /// "Pasta do computador": o seletor do sistema. A pasta é desta máquina; com o backend em outra, o erro vem na criação.
-    fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.choosing || self.creating { return; }
-        (self.choosing, self.choose_error) = (true, None);
-        let prompt = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None });
-        cx.spawn_in(window, async move |this, cx| {
-            let chosen = prompt.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.choosing = false;
-                match chosen {
-                    Ok(Ok(Some(paths))) => if let Some(path) = paths.first() { this.pick(path.to_string_lossy().into_owned(), window, cx); },
-                    Ok(Ok(None)) => {}
-                    Ok(Err(error)) => this.choose_error = Some(error.to_string()),
-                    Err(_) => this.choose_error = Some(tr("picker_failed")),
+    fn folder_event(&mut self, event: &FolderPickerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            FolderPickerEvent::Picked(path) => self.picked_here(path.clone(), window, cx),
+            // No menu compacto a raiz já é a pasta, com o menu ainda aberto.
+            FolderPickerEvent::RootPicked(path) => {
+                if self.creating { return; }
+                self.picked = Some(path.clone());
+                self.reset_git();
+                self.load_branches(window, cx);
+                self.ask_rule(cx);
+            }
+            FolderPickerEvent::RootsLoaded { matched } => {
+                // As raízes podem chegar depois de uma pasta já escolhida (bastão, clique): a escolha fica e o git dela é lido.
+                if *matched {
+                    self.reset_git();
+                    self.load_branches(window, cx);
                 }
-                cx.notify();
-            });
-        }).detach();
+                self.apply_preset(window, cx);
+            }
+            FolderPickerEvent::Submit => self.submit(cx),
+        }
         cx.notify();
+    }
+
+    /// A raiz da pasta escolhida: as leituras de git e de branch vão por ela, mesmo com outra raiz aberta no seletor.
+    pub(super) fn root_path(&self, cx: &App) -> Option<String> {
+        let picker = self.picker.read(cx);
+        let chosen = self.picked.as_deref().and_then(|picked| picker.picked_root().or_else(|| picker.root_for(picked).map(|root| root.path)));
+        chosen.or_else(|| picker.root_path())
     }
 
     /// Trocar de provider preserva o modo escolhido e relê as opções e permissões dele.
@@ -1560,8 +1407,7 @@ impl NewSession {
             cx.notify();
             return;
         }
-        let (Some(root), Some(path)) = (self.root.as_ref(), self.picked.clone()) else { return };
-        let root = root.path.clone();
+        let (Some(root), Some(path)) = (self.root_path(cx), self.picked.clone()) else { return };
         let seq = self.checkout.start();
         if fresh {
             (self.checkout.value, self.branch, self.new_branch, self.base) = (None, String::new(), false, String::new());
@@ -1610,15 +1456,13 @@ impl NewSession {
     }
 
     fn apply_preset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.roots.ok().is_none() { return; }
+        if !self.picker.read(cx).roots_loaded() { return; }
         let Some((folder, existing)) = self.preset.take() else { return };
-        let Some(root) = self.root_for(&folder) else {
+        if !self.picker.update(cx, |picker, cx| picker.reveal(&folder, cx)) {
             self.error = Some(format!("{} {folder}", tr("create_roots_failed")));
             cx.notify();
             return;
-        };
-        self.root = Some(root.clone());
-        self.scan_dir(root.path, cx);
+        }
         let location = self.scheduled.then(|| (self.new_branch, self.base.clone()));
         self.pick(folder, window, cx);
         if let Some((worktree, base)) = location { self.new_branch = worktree; self.base = base; }
@@ -1634,7 +1478,7 @@ impl NewSession {
     }
 
     fn ready_except_agy(&self, cx: &App) -> bool {
-        !self.is_transfer() && self.defaults_ready && !self.default_saving && !self.customizations.is_open() && !self.creating && !self.headless_saving && !self.jev.loading && self.picked.is_some() && !self.sessions.loading && (self.scheduled || self.compact || !self.name.read(cx).value().trim().is_empty())
+        !self.is_transfer() && self.defaults_ready && !self.default_saving && !self.customizations.is_open() && !self.creating && !self.headless_saving && !self.jev.loading && (self.pair || self.picked.is_some()) && !self.sessions.loading && (self.scheduled || self.compact || !self.name.read(cx).value().trim().is_empty())
             && self.provider_ready() == Some(true) && self.codex_ready() && self.engine_ready() && !(self.provider == "codex" && self.context_busy)
             && !self.checkout.loading && (self.scheduled || !self.typed_branch_taken(cx))
             && (!self.compact || ((self.provider != "claude" || (!self.configs.loading && self.configs.ok().is_some_and(|list| !list.is_empty())))
@@ -1733,9 +1577,7 @@ impl NewSession {
             });
             return;
         }
-        let Some(cwd) = self.picked.clone() else { return };
-        // Worktree que já existe: a sessão nasce dentro dela, sem pedir worktree nova.
-        let cwd = self.existing.clone().filter(|_| !self.new_branch).unwrap_or(cwd);
+        let Some(cwd) = self.picked.clone().map(|picked| self.session_cwd(picked)) else { return };
         let mut name = if self.compact { basename(&cwd).to_owned() } else { self.name.read(cx).value().trim().to_owned() };
         // Oferta aceita (regra ou carga): o servidor desta tela traduz a pasta e encaminha; a sessão é de lá.
         let there = match self.taken_offer().map(|offer| (offer.server.clone(), offer.key.clone())) {
@@ -1751,14 +1593,20 @@ impl NewSession {
                 }
             },
         };
-        // A reserva deste mesmo pedido vai no POST; sem nome digitado pela pessoa, o nome é o dela. A reserva é desta máquina.
-        let reserve = self.prewarm_want(cx).and_then(|want| self.prewarm.adoptable(&want)).filter(|_| there.is_none());
-        let named = reserve.as_ref().filter(|_| self.compact || name == self.suggested_name).map(|(_, reserved)| reserved.clone());
+        // A reserva deste mesmo pedido vai no POST (pronta ou ainda subindo no servidor); sem nome digitado pela pessoa, o nome é o dela. A reserva é desta máquina.
+        let prewarm_want = self.prewarm_want(cx).filter(|_| there.is_none());
+        let reserve = prewarm_want.as_ref().and_then(|want| self.prewarm.adoptable(want));
+        let inflight_client = if reserve.is_none() {
+            prewarm_want.as_ref().and_then(|want| self.prewarm.inflight_client(want))
+        } else {
+            None
+        };
+        let default_name = self.compact || name == self.suggested_name;
+        let named = reserve.as_ref().filter(|_| default_name).map(|(_, reserved)| reserved.clone());
         if let Some(reserved) = &named { name = reserved.clone(); }
         let provider = self.provider;
-        let typed = self.new_branch_name.read(cx).value().trim().to_string();
-        let typed_empty = typed.is_empty();
-        let wanted = if self.new_branch { if typed.is_empty() { name.clone() } else { typed } } else { self.branch.clone() };
+        let typed_empty = self.new_branch_name.read(cx).value().trim().is_empty();
+        let wanted = self.requested_branch(&name, cx);
         let mut requested_branch = (!wanted.is_empty()).then(|| wanted.clone());
         // Sem nome digitado, a branch é o nome final da sessão, que só sai do `unique_name` abaixo.
         let branch_is_name = self.compact && self.new_branch && typed_empty && self.baton.is_none();
@@ -1788,7 +1636,14 @@ impl NewSession {
             body["remember_provider"] = json!(true);
         }
         // Nome digitado diferente do da reserva: o servidor a descartaria, então ela fica para a próxima.
-        if let Some((id, _)) = reserve.as_ref().filter(|_| named.is_some()) { body["prewarm"] = json!(id); }
+        let adopting_inflight = inflight_client.is_some() && default_name && baton.is_none();
+        if let Some((id, _)) = reserve.as_ref().filter(|_| named.is_some()) {
+            body["prewarm"] = json!(id);
+        } else if adopting_inflight && let Some(client) = inflight_client {
+            body["prewarm"] = json!(format!("client:{client}"));
+            // Sem nome fixado pelo cliente: o servidor adota o nome da reserva em voo ou deriva um livre se ela falhar.
+            if let Some(obj) = body.as_object_mut() { obj.remove("name"); }
+        }
         if let Some((server, _)) = &there { super::placement::elsewhere(&mut body, server); }
         self.born_on = there.as_ref().map(|(_, api)| api.identity());
         let there = there.map(|(_, api)| api);
@@ -1804,7 +1659,7 @@ impl NewSession {
         self.request(cx, move |api, send| Box::pin(async move {
             // Onde a sessão nasce: lá ficam o nome livre, a etapa da criação, a lista e a primeira mensagem.
             let born = there.unwrap_or_else(|| api.clone());
-            if first.is_some() && named.is_none() {
+            if first.is_some() && named.is_none() && !adopting_inflight {
                 let sessions = match born.sessions().await {
                     Ok(sessions) => sessions,
                     Err(error) => { send(CreateReply::Created(seq, Err(Hangar::fetch_failure(&error)))).await; return; }
@@ -1841,7 +1696,8 @@ impl NewSession {
                     let wait = if body.get("machine").and_then(|m| m.as_str()).is_some_and(|s| !s.is_empty()) { 900 } else { 120 };
                     let result = api.server_send(reqwest::Method::POST, &["sessions"], Some(body), wait).await;
                     poll.abort();
-                    opened(&born, result, &name, &cwd, requested_branch.as_deref()).await
+                    // Na adoção em voo o nome é o da reserva, que o cliente não sabe: achar pelo nome local pegaria outra sessão.
+                    opened(&born, result, &name, &cwd, requested_branch.as_deref(), !adopting_inflight).await
                 }
             };
             match (first, opened) {
@@ -1895,35 +1751,7 @@ impl NewSession {
                     Err(error) => self.error = Some(tr("create_default_failed").replace("{erro}", &Hangar::fetch_failure(&error))),
                 }
             }
-            CreateReply::Roots(seq, result, last) => {
-                let roots = result.map_err(|e| Hangar::fetch_failure(&e))
-                    .and_then(|v| serde_json::from_value::<Vec<Root>>(v).map_err(|_| tr("invalid_response")));
-                if !self.roots.finish(seq, roots) { return None; }
-                // A tela sem sessão fica aberta por horas: uma falha passageira (backend subindo) não pode ficar presa nela.
-                if self.roots.ok().is_none() {
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(Duration::from_secs(5)).await;
-                        let _ = this.update(cx, |this, cx| if this.roots.seq == seq { this.load_roots(cx) });
-                    }).detach();
-                }
-                let list = self.roots.ok().cloned().unwrap_or_default();
-                self.root_scans = list.iter().cloned().map(|root| RootScan { root, scan: Remote::default() }).collect();
-                // As raízes podem chegar depois de "Sem projeto" ou de uma pasta já escolhida (bastão/clique): a escolha fica.
-                let already_picked = self.picked.as_deref().filter(|p| *p != NO_PROJECT_CWD).map(str::to_owned);
-                let matched = already_picked.as_deref().and_then(|p| recents::root_containing(&list, p)).cloned();
-                let preferred = matched.clone()
-                    .or_else(|| list.iter().find(|r| Some(&r.path) == last.as_ref()).cloned())
-                    .or_else(|| list.first().cloned());
-                if let Some(root) = preferred {
-                    self.open_root(root, self.picked.is_none(), window, cx);
-                    if matched.is_some() {
-                        self.reset_git();
-                        self.load_branches(window, cx);
-                    }
-                }
-                self.apply_preset(window, cx);
-                self.refilter(cx);
-            }
+            CreateReply::Picker(reply) => self.picker.update(cx, |picker, cx| picker.receive(reply, cx)),
             CreateReply::Worktrees(seq, result) => {
                 if seq != self.worktrees.seq { return None; }
                 let list = self.folder_worktrees(result);
@@ -1951,20 +1779,6 @@ impl NewSession {
                     Err(error) => eprintln!("[nova-conversa] máquina da pasta não lida: {}", error.detail),
                     // Máquina trocada à mão: a carga só oferece, como a regra.
                     Ok(offer) => self.rule_offer = offer.map(|offer| super::placement::RuleOffer { taken: offer.taken && !self.machine_touched, ..offer }),
-                }
-            }
-            CreateReply::Repos(seq, result) => {
-                // Falha aqui só tira as cópias e a dobra das recentes: a escolha da pasta segue igual, e o motivo vai ao log.
-                let repos = result.map_err(|e| Hangar::fetch_failure(&e))
-                    .and_then(|v| serde_json::from_value::<Vec<super::worktrees::WorktreeRepo>>(v["repos"].clone()).map_err(|_| tr("invalid_response")));
-                if let Err(erro) = &repos { eprintln!("[nova-conversa] worktrees da máquina não lidas: {erro}"); }
-                if self.repos.finish(seq, repos) { self.refilter(cx); }
-            }
-            CreateReply::Scan(seq, result) => { if self.scan.finish(seq, result) { self.refilter(cx); } }
-            CreateReply::RootScan(epoch, path, seq, result) => {
-                if epoch != self.roots.seq { return None; }
-                if let Some(cached) = self.root_scans.iter_mut().find(|s| s.root.path == path) {
-                    if cached.scan.finish(seq, result) { self.refilter(cx); }
                 }
             }
             CreateReply::Branches(seq, result) => {
@@ -2133,6 +1947,7 @@ impl NewSession {
             }
         }
         self.sync_customizations(window, cx);
+        self.nudge_prewarm(cx);
         cx.notify();
         None
     }
@@ -2142,7 +1957,7 @@ type Sender = Arc<dyn Fn(CreateReply) -> Pin<Box<dyn Future<Output = ()> + Send>
 
 /// A resposta do POST vira a sessão a abrir. Queda depois de mandar, ou resposta boa ilegível, não diz se ela nasceu: a lista
 /// responde, pelo nome que o backend dá (a mesma limpeza) e pela pasta, e o aviso diz que foi achada assim.
-pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str, cwd: &str, branch: Option<&str>) -> Result<Opened, String> {
+pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str, cwd: &str, branch: Option<&str>, by_name: bool) -> Result<Opened, String> {
     match result {
         Ok(value) => {
             let accounts: Vec<&str> = value.get("avisos").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect())
@@ -2150,10 +1965,11 @@ pub(super) async fn opened(api: &Api, result: Result<Value, Failure>, name: &str
             let notes = if accounts.is_empty() { Vec::new() } else { vec![tr("create_account_notes").replace("{n}", &accounts.join(" · "))] };
             match serde_json::from_value(value.clone()) {
                 Ok(session) => Ok(Opened { session, notes, warning: None }),
-                Err(_) => found(api, name, cwd, branch, tr("invalid_response")).await,
+                Err(_) if by_name => found(api, name, cwd, branch, tr("invalid_response")).await,
+                Err(_) => Err(tr("invalid_response")),
             }
         }
-        Err(error) if error.uncertain && error.status.is_none() => found(api, name, cwd, branch, tr("connection_failed")).await,
+        Err(error) if by_name && error.uncertain && error.status.is_none() => found(api, name, cwd, branch, tr("connection_failed")).await,
         Err(error) => Err(Hangar::fetch_failure(&error)),
     }
 }
@@ -2225,9 +2041,9 @@ fn group(title: &str, fields: Vec<AnyElement>) -> Option<Div> {
         .children(fields))
 }
 
-fn muted(text: String) -> Div { div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text) }
+pub(super) fn muted(text: String) -> Div { div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text) }
 
-fn alert(id: &'static str, text: String) -> Stateful<Div> {
+pub(super) fn alert(id: &'static str, text: String) -> Stateful<Div> {
     div().id(id).role(Role::Alert).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(text)
 }
 
@@ -2238,9 +2054,17 @@ pub(super) fn choice(id: impl Into<ElementId>, on: bool, cx: &App) -> Button {
         .border_1().border_color(if on { theme::accent() } else { theme::border() }).when(on, |b| b.bg(theme::accent_dim()))
 }
 
+/// Ação secundária do seletor de pasta: contorno fino do tema, sem bloco cinza; sob o ponteiro, só o fundo mais escuro
+/// do tema. O contorno do kit pintava o fundo com a cor da borda.
+pub(crate) fn line_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    Button::new(id).custom(ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::text())
+        .hover(theme::inset()).active(theme::inset()))
+        .border_1().border_color(theme::control_border())
+}
+
 /// Escolha sem borda do diálogo (abas de raiz, linhas de pasta): realce de passagem neutro; a escolhida com o fundo de
 /// destaque suave, que não muda sob o ponteiro, para seleção e passagem não se confundirem.
-fn soft_choice(id: impl Into<ElementId>, on: bool, idle: Hsla, cx: &App) -> Button {
+pub(super) fn soft_choice(id: impl Into<ElementId>, on: bool, idle: Hsla, cx: &App) -> Button {
     let fill = if on { theme::accent_dim() } else { transparent_black() };
     let hover = if on { fill } else { theme::hover() };
     Button::new(id).custom(ButtonCustomVariant::new(cx).color(fill).foreground(if on { theme::accent_text() } else { idle })
@@ -2301,130 +2125,6 @@ impl NewSession {
                         .bg(theme::inset()).child(preview)))))
     }
 
-    fn render_roots(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.roots.loading || self.roots.value.is_none() {
-            return div().flex().gap(px(8.)).children((0..2usize).map(|i| Skeleton::new(("create-root-skeleton", i)).w(px(96.)).h(px(32.)).rounded_full())).into_any_element();
-        }
-        match self.roots.value.as_ref() {
-            Some(Err(error)) => alert("create-roots-error", format!("{} {error}", tr("create_roots_failed"))).into_any_element(),
-            Some(Ok(list)) if list.is_empty() => muted(tr("create_no_roots")).into_any_element(),
-            // No diálogo, as raízes são abas numa trilha em pílula; no menu de pasta da tela sem sessão, ficam como estavam.
-            _ => div().id("create-roots").role(Role::Group).aria_label(tr("create_roots")).flex().flex_wrap()
-                .map(|el| if self.compact { el.gap(px(8.)) } else { el.self_start().gap(px(2.)).p(px(3.)).rounded_full().bg(theme::inset()) })
-                .children(self.roots.ok().into_iter().flatten().enumerate().map(|(n, root)| {
-                    let on = self.root.as_ref().is_some_and(|r| r.path == root.path);
-                    let pick = root.clone();
-                    let id = SharedString::from(format!("create-root-{n}"));
-                    if self.compact { choice(id, on, cx) } else { soft_choice(id, on, theme::muted(), cx).px(px(14.)) }
-                        .small().rounded_full().label(root.name.clone()).disabled(self.creating)
-                        .accessibility_label(root.name.clone()).tooltip(root.path.clone())
-                        .on_click(cx.listener(move |this, _, window, cx| this.select_root(pick.clone(), window, cx)))
-                })).into_any_element(),
-        }
-    }
-
-    fn render_rows(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.root.is_none() { return div().into_any_element(); }
-        let global = self.global_search(cx);
-        let loading = if global { self.root_scans.iter().any(|s| s.scan.loading) } else { self.scan.loading || self.scan.value.is_none() };
-        if loading && (!global || self.folders.is_empty()) {
-            // Esqueletos são marcadores de posição, sem item de domínio: a posição é a identidade deles.
-            return div().flex().flex_col().gap(px(6.)).children((0..5usize).map(|i| div().flex().flex_col().gap(px(6.)).px(px(10.)).py(px(8.))
-                .child(Skeleton::new(("create-row-skeleton", i)).w(px(160.)).h(px(12.)))
-                .child(Skeleton::new(("create-row-skeleton-detail", i)).secondary().w(px(240.)).h(px(10.))))).into_any_element();
-        }
-        if !global {
-            let scan = match self.scan.value.as_ref() {
-                Some(Err(error)) => return alert("create-scan-error", error.clone()).into_any_element(),
-                Some(Ok(scan)) => scan,
-                None => return div().into_any_element(),
-            };
-            if let Some(error) = scan.error.clone() { return muted(error).into_any_element(); }
-        }
-        if self.folders.is_empty() {
-            let searching = !self.query.read(cx).value().trim().is_empty();
-            return muted(tr(if searching { "create_no_results" } else { "create_no_subfolders" })).into_any_element();
-        }
-        // Só as linhas visíveis são montadas; todas têm a mesma altura, e o espaço entre elas vai dentro de cada uma.
-        uniform_list("create-folder-list", self.folders.len(), cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-            range.filter_map(|ix| this.folder_row(ix, cx)).collect::<Vec<_>>()
-        })).track_scroll(&self.folder_scroll).size_full().into_any_element()
-    }
-
-    fn folder_at(&self, ix: usize) -> Option<(&Root, &Entry)> {
-        match self.folders.get(ix)? {
-            FolderIndex::Current(ei) => Some((self.root.as_ref()?, self.scan.ok()?.entries.get(*ei)?)),
-            FolderIndex::Root(ri, ei) => { let s = self.root_scans.get(*ri)?; Some((&s.root, s.scan.ok()?.entries.get(*ei)?)) }
-            FolderIndex::Copy { .. } | FolderIndex::Merged { .. } => None,
-        }
-    }
-
-    /// A pasta que a linha escolhe: a da pasta, ou a da cópia; a linha "já mescladas" não escolhe pasta.
-    fn row_path(&self, ix: usize) -> Option<&str> {
-        match self.folders.get(ix)? {
-            FolderIndex::Copy { path, .. } => Some(path),
-            FolderIndex::Merged { .. } => None,
-            _ => self.folder_at(ix).map(|(_, e)| e.path.as_str()),
-        }
-    }
-
-    /// O que o realce guarda de cada linha: a pasta, ou uma chave da linha "já mescladas", que não é pasta, para as setas
-    /// passarem por ela e o Enter abri-la.
-    fn row_key(&self, ix: usize) -> Option<String> {
-        match self.folders.get(ix)? {
-            FolderIndex::Merged { parent, .. } => self.row_path(*parent).map(|repo| format!("merged:{repo}")),
-            _ => self.row_path(ix).map(str::to_owned),
-        }
-    }
-
-    fn active_folder_index(&self) -> Option<usize> {
-        let key = self.folder_active.as_deref()?;
-        (0..self.folders.len()).find(|ix| self.row_key(*ix).as_deref() == Some(key))
-    }
-
-    /// Escolher uma cópia entra na raiz do repositório dela, como escolher o repositório.
-    fn pick_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (root_ix, path) = match self.folders.get(ix) {
-            Some(FolderIndex::Copy { parent, path }) => (*parent, path.clone()),
-            Some(FolderIndex::Merged { parent, .. }) => {
-                if let Some(repo) = self.row_path(*parent).map(str::to_owned) {
-                    self.merged_open.insert(repo);
-                    self.refilter(cx);
-                    // A linha some e a primeira cópia mesclada ocupa o lugar dela: o realce continua ali, não volta ao topo.
-                    self.folder_active = self.row_key(ix);
-                    cx.notify();
-                }
-                return;
-            }
-            Some(_) => match self.row_path(ix) { Some(path) => (ix, path.to_owned()), None => return },
-            None => return,
-        };
-        let Some(root) = self.folder_at(root_ix).map(|(r, _)| r.clone()) else { return };
-        self.pick_folder(root, path, window, cx);
-    }
-
-    /// ↑/↓ no campo de busca andam o realce pela lista, dando a volta nas pontas como a busca de conversas.
-    fn move_folder(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.creating { return; }
-        let Some(next) = wrap_step(self.active_folder_index(), self.folders.len(), delta) else { return };
-        self.folder_active = self.row_key(next);
-        self.folder_scroll.scroll_to_item(next, ScrollStrategy::Nearest);
-        cx.notify();
-    }
-
-    /// Enter na busca: sem pasta escolhida, ou com a busca fora da escolha, escolhe a pasta; com o formulário à vista e a
-    /// realçada sendo a escolhida, começa a sessão.
-    fn enter_in_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.enter_repeat { return; }
-        let moved = search_moved(&self.query.read(cx).value(), &self.picked_query, &self.dir, &self.picked_dir,
-            self.folder_active.as_deref(), self.picked.as_deref());
-        match enter_action(self.compact || self.is_transfer(), self.picked.is_some(), Some(moved)) {
-            EnterAction::Pick => self.pick_active_folder(window, cx),
-            EnterAction::Submit => self.submit(cx),
-            EnterAction::Nothing => {}
-        }
-    }
-
     fn enter_in_name(&mut self, cx: &mut Context<Self>) {
         if self.enter_repeat { return; }
         if enter_action(self.compact || self.is_transfer(), self.picked.is_some(), None) == EnterAction::Submit { self.submit(cx); }
@@ -2440,288 +2140,23 @@ impl NewSession {
         else { self.recheck_agy_before_send(cx); }
     }
 
-    /// Enter no campo de busca escolhe a realçada; sem realce, com algo digitado, a primeira que casou.
-    fn pick_active_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let typed = !self.query.read(cx).value().trim().is_empty();
-        let Some(ix) = self.active_folder_index().or_else(|| typed.then_some(0)) else { return };
-        self.pick_row(ix, window, cx);
-    }
-
-    /// A linha de uma busca em todas as raízes pode ser de outra raiz: ela passa a ser a navegada.
-    fn enter_root(&mut self, root: Root, window: &mut Window, cx: &mut Context<Self>) {
-        if self.root.as_ref().is_none_or(|r| r.path != root.path) { self.select_root(root, window, cx); }
-    }
-
-    fn pick_folder(&mut self, root: Root, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.enter_root(root, window, cx);
-        self.pick(path, window, cx);
-    }
-
-    /// Busca, "em todas as pastas" e o aviso dela, iguais no diálogo e no menu de pasta da tela sem sessão; as setas do
-    /// campo andam pela lista.
-    fn folder_search(&self, input: Input, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        vec![
-            div().w_full()
-                .capture_action(cx.listener(|this, _: &MoveUp, _, cx| { this.move_folder(-1, cx); cx.stop_propagation(); }))
-                .capture_action(cx.listener(|this, _: &MoveDown, _, cx| { this.move_folder(1, cx); cx.stop_propagation(); }))
-                .child(input.disabled(self.creating).aria_label(tr("create_search")))
-                .into_any_element(),
-            Checkbox::new(if self.compact { "new-chat-search-all" } else { "create-search-all" }).label(tr("create_search_all"))
-                .checked(self.search_all).disabled(self.creating)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| this.set_search_all(*checked, cx)))
-                .into_any_element(),
-            self.search_feedback(cx),
-        ]
-    }
-
-    // A busca atravessa as raízes e sobrevive à troca de raiz, no diálogo e no menu da tela sem sessão.
-    fn global_search(&self, cx: &App) -> bool { self.search_all && !self.query.read(cx).value().trim().is_empty() }
-
-    fn refilter(&mut self, cx: &mut Context<Self>) {
-        let query = self.query.read(cx).value().to_string();
-        if self.global_search(cx) {
-            let epoch = self.roots.seq;
-            let pending: Vec<_> = self.root_scans.iter_mut().filter(|s| s.scan.value.is_none() && !s.scan.loading)
-                .map(|s| (s.root.path.clone(), s.scan.start())).collect();
-            for (path, seq) in pending {
-                self.request(cx, move |api, send| Box::pin(async move {
-                    let result = scan_of(api.server_read(&["fs", "scan"], &[("root", path.as_str())], 15).await);
-                    send(CreateReply::RootScan(epoch, path, seq, result)).await;
-                }));
-            }
-            let mut seen = HashSet::new();
-            let mut folders = Vec::new();
-            for (root_index, root_scan) in self.root_scans.iter().enumerate() {
-                let Some(scan) = root_scan.scan.ok() else { continue; };
-                for (entry_index, entry) in scan.entries.iter().enumerate() {
-                    if shown(&query, &root_scan.root.path, entry) && seen.insert(entry.path.clone()) {
-                        folders.push(FolderIndex::Root(root_index, entry_index));
-                    }
-                }
-            }
-            self.folders = folders;
-        } else {
-            let root = self.root.as_ref().map(|r| r.path.as_str()).unwrap_or("");
-            self.folders = self.scan.ok().into_iter().flat_map(|scan| scan.entries.iter().enumerate())
-                .filter(|(_, e)| shown(&query, root, e)).map(|(ix, _)| FolderIndex::Current(ix)).collect();
-        }
-        self.expand_copies();
-    }
-
-    /// No menu da tela sem sessão: a worktree listada ao lado do repositório entra nele, e o repositório aberto mostra as
-    /// cópias logo abaixo, com as já mescladas atrás de uma linha.
-    fn expand_copies(&mut self) {
-        if !self.compact { return; }
-        let Some(repos) = self.repos.ok() else { return };
-        let listed: Vec<String> = (0..self.folders.len()).map(|ix| self.row_path(ix).unwrap_or_default().to_owned()).collect();
-        let listed_refs: Vec<&str> = listed.iter().map(String::as_str).collect();
-        let base = std::mem::take(&mut self.folders);
-        let mut folders = Vec::with_capacity(base.len());
-        for (index, path) in base.into_iter().zip(listed.iter()) {
-            if recents::nested_in_listed(repos, &listed_refs, path) { continue; }
-            let parent = folders.len();
-            folders.push(index);
-            if !self.copies_open.contains(path) { continue; }
-            let (visible, merged) = recents::copies_of(repos, path);
-            folders.extend(visible.iter().map(|w| FolderIndex::Copy { parent, path: w.path.clone() }));
-            if self.merged_open.contains(path) { folders.extend(merged.iter().map(|w| FolderIndex::Copy { parent, path: w.path.clone() })); }
-            else if !merged.is_empty() { folders.push(FolderIndex::Merged { parent, count: merged.len() }); }
-        }
-        self.folders = folders;
-    }
-
-    fn toggle_copies(&mut self, repo: String, cx: &mut Context<Self>) {
-        if !self.copies_open.remove(&repo) { self.copies_open.insert(repo); }
-        self.refilter(cx);
-        cx.notify();
-    }
-
-    fn set_search_all(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.creating { return; }
-        self.search_all = on;
-        self.search_error = appearance::set_search_all_folders(on).err().map(|error| format!("{} {error}", tr("create_search_preference_failed")));
-        self.refilter(cx);
-        cx.notify();
-    }
-
-    fn search_feedback(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut feedback = div().flex().flex_col().gap(px(4.)).children(self.search_error.clone().map(|error| alert("create-search-preference-error", error)));
-        if self.global_search(cx) {
-            let errors: Vec<_> = self.root_scans.iter().filter_map(|root_scan| {
-                let error = match root_scan.scan.value.as_ref()? {
-                    Err(error) => error.as_str(),
-                    Ok(scan) => scan.error.as_deref()?,
-                };
-                Some(format!("{}: {error}", root_scan.root.name))
-            }).collect();
-            if self.root_scans.iter().any(|s| s.scan.loading) { feedback = feedback.child(muted(tr("loading"))); }
-            if !errors.is_empty() {
-                feedback = feedback.child(alert("create-search-roots-errors", errors.join("\n")))
-                    .child(Button::new("create-search-retry").ghost().small().label(tr("create_try_again")).disabled(self.creating)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            for s in &mut this.root_scans {
-                                if matches!(s.scan.value, Some(Err(_))) || s.scan.ok().is_some_and(|scan| scan.error.is_some()) { s.scan.reset(); }
-                            }
-                            this.refilter(cx); cx.notify();
-                        })));
-            }
-        }
-        feedback.into_any_element()
-    }
-
-    fn folder_row(&self, ix: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        match self.folders.get(ix)? {
-            FolderIndex::Copy { path, .. } => return Some(self.copy_row(ix, path, cx)),
-            FolderIndex::Merged { count, .. } => {
-                let count = *count;
-                let key = self.row_key(ix);
-                let active = key.is_some() && self.folder_active == key;
-                return Some(div().w_full().pl(px(26.)).pb(px(2.))
-                    .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                        if this.folder_active != key { this.folder_active = key.clone(); cx.notify(); }
-                    }))
-                    .child(Button::new(SharedString::from(format!("new-chat-merged-{ix}")))
-                    .ghost().small().disabled(self.creating).when(active, |b| b.bg(theme::hover()))
-                    .label(tr("create_worktrees_merged").replace("{n}", &count.to_string()))
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick_row(ix, window, cx)))).into_any_element());
-            }
-            _ => {}
-        }
-        let (root, entry) = self.folder_at(ix)?;
-        let pick_root = root.clone();
-        let open_root = root.clone();
-        let on = self.picked.as_deref() == Some(entry.path.as_str());
-        let active = !on && self.folder_active.as_deref() == Some(entry.path.as_str());
-        let hover_path = entry.path.clone();
-        let (pick, open) = (entry.path.clone(), entry.path.clone());
-        let relative_path = rel_path(&root.path, &entry.path);
-        let display_path = if self.global_search(cx) { format!("{} · {relative_path}", root.name) } else { relative_path };
-        // No diálogo, linha sem borda com o ícone da pasta à frente e etiquetas apagadas; o menu da tela sem sessão fica como estava.
-        let soft = !self.compact;
-        let badge = |text: &str| div().px(px(6.)).rounded(px(if soft { 5. } else { 4. })).text_size(px(10.5)).font_family(theme::MONO)
-            .map(|el| if soft { el.py(px(1.)).bg(theme::hover()).text_color(theme::faint()) } else { el.border_1().border_color(theme::border()).text_color(theme::muted()) })
-            .child(text.to_owned());
-        let id = SharedString::from(format!("create-folder-{}", entry.path));
-        let row = if soft { soft_choice(id, on, theme::text(), cx).py(px(8.)).rounded(px(10.)) } else { choice(id, on, cx).py(px(6.)).rounded(px(8.)) };
-        // A linha da lista virtual não estica sozinha como o filho da coluna esticava.
-        // O ponteiro que passa leva o realce: teclado e mouse nunca acendem duas linhas.
-        Some(div().w_full().flex().items_center().gap(px(4.)).pb(px(2.))
-            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                if this.folder_active.as_deref() != Some(hover_path.as_str()) { this.folder_active = Some(hover_path.clone()); cx.notify(); }
-            }))
-            .child(row.when(active, |el| el.bg(theme::hover())).disabled(self.creating).flex_1().min_w_0().h_auto().px(px(10.)).accessibility_label(entry.name.clone()).selected(on)
-                .child(div().w_full().min_w_0().flex().items_center().gap(px(12.))
-                .when(soft, |el| el.child(div().size(px(32.)).flex_shrink_0().rounded(px(8.)).bg(if on { theme::accent_dim() } else { theme::hover() })
-                    .flex().items_center().justify_center()
-                    .child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., if on { theme::accent() } else { theme::muted() }))))
-                .when(!soft, |el| el.child(chrome::small_icon(if on { IconName::FolderOpen } else { IconName::Folder }, 16., theme::accent())))
-                .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(2.))
-                    .child(div().w_full().truncate().text_sm().font_weight(FontWeight::MEDIUM).child(entry.name.clone()))
-                    .child(div().w_full().flex().items_center().gap(px(6.))
-                        .child(div().flex_1().min_w_0().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted())
-                            .child(display_path))
-                        .when(entry.is_git, |el| el.child(badge("git")))
-                        .when(entry.has_claude_md, |el| el.child(badge("CLAUDE.md")))
-                        .when_some(entry.mtime, |el, t| el.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme::faint()).child(folder_time(t)))))))
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_folder(pick_root.clone(), pick.clone(), window, cx))))
-            .children(self.copies_badge(&entry.path, &entry.name, cx))
-            .child(Button::new(SharedString::from(format!("create-open-{}", entry.path))).ghost().small().flex_shrink_0().disabled(self.creating)
-                .icon(IconName::ChevronRight).accessibility_label(tr("create_open").replace("{nome}", &entry.name))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.enter_root(open_root.clone(), window, cx);
-                    this.drill(open.clone(), window, cx);
-                })))
-            .into_any_element())
-    }
-
-    /// "N cópias" no repositório com worktrees (só no menu da tela sem sessão): abre e fecha as cópias logo abaixo.
-    fn copies_badge(&self, path: &str, name: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.compact { return None; }
-        let (visible, merged) = recents::copies_of(self.repos.ok()?, path);
-        let n = visible.len() + merged.len();
-        if n == 0 { return None; }
-        let open = self.copies_open.contains(path);
-        let repo = path.to_owned();
-        let text = if n == 1 { tr("create_copies_1") } else { tr("create_copies").replace("{n}", &n.to_string()) };
-        Some(Button::new(SharedString::from(format!("new-chat-copies-{path}")))
-            .custom(ButtonCustomVariant::new(cx).color(theme::accent_dim()).foreground(theme::accent()).hover(theme::accent_focus()).active(theme::accent_focus()))
-            .xsmall().rounded_full().flex_shrink_0().selected(open).disabled(self.creating)
-            .accessibility_label(format!("{name}: {text}"))
-            .child(div().flex().items_center().gap(px(4.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
-                .child(text).child(chrome::small_icon(if open { IconName::ChevronUp } else { IconName::ChevronDown }, 11., theme::accent())))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_copies(repo.clone(), cx)))
-            .into_any_element())
-    }
-
-    /// Uma cópia aberta sob o repositório: o ponto aceso quando tem sessão, a branch e se está em uso.
-    fn copy_row(&self, ix: usize, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let status = self.repos.ok().and_then(|repos| repos.iter().flat_map(|r| &r.worktrees).find(|w| recents::same_path(&w.path, path)));
-        let used = status.is_some_and(|w| !w.sessions.is_empty());
-        let on = self.picked.as_deref() == Some(path);
-        let active = !on && self.folder_active.as_deref() == Some(path);
-        let detail = [status.and_then(|w| w.branch.clone()), used.then(|| tr("accounts_in_use"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let hover_path = path.to_owned();
-        let name = basename(path).to_owned();
-        div().w_full().pl(px(26.)).pb(px(2.))
-            .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                if this.folder_active.as_deref() != Some(hover_path.as_str()) { this.folder_active = Some(hover_path.clone()); cx.notify(); }
-            }))
-            .child(choice(SharedString::from(format!("new-chat-copy-{path}")), on, cx).py(px(6.)).rounded(px(8.)).w_full().h_auto().px(px(10.))
-                .when(active, |el| el.bg(theme::hover())).disabled(self.creating).selected(on).accessibility_label(name.clone())
-                .child(div().w_full().min_w_0().flex().items_center().gap(px(10.))
-                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(if used { theme::accent() } else { theme::faint() }))
-                    .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(2.))
-                        .child(div().w_full().truncate().text_sm().child(name))
-                        .child(div().w_full().truncate().font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(detail))))
-                .on_click(cx.listener(move |this, _, window, cx| this.pick_row(ix, window, cx))))
-            .into_any_element()
-    }
-
     fn render_left(&self, cx: &mut Context<Self>) -> Div {
-        let drilled = self.root.as_ref().filter(|r| r.path != self.dir && !self.global_search(cx));
-        let path_row = drilled.map(|root| div().flex().flex_col().gap(px(8.))
-            .child(div().id("create-crumbs").aria_label(tr("create_path")).flex().flex_wrap().items_center().gap(px(2.))
-                .children(crumbs(root, &self.dir).into_iter().enumerate().map(|(n, (text, path))| div().flex().items_center().gap(px(2.))
-                    .when(n > 0, |el| el.child(div().text_color(theme::faint()).text_size(px(12.)).child("/")))
-                    .child(Button::new(SharedString::from(format!("create-crumb-{n}"))).ghost().xsmall().label(text).disabled(self.creating)
-                        .on_click(cx.listener(move |this, _, window, cx| this.drill(path.clone(), window, cx)))))))
-            .child(div().child(Button::new("create-use-here").outline().small().icon(IconName::FolderOpen).label(tr("create_use_folder")).disabled(self.creating)
-                .on_click(cx.listener(|this, _, window, cx| { let dir = this.dir.clone(); this.pick(dir, window, cx); })))));
-        let manual_ready = !self.manual.read(cx).value().trim().is_empty();
-        let footer = div().flex_shrink_0().pt(px(12.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(8.))
-            .child(div().flex().items_center().gap(px(8.))
-                .child(Button::new("create-computer-folder").outline().small().icon(IconName::Folder).label(tr("create_computer_folder")).disabled(self.creating)
-                    .loading(self.choosing).on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))))
-                .child(div().flex_1())
-                .child({
-                    let this = cx.entity().downgrade();
-                    Disclosure::new("create-advanced", self.manual_open, tr("create_advanced"), true)
-                        .on_change(move |open, cx| { let _ = this.update(cx, |this, cx| { this.manual_open = open; cx.notify(); }); })
-                }))
-            .when_some(self.choose_error.clone(), |el, error| el.child(alert("create-choose-error", error)))
-            .when(self.manual_open, |el| el.child(div().flex().items_center().gap(px(8.))
-                .child(div().flex_1().min_w_0().child(Input::new(&self.manual).small().font_family(theme::MONO).aria_label(tr("create_path_aria"))))
-                .child(Button::new("create-use-typed").outline().small().label(tr("create_use")).disabled(!manual_ready || self.creating)
-                    .on_click(cx.listener(|this, _, window, cx| this.use_typed(window, cx))))));
-        let title = div().text_xl().font_weight(FontWeight::SEMIBOLD).child(if self.scheduled { tr_shared("scheduled_folder", &[]) } else { tr(if self.baton.is_some() { "create_baton_title" } else { "create_title" }) });
+        // O título é a alça do diálogo: arrastá-lo leva a janela junto.
+        let title = div().id("create-drag-title").cursor_grab().text_xl().font_weight(FontWeight::SEMIBOLD)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| this.drag_start = Some((event.position, this.offset))))
+            .on_drag(DialogDrag, |_, _, _, cx| cx.new(|_| DialogDrag))
+            .child(if self.scheduled { tr_shared("scheduled_folder", &[]) } else { tr(if self.baton.is_some() { "create_baton_title" } else { "create_title" }) });
         let column = div().w(relative(0.45)).flex_shrink_0().h_full().min_h_0().pr(px(20.)).border_r_1().border_color(theme::border()).flex().flex_col()
             .gap(px(14.)).child(match &self.baton {
                 Some(b) => div().flex().flex_col().gap(px(4.)).child(title)
                     .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("create_baton_origin").replace("{n}", &b.name))),
-                None => title,
+                None => div().child(title),
             });
         // Com uma conversa escolhida, a coluna larga vira a leitura dela: a pasta já está escolhida.
         if let Some(c) = self.target() { return column.child(self.render_preview(c, cx)); }
         column
             .children(self.render_machines(cx))
-            .child(self.render_roots(cx))
-            .children(self.folder_search(Input::new(&self.query).rounded(px(10.)).cleanable(true)
-                .prefix(chrome::small_icon(IconName::Search, 14., theme::muted())), cx))
-            .children(path_row)
-            // A lista de pastas rola sozinha; carregando, vazia ou com erro, a caixa é que rola.
-            .child(div().id("create-folders").flex_1().min_h_0().flex().flex_col()
-                .when(self.folders.is_empty() || self.scan.loading, |el| el.overflow_y_scroll()).child(self.render_rows(cx)))
-            .child(footer)
+            .child({ let machine = self.server_label(); self.picker.update(cx, |picker, cx| picker.render_dialog(&machine, cx)) })
     }
 
     fn render_codex_account(&self, cx: &mut Context<Self>) -> Div {
@@ -3014,7 +2449,7 @@ impl NewSession {
         let leaving_account = self.menu.get() == Some(Menu::Account) && !(open && menu == Menu::Account);
         self.menu.set(open.then_some(menu));
         if leaving_account && self.leave_exhausted_account() { self.build_config_pick(window, cx); self.load_models(window, cx); }
-        if open && menu == Menu::Folder { self.query.update(cx, |input, cx| input.focus(window, cx)); }
+        if open && menu == Menu::Folder { self.picker.update(cx, |picker, cx| picker.focus_search(window, cx)); }
         // No menu de branch a busca só aparece nas listas internas; quem as abre põe o foco nela.
         else if open { self.menu_query.update(cx, |input, cx| { input.set_value("", window, cx); if !matches!(menu, Menu::Branch | Menu::Mode) { input.focus(window, cx); } }); }
         // O menu da máquina traz também onde o agente trabalha: abre com o mesmo começo do de branch.
@@ -3059,7 +2494,7 @@ impl NewSession {
     /// clique; sem projeto, a linha volta para a escolha da pasta. `hint`: a tecla de "sem projeto", quando há uma.
     pub(super) fn render_top_pills(&self, hint: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
         let open = self.menu.get() == Some(Menu::Folder);
-        let folders_ready = !self.roots.loading && self.roots.ok().is_some_and(|roots| !roots.is_empty());
+        let folders_ready = self.picker.read(cx).roots_ready();
         let disabled = !folders_ready || self.creating;
         let quiet = |cx: &App| ButtonCustomVariant::new(cx).color(transparent_black()).foreground(theme::muted())
             .hover(theme::hover()).active(theme::hover());
@@ -3104,7 +2539,7 @@ impl NewSession {
     /// A pasta numa pílula da linha de escolhas da Central, com o mesmo menu do título da tela sem sessão.
     pub(super) fn render_folder_pill(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.menu.get() == Some(Menu::Folder);
-        let folders_ready = !self.roots.loading && self.roots.ok().is_some_and(|roots| !roots.is_empty());
+        let folders_ready = self.picker.read(cx).roots_ready();
         let disabled = !folders_ready || self.creating;
         let folder = if self.no_project() { tr("new_chat_choose_folder") } else { self.folder_name().unwrap_or_else(|| tr("new_chat_folder")) };
         popup::anchor(div(), Menu::Folder.anchor()).child(Button::new(Menu::Folder.anchor())
@@ -3119,46 +2554,24 @@ impl NewSession {
     }
 
     /// As últimas pastas usadas nesta máquina, entre o título e o compositor: um clique escolhe a pasta, como o menu dela.
-    fn recent_folders(&self) -> Vec<String> {
+    fn recent_folders(&self, cx: &App) -> Vec<String> {
         if self.baton.is_some() || self.scheduled { return Vec::new(); }
-        let Some(roots) = self.roots.ok() else { return Vec::new(); };
-        let repos = self.repos.ok().map(Vec::as_slice).unwrap_or_default();
-        let picked = self.picked.as_deref().filter(|p| *p != NO_PROJECT_CWD);
-        recents::recent_projects(&self.recent, repos, Some(roots), picked, 4)
+        self.picker.read(cx).recent_folders(4)
     }
 
     /// Há recentes a mostrar e elas cabem: o mesmo teste que decide se a linha é desenhada.
-    pub(in crate::app) fn recents_drawn(&self) -> bool { self.recents_fit && !self.recent_folders().is_empty() }
+    pub(in crate::app) fn recents_drawn(&self, cx: &App) -> bool { self.recents_fit && !self.recent_folders(cx).is_empty() }
 
     fn render_recents(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.recents_fit { return None; }
-        let recents = self.recent_folders();
-        if recents.is_empty() { return None; }
-        let tiles = recents.into_iter().map(|path| {
-            let name = basename(&path).to_owned();
-            let pick = path.clone();
-            // No desktop, chips baixos numa linha: blocos altos empurravam o compositor para fora em janela baixa.
-            Button::new(SharedString::from(format!("new-chat-recent-{path}"))).outline().small()
-                .h(px(28.)).px(px(10.)).rounded(px(7.)).disabled(self.creating)
-                .accessibility_label(tr("new_chat_recent_aria").replace("{path}", &path)).tooltip(path.clone())
-                .child(div().flex().items_center().gap(px(6.))
-                    .child(chrome::small_icon(IconName::Folder, 14., theme::accent()))
-                    .child(div().max_w(px(180.)).truncate().text_size(px(12.5)).child(name)))
-                .on_click(cx.listener(move |this, _, window, cx| this.pick(pick.clone(), window, cx)))
-                .into_any_element()
-        });
+        if !self.recents_fit || self.baton.is_some() || self.scheduled { return None; }
         let room = self.room.clone();
-        Some(div().id("new-chat-recents").role(Role::Group).aria_label(tr("new_chat_recents")).pt(px(8.)).relative()
-            .flex().flex_wrap().justify_center().items_center().gap(px(8.))
-            // A altura da linha (que quebra em janela estreita) entra na conta de caber da tela.
-            .child(canvas(move |bounds, _, _| {
-                let mut m = room.get();
-                (m[2], m[4]) = (f32::from(bounds.size.height), m[3]);
-                room.set(m);
-            }, |_, _, _, _| {}).absolute().inset_0())
-            .child(div().text_size(px(11.5)).text_color(theme::faint()).child(tr("new_chat_recents")))
-            .children(tiles)
-            .into_any_element())
+        // A altura da linha (que quebra em janela estreita) entra na conta de caber da tela.
+        let measure = canvas(move |bounds, _, _| {
+            let mut m = room.get();
+            (m[2], m[4]) = (f32::from(bounds.size.height), m[3]);
+            room.set(m);
+        }, |_, _, _, _| {}).absolute().inset_0().into_any_element();
+        self.picker.update(cx, |picker, cx| picker.render_recents(4, true, Some(measure), cx)).map(|row| row.pt(px(8.)).into_any_element())
     }
 
     fn no_project(&self) -> bool { self.picked.as_deref() == Some(NO_PROJECT_CWD) }
@@ -3267,7 +2680,7 @@ impl NewSession {
         let dot = || div().text_size(px(11.)).text_color(theme::faint()).opacity(0.6).child("·");
         div().flex().items_center().gap(px(2.)).when(!quiet, |el| el.pt(px(2.)).pl(px(6.)))
             .child(mark_pill(Menu::Machine, open == Some(Menu::Machine), machine_mark(tag.as_ref(), &mark_id, mark_size), text, None, tr("new_chat_where"),
-                self.machine_pill_tip(cx), false, quiet, cx))
+                self.machine_pill_tip(cx), self.pair && self.picked.is_none(), quiet, cx))
             .children(self.render_rule_offer(cx))
             .children(account.map(|(label, aria)| {
                 let label = badge.as_ref().map(|b| b.name.trim()).filter(|n| !n.is_empty()).map_or(label, str::to_owned);
@@ -3402,14 +2815,15 @@ impl NewSession {
     /// O passo da criação em curso e os segundos desde o pedido.
     pub(super) fn progress(&self) -> (String, u64) { (self.step.clone(), self.started.map(|t| t.elapsed().as_secs()).unwrap_or(0)) }
 
-    pub(super) fn note(&self) -> Option<(String, bool)> {
+    pub(super) fn note(&self, cx: &App) -> Option<(String, bool)> {
         if self.creating { return Some((tr("new_chat_sending"), false)); }
         fn failed<T>(remote: &Remote<T>) -> Option<&String> { remote.value.as_ref().filter(|_| !remote.loading)?.as_ref().err() }
         let claude = self.provider == "claude";
         [
             self.error.clone(),
             self.proxy_note(),
-            failed(&self.roots).map(|e| format!("{} {e}", tr("create_roots_failed"))),
+            // No aceite a pasta é opcional: falha das raízes (que se repete sozinha) vai só ao log.
+            self.picker.read(cx).roots_failure().filter(|_| !self.pair).map(|e| format!("{} {e}", tr("create_roots_failed"))),
             failed(&self.providers).cloned(),
             failed(&self.configs).filter(|_| claude).cloned(),
             failed(&self.codex).filter(|_| self.provider == "codex").cloned(),
@@ -3417,7 +2831,7 @@ impl NewSession {
             (self.provider == "antigravity" && !self.agy.loading && self.agy.ok().is_some() && !self.agy_ready()).then(|| self.agy_needs_login()),
             failed(&self.models).map(|e| format!("{}: {e}", tr("create_models_failed"))),
             failed(&self.checkout).map(|e| tr("create_checkout_failed").replace("{reason}", e)),
-            (!self.roots.loading && self.roots.ok().is_some_and(Vec::is_empty)).then(|| tr("new_chat_no_roots")),
+            (self.picker.read(cx).roots_empty() && !self.pair).then(|| tr("new_chat_no_roots")),
             (claude && !self.configs.loading && self.configs.ok().is_some_and(Vec::is_empty)).then(|| tr("new_chat_no_accounts")),
             (self.provider_ready() == Some(false)).then(|| tr("create_provider_missing").replace("{p}", self.provider)),
         ].into_iter().flatten().next().map(|text| (text, true))
@@ -3427,7 +2841,7 @@ impl NewSession {
     pub(super) fn render_menu(&mut self, menu: Menu, room: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let query = self.menu_filter(cx);
         let body = match menu {
-            Menu::Folder => return self.render_compact_folders(cx).p_3().max_h(room).into_any_element(),
+            Menu::Folder => { let full = self.pair; return self.picker.update(cx, |picker, cx| picker.render_compact(full, cx)).p_3().max_h(room).into_any_element() }
             Menu::Model => return self.render_model_menu(cx).into_any_element(),
             Menu::Mode => {
                 let (codex, current, inherited, extra) = (self.provider == "codex", self.headless_on(), self.headless_inherited(), self.agy_extra());
@@ -3444,6 +2858,9 @@ impl NewSession {
             Menu::Machine if self.picking || self.git_branching() => return div().id("new-chat-where-menu").max_h(room)
                 .overflow_y_scroll().p(px(popup::INSET)).flex().flex_col().gap(px(2.)).when(self.picking, |el| el.child(self.menu_search()))
                 .child(self.render_branch_menu(&query, cx)).into_any_element(),
+            // No aceite de par a máquina é a da caixa da Empresa: o menu traz só onde o agente trabalha.
+            Menu::Machine if self.pair => return div().id("new-chat-where-menu").max_h(room).overflow_y_scroll().p(px(popup::INSET))
+                .flex().flex_col().gap(px(2.)).child(self.render_branch_menu(&query, cx)).into_any_element(),
             Menu::Machine => {
                 let machines = match (&self.servers.value, self.servers.ok()) {
                     _ if self.servers.loading => popup::skeleton("new-chat-machines", 2).into_any_element(),
@@ -3805,11 +3222,13 @@ impl NewSession {
     fn wanted_branch(&self, cx: &App) -> String {
         let typed = self.new_branch_name.read(cx).value().trim().to_owned();
         if !typed.is_empty() { return typed; }
+        // No aceite de par a branch automática é a do nome do aceite, a mesma que o pedido leva.
+        if self.pair { return branch_from_name(&self.pair_name); }
         // No compacto a criação usa o nome único da sessão (`unique_name` sobre a lista na hora): a mesma regra aqui.
         if self.compact {
             let taken: HashSet<String> = self.sessions.ok().into_iter().flatten().map(|s| s.name.clone()).collect();
             unique_name(self.picked.as_deref().map(basename).unwrap_or_default(), &taken)
-        } else { self.name.read(cx).value().trim().to_owned() }
+        } else { branch_from_name(self.name.read(cx).value().trim()) }
     }
 
     /// Aviso de que a worktree escolhida já tem outra sessão trabalhando nela.
@@ -3820,29 +3239,6 @@ impl NewSession {
             .child(tr_shared("worktree_menu_ocupada", &[("nome", &name)])))
     }
 
-    pub(super) fn render_compact_folders(&self, cx: &mut Context<Self>) -> Div {
-        div().w(rems(28.)).max_w_full().flex().flex_col().gap_3()
-            .child(self.render_roots(cx))
-            .children(self.folder_search(Input::new(&self.query).small().cleanable(true)
-                .prefix(chrome::small_icon(IconName::Search, 14., theme::faint())), cx))
-            // Buscando em todas as raízes, o caminho navegado não diz de onde vêm as linhas.
-            .children(self.root.as_ref().filter(|_| !self.global_search(cx)).map(|root| div().flex().flex_wrap().gap_1()
-                .children(crumbs(root, &self.dir).into_iter().map(|(text, path)|
-                    Button::new(SharedString::from(format!("new-chat-crumb-{path}"))).ghost().small().label(text)
-                        .on_click(cx.listener(move |this, _, window, cx| this.drill(path.clone(), window, cx)))))))
-            // A lista ocupa a altura livre do menu e encolhe até 6rem; janela menor exige seletor em página própria.
-            .child(div().flex_basis(rems(22.)).flex_shrink_1().min_h(rems(6.)).relative().flex().flex_col().child(self.render_rows(cx)))
-            .child(div().pt(px(10.)).border_t_1().border_color(theme::border()).flex().items_center().gap_2()
-                .child(Button::new("new-chat-computer-folder").ghost().small().icon(IconName::FolderOpen).label(tr("create_computer_folder"))
-                    .loading(self.choosing).on_click(cx.listener(|this, _, window, cx| this.choose_folder(window, cx))))
-                .child(div().flex_1())
-                // O botão diz qual pasta vai usar: a navegada, que nem sempre é a do título.
-                .child(Button::new("new-chat-use-folder").primary().small().disabled(self.dir.is_empty() || self.creating)
-                    .label(Some(basename(&self.dir)).filter(|n| !n.is_empty())
-                        .map_or_else(|| tr("create_use_folder"), |name| tr("create_use_named").replace("{nome}", name)))
-                    .on_click(cx.listener(|this, _, window, cx| this.pick(this.dir.clone(), window, cx)))))
-            .when_some(self.choose_error.clone(), |el, error| el.child(alert("new-chat-choose-error", error)))
-    }
 }
 
 impl NewSession {
@@ -3857,20 +3253,115 @@ impl NewSession {
     }
 }
 
+impl NewSession {
+    /// Worktree que já existe: a sessão nasce dentro dela, sem pedir worktree nova.
+    fn session_cwd(&self, picked: String) -> String { self.existing.clone().filter(|_| !self.new_branch).unwrap_or(picked) }
+
+    /// A branch que a abertura pede: na worktree nova, o nome digitado ou o da sessão; senão, a escolhida.
+    fn requested_branch(&self, name: &str, cx: &App) -> String {
+        let typed = self.new_branch_name.read(cx).value().trim().to_owned();
+        if !self.new_branch { self.branch.clone() } else if typed.is_empty() { branch_from_name(name) } else { typed }
+    }
+
+    /// O nome digitado no aceite de par: a branch automática da worktree nova sai dele.
+    pub(in crate::app) fn set_pair_name(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.pair_name != name { self.pair_name = name; cx.notify(); }
+    }
+
+    /// O pedido de abertura que vai no `new_session` do aceite: o mesmo da nova conversa, sem `cwd` quando não há pasta.
+    pub(in crate::app) fn pair_body(&self, name: &str, cx: &App) -> Value {
+        let cwd = self.picked.clone().filter(|p| p != NO_PROJECT_CWD).map(|picked| self.session_cwd(picked));
+        let wanted = if cwd.is_some() { self.requested_branch(name, cx) } else { String::new() };
+        let mut body = self.open_body(name, cwd.as_deref().unwrap_or_default(), &wanted, cx);
+        if cwd.is_none() && let Some(obj) = body.as_object_mut() { obj.remove("cwd"); }
+        // Como na criação: o agente escolhido vira o padrão da próxima conversa.
+        if self.provider_touched || self.providers.ok().is_some() { body["remember_provider"] = json!(true); }
+        body
+    }
+
+    /// Abre um menu das escolhas do aceite de fora (a prévia de debug do diálogo).
+    #[cfg(debug_assertions)]
+    pub(in crate::app) fn show_pair_menu(&mut self, menu: Menu, cx: &mut Context<Self>) { self.menu.set(Some(menu)); cx.notify(); }
+
+    /// O aceite em voo trava as escolhas, como a criação.
+    pub(in crate::app) fn set_pair_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.creating = busy;
+        if busy { self.menu.set(None); }
+        cx.notify();
+    }
+
+    fn clear_folder(&mut self, cx: &mut Context<Self>) {
+        if self.creating { return; }
+        (self.picked, self.existing, self.branch, self.new_branch) = (None, None, String::new(), false);
+        self.menu.set(None);
+        self.reset_git();
+        self.picker.update(cx, |picker, cx| picker.clear_pick(cx));
+        cx.notify();
+    }
+
+    /// As escolhas da nova sessão dentro do diálogo do aceite: a pasta (recentes e o seletor da nova conversa, aberto logo
+    /// abaixo do campo) e as mesmas pílulas de agente, conta e modo. Num diálogo modal os menus não flutuam: abrem embaixo.
+    pub(in crate::app) fn render_pair_choices(&mut self, cx: &mut Context<Self>) -> Div {
+        let open = self.menu.get();
+        let room = px(340.);
+        let section = |text: String| div().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(text);
+        let boxed = |menu: AnyElement| div().id("pair-new-menu").max_h(room + px(24.)).overflow_y_scroll().rounded(px(12.))
+            .border_1().border_color(theme::border()).bg(theme::elevated()).child(menu);
+        let folder = self.picked.as_deref().filter(|p| *p != NO_PROJECT_CWD).map(basename).filter(|n| !n.is_empty()).map(str::to_owned);
+        let folder_open = open == Some(Menu::Folder);
+        let ready = self.picker.read(cx).roots_ready();
+        let field = div().w_full().flex().items_center().gap(px(4.))
+            .child(Button::new("pair-new-folder").outline().small().flex_1().justify_start().selected(folder_open).disabled(!ready || self.creating)
+                .accessibility_label(format!("{}: {}", tr_shared("company_inbox_new_folder", &[]),
+                    folder.clone().unwrap_or_else(|| tr_shared("company_inbox_new_no_folder", &[]))))
+                .child(div().w_full().flex().items_center().gap(px(8.))
+                    .child(chrome::small_icon(if folder.is_some() { IconName::FolderOpen } else { IconName::Folder }, 14., theme::accent()))
+                    .child(div().flex_1().min_w_0().truncate().text_left().font_weight(FontWeight::SEMIBOLD)
+                        .child(folder.clone().unwrap_or_else(|| tr_shared("company_inbox_new_no_folder", &[]))))
+                    .child(chrome::small_icon(if folder_open { IconName::ChevronUp } else { IconName::ChevronDown }, 12., theme::faint())))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_menu(Menu::Folder, window, cx))))
+            .when(folder.is_some(), |el| el.child(Button::new("pair-new-folder-clear").ghost().small().icon(IconName::Close)
+                .disabled(self.creating).accessibility_label(tr_shared("company_inbox_new_clear_folder", &[]))
+                .on_click(cx.listener(|this, _, _, cx| this.clear_folder(cx)))));
+        let recents = self.picker.update(cx, |picker, cx| picker.render_recents(4, false, None, cx));
+        // Sem raízes o campo fica desligado: o motivo aparece embaixo dele, discreto, porque a pasta é opcional.
+        let roots_reason = {
+            let picker = self.picker.read(cx);
+            picker.roots_failure().map(|e| format!("{} {e}", tr("create_roots_failed")))
+                .or_else(|| picker.roots_empty().then(|| tr("new_chat_no_roots")))
+        };
+        let other_menu = open.filter(|m| *m != Menu::Folder).map(|menu| boxed(self.render_menu(menu, room, cx)));
+        let folder_menu = folder_open.then(|| boxed(self.render_menu(Menu::Folder, room, cx)));
+        div().flex().flex_col().gap(px(8.))
+            .child(section(tr_shared("company_inbox_new_folder", &[])))
+            .children(recents)
+            .child(field)
+            .children(roots_reason.map(|text| div().id("pair-new-roots").role(Role::Status).text_sm().text_color(theme::muted()).whitespace_normal().child(text)))
+            .children(folder_menu)
+            .child(section(tr_shared("company_inbox_new_how", &[])))
+            .child(div().flex().flex_wrap().items_center().gap(px(4.))
+                .child(self.render_model_pill(cx))
+                .child(self.render_bottom_pills(false, cx)))
+            .children(other_menu)
+            .children(self.note(cx).filter(|_| !self.creating).map(|(text, warning)| div().id("pair-new-note")
+                .role(if warning { Role::Alert } else { Role::Status }).text_sm().whitespace_normal()
+                .text_color(if warning { theme::warning() } else { theme::muted() }).child(text)))
+    }
+}
+
 impl Render for NewSession {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.is_transfer() { return self.render_transfer(window, cx); }
         // A tela sem sessão é desenhada pelo `Hangar` (`render_new_chat`), em volta do compositor dele.
         if self.compact { return div(); }
-        // Topo, margem de baixo do kit e o preenchimento do diálogo: o resto da janela, até a altura do web.
-        let height = (window.viewport_size().height - px(DIALOG_TOP + 16. + 40.)).min(px(760.)).max(px(320.));
+        let height = body_height(window.viewport_size().height);
         if matches!(self.purpose,SessionDialogPurpose::Tickets) {
-            return div().h(height).w_full().flex().flex_col().gap(px(12.))
+            return self.dialog_drag(div().h(height).w_full().flex().flex_col().gap(px(12.))
                 .child(self.render_left(cx).w_full().flex_1().min_h_0())
                 .child(div().text_sm().text_color(theme::muted()).whitespace_normal()
                     .child(self.picked.clone().unwrap_or_else(||tr("mission_repository_hint"))))
                 .child(Button::new("tickets-repository-save").primary().label(tr("mission_repository_save")).disabled(self.picked.is_none() || self.creating)
-                    .on_click(cx.listener(|this,_,_,cx|this.choose_ticket_repository(cx))));
+                    .on_click(cx.listener(|this,_,_,cx|this.choose_ticket_repository(cx)))), cx);
         }
         let right = match self.picked.clone() {
             _ if self.customizations.is_open() => self.render_customizations(cx),
@@ -3882,8 +3373,45 @@ impl Render for NewSession {
                 .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("create_empty_title")))
                 .child(div().max_w(px(320.)).text_center().text_sm().text_color(theme::muted()).whitespace_normal().child(tr(if self.scheduled {"mission_folder_hint"} else {"create_empty_sub"}))),
         };
-        div().h(height).w_full().flex().child(self.render_left(cx)).child(right)
+        self.dialog_drag(div().h(height).w_full().flex().child(self.render_left(cx)).child(right), cx)
     }
+}
+
+impl NewSession {
+    /// O título arrasta o diálogo. O deslocamento guardado é só o que cabe na janela: excesso faria o arrasto seguinte
+    /// começar parado na borda, desfazendo a sobra.
+    fn dialog_drag(&self, body: Div, cx: &mut Context<Self>) -> Div {
+        body.on_drag_move(cx.listener(|this, event: &DragMoveEvent<DialogDrag>, window, cx| {
+            use gpui_kit::component::ActiveTheme;
+            let Some((start, base)) = this.drag_start else { return };
+            let view = window.viewport_size();
+            let tickets = matches!(this.purpose, SessionDialogPurpose::Tickets);
+            // O preenchimento de 20 e a borda do `popup::dialog` e, nos seletores de agendado e Tickets, a linha do título.
+            let chrome = px(if this.scheduled { 42. + 44. } else { 42. });
+            // O kit mantém o diálogo a essa distância das bordas: o que passar dela não move nada.
+            let margin = cx.theme().spacing_tokens().lg;
+            let room = point(((view.width - dialog_width(view.width, tickets)) / 2. - margin).max(px(0.)),
+                ((view.height - body_height(view.height) - chrome) / 2. - margin).max(px(0.)));
+            let moved = base + (event.event.position - start);
+            this.offset = point(moved.x.max(-room.x).min(room.x), moved.y.max(-room.y).min(room.y));
+            // A posição é do diálogo, desenhado pela raiz da janela: só ela redesenhando o move.
+            window.refresh();
+        }))
+    }
+}
+
+/// A largura do diálogo da Nova sessão e dos seletores de pasta que o reaproveitam.
+fn dialog_width(view: Pixels, tickets: bool) -> Pixels { (view * 0.94).min(px(if tickets { 760. } else { 1320. })) }
+
+/// A altura do corpo: o resto da janela abaixo do topo, até a altura do web.
+fn body_height(view: Pixels) -> Pixels { (view - px(DIALOG_TOP + 16. + 40.)).min(px(760.)).max(px(320.)) }
+
+/// O arrasto do diálogo pelo título; não desenha nada sob o ponteiro, quem anda é o próprio diálogo.
+#[derive(Clone)]
+struct DialogDrag;
+
+impl Render for DialogDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement { Empty }
 }
 
 impl Hangar {
@@ -3899,8 +3427,7 @@ impl Hangar {
     }
 
     fn open_launch_picker(&mut self, api: Api, previous: Option<Value>, tickets: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-            servers: Vec::new(), servers_rev: self.servers_rev };
+        let link = self.new_session_link(api, Vec::new());
         let dialog = cx.new(|cx| {
             let mut view = NewSession::new(link, None, window, cx);
             view.scheduled = true;
@@ -3930,12 +3457,12 @@ impl Hangar {
         });
         self.new_session = Some(dialog.clone());
         let weak = cx.entity().downgrade();
-        let width = (window.viewport_size().width * 0.94).min(px(if tickets {760.} else {1320.}));
+        let width = dialog_width(window.viewport_size().width, tickets);
         window.open_dialog(cx, move |d, _, cx| {
             let weak = weak.clone();
             let busy = dialog.read(cx).creating;
             let closed_view=dialog.clone();
-            popup::dialog(d).w(width).margin_top(px(DIALOG_TOP)).title(if tickets {tr("mission_folder_options")} else {tr_shared("scheduled_advanced", &[])}).keyboard(!busy).close_button(!busy)
+            popup::dialog(d).w(width).centered().offset(dialog.read(cx).offset).title(if tickets {tr("mission_folder_options")} else {tr_shared("scheduled_advanced", &[])}).keyboard(!busy).close_button(!busy)
                 .child(dialog.clone()).overlay_closable(false).on_ok(enter_to_focused)
                 .on_close(move |_, _, cx| { let submitted=closed_view.read(cx).creating; let _ = weak.update(cx, |this, cx| { this.new_session = None;
                     if tickets && !submitted {this.cancel_ticket_action();}
@@ -3952,8 +3479,7 @@ impl Hangar {
             return;
         };
         self.focus_origin(&target, window, cx);
-        let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-            servers: Vec::new(), servers_rev: self.servers_rev };
+        let link = self.new_session_link(api, Vec::new());
         let dialog = cx.new(|cx| NewSession::for_transfer(link, target.clone(), source_life, source_jsonl, account, window, cx));
         self.new_session = Some(dialog.clone());
         let weak = cx.entity().downgrade();
@@ -4016,7 +3542,7 @@ impl Hangar {
                     // O mesmo nome recriado durante o pedido não recebe a resposta da vida anterior.
                     let current = self.sessions_of(&request.target.server).iter().find(|s| s.name == request.target.name);
                     if current.is_some_and(|s| !(s.lifecycle_id.as_deref() == Some(request.source_life.as_str())
-                        && s.jsonl.as_deref() == Some(request.source_jsonl.as_str())) && s.transfer_id != session.transfer_id) {
+                        && s.jsonl.as_deref().unwrap_or("") == request.source_jsonl.as_str()) && s.transfer_id != session.transfer_id) {
                         return Err(Failure::local("session_transfer_source_changed"));
                     }
                     Ok(session)
@@ -4095,10 +3621,8 @@ impl Hangar {
         let view = self.ensure_new_chat(api, window, cx);
         let tags = &self.tags;
         // A pasta e as escolhas discretas são desenhadas pelo próprio compositor, na faixa de baixo da caixa.
-        let note = view.update(cx, |view, _| {
-            if view.tags != *tags { view.tags = tags.clone(); }
-            view.note()
-        });
+        view.update(cx, |view, _| if view.tags != *tags { view.tags = tags.clone(); });
+        let note = view.read(cx).note(cx);
         let note = self.action_feedback.get(&new_chat_key()).cloned().or(note);
         let composer = self.render_composer(false, false, false, 0, false, false, window, cx);
         div().w_full().flex().flex_col().gap(px(4.))
@@ -4121,18 +3645,12 @@ impl Hangar {
         let hint = gpui_kit::component::kbd::Kbd::global_binding_for_action(&super::NewChatNoProject, window)
             .map(|key| key.appearance(false).into_any_element());
         let tags = &self.tags;
-        // As recentes saem da lista que a janela já recebe da máquina da tela, sem leitura própria.
-        let machine = super::servers::norm(&view.read(cx).link.api.identity());
-        let sessions = if machine == self.active_key() { Some(self.sessions.as_slice()) }
-            else { self.remote.get(&machine).map(|list| list.sessions.as_slice()) };
-        // Convidado não vê as pastas de quem o convidou, como no celular.
-        let guest = self.server_entry(&machine).is_some_and(|s| s.invite);
-        let recent = sessions.filter(|_| !guest).map(recents::recent_cwds).unwrap_or_default();
+        let recent = self.machine_recents(&super::servers::norm(&view.read(cx).link.api.identity()));
         // O compositor e as pílulas têm a vez: as recentes entram só se o conteúdo sem elas, somado à linha delas, cabe na
         // área. A conta parte do conteúdo sem a linha, que não muda com a decisão: ela não fica indo e voltando.
         let room = view.read(cx).room.clone();
         let [area, content, row, width, row_width] = room.get();
-        let drawn = view.read(cx).recents_drawn();
+        let drawn = view.read(cx).recents_drawn(cx);
         // A linha medida noutra largura (antes de a janela mudar) não vale: estima-se uma linha só, e a medida corrige.
         // Conta também o vão que a coluna do título põe antes da linha (o `gap` de `render_top_pills`), que só existe com ela.
         let gap = if view.read(cx).no_project() { 8. } else { 6. };
@@ -4142,9 +3660,9 @@ impl Hangar {
         let fit = area <= 0. || without + needed <= area;
         let (top, bottom, account_note, note) = view.update(cx, |view, cx| {
             if view.tags != *tags { view.tags = tags.clone(); }
-            if view.recent != recent { view.recent = recent; }
+            view.picker.update(cx, |picker, _| if picker.recent != recent { picker.recent = recent; });
             view.recents_fit = fit;
-            (view.render_top_pills(hint, cx), view.render_bottom_pills(false, cx), view.render_account_note(cx), view.note())
+            (view.render_top_pills(hint, cx), view.render_bottom_pills(false, cx), view.render_account_note(cx), view.note(cx))
         });
         // Anexo recusado (grande demais, ilegível) avisa aqui, onde a tela sem sessão mostra os avisos dela.
         let note = self.action_feedback.get(&new_chat_key()).cloned().or(note);
@@ -4184,13 +3702,13 @@ impl Hangar {
     /// mesma, pelas contas e cotas que ela já lê.
     pub(super) fn ensure_new_chat(&mut self, api: Api, window: &mut Window, cx: &mut Context<Self>) -> Entity<NewSession> {
         if self.new_chat.as_ref().is_none_or(|view| { let link = &view.read(cx).link; link.connection != self.connection || link.servers_rev != self.servers_rev }) {
-            let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-                servers: self.server_choices(), servers_rev: self.servers_rev };
+            let link = self.new_session_link(api, self.server_choices());
             self.new_chat_folders.set(None);
             let host = cx.entity().downgrade();
             self.new_chat = Some(cx.new(|cx| {
                 let mut view = NewSession::new(link, None, window, cx);
                 view.compact = true;
+                view.picker.update(cx, |picker, _| picker.set_compact(true));
                 view.prewarm.host = Some(host);
                 view.menu = self.new_chat_folders.clone();
                 cx.defer_in(window, |view, window, cx| view.load(window, cx));
@@ -4202,6 +3720,41 @@ impl Hangar {
             }).detach();
         }
         self.new_chat.clone().unwrap()
+    }
+
+    fn new_session_link(&self, api: Api, servers: Vec<ServerChoice>) -> Link {
+        Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection, servers, servers_rev: self.servers_rev }
+    }
+
+    /// As pastas recentes da máquina, da lista que a janela já recebe, sem leitura própria. Convidado não vê as pastas de quem
+    /// o convidou, como no celular.
+    fn machine_recents(&self, machine: &str) -> Vec<recents::RecentCwd> {
+        if self.server_entry(machine).is_some_and(|s| s.invite) { return Vec::new(); }
+        let sessions = if machine == self.active_key() { Some(self.sessions.as_slice()) }
+            else { self.remote.get(machine).map(|list| list.sessions.as_slice()) };
+        sessions.map(recents::recent_cwds).unwrap_or_default()
+    }
+
+    /// As telas de nova sessão vivas: a sem sessão, o diálogo e a do aceite de par. As respostas das leituras voltam a elas.
+    pub(super) fn new_session_views(&self) -> Vec<Entity<NewSession>> {
+        let pair = self.pair_new_chat.as_ref().and_then(WeakEntity::upgrade);
+        [self.new_chat.clone(), self.new_session.clone(), pair].into_iter().flatten().collect()
+    }
+
+    /// As escolhas da sessão nova que o aceite de par abre na máquina `api`, com as recentes e as etiquetas dela.
+    pub(super) fn pair_new_session(&mut self, api: Api, window: &mut Window, cx: &mut Context<Self>) -> Entity<NewSession> {
+        let recent = self.machine_recents(&super::servers::norm(&api.identity()));
+        let tags = self.tags.clone();
+        let link = self.new_session_link(api, self.server_choices());
+        let view = cx.new(|cx| {
+            let mut view = NewSession::for_pair_accept(link, window, cx);
+            view.tags = tags;
+            view.picker.update(cx, |picker, _| picker.recent = recent);
+            cx.defer_in(window, |view, window, cx| view.load(window, cx));
+            view
+        });
+        self.pair_new_chat = Some(view.downgrade());
+        view
     }
 
     /// O diálogo de nova sessão já no Claude com o motor `engine`, como o `open_launch_picker` preenche: os campos entram
@@ -4226,44 +3779,46 @@ impl Hangar {
             if let Some(baton) = &baton { window.push_notification(Notification::error(self.machine_error(&baton.server)), cx); }
             return;
         };
-        let link = Link { api, runtime: self.runtime.clone(), tx: self.tx.clone(), connection: self.connection,
-            servers: self.server_choices(), servers_rev: self.servers_rev };
+        let link = self.new_session_link(api, self.server_choices());
         let dialog = cx.new(|cx| NewSession::new(link, baton, window, cx));
-        let query = dialog.read(cx).query.clone();
+        let picker = dialog.read(cx).picker.clone();
         let host = cx.entity().downgrade();
         dialog.update(cx, |d, cx| { d.prewarm.host = Some(host); d.load(window, cx) });
         self.new_session = Some(dialog.clone());
         let weak = cx.entity().downgrade();
-        let width = (window.viewport_size().width * 0.94).min(px(1320.));
+        let width = dialog_width(window.viewport_size().width, false);
         window.open_dialog(cx, move |d, _, cx| {
             // Criando, o diálogo não fecha: ele é o único lugar onde o resultado aparece, como o Adicionar de Máquinas.
             let busy = dialog.read(cx).creating || dialog.read(cx).headless_saving;
             let (weak, me) = (weak.clone(), dialog.entity_id());
             let (cancel, closing) = (dialog.clone(), dialog.downgrade());
-            popup::dialog(d).w(width).margin_top(px(DIALOG_TOP)).child(dialog.clone()).keyboard(!busy).overlay_closable(!busy).close_button(!busy)
+            popup::dialog(d).w(width).centered().offset(dialog.read(cx).offset).child(dialog.clone()).keyboard(!busy).overlay_closable(!busy).close_button(!busy)
                 .on_ok(enter_to_focused)
                 .on_cancel(move |_, window, cx| !cancel.update(cx, |dialog, cx| dialog.cancel_customizations(window, cx)))
                 .on_close(move |_, _, cx| {
                     let _ = closing.update(cx, |dialog, _| { dialog.prewarm.closed = true; drop(dialog.prewarm.release()); });
                     let _ = weak.update(cx, |this, _| {
-                        if this.new_session.as_ref().is_some_and(|d| d.entity_id() == me) { this.new_session = None; }
+                        if this.new_session.as_ref().is_some_and(|d| d.entity_id() == me) {
+                            this.popup_tip_closed();
+                            this.new_session = None;
+                        }
                     });
                 })
         });
-        query.update(cx, |input, cx| input.focus(window, cx));
+        picker.update(cx, |picker, cx| picker.focus_search(window, cx));
     }
 
     /// O login do Antigravity pode ter mudado (Contas, o `agy` fora do Hangar, a janela de volta ao foco): a tela de
     /// criação que leu "sem login" relê a conta.
     /// `after_login`: relê mesmo com uma leitura em voo, que pode ter saído antes do login.
     pub(super) fn recheck_new_chat_agy(&mut self, after_login: bool, cx: &mut Context<Self>) {
-        for view in [self.new_chat.clone(), self.new_session.clone()].into_iter().flatten() {
+        for view in self.new_session_views() {
             view.update(cx, |view, cx| { if after_login { view.reload_agy_after_login(cx); } else { view.recheck_agy(cx); } });
         }
     }
 
     pub(super) fn receive_create(&mut self, dialog: EntityId, reply: CreateReply, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entity) = self.new_session.iter().chain(self.new_chat.iter()).find(|d| d.entity_id() == dialog).cloned() else { return };
+        let Some(entity) = self.new_session_views().into_iter().find(|d| d.entity_id() == dialog) else { return };
         let compact = entity.read(cx).compact;
         let first = match &reply {
             CreateReply::CreatedWithInput(_, selection, text, message, result, _) => Some((*selection, text.clone(), message.clone(), result.clone())),
@@ -4370,7 +3925,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, HashSet, Root, basename, crumbs, json, rel_path, sanitize, scan_of, successor, tr, unique_name};
+    use super::{Failure, HashSet, basename, json, sanitize, successor, tr, unique_name};
 
     #[test]
     fn detached_head_base_is_first_local_branch() {
@@ -4415,47 +3970,6 @@ mod tests {
         assert_eq!(super::choose_codex_account(&accounts, None), Some(0));
         assert_eq!(super::choose_codex_account(&accounts[1..], None), Some(0));
         assert_eq!(super::choose_codex_account(&[], Some("account-b")), None);
-    }
-
-    #[test]
-    fn enter_starts_the_session_once_the_form_is_shown() {
-        use super::{EnterAction::*, enter_action};
-        // Sem pasta, o Enter da busca escolhe; o do Nome não faz nada.
-        assert_eq!(enter_action(false, false, Some(false)), Pick);
-        assert_eq!(enter_action(false, false, None), Nothing);
-        // Pasta escolhida e busca igual: começa, na busca e no Nome.
-        assert_eq!(enter_action(false, true, Some(false)), Submit);
-        assert_eq!(enter_action(false, true, None), Submit);
-        // Outra busca digitada depois da escolha: escolhe a pasta nova.
-        assert_eq!(enter_action(false, true, Some(true)), Pick);
-        // Tela sem sessão e transferência: o Enter só escolhe a pasta.
-        assert_eq!(enter_action(true, true, Some(false)), Pick);
-        assert_eq!(enter_action(true, true, None), Nothing);
-    }
-
-    #[test]
-    fn enter_picks_the_highlighted_folder_before_starting() {
-        use super::search_moved;
-        // Escolhida A pela busca "a": Enter de novo, com o realce em A, começa.
-        assert!(!search_moved("a", "a", "/r", "/r", Some("/r/a"), Some("/r/a")));
-        // Sem realce (pasta do computador, caminho digitado): começa.
-        assert!(!search_moved("", "", "/r", "/r", None, Some("/x")));
-        // ↓ ou o ponteiro realçam B: o Enter escolhe B em vez de criar em A.
-        assert!(search_moved("a", "a", "/r", "/r", Some("/r/b"), Some("/r/a")));
-        // Entrou numa subpasta com a busca vazia: a lista é outra, e o Enter escolhe.
-        assert!(search_moved("", "", "/r/a", "/r", Some("/r/a"), Some("/r/a")));
-        // Outra busca digitada: escolhe.
-        assert!(search_moved("b", "a", "/r", "/r", Some("/r/a"), Some("/r/a")));
-    }
-
-    #[test]
-    fn root_shortcut_wraps_in_both_directions() {
-        assert_eq!(super::next_root(0, 0, false), None);
-        assert_eq!(super::next_root(0, 1, true), Some(0));
-        assert_eq!(super::next_root(0, 3, false), Some(1));
-        assert_eq!(super::next_root(2, 3, false), Some(0));
-        assert_eq!(super::next_root(0, 3, true), Some(2));
-        assert_eq!(super::next_root(2, 3, true), Some(1));
     }
 
     #[test]
@@ -4659,26 +4173,12 @@ mod tests {
     }
 
     #[test]
-    fn folder_paths_read_from_the_root() {
-        let root = Root { name: "pessoal".into(), path: "/home/x/pessoal".into() };
-        assert_eq!(rel_path(&root.path, "/home/x/pessoal/hangar"), "pessoal/hangar");
-        assert_eq!(crumbs(&root, "/home/x/pessoal/hangar/app").into_iter().map(|(l, _)| l).collect::<Vec<_>>(), ["pessoal", "hangar", "app"]);
+    fn session_name_comes_from_the_last_folder() {
         assert_eq!(basename("/home/x/pessoal/hangar/"), "hangar");
         // Pasta de servidor Windows: o nome da sessão é a última pasta, não "C--Users-Jefferson-Batista".
         assert_eq!(unique_name(basename(r"C:\Users\Jefferson Batista"), &HashSet::new()), "Jefferson-Batista");
     }
 
-    #[test]
-    fn scan_refusals_become_the_reason_and_not_a_list() {
-        let refused = |status| Err(Failure { status: Some(status), detail: "x".into(), retry_after: None, uncertain: false, code: None });
-        for (status, key) in [(400, "create_scan_invalid"), (403, "create_scan_root"), (404, "create_scan_missing"), (500, "create_scan_failed")] {
-            let scan = scan_of(refused(status)).ok().unwrap();
-            assert!(scan.entries.is_empty());
-            assert_eq!(scan.error, Some(tr(key)));
-        }
-        let ok = scan_of(Ok(json!({"entries": [{"name": "a", "path": "/r/a", "is_git": true, "mtime": 1.0}], "error": null}))).ok().unwrap();
-        assert_eq!((ok.entries.len(), ok.error), (1, None));
-    }
 }
 
 #[cfg(test)]

@@ -210,7 +210,8 @@ pub fn each_event(provider: Provider, jsonl: &Path, mut visit: impl FnMut(ChatEv
     let mut pi = super::PiStream::default();
     let mut agy = super::AgyStream::for_transcript(Some(jsonl));
     let mut repl = super::code_mode::ReplLinks::default();
-    for raw in BufReader::new(file).split(b'\n') {
+    let cap = file.metadata().ok().map_or(64 * 1024, |m| m.len().clamp(8 * 1024, 256 * 1024) as usize);
+    for raw in BufReader::with_capacity(cap, file).split(b'\n') {
         let raw = raw?;
         let line = String::from_utf8_lossy(&raw);
         let Some(value) = pyjson::loads_lossless(line.trim_end_matches('\r')) else { continue };
@@ -475,7 +476,8 @@ pub fn agy_seed_start(path: &Path, before: u64) -> u64 {
 fn seed_agy(path: &Path, agy: &mut super::AgyStream, from: u64, to: u64) {
     if from >= to { return; }
     let Ok(file) = File::open(path) else { return };
-    let mut rd = BufReader::new(file);
+    let cap = (to - from).clamp(8 * 1024, 256 * 1024) as usize;
+    let mut rd = BufReader::with_capacity(cap, file);
     if rd.seek(SeekFrom::Start(from)).is_err() { return; }
     let mut at = from;
     let mut raw = Vec::new();
@@ -503,8 +505,8 @@ fn seed_notices(path: &Path, fold: &mut claude::NoticeFold, from: u64, to: u64) 
     };
     if from == 0 {
         fold.file_start();
-    } else if let Err(e) = fold.seed_hooks(path, from) {
-        failed(e);
+    } else {
+        fold.defer_seed_hooks(path, from);
     }
     if from >= to {
         return;
@@ -524,7 +526,7 @@ fn seed_notices(path: &Path, fold: &mut claude::NoticeFold, from: u64, to: u64) 
         }
         if let Some(Value::Object(obj)) = pyjson::loads_lossless(&String::from_utf8_lossy(&raw)) {
             if rewrite.keep(&obj) {
-                fold.feed(&obj, &mut Vec::new());
+                fold.feed_seed(&obj);
             }
         }
     }
@@ -771,7 +773,10 @@ fn assemble_chunks(chunks: Vec<Chunk>, start_ts: f64) -> Parsed {
         let eff_ts = if tail_needs_carry { p.prev_ts } else { tail_ts };
         absorb(&mut p, eff_ts, tail_order, pi.flush(), &mut held_ids);
     }
-    if let Some(fold) = &final_notices {
+    if let Some(fold) = final_notices.as_mut()
+        && p.items.iter().any(|(_, _, _, ev)| ev.id.starts_with("hookfail:"))
+    {
+        fold.ensure_hooks_seeded();
         p.items.iter_mut().for_each(|(_, _, _, ev)| fold.stamp(ev));
     }
     p
@@ -803,7 +808,11 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(chunk),
         Err(e) => return Err(e),
     };
-    let mut rd = BufReader::new(file);
+    let cap = end_at
+        .map(|end| end.saturating_sub(offset))
+        .or_else(|| file.metadata().ok().map(|m| m.len().saturating_sub(offset)))
+        .map_or(64 * 1024, |n| n.clamp(8 * 1024, 256 * 1024) as usize);
+    let mut rd = BufReader::with_capacity(cap, file);
     rd.seek(SeekFrom::Start(offset))?;
     // Reescrita do `--resume`: só o Claude regrava o jsonl.
     let mut rewrite = matches!(req.provider, Provider::Claude | Provider::ClaudeHeadless).then(claude::RewriteFilter::default);
@@ -817,8 +826,18 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
     }
     let mut pi = super::PiStream::default();
     let mut agy = super::AgyStream::for_transcript(Some(&req.jsonl));
-    if req.provider == Provider::Antigravity && offset > 0 {
-        seed_agy(&req.jsonl, &mut agy, agy_seed_start(&req.jsonl, offset), offset);
+    if req.provider == Provider::Antigravity {
+        if offset == 0 {
+            agy.file_start();
+        } else {
+            let from = agy_seed_start(&req.jsonl, offset);
+            if from == 0 {
+                agy.file_start();
+            } else {
+                agy.defer_seed_bg(&req.jsonl, from);
+            }
+            seed_agy(&req.jsonl, &mut agy, from, offset);
+        }
     }
     let mut repl = super::code_mode::ReplLinks::default();
     let mut raw = Vec::new();
@@ -846,9 +865,10 @@ fn parse_range(req: &HistoryRequest, offset: u64, end_at: Option<u64>, notices: 
             fixed.truncate(fixed.len() - 2);
             fixed.push('\n');
         }
-        let silent = rewrite.as_ref().and_then(|_| claude::silent_attachment_timestamp(&line, notices_fold.is_some()));
+        let silent = rewrite.as_ref().and_then(|_| claude::silent_line_timestamp(&line, notices_fold.is_some()));
         let (line_ts, evs) = match silent {
-            Some(att) => (py::iso_timestamp(&att.replace('Z', "+00:00")).unwrap_or(0.0), Vec::new()),
+            Some(Some(att)) => (py::iso_timestamp(&att.replace('Z', "+00:00")).unwrap_or(0.0), Vec::new()),
+            Some(None) => (0.0, Vec::new()),
             None => {
                 let Some(value) = pyjson::loads_lossless(&line) else {
                     if !strip(&line).is_empty() {

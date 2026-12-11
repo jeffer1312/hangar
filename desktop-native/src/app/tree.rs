@@ -2,6 +2,7 @@
 //! busca por nome ou conteúdo no topo, pastas com seta, ícone por tipo, o nome na cor do estado no git e o clique abrindo o arquivo
 //! no visor. Servidor nesta máquina lê o disco e acompanha as mudanças com um vigia; servidor de fora, pelas rotas.
 mod cited;
+pub(crate) mod editors;
 mod ops;
 mod source;
 
@@ -20,7 +21,7 @@ const SETTLE: Duration = Duration::from_millis(300);
 enum Dir { Loading, Ready(Listing), Failed(String) }
 
 #[derive(Clone)]
-enum RowKind { Entry { dir: bool, mark: Option<char> }, Loading, Empty, Failed(String), Truncated }
+enum RowKind { Entry { dir: bool, mark: Option<char>, ignored: bool }, Loading, Empty, Failed(String), Truncated }
 
 #[derive(Clone)]
 struct Row { path: String, name: String, depth: usize, kind: RowKind }
@@ -45,10 +46,13 @@ pub(super) struct Tree {
     selected: Option<String>,
     /// Arquivo que o visor pediu para mostrar na árvore; espera a origem e as pastas de cima serem lidas.
     reveal: Option<String>,
+    /// Caminhos ignorados mantidos visíveis temporariamente porque o visor pediu "Abrir pasta" neles.
+    revealed_ignored: HashSet<String>,
     rows: Vec<Row>,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
     search: Entity<InputState>,
+    search_focused: bool,
     query: String,
     search_mode: SearchMode,
     search_generation: u64,
@@ -70,6 +74,9 @@ pub(super) struct Tree {
     cited_kind: cited::CitedKind,
     /// O campo do diálogo de nome (renomear, novo arquivo ou pasta) enquanto ele está aberto.
     name_dialog: Option<Subscription>,
+    /// Editores externos detectados nesta máquina (VS Code e Zed), sondados uma vez em background.
+    pub(super) editors: editors::DetectedEditors,
+    editors_probed: bool,
 }
 
 impl Tree {
@@ -77,36 +84,24 @@ impl Tree {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(activity::web("arq_buscar")));
         cx.subscribe(&search, |this: &mut Hangar, _, event: &InputEvent, cx| match event {
             InputEvent::Change => this.tree_search_changed(cx),
+            InputEvent::Focus => { this.tree.search_focused = true; this.redraw(Area::Side, cx); }
+            InputEvent::Blur => { this.tree.search_focused = false; this.redraw(Area::Side, cx); }
             _ => {}
         }).detach();
         Self { open: false, owner: None, generation: 0, source: None, custom_root: None, root_error: None, picking: None, dirs: HashMap::new(), expanded: HashSet::new(),
-            selected: None, reveal: None, rows: Vec::new(), scroll: UniformListScrollHandle::new(), focus: cx.focus_handle(), search,
+            selected: None, reveal: None, revealed_ignored: HashSet::new(), rows: Vec::new(), scroll: UniformListScrollHandle::new(), focus: cx.focus_handle(), search, search_focused: false,
             query: String::new(), search_mode: SearchMode::Names, search_generation: 0, results: None, active: 0, search_task: None, reloading: false, reload_again: false,
             watcher: None, watched: HashSet::new(), watch_error: false, _watch_task: None, cited: Default::default(),
-            cited_open: true, cited_more: false, cited_kind: Default::default(), name_dialog: None }
+            cited_open: true, cited_more: false, cited_kind: Default::default(), name_dialog: None, editors: Default::default(), editors_probed: false }
     }
 
     /// Linhas à vista: a raiz e, dentro de cada pasta aberta, o que ela tem, com a linha de estado quando falta conteúdo.
     fn rebuild(&mut self) {
-        fn walk(tree: &Tree, dir: &str, depth: usize, out: &mut Vec<Row>) {
-            let status = |kind: RowKind| Row { path: format!("{dir}\u{0}"), name: String::new(), depth, kind };
-            match tree.dirs.get(dir) {
-                None | Some(Dir::Loading) => out.push(status(RowKind::Loading)),
-                Some(Dir::Failed(reason)) => out.push(status(RowKind::Failed(reason.clone()))),
-                Some(Dir::Ready(listing)) if listing.entries.is_empty() => out.push(status(RowKind::Empty)),
-                Some(Dir::Ready(listing)) => {
-                    for entry in &listing.entries {
-                        out.push(Row { path: entry.path.clone(), name: entry.name.clone(), depth,
-                            kind: RowKind::Entry { dir: entry.dir, mark: entry.mark } });
-                        if entry.dir && tree.expanded.contains(&entry.path) { walk(tree, &entry.path, depth + 1, out); }
-                    }
-                    if listing.truncated { out.push(status(RowKind::Truncated)); }
-                }
-            }
-        }
-        let mut rows = Vec::new();
-        walk(self, "", 0, &mut rows);
-        self.rows = rows;
+        self.rebuild_with(crate::appearance::tree_show_ignored());
+    }
+
+    fn rebuild_with(&mut self, show_ignored: bool) {
+        self.rows = build_rows(&self.dirs, &self.expanded, show_ignored, &self.revealed_ignored);
     }
 
     fn entry(&self, path: &str) -> Option<(bool, bool)> {
@@ -143,6 +138,33 @@ pub(super) fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
 }
 
+/// Achata a árvore de pastas abertas em linhas visíveis, omitindo ignorados pelo Git quando `show_ignored` é falso
+/// (exceto caminhos temporariamente revelados pelo visor via "Abrir pasta").
+fn build_rows(dirs: &HashMap<String, Dir>, expanded: &HashSet<String>, show_ignored: bool, keep: &HashSet<String>) -> Vec<Row> {
+    fn walk(dirs: &HashMap<String, Dir>, expanded: &HashSet<String>, dir: &str, depth: usize, show_ignored: bool, keep: &HashSet<String>, out: &mut Vec<Row>) {
+        let status = |kind: RowKind| Row { path: format!("{dir}\u{0}"), name: String::new(), depth, kind };
+        match dirs.get(dir) {
+            None | Some(Dir::Loading) => out.push(status(RowKind::Loading)),
+            Some(Dir::Failed(reason)) => out.push(status(RowKind::Failed(reason.clone()))),
+            Some(Dir::Ready(listing)) => {
+                let mut visible = 0usize;
+                for entry in &listing.entries {
+                    if !show_ignored && entry.ignored && !keep.contains(&entry.path) { continue; }
+                    visible += 1;
+                    out.push(Row { path: entry.path.clone(), name: entry.name.clone(), depth,
+                        kind: RowKind::Entry { dir: entry.dir, mark: entry.mark, ignored: entry.ignored } });
+                    if entry.dir && expanded.contains(&entry.path) { walk(dirs, expanded, &entry.path, depth + 1, show_ignored, keep, out); }
+                }
+                if visible == 0 { out.push(status(if listing.truncated { RowKind::Truncated } else { RowKind::Empty })); }
+                else if listing.truncated { out.push(status(RowKind::Truncated)); }
+            }
+        }
+    }
+    let mut rows = Vec::new();
+    walk(dirs, expanded, "", 0, show_ignored, keep, &mut rows);
+    rows
+}
+
 /// As pastas acima de um caminho relativo, da raiz para dentro: `a/b/c.md` dá `a` e `a/b`.
 fn parent_dirs(path: &str) -> Vec<String> {
     path.match_indices('/').map(|(ix, _)| path[..ix].to_owned()).filter(|dir| !dir.is_empty()).collect()
@@ -176,12 +198,26 @@ impl Hangar {
         (tree.source, tree.picking, tree.reloading, tree.reload_again, tree.watch_error) = (None, None, false, false, false);
         tree.dirs.clear();
         tree.expanded.clear();
+        tree.revealed_ignored.clear();
         tree.rows.clear();
         tree.selected = None;
     }
 
     /// Chamado no desenho do painel: sessão trocada recomeça a árvore e escolhe de novo de onde ler.
     fn tree_sync(&mut self, cx: &mut Context<Self>) {
+        if self.tree.open && !self.tree.editors_probed {
+            self.tree.editors_probed = true;
+            let probe = self.runtime.spawn(async {
+                tokio::task::spawn_blocking(editors::detect_installed).await.unwrap_or_default()
+            });
+            cx.spawn(async move |this, cx| {
+                let Ok(found) = probe.await else { return };
+                let _ = this.update(cx, |this, cx| {
+                    this.tree.editors = found;
+                    this.redraw(Area::Side, cx);
+                });
+            }).detach();
+        }
         let owner = self.session_owner();
         if !self.tree.open || self.tree.owner == owner { return; }
         self.tree_stop();
@@ -337,8 +373,14 @@ impl Hangar {
         // Pasta que falhou também encerra: a linha de erro fica à vista no lugar do arquivo.
         if std::iter::once("").chain(parents.iter().map(String::as_str)).any(|dir| matches!(self.tree.dirs.get(dir), None | Some(Dir::Loading))) { return; }
         self.tree.reveal = None;
-        self.tree.selected = Some(path);
+        self.tree.selected = Some(path.clone());
         self.tree.rebuild();
+        // Se o arquivo pedido pelo visor ("Abrir pasta") estava oculto por ser ignorado, mantém só ele e os pais à vista.
+        if self.tree.entry(&path).is_none() {
+            self.tree.revealed_ignored.insert(path);
+            self.tree.revealed_ignored.extend(parents);
+            self.tree.rebuild();
+        }
         self.tree_reveal();
         self.redraw(Area::Side, cx);
     }
@@ -369,13 +411,13 @@ impl Hangar {
             },
             "right" => if let Some(path) = selected.filter(|path| self.tree.entry(path) == Some((true, false))) { self.tree_toggle_dir(path, cx); },
             "enter" | "space" => if let Some(path) = selected { self.tree_activate(path, window, cx); },
-            "f2" => if let Some(path) = selected.filter(|_| self.tree_writable()) {
-                let dir = self.tree.entry(&path).is_some_and(|(dir, _)| dir);
+            "f2" => if let Some(path) = selected.filter(|_| self.tree_writable())
+                && let Some((dir, _)) = self.tree.entry(&path) {
                 let target = self.tree_item(&path, dir);
                 if target.session.is_some() { self.tree_rename_dialog(target, window, cx); }
             },
-            "delete" => if let Some(path) = selected.filter(|_| self.tree_writable()) {
-                let dir = self.tree.entry(&path).is_some_and(|(dir, _)| dir);
+            "delete" => if let Some(path) = selected.filter(|_| self.tree_writable())
+                && let Some((dir, _)) = self.tree.entry(&path) {
                 let target = self.tree_item(&path, dir);
                 if target.session.is_some() { self.tree_confirm_trash(target, window, cx); }
             },
@@ -391,6 +433,35 @@ impl Hangar {
         self.tree.dirs.retain(|dir, _| dir.is_empty());
         self.tree.rebuild();
         self.redraw(Area::Side, cx);
+    }
+
+    fn tree_toggle_ignored(&mut self, cx: &mut Context<Self>) {
+        let next = !crate::appearance::tree_show_ignored();
+        crate::appearance::set_tree_show_ignored(next);
+        self.tree.revealed_ignored.clear();
+        self.tree.rebuild();
+        if !next {
+            // Remove seleção e pastas expandidas que ficaram ocultas para evitar ações de teclado ou recargas fantasmas.
+            let visible: HashSet<String> = self.tree.rows.iter()
+                .filter_map(|row| matches!(row.kind, RowKind::Entry { .. }).then(|| row.path.clone()))
+                .collect();
+            if self.tree.selected.as_ref().is_some_and(|path| !visible.contains(path)) {
+                self.tree.selected = None;
+            }
+            self.tree.expanded.retain(|dir| visible.contains(dir));
+        }
+        self.redraw(Area::Side, cx);
+    }
+
+    pub(super) fn tree_open_in_editor(&mut self, editor: editors::ExternalEditor, target: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let job = cx.background_executor().spawn(async move { editor.open(&target) });
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(reason) = job.await {
+                let _ = cx.update(|window, cx| {
+                    window.push_notification(Notification::error(tr("tree_op_failed").replace("{reason}", &reason)), cx);
+                });
+            }
+        }).detach();
     }
 
     fn tree_search_changed(&mut self, cx: &mut Context<Self>) {
@@ -477,7 +548,9 @@ impl Hangar {
     fn tree_set_root(&mut self, root: Option<PathBuf>, cx: &mut Context<Self>) {
         self.tree.root_error = None;
         let owner = self.session_owner();
-        self.tree.custom_root = match root.map(|root| std::fs::canonicalize(&root).map_err(|error| format!("{}: {error}", root.display()))) {
+        self.tree.custom_root = match root.map(|root| std::fs::canonicalize(&root)
+            .map(crate::app::disk::plain_path_buf)
+            .map_err(|error| format!("{}: {error}", root.display()))) {
             Some(Ok(root)) => Some((owner, root)),
             Some(Err(error)) => { self.tree.root_error = Some(error); return self.redraw(Area::Side, cx); }
             None => None,
@@ -497,12 +570,13 @@ impl Hangar {
             RowKind::Empty => status(tr("tree_empty_folder"), theme::faint()).into_any_element(),
             RowKind::Truncated => status(activity::web("arq_pasta_grande"), theme::faint()).into_any_element(),
             RowKind::Failed(reason) => status(reason, theme::danger()).into_any_element(),
-            RowKind::Entry { dir, mark } => {
+            RowKind::Entry { dir, mark, ignored } => {
                 let selected = self.tree.selected.as_deref() == Some(row.path.as_str());
                 let open = dir && self.tree.expanded.contains(&row.path);
                 let path = row.path.clone();
                 let menu = item_menu(cx.entity().downgrade(), self.tree_item(&row.path, dir));
-                let color = mark.map(mark_color).unwrap_or(if selected { theme::text() } else { theme::text().opacity(0.86) });
+                let color = mark.map(mark_color).unwrap_or(if ignored { theme::faint() } else if selected { theme::text() } else { theme::text().opacity(0.86) });
+                let icon = crate::fileicons::tree_icon(&row.name, dir, open);
                 div().id(SharedString::from(format!("tree-{}", row.path))).role(Role::TreeItem).aria_label(row.name.clone())
                     .aria_selected(selected).when(dir, |el| el.aria_expanded(open))
                     .h_full().pl(px(pad)).pr_2().flex().items_center().gap(px(4.)).rounded(px(6.)).cursor_pointer()
@@ -513,7 +587,7 @@ impl Hangar {
                     }))
                     .child(div().size(px(14.)).flex_none().flex().items_center().justify_center()
                         .when(dir, |el| el.child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 11., theme::faint()))))
-                    .child(crate::fileicons::tree_icon(&row.name, dir, open))
+                    .child(if ignored { icon.opacity(0.55) } else { icon })
                     .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(color).child(row.name.clone()))
                     // A letra repete a cor: o estado não depende só dela.
                     .when_some(mark, |el, mark| el.child(div().flex_none().font_family(theme::MONO).text_size(px(10.)).text_color(mark_color(mark))
@@ -553,16 +627,16 @@ impl Hangar {
     pub(super) fn render_tree(&mut self, cx: &mut Context<Self>) -> AnyElement {
         self.tree_sync(cx);
         let mode = self.tree.search_mode;
-        let toggle = |id: &'static str, label: String, child: AnyElement, on: bool, to: SearchMode, cx: &mut Context<Self>| Button::new(id)
-            .ghost().xsmall().selected(on).tooltip(label.clone()).accessibility_label(label).child(child)
-            .on_click(cx.listener(move |this, _, window, cx| this.tree_search_mode(to, window, cx)));
-        let modes = div().flex().items_center().gap(px(2.))
-            .child(toggle("tree-search-names", activity::web("arq_modo_nomes"),
-                div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).child("Aa").into_any_element(), mode == SearchMode::Names, SearchMode::Names, cx))
-            .child(toggle("tree-search-contents", activity::web("arq_modo_conteudo"),
-                chrome::small_icon(IconName::Type, 13., theme::muted()).into_any_element(), mode == SearchMode::Contents, SearchMode::Contents, cx));
+        let focused = self.tree.search_focused;
+        let mode_chip = |id: &'static str, short: String, tooltip: String, on: bool, to: SearchMode, cx: &mut Context<Self>| {
+            tree_search_mode_chip(id, short, tooltip, on)
+                .on_click(cx.listener(move |this, _, window, cx| this.tree_search_mode(to, window, cx)))
+        };
+        let modes = div().flex().items_center().gap(px(2.)).flex_shrink_0()
+            .child(mode_chip("tree-search-names", tr("tree_search_mode_name"), activity::web("arq_modo_nomes"), mode == SearchMode::Names, SearchMode::Names, cx))
+            .child(mode_chip("tree-search-contents", tr("tree_search_mode_text"), activity::web("arq_modo_conteudo"), mode == SearchMode::Contents, SearchMode::Contents, cx));
         let searching = !self.tree.query.is_empty();
-        let search = div().flex().items_center().px_3().pt(px(10.)).pb(px(6.))
+        let search = div().flex().items_center().px(px(10.)).pt(px(8.)).pb(px(4.))
             .child(div().id("tree-search").flex_1().min_w_0()
                 .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.tree_step_result(-1, cx)))
                 .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.tree_step_result(1, cx)))
@@ -573,11 +647,14 @@ impl Hangar {
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" && !this.tree.query.is_empty() { this.tree_open_result(this.tree.active, window, cx); }
                 }))
-                .child(Input::new(&self.tree.search).small().cleanable(true).aria_label(if mode == SearchMode::Contents {
-                    tr("tree_search_contents_placeholder")
-                } else { activity::web("arq_buscar") })
-                    .prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
-                    .suffix(modes)));
+                .child(tree_search_shell(focused)
+                    .child(chrome::small_icon(IconName::Search, 13., if focused { theme::accent() } else { theme::faint() }))
+                    .child(div().flex_1().min_w_0().child(
+                        Input::new(&self.tree.search).appearance(false).small().cleanable(true).aria_label(if mode == SearchMode::Contents {
+                            tr("tree_search_contents_placeholder")
+                        } else { activity::web("arq_buscar") })
+                    ))
+                    .child(modes)));
         let cited = self.render_cited_section(cx);
         let custom = self.tree.custom_root(&self.session_owner()).map(|root| root.display().to_string());
         let root_bar = (custom.is_some() || self.tree.root_error.is_some()).then(|| div().flex().flex_col().gap_1().px_3().pb_2()
@@ -590,6 +667,50 @@ impl Hangar {
         // A pasta como cabeçalho de seção, com as ações dela; o ramo é o do git da sessão.
         let branch = custom.is_none().then(|| self.selected.as_ref().and_then(|s| s.branch.clone())).flatten();
         let writable = self.tree_root_writable();
+        let local_root = self.tree.source.as_ref().and_then(FileSource::root).map(Path::to_path_buf);
+        let loopback = self.session_api().is_some_and(|api| api.is_loopback());
+        let hide_ignored = !crate::appearance::tree_show_ignored();
+        let editors = self.tree.editors.available();
+        let weak = cx.entity().downgrade();
+        let more_button = chrome::icon_button("tree-actions-menu", IconName::Ellipsis, tr("tree_more_actions"), cx)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let weak_toggle = weak.clone();
+                let mut menu = sidebar::menu_style(menu).min_w(px(252.))
+                    .item(PopupMenuItem::element(move |_, _| tree_action_menu_row(
+                        hide_ignored.then(|| chrome::small_icon(IconName::Check, 14., theme::accent()).into_any_element()),
+                        tr("tree_hide_ignored"),
+                    )).on_click(move |_, _, cx| {
+                        let _ = weak_toggle.update(cx, |this, cx| this.tree_toggle_ignored(cx));
+                    }));
+                if let Some(root) = local_root.clone() {
+                    menu = menu.separator();
+                    for editor in &editors {
+                        let (editor, root, kind, label) = (editor.clone(), root.clone(), editor.kind, tr(editor.kind.menu_label_key()));
+                        let weak_open = weak.clone();
+                        menu = menu.item(PopupMenuItem::element(move |_, _| tree_action_menu_row(
+                            Some(editors::editor_icon(kind).into_any_element()),
+                            label.clone(),
+                        )).on_click(move |_, window, cx| {
+                            let _ = weak_open.update(cx, |this, cx| this.tree_open_in_editor(editor.clone(), root.clone(), window, cx));
+                        }));
+                    }
+                    let root_fm = crate::app::disk::plain_path_buf(root.clone());
+                    menu = menu.item(PopupMenuItem::element(move |_, _| tree_action_menu_row(
+                        Some(chrome::small_icon(IconName::Folder, 14., theme::muted()).into_any_element()),
+                        tr("tree_open_file_manager"),
+                    )).on_click(move |_, _, cx| cx.open_with_system(&root_fm)));
+                }
+                if loopback {
+                    let weak_other = weak.clone();
+                    menu = menu.separator().item(PopupMenuItem::element(move |_, _| tree_action_menu_row(
+                        Some(chrome::small_icon(IconName::FolderOpen, 14., theme::muted()).into_any_element()),
+                        tr("tree_other_folder"),
+                    )).on_click(move |_, window, cx| {
+                        let _ = weak_other.update(cx, |this, cx| this.tree_choose_root(window, cx));
+                    }));
+                }
+                menu
+            });
         let project = div().flex().items_center().gap(px(2.)).h(px(30.)).pl(px(14.)).pr_2().mt_1()
             .child(div().min_w(px(48.)).flex_shrink(1.).truncate().text_size(px(11.5)).font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::muted()).child(self.tree_root_label().to_uppercase()))
@@ -607,9 +728,7 @@ impl Hangar {
             .child(chrome::icon_button("tree-reload", IconName::RefreshCw, activity::web("arq_recarregar"), cx)
                 .disabled(self.tree.source.is_none())
                 .on_click(cx.listener(|this, _, _, cx| { this.tree.cited.reset(); this.tree_reload(cx); this.tree_begin_search(cx); })))
-            .when(self.session_api().is_some_and(|api| api.is_loopback()), |el| el
-                .child(chrome::icon_button("tree-other-folder", IconName::FolderOpen, tr("tree_other_folder"), cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.tree_choose_root(window, cx)))));
+            .child(popup::anchor(div().child(more_button), crate::tour::anchors::TREE_ACTIONS));
         let note = |text: String, color: Hsla| div().px_4().py_2().text_xs().text_color(color).child(text).into_any_element();
         let body = if searching {
             match &self.tree.results {
@@ -647,11 +766,80 @@ impl Hangar {
     }
 }
 
+/// Moldura do campo de busca da árvore: fina, com cantos suaves e borda discreta que realça no foco.
+/// Reutilizada na animação da novidade.
+pub(crate) fn tree_search_shell(focused: bool) -> Div {
+    div().flex().items_center().gap(px(6.)).h(px(28.)).pl(px(8.)).pr(px(4.)).rounded(px(7.))
+        .bg(theme::inset()).border_1().border_color(if focused { theme::accent() } else { theme::border() })
+}
+
+/// Chip de alternância do modo de busca (`Nome` / `Texto`), sem fundo branco chapado.
+pub(crate) fn tree_search_mode_chip(id: impl Into<ElementId>, label: String, tooltip: String, active: bool) -> Stateful<Div> {
+    div().id(id).role(Role::Button).aria_label(tooltip.clone()).aria_selected(active)
+        .h(px(20.)).px(px(6.)).rounded(px(4.)).flex().items_center().cursor_pointer()
+        .text_size(px(11.)).font_weight(FontWeight::MEDIUM)
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx))
+        .map(|el| if active {
+            el.bg(theme::accent_dim()).text_color(theme::accent())
+        } else {
+            el.text_color(theme::faint()).hover(|el| el.bg(theme::hover()).text_color(theme::text()))
+        })
+        .child(label)
+}
+
+/// Linha alinhada do menu `⋯` da árvore, com coluna fixa de ícone para check, editores e pastas.
+pub(crate) fn tree_action_menu_row(icon: Option<AnyElement>, label: String) -> Div {
+    div().w_full().flex().items_center().gap(px(8.))
+        .child(div().size(px(15.)).flex_none().flex().items_center().justify_center().children(icon))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
     #[test]
     fn parent_dirs_walk_from_the_root_inward() {
         assert_eq!(super::parent_dirs("docs/decisoes/a.md"), ["docs", "docs/decisoes"]);
         assert!(super::parent_dirs("README.md").is_empty());
+    }
+
+    #[test]
+    fn rebuild_filters_git_ignored_entries_when_hidden_and_keeps_them_when_shown() {
+        let mut dirs = HashMap::new();
+        dirs.insert(String::new(), Dir::Ready(Listing {
+            entries: vec![
+                source::Entry { name: "only_ignored".into(), path: "only_ignored".into(), dir: true, mark: None, ignored: false },
+                source::Entry { name: "target".into(), path: "target".into(), dir: true, mark: None, ignored: true },
+                source::Entry { name: ".ai-memory.toml".into(), path: ".ai-memory.toml".into(), dir: false, mark: None, ignored: true },
+                source::Entry { name: "README.md".into(), path: "README.md".into(), dir: false, mark: Some('M'), ignored: false },
+            ],
+            truncated: false,
+        }));
+        dirs.insert("only_ignored".into(), Dir::Ready(Listing {
+            entries: vec![
+                source::Entry { name: "cache.bin".into(), path: "only_ignored/cache.bin".into(), dir: false, mark: None, ignored: true },
+            ],
+            truncated: false,
+        }));
+        let expanded: HashSet<String> = ["only_ignored".to_owned()].into();
+
+        let empty_keep = HashSet::new();
+        let hidden = super::build_rows(&dirs, &expanded, false, &empty_keep);
+        let hidden_names: Vec<&str> = hidden.iter().filter_map(|r| matches!(r.kind, RowKind::Entry { .. }).then_some(r.name.as_str())).collect();
+        assert_eq!(hidden_names, ["only_ignored", "README.md"]);
+        assert!(hidden.iter().any(|r| r.depth == 1 && matches!(r.kind, RowKind::Empty)), "pasta só com ignorados mostra linha vazia");
+
+        // Caminho revelado pelo visor ("Abrir pasta") fica visível mesmo com ignorados ocultos, sem expor os demais.
+        let keep: HashSet<String> = ["only_ignored/cache.bin".to_owned()].into();
+        let revealed = super::build_rows(&dirs, &expanded, false, &keep);
+        let revealed_names: Vec<&str> = revealed.iter().filter_map(|r| matches!(r.kind, RowKind::Entry { .. }).then_some(r.name.as_str())).collect();
+        assert_eq!(revealed_names, ["only_ignored", "cache.bin", "README.md"]);
+
+        let shown = super::build_rows(&dirs, &expanded, true, &empty_keep);
+        let shown_names: Vec<&str> = shown.iter().filter_map(|r| matches!(r.kind, RowKind::Entry { .. }).then_some(r.name.as_str())).collect();
+        assert_eq!(shown_names, ["only_ignored", "cache.bin", "target", ".ai-memory.toml", "README.md"]);
+        assert!(shown.iter().any(|r| r.name == "target" && matches!(r.kind, RowKind::Entry { ignored: true, .. })));
     }
 }

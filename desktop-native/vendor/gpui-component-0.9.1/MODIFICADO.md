@@ -20,6 +20,13 @@ Origem: crate `gpui-component` 0.9.1 do crates.io (repositório `longbridge/gpui
   pintor continua como primeiro filho do cartão. Sem opt-in, o fundo original permanece. Motivo:
   permitir vidro desfocado no diálogo do app sem alterar o comportamento do kit.
 
+- `src/dialog/dialog.rs`: `Dialog::offset` desloca o diálogo do lugar em que ele ficaria, centrado ou no topo, e a
+  margem da janela continua valendo. Sem chamada, o deslocamento é zero. Motivo: arrastar o diálogo da Nova sessão
+  pelo título.
+
+- `src/theme/mod.rs`: `Theme::input_fill` opcional, o fundo dos campos de texto no modo escuro. `None` mantém a mistura
+  da borda do campo que o kit usa. Motivo: o tema do app escolhe o fundo dos campos sem o bloco cinza do kit.
+
 - `src/popover.rs` e `src/menu/popup_menu.rs`: global opcional `PopupSurface` com um pintor do app. Com ele,
   `dropdown_popup` (Select, Combobox, DatePicker) e o `PopupMenu` tiram o próprio fundo e a sombra, e o pintor roda
   sob o conteúdo, na camada da superfície. Sem o global, o desenho original permanece. Motivo: vidro desfocado e a

@@ -25,15 +25,14 @@ impl Hangar {
         let active = self.active_key();
         let open = self.selected_target();
         let listed = |key: &str, s: &SessionInfo| !self.sidebar.is_hidden(key, &s.name) && sidebar::listed_on(s, &Target::new(key, &s.name), open.as_ref());
-        let mut targets = self.sessions.iter().filter(|s| listed(&active, s))
-            .map(|s| Target::new(&active, &s.name)).collect::<Vec<_>>();
-        if appearance::get().show_remote_tabs {
-            for entry in self.servers.iter().filter(|s| servers::has_section(s)) {
-                let key = servers::norm(&entry.address);
-                if key == active { continue; }
-                targets.extend(self.sessions_of(&key).iter().filter(|s| listed(&key, s))
-                    .map(|s| Target::new(&key, &s.name)));
-            }
+        let keys = if appearance::get().show_remote_tabs {
+            let ordered = self.ordered_servers().into_iter().filter(|s| servers::has_section(s)).map(|s| servers::norm(&s.address)).collect();
+            super::machine_order::tab_machine_keys(&active, ordered, !self.sidebar.machine_order.is_empty())
+        } else { vec![active.clone()] };
+        let mut targets = Vec::new();
+        for key in keys {
+            let sessions = if key == active { &self.sessions[..] } else { self.sessions_of(&key) };
+            targets.extend(sessions.iter().filter(|s| listed(&key, s)).map(|s| Target::new(&key, &s.name)));
         }
         targets
     }
@@ -42,16 +41,16 @@ impl Hangar {
         let active = self.active_key();
         self.servers.iter().filter(|entry| servers::has_section(entry)).map(|entry| servers::norm(&entry.address))
             .filter(|key| key != &active).map(|key| self.sessions_of(&key).iter()
-                .filter(|s| s.state == "awaiting_input" || s.pending_questions > 0).count()).sum()
+                .filter(|s| s.waits_for_user()).count()).sum()
     }
 
     fn tray_sessions<'a>(&'a self, key: &str) -> (Vec<&'a SessionInfo>, Vec<&'a SessionInfo>) {
         tray_columns(self.sessions_of(key), key, self.selected_target().as_ref(), |name| self.sidebar.is_hidden(key, name), self.machine_ranks(key).as_ref())
     }
 
-    /// As máquinas da bandeja: as ligadas; sem nenhuma, a ativa.
+    /// As máquinas da bandeja na ordem escolhida: as ligadas; sem nenhuma, a ativa.
     fn tray_keys(&self) -> Vec<String> {
-        let keys: Vec<String> = self.servers.iter().filter(|s| !s.disabled).map(|s| servers::norm(&s.address)).collect();
+        let keys: Vec<String> = self.ordered_servers().into_iter().filter(|s| !s.disabled).map(|s| servers::norm(&s.address)).collect();
         if keys.is_empty() { vec![self.active_key()] } else { keys }
     }
 
@@ -107,10 +106,10 @@ impl Hangar {
         popup::anchor(button.relative(), "machines-tray-toggle").into_any_element()
     }
 
-    /// As máquinas da bandeja com o estado da lista de cada uma: as ligadas; sem nenhuma, a ativa.
+    /// As máquinas da bandeja com o estado da lista de cada uma, na ordem escolhida: as ligadas; sem nenhuma, a ativa.
     fn tray_machines(&self, cx: &App) -> Vec<Machine> {
         let active = self.active_key();
-        let mut machines: Vec<Machine> = self.servers.iter().filter(|s| !s.disabled).map(|entry| {
+        let mut machines: Vec<Machine> = self.ordered_servers().into_iter().filter(|s| !s.disabled).map(|entry| {
             let key = servers::norm(&entry.address);
             let (loaded, online, error) = if key == active {
                 (self.list_online || self.list_error.is_some(), self.list_online,
@@ -368,6 +367,10 @@ impl Hangar {
                 if !set.remove(&toggle) { set.insert(toggle.clone()); }
                 cx.notify();
             }));
+        // A ordem das máquinas muda daqui também: clique direito ou arrastar o cabeçalho sobre outro.
+        let shown = self.tray_keys();
+        let header = self.machine_header_drag(header, key, &m.label, shown.clone(), cx)
+            .context_menu(super::machine_order::machine_menu(cx.entity().downgrade(), m.key.clone(), shown));
         let empty = rows.is_empty();
         let retrying = m.key.clone();
         let retry = remote.is_some().then(|| Button::new(SharedString::from(format!("machines-tray-retry-{key}"))).outline().xsmall()
@@ -514,7 +517,7 @@ impl Filter {
             // As ocultas são o grupo de baixo de cada máquina: quem as separa é o `tray_view`.
             Filter::All | Filter::Hidden => true,
             Filter::Working => s.display_state() == "working",
-            Filter::Waiting => s.display_state() == "awaiting_input" || s.pending_questions > 0,
+            Filter::Waiting => s.waits_for_user(),
         }
     }
 }

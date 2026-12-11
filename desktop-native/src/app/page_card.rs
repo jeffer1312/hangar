@@ -14,6 +14,9 @@ pub const LIVE_MAX: usize = 4;
 const MIN: u32 = 80;
 const MAX: u32 = 2000;
 const FALLBACK: f32 = 240.;
+/// Fração da coluna visível que limita cartões vivos para não rasterizar pixels fora da tela.
+const VIEWPORT_RATIO: f32 = 0.75;
+const VIEWPORT_MIN: f32 = 360.;
 /// Moldura do site (modo URL) sem altura pedida; o servidor já manda esta, o app repete para resultado antigo.
 const SITE_HEIGHT: u32 = 640;
 /// Clique ou tecla na página que ainda vale como gesto para ela abrir um link.
@@ -116,11 +119,29 @@ fn natural(page: &PageRef, width: f32, reported: Option<f32>) -> f32 {
     })
 }
 
-pub fn frame_height(page: &PageRef, width: f32, reported: Option<f32>) -> f32 {
-    if page.url.is_some() { return page.height.unwrap_or(SITE_HEIGHT).clamp(MIN, MAX) as f32; }
+pub fn viewport_cap(column_height: f32) -> f32 {
+    if !column_height.is_finite() || column_height <= 0. { return SITE_HEIGHT as f32; }
+    let raw = (column_height * VIEWPORT_RATIO).clamp(VIEWPORT_MIN, MAX as f32);
+    // Passos de 16 px evitam redimensionar o cartão a cada variação mínima da janela.
+    (raw / 16.).round() * 16.
+}
+
+/// Cartões estáticos não rolam por dentro e preservam a altura natural até `MAX`.
+fn card_height_cap(live: bool, column_height: f32) -> f32 {
+    if live { viewport_cap(column_height) } else { MAX as f32 }
+}
+
+pub fn frame_height_capped(page: &PageRef, width: f32, reported: Option<f32>, max_height: f32) -> f32 {
+    let cap = max_height.clamp(MIN as f32, MAX as f32);
+    if page.url.is_some() { return (page.height.unwrap_or(SITE_HEIGHT) as f32).clamp(MIN as f32, cap); }
     let natural = natural(page, width, reported);
     let capped = page.height.map_or(natural, |h| natural.min(h as f32));
-    capped.clamp(MIN as f32, MAX as f32)
+    capped.clamp(MIN as f32, cap)
+}
+
+#[cfg(test)]
+pub fn frame_height(page: &PageRef, width: f32, reported: Option<f32>) -> f32 {
+    frame_height_capped(page, width, reported, MAX as f32)
 }
 
 /// Giros da roda a menos disto um do outro são o mesmo gesto: quem começou com ele continua com ele.
@@ -131,9 +152,9 @@ fn wheel_latched(last: Option<std::time::Instant>, now: std::time::Instant) -> b
     last.is_some_and(|at| now.saturating_duration_since(at) < WHEEL_LATCH)
 }
 
-/// A página rola dentro do quadro (o agente limitou a altura ou ela passa do teto): só então a roda é dela.
-fn scrolls_inside(page: &PageRef, width: f32, reported: Option<f32>) -> bool {
-    natural(page, width, reported) > frame_height(page, width, reported) + 0.5
+/// A página rola dentro do quadro (passa do limite do cartão): só então a roda é dela.
+fn scrolls_inside(page: &PageRef, width: f32, reported: Option<f32>, max_height: f32) -> bool {
+    natural(page, width, reported) > frame_height_capped(page, width, reported, max_height) + 0.5
 }
 
 /// Fila das páginas vivas, mais recente no fim: passou do teto, a mais antiga sai. A tela cheia ocupa uma vaga fora da
@@ -266,7 +287,7 @@ impl Paint {
     fn end(&self) {
         let now = self.now.borrow();
         for (id, engine) in self.before.borrow().iter().filter(|(id, _)| !now.iter().any(|(n, _)| n == id)) {
-            if let Some(engine) = engine.as_ref().and_then(Weak::upgrade) { engine.hide(); }
+            if let Some(engine) = engine.as_ref().and_then(Weak::upgrade) { engine.pause(); }
             self.away.borrow_mut().insert(id.clone());
         }
         drop(now);
@@ -346,10 +367,13 @@ impl Running {
         if let Some(d) = &mut self.dialog { d.failed = Some(tr("browser_dialog_failed").replace("{e}", error)); }
     }
 
-    /// Entrega o tema do app à página quando ele mudou desde o último envio; fonte embutida nova vai antes.
-    pub(super) fn push_theme(&mut self) {
-        let key = theme_key();
+    /// Entrega o tema do app e a cor de fundo sólida à página quando mudaram desde o último envio; fonte embutida nova vai antes.
+    pub(super) fn push_theme(&mut self, bg: Option<(u8, u8, u8)>) {
+        let key = theme_key(bg);
         if self.theme_sent == Some(key) { return; }
+        if self.theme_sent.is_none_or(|sent| sent.bg != key.bg) {
+            self.engine.set_background(key.bg);
+        }
         if self.theme_sent.is_none_or(|sent| sent.font != key.font) && let Some(faces) = embedded_faces(key.font) {
             self.engine.evaluate(faces);
         }
@@ -424,22 +448,18 @@ impl Pages {
         }
     }
 
-    /// Sobe o Chromium das páginas sob demanda, enquanto um cartão `html_render` visível busca seu HTML.
-    fn warm_on_demand(&mut self, cx: &App) {
-        #[cfg(target_os = "linux")]
-        {
-            if !self.live || self.warm.is_some() { return; }
-            match Engine::warm_pages(cx) {
-                Ok(warm) => self.warm = Some(warm),
-                Err(error) => eprintln!("[pagina] Chromium não subiu antes da página: {error}"),
-            }
+    /// Sobe o Chromium das páginas sob demanda, na escala nativa da janela, enquanto um cartão `html_render` visível busca seu HTML.
+    #[cfg(target_os = "linux")]
+    fn warm_on_demand(&mut self, scale: f32, cx: &App) {
+        if !self.live || self.warm.is_some() { return; }
+        match Engine::warm_pages(scale, cx) {
+            Ok(warm) => self.warm = Some(warm),
+            Err(error) => eprintln!("[pagina] Chromium não subiu antes da página: {error}"),
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = cx;
     }
 
     /// Solta a alça pré-aquecida quando não há cartão `html_render` carregando: os motores ativos seguram o próprio
-    /// `Rc<Browser>` e, quando o último cai, o processo `chromium-pages` encerra.
+    /// `Rc<Browser>` e, quando o último cai, o grace period o mantém vivo por alguns segundos.
     fn release_warm_if_idle(&mut self) {
         #[cfg(target_os = "linux")]
         {
@@ -451,8 +471,10 @@ impl Pages {
     }
 
     /// Conversa trocada ou recarregada: nada da anterior é reaproveitado (a página pode ter expirado). Os motores caem
-    /// junto com as visões.
+    /// junto com as visões, mas o processo `chromium-pages` fica retido por um grace period curto para evitar cold start.
     pub fn clear(&mut self, cx: &mut App) {
+        #[cfg(target_os = "linux")]
+        Engine::hold_pages_idle(cx);
         release(self.views.values_mut().flat_map(PageView::images).collect(), cx);
         self.views.clear();
         self.budget.clear();
@@ -461,8 +483,10 @@ impl Pages {
         { self.warm = None; }
     }
 
-    /// Pausa o screencast de todas as páginas vivas (ex.: janela escondida na bandeja).
+    /// Pausa o screencast de todas as páginas vivas e libera o processo ocioso (ex.: janela escondida na bandeja).
     pub fn hide_all(&self) {
+        #[cfg(target_os = "linux")]
+        Engine::drop_pages_idle();
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         for view in self.views.values() {
             if let Some(running) = &view.running {
@@ -479,6 +503,10 @@ impl Pages {
 
     /// Conversa refeita: sai quem não tem mais linha.
     pub fn retain_rows(&mut self, keep: impl Fn(&String) -> bool, cx: &mut App) {
+        #[cfg(target_os = "linux")]
+        if self.views.values().any(|v| !keep(&v.row) && v.running.is_some()) {
+            Engine::hold_pages_idle(cx);
+        }
         let mut gone = Vec::new();
         self.views.retain(|_, view| keep(&view.row) || { gone.extend(view.images()); false });
         release(gone, cx);
@@ -498,6 +526,32 @@ fn record_width(cell: &Cell<f32>, bounds: Bounds<Pixels>, window: &mut Window) {
 /// Larguras em que o servidor tira a imagem (`WIDTHS` da rota `shot`).
 pub(super) fn shot_width(width: f32) -> u32 {
     [360, 728, 1000].into_iter().min_by_key(|w| (*w as f32 - width).abs() as u32).unwrap_or(728)
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn hsla_rgb(color: Hsla) -> (u8, u8, u8) {
+    let c = color.to_rgb();
+    let ch = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    (ch(c.r), ch(c.g), ch(c.b))
+}
+
+/// Fundo opaco atrás da página no cartão quando a superfície atrás dela já é sólida: melhora a rasterização de fontes
+/// no Chromium e evita artefato de alfa reto na mistura. `own_theme` continua no branco padrão do navegador.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) fn card_background(own_theme: bool) -> Option<(u8, u8, u8)> {
+    if own_theme { return Some((255, 255, 255)); }
+    let a = crate::appearance::get();
+    if a.busy_background() { return Some(hsla_rgb(theme::page_backdrop())); }
+    if a.background == crate::appearance::Background::Plain && a.effective_reading() != crate::appearance::Reading::Sheet {
+        return Some(hsla_rgb(theme::background()));
+    }
+    None
+}
+
+/// Fundo opaco do palco em tela cheia: combina com `.bg(theme::page_backdrop())` do diálogo.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) fn fullscreen_background(own_theme: bool) -> Option<(u8, u8, u8)> {
+    if own_theme { Some((255, 255, 255)) } else { Some(hsla_rgb(theme::page_backdrop())) }
 }
 
 fn hex(color: Hsla) -> String {
@@ -573,11 +627,11 @@ fn palette() -> [Hsla; 10] {
 /// O que o script do tema lê do app: chave igual, script igual, sem montá-lo a cada quadro.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct ThemeKey { dark: bool, colors: [Hsla; 10], font: &'static str }
+pub(super) struct ThemeKey { dark: bool, colors: [Hsla; 10], font: &'static str, bg: Option<(u8, u8, u8)> }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn theme_key() -> ThemeKey {
-    ThemeKey { dark: theme::is_dark(), colors: palette(), font: crate::appearance::get().font.family() }
+fn theme_key(bg: Option<(u8, u8, u8)>) -> ThemeKey {
+    ThemeKey { dark: theme::is_dark(), colors: palette(), font: crate::appearance::get().font.family(), bg }
 }
 
 /// Script que entrega o tema do app à página, nos nomes de variável da spec.
@@ -617,6 +671,22 @@ impl Hangar {
         if let Some(i) = self.row_ids.iter().position(|r| *r == row) { self.list_state.remeasure_items(i..i + 1); }
     }
 
+    /// Teto da coluna mudou: remede só as linhas com página viva aberta e redesenha a conversa quando houver alguma.
+    pub(super) fn remeasure_live_pages(&mut self, cx: &mut Context<Self>) {
+        let rows: Vec<String> = self.pages.views.values()
+            .filter(|v| v.live && !v.collapsed)
+            .map(|v| v.row.clone())
+            .collect();
+        let mut changed = false;
+        for row in rows {
+            if let Some(i) = self.row_ids.iter().position(|r| *r == row) {
+                self.list_state.remeasure_items(i..i + 1);
+                changed = true;
+            }
+        }
+        if changed { self.redraw(panes::Area::Conversation, cx); }
+    }
+
     fn page_failed(&mut self, id: &str, error: &Failure) {
         let Some(view) = self.pages.views.get_mut(id) else { return };
         view.busy = false;
@@ -638,7 +708,8 @@ impl Hangar {
         if view.live {
             if view.html.is_none() && view.page.url.is_none() {
                 view.busy = true;
-                self.pages.warm_on_demand(cx);
+                #[cfg(target_os = "linux")]
+                self.pages.warm_on_demand(self.display_scale, cx);
                 let (page_id, name) = (id.to_owned(), key.name.clone());
                 let task = self.runtime.spawn(async move { api.page(&name, &page_id, &[], &[("raw", "1")]).await });
                 let id = id.to_owned();
@@ -703,8 +774,8 @@ impl Hangar {
         let Some(view) = self.pages.views.get_mut(id) else { return };
         let (url, html) = (view.page.url.clone(), view.html.clone());
         if url.is_none() && html.is_none() { return; }
-        // Tema próprio nasce no branco do navegador, como a página foi desenhada; ela pinta por cima.
-        let background = view.page.own_theme.then_some((255, 255, 255));
+        // Tema próprio nasce no branco; seguindo o app, usa o fundo sólido do cartão quando há superfície opaca atrás.
+        let background = card_background(view.page.own_theme);
         view.busy = true;
         let id = id.to_owned();
         cx.spawn(async move |this, cx| {
@@ -745,7 +816,12 @@ impl Hangar {
             }
         });
         let tally = api.map(|api| ErrorTally { engine: engine.clone(), api, runtime });
-        view.running = Some(Running { engine, _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: tally });
+        let mut running = Running { engine, _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: tally };
+        // Tema e fontes entram antes do primeiro quadro do screencast: evita o segundo layout e o flash do tema padrão.
+        if !view.page.own_theme && view.page.url.is_none() {
+            running.push_theme(card_background(false));
+        }
+        view.running = Some(running);
         view.state = ViewState::Ready;
         self.pages.release_warm_if_idle();
         if let Some(old) = self.pages.budget.touch(&id) { self.park_page(&old, cx); }
@@ -845,6 +921,8 @@ impl Hangar {
         let Some(view) = self.pages.views.get_mut(id) else { return };
         view.collapsed = !view.collapsed;
         if view.collapsed {
+            #[cfg(target_os = "linux")]
+            if view.running.is_some() { Engine::hold_pages_idle(cx); }
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             if let Some(running) = view.running.take() && view.page.url.is_some() && let Some(at) = running.at {
                 view.page.url = Some(at);
@@ -961,10 +1039,12 @@ impl Hangar {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if self.pages.views.get(&id).is_some_and(|v| v.running.is_some()) { self.pages.budget.touch(&id); }
         let width = self.pages.width.get();
+        let column_height = self.panes.column_height.get();
         let Some(view) = self.pages.views.get_mut(&id) else { return div().into_any_element() };
+        let cap = card_height_cap(view.live, column_height);
         let full = expandable(view.state, view.live, view.page.url.is_some(), view.no_image);
         let title = view.page.title.clone();
-        let height = px(frame_height(&view.page, width, view.reported));
+        let height = px(frame_height_capped(&view.page, width, view.reported, cap));
         let note = |text: String| div().py(px(12.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text);
         match view.state {
             ViewState::Expired => return note(tr_shared("page_expired", &[])).into_any_element(),
@@ -1015,11 +1095,11 @@ impl Hangar {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         {
             let follows = !view.page.own_theme && view.page.url.is_none();
-            if let Some(running) = view.running.as_mut().filter(|r| follows && r.framed) { running.push_theme(); }
+            if let Some(running) = view.running.as_mut().filter(|_| follows) { running.push_theme(card_background(false)); }
             let engine = view.running.as_ref().map(|r| r.engine.clone());
             let framed = view.running.as_ref().is_some_and(|r| r.framed);
             // O site tem altura fixa e rola por dentro: a roda é sempre dele.
-            let inside = view.page.url.is_some() || scrolls_inside(&view.page, width, view.reported);
+            let inside = view.page.url.is_some() || scrolls_inside(&view.page, width, view.reported, cap);
             let site = view.page.url.clone().map(|start| view.running.as_ref().and_then(|r| r.at.clone()).unwrap_or(start));
             let (paint, origin, width_cell, mark) = (self.pages.paint.clone(), view.origin.clone(), self.pages.width.clone(), id.clone());
             let shown = if self.window_tray.hidden { None } else { engine.clone() };
@@ -1131,7 +1211,7 @@ fn toggle_button(id: &str, collapsed: bool, cx: &mut Context<Hangar>) -> Button 
 #[cfg(test)]
 mod tests {
     // Sem `super::*`: o glob da gpui_kit traz um `test` próprio que sombreia o `#[test]` da std.
-    use super::{Budget, HostMsg, Miss, PageRef, ViewState, exceptions_line, expandable, frame_height, miss, page_failure, page_from_event, page_from_result,
+    use super::{Budget, HostMsg, MAX, Miss, PageRef, ViewState, card_height_cap, exceptions_line, expandable, frame_height, frame_height_capped, miss, page_failure, page_from_event, page_from_result,
         parse_host, scrolls_inside, wheel_latched};
 
     #[test]
@@ -1257,11 +1337,20 @@ mod tests {
     fn height_rules() {
         let p = PageRef { id: "a".into(), title: "T".into(), height: Some(300), heights: [(728, 380)].into(), own_theme: false, url: None };
         assert_eq!(frame_height(&p, 700., None), 300.);
-        assert!(scrolls_inside(&p, 700., None));
+        assert!(scrolls_inside(&p, 700., None, 2000.));
         let free = PageRef { height: None, ..p.clone() };
         assert_eq!(frame_height(&free, 700., Some(5000.)), 2000.);
-        assert!(scrolls_inside(&free, 700., Some(5000.)));
-        assert!(!scrolls_inside(&free, 700., None));
+        assert!(scrolls_inside(&free, 700., Some(5000.), 2000.));
+        assert!(!scrolls_inside(&free, 700., None, 2000.));
+        // Teto pela coluna visível limita páginas vivas altas e ativa rolagem interna; estática preserva altura natural.
+        let cap = card_height_cap(true, 800.);
+        assert_eq!(cap, 608.);
+        assert_eq!(card_height_cap(false, 800.), MAX as f32);
+        assert_eq!(frame_height_capped(&free, 700., Some(1600.), cap), 608.);
+        assert_eq!(frame_height_capped(&free, 700., Some(1600.), card_height_cap(false, 800.)), 1600.);
+        assert!(scrolls_inside(&free, 700., Some(1600.), cap));
+        assert_eq!(frame_height_capped(&free, 700., Some(320.), cap), 320.);
+        assert!(!scrolls_inside(&free, 700., Some(320.), cap));
         let site = PageRef { url: Some("http://localhost:3000/cidades".into()), height: None, ..p.clone() };
         assert_eq!(frame_height(&site, 700., Some(100.)), 640., "site tem moldura fixa");
         assert_eq!(frame_height(&PageRef { height: Some(900), ..site }, 700., None), 900.);

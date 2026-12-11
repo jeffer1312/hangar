@@ -60,14 +60,14 @@ pub(crate) fn flash_look(el: Div, fade: f32) -> Div {
 
 /// O estado no fim da linha ou em texto, quando a pessoa o tirou do selo da marca; `None` nos outros jeitos.
 pub(super) fn state_end(state: StateShow, session: &SessionInfo, mark: Option<AnyElement>) -> Option<AnyElement> {
-    let waiting = session.state == "awaiting_input" || session.pending_questions > 0;
+    let waiting = session.waits_for_user();
     match state {
         StateShow::IconAtEnd => Some(session_tabs::beta_tab_end(&session.state, waiting, mark).into_any_element()),
         StateShow::Text => {
             let limited = session.limited == Some(true);
             let color = if waiting { theme::waiting() } else if session.state == "working" { theme::accent() } else { theme::faint() };
             Some(div().flex_shrink_0().text_size(px(10.5)).text_color(color)
-                .child(tr(&format!("chip_{}", if limited { "limited" } else { session.state.as_str() }))).into_any_element())
+                .child(tr(&format!("chip_{}", if limited { "limited" } else { session.shown_state() }))).into_any_element())
         }
         StateShow::Auto | StateShow::BadgeOnMark => None,
     }
@@ -148,7 +148,7 @@ pub(super) fn has_data(kind: ItemKind, s: &SessionInfo, multi: bool) -> bool {
         ItemKind::Limit => s.limited == Some(true),
         ItemKind::Dirty => s.git_dirty.is_some_and(|n| n > 0),
         ItemKind::WorkingTime => s.state == "working",
-        ItemKind::Waiting => s.state == "awaiting_input" || s.pending_questions > 0,
+        ItemKind::Waiting => s.waits_for_user(),
         ItemKind::Children => false,
         ItemKind::Ports => !s.ports.is_empty(),
         ItemKind::Queue => s.queue_waiting > 0,
@@ -235,7 +235,7 @@ pub(super) fn tag_pill(label: String, color: Hsla, max_w: f32) -> Div {
 
 /// Fundo de quem aguarda resposta com "Destacar quem aguarda resposta"; a aberta fica com o fundo de selecionada.
 pub(super) fn ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Option<Hsla> {
-    (on && !selected && session.state == "awaiting_input").then(|| theme::ask_highlight().opacity(0.14))
+    (on && !selected && session.shown_state() == "awaiting_input").then(|| theme::ask_highlight().opacity(0.14))
 }
 
 fn small(text: String, color: Hsla) -> Div { div().flex_shrink_0().text_size(px(10.5)).text_color(color).child(text) }
@@ -302,7 +302,7 @@ impl Hangar {
             .map_or_else(|| tr("side_limited"), |r| tr("side_limited_until").replace("{reset}", &r)), theme::limited())));
         parts.put(ItemKind::Dirty, session.git_dirty.filter(|n| *n > 0).map(|n| small(format!("● {n}"), theme::warning())));
         let working = session.state == "working" && session.limited != Some(true);
-        let waiting = session.state == "awaiting_input" || session.pending_questions > 0;
+        let waiting = session.waits_for_user();
         let timed = (shown(ItemKind::WorkingTime) || shown(ItemKind::Waiting)) && (working || waiting);
         // Parada, ou sem os tempos à vista, sai do mapa: o próximo turno conta do zero, não do anterior.
         if !timed { self.sidebar.state_since.borrow_mut().remove(&target.id()); }

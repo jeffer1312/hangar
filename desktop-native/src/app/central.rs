@@ -1721,7 +1721,7 @@ impl Hangar {
             let (mut working, mut waiting, mut idle) = (0usize, 0usize, 0usize);
             for s in list {
                 if s.state == "dead" { continue; }
-                match s.state.as_str() {
+                match s.shown_state() {
                     "working" => working += 1,
                     "awaiting_input" => waiting += 1,
                     _ => idle += 1,
@@ -1731,7 +1731,7 @@ impl Hangar {
             machines.push(FleetMachine { name, online, working, waiting, idle });
         }
         live_sessions.sort_by(|a, b| {
-            let rank = |s: &SessionInfo| match s.state.as_str() {
+            let rank = |s: &SessionInfo| match s.shown_state() {
                 "awaiting_input" => 0,
                 "working" => 1,
                 _ => 2,
@@ -2553,7 +2553,7 @@ impl Hangar {
 
         // Âncora própria por fora: o compositor já registra a dele (`COMPOSER`) no quadro de dentro.
         let command_block = popup::anchor(
-            div().relative().w_full().when(!compact, |el| el.max_w(px(760.))).pt(px(4.)),
+            div().relative().w_full().when(!compact, |el| el.max_w(px(1040.))).pt(px(4.)),
             crate::tour::anchors::CENTRAL_COMPOSER,
         )
         .child(composer);
@@ -3620,7 +3620,7 @@ impl Hangar {
 
         let mut questions: Vec<AttentionItem> = Vec::new();
         for (server_key, session) in live_sessions {
-            if session.state == "awaiting_input" || session.pending_questions > 0 {
+            if session.waits_for_user() {
                 let machine = self.machine_tag_of(server_key).name;
                 let detail = session
                     .question
@@ -4172,7 +4172,7 @@ impl Hangar {
                                     .child(tr("central_fleet_sessions_title").to_uppercase()),
                             )
                             .children(active_list.into_iter().map(|(idx, (server_key, session))| {
-                                let dot = match session.state.as_str() {
+                                let dot = match session.shown_state() {
                                     "awaiting_input" => theme::warning(),
                                     "working" => theme::accent(),
                                     _ => theme::faint(),

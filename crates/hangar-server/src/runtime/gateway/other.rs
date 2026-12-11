@@ -880,25 +880,83 @@ impl RuntimeRegistry {
         };
         Ok(json!({"closed":true,"killed":true,"warnings":warnings}))
     }
-    /// Troca de superfície do Antigravity: o pane e o agente saem como no fechamento, mas fila, grupo, convites e
-    /// o resto da sessão ficam, porque ela segue no mesmo nome sem terminal. Quem chama segura a porta de entrada.
-    pub(crate) async fn stop_other_for_switch(&self, name: &str) -> Result<OtherTarget, RuntimeError> {
-        let target = self.entries.lock().await.values().find_map(|entry| match &entry.handle {
+    /// Sessão de terminal de outro provedor ainda em abertura (antes do 1º prompt/transcript).
+    pub(crate) async fn other_opening(&self, name: &str) -> Option<super::super::other_terminal::OtherOpening> {
+        self.other.get()?.opening.lock().await.get(name).cloned()
+    }
+    /// Remove estado em memória de terminal Antigravity/Kimi (`opening` e entrada adotada) após encerrar
+    /// uma tentativa que falhou, evitando que o rollback confunda o destino morto com a origem restaurada.
+    pub(crate) async fn clear_other_state(&self, name: &str, expected_key: &str) {
+        let entry = self.entries.lock().await.values().find_map(|entry| match &entry.handle {
+            EntryHandle::OtherTerminal { target, .. }
+                if entry.name == name && target.key == expected_key =>
+            {
+                Some((target.key.clone(), target.generation))
+            }
+            _ => None,
+        });
+        if let Some((key, generation)) = entry {
+            let _ = self.close(&key, generation).await;
+        }
+        if let Some(config) = self.other.get() {
+            let mut opening = config.opening.lock().await;
+            if opening.get(name).is_some_and(|item| item.spec.key == expected_key) {
+                opening.remove(name);
+            }
+        }
+    }
+    /// Troca de superfície ou de agente: o pane e o agente saem como no fechamento, mas fila, grupo, convites e
+    /// o resto da sessão ficam, porque ela segue no mesmo nome. Quem chama segura a porta de entrada.
+    pub(crate) async fn stop_other_for_switch(&self, name: &str) -> Result<(), RuntimeError> {
+        let ready = self.entries.lock().await.values().find_map(|entry| match &entry.handle {
             EntryHandle::OtherTerminal { target, .. } if entry.name == name => Some((**target).clone()),
             _ => None,
-        }).ok_or_else(|| failure("other_terminal_not_open"))?;
-        let life = OtherDiscoveryState::Ready(target.clone());
+        });
+        let life = match ready.clone() {
+            Some(target) => OtherDiscoveryState::Ready(target),
+            None => OtherDiscoveryState::Opening(
+                self.other_opening(name)
+                    .await
+                    .ok_or_else(|| failure("other_terminal_not_open"))?,
+            ),
+        };
         let barrier = self.barrier(life.key()).await;
         let _guard = barrier.lock().await;
-        self.close_locked(life.key(), life.generation(), false).await?;
+        if ready.is_some() {
+            self.close_locked(life.key(), life.generation(), false).await?;
+        }
         let stopped = async {
             if mux_present(life.binding()).await? {
+                if ready.is_none() {
+                    let target = super::super::claude_terminal::session_target(life.name());
+                    let shown = mux(life.binding(), vec!["show-environment".into(), "-t".into(), target, "CP_SESSION_KEY".into()]).await;
+                    let live_key = (shown.code == Some(0))
+                        .then(|| shown.stdout.trim().strip_prefix("CP_SESSION_KEY="))
+                        .flatten();
+                    if live_key != Some(life.key()) {
+                        return Err(failure("other_terminal_life_changed"));
+                    }
+                }
                 let output = mux(life.binding(), vec!["kill-session".into(), "-t".into(), super::super::claude_terminal::session_target(life.name())]).await;
                 if output.code != Some(0) { return Err(failure("other_terminal_kill_failed")); }
                 let end = std::time::Instant::now() + Duration::from_secs(5);
                 while mux_present(life.binding()).await? {
-                    if std::time::Instant::now() >= end { return Err(failure("other_terminal_kill_unconfirmed")); }
+                    if std::time::Instant::now() >= end {
+                        if let Some(config) = self.other.get() {
+                            let mut opening = config.opening.lock().await;
+                            if opening.get(life.name()).is_some_and(|item| item.spec.key == life.key()) {
+                                opening.remove(life.name());
+                            }
+                        }
+                        return Err(failure("other_terminal_kill_unconfirmed"));
+                    }
                     tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+            if let Some(config) = self.other.get() {
+                let mut opening = config.opening.lock().await;
+                if opening.get(life.name()).is_some_and(|item| item.spec.key == life.key()) {
+                    opening.remove(life.name());
                 }
             }
             if let Some(agent) = life.agent() {
@@ -911,14 +969,16 @@ impl RuntimeRegistry {
             Ok::<_, RuntimeError>(())
         }.await;
         if let Err(error) = stopped {
-            if let Err(reopen) = self.open_other_terminal_locked(target.clone()).await {
+            if let Some(target) = ready
+                && let Err(reopen) = self.open_other_terminal_locked(target).await
+            {
                 tracing::warn!(session = %name, code = %reopen.code, "o terminal não voltou depois da troca que não fechou");
                 self.diag.report("runtime.registration_failed", name, &reopen.code, "o ator do terminal não voltou depois de um fechamento para troca que falhou");
             }
             return Err(error);
         }
         if let Some(config) = self.other.get() { config.opening.lock().await.remove(life.name()); }
-        Ok(target)
+        Ok(())
     }
     pub(super) fn stop_other_watch(&self) {
         if let Some(config) = self.other.get() {

@@ -88,6 +88,18 @@ describe('texto das dicas do celular', () => {
     expect(tourText('company-photo')).toEqual({ title: m.mobile_tour_tip_company_photo_title(), body: m.mobile_tour_tip_company_photo_body() });
   });
 
+  it('a da exclusão aponta a linha Excluir conta do Hangar Connect', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'connect-delete-account', anchor: 'connect-delete-account', need: 'none', screen: 'settings' });
+    expect(tourText('connect-delete-account')).toEqual({
+      title: m.mobile_tour_tip_connect_delete_account_title(), body: m.mobile_tour_tip_connect_delete_account_body(),
+    });
+  });
+
+  it('a da nova pasta aponta o botão Nova pasta do seletor de pasta e fala de criar e já escolher', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' });
+    expect(tourText('new-folder')).toEqual({ title: m.native_tour_tip_new_folder_title(), body: m.mobile_tour_tip_new_folder_body() });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

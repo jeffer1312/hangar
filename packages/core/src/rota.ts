@@ -4,13 +4,21 @@ import { apiEnv } from './apiEnv';
 import { errorClass, registrar as registrarDiag } from './diag';
 import { hmacSha256Hex, sha256Hex } from './hmac';
 import type { LanInfo, Server } from './servers';
-import { tailscaleHost } from './share';
+import { ipPrivado, tailscaleHost } from './share';
 
 // Rede local responde em poucos ms; fora dela o IP não existe ou é outra máquina.
 const PRAZO_LAN_MS = 800;
 export const PRAZO_PRINCIPAL_MS = 4000;
 // Quanto o Connect mudo ainda segura a decisão depois de outra rota responder.
 const CONNECT_GRACE_MS = 1500;
+// Com Connect, o endereço salvo de fora da rede local só começa depois disso sem resposta do Connect.
+const CONNECT_HEAD_START_MS = 2000;
+// Na volta do segundo plano a rede do aparelho ainda acorda: a prova do Connect sem resposta vale uma
+// segunda tentativa, logo depois.
+const CONNECT_RETRY_MS = 1000;
+// Teto de quem espera a decisão sem confiar no abort do fetch; com Connect, cabem a segunda prova e a leitura da
+// rede local pelo próprio Connect.
+const ROUTE_WAIT_MS = 6000;
 
 const rotas = new Map<string, { base: string; connection: string }>();
 const emCurso = new Map<string, { promise: Promise<void>; connection: string }>();
@@ -119,6 +127,11 @@ function readReach(server: Server, base: string): Promise<unknown> {
   return promise;
 }
 
+/** A máquina avisou que o Connect mudou: a próxima leitura de `/api/alcance` vai à rede, sem a guardada. */
+export function forgetReach(id: string): void {
+  for (const key of reachReads.keys()) if ((JSON.parse(key) as unknown[])[0] === id) reachReads.delete(key);
+}
+
 /** Descobre uma alternativa remota depois de uma conexão autenticada. */
 export function discoverRemoteRoute(server: Server): Promise<LanInfo | null> {
   if (server.invite || server.removed || server.ephemeral || !server.lan?.id) return Promise.resolve(null);
@@ -179,6 +192,14 @@ export async function discoverConnectRoute(server: Server): Promise<LanInfo | nu
   return await verifyServerIdentity(server, target, AbortSignal.timeout(PRAZO_PRINCIPAL_MS)) ? target : null;
 }
 
+// IP privado ou de enlace: o endereço salvo na rede local não espera o Connect.
+function isPrivateNetworkUrl(url: string): boolean {
+  let host: string;
+  try { host = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return false; }
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return ipPrivado(host) || host.startsWith('169.254.');
+  return /^(f[cd][0-9a-f]{2}|fe[89ab][0-9a-f]):/.test(host);
+}
+
 function connectCandidate(s: Server): LanInfo | null {
   return s.credential === 'device' && s.deviceId && s.connect?.url && s.connect.url !== s.baseUrl ? s.connect : null;
 }
@@ -214,10 +235,20 @@ function desafio(): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+/** Quanto esperar a decisão de rota de `s` antes de seguir sem ela (o fetch pode ignorar o abort). */
+export function routeWaitMs(s: Server): number {
+  return ROUTE_WAIT_MS + (connectCandidate(s) ? CONNECT_RETRY_MS + PRAZO_PRINCIPAL_MS + CONNECT_GRACE_MS : 0);
+}
+
 // Mesmo IP em outra rede pode ser outra máquina: o token só vai ao destino depois de ele
 // provar que conhece o token (HMAC do desafio) e dizer o mesmo nome.
 export async function verifyServerIdentity(s: Server, target: LanInfo | null | undefined, signal?: AbortSignal): Promise<boolean> {
-  if (!target?.url || !target.id || !lanPermitida(target.url)) return false;
+  return await proveIdentity(s, target, signal) === 'proven';
+}
+
+// `unreachable`: nenhuma resposta (rede ou prazo), o único caso que vale tentar de novo.
+async function proveIdentity(s: Server, target: LanInfo | null | undefined, signal?: AbortSignal): Promise<'proven' | 'refused' | 'unreachable'> {
+  if (!target?.url || !target.id || !lanPermitida(target.url)) return 'refused';
   const d = desafio();
   // A máquina guarda só o hash do token do aparelho, e ele é a chave da prova.
   const device = s.credential === 'device' ? s.deviceId : undefined;
@@ -228,26 +259,41 @@ export async function verifyServerIdentity(s: Server, target: LanInfo | null | u
   try {
     // A prova de aparelho é pública: sem o host, uma rede hostil a repassaria do endereço do Connect.
     if (device) bound = `|${new URL(target.url).host}`;
+  } catch {
+    return 'refused';
+  }
+  try {
     const res = await fetch(`${target.url}/api/peers/prova?desafio=${d}${query}`, {
       signal: signal ?? AbortSignal.timeout(PRAZO_LAN_MS), credentials: 'omit',
     });
     r = res.ok ? (await res.json()) as { identificador?: string; prova?: string } : null;
-  } catch {
-    return false;
+  } catch (error) {
+    return error instanceof SyntaxError ? 'refused' : 'unreachable';
   }
-  return r?.identificador === target.id && r.prova === hmacSha256Hex(key, `${d}|${target.id}${bound}`);
+  return r?.identificador === target.id && r.prova === hmacSha256Hex(key, `${d}|${target.id}${bound}`) ? 'proven' : 'refused';
 }
 
-// Com Connect: rede local provada, Connect provado, o resto. Sem ele, o endereço local ganha só se
-// provar a identidade ANTES de o principal responder: o mesmo IP alcançado por VPN de outra rede
-// responde, mas mais devagar que o Tailscale.
+// Com Connect: rede local provada, Connect provado, o resto; o endereço salvo de fora da rede local só
+// é tentado quando o Connect falha ou demora. Sem ele, o endereço local ganha só se provar a identidade
+// ANTES de o principal responder: o mesmo IP alcançado por VPN de outra rede responde, mas mais devagar
+// que o Tailscale.
 async function decidir(s: Server, current: () => boolean): Promise<void> {
   const anterior = baseOf(s);
   const inicio = Date.now();
   let primaryAnswered = false;
   let discovered = null as string | null;
   let primaryConfirmed = !requiresRouteProof(s);
+  let settled = false;
   const connect = connectCandidate(s);
+  const savedWaits = !!connect && !isPrivateNetworkUrl(s.baseUrl);
+  let openSaved: (go: boolean) => void = () => {};
+  const savedTurn = savedWaits ? new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => openSaved(true), CONNECT_HEAD_START_MS);
+    openSaved = (go) => { clearTimeout(timer); resolve(go); };
+  }) : null;
+  const waitSavedTurn = async (turn: Promise<boolean>) => {
+    if (!await turn || settled || !current()) throw new Error('saved_not_needed');
+  };
   const inspect = async (base: string, timeout: number) => {
     const started = Date.now();
     const learned = await aprender(s, current, base, timeout);
@@ -261,6 +307,8 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     return base;
   };
   const principal = (async () => {
+    if (savedTurn) await waitSavedTurn(savedTurn);
+    const started = Date.now();
     const id = s.lan?.id || s.remote?.id;
     if (id && requiresRouteProof(s)) {
       if (!await verifyServerIdentity(s, { url: s.baseUrl, id }, AbortSignal.timeout(PRAZO_PRINCIPAL_MS))) {
@@ -269,7 +317,7 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
       primaryAnswered = true;
     }
     primaryConfirmed = true;
-    const remaining = PRAZO_PRINCIPAL_MS - (Date.now() - inicio);
+    const remaining = PRAZO_PRINCIPAL_MS - (Date.now() - started);
     return remaining > 0 ? inspect(s.baseUrl, remaining) : s.baseUrl;
   })();
   const lanProof = s.lan?.url && (connect || s.lan.url !== s.baseUrl) ? verifyServerIdentity(s, s.lan) : Promise.resolve(false);
@@ -280,8 +328,10 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
   const candidates = [principal];
   if (s.lan?.url && s.lan.url !== s.baseUrl) candidates.push(prove(s.lan, lanProof));
   if (s.remote?.url && s.remote.url !== s.baseUrl) candidates.push((async () => {
+    if (savedTurn) await waitSavedTurn(savedTurn);
+    const started = Date.now();
     const base = await prove(s.remote!, verifyServerIdentity(s, s.remote, AbortSignal.timeout(PRAZO_PRINCIPAL_MS)));
-    const remaining = PRAZO_PRINCIPAL_MS - (Date.now() - inicio);
+    const remaining = PRAZO_PRINCIPAL_MS - (Date.now() - started);
     if (remaining <= 0 || !current()) return base;
     return inspect(base, remaining).catch(() => base);
   })());
@@ -293,17 +343,29 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
   });
   let preferred: string | null = null;
   if (connect) {
-    const connectProof = verifyServerIdentity(s, connect, AbortSignal.timeout(PRAZO_PRINCIPAL_MS));
+    const connectProof = (async () => {
+      const first = await proveIdentity(s, connect, AbortSignal.timeout(PRAZO_PRINCIPAL_MS));
+      // Falhou: o salvo começa já; provado: o salvo nem começa.
+      openSaved(first !== 'proven');
+      if (first !== 'unreachable') return first === 'proven';
+      await new Promise((resolve) => setTimeout(resolve, CONNECT_RETRY_MS));
+      // Decisão já tomada por outra rota (ou trocada): a segunda prova não mudaria nada.
+      if (settled || !current()) return false;
+      return await verifyServerIdentity(s, connect, AbortSignal.timeout(PRAZO_PRINCIPAL_MS));
+    })();
     const giveUp = others.then((route) => new Promise<boolean>((resolve) => {
       if (route) setTimeout(() => resolve(false), CONNECT_GRACE_MS);
     }));
     if (await lanProof) preferred = s.lan!.url;
     else {
       const connected = await Promise.race([connectProof, giveUp]);
-      preferred = discovered ?? (connected ? connect.url : null);
+      // Provado, o Connect responde o identificador no lugar do salvo e ensina a rede local nova.
+      preferred = discovered ?? (connected ? await inspect(connect.url, CONNECT_GRACE_MS).catch(() => connect.url) : null);
     }
   }
   const chosen = preferred ?? await others ?? (primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);
+  settled = true;
+  openSaved(false);
   if (!current()) return;
   setRoute(s.id, { base: chosen, connection: connectionKey(s) });
   if (chosen !== anterior) {

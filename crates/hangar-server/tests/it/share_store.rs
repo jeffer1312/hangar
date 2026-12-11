@@ -659,3 +659,36 @@ fn corrupt_file_marks_unreadable_until_persisted() {
     reopened.create("s0", life("t:1"), Kind::Share, false).unwrap();
     assert!(!reopened.unreadable(), "gravação bem-sucedida limpa unreadable()");
 }
+
+#[test]
+fn sweep_and_revoke_session_cascade_to_pair_children() {
+    let f = Fixture::new();
+    let (root, tok) = pair_root(&f);
+    f.at(1001.0).grant(&root.id, "membro", life("t:m"), Kind::Share).unwrap();
+    // Apenas a ponta "dono" morreu na varredura; o filho "membro" deve cair junto.
+    let revoked = f.at(1002.0).sweep(|session, _| session != "dono").unwrap();
+    assert_eq!(revoked, 2, "revogar a raiz na varredura deve revogar também os filhos vivos");
+    assert!(f.store.lookup_token(&tok).unwrap().sessions().is_empty());
+    assert!(f.store.full_sessions().is_empty());
+
+    // Mesmo efeito no revoke_session da ponta.
+    let (root2, tok2) = f.at(1003.0).create_redeemed("dono", life("t:2"), Kind::Pair).unwrap();
+    f.at(1004.0).grant(&root2.id, "membro", life("t:m"), Kind::Share).unwrap();
+    assert_eq!(f.at(1005.0).revoke_session("dono", None).unwrap(), 2);
+    assert!(f.store.lookup_token(&tok2).unwrap().sessions().is_empty());
+    assert!(f.store.full_sessions().is_empty());
+
+    // Filho órfão herdado de disco (raiz já revogada antes desta rodada) também cai no sweep.
+    let (root3, tok3) = f.at(1006.0).create_redeemed("dono", life("t:3"), Kind::Pair).unwrap();
+    f.at(1007.0).grant(&root3.id, "membro", life("t:m"), Kind::Share).unwrap();
+    let mut raw: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(f.file()).unwrap()).unwrap();
+    for item in &mut raw {
+        if item["id"] == root3.id {
+            item["revoked_at"] = serde_json::json!(1008.0);
+        }
+    }
+    std::fs::write(f.file(), serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+    let reopened = f.reopen();
+    assert_eq!(reopened.sweep(|_, _| true).unwrap(), 1, "filho órfão pré-existente deve ser revogado");
+    assert!(reopened.lookup_token(&tok3).unwrap().sessions().is_empty());
+}

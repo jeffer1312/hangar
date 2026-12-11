@@ -151,18 +151,18 @@ impl Drop for Watch {
 }
 
 /// O produtor da fila de uma geração do hub: corta pelo início da conversa ligada, publica cada rodada
-/// pelo hub e acaba com a geração (troca de conversa, hub fechado). Codex sem terminal pede ao ator a
-/// confirmação da fila ao nascer e a cada `user_msg` do transcript.
+/// pelo hub e acaba com a geração (troca de conversa, hub fechado). Sessões sem terminal pedem ao ator
+/// a confirmação da fila ao nascer e a cada `user_msg` do transcript.
 pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path: PathBuf, watchers: Watchers) {
     let Some(h) = hub.upgrade() else { return };
     let name = h.name.clone();
-    let codex_headless = binding.provider == Provider::Codex && binding.headless;
+    let headless_confirm = binding.headless || matches!(binding.provider, Provider::ClaudeHeadless);
     let hold_confirmed = binding.has_transcript_path();
-    let mut tail = (codex_headless || hold_confirmed).then(|| h.tx.subscribe());
+    let mut tail = (headless_confirm || hold_confirmed).then(|| h.tx.subscribe());
     let runtime = h.runtime_registry();
     drop(h);
-    if codex_headless {
-        confirm_codex(runtime.as_deref(), &name).await;
+    if headless_confirm {
+        confirm_headless(runtime.as_deref(), &name).await;
     }
     let clock = GateClock::start();
     let mut gate = ConfirmGate::default();
@@ -180,16 +180,16 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
         let before_poll = clock.elapsed();
         // Drena ecos já presentes no canal antes de reler a projeção: evita carimbar um `user_msg`
         // antigo com o instante posterior a uma releitura demorada.
-        let mut codex_trigger = match queue_confirm::drain_tail(&mut tail, generation, &mut gate, before_poll) {
+        let mut confirm_trigger = match queue_confirm::drain_tail(&mut tail, generation, &mut gate, before_poll) {
             DrainResult::Closed => return,
-            DrainResult::Ok { ready, codex_trigger } => {
+            DrainResult::Ok { ready, confirm_trigger } => {
                 if !ready.is_empty() {
                     let Some(h) = hub.upgrade() else { return };
                     if !queue_confirm::publish_all(&h, generation, &ready) {
                         return;
                     }
                 }
-                codex_trigger && codex_headless
+                confirm_trigger && headless_confirm
             }
         };
         let (mut current, file, jsonl) = (follow.take().expect("devolvido a cada rodada"), watch.path.clone(), binding.jsonl.clone());
@@ -224,16 +224,16 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
         // Carimba com `before_poll` (limite inferior da releitura) os `user_msg` chegados durante o
         // `spawn_blocking`: confirmações já pendentes são liberadas de imediato, mas se o disco travou
         // mais que `USER_MSG_SLACK` um eco antigo não casa por engano com uma bolha nova deste poll.
-        codex_trigger |= match queue_confirm::drain_tail(&mut tail, generation, &mut gate, before_poll) {
+        confirm_trigger |= match queue_confirm::drain_tail(&mut tail, generation, &mut gate, before_poll) {
             DrainResult::Closed => return,
-            DrainResult::Ok { ready, codex_trigger } => {
+            DrainResult::Ok { ready, confirm_trigger } => {
                 if !ready.is_empty() {
                     let Some(h) = hub.upgrade() else { return };
                     if !queue_confirm::publish_all(&h, generation, &ready) {
                         return;
                     }
                 }
-                codex_trigger && codex_headless
+                confirm_trigger && headless_confirm
             }
         };
         let expired = gate.flush_expired(now);
@@ -278,18 +278,18 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
                 }
             }
         }
-        if codex_trigger {
-            if queue_confirm::run_while_flushing(confirm_codex(runtime.as_deref(), &name), &hub, generation, &mut gate, &clock).await.is_none() {
+        if confirm_trigger {
+            if queue_confirm::run_while_flushing(confirm_headless(runtime.as_deref(), &name), &hub, generation, &mut gate, &clock).await.is_none() {
                 return;
             }
             continue;
         }
-        let target = FeedTarget { hub: &hub, generation, codex_headless };
+        let target = FeedTarget { hub: &hub, generation, headless_confirm };
         match queue_confirm::wait_next_round(target, &watch.wake, &mut tail, &mut gate, &clock, HEARTBEAT).await {
             WaitOutcome::Closed => return,
             WaitOutcome::Poll => {}
-            WaitOutcome::ConfirmCodex => {
-                if queue_confirm::run_while_flushing(confirm_codex(runtime.as_deref(), &name), &hub, generation, &mut gate, &clock).await.is_none() {
+            WaitOutcome::ConfirmHeadless => {
+                if queue_confirm::run_while_flushing(confirm_headless(runtime.as_deref(), &name), &hub, generation, &mut gate, &clock).await.is_none() {
                     return;
                 }
             }
@@ -300,18 +300,17 @@ pub(crate) async fn run(hub: Weak<Hub>, generation: u64, binding: Binding, path:
 /// Teto da confirmação: o produtor espera por ela antes de reler a fila.
 const CONFIRM_WAIT: Duration = Duration::from_secs(10);
 
-/// A confirmação da fila pelo ator do Codex sem terminal desta sessão; sem ator aberto aqui, nada (o
-/// Python também não confirmava).
-async fn confirm_codex(runtime: Option<&RuntimeRegistry>, name: &str) {
+/// A confirmação da fila pelo ator sem terminal desta sessão (Codex, Antigravity ou Claude).
+async fn confirm_headless(runtime: Option<&RuntimeRegistry>, name: &str) {
     let Some(runtime) = runtime else { return };
-    let Some((_, _, handle)) = runtime.codex_headless(name).await else { return };
+    let Some((_, _, handle)) = runtime.headless_actor(name).await else { return };
     let code = match tokio::time::timeout(CONFIRM_WAIT, handle.confirm()).await {
         Ok(Ok(_)) => return,
         Ok(Err(e)) => e.code,
         Err(_) => "timeout".to_owned(),
     };
     if crate::warn_limit::allow(Some(name), "queue_confirm_failed") {
-        tracing::warn!(session = %name, code = "queue_confirm_failed", error = %code, "fila: confirmação do Codex falhou; tenta no próximo envio");
+        tracing::warn!(session = %name, code = "queue_confirm_failed", error = %code, "fila: confirmação do ator sem terminal falhou; tenta no próximo envio");
     }
 }
 
@@ -734,5 +733,30 @@ mod tests {
 
         assert_eq!(gate.on_user_msg("revisar módulo de testes".into(), Duration::from_millis(50)), vec![conf_long]);
         assert_eq!(gate.on_user_msg("revisar módulo".into(), Duration::from_millis(60)), vec![conf_short]);
+    }
+
+    #[test]
+    fn confirm_gate_matches_plan_prefixed_and_whitespace_normalized_user_msgs() {
+        let mut gate = ConfirmGate::default();
+        gate.note_published(&queued_frame("message", "plan", "ajustar confirmação"), Duration::from_millis(10));
+        let conf_plan = queued_frame("queue_confirmed", "plan", "ajustar confirmação");
+        assert!(gate.on_confirmed(conf_plan.clone(), Duration::from_millis(20), true).is_none());
+        assert_eq!(
+            gate.on_user_msg("/plan ajustar   confirmação".into(), Duration::from_millis(30)),
+            vec![conf_plan]
+        );
+    }
+
+    #[test]
+    fn drain_tail_signals_confirm_trigger_for_user_msg_of_current_generation() {
+        let (tx, rx) = tokio::sync::broadcast::channel(8);
+        let mut tail = Some(rx);
+        let mut gate = ConfirmGate::default();
+        let frame = b"event: message\r\ndata: {\"kind\":\"user_msg\",\"id\":\"u1\",\"text\":\"oi\"}\r\n\r\n".to_vec();
+        tx.send(Out::Tail(3, frame.into())).unwrap();
+        match queue_confirm::drain_tail(&mut tail, 3, &mut gate, Duration::from_millis(50)) {
+            DrainResult::Ok { confirm_trigger, .. } => assert!(confirm_trigger),
+            DrainResult::Closed => panic!("canal não deveria estar fechado"),
+        }
     }
 }

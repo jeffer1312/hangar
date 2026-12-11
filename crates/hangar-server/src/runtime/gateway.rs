@@ -147,6 +147,8 @@ pub struct RuntimeRegistry {
     rewake:std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// A última linha da tela do Claude que não confirmou a subida, por nome, até o acordar levá-la ao diário.
     start_screens:std::sync::Mutex<BTreeMap<String,String>>,
+    /// Pool compartilhado de `codex app-server --stdio` por conta Codex.
+    codex_pool:Arc<super::codex_pool::CodexSharedPool>,
 }
 
 /// A vaga de acordar de uma sessão (nome e chave), solta ao sair (também em pânico).
@@ -289,7 +291,8 @@ pub(super) fn pending(state_path:&std::path::Path) -> bool {
 /// O cano gravado é desta vida (ou já saiu): só esse o Rust pode matar.
 fn cano_is_ours(procs:&dyn crate::list::procs::ProcessView,target:&RuntimeTarget,born:f64,key:&str) -> Result<bool,RuntimeError> {
     super::lifecycle::process_absent(procs,i64::from(target.binding.pid),born).map(|absent|absent
-        || crate::terminal_facts::agent_birth(target.binding.pid)==Some(born) && process::liveness(target.binding.pid,key)==process::Liveness::Ours)
+        || crate::terminal_facts::agent_birth(target.binding.pid).is_some_and(|now|crate::terminal_facts::same_birth(now,born))
+            && process::liveness(target.binding.pid,key)==process::Liveness::Ours)
 }
 
 /// `_OCIOSA_S` do Python: acima da janela de 1 h do cache do prompt, religar não custa cota a mais.
@@ -301,6 +304,16 @@ const IDLE_COMPACT_BEFORE:Duration = Duration::from_secs(59 * 60);
 /// Compactada parada, a sessão não tem mais por que esperar a hora inteira para estacionar.
 const PARK_AFTER_IDLE_COMPACT:Duration = Duration::from_secs(60);
 
+/// Resultado da recarga de plugins ao vivo no Claude sem terminal (`control_request: reload_plugins`).
+pub enum LivePluginReload {
+    /// Plugins recarregados no processo vivo sem relançamento.
+    Reloaded(Value),
+    /// Sessão ocupada (turno/interação em curso): não faz fallback destrutivo.
+    Busy(RuntimeError),
+    /// Sem suporte na CLI, erro de transporte ou sessão fora de Claude sem terminal: seguir fallback.
+    Fallback,
+}
+
 /// A conta e a pasta do Claude sem terminal que vai subir, como o sidecar as grava.
 /// Aqui não há resposta que leve os avisos à tela, como na reabertura: ficam no log.
 async fn reconcile_sidecar_account(policy:&PolicyClient,metadata:&Value,cwd:&std::path::Path) -> Result<(),RuntimeError> {
@@ -309,10 +322,37 @@ async fn reconcile_sidecar_account(policy:&PolicyClient,metadata:&Value,cwd:&std
     Ok(())
 }
 
+/// Receita de subida do Claude sem terminal já validada em `claude_reopen::prepare_start`, para
+/// `launch_if_needed_with_prepared` reaproveitar sem repetir `reconcile_account` nem `claude_launch::prepare`.
+pub(super) struct PreparedClaudeLaunch {
+    pub(super) launch: super::claude_launch::Launch,
+    pub(super) stamp: Option<String>,
+    pub(super) cwd: std::path::PathBuf,
+    pub(super) reconciled: bool,
+}
+
+/// Preparo já feito antes da subida do Claude sem terminal:
+/// - `Prepared`: receita completa vinda do `claude_reopen::prepare_start` (pula `reconcile_account` e `claude_launch::prepare`).
+/// - `Reconciled`: a abertura (`session_open::prepare_account`) acabou de reconciliar esta conta nesta pasta
+///   para esta mesma chave; pula só o `reconcile_sidecar_account` duplicado, mantendo `claude_launch::prepare`.
+pub(super) enum ClaudeLaunchPrep {
+    Prepared(PreparedClaudeLaunch),
+    Reconciled { key: String, cwd: std::path::PathBuf, config_dir: Option<String> },
+}
+
 /// Regra 1 do módulo de processo: cano gravado `Ours` conecta (mesmo sem `versao`); morto, de outro
 /// programa (pid reaproveitado) ou ausente, sobe outro com o ambiente calculado agora (nunca
 /// guardado): o Codex por `codex_launch`, o Claude pelo spec da sessão (`claude_launch`).
-pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path) -> Result<Option<process::Cano>,RuntimeError> {
+pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path) -> Result<Option<(process::Cano, cano::CanoConnection)>,RuntimeError> {
+    launch_if_needed_with_prep(policy,target,sidecar_dir,None).await
+}
+
+#[cfg(test)]
+async fn launch_if_needed_with_prepared(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path,prepared:Option<PreparedClaudeLaunch>) -> Result<Option<(process::Cano, cano::CanoConnection)>,RuntimeError> {
+    launch_if_needed_with_prep(policy,target,sidecar_dir,prepared.map(ClaudeLaunchPrep::Prepared)).await
+}
+
+async fn launch_if_needed_with_prep(policy:&PolicyClient,target:&mut RuntimeTarget,sidecar_dir:&std::path::Path,prep:Option<ClaudeLaunchPrep>) -> Result<Option<(process::Cano, cano::CanoConnection)>,RuntimeError> {
     let recorded = target.binding.pid;
     let (key,probe,home) = (target.key.clone(),target.metadata.clone(),policy.codex_environment().home);
     let (state,cwd) = tokio::task::spawn_blocking(move||((recorded != 0).then(||process::liveness(recorded,&key)),super::launch_cwd::resolve(&home,&probe)))
@@ -324,26 +364,45 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     }
     let cwd = cwd?;
     use_cwd(target,&cwd);
-    if target.provider == "claude" { reconcile_sidecar_account(policy,&target.metadata,&cwd).await?; }
-    let (base,dir,mut meta) = (policy.codex_environment(),sidecar_dir.to_owned(),target.metadata.clone());
-    if let Value::Object(fields) = &mut meta { fields.insert("name".into(),json!(target.name)); fields.insert("key".into(),json!(target.key)); }
-    let (claude,bridge,name,runtime) = (target.provider == "claude",policy.plugin_bridge(),target.name.clone(),tokio::runtime::Handle::current());
-    let agy = target.provider == "antigravity";
-    let (program,env,stamp) = tokio::task::spawn_blocking(move||if claude {
-        let launch = super::claude_launch::prepare(&base,bridge.as_ref(),&meta,&name,runtime)?;
-        Ok((launch.program,launch.env,claude_config_stamp(meta["config_dir"].as_str().filter(|d|!d.is_empty()))))
-    } else if agy {
-        super::antigravity_launch::launch_env(&base,&meta).map(|launch|(launch.program,launch.env,None))
+    let (reusable, already_reconciled) = match prep {
+        // Só reaproveita a receita preparada quando a conta já foi reconciliada para este mesmo `cwd`:
+        // se ainda precisar reconciliar (ex.: `restore_claude` ou worktree apagada redirecionada para
+        // `origin`), reconcilia e recalcula `prepare` + `config_marca` depois.
+        Some(ClaudeLaunchPrep::Prepared(p)) if target.provider == "claude" && p.reconciled && p.cwd == cwd => (Some(p), true),
+        Some(ClaudeLaunchPrep::Reconciled { key: rec_key, cwd: rec_cwd, config_dir })
+            if target.provider == "claude"
+                && target.key == rec_key
+                && cwd == rec_cwd
+                && target.metadata["config_dir"].as_str().filter(|d| !d.is_empty()) == config_dir.as_deref().filter(|d| !d.is_empty()) =>
+            (None, true),
+        _ => (None, false),
+    };
+    if target.provider == "claude" && !already_reconciled {
+        reconcile_sidecar_account(policy,&target.metadata,&cwd).await?;
+    }
+    let (program,env,stamp) = if let Some(prepared) = reusable {
+        (prepared.launch.program, prepared.launch.env, prepared.stamp)
     } else {
-        super::codex_launch::launch_env(&base,&dir,&meta).map(|launch|(launch.program,launch.env,None))
-    }).await.map_err(|_|failure("launch_job"))??;
+        let (base,dir,mut meta) = (policy.codex_environment(),sidecar_dir.to_owned(),target.metadata.clone());
+        if let Value::Object(fields) = &mut meta { fields.insert("name".into(),json!(target.name)); fields.insert("key".into(),json!(target.key)); }
+        let (claude,bridge,name,runtime) = (target.provider == "claude",policy.plugin_bridge(),target.name.clone(),tokio::runtime::Handle::current());
+        let agy = target.provider == "antigravity";
+        tokio::task::spawn_blocking(move||if claude {
+            let launch = super::claude_launch::prepare(&base,bridge.as_ref(),&meta,&name,runtime)?;
+            Ok((launch.program,launch.env,claude_config_stamp(meta["config_dir"].as_str().filter(|d|!d.is_empty()))))
+        } else if agy {
+            super::antigravity_launch::launch_env(&base,&meta).map(|launch|(launch.program,launch.env,None))
+        } else {
+            super::codex_launch::launch_env(&base,&dir,&meta).map(|launch|(launch.program,launch.env,None))
+        }).await.map_err(|_|failure("launch_job"))??
+    };
     if target.provider == "codex" {
         policy.prepare_codex(env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?).await?;
     }
     let spec = process::LaunchSpec { provider:process::Provider::from_str(&target.provider).ok_or_else(||failure("runtime_provider"))?,
         key:target.key.clone(),cwd,program,env:env.into_iter().collect(),sidecar_dir:sidecar_dir.to_owned() };
-    let cano = match spawn_unregistered(&spec,stamp).await {
-        Ok(cano)=>cano,
+    let (cano, connection) = match spawn_unregistered_connected(&spec,stamp).await {
+        Ok(started)=>started,
         Err(error)=>{
             // O gravado já não serve (morto ou de outro programa): o arquivo da sessão para de apontá-lo.
             if recorded != 0 && matches!(error,process::ProcessError::NotListening) { clear_cano(target,sidecar_dir,recorded).await; }
@@ -353,6 +412,7 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     };
     let value = serde_json::to_value(&cano).map_err(|_|failure("cano_json"))?;
     if let Err(error) = cano_recorded(launch_sidecar(target,sidecar_dir,"session.patch_meta",json!({"cano":value})).await) {
+        drop(connection);
         // Sem o arquivo da sessão apontando para ele, o processo ficaria sem dono.
         if let Err(stop) = process::kill(&cano,&target.key,sidecar_dir).await {
             tracing::warn!(key=%target.key,code=stop.code(),"cano não gravado não foi encerrado");
@@ -361,7 +421,7 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     }
     target.binding = CanoBinding { pid:cano.pid,escuta:cano.escuta.clone(),token:cano.token.clone(),versao:cano.versao };
     target.metadata["cano"] = value;
-    Ok(Some(cano))
+    Ok(Some((cano, connection)))
 }
 /// O Codex e o Antigravity mandam a pasta nos pedidos ao agente, e a conta extra liga a memória pela
 /// pasta: com a worktree apagada, vale a de origem em que o processo roda.
@@ -378,9 +438,13 @@ pub(crate) fn claude_config_stamp(config_dir:Option<&str>) -> Option<String> {
 /// Sobe o cano com o comando já montado, sem sessão registrada nem sidecar gravado: a subida da sessão
 /// (`launch_if_needed`) e a reserva pré-aquecida. A marca vai no `cano` como `config_marca`.
 pub(crate) async fn spawn_unregistered(spec:&process::LaunchSpec,stamp:Option<String>) -> Result<process::Cano,process::ProcessError> {
-    let mut cano = process::spawn(spec).await?;
+    spawn_unregistered_connected(spec,stamp).await.map(|(cano,_)|cano)
+}
+
+async fn spawn_unregistered_connected(spec:&process::LaunchSpec,stamp:Option<String>) -> Result<(process::Cano, cano::CanoConnection),process::ProcessError> {
+    let (mut cano, connection) = process::spawn_with_connection(spec).await?;
     if let Some(stamp) = stamp { cano.extra.insert("config_marca".into(),json!(stamp)); }
-    Ok(cano)
+    Ok((cano, connection))
 }
 /// A gravação do cano só vale confirmada: recusada como velha (`stale`), o processo novo ficaria sem o
 /// arquivo da sessão apontar para ele.
@@ -457,13 +521,130 @@ async fn attach_terminal_mods(mods:&crate::mods::state::Mods,target:&super::term
     tokio::spawn(async move { link.floor().await; });
 }
 
+/// Adquire uma conexão multiplexada no pool compartilhado da conta Codex, grava `cano` no sidecar
+/// quando muda e atualiza `target.binding`/`target.metadata`.
+pub(super) async fn acquire_codex_pool(
+    policy: &PolicyClient,
+    codex_pool: &super::codex_pool::CodexSharedPool,
+    target: &mut RuntimeTarget,
+    sidecar_dir: &std::path::Path,
+    known_threads: &std::collections::HashSet<String>,
+    force_reload: bool,
+    allow_surviving: bool,
+) -> Result<super::codex_pool::AcquireOutcome, RuntimeError> {
+    let (base, dir, mut meta) = (policy.codex_environment(), sidecar_dir.to_owned(), target.metadata.clone());
+    let home = base.home.clone();
+    if let Value::Object(fields) = &mut meta {
+        fields.insert("name".into(), json!(target.name));
+        fields.insert("key".into(), json!(target.key));
+    }
+    let (cwd, pool_key, launch) = tokio::task::spawn_blocking(move || {
+        let cwd = super::launch_cwd::resolve(&home, &meta)?;
+        let (pool_key, launch) = super::codex_launch::pool_launch_env(&base, &dir, &meta)?;
+        Ok::<_, RuntimeError>((cwd, pool_key, launch))
+    })
+    .await
+    .map_err(|_| failure("launch_job"))??;
+    use_cwd(target, &cwd);
+    policy
+        .prepare_codex(launch.env.get("CODEX_HOME").ok_or_else(|| failure("codex_account_invalid"))?)
+        .await?;
+    if force_reload && !known_threads.is_empty() {
+        let old_key = super::codex_pool::shared_pool_key(&target.metadata["cano"])
+            .and_then(|ck| codex_pool.pool_key_for_cano_key(ck));
+        let unsub_key = old_key.as_ref().unwrap_or(&pool_key);
+        codex_pool.unsubscribe_threads(unsub_key, known_threads).await?;
+    }
+    let recorded_pid = (allow_surviving && target.binding.pid != 0).then_some(target.binding.pid);
+    let recorded_pool = allow_surviving
+        .then(|| super::codex_pool::shared_pool_key(&target.metadata["cano"]).map(str::to_owned))
+        .flatten();
+    let outcome = codex_pool
+        .acquire(pool_key, launch, sidecar_dir, known_threads, recorded_pid, recorded_pool.as_deref())
+        .await?;
+    let cano_value = serde_json::to_value(&outcome.cano).map_err(|_| failure("cano_json"))?;
+    let needs_patch = target.binding.pid != outcome.cano.pid
+        || target.binding.escuta != outcome.cano.escuta
+        || !super::codex_pool::is_shared_cano(&target.metadata["cano"]);
+    if needs_patch
+        && let Err(error) = cano_recorded(launch_sidecar(target, sidecar_dir, "session.patch_meta", json!({"cano": cano_value})).await)
+    {
+        drop(outcome.connection);
+        return Err(error);
+    }
+    target.binding = CanoBinding {
+        pid: outcome.cano.pid,
+        escuta: outcome.cano.escuta.clone(),
+        token: outcome.cano.token.clone(),
+        versao: outcome.cano.versao,
+    };
+    target.metadata["cano"] = cano_value;
+    Ok(outcome)
+}
+
+/// Coalesce a reconexão de uma sessão Codex ao mesmo `hangar-cano` compartilhado após queda de socket.
+pub(super) async fn reconnect_codex_pool(
+    policy: &PolicyClient,
+    codex_pool: &super::codex_pool::CodexSharedPool,
+    target: RuntimeTarget,
+    sidecar_dir: std::path::PathBuf,
+    known_threads: std::collections::HashSet<String>,
+    birth: Option<f64>,
+) -> super::cano_reconnect::Attempt {
+    // Prioriza a identidade persistida do pool (memória ou registro em disco) para não divergir se `runtime-config.json` mudar.
+    let persisted_key = if let Some(ck) = super::codex_pool::shared_pool_key(&target.metadata["cano"]).map(str::to_owned) {
+        if let Some(key) = codex_pool.pool_key_for_cano_key(&ck) {
+            Some(key)
+        } else {
+            let dir = sidecar_dir.clone();
+            tokio::task::spawn_blocking(move || super::codex_pool::load_record(&dir, &ck).map(|r| r.key))
+                .await
+                .ok()
+                .flatten()
+        }
+    } else {
+        None
+    };
+    let pool_key = if let Some(key) = persisted_key {
+        key
+    } else {
+        let (base, dir, mut meta) = (policy.codex_environment(), sidecar_dir.clone(), target.metadata.clone());
+        if let Value::Object(fields) = &mut meta {
+            fields.insert("name".into(), json!(target.name));
+            fields.insert("key".into(), json!(target.key));
+        }
+        match tokio::task::spawn_blocking(move || super::codex_launch::pool_launch_env(&base, &dir, &meta)).await {
+            Ok(Ok((pool_key, _))) => pool_key,
+            Ok(Err(error)) => return super::cano_reconnect::Attempt::Stopped(error),
+            Err(_) => return super::cano_reconnect::Attempt::Retry(failure("launch_job")),
+        }
+    };
+    codex_pool
+        .reconnect_slot(pool_key, target.binding, birth, sidecar_dir, known_threads)
+        .await
+}
+
 impl RuntimeRegistry {
     pub fn new(instance:String) -> Self {
         let preparation = Some(crate::accounts::bridge::AccountsBridge::new(instance.clone()));
         Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,terminal_pool:None,events:broadcast::channel(1024).0,
             policy:PolicyClient::new().with_preparation(preparation),instance,lifecycle:Mutex::new(BTreeMap::new()),revisions:Mutex::new(BTreeMap::new()),mods:None,plugin:None,ingress:Default::default(),
             respawn_base:Duration::from_secs(5),reconnect_waits:Default::default(),permissions:None,processes:Arc::new(crate::list::procs::SystemProcs::default()),live:Default::default(),codex_owned:Default::default(),hubs:std::sync::OnceLock::new(),self_ref:std::sync::OnceLock::new(),
-            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default(),start_screens:Default::default() }
+            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default(),start_screens:Default::default(),codex_pool:Arc::new(super::codex_pool::CodexSharedPool::new()) }
+    }
+    /// Encerra imediatamente slots aquecidos sem sessões ativas do pool compartilhado de uma conta Codex.
+    pub async fn drain_codex_pool(&self, account_home: &std::path::Path) {
+        let dir = super::codex_sidecar::dir(&self.policy.codex_environment().home);
+        self.codex_pool.drain_account(account_home, Some(&dir)).await;
+    }
+    /// Descarrega as threads persistidas de um sidecar Codex compartilhado (sem ator vivo) sem encerrar o pool.
+    pub(super) async fn unsubscribe_shared_codex_meta(&self, meta: &Value) -> Result<(), RuntimeError> {
+        let threads = super::codex_pool::known_threads_from_meta(meta);
+        if threads.is_empty() {
+            return Ok(());
+        }
+        let dir = super::codex_sidecar::dir(&self.policy.codex_environment().home);
+        self.codex_pool.unsubscribe_surviving_shared(&meta["cano"], &dir, &threads).await
     }
     /// Prova de vida para o watchdog do systemd: o mapa das entradas não está preso por ninguém.
     pub async fn responsive(&self) {
@@ -742,6 +923,77 @@ impl RuntimeRegistry {
             let meta=super::codex_sidecar::read(&super::codex_sidecar::path(&dir,&name)).ok()??;
             meta.get("key").and_then(Value::as_str).filter(|key|!key.is_empty()).map(str::to_owned)
         }).await.ok().flatten()
+    }
+    /// Recarrega plugins do Claude sem terminal ao vivo via `control_request: reload_plugins` (~50 ms),
+    /// sem matar o processo. Respeita as mesmas travas de transferência, movimentação e porta (`ClosedIngress`)
+    /// que `reopen_checked`; devolve `Busy` quando há turno/interação/troca em curso e `Fallback` quando a CLI
+    /// não anuncia suporte ou a sessão não está viva em modo sem terminal.
+    pub async fn reload_claude_plugins(&self,name:&str) -> LivePluginReload {
+        let transfer_busy = || {
+            if self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home, name, None, None) {
+                return Some(RuntimeError::new("session_transfer_busy", "a sessão está trocando de agente"));
+            }
+            if self.moving_away(name).is_some() {
+                return Some(crate::machine_move::guard::busy());
+            }
+            None
+        };
+        if let Some(error) = transfer_busy() { return LivePluginReload::Busy(error); }
+        let _ingress = match super::lifecycle::ClosedIngress::acquire_unless_transfer(self.ingress(), name).await {
+            Ok(guard) => guard,
+            Err(error) => return LivePluginReload::Busy(error),
+        };
+        if let Some(error) = transfer_busy() { return LivePluginReload::Busy(error); }
+        let lookup = |entries: &BTreeMap<String, Entry>| -> Option<(String, u64, RuntimeHandle)> {
+            let mut matched = entries.iter().filter(|(_, entry)| entry.name == name);
+            let (key, entry) = matched.next()?;
+            if matched.next().is_some() || entry.provider != "claude" { return None; }
+            let EntryHandle::Headless(handle) = &entry.handle else { return None };
+            Some((key.clone(), entry.generation, handle.clone()))
+        };
+        let Some((key, generation, _)) = lookup(&*self.entries.lock().await) else {
+            return LivePluginReload::Fallback;
+        };
+        // Serializa com reaberturas na mesma chave: se outra reabertura já segura a barreira, recusa em vez de
+        // cair no fallback e reiniciar a sessão uma segunda vez.
+        let barrier = self.barrier(&key).await;
+        let Ok(_barrier_guard) = barrier.try_lock() else {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já está sendo reaberta"));
+        };
+        let Some((_, current_gen, handle)) = lookup(&*self.entries.lock().await) else {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão foi substituída durante a recarga"));
+        };
+        if current_gen != generation {
+            return LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já foi reaberta"));
+        }
+        let command = RuntimeCommand {
+            operation_id: crate::mods::state::random_hex(16),
+            kind: OperationKind::ReloadPlugins,
+            payload: json!({}),
+        };
+        match handle.command(command).await {
+            Ok(reply) if reply.disposition == Disposition::Accepted => LivePluginReload::Reloaded(reply.payload),
+            Ok(reply) if reply.payload["code"] == "session_transfer_busy" => {
+                LivePluginReload::Busy(RuntimeError::new("session_transfer_busy", "a sessão está trocando de agente"))
+            }
+            Ok(reply) if reply.disposition == Disposition::Deferred || reply.payload["code"] == "reload_plugins_busy" => {
+                LivePluginReload::Busy(RuntimeError::new(
+                    "erro_sessao_trabalhando",
+                    "a sessão está trabalhando — espere ela terminar",
+                ))
+            }
+            Ok(reply) if reply.payload["reason"] == "conversation_changed" => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão está trocando de conversa"))
+            }
+            Err(error) if error.code == super::actor::TURN_HOLD_BUSY => LivePluginReload::Busy(error),
+            Err(error) if error.code == "runtime_sid_transition" => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão está trocando de conversa"))
+            }
+            Err(_) if self.entries.lock().await.get(&key).is_none_or(|entry| entry.generation != generation) => {
+                LivePluginReload::Busy(RuntimeError::new("lifecycle_busy", "a sessão já foi reaberta"))
+            }
+            _ => LivePluginReload::Fallback,
+        }
     }
     pub(super) fn put_start_screen(&self,name:&str,screen:Option<String>) {
         let mut screens=self.start_screens.lock().unwrap_or_else(|e|e.into_inner());
@@ -1114,6 +1366,13 @@ impl RuntimeRegistry {
             _=>None,
         })
     }
+    /// Entrada sem terminal aberta aqui para `name` (Codex, Antigravity ou Claude): chave, geração e ator.
+    pub(crate) async fn headless_actor(&self,name:&str) -> Option<(String,u64,RuntimeHandle)> {
+        self.entries.lock().await.iter().find_map(|(key,entry)|match &entry.handle {
+            EntryHandle::Headless(handle) if entry.name == name => Some((key.clone(),entry.generation,handle.clone())),
+            _=>None,
+        })
+    }
     /// A ponte do Codex atende também o sem terminal do Rust: escrita do convidado não passa pelo slot Python.
     pub async fn owns_codex_headless(&self,name:&str) -> bool { self.codex_headless(name).await.is_some() }
     /// Pasta dos sidecars do Claude sem terminal e da fila, pelo ambiente-base (o de teste, se injetado).
@@ -1354,6 +1613,19 @@ impl RuntimeRegistry {
     /// Claude sem terminal sem ator aqui: o Rust o abre pelo sidecar dele, adotando o cano vivo da chave
     /// ou, com `launch`, subindo um pelo spec. `None`: não há sessão Claude sem terminal com esse nome.
     pub async fn open_claude_headless(&self,name:&str,launch:bool) -> Option<Result<(),RuntimeError>> {
+        self.open_claude_headless_inner(name,launch,None).await
+    }
+    /// Variante usada pela reabertura (`claude_reopen`): reaproveita a receita já preparada em
+    /// `prepare_start` sem duplicar `reconcile_account` nem `claude_launch::prepare`.
+    pub(super) async fn open_claude_headless_prepared(&self,name:&str,prepared:PreparedClaudeLaunch) -> Option<Result<(),RuntimeError>> {
+        self.open_claude_headless_inner(name,true,Some(ClaudeLaunchPrep::Prepared(prepared))).await
+    }
+    /// Variante usada logo após a abertura (`session_open`): a conta acabou de ser reconciliada para
+    /// esta chave e pasta, evitando `reconcile_sidecar_account` duplicado no boot frio.
+    pub async fn open_claude_headless_reconciled(&self,name:&str,key:String,cwd:std::path::PathBuf,config_dir:Option<String>) -> Option<Result<(),RuntimeError>> {
+        self.open_claude_headless_inner(name,true,Some(ClaudeLaunchPrep::Reconciled { key, cwd, config_dir })).await
+    }
+    async fn open_claude_headless_inner(&self,name:&str,launch:bool,prepared:Option<ClaudeLaunchPrep>) -> Option<Result<(),RuntimeError>> {
         if self.moving_away(name).is_some() { return Some(Err(crate::machine_move::guard::busy())); }
         let (dir,queue_dir) = self.claude_dirs();
         let path = super::codex_sidecar::path(&dir,name);
@@ -1416,7 +1688,7 @@ impl RuntimeRegistry {
             && !super::lifecycle::process_absent(&crate::list::procs::SystemProcs::default(),closed.pid,closed.birth).unwrap_or(false) {
             return Some(Err(RuntimeError::new("lifecycle_agent_still_alive","o Claude anterior desta sessão ainda está vivo; nada novo sobe por cima dele")));
         }
-        Some(if launch { self.open_with_launch(target,dir).await } else { self.open_managed(target,dir).await }.map(|_|()))
+        Some(if launch { self.open_inner_with_prepared(target,Some(dir),true,prepared).await } else { self.open_managed(target,dir).await }.map(|_|()))
     }
     /// Ambiente-base do Codex (o de teste, se injetado), para a troca de modo montar lançador e conta.
     pub(crate) fn codex_environment(&self) -> crate::accounts::environment::AccountEnvironment { self.policy.codex_environment() }
@@ -1688,6 +1960,12 @@ impl RuntimeRegistry {
     /// Só testes: o `codex` falso de cada um vem do PATH deste ambiente, não do processo.
     #[doc(hidden)]
     pub fn with_codex_environment(mut self,env:crate::accounts::environment::AccountEnvironment) -> Self { self.policy = self.policy.with_codex_environment(env); self }
+    /// Só testes: prazo ocioso do pool compartilhado Codex antes de encerrar o `hangar-cano`.
+    #[doc(hidden)]
+    pub fn with_codex_pool_idle_ttl(mut self,idle_ttl:Duration) -> Self {
+        self.codex_pool = Arc::new(super::codex_pool::CodexSharedPool::with_backend(idle_ttl,Arc::new(super::codex_pool::RealPoolBackend)));
+        self
+    }
     /// Interface dos mods: sessão Claude sem terminal aberta aqui vira superfície remota e publica no `Mods`.
     pub fn with_mods(mut self,mods:crate::mods::state::Mods) -> Self { self.mods = Some(mods); self }
     /// A linha de status do ator lê a cota direto do módulo de contas.
@@ -2035,9 +2313,12 @@ impl RuntimeRegistry {
     /// erro): sem isso o chat mostraria a sessão parada. Geração ou provedor errado é pedido torto,
     /// não a sessão falhando.
     async fn open_inner(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool) -> Result<Value,RuntimeError> {
+        self.open_inner_with_prepared(target,managed,spawn,None).await
+    }
+    async fn open_inner_with_prepared(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,prepared:Option<ClaudeLaunchPrep>) -> Result<Value,RuntimeError> {
         let (name,key,claude) = (target.name.clone(),target.key.clone(),target.provider == "claude");
         let sidecars = managed.clone();
-        let result = self.open_attempt(target,managed,spawn).await;
+        let result = self.open_attempt_with_prepared(target,managed,spawn,prepared).await;
         if let Err(error) = &result && !["runtime_generation","runtime_provider"].contains(&error.code.as_str()) {
             super::actor::mark_live_error(&self.live_sender(&name),&error.code,&error.message);
             // A queda vai ao arquivo da sessão (a próxima vida a mostra); trava ou conta ocupada é passageira.
@@ -2050,14 +2331,17 @@ impl RuntimeRegistry {
         }
         result
     }
-    async fn open_attempt(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool) -> Result<Value,RuntimeError> {
+    async fn open_attempt_with_prepared(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,prepared:Option<ClaudeLaunchPrep>) -> Result<Value,RuntimeError> {
         self.cancel_lifecycle_name(&target.name).await;
         let barrier=self.barrier(&target.key).await;barrier.cancel();let _guard=barrier.lock().await;
-        self.open_headless_locked(target,managed,spawn,true).await
+        Box::pin(self.open_headless_locked_with_prepared(target,managed,spawn,true,prepared)).await
     }
     /// `adopt_unreachable`: o cano gravado é um vivo de antes, e se ele não atender o ator nasce religando. Quem
     /// acabou de subir o cano passa `false`: a falha volta para ele desfazer a subida.
-    async fn open_headless_locked(&self,mut target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,adopt_unreachable:bool)->Result<Value,RuntimeError> {
+    async fn open_headless_locked(&self,target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,adopt_unreachable:bool)->Result<Value,RuntimeError> {
+        Box::pin(self.open_headless_locked_with_prepared(target,managed,spawn,adopt_unreachable,None)).await
+    }
+    async fn open_headless_locked_with_prepared(&self,mut target:RuntimeTarget,managed:Option<std::path::PathBuf>,spawn:bool,adopt_unreachable:bool,prepared:Option<ClaudeLaunchPrep>)->Result<Value,RuntimeError> {
         let launch=managed.as_ref().filter(|_|spawn);
         let existing = self.entries.lock().await.get(&target.key).map(|entry|(entry.generation,entry.handle.clone()));
         let handle = if let Some((generation,handle)) = existing {
@@ -2078,39 +2362,104 @@ impl RuntimeRegistry {
             }
         }
         let queue = QueueActor::start(store,lease);
-        // Depois da fila: o `session.patch_meta` do Python lê o estado dela.
-        let launched = match &launch {
-            Some(sidecar_dir)=>launch_if_needed(&self.policy,&mut target,sidecar_dir).await,
-            None=>Ok(None),
-        };
-        let connection = match &launched {
-            Err(error)=>Err(error.clone()),
-            Ok(_)=>cano::connect(&target.binding).await,
-        };
-        // Cano vivo da chave (não o subido aqui) que não atendeu: o ator nasce religando a ele, nunca sem ator.
-        let adopted_live = adopt_unreachable && connection.is_err() && target.provider == "claude" && matches!(launched,Ok(None)) && {
-            let (pid,key) = (target.binding.pid,target.key.clone());
-            tokio::task::spawn_blocking(move||process::liveness(pid,&key)==process::Liveness::Ours).await.unwrap_or(false)
-        };
-        let connection = match connection {
-            Ok(connection)=>Some(connection),
-            Err(error) if adopted_live=>{
-                tracing::info!(key=%target.key,session=%target.name,code=%error.code,"cano vivo não atendeu a abertura; o ator nasce religando");
-                None
-            },
-            Err(error)=>{
-                if let Err(stop) = queue.shutdown().await {
-                    tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao conectar no cano");
+        let shared_recorded = super::codex_pool::is_shared_cano(&target.metadata["cano"]);
+        let use_codex_pool = target.provider == "codex"
+            && launch.is_some()
+            && super::codex_pool::enabled()
+            && !(target.binding.pid != 0
+                && !shared_recorded
+                && {
+                    let (pid,key) = (target.binding.pid,target.key.clone());
+                    tokio::task::spawn_blocking(move||process::liveness(pid,&key)==process::Liveness::Ours).await.unwrap_or(false)
+                });
+        let attach_managed_pool = target.provider == "codex" && launch.is_none() && shared_recorded;
+        let (launched_cano, connection, fresh): (Result<Option<process::Cano>,RuntimeError>, Option<super::actor::RuntimeConnection>, bool) = if let Some(sidecar_dir) = launch.filter(|_| use_codex_pool) {
+            let known_threads = super::codex_pool::known_threads_from_meta(&metadata);
+            // Na heap: o pool, a subida do cano e a captura do Claude juntos estouram a pilha do worker no build de debug.
+            match Box::pin(acquire_codex_pool(&self.policy,&self.codex_pool,&mut target,sidecar_dir,&known_threads,false,true)).await {
+                Ok(outcome) => (Ok(None), Some(super::actor::RuntimeConnection::PooledCodex(outcome.connection)), outcome.fresh_thread),
+                Err(error) => {
+                    if let Err(stop) = queue.shutdown().await {
+                        tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao adquirir pool Codex");
+                    }
+                    return Err(error);
                 }
-                // Só o cano subido nesta chamada morre: um vivo de antes pode estar no meio de um turno.
-                if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched,launch) { discard(&target,&cano,sidecar_dir).await; }
-                return Err(error);
-            },
+            }
+        } else if attach_managed_pool {
+            // `open_managed` (`launch: None`) sobre cano compartilhado existente precisa anexar pelo multiplexador
+            // sem disparar spawn nem abrir conexão direta que derrubaria outras sessões do mesmo pool.
+            let known_threads = super::codex_pool::known_threads_from_meta(&metadata);
+            let dir = managed.clone().unwrap_or_else(|| super::codex_sidecar::dir(&self.policy.codex_environment().home));
+            let fallback_key = {
+                let (base, d, mut m) = (self.policy.codex_environment(), dir.clone(), target.metadata.clone());
+                if let Value::Object(fields) = &mut m {
+                    fields.insert("name".into(), json!(target.name));
+                    fields.insert("key".into(), json!(target.key));
+                }
+                tokio::task::spawn_blocking(move || super::codex_launch::pool_launch_env(&base, &d, &m).ok().map(|(k, _)| k))
+                    .await
+                    .ok()
+                    .flatten()
+            };
+            match Box::pin(self.codex_pool.attach_existing(&target.metadata["cano"], &target.binding, &dir, &known_threads, fallback_key)).await {
+                Ok(outcome) => (Ok(None), Some(super::actor::RuntimeConnection::PooledCodex(outcome.connection)), outcome.fresh_thread),
+                Err(error) => {
+                    if let Err(stop) = queue.shutdown().await {
+                        tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao anexar pool Codex");
+                    }
+                    return Err(error);
+                }
+            }
+        } else {
+            // Escape `HANGAR_CODEX_SHARED_POOL=0` sobre sessão com cano compartilhado sobrevivente:
+            // descarrega com confirmação a thread no pool antigo antes de subir um processo dedicado.
+            if target.provider == "codex" && let Some(sidecar_dir) = launch && !super::codex_pool::enabled() && shared_recorded {
+                let known_threads = super::codex_pool::known_threads_from_meta(&metadata);
+                if let Err(error) = self.codex_pool.unsubscribe_surviving_shared(&target.metadata["cano"], sidecar_dir, &known_threads).await {
+                    if let Err(stop) = queue.shutdown().await {
+                        tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao migrar do pool Codex");
+                    }
+                    return Err(error);
+                }
+                target.binding.pid = 0;
+            }
+            // Depois da fila: o `session.patch_meta` do Python lê o estado dela.
+            let launched = match &launch {
+                Some(sidecar_dir)=>Box::pin(launch_if_needed_with_prep(&self.policy,&mut target,sidecar_dir,prepared)).await,
+                None=>Ok(None),
+            };
+            let (launched_cano, connection) = match launched {
+                Err(error)=>(Err(error.clone()), Err(error)),
+                Ok(Some((cano, connection)))=>(Ok(Some(cano)), Ok(connection)),
+                Ok(None)=>(Ok(None), cano::connect(&target.binding).await),
+            };
+            // Cano vivo da chave (não o subido aqui) que não atendeu: o ator nasce religando a ele, nunca sem ator.
+            let adopted_live = adopt_unreachable && connection.is_err() && target.provider == "claude" && matches!(launched_cano,Ok(None)) && {
+                let (pid,key) = (target.binding.pid,target.key.clone());
+                tokio::task::spawn_blocking(move||process::liveness(pid,&key)==process::Liveness::Ours).await.unwrap_or(false)
+            };
+            let connection = match connection {
+                Ok(connection)=>Some(super::actor::RuntimeConnection::Cano(connection)),
+                Err(error) if adopted_live=>{
+                    tracing::info!(key=%target.key,session=%target.name,code=%error.code,"cano vivo não atendeu a abertura; o ator nasce religando");
+                    None
+                },
+                Err(error)=>{
+                    if let Err(stop) = queue.shutdown().await {
+                        tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois da falha ao conectar no cano");
+                    }
+                    // Só o cano subido nesta chamada morre: um vivo de antes pode estar no meio de um turno.
+                    if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
+                    return Err(error);
+                },
+            };
+            let fresh = matches!(launched_cano,Ok(Some(_)));
+            (launched_cano, connection, fresh)
         };
-        let fresh = matches!(launched,Ok(Some(_)));
         // A vista gravada é do processo anterior: com ela o novo nunca recebe o `initialize`.
         if fresh { metadata["initialized"] = json!(false); metadata["ready"] = json!(false); }
         metadata["cwd"] = target.metadata["cwd"].clone();
+        metadata["cano"] = target.metadata["cano"].clone();
         let epoch_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d|d.as_secs_f64()).unwrap_or(0.0);
         let revision = self.revisions.lock().await.entry(target.key.clone()).or_insert_with(||Arc::new(AtomicU64::new(0))).clone();
         let mut engine = RuntimeEngine::new(&target.provider,metadata,target.generation,ClockSample { monotonic_s:0.0,epoch_s })?
@@ -2119,30 +2468,47 @@ impl RuntimeRegistry {
         engine.set_fresh_process(fresh);
         let claude_recipe=if target.provider=="claude" {
             let procs=self.processes.clone();
-            let sid=target.metadata["session_id"].as_str().ok_or_else(||failure("lifecycle_conversation"))?;
+            let sid=target.metadata["session_id"].as_str().ok_or_else(||failure("lifecycle_conversation"))?.to_owned();
+            let root_pid=i64::from(target.binding.pid);
+            let snapshot_pid=match &connection { Some(super::actor::RuntimeConnection::Cano(c))=>Some(i64::from(c.snapshot.pid)), _=>None }.filter(|pid|*pid>0);
             // Em motor o filho do cano é o `hangar-engine` até o exec virar o `claude`, e o cano já escuta antes.
             let deadline=tokio::time::Instant::now()+Duration::from_secs(15);
-            let agent=loop {
-                match super::lifecycle::launched_agent(procs.as_ref(),i64::from(target.binding.pid),sid) {
+            let captured=loop {
+                let (procs_run, sid_run)=(procs.clone(), sid.clone());
+                let attempt=tokio::task::spawn_blocking(move || {
+                    // Caminho rápido: o cano já devolveu o pid direto do filho no `CanoSnapshot`;
+                    // lê só o cano e esse pid, sem varrer a tabela inteira de processos do SO.
+                    if let Some(agent_pid)=snapshot_pid
+                        && let Some(found)=super::claude_relaunch::Recipe::capture_direct(procs_run.as_ref(),root_pid,agent_pid,false) {
+                        return Ok(found);
+                    }
+                    super::lifecycle::launched_agent_recipe(procs_run.as_ref(),root_pid,&sid_run)
+                }).await.map_err(|_|failure("lifecycle_process_read"))?;
+                match attempt {
                     Err(error) if error.code=="relaunch_agent_identity" && tokio::time::Instant::now()<deadline=>tokio::time::sleep(Duration::from_millis(50)).await,
                     found=>break found,
                 }
             };
-            let (pid,birth)=match agent {
-                Ok(agent)=>agent,
+            let (mut recipe,argv_sid)=match captured {
+                Ok(found)=>found,
                 Err(error)=>{
                     if let Err(stop) = queue.shutdown().await {
                         tracing::warn!(key=%target.key,code=%error.code,stop=?stop.kind(),"fila não fechou depois de não achar o claude do cano");
                     }
-                    if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched,launch) { discard(&target,&cano,sidecar_dir).await; }
+                    drop(connection);
+                    if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
                     return Err(error);
                 },
             };
-            let process=procs.recipe(pid).map_err(|_|failure("lifecycle_process_read"))?;
-            let argv_sid=super::claude_relaunch::Recipe::argument_conversation(&process)?;
             // Sem conexão não há retrato para conferir; a conversa que ele trouxer ao religar passa pela troca de conversa do ator.
-            if argv_sid!=sid && connection.as_ref().is_some_and(|connection|!connection.snapshot.init.as_ref().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).is_some_and(|event|event["session_id"]==sid)) {return Err(failure("relaunch_conversation"));}
-            let mut recipe=super::claude_relaunch::Recipe::capture(procs.as_ref(),i64::from(target.binding.pid),pid,birth,&argv_sid,false)?;
+            if argv_sid!=sid && matches!(&connection, Some(super::actor::RuntimeConnection::Cano(connection)) if !connection.snapshot.init.as_ref().and_then(|raw|serde_json::from_str::<Value>(raw).ok()).is_some_and(|event|event["session_id"]==sid)) {
+                drop(connection);
+                if let Err(stop) = queue.shutdown().await {
+                    tracing::warn!(key=%target.key,code="relaunch_conversation",stop=?stop.kind(),"fila não fechou depois de divergência de conversa do cano");
+                }
+                if let (Ok(Some(cano)),Some(sidecar_dir)) = (launched_cano,launch) { discard(&target,&cano,sidecar_dir).await; }
+                return Err(failure("relaunch_conversation"));
+            }
             recipe.preserve_settings(target.state_path.parent().ok_or_else(||failure("relaunch_settings_copy"))?)?;
             Some(Arc::new(recipe))
         } else {None};
@@ -2150,6 +2516,7 @@ impl RuntimeRegistry {
         if matches!(target.provider.as_str(),"codex" | "antigravity") && let Some(sidecar_dir) = &managed { engine = engine.with_launch(LaunchConfig { sidecar_dir:sidecar_dir.clone(),backoff:self.respawn_base }); }
         if let Some(mods) = &self.mods { engine = engine.with_mods(mods.clone()); }
         engine = engine.with_live(self.live_sender(&target.name)).with_lifecycle(self.self_ref.get().cloned())
+            .with_codex_pool(self.codex_pool.clone())
             .with_cano_birth(adopted_birth).with_reconnect_waits(self.reconnect_waits.normal.clone(),self.reconnect_waits.pending.clone(),self.reconnect_waits.stall)
             .with_cano_check(self.reconnect_waits.check).with_output_lost(self.reconnect_waits.output_lost);
         // Dono único dos pedidos dos apps até o `close` (S9). Só o Claude tem superfície. Registrado antes
@@ -2550,6 +2917,16 @@ impl RuntimeRegistry {
         Some(handle.view().await.map(|view|view["subagents"].clone()))
     }
 
+    /// Nascimento (epoch s) do processo atual do Claude sem terminal: subagentes cuja última escrita precede
+    /// essa vida morreram com o processo anterior.
+    pub async fn claude_process_birth(&self,name:&str) -> Option<f64> {
+        let entries=self.entries.lock().await;
+        let mut matches=entries.values().filter(|entry|entry.name==name && entry.provider=="claude");
+        let entry=matches.next()?;
+        if matches.next().is_some() || !matches!(entry.handle,EntryHandle::Headless(_)) { return None; }
+        entry.cano_birth
+    }
+
     async fn codex_agent_handle(&self,name:&str) -> Option<EntryHandle> {
         let entries=self.entries.lock().await;
         let mut matches=entries.values().filter(|entry|entry.name==name && entry.provider=="codex");
@@ -2610,6 +2987,16 @@ impl RuntimeRegistry {
         };
         let (metadata,handle) = found?;
         Some(handle.view().await.map(|view| (metadata,view)))
+    }
+
+    /// Sessão já aberta no runtime fora de `OtherTerminal` (Claude/Codex/Antigravity headless ou terminal próprio):
+    /// evita disparar `ensure_other` (descoberta completa de tmux + processos) a cada `/history` e `/events`.
+    pub async fn has_non_other_entry(&self, name: &str) -> bool {
+        let entries = self.entries.lock().await;
+        let mut matches = entries.values().filter(|entry| entry.name == name);
+        matches.next().is_some_and(|entry| {
+            matches.next().is_none() && !matches!(entry.handle, EntryHandle::OtherTerminal { .. })
+        })
     }
 
     /// `session_key` é a conversa, como na descoberta: o hub a compara com o `conversation` do vínculo.
@@ -2962,7 +3349,7 @@ impl RuntimeRegistry {
             match entries.get(key) {
                 Some(entry) if entry.name==name && entry.provider=="claude"=> {
                     let EntryHandle::Headless(handle)=&entry.handle else {return Err(failure("lifecycle_provider"));};
-                    if context.as_ref().is_some_and(|ctx|entry.generation!=ctx.binding.generation || entry.live.borrow().as_ref().and_then(|s|s.binding.as_ref())!=Some(&ctx.binding) || entry.cano_birth!=Some(ctx.birth)) {return Err(failure("runtime_generation"));}
+                    if context.as_ref().is_some_and(|ctx|entry.generation!=ctx.binding.generation || entry.live.borrow().as_ref().and_then(|s|s.binding.as_ref())!=Some(&ctx.binding) || !entry.cano_birth.is_some_and(|birth|crate::terminal_facts::same_birth(birth,ctx.birth))) {return Err(failure("runtime_generation"));}
                     (entry.runtime_target.clone().ok_or_else(||failure("lifecycle_target_unavailable"))?,Some(handle.clone()),entry.relaunch.clone(),entry.cano_birth,entry.auto_respawn)
                 },
                 None=> {
@@ -2987,7 +3374,7 @@ impl RuntimeRegistry {
         let procs=crate::list::procs::SystemProcs::default();
         let original_birth=recorded_birth.ok_or_else(||failure("lifecycle_process_birth_missing"))?;
         let process=match procs.recipe(i64::from(target.binding.pid)) {
-            Ok(process) if process.birth==original_birth && process::liveness(target.binding.pid,key)==process::Liveness::Ours=>Some(process),
+            Ok(process) if crate::terminal_facts::same_birth(process.birth,original_birth) && process::liveness(target.binding.pid,key)==process::Liveness::Ours=>Some(process),
             Err(error) if from_exit && error.kind()==std::io::ErrorKind::NotFound && super::lifecycle::process_absent(&procs,i64::from(target.binding.pid),original_birth)?=>None,
             _=>return Err(failure("lifecycle_process_binding")),
         };
@@ -3063,7 +3450,7 @@ impl RuntimeRegistry {
         let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
         store.exec(current_generation,&format!("{step}:prepare"),clock,Action::Prepare {id:step.clone(),payload:json!({"logical_id":id,"kind":"claude_spawn_attempt","attempt":attempt}),entry_id:None}).map_err(|_|failure("queue_io"))?;
         store.exec(current_generation,&format!("{step}:dispatch"),clock,Action::BeginDispatch {id:step.clone(),wire_id:step.clone(),staged:false}).map_err(|_|failure("queue_io"))?;
-        if let Some(process)=&process && procs.recipe(process.pid).map_err(|_|failure("lifecycle_process_read"))?!=*process {return Err(failure("lifecycle_process_changed"));}
+        if let Some(process)=&process && !procs.recipe(process.pid).map_err(|_|failure("lifecycle_process_read"))?.same_process(process) {return Err(failure("lifecycle_process_changed"));}
         let original=process::Cano {pid:target.binding.pid,escuta:target.binding.escuta.clone(),token:target.binding.token.clone(),ts:original_birth,versao:target.binding.versao,extra:Default::default()};
         process::kill(&original,key,&sidecar_dir).await.map_err(|e|RuntimeError::new(e.code(),"o cano original não foi encerrado"))?;
         if context.as_ref().is_some_and(|ctx|ctx.cancelled.load(std::sync::atomic::Ordering::Acquire)) {return Err(failure("lifecycle_cancelled"));}
@@ -4240,7 +4627,7 @@ pub(crate) mod tests {
         registry.entries.lock().await.insert("K".into(),Entry {generation:1,handle:EntryHandle::Terminal {target:adopted.clone(),handle},lease_path:adopted.lease_path.clone(),name:"hangar".into(),mods_life:0,provider:"claude".into(),account_key:None,relaunch:None,settings_owner:None,
             mode_source:crate::terminal_facts::ModeSource {binding:crate::terminal_facts::LocalTerminalFacts::binding(&adopted),transcript:adopted.transcript.clone(),confirmed:None},live:registry.live_sender("hangar"),runtime_target:None,cano_birth:None,auto_respawn:None,respawn_inflight:false});
         assert_eq!(registry.open_terminal(target(1792762169.8483875)).await.unwrap()["opened"],true);
-        assert_eq!(registry.open_terminal(target(1792762170.8483868)).await.unwrap_err().code,"runtime_generation","outro processo no mesmo pid");
+        assert_eq!(registry.open_terminal(target(1792762174.8483868)).await.unwrap_err().code,"runtime_generation","outro processo no mesmo pid");
     }
     #[tokio::test]
     async fn dead_callback_a_keeps_b_actor_queue_and_interactions() {
@@ -4780,6 +5167,102 @@ pub(crate) mod tests {
         // Sem terminal não há bwrap: só leitura nunca sobe aqui.
         claude.metadata["read_only"] = json!(true);
         assert_eq!(launch_if_needed(&policy,&mut claude,dir.path()).await.err().unwrap().code,"headless_read_only");
+    }
+
+    #[tokio::test]
+    async fn prepared_claude_launch_reuses_recipe_without_repeating_reconcile_or_prepare() {
+        let dir = tempfile::tempdir().unwrap();
+        let policy = PolicyClient::new()
+            .with_codex_environment(crate::accounts::environment::AccountEnvironment::from_map(
+                [("HOME".to_owned(),dir.path().to_string_lossy().into_owned()),("PATH".to_owned(),dir.path().join("bin").to_string_lossy().into_owned())].into()));
+        // Sem `session_id` no metadata: se `claude_launch::prepare` rodasse de novo, falharia com `launch_meta`.
+        // Com `config_dir` apontando para arquivo comum, se `reconcile_account` rodasse de novo, falharia antes.
+        let fake_config = dir.path().join("nao-e-pasta");
+        std::fs::write(&fake_config, b"x").unwrap();
+        let mut target = RuntimeTarget {
+            key:"k".into(), generation:1, name:"cl".into(), provider:"claude".into(),
+            metadata:json!({"name":"cl","key":"k","headless":true,"cwd":dir.path(),"config_dir":fake_config}),
+            binding:CanoBinding { pid:0,escuta:String::new(),token:String::new(),versao:2 },
+            lease_path:dir.path().join("q.lock"), state_path:dir.path().join("q.json"), projection_dir:dir.path().join("projection"),
+            transcript:dir.path().join("conv.jsonl"), created:0.0,
+        };
+        let prepared = PreparedClaudeLaunch {
+            launch: super::super::claude_launch::Launch { program: vec!["claude".into(), "-p".into()], env: Default::default() },
+            stamp: None,
+            cwd: dir.path().to_path_buf(),
+            reconciled: true,
+        };
+        let err = launch_if_needed_with_prepared(&policy, &mut target, dir.path(), Some(prepared)).await.err().expect("deve falhar no spawn sem cano");
+        assert_ne!(err.code, "launch_meta", "não pode chamar claude_launch::prepare novamente quando já preparado");
+        assert_ne!(err.code, "reconcile_account", "não pode reconciliar novamente quando já reconciliado");
+
+        // Se o cwd divergir ou `reconciled == false`, descarta a receita preparada e volta para o caminho normal.
+        let unreconciled = PreparedClaudeLaunch {
+            launch: super::super::claude_launch::Launch { program: vec!["claude".into(), "-p".into()], env: Default::default() },
+            stamp: None,
+            cwd: dir.path().to_path_buf(),
+            reconciled: false,
+        };
+        target.metadata["config_dir"] = Value::Null;
+        let err = launch_if_needed_with_prepared(&policy, &mut target, dir.path(), Some(unreconciled)).await.err().expect("deve falhar em launch_meta");
+        assert_eq!(err.code, "launch_meta", "sem reconciliação prévia deve recalcular via claude_launch::prepare");
+
+        let stale_prepared = PreparedClaudeLaunch {
+            launch: super::super::claude_launch::Launch { program: vec!["claude".into(), "-p".into()], env: Default::default() },
+            stamp: None,
+            cwd: dir.path().join("outra-pasta"),
+            reconciled: true,
+        };
+        let err = launch_if_needed_with_prepared(&policy, &mut target, dir.path(), Some(stale_prepared)).await.err().expect("deve falhar em launch_meta");
+        assert_eq!(err.code, "launch_meta", "cwd diferente deve recalcular via claude_launch::prepare");
+    }
+
+    #[tokio::test]
+    async fn launch_if_needed_skips_reconcile_when_reconciled_hint_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let hangar_account = home.join(".claude-extra");
+        std::fs::create_dir_all(&hangar_account).unwrap();
+        // Marca de conta criada pelo Hangar, mas `settings.json` como diretório força erro em `reconcile_dir` se rodar.
+        std::fs::write(hangar_account.join(crate::accounts::storage::CLAUDE_MARKER), "").unwrap();
+        std::fs::create_dir_all(hangar_account.join("settings.json")).unwrap();
+        let mut env = crate::accounts::environment::AccountEnvironment::capture();
+        env.home = home.clone();
+        env.claude_base = home.join(".claude");
+        let policy = PolicyClient::new().with_codex_environment(env);
+        let mut target = RuntimeTarget {
+            key:"k-rec".into(), generation:1, name:"cl".into(), provider:"claude".into(),
+            metadata:json!({"name":"cl","key":"k-rec","headless":true,"cwd":dir.path(),"config_dir":hangar_account}),
+            binding:CanoBinding { pid:0,escuta:String::new(),token:String::new(),versao:2 },
+            lease_path:dir.path().join("q.lock"), state_path:dir.path().join("q.json"), projection_dir:dir.path().join("projection"),
+            transcript:dir.path().join("conv.jsonl"), created:0.0,
+        };
+        // Com chave, cwd e config_dir batendo: pula `reconcile_sidecar_account` e vai direto ao `claude_launch::prepare` (que falha em `launch_meta` sem `session_id`).
+        let hint = ClaudeLaunchPrep::Reconciled {
+            key: "k-rec".into(),
+            cwd: dir.path().to_path_buf(),
+            config_dir: Some(hangar_account.to_string_lossy().into_owned()),
+        };
+        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(hint)).await.err().expect("sem session_id deve falhar em launch_meta");
+        assert_eq!(err.code, "launch_meta", "hint igual deve pular reconcile_sidecar_account e seguir para prepare");
+
+        // Chave diferente não reaproveita o hint e executa `reconcile_sidecar_account`.
+        let wrong_key = ClaudeLaunchPrep::Reconciled {
+            key: "outra-chave".into(),
+            cwd: dir.path().to_path_buf(),
+            config_dir: Some(hangar_account.to_string_lossy().into_owned()),
+        };
+        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(wrong_key)).await.err().expect("deve falhar na reconciliação");
+        assert_ne!(err.code, "launch_meta", "chave diferente precisa reconciliar antes de prepare");
+
+        // Cwd diferente não reaproveita o hint.
+        let wrong_cwd = ClaudeLaunchPrep::Reconciled {
+            key: "k-rec".into(),
+            cwd: dir.path().join("outra-pasta"),
+            config_dir: Some(hangar_account.to_string_lossy().into_owned()),
+        };
+        let err = launch_if_needed_with_prep(&policy, &mut target, dir.path(), Some(wrong_cwd)).await.err().expect("deve falhar na reconciliação");
+        assert_ne!(err.code, "launch_meta", "cwd diferente precisa reconciliar antes de prepare");
     }
 
     #[test]

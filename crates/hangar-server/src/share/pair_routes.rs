@@ -4,6 +4,7 @@
 //!
 //! Uma chave pode ter mais de um par (resgate com token já existente): recado e saída nomeiam a
 //! sessão (`session` no corpo, `?session=` na saída) e só sem ambiguidade a omitem, como o Python.
+use std::io;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -385,14 +386,24 @@ async fn pair_access(State(st): St, Path(name): Path<String>, bytes: Bytes) -> R
     let (v, body) = match fields(&bytes, &[("alias", true, Some(40))], false) { Ok(v) => v, Err(r) => return r };
     let level = match level_in(&body) { Ok(l) => l, Err(r) => return r };
     let share = &st.owner.share;
+    if share.store.unreadable() {
+        return io_failed(io::Error::other("shares.json ilegível"));
+    }
     let Some(life) = share.lives.life(&name, true).await else {
         return detail(StatusCode::NOT_FOUND, "erro_sessao_inexistente", "sessão não encontrada", json!({}));
     };
     let recs = match pairs_reaching(&st.app, share, &name, &v[0]).await { Ok(r) => r, Err(r) => return respond(r) };
     if recs.is_empty() { return respond(no_pair()) }
+    let mut granted = Vec::with_capacity(recs.len());
     for rec in &recs {
-        if let Err(e) = share.store.grant(&rec.share_id, &name, Some(life.clone()), level) { return io_failed(e) }
+        match share.store.try_grant(&rec.share_id, &name, Some(life.clone()), level) {
+            Ok(true) => granted.push(rec),
+            // O par foi revogado entre `pairs_reaching` e `try_grant`: não vira 500.
+            Ok(false) => continue,
+            Err(e) => return io_failed(e),
+        }
     }
+    if granted.is_empty() { return respond(no_pair()) }
     // A sessão pode ter saído do grupo enquanto o nível era gravado; a saída já tirou o acesso, e o
     // grant que veio depois o devolveria. Relê e desfaz o que deixou de valer.
     // Sem conseguir reler, fecha: o dono repete o "Liberar".
@@ -400,19 +411,23 @@ async fn pair_access(State(st): St, Path(name): Path<String>, bytes: Bytes) -> R
         Ok(r) => (r.into_iter().map(|r| r.share_id).collect::<Vec<_>>(), None),
         Err(r) => (Vec::new(), Some(respond(r))),
     };
-    for rec in recs.iter().filter(|r| !still.contains(&r.share_id)) {
+    for rec in granted.iter().filter(|r| !still.contains(&r.share_id)) {
         if let Err(e) = share.store.ungrant(&rec.share_id, &name) { return io_failed(e) }
     }
     if let Some(r) = failed { return r }
-    if still.is_empty() { return respond(no_pair()) }
+    let kept: Vec<&ExternalPair> = granted.into_iter().filter(|r| still.contains(&r.share_id)).collect();
+    if kept.is_empty() { return respond(no_pair()) }
     // O dono decidiu o nível: o pedido em aberto (ou a recusa de antes) deixa de valer.
-    for rec in &recs { share.access_requests.clear(&rec.share_id, &name); }
+    for rec in kept { share.access_requests.clear(&rec.share_id, &name); }
     json_response(StatusCode::OK, json!({"ok": true}))
 }
 
 /// O "Recusar" do pedido de acesso completo que a máquina `alias` fez em `name`.
 async fn pair_access_decline(State(st): St, Path(name): Path<String>, bytes: Bytes) -> Response {
     let (v, _) = match fields(&bytes, &[("alias", true, Some(40))], false) { Ok(v) => v, Err(r) => return r };
+    if st.owner.share.store.unreadable() {
+        return io_failed(io::Error::other("shares.json ilegível"));
+    }
     let recs = match pairs_reaching(&st.app, &st.owner.share, &name, &v[0]).await { Ok(r) => r, Err(r) => return respond(r) };
     let declined = recs.iter().fold(false, |any, rec| st.owner.share.access_requests.decline(&rec.share_id, &name) || any);
     if !declined {
@@ -421,15 +436,21 @@ async fn pair_access_decline(State(st): St, Path(name): Path<String>, bytes: Byt
     json_response(StatusCode::OK, json!({"ok": true}))
 }
 
-/// Os pares da máquina `alias` que alcançam `session`: os dela e os dos membros do grupo dela.
+/// Os pares vivos da máquina `alias` que alcançam `session`: os dela e os dos membros do grupo dela.
 async fn pairs_reaching(app: &AppState, share: &ShareState, session: &str, alias: &str) -> Result<Vec<ExternalPair>, Refusal> {
     let peers = match &app.groups {
         Some(groups) => groups.link(session).await.map_err(|_| groups_unavailable("groups_store_failed"))?
             .map(|l| l.peers).unwrap_or_default(),
         None => Vec::new(),
     };
+    let store_unreadable = share.store.unreadable();
     Ok(share.pairs.all().into_iter()
-        .filter(|r| r.alias == alias && (r.local_session == session || peers.contains(&r.address()))).collect())
+        .filter(|r| {
+            r.alias == alias
+                && (r.local_session == session || peers.contains(&r.address()))
+                && (store_unreadable || share.store.has_active_pair_root(&r.share_id))
+        })
+        .collect())
 }
 
 /// "Sair do pareamento" e "Desfazer par": acaba o par `alias::session` para o grupo todo e avisa o
@@ -718,12 +739,17 @@ pub async fn execute_pair_accept_with_base(
 }
 
 async fn list_pairs(State(st): St) -> Response {
-    let full_by_root = st.owner.share.store.full_sessions();
-    let all: Vec<Value> = st.owner.share.pairs.all().into_iter().map(|r| {
-        let full = full_by_root.get(&r.share_id).is_some_and(|s| s.contains(&r.local_session));
-        json!({"local_session": r.local_session, "alias": r.alias, "owner": r.peer_owner, "session": r.peer_session,
-            "address": r.peer_address, "token": r.peer_token, "level_given": level_name(if full { Kind::Share } else { Kind::Pair })})
-    }).collect();
+    let share = &st.owner.share;
+    let store_unreadable = share.store.unreadable();
+    let full_by_root = share.store.full_sessions();
+    let all: Vec<Value> = share.pairs.all().into_iter()
+        .filter(|r| store_unreadable || share.store.has_active_pair_root(&r.share_id))
+        .map(|r| {
+            let full = full_by_root.get(&r.share_id).is_some_and(|s| s.contains(&r.local_session));
+            json!({"local_session": r.local_session, "alias": r.alias, "owner": r.peer_owner, "session": r.peer_session,
+                "address": r.peer_address, "token": r.peer_token, "level_given": level_name(if full { Kind::Share } else { Kind::Pair })})
+        })
+        .collect();
     json_response(StatusCode::OK, Value::Array(all))
 }
 
@@ -847,6 +873,130 @@ pub async fn session_died(app: Arc<AppState>, share: Arc<ShareState>, remote: Ar
             }
         });
     }
+}
+
+fn address_used_by_active_pair(share: &ShareState, skip_id: &str, address: &str) -> bool {
+    share.pairs.all().into_iter().any(|other| {
+        other.share_id != skip_id
+            && other.address() == address
+            && share.store.has_active_pair_root(&other.share_id)
+    })
+}
+
+fn notify_revoked_remote(app: &AppState, remote: Arc<dyn Remote>, rec: ExternalPair) {
+    if app.peers.ids().contains(&rec.alias) {
+        return;
+    }
+    tokio::spawn(async move {
+        if let Err(e) = tell_leave(&*remote, &rec).await
+            && !matches!(e, PeerError::Refused { status: 410, .. })
+        {
+            tracing::warn!(
+                code = "external_pair_remote_not_told",
+                error = %e.text(&rec.peer_address),
+                "par externo revogado: outro lado não avisado"
+            );
+        }
+    });
+}
+
+/// Encerra um par externo cuja raiz `share_id` já foi revogada em `shares.json`: remove o endereço
+/// de todos os sidecars de grupo daqui antes de apagar de `external_pairs.json` (senão o sidecar
+/// passaria a tratar o endereço como máquina própria), limpa pedidos pendentes e avisa o outro lado
+/// em segundo plano. Só remove de `external_pairs.json` se a limpeza dos grupos passou.
+pub async fn cleanup_revoked_pair(
+    app: &AppState,
+    share: &ShareState,
+    remote: Arc<dyn Remote>,
+    share_id: &str,
+) -> io::Result<bool> {
+    share.access_requests.forget_root(share_id);
+    let Some(rec) = share.pairs.by_share(share_id) else {
+        return Ok(false);
+    };
+    let address = rec.address();
+    let shared_with_active = address_used_by_active_pair(share, share_id, &address);
+    if !shared_with_active && !unlink_all(app, &address).await {
+        tracing::warn!(
+            code = "external_pair_unlink_failed",
+            share_id = %share_id,
+            address = %address,
+            "par externo revogado: falha ao desvincular dos grupos; mantendo em external_pairs.json para nova tentativa"
+        );
+        return Err(io::Error::other("falha ao desvincular par externo revogado dos grupos"));
+    }
+    let Some(removed) = share.pairs.remove(share_id)? else {
+        return Ok(false);
+    };
+    if !shared_with_active {
+        notify_revoked_remote(app, remote, removed);
+    }
+    Ok(true)
+}
+
+/// Poda os registros de `external_pairs.json` cuja raiz em `shares.json` foi revogada ou deixou de
+/// existir. Desvincula cada endereço dos sidecars de grupo antes de remover o registro e avisa o
+/// outro lado em segundo plano; pares cuja desvinculação de grupo falhou ficam em
+/// `external_pairs.json` para a próxima varredura tentar de novo. Não age com `shares.json` ilegível.
+pub async fn prune_revoked_pairs(
+    app: &AppState,
+    share: &ShareState,
+    remote: Arc<dyn Remote>,
+) -> io::Result<usize> {
+    if share.store.unreadable() {
+        return Ok(0);
+    }
+    let stale: Vec<ExternalPair> = share
+        .pairs
+        .all()
+        .into_iter()
+        .filter(|rec| !share.store.has_active_pair_root(&rec.share_id))
+        .collect();
+    if stale.is_empty() {
+        return Ok(0);
+    }
+    let mut ready_ids = std::collections::HashSet::new();
+    let mut active_addresses = std::collections::HashSet::new();
+    let mut unlink_failed = false;
+    for rec in &stale {
+        share.access_requests.forget_root(&rec.share_id);
+        let address = rec.address();
+        if address_used_by_active_pair(share, &rec.share_id, &address) {
+            active_addresses.insert(address);
+            ready_ids.insert(rec.share_id.clone());
+        } else if unlink_all(app, &address).await {
+            ready_ids.insert(rec.share_id.clone());
+        } else {
+            unlink_failed = true;
+            tracing::warn!(
+                code = "external_pair_unlink_failed",
+                share_id = %rec.share_id,
+                address = %address,
+                "par externo órfão: falha ao desvincular dos grupos; mantendo para a próxima varredura"
+            );
+        }
+    }
+    let removed = if ready_ids.is_empty() {
+        Vec::new()
+    } else {
+        share.pairs.remove_many(&ready_ids)?
+    };
+    let count = removed.len();
+    if count > 0 {
+        tracing::info!(
+            count,
+            "[share] pares externos órfãos desvinculados e removidos de external_pairs.json"
+        );
+    }
+    for rec in removed {
+        if !active_addresses.contains(&rec.address()) {
+            notify_revoked_remote(app, remote.clone(), rec);
+        }
+    }
+    if unlink_failed {
+        return Err(io::Error::other("falha ao desvincular par externo revogado dos grupos"));
+    }
+    Ok(count)
 }
 
 /// A saída do grupo vem primeiro e sem engolir a falha: registro e convite ficam, e o outro lado

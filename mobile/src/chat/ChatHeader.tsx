@@ -1,7 +1,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
-import { cwdParts, isOrq, rotuloEstado, sessionHeaderDescription, type State, type ThemeTokens } from '@hangar/core';
+import { cwdParts, isOrq, rotuloEstado, sessionHeaderDescription, shownState, type State, type ThemeTokens } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { TourAnchor } from '../features/tour/TourAnchor';
 import { Icon } from '../ui/Icon';
@@ -72,9 +72,12 @@ export function ChatHeader({
   const serverLabel = useServers((s) => s.servers.find((x) => x.id === serverId)?.label) ?? rowServerLabel ?? '';
   const pasta = cwd ? cwdParts(cwd).base : '';
   const destino = pasta && serverLabel ? `${pasta} @ ${serverLabel}` : pasta || serverLabel;
-  const corEstado = (state && theme.tokens.pill?.[PILL[state]]?.fg) || theme.tokens.text.muted;
+  // Parada com opções em letras na resposta: o cabeçalho diz "Esperando você", como a lista; o chat segue vendo `idle`.
+  const replied = useSessions((s) => !!s.rows.find((r) => r.serverId === serverId && r.name === name)?.awaiting_reply);
+  const shown = state ? shownState({ state, awaiting_reply: replied }) : state;
+  const corEstado = (shown && theme.tokens.pill?.[PILL[shown]]?.fg) || theme.tokens.text.muted;
   // Trabalhando, a marca girando já diz; pronta é o normal. Só o que pede atenção vira palavra, na linha de baixo.
-  const aviso = state === 'awaiting_input' || state === 'dead' ? rotuloEstado(state) : '';
+  const aviso = shown === 'awaiting_input' || shown === 'dead' ? rotuloEstado(shown) : '';
   return (
     <View style={styles.wrap}>
       <View style={styles.bar}>
@@ -93,13 +96,13 @@ export function ChatHeader({
           style={({ pressed }) => [styles.titulo, pressed && styles.tocado]}
           accessibilityRole="button"
           // Nome, estado e destino completos para o leitor de tela; a ação vai na dica.
-          accessibilityLabel={[name, state ? rotuloEstado(state) : '', limited ? m.sessao_limite() : '', serverLabel, cwd].filter(Boolean).join(', ')}
+          accessibilityLabel={[name, shown ? rotuloEstado(shown) : '', limited ? m.sessao_limite() : '', serverLabel, cwd].filter(Boolean).join(', ')}
           accessibilityHint={m.sessao_trocar_de()}
         >
           {/* Trabalhando, a marca do Hangar girando diz mais que o logo; parada, o agente aparece. */}
           {state === 'working'
             ? <View style={styles.marca} testID="chat-working-mark"><WorkingMark size={24} color={corEstado} /></View>
-            : <View style={state === 'dead' && styles.apagado}><SessionAvatar session={{ provider, engine, limited, state }} size={30} /></View>}
+            : <View style={state === 'dead' && styles.apagado}><SessionAvatar session={{ provider, engine, limited, state: shown }} size={30} /></View>}
           <View style={styles.textos}>
             <Text style={[styles.name, { color: theme.tokens.text.primary }]} numberOfLines={1}>
               {name}
@@ -108,7 +111,7 @@ export function ChatHeader({
               <View style={styles.subtitle}>
                 {aviso || pasta ? <Text style={[styles.destino, { color: theme.tokens.text.muted }]} numberOfLines={1}>
                   {aviso ? (
-                    <Text testID="chat-state-word" style={[styles.aviso, state === 'awaiting_input' && { color: theme.tokens.status.warning }]}>
+                    <Text testID="chat-state-word" style={[styles.aviso, shown === 'awaiting_input' && { color: theme.tokens.status.warning }]}>
                       {aviso}
                     </Text>
                   ) : null}

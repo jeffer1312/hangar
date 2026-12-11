@@ -83,7 +83,7 @@ pub struct AppState {
     pub connect_webhook_reach: Arc<crate::share::owner_routes::Reach>,
     /// Credenciais de dono por aparelho (`~/.hangar/connect`); o teste troca por uma pasta temporária.
     pub connect_devices: Arc<crate::connect::devices::Store>,
-    /// `frpc` e Caddy da ligação desta máquina; liga só na subida real (`main.rs`) ou pela rota.
+    /// Túnel e Caddy da ligação desta máquina; liga só na subida real (`main.rs`) ou pela rota.
     pub connect_supervisor: Arc<crate::connect::supervisor::Supervisor>,
     pub workspace_slots: Arc<tokio::sync::Semaphore>,
     pub workspace_read_slots: Arc<tokio::sync::Semaphore>,
@@ -294,6 +294,7 @@ impl AppState {
             queue_dir: list.env().dirs.as_ref().map(|dirs| dirs.claude.join(".hangar-queue")),
             problem_hold: crate::problem_gate::HOLD,
             shown_problems: list.shown_problems(),
+            hub_idle_ttl: crate::side::HUB_IDLE_TTL,
             diag: crate::diag::DiagClient::new(),
         };
         mods.bind_hubs(side.hubs.downgrade());
@@ -307,7 +308,8 @@ impl AppState {
         let connectors = hangar_connectors::Host::new(connector_registry, Default::default());
         let connect_devices = Arc::new(crate::connect::devices::Store::new(hangar_dir.join("connect"), None));
         let connect_supervisor = Arc::new(crate::connect::supervisor::Supervisor::new(hangar_dir.join("connect"),
-            crate::runtime::local_policy::log_base().unwrap_or_else(|| hangar_dir.join("logs")), connect_devices.clone(), cfg.listen.port()));
+            crate::runtime::local_policy::log_base().unwrap_or_else(|| hangar_dir.join("logs")), connect_devices.clone(), cfg.listen.port())
+            .with_reach(crate::connect::routes::outside_check()));
         let (share, share_unavailable) = match crate::config::GuestEnv::from_env() {
             Ok(guest) => {
                 let configured = guest.shares_file.is_some();
@@ -485,17 +487,41 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // Ligado com o estado final: o evento lê as mesmas contas que a rota `/api/tags`.
     state.list.tags.bind(state.accounts.clone(), state.server_id.clone());
     state.list.notice_ignores.bind(state.accounts.env.home.to_path_buf());
-    if crate::config::Config::runtime_instance().ok().flatten().is_some() {
-        let omp_sync = crate::omp_sync::start(state.clone());
-        let _ = state.omp_sync.set(omp_sync.clone());
-        omp_sync.ready().await;
-        crate::provider_models::inbox::install_endpoint(state.clone()).await;
+    let has_runtime = crate::config::Config::runtime_instance().ok().flatten().is_some();
+    let omp_sync = has_runtime.then(|| {
+        let service = crate::omp_sync::start(state.clone());
+        let _ = state.omp_sync.set(service.clone());
         crate::provider_models::warm();
-        let policy_home = state.accounts.env.home.clone();
-        let policy_claude = state.accounts.env.claude_base.clone();
-        tokio::task::spawn_blocking(move || crate::orchestration::policy::migrate(&policy_home, &policy_claude)).await
-            .unwrap_or_else(|error| { tracing::warn!(%error, "migração de política interrompida"); false });
-    }
+        service
+    });
+    // Preparações independentes rodam juntas antes do `restore` e dos serviços que dependem delas.
+    let omp_ready = async {
+        if let Some(omp_sync) = omp_sync {
+            omp_sync.ready().await;
+        }
+    };
+    let inbox_endpoint = async {
+        if has_runtime {
+            crate::provider_models::inbox::install_endpoint(state.clone()).await;
+        }
+    };
+    let policy_migrate = async {
+        if has_runtime {
+            let policy_home = state.accounts.env.home.clone();
+            let policy_claude = state.accounts.env.claude_base.clone();
+            tokio::task::spawn_blocking(move || crate::orchestration::policy::migrate(&policy_home, &policy_claude))
+                .await
+                .unwrap_or_else(|error| { tracing::warn!(%error, "migração de política interrompida"); false });
+        }
+    };
+    // Antes do restore: a sessão que abria aqui vinda de outra máquina não volta pelo spec, e a que saía não revive.
+    let ((), (), (), (), ()) = tokio::join!(
+        omp_ready,
+        inbox_endpoint,
+        policy_migrate,
+        crate::machine_move::incoming::recover(&state),
+        crate::machine_move::outgoing::recover_at_start(&state),
+    );
     let _worktree_sweep=crate::AbortOnDrop(crate::worktree_policy::spawn(state.clone()));
     let _keyring_watch = crate::AbortOnDrop(crate::keyring::spawn(state.list.keyring.clone()));
     // A curva da última hora da tela Status existe com ou sem tela aberta.
@@ -512,10 +538,6 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     // As sessões com terminal que o multiplexador perdeu voltam pelo spec; antes da varredura de grupos, que
     // conta como vivos os nomes à espera dele.
     let restoration=crate::startup::Readiness::pending();
-    // Antes do restore: a sessão que abria aqui vinda de outra máquina não volta pelo spec.
-    crate::machine_move::incoming::recover(&state).await;
-    // A que saía daqui: nada revive a sessão que pode estar viva na outra máquina.
-    crate::machine_move::outgoing::recover_at_start(&state).await;
     let _session_restore = crate::session_open::restore::spawn(state.clone(),restoration.clone()).map(crate::AbortOnDrop);
     if _session_restore.is_none() {restoration.finish();}
     let _scheduled_tasks=crate::AbortOnDrop(crate::scheduled_tasks::spawn(state.clone(),restoration));
@@ -536,8 +558,12 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _auto_continue: Vec<crate::AbortOnDrop> = crate::auto_continue::spawn(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
     let _limit_switch = crate::session_write::limit_switch::spawn(state.clone()).map(crate::AbortOnDrop);
     // A varredura só revoga com ausência confirmada (ver `life::sweep`); o túnel religa já.
-    let _share_sweep = state.share.clone().map(|share| crate::AbortOnDrop(tokio::spawn(
-        crate::share::owner_routes::sweep_loop(share, crate::share::owner_routes::SWEEP_EVERY))));
+    let _share_sweep = state.share.clone().map(|share| {
+        let app = state.clone();
+        crate::AbortOnDrop(tokio::spawn(
+            crate::share::owner_routes::sweep_loop(app, share, crate::share::owner_routes::SWEEP_EVERY),
+        ))
+    });
             std::future::pending::<()>().await;
         }
     }));
@@ -1323,6 +1349,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/claude/commands", get(crate::commands::new_chat_route).fallback(pass_registered))
         // Senha do chaveiro: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/keyring/unlock", axum::routing::post(crate::keyring::unlock_route).options(pass_any))
+        // Janelas flutuantes dos plugins do canal IPC: só o dono; o preflight do CORS cai no caminho sem rota.
+        .route("/api/ext-floats/{op}", axum::routing::post(crate::ext_floats::route).options(pass_any))
         // Cofre de senhas: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/vault/status", get(crate::vault::http::status).options(pass_any))
         .route("/api/vault/config", axum::routing::put(crate::vault::http::config).options(pass_any))
@@ -1926,6 +1954,9 @@ pub(crate) async fn history(
             Err(_) => match native_history_limit(&v) { Ok(limit) => limit, Err(()) => return invalid_history_limit(v, req.headers()) },
         },
     };
+    // Página anterior a um evento: o celular sobe a conversa aos poucos, sem baixar o transcript inteiro.
+    let before = auth::query_param(req.uri().query(), "before").filter(|id| !id.is_empty());
+    let read_limit = if before.is_some() { None } else { limit };
     let Ok(info) = st.info(&name).await else {
         return route_failed(&st, req.headers(), "rust.history_failed", &name, "internal_info", INFO_REASON);
     };
@@ -1946,7 +1977,7 @@ pub(crate) async fn history(
     if matches!(info.provider.as_str(), "pi" | "omp" | "kimi" | "antigravity") && info.jsonl.is_none() {
         let home = st.state.runtime.get().map(|runtime| runtime.codex_environment().home);
         let log_name = name.clone();
-        let events = match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, limit)).await {
+        let events = match tokio::task::spawn_blocking(move || history_without_jsonl(home.as_deref(), &log_name, &info, read_limit)).await {
             Ok(Ok(events)) => events,
             Ok(Err(e)) => {
                 tracing::warn!(session = %name, kind = ?e.kind(), "history sem jsonl no Rust falhou");
@@ -1957,14 +1988,16 @@ pub(crate) async fn history(
                 return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_panic", "a leitura do histórico caiu no servidor");
             }
         };
+        let Some(events) = page_before(events, before.as_deref(), limit) else { return history_cursor_missing(req.headers()) };
         let mut response = crate::session_write::json_response(StatusCode::OK, serde_json::json!(events));
         cors(req.headers(), response.headers_mut());
+        if before.is_some() { mark_history_page(req.headers(), response.headers_mut()); }
         return response;
     }
     if info.jsonl.as_ref().is_none_or(|path| path.as_os_str().is_empty()) { return missing(req.headers()) }
     // Provedor que o Rust não conhece: o Python lia com o leitor do Claude.
-    let claude = || InternalInfo { provider: "claude".into(), ..info.clone() }.history_request(limit);
-    let Some(mut hreq) = info.history_request(limit).or_else(claude) else { return missing(req.headers()) };
+    let claude = || InternalInfo { provider: "claude".into(), ..info.clone() }.history_request(read_limit);
+    let Some(mut hreq) = info.history_request(read_limit).or_else(claude) else { return missing(req.headers()) };
     // Com o chat ao vivo aberto, vale o transcript que o hub já confirmou: uma leitura solta da
     // descoberta não pode mostrar outra conversa que a do canal ao vivo.
     let fresh = Binding::from_info(&info);
@@ -1979,12 +2012,15 @@ pub(crate) async fn history(
         hreq.provider,
         st.state.runtime.get().map(|runtime| runtime.codex_environment().home),
     );
-    let done = tokio::task::spawn_blocking(move || -> std::io::Result<(Option<String>, Option<Vec<u8>>)> {
-        let etag = history_etag(&hreq);
+    let paged = before.is_some();
+    // `None` = o evento de `before` não está no histórico.
+    let done = tokio::task::spawn_blocking(move || -> std::io::Result<Option<(Option<String>, Option<Vec<u8>>)>> {
+        // A página depende do cursor, que o ETag não cobre.
+        let etag = if before.is_some() { None } else { history_etag(&hreq) };
         if etag.is_some() && etag == inm {
-            return Ok((etag, None));
+            return Ok(Some((etag, None)));
         }
-        let before = SKIPPED_LINES.load(Ordering::Relaxed);
+        let skipped = SKIPPED_LINES.load(Ordering::Relaxed);
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
         let mut composed_info = info.clone(); composed_info.jsonl = Some(hreq.jsonl.clone());
         let composed = handoff_home.as_ref().map(|home|crate::speech::history::transfer_history::published_history(home,&log_name,&composed_info,hreq.limit.unwrap_or(usize::MAX))).transpose()?.flatten();
@@ -1995,12 +2031,14 @@ pub(crate) async fn history(
         if let Some(home) = &handoff_home && !was_composed && !crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut evs) {
             etag = None;
         }
-        tail::log_skipped(&log_name, before);
-        Ok((etag, Some(serde_json::to_vec(&evs)?)))
+        tail::log_skipped(&log_name, skipped);
+        let Some(evs) = page_before(evs, before.as_deref(), limit) else { return Ok(None) };
+        Ok(Some((etag, Some(serde_json::to_vec(&evs)?))))
     })
     .await;
     let (etag, body) = match done {
-        Ok(Ok(v)) => v,
+        Ok(Ok(Some(v))) => v,
+        Ok(Ok(None)) => return history_cursor_missing(req.headers()),
         Ok(Err(e)) => {
             tracing::warn!(session = %name, kind = ?e.kind(), "history no Rust falhou");
             return route_failed(&st, req.headers(), "rust.history_failed", &name, "history_io", "a leitura do histórico falhou");
@@ -2025,6 +2063,7 @@ pub(crate) async fn history(
         resp.headers_mut().insert(header::ETAG, v);
     }
     cors(req.headers(), resp.headers_mut());
+    if paged { mark_history_page(req.headers(), resp.headers_mut()); }
     resp
 }
 
@@ -2208,6 +2247,36 @@ fn history_handoff_home(
     crate::speech::history::transfer_history::is_agent(provider).then_some(home).flatten()
 }
 
+/// Diz ao cliente que a página veio pelo cursor: servidor antigo ignora `before` e devolveria a cauda.
+const HISTORY_PAGE_HEADER: &str = "x-hangar-history-page";
+
+/// Os `limit` eventos logo antes do de id `before`; sem cursor, os eventos como vieram (o corte da cauda já foi
+/// feito na leitura). `None` quando o evento não está no histórico.
+fn page_before(mut events: Vec<hangar_api::chat::ChatEvent>, before: Option<&str>, limit: Option<usize>) -> Option<Vec<hangar_api::chat::ChatEvent>> {
+    let Some(before) = before else { return Some(events) };
+    let end = events.iter().position(|event| event.id == before)?;
+    events.truncate(end);
+    if let Some(limit) = limit {
+        events.drain(..events.len().saturating_sub(limit));
+    }
+    Some(events)
+}
+
+/// Depois do `cors`: o navegador de outra origem só lê o cabeçalho exposto.
+fn mark_history_page(req: &HeaderMap, resp: &mut HeaderMap) {
+    resp.insert(HISTORY_PAGE_HEADER, HeaderValue::from_static("before"));
+    if req.contains_key(header::ORIGIN) {
+        resp.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("ETag, X-Hangar-History-Page"));
+    }
+}
+
+fn history_cursor_missing(headers: &HeaderMap) -> Response {
+    let mut response = hangar_core::http::detail(StatusCode::CONFLICT, "history_cursor_missing",
+        "history cursor not found", serde_json::json!({}));
+    cors(headers, response.headers_mut());
+    response
+}
+
 fn history_without_jsonl(
     home: Option<&std::path::Path>,
     name: &str,
@@ -2267,6 +2336,12 @@ pub(crate) async fn events(
     tracing::debug!(session = %name, req = %diag_req(&req), retomada = resume.is_some(), "events: abriu");
     // O app que sabe juntar a diferença da vista dos mods anuncia; app antigo segue com a vista inteira.
     let deltas = auth::query_param(req.uri().query(), "ui_delta").as_deref() == Some("1");
+    // Cliente que já lê `/history` em paralelo pode pedir menos linhas de backfill na abertura fria.
+    let backfill_lines = auth::query_param(req.uri().query(), "backfill")
+        .and_then(|v| v.parse::<usize>().ok())
+        .map_or(tail::BACKFILL_LINES, |n| n.min(tail::BACKFILL_LINES));
+    // Cliente que reconhece `caught_up` dispensa a espera de silêncio no fim do lote inicial.
+    let emit_caught_up = auth::query_param(req.uri().query(), "settled").as_deref() == Some("1");
     // Quem só observa (o `hangar-server history --follow`) não responde permissão: não conta como app do dono.
     let observer = auth::query_param(req.uri().query(), "observe").as_deref() == Some("1");
     let lease = st.side.hubs.acquire_as(&name, binding, &st.side, guest || observer);
@@ -2275,7 +2350,7 @@ pub(crate) async fn events(
     let (tx, rx) = mpsc::channel::<Queued>(64);
     // Pedido de navegador ainda vivo: o aparelho do dono que abre a conversa agora também o recebe.
     if !guest && !observer && let Some(frame) = crate::nav_requests::chat_frame(&st, &name) { let _ = tx.try_send(frame.into()); }
-    tokio::spawn(client_loop(lease, resume, tx));
+    tokio::spawn(client_loop(lease, resume, backfill_lines, emit_caught_up, tx));
     let mut resp = Response::new(Body::from_stream(device_stream(rx, hub, deltas, guest).map(Ok::<Bytes, Infallible>)));
     let h = resp.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream; charset=utf-8"));
@@ -2317,7 +2392,13 @@ fn resume_line(session: &str, from: &str, resumed_at: Option<u64>, resent: &[Byt
         "frames": resent.len() - usize::from(reset), "reset": reset}))
 }
 
-async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: mpsc::Sender<Queued>) {
+async fn client_loop(
+    lease: Lease,
+    resume: Option<(String, &'static str)>,
+    backfill_lines: usize,
+    emit_caught_up: bool,
+    out: mpsc::Sender<Queued>,
+) {
     let hub = lease.hub.clone();
     // O front dá 10 s para o primeiro quadro: o ping sai antes de qualquer leitura.
     if !push(&out, tail::ping_frame()).await {
@@ -2328,7 +2409,7 @@ async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: 
     let mut comment = tokio::time::interval_at(start + COMMENT_EVERY, COMMENT_EVERY);
     let (mut resume, mut from) = resume.map_or((None, None), |(cursor, from)| (Some(cursor), Some(from)));
     loop {
-        let Some(att) = hub.attach(resume.take()).await else {
+        let Some(att) = hub.attach_with_backfill(resume.take(), backfill_lines).await else {
             let _ = push(&out, tail::reset_frame()).await;
             return;
         };
@@ -2341,6 +2422,9 @@ async fn client_loop(lease: Lease, resume: Option<(String, &'static str)>, out: 
             }
         }
         if !push(&out, Queued::Has(att.has_ui.then_some(att.ui))).await {
+            return;
+        }
+        if emit_caught_up && !push(&out, tail::caught_up_frame()).await {
             return;
         }
         let (generation, mut rx, mut ui) = (att.generation, att.rx, att.ui);
@@ -2385,6 +2469,18 @@ async fn push(out: &mpsc::Sender<Queued>, item: impl Into<Queued>) -> bool {
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn page_before_takes_the_events_just_before_the_cursor() {
+        let events: Vec<_> = (0..6).map(|i| hangar_api::chat::ChatEvent { id: format!("e{i}"), ..Default::default() }).collect();
+        let ids = |page: Option<Vec<hangar_api::chat::ChatEvent>>| page.map(|p| p.into_iter().map(|e| e.id).collect::<Vec<_>>());
+        assert_eq!(ids(page_before(events.clone(), Some("e4"), Some(2))), Some(vec!["e2".to_owned(), "e3".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("e1"), Some(5))), Some(vec!["e0".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("e0"), Some(5))), Some(vec![]));
+        assert_eq!(ids(page_before(events.clone(), Some("e3"), None)), Some(vec!["e0".to_owned(), "e1".to_owned(), "e2".to_owned()]));
+        assert_eq!(ids(page_before(events.clone(), Some("sumiu"), Some(5))), None);
+        assert_eq!(ids(page_before(events, None, Some(2))).map(|ids| ids.len()), Some(6), "sem cursor a lista passa inteira");
+    }
 
     /// B-08: a porta do convidado (e as do Connect) abre com `SO_REUSEADDR` só fora do Windows; lá a
     /// opção deixaria uma segunda escuta pegar a mesma porta. No Windows ela abre exclusiva
@@ -2596,6 +2692,7 @@ mod tests {
             queue_dir: None,
             problem_hold: std::time::Duration::ZERO,
             shown_problems: Default::default(),
+            hub_idle_ttl: std::time::Duration::ZERO,
             diag: crate::diag::DiagClient::new(),
         };
         let jsonl = dir.join("t.jsonl");
@@ -2603,7 +2700,7 @@ mod tests {
         let lease = ctx.hubs.acquire("s", Binding { provider: crate::transcript::Provider::Claude, jsonl, key: "k".into(), headless: false, life: None }, &ctx);
         let hub = lease.hub.clone();
         let (tx, rx) = mpsc::channel::<Queued>(64);
-        tokio::spawn(client_loop(lease, None, tx));
+        tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
         // O aparelho já assinou o canal: o que for entregue daqui em diante vai pela fila dele.
         tokio::time::timeout(Duration::from_secs(5), async {
             while hub.tx.receiver_count() == 0 { tokio::time::sleep(Duration::from_millis(5)).await; }
@@ -2735,7 +2832,7 @@ mod tests {
             key: "k".into(), headless: false, life: None }, &ctx);
         let hub = lease.hub.clone();
         let receivers = hub.tx.receiver_count();
-        tokio::spawn(client_loop(lease, None, tx));
+        tokio::spawn(client_loop(lease, None, tail::BACKFILL_LINES, false, tx));
         let mut late = Box::pin(device_stream(rx, hub.clone(), true, false));
         assert_eq!(read_until(&mut late, ("plugin_ui", &first)).await.last().unwrap().1, first);
         tokio::time::timeout(Duration::from_secs(5), async {

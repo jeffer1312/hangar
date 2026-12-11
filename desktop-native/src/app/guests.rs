@@ -3,7 +3,8 @@
 //! dela: sem acesso, a conta não teria o que guardar.
 use super::*;
 use super::sync::{decrypt_json, derive_keys, secure_setup, sync_field};
-use super::create::{Root, Scan, choice, crumbs, scan_of};
+use super::create::choice;
+use super::folder_picker::{Root, Scan, crumbs, scan_of};
 use super::device::Remote;
 use super::server_config::chip;
 use super::settings::{settings_alert_banner, settings_box, settings_footer, PageHeader, SettingsPage};

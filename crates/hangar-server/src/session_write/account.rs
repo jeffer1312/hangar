@@ -67,7 +67,7 @@ fn target(bytes:&[u8]) -> Option<Target> {
 
 /// A conversa da sessão, onde ela está agora (a pasta de projeto pode não ser a do cwd: `EnterWorktree`).
 fn conversation_file(env:&crate::accounts::environment::AccountEnvironment,spec:&SessionSpec,sid:&str) -> PathBuf {
-    crate::runtime::claude_launch::transcript(env,spec,sid)
+    crate::runtime::claude_launch::transcript_fresh(env,spec,sid)
 }
 
 fn account_dir(env:&crate::accounts::environment::AccountEnvironment,spec:&SessionSpec) -> PathBuf {

@@ -203,6 +203,18 @@ pub(super) fn plain_path(text: &str) -> String {
     }
 }
 
+/// Remove `\\?\` / `\\?\UNC\` apenas no Windows; no Unix preserva os bytes exatos do `PathBuf` sem `to_string_lossy()`.
+pub(super) fn plain_path_buf(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(text) = path.to_str() {
+            let cleaned = plain_path(text);
+            if cleaned != text { return PathBuf::from(cleaned); }
+        }
+    }
+    path
+}
+
 /// `get_transcript_image`: a `index`-ésima imagem base64 da linha do evento `id`. Só a linha que contém o id vira JSON.
 fn transcript_image(jsonl: &Path, id: &str, index: usize) -> Option<Vec<u8>> {
     use std::io::BufRead;
@@ -270,7 +282,7 @@ fn editor(binary: &str, cwd: &str) -> Result<Value, Failure> {
     launch(Command::new(binary).arg(cwd)).map_err(|error| refusal(500, format!("editor '{binary}' falhou: {error}")))
 }
 
-fn launch(command: &mut Command) -> std::io::Result<Value> {
+pub(super) fn launch(command: &mut Command) -> std::io::Result<Value> {
     // Grupo próprio: fechar o app ou um Ctrl-C no terminal que o abriu não leva o programa junto.
     // ponytail: o backend usa setsid; grupo próprio basta sem terminal de controle. setsid via libc se precisar.
     #[cfg(unix)] { use std::os::unix::process::CommandExt; command.process_group(0); }

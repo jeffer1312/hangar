@@ -192,7 +192,7 @@ impl NewSession {
     }
 
     fn return_from_customizations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let focus = if self.customization_context().is_some() { self.customizations_focus.clone() } else { self.query.read(cx).focus_handle(cx) };
+        let focus = if self.customization_context().is_some() { self.customizations_focus.clone() } else { self.picker.read(cx).search_focus(cx) };
         window.on_next_frame(move |window, cx| focus.focus(window, cx));
         cx.notify();
     }

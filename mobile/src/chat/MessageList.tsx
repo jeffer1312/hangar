@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
-import { Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { ActivityIndicator, Pressable, Text, View, useWindowDimensions, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
@@ -53,18 +53,19 @@ interface RowLive {
   working: boolean;
   canQuote: boolean;
   problem: StateEvent['problema'];
+  headless: boolean | undefined;
   fixes: ReadonlyMap<string, FixState>;
 }
-const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, fixes: new Map() });
+const RowLiveContext = createContext<RowLive>({ letteredId: null, working: false, canQuote: false, problem: undefined, headless: undefined, fixes: new Map() });
 
 function LiveAssistant(props: Omit<ComponentProps<typeof AssistantBubble>, 'canQuote' | 'lettered'>) {
   const live = useContext(RowLiveContext);
   return <AssistantBubble {...props} canQuote={live.canQuote} lettered={props.eventId === live.letteredId} />;
 }
 
-function LiveQueued(props: Omit<ComponentProps<typeof QueuedBubble>, 'working' | 'problem'>) {
+function LiveQueued(props: Omit<ComponentProps<typeof QueuedBubble>, 'working' | 'problem' | 'headless'>) {
   const live = useContext(RowLiveContext);
-  return <QueuedBubble {...props} working={live.working} problem={live.problem} />;
+  return <QueuedBubble {...props} working={live.working} problem={live.problem} headless={live.headless} />;
 }
 
 function LiveNotice(props: Omit<ComponentProps<typeof ClaudeNotice>, 'fix'>) {
@@ -80,6 +81,7 @@ interface Props {
   previewFull?: boolean;
   session?: Pick<SessionInfo, 'provider' | 'headless' | 'plugin_tool_servers'> | null;
   olderFailed: '' | 'failed' | 'unjoinable';
+  olderLoading?: boolean;
   onLoadOlder: () => void;
   pending?: PendingMsg[];
   optionsSlot?: ReactNode;
@@ -126,6 +128,7 @@ export function MessageList({
   previewFull = false,
   session,
   olderFailed,
+  olderLoading,
   onLoadOlder,
   pending = [],
   optionsSlot,
@@ -326,7 +329,8 @@ export function MessageList({
     // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
   }, [events, eventsRevision, canQuote, working]);
   const problem = stateEvent?.problema;
-  const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, fixes }), [letteredId, working, canQuote, problem, fixes]);
+  const headless = stateEvent?.headless ?? session?.headless;
+  const rowLive = useMemo(() => ({ letteredId, working, canQuote, problem, headless, fixes }), [letteredId, working, canQuote, problem, headless, fixes]);
   const ferramentaEv = useMemo<ChatEvent | null>(
     () => (ferramenta ? { kind: 'tool_use', id: 'ferramenta-viva', tool_name: ferramenta.nome, tool_input: ferramenta.input } : null),
     [ferramenta],
@@ -348,7 +352,7 @@ export function MessageList({
         if (ev.kind === 'user_msg') {
           if (ev.id.startsWith('queued-') || ev.id.startsWith('held:') || ev.desistiu || ev.hook_error != null) {
             return <LiveQueued event={ev}
-              provider={session?.provider} headless={session?.headless} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />;
+              provider={session?.provider} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />;
           }
           return <UserBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} imageCount={ev.image_count ?? 0} onQuoteClick={goToQuote} />;
         }
@@ -380,7 +384,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, session?.headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId]);
+  }, [abrirDetalhe, sessionName, serverId, look, session?.provider, headless, session?.plugin_tool_servers, goToQuote, preserveExpansion, pauseForToolGroup, taskColsCap, openVisual, dismissVisual, lastVisualId]);
   const renderItem = useCallback(({ item }: { item: ListRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
@@ -563,7 +567,12 @@ export function MessageList({
       contentContainerStyle={[styles.content, recuo > 0 && { paddingHorizontal: theme.base.space[4] + recuo }]}
       // O histórico antigo carrega pelo topo: o aviso da falha fica lá, não perto do composer.
       ListHeaderComponent={
-        olderFailed === 'failed' ? (
+        olderLoading ? (
+          <View style={styles.olderLoading}>
+            <ActivityIndicator size="small" />
+            <Text style={styles.notice}>{m.chat_carregando_historico()}</Text>
+          </View>
+        ) : olderFailed === 'failed' ? (
           <Text style={styles.gap} onPress={onLoadOlder} accessibilityRole="button">
             {m.chat_historico_antigo()}
           </Text>
@@ -695,6 +704,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.tokens.text.muted,
     textAlign: 'center',
     paddingVertical: theme.base.space[1],
+  },
+  olderLoading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: theme.base.space[2],
+    minHeight: 44,
   },
   handoff: {
     gap: theme.base.space[1],

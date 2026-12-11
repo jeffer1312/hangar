@@ -31,6 +31,7 @@ mod boot_version;
 mod computer_control;
 mod connect_account_devices;
 mod connect_devices;
+mod connect_link_stages;
 mod connect_machine_remove;
 mod connect_peers;
 mod connect_port;

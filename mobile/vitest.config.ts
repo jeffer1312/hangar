@@ -38,6 +38,7 @@ export default defineConfig({
     maxWorkers: 2,
     environment: 'node',
     include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+    setupFiles: ['./src/testSetup.ts'],
     globals: true,
   },
 });

@@ -2426,13 +2426,40 @@ export async function getHistory(name: string, limit?: number, signal?: AbortSig
   // `timeoutMs` existe porque a PRIMEIRA carga do Chat quer um teto curto: 45s de skeleton parado
   // (medido no iPhone, 17/08/2026 — o pedido nem chegou no servidor) e a espera inteira sem nada na
   // tela. Ela pede 10s e tenta de novo; o resto do histórico, em segundo plano, mantém os 45s.
-  const cap = AbortSignal.timeout(timeoutMs);
   // `!== undefined` e não truthy: limit=0 é um pedido explícito de zero, não um pedido do arquivo inteiro.
   const q = limit !== undefined ? `?limit=${limit}` : '';
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history${q}`, {
+  return (await fetchHistory(name, q, signal, timeoutMs, server)).json() as Promise<ChatEvent[]>;
+}
+
+// As leituras do /history: mesmo teto, mesmo cancelamento e o erro do servidor de destino; `pass` volta sem conferir.
+async function fetchHistory(
+  name: string, query: string, signal: AbortSignal | undefined, timeoutMs: number, server?: Server,
+  opts: { headers?: Record<string, string>; pass?: number } = {},
+): Promise<Response> {
+  const cap = AbortSignal.timeout(timeoutMs);
+  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history${query}`, {
     signal: signal ? AbortSignal.any([signal, cap]) : cap,
+    headers: opts.headers ?? {},
   }, server);
+  if (res.status === opts.pass) return res;
   if (server) { if (!res.ok) await throwForServer(res, server); } else await ensureOk(res);
+  return res;
+}
+
+/** Os `limit` eventos logo antes do evento `before`. `null`: servidor antigo, que ignora o cursor e
+ *  devolveria a cauda (o chamador cai no histórico inteiro). `'cursor-missing'`: o evento saiu do transcript. */
+export async function getHistoryPage(
+  name: string, before: string, limit: number, signal?: AbortSignal, server?: Server,
+): Promise<ChatEvent[] | null | 'cursor-missing'> {
+  const q = new URLSearchParams({ before, limit: String(limit) });
+  const res = await fetchHistory(name, `?${q}`, signal, 45_000, server, { pass: 409 });
+  if (res.status === 409) {
+    // Só o 409 do cursor é queda para o histórico inteiro; outro conflito é erro de verdade.
+    const body = await res.clone().json().catch(() => null) as { detail?: { code?: string } } | null;
+    if (body?.detail?.code === 'history_cursor_missing') return 'cursor-missing';
+    if (server) await throwForServer(res, server); else await ensureOk(res);
+  }
+  if (res.headers.get('x-hangar-history-page') !== 'before') return null;
   return res.json() as Promise<ChatEvent[]>;
 }
 
@@ -2449,13 +2476,9 @@ export async function getHistoryDesde(
   name: string, limit: number, etag: string | null, signal?: AbortSignal, timeoutMs = 45_000,
   server?: Server,
 ): Promise<{ eventos: ChatEvent[]; etag: string | null } | 'igual'> {
-  const cap = AbortSignal.timeout(timeoutMs);
-  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/history?limit=${limit}`, {
-    signal: signal ? AbortSignal.any([signal, cap]) : cap,
-    headers: etag ? { 'If-None-Match': etag } : {},
-  }, server);
+  const res = await fetchHistory(name, `?limit=${limit}`, signal, timeoutMs, server,
+    { headers: etag ? { 'If-None-Match': etag } : {}, pass: 304 });
   if (res.status === 304) return 'igual';
-  if (server) { if (!res.ok) await throwForServer(res, server); } else await ensureOk(res);
   return { eventos: (await res.json()) as ChatEvent[], etag: res.headers.get('ETag') };
 }
 
@@ -2548,6 +2571,12 @@ export function makeDir(root: string, path: string | null, name: string, server?
   const init = { method: 'POST', body: JSON.stringify({ root, path, name }) };
   // Prazo largo: estourar depois de o servidor criar mostraria falha de uma pasta que existe.
   return server ? apiFetchForServer<FsEntry>(server, '/api/fs/mkdir', init, 20_000) : apiFetch<FsEntry>('/api/fs/mkdir', init);
+}
+
+// Acrescenta `path` às pastas mapeadas (`scan_roots`) da máquina: o servidor confere a pasta, grava e devolve a aba
+// nova, no caminho real. 409 = já listada, 404 = não existe, 400 = vírgula; servidor antigo responde 405.
+export function addRootForServer(server: Server, path: string): Promise<FsRoot> {
+  return apiFetchForServer<FsRoot>(server, '/api/fs/roots', { method: 'POST', body: JSON.stringify({ path }) }, 20_000);
 }
 
 // ── Arquivo: conversas mortas (transcripts sem sessão tmux viva) ──────────────
@@ -5464,7 +5493,7 @@ export function saveLimitSwitchConfigForServer(
 export type TransferConversationRequest = {
   credential_id: string;
   source_life: string;
-  source_jsonl: string;
+  source_jsonl?: string | null;
   model: string;
   effort?: string | null;
   when_idle?: boolean;

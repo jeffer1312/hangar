@@ -8,8 +8,10 @@ use crate::accounts::environment::AccountEnvironment;
 use crate::session_open::claude::{EngineRoute, PluginBridge};
 use crate::session_open::{Account, PermissionMode, SessionSpec};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 /// O comando e o ambiente da subida do Claude sem terminal.
 #[derive(Debug)]
@@ -50,8 +52,29 @@ fn text<'a>(meta: &'a Value, key: &str) -> Option<&'a str> { meta[key].as_str().
 
 /// `transcript_path_de`: o `.jsonl` da conversa na conta da sessão, ou onde o `EnterWorktree` o pôs.
 pub fn transcript(env: &AccountEnvironment, spec: &SessionSpec, sid: &str) -> PathBuf {
-    let base = spec.account.config_dir().map_or_else(|| env.claude_base.join("projects"), |dir| Path::new(dir).join("projects"));
+    let base = projects_base(env, spec);
     transcript_in(&base, &spec.cwd, sid)
+}
+
+/// Como `transcript`, mas sem consultar o cache negativo de `moved_transcript` (usado após
+/// movimentação de conversa entre contas para não ler um miss gravado antes da cópia).
+pub(crate) fn transcript_fresh(env: &AccountEnvironment, spec: &SessionSpec, sid: &str) -> PathBuf {
+    let base = projects_base(env, spec);
+    let file = format!("{sid}.jsonl");
+    MOVED_MISS_CACHE.invalidate(&base, &file);
+    let expected = base.join(hangar_workspace::worktrees::sanitize_cwd(&spec.cwd)).join(&file);
+    if expected.exists() { return expected; }
+    scan_moved_transcript(&base, &file).ok().flatten().unwrap_or(expected)
+}
+
+/// Remove eventual miss negativo cacheado para `(conta, sid)` — chamado após mover ou desfazer a
+/// movimentação de um transcript entre contas.
+pub(crate) fn invalidate_moved_miss_for(env: &AccountEnvironment, spec: &SessionSpec, sid: &str) {
+    MOVED_MISS_CACHE.invalidate(&projects_base(env, spec), &format!("{sid}.jsonl"));
+}
+
+fn projects_base(env: &AccountEnvironment, spec: &SessionSpec) -> PathBuf {
+    spec.account.config_dir().map_or_else(|| env.claude_base.join("projects"), |dir| Path::new(dir).join("projects"))
 }
 
 /// O `.jsonl` do sid na pasta do cwd ou, se lá não existe, em outra pasta de `projects`: o `--resume`
@@ -64,7 +87,88 @@ pub(crate) fn transcript_in(base: &Path, cwd: &str, sid: &str) -> PathBuf {
     moved_transcript(base, &format!("{sid}.jsonl")).ok().flatten().unwrap_or(expected)
 }
 
+/// Prazo curto de cache negativo para `moved_transcript`: evita varrer todos os diretórios de
+/// `~/.claude/projects/` em chamadas repetidas durante criação, pré-aquecimento ou abertura de
+/// sessão cujo `.jsonl` ainda não nasceu. Trocas de conta invalidam explicitamente a chave.
+const MOVED_MISS_TTL: Duration = Duration::from_secs(5);
+const MOVED_MISS_CAP: usize = 512;
+
+#[derive(Clone, Copy)]
+struct MissedScan {
+    at: Duration,
+    base_mtime: Option<SystemTime>,
+}
+
+struct MovedMissCache {
+    entries: Mutex<HashMap<(PathBuf, String), MissedScan>>,
+    cap: usize,
+}
+
+impl MovedMissCache {
+    fn new(cap: usize) -> Self {
+        Self { entries: Mutex::new(HashMap::new()), cap }
+    }
+
+    fn invalidate(&self, base: &Path, file: &str) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(base.to_path_buf(), file.to_owned()));
+    }
+
+    fn get_or_scan(
+        &self,
+        base: &Path,
+        file: &str,
+        now: Duration,
+        ttl: Duration,
+        base_mtime: Option<SystemTime>,
+        scan: impl FnOnce() -> std::io::Result<Option<PathBuf>>,
+    ) -> std::io::Result<Option<PathBuf>> {
+        let key = (base.to_path_buf(), file.to_owned());
+        {
+            let map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(miss) = map.get(&key)
+                && now.saturating_sub(miss.at) < ttl
+                && miss.base_mtime == base_mtime
+            {
+                return Ok(None);
+            }
+        }
+        let result = scan();
+        match &result {
+            Ok(None) => {
+                let mut map = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+                if map.len() >= self.cap && !map.contains_key(&key) {
+                    map.retain(|_, v| now.saturating_sub(v.at) < ttl);
+                    if map.len() >= self.cap
+                        && let Some(oldest) = map.iter().min_by_key(|(_, v)| v.at).map(|(k, _)| k.clone())
+                    {
+                        map.remove(&oldest);
+                    }
+                }
+                map.insert(key, MissedScan { at: now, base_mtime });
+            }
+            // Achou arquivo ou houve erro de varredura parcial: nunca guarda como miss negativo.
+            Ok(Some(_)) | Err(_) => {
+                self.entries.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+            }
+        }
+        result
+    }
+}
+
+static MOVED_MISS_EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
+static MOVED_MISS_CACHE: LazyLock<MovedMissCache> = LazyLock::new(|| MovedMissCache::new(MOVED_MISS_CAP));
+
 pub(crate) fn moved_transcript(base: &Path, file: &str) -> std::io::Result<Option<PathBuf>> {
+    let base_mtime = std::fs::metadata(base).ok().and_then(|m| m.modified().ok());
+    MOVED_MISS_CACHE.get_or_scan(base, file, MOVED_MISS_EPOCH.elapsed(), MOVED_MISS_TTL, base_mtime, || {
+        scan_moved_transcript(base, file)
+    })
+}
+
+fn scan_moved_transcript(base: &Path, file: &str) -> std::io::Result<Option<PathBuf>> {
     let mut newest = None;
     let mut incomplete = None;
     for entry in std::fs::read_dir(base)? {
@@ -205,6 +309,8 @@ pub fn plan(spec: &SessionSpec, meta: &Value, ctx: &Context) -> Result<Launch, R
     let proxy = ctx.bridge.and_then(|bridge| hangar_jev_aux_usage::ProxyAccess::new(bridge.port, &bridge.secret));
     env.extend(crate::session_open::claude::jev_pairs(spec.jev, ctx.runtime_config, proxy.as_ref()));
     if hooks { env.insert("CLAUDE_CODE_ENABLE_FUNCTION_HOOKS".into(), "1".into()); }
+    // Ativa `system/session_state_changed` (idle/running) para fechamento autoritativo de turno no motor.
+    env.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
     Ok(Launch { program, env })
 }
 
@@ -242,6 +348,34 @@ pub fn prepare(env: &AccountEnvironment, bridge: Option<&PluginBridge>, meta: &V
     let sidecar_dir = env.home.join(".hangar").join("claude-headless");
     refresh_window(&mut spec, &facts, &sidecar_dir, name);
     persist_relaunch_tier(&mut spec, &facts, &sidecar_dir, name);
+    plan_for(env, bridge, &spec, meta, &facts)
+}
+
+/// Variante de `prepare` usada em `claude_reopen::prepare_start_with`, antes de gravar o novo sidecar
+/// no disco: aplica eventual `context_window` resolvido e `service_tier` degradado diretamente em
+/// `meta` (que `start_claude` persiste em `codex_sidecar::put`), evitando `update_if` espúrio contra
+/// um arquivo antigo ou inexistente.
+pub(crate) fn prepare_for_reopen(
+    env: &AccountEnvironment,
+    bridge: Option<&PluginBridge>,
+    meta: &mut Value,
+    name: &str,
+    runtime: tokio::runtime::Handle,
+) -> Result<Launch, RuntimeError> {
+    let mut spec = crate::session_open::record::claude_live(&env.home, meta, name)
+        .map_err(|error| refused("launch_meta", &format!("registro da sessão ilegível: {error}")))?;
+    let facts = crate::session_open::facts::LocalFacts::new(env.clone(), runtime);
+    if matches!(spec.account, Account::Engine { context_window_unknown: true, .. }) {
+        spec.refresh_engine_window(&facts);
+        if let Account::Engine { context_window: Some(window), context_window_unknown: false, .. } = spec.account {
+            meta["context_window"] = Value::from(window);
+        }
+    }
+    let tier = crate::session_open::claude::relaunch_tier(&spec, &facts);
+    if tier != spec.service_tier {
+        spec.service_tier = tier;
+        meta["service_tier"] = tier.map_or(Value::Null, |t| Value::from(t.name()));
+    }
     plan_for(env, bridge, &spec, meta, &facts)
 }
 
@@ -357,6 +491,7 @@ mod tests {
         env.remove("CP_AUTH_TOKEN");
         // Matriz, item 1: `CP_PROVIDER` em toda sessão.
         env.insert("CP_PROVIDER".into(), "claude".into());
+        env.insert("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS".into(), "1".into());
         env
     }
 
@@ -564,16 +699,68 @@ mod tests {
         let stale = dir.path().join("-older-worktree").join(format!("{sid}.jsonl"));
         std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
         std::fs::write(&stale, "").unwrap();
-        let day_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_086_400);
+        let day_ago = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        std::fs::File::options().write(true).open(&original).unwrap().set_modified(at).unwrap();
         std::fs::File::options().write(true).open(&stale).unwrap().set_modified(day_ago).unwrap();
         assert_eq!(transcript_in(dir.path(), "/home/user", sid), original, "a cópia parada perde para a gravada por último");
         let tied = dir.path().join("-p-worktree").join(format!("{sid}.jsonl"));
         std::fs::create_dir_all(tied.parent().unwrap()).unwrap();
         std::fs::write(&tied, "").unwrap();
-        let at = std::time::SystemTime::now();
         for path in [&original, &tied] { std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap(); }
         assert_eq!(transcript_in(dir.path(), "/home/user", sid), tied, "no empate o caminho decide");
         let fresh = "00000000-0000-0000-0000-000000000000";
         assert_eq!(transcript_in(dir.path(), "/home/user", fresh), dir.path().join("-home-user").join(format!("{fresh}.jsonl")));
+    }
+
+    #[test]
+    fn moved_transcript_miss_cache_skips_repeated_scans_and_invalidates_on_change() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = MovedMissCache::new(2);
+        let base = Path::new("/tmp/fake-projects");
+        let t0 = Duration::from_secs(100);
+        let ttl = Duration::from_secs(15);
+        let m1 = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
+        let m2 = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(200));
+        let scans = AtomicUsize::new(0);
+
+        // 1) Miss limpo fica em cache dentro do TTL com mesmo mtime da pasta base.
+        assert_eq!(cache.get_or_scan(base, "a.jsonl", t0, ttl, m1, || { scans.fetch_add(1, Ordering::Relaxed); Ok(None) }).unwrap(), None);
+        assert_eq!(cache.get_or_scan(base, "a.jsonl", t0 + Duration::from_secs(5), ttl, m1, || { scans.fetch_add(1, Ordering::Relaxed); Ok(None) }).unwrap(), None);
+        assert_eq!(scans.load(Ordering::Relaxed), 1, "segundo miss dentro do TTL não varre o disco");
+
+        // 2) Mudança de mtime em base (nova pasta de projeto criada) invalida o cache na hora.
+        assert_eq!(cache.get_or_scan(base, "a.jsonl", t0 + Duration::from_secs(6), ttl, m2, || { scans.fetch_add(1, Ordering::Relaxed); Ok(None) }).unwrap(), None);
+        assert_eq!(scans.load(Ordering::Relaxed), 2);
+
+        // 3) Expiração do TTL força nova varredura.
+        assert_eq!(cache.get_or_scan(base, "a.jsonl", t0 + Duration::from_secs(6) + ttl, ttl, m2, || { scans.fetch_add(1, Ordering::Relaxed); Ok(None) }).unwrap(), None);
+        assert_eq!(scans.load(Ordering::Relaxed), 3);
+
+        // 4) Invalidação explícita (ex.: após mover conversa entre contas) limpa o miss imediatamente.
+        cache.invalidate(base, "a.jsonl");
+        assert_eq!(cache.get_or_scan(base, "a.jsonl", t0 + Duration::from_secs(7) + ttl, ttl, m2, || { scans.fetch_add(1, Ordering::Relaxed); Ok(None) }).unwrap(), None);
+        assert_eq!(scans.load(Ordering::Relaxed), 4);
+
+        // 5) Erro de varredura parcial nunca entra como miss negativo.
+        assert!(cache.get_or_scan(base, "err.jsonl", t0, ttl, m1, || {
+            scans.fetch_add(1, Ordering::Relaxed);
+            Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "negado"))
+        }).is_err());
+        assert_eq!(cache.get_or_scan(base, "err.jsonl", t0 + Duration::from_secs(1), ttl, m1, || {
+            scans.fetch_add(1, Ordering::Relaxed);
+            Ok(Some(PathBuf::from("/tmp/fake-projects/p/err.jsonl")))
+        }).unwrap(), Some(PathBuf::from("/tmp/fake-projects/p/err.jsonl")));
+        assert_eq!(scans.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn headless_launch_enables_session_state_events_and_keeps_other_env() {
+        let case = case("create_claude_headless_then_launch");
+        let launch = launch_of(&case, &json!({}));
+        assert_eq!(launch.env.get("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS").map(String::as_str), Some("1"));
+        assert_eq!(launch.env.get("CP_PROVIDER").map(String::as_str), Some("claude"));
+        assert_eq!(launch.env.get("CP_SESSION_KEY").map(String::as_str), Some(case.key.as_str()));
+        assert!(!launch.env.contains_key("CP_AUTH_TOKEN"));
     }
 }

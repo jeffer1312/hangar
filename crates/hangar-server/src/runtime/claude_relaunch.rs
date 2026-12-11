@@ -53,7 +53,7 @@ impl Drop for Recipe {
     fn drop(&mut self) {
         let owner=self.owner.lock().ok().and_then(|owner|*owner);
         let still_used=owner.is_some_and(|(pid,birth)|match crate::list::procs::SystemProcs::default().recipe(pid) {
-            Ok(current)=>current.birth==birth,
+            Ok(current)=>crate::terminal_facts::same_birth(current.birth,birth),
             Err(error)=>error.kind()!=io::ErrorKind::NotFound,
         });
         if still_used && !self.settings.is_empty() {
@@ -91,6 +91,10 @@ impl Recipe {
     }
     pub fn capture(procs:&dyn ProcessView,pane_pid:i64,agent_pid:i64,birth:f64,conversation:&str,read_only:bool)->Result<Self,RuntimeError> {
         let children=procs.children(Duration::ZERO).map_err(|_|failure("relaunch_process_read"))?;
+        Self::capture_with_children(&children,procs,pane_pid,agent_pid,birth,conversation,read_only)
+    }
+
+    pub(super) fn capture_with_children(children:&crate::list::procs::ChildrenMap,procs:&dyn ProcessView,pane_pid:i64,agent_pid:i64,birth:f64,conversation:&str,read_only:bool)->Result<Self,RuntimeError> {
         let mut paths=vec![vec![pane_pid]];
         let mut chain=None;
         while let Some(path)=paths.pop() {
@@ -107,14 +111,28 @@ impl Recipe {
         for pid in chain {
             snapshots.push(procs.recipe(pid).map_err(|_|failure("relaunch_process_read"))?);
         }
+        Self::from_chain(snapshots,birth,conversation,read_only)
+    }
+
+    /// Captura direta quando o cano já informou o pid do filho (`CanoSnapshot::pid`):
+    /// lê só o cano e o filho (`recipe_with_parent`), sem varrer a tabela inteira de processos.
+    /// Devolve `None` se o filho ainda não for o `claude` (ex.: `hangar-engine` antes do exec,
+    /// wrapper intermediário, leitor sem `ppid` ou corrida na leitura), deixando o chamador cair na varredura da árvore.
+    pub(super) fn capture_direct(procs:&dyn ProcessView,root_pid:i64,agent_pid:i64,read_only:bool)->Option<(Self,String)> {
+        if agent_pid<=0 || agent_pid==root_pid {return None;}
+        let (agent,ppid)=procs.recipe_with_parent(agent_pid).ok()?;
+        if ppid!=Some(root_pid) || agent.argv.is_empty() || agent.environ.is_empty() || !is_claude_process(&agent) {return None;}
+        let argv_sid=Self::argument_conversation(&agent).ok()?;
+        let birth=agent.birth;
+        let root=procs.recipe(root_pid).ok()?;
+        let recipe=Self::from_chain(vec![root,agent],birth,&argv_sid,read_only).ok()?;
+        Some((recipe,argv_sid))
+    }
+
+    fn from_chain(snapshots:Vec<ProcessRecipe>,birth:f64,conversation:&str,read_only:bool)->Result<Self,RuntimeError> {
         let agent=snapshots.last().cloned().ok_or_else(||failure("relaunch_process_binding"))?;
         if !crate::terminal_facts::same_birth(agent.birth,birth) || agent.argv.is_empty() || agent.environ.is_empty() {return Err(failure("relaunch_process_binding"));}
-        let executable=Path::new(&agent.argv[0]).file_stem().and_then(OsStr::to_str).unwrap_or("");
-        let native_version=agent.executable.parent().is_some_and(|p|p.file_name()==Some(OsStr::new("versions"))
-            && p.parent().is_some_and(|p|p.file_name()==Some(OsStr::new("claude"))))
-            && agent.executable.file_name().and_then(OsStr::to_str).is_some_and(|name|!name.is_empty() && name.bytes().all(|b|b.is_ascii_digit() || b==b'.'));
-        let claude=executable.eq_ignore_ascii_case("claude") || native_version || (executable.eq_ignore_ascii_case("node") && agent.argv.get(1).is_some_and(|a|a.to_str().is_some_and(|s|s.ends_with("/claude-code/cli.js") || s.ends_with("\\claude-code\\cli.js"))));
-        if !claude {return Err(failure("relaunch_not_claude"));}
+        if !is_claude_process(&agent) {return Err(failure("relaunch_not_claude"));}
         let sid=flag(&agent.argv,"--session-id")?;
         let resume=flag(&agent.argv,"--resume")?;
         if sid.is_some() && resume.is_some() || sid.as_ref().or(resume.as_ref()).is_none_or(|(_,_,sid)|sid!=conversation) {return Err(failure("relaunch_conversation"));}
@@ -166,7 +184,7 @@ impl Recipe {
         }
         for expected in &self.chain {
             let actual=procs.recipe(expected.pid).map_err(|_|failure("relaunch_process_read"))?;
-            if actual!=*expected {return Err(failure("relaunch_process_changed"));}
+            if !actual.same_process(expected) {return Err(failure("relaunch_process_changed"));}
         }
         Ok(())
     }
@@ -263,6 +281,68 @@ impl Recipe {
         if !recipe.environ.iter().any(|entry|entry.as_encoded_bytes().starts_with(dialog.as_bytes())) {recipe.environ.push(format!("{dialog}1").into());}
         Ok(recipe)
     }
+}
+
+/// Reconhece o processo do Claude Code fora de uma lista rígida de caminhos: cobre binário `claude` ou
+/// `claude-code`, wrapper/symlink (`argv[0]` ou `executable`), versão nativa (`.../claude/versions/<semver>`),
+/// pacote Nix/Homebrew (`claude-code`) e execução via `node`/`bun`/`deno` com flags antes do script `cli.js`.
+fn is_claude_process(agent: &ProcessRecipe) -> bool {
+    let argv_strings: Vec<String> = agent.argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    if crate::list::discover::is_aux(&argv_strings) { return false; }
+    let argv0 = Path::new(&agent.argv[0]);
+    if is_claude_path(argv0) || is_claude_path(&agent.executable) { return true; }
+    let js_runtime = [argv0, agent.executable.as_path()].into_iter().any(|path| {
+        path.file_stem().and_then(OsStr::to_str).is_some_and(|stem| {
+            matches!(stem.to_ascii_lowercase().as_str(), "node" | "nodejs" | "bun" | "deno")
+        })
+    });
+    if js_runtime {
+        return agent.argv.iter().skip(1).take_while(|a| *a != "--").any(|arg| {
+            arg.to_str().is_some_and(|s| {
+                let norm = s.replace('\\', "/");
+                norm.ends_with("/claude-code/cli.js")
+                    || norm.ends_with("/claude-code/cli.mjs")
+                    || norm.ends_with("/claude-code/cli.cjs")
+                    || norm.ends_with("/claude-code/bin/claude.js")
+                    || norm.contains("/@anthropic-ai/claude-code/")
+            })
+        });
+    }
+    false
+}
+
+fn is_claude_path(path: &Path) -> bool {
+    let file_name = path.file_name().and_then(OsStr::to_str).unwrap_or("");
+    let stem = path.file_stem().and_then(OsStr::to_str).unwrap_or("");
+    let lower_stem = stem.to_ascii_lowercase();
+    let lower_name = file_name.to_ascii_lowercase();
+    if matches!(lower_stem.as_str(), "claude" | "claude-code" | ".claude-wrapped" | "claude-cli")
+        || matches!(lower_name.as_str(), "claude.real" | "claude.exe" | "claude.cmd")
+        || lower_stem.strip_prefix("claude-").is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
+    {
+        return true;
+    }
+    // Instalação nativa: `.../claude/versions/2.1.339` (incluindo prereleases como `2.1.339-beta.1` ou `.exe`).
+    let native_version = path.parent().is_some_and(|p| {
+        p.file_name() == Some(OsStr::new("versions"))
+            && p.parent().and_then(Path::file_name).and_then(OsStr::to_str)
+                .is_some_and(|name| name.eq_ignore_ascii_case("claude") || name.eq_ignore_ascii_case("claude-code"))
+    }) && !file_name.is_empty()
+        && file_name.as_bytes()[0].is_ascii_digit()
+        && file_name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'+'));
+    if native_version { return true; }
+    // Binário instalado dentro de um diretório próprio do pacote `claude-code` (ex.: `/opt/claude-code/bin/...`,
+    // Nix `/nix/store/<hash>-claude-code-<ver>/bin/...`), exceto executáveis de outros agentes/shells.
+    let under_claude_pkg = path.parent().into_iter().flat_map(Path::ancestors).any(|dir| {
+        dir.file_name().and_then(OsStr::to_str).is_some_and(|seg| {
+            let lower = seg.to_ascii_lowercase();
+            lower == "claude-code" || lower.contains("-claude-code-") || lower.ends_with("-claude-code")
+        })
+    });
+    if under_claude_pkg && !matches!(lower_stem.as_str(), "bash" | "sh" | "zsh" | "fish" | "node" | "nodejs" | "bun" | "deno" | "python" | "python3" | "codex" | "pi" | "omp" | "kimi" | "agy") {
+        return true;
+    }
+    false
 }
 
 #[cfg(unix)]
@@ -507,7 +587,7 @@ mod tests {
     fn absent_proof_never_returns_a_launch_recipe() {
         let mut source=processes();
         let code=|result:Result<Recipe,RuntimeError>|result.err().unwrap().code;
-        assert_eq!(code(Recipe::capture(&source,10,11,999.0,"sid",false)),"relaunch_process_binding");
+        assert_eq!(code(Recipe::capture(&source,10,11,990.0,"sid",false)),"relaunch_process_binding");
         assert_eq!(code(Recipe::capture(&source,10,11,1000.0,"other",false)),"relaunch_conversation");
         assert_eq!(code(Recipe::capture(&source,10,11,1000.0,"sid",true)),"relaunch_read_only");
         source.recipes.get_mut(&11).unwrap().environ.clear();
@@ -604,5 +684,92 @@ mod tests {
         assert_eq!(quote("C:\\a b\\o'neil$",true),"'C:\\a b\\o''neil$'");
         assert_eq!(quote("o'neil$",false),"'o'\"'\"'neil$'");
         assert_eq!(quote("",true),"''");
+    }
+
+    #[test]
+    fn capture_and_verify_tolerate_linux_ntp_birth_drift_and_reject_outside() {
+        let mut source = processes();
+        if cfg!(target_os = "linux") {
+            let recipe = Recipe::capture(&source, 10, 11, 1001.2, "sid", false).expect("drift dentro de 1.5 s");
+            source.recipes.get_mut(&11).unwrap().birth = 1000.8;
+            recipe.verify(&source).expect("verify deve tolerar drift NTP dentro de 1.5 s");
+            source.recipes.get_mut(&11).unwrap().birth = 1002.0;
+            assert_eq!(recipe.verify(&source).unwrap_err().code, "relaunch_process_changed");
+        }
+        assert_eq!(Recipe::capture(&source, 10, 11, 1005.0, "sid", false).err().unwrap().code, "relaunch_process_binding");
+    }
+
+    #[test]
+    fn capture_accepts_claude_wrappers_symlinks_prereleases_and_rejects_unrelated_binaries() {
+        let with_agent = |executable: &str, argv: &[&str]| {
+            let mut source = processes();
+            let agent = source.recipes.get_mut(&11).unwrap();
+            agent.executable = PathBuf::from(executable);
+            agent.argv = argv.iter().map(OsString::from).collect();
+            Recipe::capture(&source, 10, 11, 1000.0, "sid", false)
+        };
+        // Symlink/wrapper customizado apontando para versão nativa com sufixo semver.
+        assert!(with_agent("/home/u/.local/share/claude/versions/2.1.339-beta.1", &["/usr/local/bin/my-wrapper", "--session-id", "sid"]).is_ok());
+        // Binário nomeado `claude-code` ou `claude-2.1.339`.
+        assert!(with_agent("/opt/tools/claude-code", &["/opt/tools/claude-code", "--session-id", "sid"]).is_ok());
+        assert!(with_agent("/opt/tools/claude-2.1.339", &["/opt/tools/claude-2.1.339", "--session-id", "sid"]).is_ok());
+        // Empacotamento Nix / diretório `claude-code`.
+        assert!(with_agent("/nix/store/abc-claude-code-2.1.339/bin/.claude-wrapped", &["/nix/store/abc-claude-code-2.1.339/bin/.claude-wrapped", "--session-id", "sid"]).is_ok());
+        // Runtime JS (`node` / `bun`) com flags antes do script `cli.js`.
+        assert!(with_agent("/usr/bin/node", &["node", "--max-old-space-size=4096", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", "--session-id", "sid"]).is_ok());
+        assert!(with_agent("/usr/local/bin/bun", &["bun", "run", "/opt/@anthropic-ai/claude-code/cli.mjs", "--session-id", "sid"]).is_ok());
+
+        // Processos que NÃO são Claude seguem recusados com `relaunch_not_claude`.
+        for (exe, argv) in [
+            ("/bin/bash", &["/bin/bash", "--session-id", "sid"][..]),
+            ("/usr/bin/codex", &["codex", "--session-id", "sid"][..]),
+            ("/usr/bin/node", &["node", "/srv/app/server.js", "--session-id", "sid"][..]),
+            ("/usr/local/bin/claude-proxy", &["claude-proxy", "--session-id", "sid"][..]),
+            ("/usr/local/bin/claude", &["claude", "daemon", "--session-id", "sid"][..]),
+        ] {
+            assert_eq!(with_agent(exe, argv).err().unwrap().code, "relaunch_not_claude", "deve recusar {exe} {argv:?}");
+        }
+    }
+
+    #[test]
+    fn capture_direct_uses_parent_pid_without_scanning_children() {
+        struct DirectOnly {
+            recipes: HashMap<i64, (ProcessRecipe, Option<i64>)>,
+        }
+        impl ProcessView for DirectOnly {
+            fn children(&self, _: Duration) -> io::Result<std::sync::Arc<ChildrenMap>> {
+                panic!("capture_direct não pode varrer a tabela inteira de processos");
+            }
+            fn cwd(&self, _: i64) -> Option<PathBuf> { None }
+            fn env_var(&self, _: i64, _: &str) -> io::Result<Option<OsString>> { Ok(None) }
+            fn start_time(&self, pid: i64) -> Option<f64> { self.recipes.get(&pid).map(|(r, _)| r.birth) }
+            fn recipe(&self, pid: i64) -> io::Result<ProcessRecipe> {
+                self.recipes.get(&pid).map(|(r, _)| r.clone()).ok_or(io::ErrorKind::NotFound.into())
+            }
+            fn recipe_with_parent(&self, pid: i64) -> io::Result<(ProcessRecipe, Option<i64>)> {
+                self.recipes.get(&pid).cloned().ok_or(io::ErrorKind::NotFound.into())
+            }
+        }
+        let mut source = DirectOnly {
+            recipes: HashMap::from([
+                (10, (process(10, &["/bin/hangar-cano", "--escuta", "x"]), Some(1))),
+                (11, (process(11, &["/bin/claude", "--session-id", "sid-direct"]), Some(10))),
+                (12, (process(12, &["/bin/hangar-engine", "--session-id", "sid-direct"]), Some(10))),
+                (13, (process(13, &["/bin/claude", "--session-id", "sid-direct"]), Some(99))),
+                (14, (process(14, &["/bin/claude", "--session-id", "sid-direct"]), None)),
+            ]),
+        };
+        let (recipe, sid) = Recipe::capture_direct(&source, 10, 11, false).expect("filho direto claude deve capturar sem children()");
+        assert_eq!(sid, "sid-direct");
+        assert_eq!(recipe.agent_identity(), (11, 1000.0));
+        assert_eq!(recipe.root_identity().unwrap(), (10, 1000.0));
+
+        // Em motor antes do exec, pid com pai diferente ou leitor sem ppid devolvem None para cair na varredura.
+        assert!(Recipe::capture_direct(&source, 10, 12, false).is_none(), "hangar-engine antes do exec cai no fallback");
+        assert!(Recipe::capture_direct(&source, 10, 13, false).is_none(), "pai diferente cai no fallback");
+        assert!(Recipe::capture_direct(&source, 10, 14, false).is_none(), "ppid ausente cai no fallback");
+        assert!(Recipe::capture_direct(&source, 10, 0, false).is_none(), "pid 0 cai no fallback");
+        source.recipes.remove(&11);
+        assert!(Recipe::capture_direct(&source, 10, 11, false).is_none(), "pid ausente cai no fallback");
     }
 }

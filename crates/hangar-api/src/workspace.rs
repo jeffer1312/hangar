@@ -35,4 +35,7 @@ pub struct FileEntry {
     pub changed: Option<String>,
     pub add: u64,
     pub del: u64,
+    /// Marcado quando o caminho está ignorado pelo Git (omitido no JSON quando falso para manter o contrato).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ignored: bool,
 }

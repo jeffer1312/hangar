@@ -328,3 +328,41 @@ fn a_turn_end_is_undone_by_a_later_assistant_or_tool_result_of_the_main_thread()
         assert_eq!(index.turn_ended().is_some(),ended,"{after}");
     }
 }
+
+#[test]
+fn absent_file_cursor_accepts_timestamp_within_clock_slack_and_rejects_older() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("transcript.jsonl");
+    let mut index = ReceiptIndex::new("claude", "sid-1");
+    let mut cursor = index.capture(&path).unwrap();
+    cursor.absent_since = Some(1_700_000_100.75);
+
+    // 1,5 s antes do despacho (dentro da folga de 2 s): deve confirmar.
+    let within = json!({
+        "type": "user",
+        "uuid": "u-within",
+        "sessionId": "sid-1",
+        "timestamp": "2023-11-14T22:14:59.250Z",
+        "message": {"content": "mensagem recente"}
+    });
+    // 5 s antes do despacho (fora da folga de 2 s): não pode confirmar.
+    let too_old = json!({
+        "type": "user",
+        "uuid": "u-old",
+        "sessionId": "sid-1",
+        "timestamp": "2023-11-14T22:14:55.000Z",
+        "message": {"content": "mensagem antiga"}
+    });
+    std::fs::write(&path, format!("{too_old}\n{within}\n")).unwrap();
+    index.scan(&path).unwrap();
+
+    assert!(
+        index.match_after(&path, &cursor, &json!({"text": "mensagem antiga"}), &BTreeMap::new()).unwrap().is_none(),
+        "ocorrência fora da folga de 2 s não deve confirmar cursor de arquivo ausente"
+    );
+    let proof = index
+        .match_after(&path, &cursor, &json!({"text": "mensagem recente"}), &BTreeMap::new())
+        .unwrap()
+        .expect("ocorrência dentro da folga de 2 s deve confirmar cursor de arquivo ausente");
+    assert!(proof.validates(&cursor, &json!({"text": "mensagem recente"})));
+}

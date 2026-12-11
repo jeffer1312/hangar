@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import { ActivityIndicator, AppState, FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
@@ -8,6 +8,7 @@ import {
   rememberEntry,
   relativeTime,
   rotuloEstado,
+  shownState,
   type ArchiveEntry,
   type ConversationRow,
   type State,
@@ -22,6 +23,8 @@ import { pickKey } from '../pair/groupPairs';
 import { useRowOptions } from '../../stores/rowOptions';
 import { groupHex } from './SessionSection';
 import type { ListGroup } from './sessionSections';
+import { createForegroundReturnTracker } from '../../net/foregroundTracker';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
 import * as m from '@hangar/core/src/paraglide/messages';
 
 const PILL_DO_ESTADO: Record<State, 'working' | 'idle' | 'input' | 'dead'> = {
@@ -41,6 +44,7 @@ const chave = (r: ConversationRow) =>
 // `looks`: o grupo de cada linha, calculado pela lista (`groupLooks`).
 export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header: ReactElement; onClose: () => void; looks?: ReadonlyMap<string, ListGroup> }) {
   const { theme } = useUnistyles();
+  const paused = useContext(WorkingMarkPaused);
   const router = useRouter();
   const servers = useServers((s) => s.servers);
   const rows = useSessions((s) => s.rows);
@@ -97,7 +101,10 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
 
   useEffect(() => {
     void load();
-    const sub = AppState.addEventListener('change', (s) => { if (s === 'active') void load(); });
+    const tracker = createForegroundReturnTracker(AppState.currentState ?? 'active');
+    const sub = AppState.addEventListener('change', (s) => {
+      if (tracker.onChange(s).returnedFromBackground) void load();
+    });
     return () => {
       seq.current++;
       sub.remove();
@@ -143,7 +150,8 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
   const renderItem = useCallback(({ item }: { item: ConversationRow }) => {
     const session = item.kind === 'live' ? live.find((s) => s.serverId === item.serverId && s.name === item.name) : undefined;
     const provider = session?.provider;
-    const estado = item.kind === 'live' ? (item.state as State) : null;
+    // A parada com opções em letras aparece como "Esperando você", como na lista.
+    const estado = item.kind === 'live' ? shownState({ state: item.state as State, awaiting_reply: session?.awaiting_reply }) : null;
     const when = relativeTime(item.at);
     const group = item.kind === 'live' ? looks.get(pickKey(item.serverId, item.name)) : undefined;
     // Grupo de um membro só nesta lista não é bloco: sem faixa nem etiqueta.
@@ -193,7 +201,7 @@ export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header
       ListEmptyComponent={
         !loaded ? (
           <View style={styles.empty}>
-            <ActivityIndicator />
+            <ActivityIndicator animating={!paused} />
             <Text style={[styles.emptyTxt, { color: muted }]}>{m.comum_carregando()}</Text>
           </View>
         ) : failed.length === 0 ? (

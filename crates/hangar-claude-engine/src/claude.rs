@@ -21,6 +21,7 @@ struct Wire {
     kind: String,
     request_id: Option<RequestId>,
     final_result: bool,
+    consumed: bool,
 }
 
 pub struct ClaudeEngine {
@@ -95,6 +96,8 @@ pub struct ClaudeEngine {
     active_input: Option<String>,
     /// Orientação escrita com `now` no meio do turno: o próximo `result` é o do corte, e ela vira o turno seguinte.
     steer_now: Option<String>,
+    /// `active_input` cujo lote de hooks `UserPromptSubmit` já começou: só um lote seguinte pode ser o da orientação.
+    prompt_hooks_for: Option<String>,
     /// Entrada da fila → operação escrita sem `now` no meio do turno, que a CLI guarda até a próxima pausa entre
     /// ferramentas. "Enviar agora" corta o turno por ela sem reescrever o texto.
     gentle: BTreeMap<String,String>,
@@ -120,7 +123,35 @@ pub struct ClaudeEngine {
     active_at: f64,
     /// O cano parou de repassar a saída da CLI (`headless_cano_surdo`): entrega desligada até trocar o processo.
     deaf: bool,
+    /// Versão da CLI informada em `system/init` (ou `initialize`), usada para recursos de controle ao vivo.
+    cli_version: Option<(u32,u32,u32)>,
+    /// A CLI recusou `apply_flag_settings` como subtipo desconhecido nesta vida: volta ao `/effort`.
+    apply_flag_settings_rejected: bool,
+    /// A CLI anunciou suporte a `reload_plugins` no `initialize` (`reload_plugins_refuse_if_busy_v1`).
+    reload_plugins_supported: bool,
+    /// A CLI recusou `reload_plugins` como subtipo desconhecido nesta vida: cai no fallback.
+    reload_plugins_rejected: bool,
+    /// A CLI já comprovou entrada no turno atual (`session_state_changed: running`, atividade ou consumo):
+    /// impede que um `session_state_changed: idle` atrasado do turno anterior feche um turno recém-aberto.
+    turn_cli_active: bool,
+    /// Comando local em voo (`/compact`, `/effort`), que precisa do `result` para `ConfirmLocalCommands`.
+    local_command_active: bool,
+    /// O turno anterior encerrou via `system/session_state_changed: idle` antes de chegar `result`: um
+    /// `result` tardio antes de a CLI comprovar atividade no turno seguinte registra diagnóstico/usage
+    /// sem encerrar turno nem duplicar `TurnStopped`/`WakeQueue`/`AuthFailed`/`UsageLimit`.
+    idle_closed: Option<IdleClosed>,
     idle_compact: IdleCompact,
+}
+
+const IDLE_RESULT_WINDOW_S: f64 = 10.0;
+
+#[derive(Clone, Copy)]
+struct IdleClosed {
+    closed_at: f64,
+    auth_failed: bool,
+    usage_limit: bool,
+    had_error_reply: bool,
+    had_turn_error: bool,
 }
 
 /// O que a compactação da sessão parada precisa saber do último turno visto nesta vida do processo.
@@ -147,7 +178,7 @@ const HOOK_SLOW_S: f64 = 3.0;
 /// O mesmo teto por tipo do diário (`local_policy::UNKNOWN_PER_KIND`): cada pedido ao diário redesenha a vista.
 const DIARY_PER_KIND: u32 = 30;
 
-struct RunningHook { name:String, started:f64, shown:bool }
+struct RunningHook { name:String, started:f64, shown:bool, prompt_submit:bool }
 
 /// `id`: a linha da nota na fila; `shown`: o total que ela já mostra.
 /// `blocking`: `exit 2`, o hook decidindo; bloqueio não ganha chave de ignorar, nem quando a nota é regravada.
@@ -198,14 +229,14 @@ impl ClaudeEngine {
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
             label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
-            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,idle_compact:IdleCompact::default(),metadata };
+            context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,prompt_hooks_for:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,cli_version:metadata["claude_code_version"].as_str().and_then(parse_cli_version),apply_flag_settings_rejected:false,reload_plugins_supported:metadata["reload_plugins_supported"] == true,reload_plugins_rejected:false,turn_cli_active:false,local_command_active:false,idle_closed:None,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
             for control in controls {
                 let Ok(request_id) = serde_json::from_value::<RequestId>(control["request_id"].clone()) else { continue };
                 let (Some(operation_id),Some(subtype)) = (control["operation_id"].as_str(),control["subtype"].as_str()) else { continue };
                 engine.waiters.insert(request_id.clone(),Waiter { operation_id:operation_id.into(),subtype:subtype.into(),
                     payload:control["payload"].clone(),deadline:clock.monotonic_s,timed_out:true });
-                engine.wires.insert(operation_id.into(),Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false });
+                engine.wires.insert(operation_id.into(),Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false,consumed:false });
             }
         }
         engine
@@ -288,7 +319,7 @@ impl ClaudeEngine {
         // A nota ficou na conversa anterior: a nova avisa de novo.
         self.hook_fails.clear();
         self.effort_deadline = None; self.active_input = None; self.steer_now = None; self.gentle.clear(); self.restore_plan = None;
-        self.in_progress = false; self.turn_start = None; self.label_deadline = None;
+        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed = None; self.turn_start = None; self.label_deadline = None;
         self.clear_streams(effects);
     }
 
@@ -302,7 +333,8 @@ impl ClaudeEngine {
             "usage":self.usage,"context_window":self.context_window,"cost":self.cost,"effort_intent":self.effort_intent,
             "runtime_counter":self.counter,"conversation":self.metadata["session_id"],"deliverable":self.deliverable(),
             "subagents":self.subagents,"idle_compact_tokens":self.idle_compact_tokens(),
-            "idle_compacted":self.idle_compact.auto && self.idle_compact.done})
+            "idle_compacted":self.idle_compact.auto && self.idle_compact.done,
+            "reload_plugins_supported":self.supports_reload_plugins()})
     }
 
     pub fn input_frame(operation_id:&str,payload:&Value) -> Value {
@@ -387,8 +419,12 @@ impl ClaudeEngine {
         }
     }
 
+    fn reload_plugins_in_flight(&self) -> bool {
+        self.waiters.values().any(|waiter| !waiter.timed_out && waiter.subtype == "reload_plugins")
+    }
+
     pub fn deliverable(&self) -> bool { self.alive && self.transport_up && self.initialized && !self.initializing && !self.in_progress
-        && self.pending.is_empty() && self.question.is_none() && self.active_input.is_none() }
+        && self.pending.is_empty() && self.question.is_none() && self.active_input.is_none() && !self.reload_plugins_in_flight() }
 
     /// O `conversation` da vista, para quem só precisa dele.
     pub fn conversation(&self) -> &str { self.metadata["session_id"].as_str().unwrap_or("") }
@@ -487,7 +523,7 @@ impl ClaudeEngine {
         for operation_id in open { self.on_ack(operation_id,WriteOutcome::NotWritten,&mut effects); }
         self.waiters.clear();
         self.transport_up = true;
-        self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
+        self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed = None; self.turn_start = None; self.label_deadline = None; self.active_input = None; self.steer_now = None;
         self.gentle.clear();
         self.drop_turn_notices();
         self.pending.clear(); self.question = None; self.clear_streams(&mut effects);
@@ -497,7 +533,11 @@ impl ClaudeEngine {
 
     fn uncertain_wire(&mut self,operation_id:String,effects:&mut Vec<Effect>) {
         if let Some(wire) = self.wires.get_mut(&operation_id) { wire.final_result = true; }
-        effects.push(Effect::Reply { operation_id,disposition:Disposition::Unknown,payload:json!({"error":"a conexão com o cano caiu"}) });
+        if self.active_input.as_deref() == Some(operation_id.as_str()) {
+            self.active_input = None; self.in_progress = false; self.turn_start = None; self.label_deadline = None;
+        }
+        effects.push(Effect::Reply { operation_id,disposition:Disposition::Unknown,
+            payload:json!({"error":"a conexão com o cano caiu","transport_lost":true}) });
     }
 
     fn changed(&mut self,effects:&mut Vec<Effect>,format:bool) {
@@ -529,11 +569,30 @@ impl ClaudeEngine {
     }
 
     fn start_turn(&mut self) {
-        self.in_progress = true; self.turn_start = Some(self.clock.monotonic_s); self.stop_label = None;
+        self.in_progress = true; self.turn_cli_active = false; self.local_command_active = false; self.turn_start = Some(self.clock.monotonic_s); self.stop_label = None;
         self.label_deadline = Some(self.clock.monotonic_s+1.0); self.tokens_closed = 0; self.tokens_message = None;
         self.token_chars = 0; self.thinking_start = None; self.thought_s = 0.0; self.compacting = false;
         // Hook já lento antes do turno começou com a sessão parada (assíncrono que talvez nunca responda).
         self.hooks_running.retain(|_,hook|!hook.shown);
+    }
+
+    /// Novo turno da pessoa limpa o erro do turno anterior (em memória e no sidecar), sem esperar o próximo `result`.
+    fn clear_turn_error(&mut self, effects: &mut Vec<Effect>) {
+        if self.state.problema.as_deref() == Some("headless_turno_erro") {
+            self.state.problema = None;
+            self.state.problema_detalhe = None;
+            if std::mem::take(&mut self.problem_persisted) {
+                effects.push(Effect::PersistClaude { operation_id: None, patch: json!({"problema": null}) });
+            }
+        }
+    }
+
+    /// Aceite antecipado pelo stream da CLI (`command_lifecycle` ou `hook_started` de `UserPromptSubmit`), uma vez por operação.
+    fn mark_input_consumed(&mut self, operation_id: &str, effects: &mut Vec<Effect>) {
+        let Some(wire) = self.wires.get_mut(operation_id) else { return };
+        if wire.kind != "input" || wire.consumed { return; }
+        wire.consumed = true;
+        effects.push(Effect::InputConsumed { operation_id: operation_id.to_owned() });
     }
 
     fn control(&mut self,operation_id:String,subtype:&str,payload:Value,effects:&mut Vec<Effect>) {
@@ -543,7 +602,7 @@ impl ClaudeEngine {
         request.insert("subtype".into(),json!(subtype));
         self.waiters.insert(request_id.clone(),Waiter { operation_id:operation_id.clone(),subtype:subtype.into(),
             payload:payload.clone(),deadline:self.clock.monotonic_s + if subtype == "initialize" { 180.0 } else { 15.0 },timed_out:false });
-        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"control".into(),request_id:Some(request_id.clone()),final_result:false });
+        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"control".into(),request_id:Some(request_id.clone()),final_result:false,consumed:false });
         effects.push(Effect::Write { frame:json!({"type":"control_request","request_id":request_id,"request":request}),operation_id:Some(operation_id) });
     }
 
@@ -557,7 +616,7 @@ impl ClaudeEngine {
                 _=>return,
             };
             if kind == "input" && frame["uuid"].is_string() { self.expect_echo(&operation_id); }
-            self.wires.insert(operation_id,Wire { interaction:None,kind:kind.into(),request_id:None,final_result:false });
+            self.wires.insert(operation_id,Wire { interaction:None,kind:kind.into(),request_id:None,final_result:false,consumed:false });
             return;
         }
         let (Ok(request_id),Some(subtype)) = (serde_json::from_value::<RequestId>(frame["request_id"].clone()),frame["request"]["subtype"].as_str()) else { return };
@@ -566,7 +625,7 @@ impl ClaudeEngine {
         if let Some(fields) = payload.as_object_mut() { fields.remove("subtype"); }
         self.waiters.insert(request_id.clone(),Waiter { operation_id:operation_id.clone(),subtype:subtype.into(),payload,
             deadline:self.clock.monotonic_s,timed_out:true });
-        self.wires.insert(operation_id,Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false });
+        self.wires.insert(operation_id,Wire { interaction:None,kind:"control".into(),request_id:Some(request_id),final_result:false,consumed:false });
     }
 
     fn expect_echo(&mut self,operation_id:&str) -> String {
@@ -585,7 +644,7 @@ impl ClaudeEngine {
     }
 
     fn answer(&mut self,operation_id:String,request_id:RequestId,body:Value,effects:&mut Vec<Effect>) {
-        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"answer".into(),request_id:Some(request_id.clone()),final_result:false });
+        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"answer".into(),request_id:Some(request_id.clone()),final_result:false,consumed:false });
         effects.push(Effect::Write { frame:json!({"type":"control_response","response":{
             "subtype":"success","request_id":request_id,"response":body}}),operation_id:Some(operation_id) });
     }
@@ -610,7 +669,7 @@ impl ClaudeEngine {
         });
         self.replaying = false;
         replayed?;
-        if snapshot.aberto { self.start_turn(); }
+        if snapshot.aberto { self.start_turn(); self.turn_cli_active = true; }
         for raw in snapshot.pendentes {
             effects.extend(self.apply(EngineInput::Line(serde_json::from_str(&raw).map_err(|_|error("pedido pendente inválido"))?),self.clock)?);
         }
@@ -687,21 +746,44 @@ impl ClaudeEngine {
                 if command.kind == OperationKind::Input && !self.deliverable() {
                     return Ok(vec![Effect::Reply { operation_id,disposition:Disposition::Deferred,payload:json!({}) }]);
                 }
+                if command.kind == OperationKind::Steer {
+                    if !self.transport_up || !self.initialized || self.initializing {
+                        return Ok(vec![Effect::Reply { operation_id,disposition:Disposition::Rejected,
+                            payload:json!({"code":"steer_not_ready","error":"sessão não está pronta para orientar"}) }]);
+                    }
+                    if !self.pending.is_empty() || self.question.is_some() {
+                        return Ok(vec![Effect::Reply { operation_id,disposition:Disposition::Rejected,
+                            payload:json!({"code":"steer_question_open","error":"Responda a permissão ou pergunta pendente antes de orientar"}) }]);
+                    }
+                }
                 let text = payload["text"].as_str().ok_or_else(||error("mensagem sem texto"))?;
                 if text.trim_start().starts_with('/') { self.slash_input = Some(text.trim().to_owned()); }
-                self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"input".into(),request_id:None,final_result:false });
+                self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:"input".into(),request_id:None,final_result:false,consumed:false });
                 // Só o Orientar do botão corta o turno, como o ctrl+x ctrl+s; recado com `steer:true` espera a ferramenta acabar.
-                let cut = command.kind == OperationKind::Steer && payload["now"] == true && self.in_progress && self.steer_now.is_none();
-                // Só a escrita no meio do turno fica guardada na CLI; sem turno ela já o abre.
-                let held = (command.kind == OperationKind::Steer && !cut && self.in_progress)
+                // Durante compactação ativa, `priority: "now"` abortaria e reiniciaria o `/compact`;
+                // `priority: "next"` encaixa a mensagem logo após o resumo.
+                let next_after_compact = command.kind == OperationKind::Steer
+                    && payload["now"] == true
+                    && self.in_progress
+                    && self.compacting
+                    && self.cli_version.is_some_and(|v| v >= (2, 1, 339));
+                let cut = command.kind == OperationKind::Steer
+                    && payload["now"] == true
+                    && self.in_progress
+                    && self.steer_now.is_none()
+                    && !next_after_compact;
+                // Só a escrita no meio do turno sem corte e fora do `priority: "next"` da compactação fica em `gentle`.
+                let held = (command.kind == OperationKind::Steer && !cut && !next_after_compact && self.in_progress)
                     .then(||payload["entry_id"].as_str().map(str::to_owned)).flatten();
                 if !self.in_progress {
                     self.active_input = Some(operation_id.clone());
                     self.start_turn();
+                    self.clear_turn_error(&mut effects);
                 }
                 self.expect_echo(&operation_id);
                 let mut frame=Self::input_frame(&operation_id,&payload);
                 if cut { frame["priority"]=json!("now"); self.steer_now = Some(operation_id.clone()); }
+                else if next_after_compact { frame["priority"]=json!("next"); }
                 if let Some(entry) = held { self.gentle.insert(entry,operation_id.clone()); }
                 effects.push(Effect::Write { operation_id:Some(operation_id),frame });
             }
@@ -749,12 +831,25 @@ impl ClaudeEngine {
                 if self.wires.values().any(|wire|wire.kind == "answer" && wire.request_id.as_ref() == Some(&id) && !wire.final_result) { return Err(runtime_error(InteractionError::Changed)); }
                 let option = payload["option"].as_u64().filter(|n| (1..=3).contains(n)).ok_or_else(||error("opção inválida"))?;
                 let suggestions:Vec<_> = request["permission_suggestions"].as_array().map(|rules|rules.iter().filter(|v|v.is_object()).cloned().collect()).unwrap_or_default();
-                let allow = option == 1 || option == 3 && !suggestions.is_empty();
-                let mut body = if allow { json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(||json!({}))}) }
-                    else { json!({"behavior":"deny","message":if request["tool_name"] == "ExitPlanMode" {
-                        "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele." } else { "Usuário recusou." }}) };
+                let is_plan = request["tool_name"] == "ExitPlanMode";
+                let feedback = payload["text"].as_str().map(str::trim).filter(|t|!t.is_empty());
+                // Em `ExitPlanMode`, opção 2 ou 3 recusa o plano (com eventual texto de ajuste), nunca aprova.
+                let allow = option == 1 || (!is_plan && option == 3 && !suggestions.is_empty());
+                let mut body = if allow {
+                    json!({"behavior":"allow","updatedInput":request.get("input").cloned().unwrap_or_else(||json!({}))})
+                } else {
+                    let message = if is_plan {
+                        match feedback {
+                            Some(text) => format!("O usuário não aprovou o plano e pediu ajustes: {text}"),
+                            None => "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele.".into(),
+                        }
+                    } else {
+                        "Usuário recusou.".into()
+                    };
+                    json!({"behavior":"deny","message":message})
+                };
                 if option == 3 && allow { body["updatedPermissions"] = json!(suggestions); }
-                if request["tool_name"] == "ExitPlanMode" && allow {
+                if is_plan && allow {
                     self.restore_plan = self.previous_non_plan.as_ref().filter(|mode|mode.as_str() != "manual")
                         .map(|mode|(mode.clone(),operation_id.clone()));
                 }
@@ -798,6 +893,26 @@ impl ClaudeEngine {
                 // O `success` da CLI não prova a parada (id inventado também o recebe): responde na escrita.
                 if let Some(wire) = self.wires.get_mut(&operation_id) { wire.kind = "stop_task".into(); }
             }
+            OperationKind::ReloadPlugins => {
+                if !self.supports_reload_plugins() {
+                    return Ok(vec![Effect::Reply {
+                        operation_id,
+                        disposition: Disposition::Rejected,
+                        payload: json!({"code":"reload_plugins_unsupported","error":"CLI não anuncia suporte a reload_plugins ao vivo"}),
+                    }]);
+                }
+                if !self.deliverable() {
+                    return Ok(vec![Effect::Reply {
+                        operation_id,
+                        disposition: Disposition::Deferred,
+                        payload: json!({"code":"reload_plugins_busy","error":"a sessão está ocupada para recarregar plugins ao vivo"}),
+                    }]);
+                }
+                self.control(operation_id.clone(), "reload_plugins", json!({"refuse_if_busy": true}), &mut effects);
+                if let Some(waiter) = self.waiters.values_mut().find(|waiter| waiter.operation_id == operation_id) {
+                    waiter.payload = payload;
+                }
+            }
             OperationKind::Cwd => effects.push(Effect::Reply { operation_id,disposition:Disposition::Accepted,payload:self.metadata["cwd"].clone() }),
             OperationKind::Detach => effects.push(Effect::Stop { reason:"detach".into() }),
             _ => return Err(error("operação exige a barreira de lifecycle ou não é suportada pelo Claude")),
@@ -807,22 +922,64 @@ impl ClaudeEngine {
     }
 
     fn local_command(&mut self,operation_id:String,text:&str,effects:&mut Vec<Effect>) {
-        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:if text.starts_with("/effort ") { "effort" } else { "local" }.into(),request_id:None,final_result:false });
+        self.wires.insert(operation_id.clone(),Wire { interaction:None,kind:if text.starts_with("/effort ") { "effort" } else { "local" }.into(),request_id:None,final_result:false,consumed:false });
         self.start_turn();
+        self.local_command_active = true;
         effects.push(Effect::Write { operation_id:Some(operation_id),frame:json!({"type":"user","session_id":"","parent_tool_use_id":null,
             "message":{"role":"user","content":[{"type":"text","text":text}]}}) });
+    }
+
+    fn supports_apply_flag_settings(&self) -> bool {
+        self.initialized
+            && self.transport_up
+            && !self.apply_flag_settings_rejected
+            && self.cli_version.is_some_and(|v| v >= (2, 1, 50))
+    }
+
+    fn supports_reload_plugins(&self) -> bool {
+        self.initialized
+            && self.transport_up
+            && self.reload_plugins_supported
+            && !self.reload_plugins_rejected
+    }
+
+    /// Ao encerrar `reload_plugins`, retoma um `/effort` legado preparado antes de soltar a fila,
+    /// mas só quando a sessão voltou a ficar entregável.
+    fn wake_after_reload_plugins(&mut self, effects: &mut Vec<Effect>) {
+        if self.effort_intent.as_ref().is_some_and(|intent| intent["status"] == "prepared") && self.deliverable() {
+            self.dispatch_effort(effects);
+        } else {
+            effects.push(Effect::WakeQueue);
+        }
     }
 
     fn request_effort(&mut self,operation_id:String,payload:&Value,effects:&mut Vec<Effect>) -> Result<(),RuntimeError> {
         let effort = payload["effort"].as_str().filter(|s|!s.is_empty()).ok_or_else(||error("esforço não informado"))?;
         if self.effort.as_deref() == Some(effort) {
+            if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") {
+                self.effort_intent = None;
+                self.effort_deadline = None;
+            }
             effects.push(Effect::Reply { operation_id,disposition:Disposition::Accepted,payload:json!({"applied":true}) });
             return Ok(());
         }
+        if self.supports_apply_flag_settings() {
+            // O `/effort` antigo ainda não enviado sairia no fim do turno e venceria o valor pedido agora.
+            if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") {
+                self.effort_intent = None;
+                self.effort_deadline = None;
+            }
+            self.control(operation_id,"apply_flag_settings",json!({"settings":{"effortLevel":effort}}),effects);
+            return Ok(());
+        }
+        self.request_effort_legacy(operation_id,effort,effects);
+        Ok(())
+    }
+
+    fn request_effort_legacy(&mut self,operation_id:String,effort:&str,effects:&mut Vec<Effect>) {
         self.effort_intent = Some(json!({"operation_id":operation_id,"value":effort,"status":"prepared"}));
         if self.deliverable() { self.dispatch_effort(effects); }
         else { effects.push(Effect::Reply { operation_id,disposition:Disposition::Deferred,payload:json!({"applied":false}) }); }
-        Ok(())
     }
 
     fn dispatch_effort(&mut self,effects:&mut Vec<Effect>) {
@@ -877,13 +1034,23 @@ impl ClaudeEngine {
         if wire.kind == "effort" && outcome == WriteOutcome::Written { return; }
         let kind = wire.kind.clone();
         let request_id = wire.request_id.clone();
+        let proven = wire.consumed;
         if matches!(kind.as_str(),"interrupt" | "stop_task" | "steer_written") && let Some(id) = &request_id { self.waiters.remove(id); }
+        // Controle que nem saiu ao cano não pode deixar `deliverable()` travado esperando resposta.
+        let mut wake_reload = false;
+        if kind == "control" && outcome != WriteOutcome::Written && let Some(id) = &request_id
+            && self.waiters.get(id).is_some_and(|w| w.subtype == "reload_plugins")
+        {
+            self.waiters.remove(id);
+            wake_reload = true;
+        }
         // O corte não saiu: nenhum `result` vai ser de corte.
         if kind == "steer_written" && outcome != WriteOutcome::Written { self.steer_now = None; }
         let disposition = match outcome { WriteOutcome::Written => Disposition::Accepted,
             WriteOutcome::NotWritten => Disposition::Rejected,WriteOutcome::Unknown => Disposition::Unknown };
         wire.final_result = outcome != WriteOutcome::Unknown;
         let interaction = wire.interaction.clone();
+        if wake_reload { self.wake_after_reload_plugins(effects); }
         if kind == "answer" && outcome == WriteOutcome::Written {
             self.pending.retain(|(id,request)|Some(id) != request_id.as_ref()
                 || interaction.as_ref().is_some_and(|expected|expected.target.kind != InteractionKind::Approval || expected.semantic != *request));
@@ -894,14 +1061,26 @@ impl ClaudeEngine {
             }
         }
         if outcome != WriteOutcome::Written && self.steer_now.as_deref() == Some(operation_id.as_str()) { self.steer_now = None; }
-        if kind == "input" && self.active_input.as_deref() == Some(operation_id.as_str()) && outcome == WriteOutcome::NotWritten {
+        // Escrita não entregue nunca entrou na CLI: tira de `gentle` para não disparar `interrupt` fantasma nem `RecheckInputs`.
+        if outcome == WriteOutcome::NotWritten { self.gentle.retain(|_,id| id != &operation_id); }
+        // `NotWritten` sempre solta o turno; `Unknown` só solta quando o stream ainda não comprovou
+        // a execução (`!proven`), preservando `active_input` e `in_progress` até o `result` quando
+        // `command_lifecycle`/`hook_started`/eco já chegou antes de um ACK tardio.
+        let release_turn = outcome == WriteOutcome::NotWritten
+            || (outcome == WriteOutcome::Unknown && !proven);
+        if kind == "input" && self.active_input.as_deref() == Some(operation_id.as_str()) && release_turn {
             self.active_input = None; self.in_progress = false; self.turn_start = None; self.label_deadline = None;
         }
         if kind == "effort" && outcome != WriteOutcome::Written {
             self.effort_deadline = None;
             if let Some(intent) = self.effort_intent.as_mut() {
-                if operation_id == format!("{}:effort",intent["operation_id"].as_str().unwrap_or("")) {
+                let parent_op = intent["operation_id"].as_str().unwrap_or("").to_owned();
+                if operation_id == format!("{parent_op}:effort") {
                     intent["status"] = json!(if outcome == WriteOutcome::NotWritten { "rejected" } else { "unknown" });
+                    if let Some(parent_wire) = self.wires.get_mut(&parent_op) && !parent_wire.final_result {
+                        parent_wire.final_result = outcome != WriteOutcome::Unknown;
+                        effects.push(Effect::Reply { operation_id:parent_op,disposition,payload:json!({"write_outcome":outcome,"applied":false}) });
+                    }
                 }
             }
         }
@@ -916,7 +1095,9 @@ impl ClaudeEngine {
         if !event["parent_tool_use_id"].is_null() && !kind.starts_with("control_") && kind != "sdk_control_request" { return Ok(()); }
         // Turno que a CLI já tocava quando o motor abriu (Rust reiniciado, turno emendado pela própria
         // CLI) não passou por `start_turn`: sem isto a sessão fica livre e a fila entrega no meio dele.
-        if !self.in_progress && turn_activity(kind,&event) { self.start_turn(); self.changed(effects,true); }
+        let active_line = turn_activity(kind,&event);
+        if !self.in_progress && active_line { self.start_turn(); self.turn_cli_active = true; self.idle_closed = None; self.changed(effects,true); }
+        else if self.in_progress && active_line { self.turn_cli_active = true; self.idle_closed = None; }
         match kind {
             "control_response" => {
                 let response = &event["response"];
@@ -937,6 +1118,11 @@ impl ClaudeEngine {
                             "initialize" => {
                                 self.initialized = true; self.initializing = false; self.init_warning = None;
                                 self.commands = result.get("commands").cloned();
+                                if self.cli_version.is_none()
+                                    && let Some(ver) = result["claude_code_version"].as_str().and_then(parse_cli_version)
+                                {
+                                    self.cli_version = Some(ver);
+                                }
                                 // A vida subiu: a queda da anterior (na tela e no arquivo da sessão) não vale mais.
                                 self.state.problema = None; self.state.problema_detalhe = None;
                                 if std::mem::take(&mut self.problem_persisted) {
@@ -947,6 +1133,10 @@ impl ClaudeEngine {
                                 // `ui_surface_v1`: o processo aceita o Hangar como superfície remota dos mods.
                                 if result["capabilities"].as_array().is_some_and(|list|list.iter().any(|item|item == "ui_surface_v1")) {
                                     self.start_surface(effects);
+                                }
+                                // `reload_plugins_refuse_if_busy_v1` / `reload_plugins`: permite recarga de plugins ao vivo sem matar o processo.
+                                if has_reload_plugins_capability(&result) {
+                                    self.reload_plugins_supported = true;
                                 }
                             }
                             "set_permission_mode" => {
@@ -960,15 +1150,76 @@ impl ClaudeEngine {
                                     self.request_effort(waiter.operation_id.clone(),&waiter.payload,effects)?;
                                 }
                             }
+                            "apply_flag_settings" => {
+                                if let Some(effort) = waiter.payload["settings"]["effortLevel"].as_str().filter(|s|!s.is_empty()) {
+                                    self.effort = Some(effort.to_owned());
+                                    if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") {
+                                        self.effort_intent = None;
+                                        self.effort_deadline = None;
+                                    }
+                                    self.policy("session.patch_meta",json!({"effort":self.effort}),effects);
+                                }
+                            }
+                            "reload_plugins" => {
+                                if let Some(commands) = valid_command_objects(result.get("commands")) {
+                                    self.commands = Some(commands);
+                                }
+                                self.policy("reload_stamp", json!({}), effects);
+                                if waiter.payload["from_slash"] == true {
+                                    self.policy("local_output", json!({"text": reload_plugins_summary(&result), "source": "/reload-plugins"}), effects);
+                                }
+                                self.wake_after_reload_plugins(effects);
+                            }
                             _ => {},
                         }
-                        if waiter.subtype != "set_model" || !waiter.payload["effort"].is_string() {
+                        if waiter.subtype == "apply_flag_settings" {
+                            effects.push(Effect::Reply { operation_id:waiter.operation_id,disposition:Disposition::Accepted,payload:json!({"applied":true}) });
+                        } else if waiter.subtype != "set_model" || !waiter.payload["effort"].is_string() {
                             effects.push(Effect::Reply { operation_id:waiter.operation_id,disposition:Disposition::Accepted,payload:result });
                         } else if waiter.timed_out {
                             effects.push(Effect::Reply { operation_id:waiter.operation_id,disposition:Disposition::Unknown,
                                 payload:json!({"phase_resolved":true,"applied":false,"remaining_phase":"effort"}) });
                         }
                     } else {
+                        if waiter.subtype == "reload_plugins" {
+                            self.wake_after_reload_plugins(effects);
+                            let err = response["error"].as_str().unwrap_or("");
+                            if is_unsupported_control_error(err) {
+                                self.reload_plugins_rejected = true;
+                                effects.push(Effect::Reply {
+                                    operation_id: waiter.operation_id,
+                                    disposition: Disposition::Rejected,
+                                    payload: json!({"code":"reload_plugins_unsupported","error":response["error"]}),
+                                });
+                                self.changed(effects,true);
+                                return Ok(());
+                            }
+                            if response["error_code"].as_str() == Some("reload_plugins_busy") || is_busy_control_error(err) {
+                                effects.push(Effect::Reply {
+                                    operation_id: waiter.operation_id,
+                                    disposition: Disposition::Deferred,
+                                    payload: json!({"code":"reload_plugins_busy","error":response["error"]}),
+                                });
+                                self.changed(effects,true);
+                                return Ok(());
+                            }
+                        }
+                        if waiter.subtype == "apply_flag_settings"
+                            && is_unsupported_control_error(response["error"].as_str().unwrap_or(""))
+                        {
+                            self.apply_flag_settings_rejected = true;
+                            if !waiter.timed_out
+                                && let Some(effort) = waiter.payload["settings"]["effortLevel"].as_str().filter(|s|!s.is_empty())
+                            {
+                                let will_dispatch = self.deliverable();
+                                if will_dispatch && let Some(wire) = self.wires.get_mut(&waiter.operation_id) {
+                                    wire.final_result = false;
+                                }
+                                self.request_effort_legacy(waiter.operation_id,effort,effects);
+                                self.changed(effects,true);
+                                return Ok(());
+                            }
+                        }
                         if waiter.subtype=="set_permission_mode" && waiter.timed_out {
                             effects.push(Effect::Reply {operation_id:waiter.operation_id,disposition:Disposition::Unknown,
                                 payload:json!({"error":"permission_response_after_timeout","uncertain":true})});
@@ -1006,12 +1257,27 @@ impl ClaudeEngine {
                 let uuid = event["command_uuid"].as_str();
                 let steer = self.steer_now.clone().filter(|id|uuid == Some(echo_uuid(id).as_str()));
                 let held = self.gentle.values().find(|id|uuid == Some(echo_uuid(id).as_str())).cloned();
+                let matched_op = uuid
+                    .and_then(|u| self.echoes.iter().find(|(known, _)| known == u).map(|(_, op)| op.clone()))
+                    .or_else(|| steer.clone())
+                    .or_else(|| held.clone())
+                    .or_else(|| self.active_input.clone().filter(|id| uuid == Some(echo_uuid(id).as_str())));
                 // A guardada começou (ou a CLI a descartou): já não há o que adiantar.
                 if matches!(event["state"].as_str(),Some("started" | "cancelled")) {
                     self.gentle.retain(|_,id|uuid != Some(echo_uuid(id).as_str()));
                 }
                 match event["state"].as_str() {
+                    Some("queued") => {
+                        // Só o turno ativo (`active_input`) marca consumido em `queued`: mensagens enviadas no meio
+                        // de um turno (`self.gentle` / `steer_now`) ainda esperam na fila interna da CLI até `started`.
+                        if let Some(op) = matched_op
+                            && self.active_input.as_deref() == Some(op.as_str())
+                        {
+                            self.mark_input_consumed(&op, effects);
+                        }
+                    }
                     Some("started") => {
+                        if let Some(op) = matched_op { self.mark_input_consumed(&op, effects); }
                         // A orientação que cortou vira o turno, e o `result` dele é a resposta dela. A CLI roda as
                         // guardadas em ordem: outra que começa depois do corte, antes da escolhida, também o encerra,
                         // senão o `result` dela seria lido como mais um corte e o turno não acabaria.
@@ -1019,11 +1285,13 @@ impl ClaudeEngine {
                             self.steer_now = None; if self.active_input.is_none() { self.active_input = Some(id); }
                         }
                         if !self.in_progress { self.start_turn(); self.changed(effects,true); }
+                        self.turn_cli_active = true;
+                        self.idle_closed = None;
                     }
                     Some("cancelled") if steer.is_some() => {
                         self.steer_now = None;
                         if self.active_input.is_none() {
-                            self.in_progress = false; self.turn_start = None; self.label_deadline = None;
+                            self.in_progress = false; self.turn_cli_active = false; self.turn_start = None; self.label_deadline = None;
                             self.changed(effects,true); effects.push(Effect::WakeQueue);
                         }
                     }
@@ -1036,6 +1304,7 @@ impl ClaudeEngine {
                     self.turn_error = Some(event.clone());
                 }
                 if !event["local_command_source"].is_null() {
+                    if self.in_progress { self.turn_cli_active = true; self.idle_closed = None; }
                     let text = text_blocks(&event["message"]["content"]);
                     // A CLI de hoje põe a saída no `local_command_source`, sem o comando: a resposta do `/effort` é
                     // reconhecida pelo texto dela; o nome do comando no campo fica para a CLI que o mandava.
@@ -1046,21 +1315,24 @@ impl ClaudeEngine {
                     if let Some(intent) = self.effort_intent.clone().filter(|i|effort_source && (i["status"] == "dispatching" || i["status"] == "unknown")) {
                         answered_intent = true;
                         let value = intent["value"].as_str().unwrap_or("");
-                        let child = format!("{}:effort",intent["operation_id"].as_str().unwrap_or(""));
+                        let parent = intent["operation_id"].as_str().unwrap_or("");
+                        let child = format!("{parent}:effort");
                         if text.starts_with(&format!("Set effort level to {value}")) && self.wires.contains_key(&child) {
                             self.effort = Some(value.into()); self.effort_intent = None; self.effort_deadline = None;
                             if let Some(wire) = self.wires.get_mut(&child) { wire.final_result = true; }
+                            if let Some(wire) = self.wires.get_mut(parent) { wire.final_result = true; }
                             effects.push(Effect::Reply { operation_id:child,disposition:Disposition::Accepted,payload:json!({"applied":true}) });
-                            effects.push(Effect::Reply { operation_id:intent["operation_id"].as_str().unwrap_or("").into(),
+                            effects.push(Effect::Reply { operation_id:parent.into(),
                                 disposition:Disposition::Accepted,payload:json!({"applied":true}) });
                             self.policy("session.patch_meta",json!({"effort":self.effort}),effects);
                         } else if self.wires.contains_key(&child) {
                             self.effort_deadline = None;
                             if let Some(pending) = self.effort_intent.as_mut() { pending["status"] = json!("rejected"); }
                             if let Some(wire) = self.wires.get_mut(&child) { wire.final_result = true; }
+                            if let Some(wire) = self.wires.get_mut(parent) { wire.final_result = true; }
                             self.state.problema = Some("headless_turno_erro".into());
                             self.state.problema_detalhe = Some(format!("esforço {value:?} não aceito: {}",text.chars().take(200).collect::<String>()));
-                            for operation_id in [child,intent["operation_id"].as_str().unwrap_or("").into()] {
+                            for operation_id in [child,parent.into()] {
                                 effects.push(Effect::Reply { operation_id,disposition:Disposition::Rejected,payload:json!({"applied":false}) });
                             }
                         }
@@ -1150,7 +1422,69 @@ impl ClaudeEngine {
                 if let Some(text) = note { self.cli_note(None,text,effects); }
             }
             "result" => {
-                self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.current_tool = None;
+                // A CLI manda o nome do comando ("cost", "clear"), não um booleano.
+                let local = !event["local_command"].is_null() && event["local_command"] != false;
+                // Se o turno anterior fechou em `system/session_state_changed: idle` e a CLI ainda não
+                // comprovou entrada noutro turno (nem há comando local em curso), este `result` dentro
+                // da janela curta é o fechamento tardio do turno já encerrado: aplica diagnóstico
+                // (erro/auth/limite/motivo/Normal) e usage/custo sem encerrar um turno recém-aberto
+                // nem duplicar `WakeQueue`.
+                if !self.turn_cli_active
+                    && !local
+                    && !self.local_command_active
+                    && self.slash_input.is_none()
+                    && let Some(idle_closed) = self.idle_closed.take()
+                        .filter(|closed| self.clock.monotonic_s - closed.closed_at <= IDLE_RESULT_WINDOW_S)
+                {
+                    let subtype = event["subtype"].as_str().unwrap_or("");
+                    if !idle_closed.auth_failed
+                        && let Some(code) = auth_error(None, event["api_error_status"].as_u64())
+                    {
+                        effects.push(Effect::AuthFailed { code });
+                    }
+                    let mut stop_reason = event["terminal_reason"].as_str().and_then(|reason| terminal_reason_text(reason, &event));
+                    if stop_reason.is_none() && event["terminal_reason"].as_str().is_some_and(|reason| !NORMAL_TERMINAL.contains(&reason)) {
+                        self.diary("claude_terminal_reason", || json!({"terminal_reason": event["terminal_reason"]}), effects);
+                    }
+                    let failed = subtype != "error_during_execution" && (event["is_error"] == true || subtype.starts_with("error"));
+                    if failed {
+                        let logged_out = event["result"].as_str().unwrap_or("").to_lowercase().contains("not logged in");
+                        let limit = (!idle_closed.usage_limit)
+                            .then(|| usage_limit(&event, &self.rate_limit_info, self.clock.epoch_s))
+                            .flatten();
+                        if logged_out || limit.is_some() || idle_closed.usage_limit { stop_reason = None; }
+                        if !self.in_progress {
+                            self.state.problema = Some(if logged_out { "headless_sem_login" } else { "headless_turno_erro" }.into());
+                            let reason = stop_reason.as_ref().map(|reason| format!("{reason} — ")).unwrap_or_default();
+                            self.state.problema_detalhe = Some(format!("{reason}{subtype}: {}", clip(event["result"].as_str().unwrap_or(""), 300)));
+                        }
+                        if let Some(limit) = limit { effects.push(Effect::UsageLimit { limit }); }
+                    }
+                    if matches!(event["terminal_reason"].as_str(), Some("stop_hook_prevented" | "hook_stopped")) {
+                        if !self.in_progress { self.stop_label = Some(self.clock.monotonic_s + STOP_LABEL_S); }
+                    } else if let Some(reason) = &stop_reason {
+                        let error_reply = idle_closed.had_error_reply && event["terminal_reason"] == "api_error";
+                        if !error_reply { self.cli_note(None, format!("⚙️ Turno parado: {reason}"), effects); }
+                    }
+                    if !failed && subtype == "success" && !self.in_progress {
+                        self.state.problema = None;
+                        self.state.problema_detalhe = None;
+                        if std::mem::take(&mut self.problem_persisted) {
+                            effects.push(Effect::PersistClaude { operation_id: None, patch: json!({"problema": null}) });
+                        }
+                    }
+                    if !failed && !self.replaying && !idle_closed.had_turn_error {
+                        let (kind, line_id) = turn_stop(&event, false, None);
+                        if kind == hangar_auto_continue::StopKind::Normal {
+                            effects.push(Effect::TurnStopped { kind, line_id, at: self.clock.epoch_s });
+                        }
+                    }
+                    self.apply_usage(&event, effects);
+                    self.changed(effects, true);
+                    return Ok(());
+                }
+                self.idle_closed = None;
+                self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.turn_start = None; self.label_deadline = None; self.current_tool = None;
                 self.end_turn_notices(effects);
                 // O agente de fundo ainda vivo segue no rótulo; o resto acabou com o turno.
                 let background = &self.background;
@@ -1171,7 +1505,6 @@ impl ClaudeEngine {
                     self.diary("claude_terminal_reason",||json!({"terminal_reason":event["terminal_reason"]}),effects);
                 }
                 // A CLI manda o nome do comando ("cost", "clear"), não um booleano.
-                let local = !event["local_command"].is_null() && event["local_command"] != false;
                 let failed = subtype != "error_during_execution" && (event["is_error"] == true || subtype.starts_with("error"));
                 if failed {
                     let logged_out = event["result"].as_str().unwrap_or("").to_lowercase().contains("not logged in");
@@ -1231,7 +1564,7 @@ impl ClaudeEngine {
                 if let Some(report) = self.crash_reporter {
                     report("headless_processo_caiu", &self.state.session, &event, working);
                 }
-                self.alive = false; self.in_progress = false; self.initializing = false;
+                self.alive = false; self.in_progress = false; self.turn_cli_active = false; self.local_command_active = false; self.idle_closed = None; self.initializing = false;
                 self.turn_start = None; self.label_deadline = None; self.init_warning = None; self.effort_deadline = None;
                 self.pending.clear(); self.question = None; self.steer_now = None; self.gentle.clear(); self.clear_streams(effects);
                 // O trabalho de fundo morre com o processo.
@@ -1269,6 +1602,7 @@ impl ClaudeEngine {
                 if event["isReplay"] == true && let Some(uuid) = event["uuid"].as_str()
                     && let Some(index) = self.echoes.iter().position(|(known,_)|known == uuid) {
                     let (_,operation_id) = self.echoes.remove(index).unwrap();
+                    if let Some(wire) = self.wires.get_mut(&operation_id) { wire.consumed = true; }
                     // A guardada no meio do turno é confirmada pelo recibo do transcript; a "Na conversa" que abriu
                     // o turno (sessão parada) é uma mensagem comum e o eco a confirma.
                     if self.gentle.values().any(|id|*id == operation_id) { effects.push(Effect::RecheckInputs); }
@@ -1408,16 +1742,94 @@ impl ClaudeEngine {
                 }
                 // Sessão com motor: o proxy pode devolver só o modelo base; a rota fixa é a escolha da sessão.
                 if let Some(model) = event["model"].as_str().filter(|_|self.metadata["engine_account"].as_str().is_none_or(str::is_empty)) { self.model = Some(model.into()); }
+                if let Some(ver) = event["claude_code_version"].as_str().and_then(parse_cli_version) {
+                    self.cli_version = Some(ver);
+                }
+                // `capabilities` também chega em `system/init`, o único evento reprocessado no `hydrate()`.
+                if has_reload_plugins_capability(event) {
+                    self.reload_plugins_supported = true;
+                }
                 if event["terminal_slash_commands"].is_array() { self.terminal_commands = event["terminal_slash_commands"].clone(); }
                 self.startup_notices(event,effects);
             }
+            "session_state_changed" => {
+                // `running` prova que a CLI já entrou no turno atual; `idle` só encerra turno aberto
+                // depois dessa prova (nunca por um `idle` residual do turno anterior), preservando
+                // permissões/perguntas pendentes, cortes em voo, `/effort` e comandos locais.
+                let state = event["state"].as_str();
+                if state == Some("running") && self.in_progress {
+                    self.turn_cli_active = true;
+                    self.idle_closed = None;
+                }
+                if state == Some("idle")
+                    && self.in_progress
+                    && self.turn_cli_active
+                    && self.pending.is_empty()
+                    && self.question.is_none()
+                    && self.steer_now.is_none()
+                    && self.slash_input.is_none()
+                    && !self.local_command_active
+                    && self.effort_intent.as_ref().is_none_or(|intent| intent["status"] != "dispatching")
+                {
+                    self.in_progress = false;
+                    self.turn_cli_active = false;
+                    self.turn_start = None;
+                    self.label_deadline = None;
+                    self.current_tool = None;
+                    self.compacting = false;
+                    self.end_turn_notices(effects);
+                    let background = &self.background;
+                    self.tasks.retain(|(key,_)|background.contains(key));
+                    self.label = self.tasks_label();
+                    self.restore_plan = None;
+                    if let Some(id) = self.active_input.take() {
+                        if let Some(wire) = self.wires.get_mut(&id) { wire.final_result = true; }
+                        effects.push(Effect::Reply { operation_id:id,disposition:Disposition::Accepted,payload:json!({"consumed":true}) });
+                    }
+                    // Sem `result`, o erro e o limite do turno saem aqui; senão o próximo `result` os herdaria.
+                    let turn_error = self.turn_error.take();
+                    let mut auth_failed = false;
+                    if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),
+                        turn_error.as_ref().and_then(|line|line["api_error_status"].as_u64())) {
+                        auth_failed = true;
+                        effects.push(Effect::AuthFailed { code });
+                    }
+                    let mut usage_limit_emitted = false;
+                    if let Some(limit) = self.turn_limit.take() {
+                        usage_limit_emitted = true;
+                        effects.push(Effect::UsageLimit { limit });
+                    }
+                    self.idle_closed = Some(IdleClosed {
+                        closed_at: self.clock.monotonic_s,
+                        auth_failed,
+                        usage_limit: usage_limit_emitted,
+                        had_error_reply: turn_error.as_ref().is_some_and(|line| line["error"].is_string()),
+                        had_turn_error: turn_error.is_some(),
+                    });
+                    self.clear_streams(effects);
+                    self.gentle.clear();
+                    if !self.replaying {
+                        let (kind,line_id) = turn_error.as_ref().map_or((hangar_auto_continue::StopKind::Other,None),
+                            |line|(hangar_auto_continue::classify_claude_line(&transcript_shape(line)),line["uuid"].as_str().map(str::to_owned)));
+                        effects.push(Effect::TurnStopped { kind,line_id,at:self.clock.epoch_s });
+                    }
+                    if self.effort_intent.as_ref().is_some_and(|intent|intent["status"] == "prepared") { self.dispatch_effort(effects); }
+                    else { effects.push(Effect::WakeQueue); }
+                } else if event["permissionMode"].is_null() {
+                    return;
+                }
+            }
             "status" => {
-                if event["status"] == "compacting" { self.compacting = true; self.label = Some("Compactando…".into()); }
+                if event["status"] == "compacting" {
+                    if self.in_progress { self.turn_cli_active = true; self.idle_closed = None; }
+                    self.compacting = true; self.label = Some("Compactando…".into());
+                }
                 else if event["status"].is_null() && event.get("permissionMode").is_none() && self.compacting { self.compacting = false; self.label = None; }
                 else if event["status"] == "requesting" && self.in_progress && !self.compacting { self.label = Some("Pensando…".into()); }
             }
             "thinking_tokens" if self.in_progress && !self.compacting => self.label = Some("Pensando…".into()),
             "compact_boundary" => {
+                if self.in_progress { self.turn_cli_active = true; self.idle_closed = None; }
                 self.idle_compact.done = true;
                 if std::mem::take(&mut self.compacting) { self.label = None; }
             }
@@ -1431,6 +1843,13 @@ impl ClaudeEngine {
                     if !ended { self.start_task(task); }
                 }
                 let gone:Vec<String> = self.background.difference(&live).cloned().collect();
+                let ended_ms = (self.clock.epoch_s * 1000.0).round() as i64;
+                for id in &gone {
+                    if let Some(entry) = self.subagents.get_mut(id).filter(|entry|entry["state"] == "running") {
+                        entry["state"] = json!("completed");
+                        entry["end_time"] = json!(ended_ms);
+                    }
+                }
                 self.tasks.retain(|(key,_)|!gone.contains(key));
                 self.background = live;
                 self.label = self.tasks_label();
@@ -1465,9 +1884,29 @@ impl ClaudeEngine {
                 return;
             }
             "hook_started" => {
+                let prompt_submit = event["hook_event"] == "UserPromptSubmit";
+                // Hooks do mesmo envio rodam juntos: um irmão de um envio ainda em curso não prova que a orientação entrou.
+                let sibling = prompt_submit && self.hooks_running.values().any(|hook|hook.prompt_submit);
                 if let Some(id) = event["hook_id"].as_str() {
                     let name = event["hook_name"].as_str().or_else(||event["hook_event"].as_str()).unwrap_or("hook").to_owned();
-                    self.hooks_running.insert(id.to_owned(),RunningHook { name,started:self.clock.monotonic_s,shown:false });
+                    self.hooks_running.insert(id.to_owned(),RunningHook { name,started:self.clock.monotonic_s,shown:false,prompt_submit });
+                }
+                if prompt_submit
+                    && (self.active_input.is_some() || self.steer_now.is_some())
+                {
+                    self.turn_cli_active = true;
+                    self.idle_closed = None;
+                    // O primeiro lote depois do envio é dele, mesmo que a orientação tenha sido escrita antes de o lote começar.
+                    let new_batch = !sibling;
+                    let steer_batch = new_batch && self.prompt_hooks_for == self.active_input;
+                    if new_batch { self.prompt_hooks_for = self.active_input.clone(); }
+                    let op = self.active_input.as_ref()
+                        .filter(|op| self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed))
+                        .or_else(|| self.steer_now.as_ref().filter(|op| steer_batch && self.wires.get(op.as_str()).is_some_and(|w| w.kind == "input" && !w.consumed)))
+                        .cloned();
+                    if let Some(op) = op {
+                        self.mark_input_consumed(&op, effects);
+                    }
                 }
                 return;
             }
@@ -1763,14 +2202,17 @@ impl ClaudeEngine {
             }
         }
         let mut expired = Vec::new();
+        let mut wake_queue = false;
         for waiter in self.waiters.values_mut() {
             if !waiter.timed_out && now >= waiter.deadline {
                 waiter.timed_out = true;
+                if waiter.subtype == "reload_plugins" { wake_queue = true; }
                 effects.push(Effect::Reply { operation_id:waiter.operation_id.clone(),disposition:Disposition::Unknown,
                     payload:json!({"error":"controle sem resposta"}) });
                 expired.push((waiter.operation_id.clone(),waiter.payload.clone()));
             }
         }
+        if wake_queue { self.wake_after_reload_plugins(effects); }
         for (operation_id,payload) in expired {
             if self.restore_failed_for(&operation_id,&payload,"sem resposta da CLI") { self.changed(effects,true); }
         }
@@ -1880,6 +2322,69 @@ fn permission_text(request:&Value) -> String {
         .or_else(||request["input"]["file_path"].as_str()).or_else(||request["input"]["path"].as_str()).unwrap_or("");
     let detail = if detail.chars().count() > 200 { format!("{}…",detail.chars().take(200).collect::<String>()) } else { detail.into() };
     format!("Permitir {}? {detail}",request["tool_name"].as_str().unwrap_or("ferramenta")).trim().into()
+}
+
+fn parse_cli_version(raw:&str) -> Option<(u32,u32,u32)> {
+    let mut parts = raw.trim().trim_start_matches('v').split('.');
+    let parse_num = |seg:&str| {
+        let digits:String = seg.chars().take_while(|c|c.is_ascii_digit()).collect();
+        (!digits.is_empty()).then(||digits.parse::<u32>().ok()).flatten()
+    };
+    Some((parse_num(parts.next()?)?,parse_num(parts.next()?)?,parse_num(parts.next()?)?))
+}
+
+fn is_unsupported_control_error(msg:&str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    let mentions_control = lower.contains("subtype")
+        || lower.contains("apply_flag_settings")
+        || lower.contains("reload_plugins")
+        || lower.contains("control_request")
+        || lower.contains("control request");
+    mentions_control
+        && (lower.contains("unknown")
+            || lower.contains("unsupported")
+            || lower.contains("not supported")
+            || lower.contains("unrecognized"))
+}
+
+fn has_reload_plugins_capability(value:&Value) -> bool {
+    value["capabilities"].as_array().is_some_and(|list| {
+        list.iter().any(|item| matches!(item.as_str(), Some("reload_plugins_refuse_if_busy_v1" | "reload_plugins")))
+    })
+}
+
+fn valid_command_objects(value:Option<&Value>) -> Option<Value> {
+    let items = value?.as_array()?;
+    let valid: Vec<Value> = items.iter()
+        .filter(|item| item.is_object() && item.get("name").is_some_and(Value::is_string))
+        .cloned()
+        .collect();
+    // Array não-vazio sem objetos `{name: string}` (ex.: lista de strings) não pode sobrescrever o catálogo.
+    if !items.is_empty() && valid.is_empty() { return None; }
+    Some(Value::Array(valid))
+}
+
+fn is_busy_control_error(msg:&str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    lower.contains("busy") || lower.contains("in progress") || lower.contains("active turn") || lower.contains("running")
+}
+
+fn reload_plugins_error_count(result:&Value) -> u64 {
+    result["error_count"].as_u64()
+        .or_else(|| result["errorCount"].as_u64())
+        .or_else(|| result["errors"].as_array().map(|list| list.len() as u64))
+        .unwrap_or(0)
+}
+
+fn reload_plugins_summary(result:&Value) -> String {
+    let plugins = result["plugins"].as_array().map_or(0, Vec::len);
+    let commands = result["commands"].as_array().map_or(0, Vec::len);
+    let errors = reload_plugins_error_count(result);
+    if errors > 0 {
+        format!("Plugins recarregados ao vivo ({plugins} plugins, {commands} comandos, {errors} erro(s)).")
+    } else {
+        format!("Plugins recarregados ao vivo ({plugins} plugins, {commands} comandos).")
+    }
 }
 
 fn turn_activity(kind:&str,event:&Value) -> bool {
@@ -2068,5 +2573,476 @@ mod tests {
         line(&mut engine,json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}),13.1);
         let done = line(&mut engine,json!({"type":"result","subtype":"success","terminal_reason":"completed","uuid":"res-2"}),20.0);
         assert_eq!(stops(&done),vec![(StopKind::Normal,Some("res-2".to_owned()),1_800_000_020.0)]);
+    }
+
+    #[test]
+    fn starting_a_new_turn_clears_headless_turno_erro() {
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true,"problema":["headless_turno_erro","falha anterior"]}),1,clock(10.0));
+        assert_eq!(engine.public_state().problema.as_deref(), Some("headless_turno_erro"));
+        let effects = engine.command(RuntimeCommand { operation_id:"op-new".into(), kind:OperationKind::Input, payload:json!({"text":"tenta de novo"}) }, clock(11.0)).unwrap();
+        assert_eq!(engine.public_state().problema, None, "novo turno deve limpar headless_turno_erro imediatamente");
+        assert_eq!(engine.public_state().problema_detalhe, None);
+        assert!(effects.iter().any(|e| matches!(e, Effect::PersistClaude { patch, .. } if patch["problema"].is_null())),
+            "deve limpar problema persistido no sidecar: {effects:?}");
+    }
+
+    #[test]
+    fn command_lifecycle_and_hook_started_emit_input_consumed_once() {
+        // Via command_lifecycle (queued e depois started não duplica).
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}),1,clock(10.0));
+        let sent = engine.command(RuntimeCommand { operation_id:"op-life".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(11.0)).unwrap();
+        let uuid = sent.iter().find_map(|e| match e { Effect::Write { frame, .. } => frame["uuid"].as_str().map(str::to_owned), _ => None }).unwrap();
+        let queued = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"queued"}), 11.1);
+        assert!(queued.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-life")),
+            "command_lifecycle queued deve emitir InputConsumed: {queued:?}");
+        let started = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}), 11.2);
+        assert!(!started.iter().any(|e| matches!(e, Effect::InputConsumed { .. })),
+            "command_lifecycle started não deve duplicar InputConsumed: {started:?}");
+
+        // Via system/hook_started UserPromptSubmit quando command_lifecycle não chegou.
+        let mut engine2 = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}),1,clock(10.0));
+        engine2.command(RuntimeCommand { operation_id:"op-hook".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(11.0)).unwrap();
+        let hook = line(&mut engine2, json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.1);
+        assert!(hook.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-hook")),
+            "hook_started UserPromptSubmit deve emitir InputConsumed para active_input: {hook:?}");
+        let hook_again = line(&mut engine2, json!({"type":"system","subtype":"hook_started","hook_id":"h2","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.2);
+        assert!(!hook_again.iter().any(|e| matches!(e, Effect::InputConsumed { .. })),
+            "segundo UserPromptSubmit não deve duplicar InputConsumed: {hook_again:?}");
+
+        // Mensagem "Na conversa" durante turno em curso (self.gentle): `queued` NÃO pode marcar
+        // consumida (senão some "Em espera · Enviar agora"); só `started` emite InputConsumed.
+        let mut engine3 = turn();
+        let gentle_sent = engine3.command(RuntimeCommand { operation_id:"op-gentle".into(), kind:OperationKind::Steer, payload:json!({"text":"depois","entry_id":"e-1"}) }, clock(12.0)).unwrap();
+        let gentle_uuid = gentle_sent.iter().find_map(|e| match e { Effect::Write { frame, .. } => frame["uuid"].as_str().map(str::to_owned), _ => None }).unwrap();
+        let gentle_queued = line(&mut engine3, json!({"type":"command_lifecycle","command_uuid":gentle_uuid,"state":"queued"}), 12.1);
+        assert!(!gentle_queued.iter().any(|e| matches!(e, Effect::InputConsumed { .. })),
+            "queued de mensagem Na conversa não pode emitir InputConsumed: {gentle_queued:?}");
+        let gentle_started = line(&mut engine3, json!({"type":"command_lifecycle","command_uuid":gentle_uuid,"state":"started"}), 12.5);
+        assert!(gentle_started.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-gentle")),
+            "started de mensagem Na conversa deve emitir InputConsumed: {gentle_started:?}");
+    }
+
+    #[test]
+    fn hook_started_user_prompt_submit_marks_steer_now_consumed() {
+        let mut engine = turn();
+        // Consome o turno ativo primeiro via UserPromptSubmit.
+        let hook1 = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.1);
+        assert!(hook1.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-1")));
+        // Envia steer imediato (`priority: "now"`) durante o turno em andamento.
+        engine.command(RuntimeCommand { operation_id:"op-steer".into(), kind:OperationKind::Steer, payload:json!({"text":"muda o plano","now":true}) }, clock(12.0)).unwrap();
+        // Irmão do envio anterior, com o hook dele ainda rodando: a orientação continua na fila da CLI.
+        let sibling = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h1b","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 12.05);
+        assert!(!sibling.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "irmão do envio anterior não consome o steer: {sibling:?}");
+        for id in ["h1","h1b"] {
+            line(&mut engine, json!({"type":"system","subtype":"hook_response","hook_id":id,"hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit","outcome":"success"}), 12.08);
+        }
+        let hook2 = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h2","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 12.1);
+        assert!(
+            hook2.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-steer")),
+            "UserPromptSubmit com steer_now ativo deve emitir InputConsumed para o steer: {hook2:?}"
+        );
+        // Repetir UserPromptSubmit não duplica o efeito.
+        let hook3 = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h3","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 12.2);
+        assert!(!hook3.iter().any(|e| matches!(e, Effect::InputConsumed { .. })));
+    }
+
+    #[test]
+    fn steer_written_before_the_previous_send_hooks_start_waits_for_its_own_batch() {
+        let mut engine = turn();
+        let uuid = echo_uuid("op-1");
+        let queued = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"queued"}), 11.1);
+        assert!(queued.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-1")));
+        engine.command(RuntimeCommand { operation_id:"op-steer".into(), kind:OperationKind::Steer, payload:json!({"text":"muda o plano","now":true}) }, clock(11.2)).unwrap();
+        // Primeiro hook do envio anterior, sem nenhum outro rodando: ainda não é a orientação.
+        let first = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h1","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.3);
+        assert!(!first.iter().any(|e| matches!(e, Effect::InputConsumed { .. })), "lote do envio anterior não consome o steer: {first:?}");
+        line(&mut engine, json!({"type":"system","subtype":"hook_response","hook_id":"h1","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit","outcome":"success"}), 11.4);
+        let own = line(&mut engine, json!({"type":"system","subtype":"hook_started","hook_id":"h2","hook_name":"UserPromptSubmit","hook_event":"UserPromptSubmit"}), 11.5);
+        assert!(own.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-steer")), "lote seguinte é o da orientação: {own:?}");
+    }
+
+    #[test]
+    fn transport_lost_marks_uncertain_wire_and_releases_active_turn() {
+        let mut engine = turn();
+        assert!(engine.in_progress);
+        assert_eq!(engine.active_input(), Some("op-1"));
+        let handed = BTreeSet::from(["op-1".to_owned()]);
+        let effects = engine.transport_lost(&handed);
+        let reply = effects.iter().find_map(|e| match e {
+            Effect::Reply { operation_id, disposition, payload } if operation_id == "op-1" => Some((*disposition, payload.clone())),
+            _ => None,
+        }).expect("deve responder op-1 como Unknown");
+        assert_eq!(reply.0, Disposition::Unknown);
+        assert_eq!(reply.1["transport_lost"], true, "queda do cano deve marcar transport_lost=true: {}", reply.1);
+        assert!(!engine.in_progress, "queda do cano com escrita incerta não pode deixar in_progress preso");
+        assert_eq!(engine.active_input(), None);
+    }
+
+    #[test]
+    fn write_outcome_unknown_releases_active_input_and_in_progress() {
+        let mut engine = turn();
+        let effects = engine.apply(EngineInput::WriteAck { operation_id: "op-1".into(), outcome: WriteOutcome::Unknown }, clock(12.0)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Unknown, .. } if operation_id == "op-1")));
+        assert!(!engine.in_progress, "WriteOutcome::Unknown não pode deixar in_progress travado");
+        assert_eq!(engine.active_input(), None, "WriteOutcome::Unknown não pode deixar active_input travado");
+        // Se a CLI realmente iniciou o turno apesar do ACK desconhecido, a primeira atividade reativa o turno.
+        line(&mut engine, json!({"type":"stream_event","event":{"type":"message_start"}}), 12.5);
+        assert!(engine.in_progress);
+    }
+
+    #[test]
+    fn proven_turn_survives_late_write_outcome_unknown_until_result() {
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
+        let sent = engine.command(RuntimeCommand { operation_id: "op-1".into(), kind: OperationKind::Input, payload: json!({"text":"oi"}) }, clock(11.0)).unwrap();
+        let uuid = sent.iter().find_map(|e| match e { Effect::Write { frame, .. } => frame["uuid"].as_str().map(str::to_owned), _ => None }).unwrap();
+
+        // Stream comprova início do turno antes de um ACK Unknown tardio (timeout de ACK sem queda de transporte).
+        let started = line(&mut engine, json!({"type":"command_lifecycle","command_uuid":uuid,"state":"started"}), 11.1);
+        assert!(started.iter().any(|e| matches!(e, Effect::InputConsumed { operation_id } if operation_id == "op-1")));
+
+        let ack = engine.apply(EngineInput::WriteAck { operation_id: "op-1".into(), outcome: WriteOutcome::Unknown }, clock(12.0)).unwrap();
+        assert!(ack.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Unknown, .. } if operation_id == "op-1")));
+        assert!(engine.in_progress, "turno já comprovado pelo stream não pode perder in_progress em Unknown tardio");
+        assert_eq!(engine.active_input(), Some("op-1"), "active_input precisa permanecer associado até o result");
+        assert_eq!(engine.view()["deliverable"], false, "não pode admitir nova Input em paralelo ao turno em curso");
+
+        let done = line(&mut engine, json!({"type":"result","subtype":"success","terminal_reason":"completed"}), 13.0);
+        assert!(!engine.in_progress);
+        assert_eq!(engine.active_input(), None);
+        assert!(done.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Accepted, payload } if operation_id == "op-1" && payload["consumed"] == true)),
+            "result deve fechar op-1 como Accepted/consumed: {done:?}");
+    }
+
+    #[test]
+    fn steer_rejects_when_not_ready_or_interaction_open() {
+        // Sem initialized: recusa.
+        let mut uninit = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":false}), 1, clock(10.0));
+        let effects = uninit.command(RuntimeCommand { operation_id: "st-1".into(), kind: OperationKind::Steer, payload: json!({"text":"vira"}) }, clock(11.0)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-1")),
+            "Steer antes de initialize deve ser recusado: {effects:?}");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Sem transport_up: recusa.
+        let mut offline = turn();
+        offline.transport_lost(&BTreeSet::new());
+        let effects = offline.command(RuntimeCommand { operation_id: "st-2".into(), kind: OperationKind::Steer, payload: json!({"text":"vira"}) }, clock(12.0)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-2")),
+            "Steer sem transport_up deve ser recusado: {effects:?}");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Com aprovação pendente: recusa.
+        let mut with_pending = turn();
+        line(&mut with_pending, json!({"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"}}}), 12.0);
+        let effects = with_pending.command(RuntimeCommand { operation_id: "st-3".into(), kind: OperationKind::Steer, payload: json!({"text":"vira"}) }, clock(12.5)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-3")),
+            "Steer com aprovação aberta deve ser recusado: {effects:?}");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Com pergunta aberta: recusa.
+        let mut with_question = turn();
+        line(&mut with_question, json!({"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion",
+            "input":{"questions":[{"header":"h","question":"Qual?","multiSelect":false,"options":[{"label":"A","description":""}]}]}}}), 12.0);
+        let effects = with_question.command(RuntimeCommand { operation_id: "st-4".into(), kind: OperationKind::Steer, payload: json!({"text":"vira"}) }, clock(12.5)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "st-4")),
+            "Steer com pergunta aberta deve ser recusado: {effects:?}");
+        assert!(!effects.iter().any(|e| matches!(e, Effect::Write { .. })));
+    }
+
+    #[test]
+    fn not_written_gentle_steer_is_removed_from_gentle_and_rejects_steer_written() {
+        let mut engine = turn();
+        let effects = engine.command(RuntimeCommand {
+            operation_id: "g-1".into(),
+            kind: OperationKind::Steer,
+            payload: json!({"text": "na conversa", "entry_id": "g-1", "conversation": true}),
+        }, clock(11.5)).unwrap();
+        assert!(effects.iter().any(|e| matches!(e, Effect::Write { operation_id: Some(id), .. } if id == "g-1")));
+
+        // Cano recusa com `NotWritten`: remove `g-1` de `gentle`.
+        let ack = engine.apply(EngineInput::WriteAck { operation_id: "g-1".into(), outcome: WriteOutcome::NotWritten }, clock(12.0)).unwrap();
+        assert!(ack.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "g-1")));
+
+        // "Enviar agora" (`SteerWritten`) não pode disparar `interrupt` fantasma.
+        let now = engine.command(RuntimeCommand {
+            operation_id: "cut-1".into(),
+            kind: OperationKind::SteerWritten,
+            payload: json!({"entry_id": "g-1"}),
+        }, clock(12.5)).unwrap();
+        assert!(now.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, payload }
+            if operation_id == "cut-1" && payload["code"] == "steer_not_pending")),
+            "SteerWritten para entrada não escrita deve recusar com steer_not_pending: {now:?}");
+        assert!(!now.iter().any(|e| matches!(e, Effect::Write { .. })), "não pode emitir interrupt fantasma");
+
+        // Evento `user` seguinte não pode rearmar `CONFIRM_POLL` via `RecheckInputs` por causa da entrada não escrita.
+        let user_effects = line(&mut engine, json!({"type": "user", "message": {"role": "user", "content": "eco outro"}}), 13.0);
+        assert!(!user_effects.iter().any(|e| matches!(e, Effect::RecheckInputs)),
+            "gentle vazio não deve disparar RecheckInputs à toa: {user_effects:?}");
+    }
+
+    #[test]
+    fn reload_plugins_live_uses_control_request_and_falls_back_when_unsupported_or_busy() {
+        // Sem capability no initialize: recusa com código de fallback sem escrever frame.
+        let mut legacy = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":false}), 1, clock(10.0));
+        let init_effects = legacy.start_initialize("init-1".into()).unwrap();
+        let init_req = init_effects.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        line(&mut legacy, json!({"type":"control_response","response":{"subtype":"success","request_id":init_req,"response":{"commands":[],"capabilities":[]}}}), 10.5);
+        assert_eq!(legacy.view()["reload_plugins_supported"], false);
+        let unsupported = legacy.command(RuntimeCommand { operation_id:"rp-0".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(11.0)).unwrap();
+        assert!(unsupported.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, payload }
+            if operation_id == "rp-0" && payload["code"] == "reload_plugins_unsupported")));
+        assert!(!unsupported.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Com `reload_plugins_refuse_if_busy_v1`: ociosa envia control_request e atualiza comandos no sucesso.
+        let mut modern = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":false}), 1, clock(10.0));
+        let init_effects = modern.start_initialize("init-2".into()).unwrap();
+        let init_req = init_effects.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":init_req,
+            "response":{"commands":[{"name":"old"}],"capabilities":["reload_plugins_refuse_if_busy_v1"]}}}), 10.5);
+        assert_eq!(modern.view()["reload_plugins_supported"], true);
+
+        let sent = modern.command(RuntimeCommand { operation_id:"rp-1".into(), kind:OperationKind::ReloadPlugins, payload:json!({"from_slash":true}) }, clock(11.0)).unwrap();
+        let (rp_req, rp_frame) = sent.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some((frame["request_id"].clone(), frame.clone())),
+            _ => None,
+        }).expect("deve emitir control_request reload_plugins");
+        assert_eq!(rp_frame["request"]["refuse_if_busy"], true, "reload_plugins deve enviar refuse_if_busy=true");
+        assert!(!modern.deliverable(), "reload_plugins em voo trava deliverable()");
+        let done = line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":rp_req,
+            "response":{"commands":[{"name":"new"}],"plugins":[{"name":"hangar"}],"error_count":0}}}), 11.1);
+        assert!(modern.deliverable(), "após resposta de reload_plugins deliverable() volta");
+        assert!(done.iter().any(|e| matches!(e, Effect::WakeQueue)), "deve acordar a fila após reload_plugins");
+        assert!(done.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Accepted, payload }
+            if operation_id == "rp-1" && payload["error_count"] == 0)));
+        assert!(done.iter().any(|e| matches!(e, Effect::Policy { kind, payload, .. }
+            if kind == "local_output" && payload["source"] == "/reload-plugins")));
+        assert!(done.iter().any(|e| matches!(e, Effect::Policy { kind, .. } if kind == "reload_stamp")));
+        assert_eq!(modern.view()["commands"], json!([{"name":"new"}]));
+
+        // Array de strings em `commands` não pode apagar o catálogo atual de objetos `{name}`.
+        let sent_bad_cmds = modern.command(RuntimeCommand { operation_id:"rp-str".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(11.5)).unwrap();
+        let req_bad_cmds = sent_bad_cmds.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":req_bad_cmds,
+            "response":{"commands":["apenas-string"],"plugins":[],"error_count":0}}}), 11.6);
+        assert_eq!(modern.view()["commands"], json!([{"name":"new"}]), "array de strings não pode apagar catálogo válido");
+
+        // `error_code: reload_plugins_busy` devolve Deferred com reload_plugins_busy e acorda a fila.
+        let sent_busy = modern.command(RuntimeCommand { operation_id:"rp-code-busy".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(11.7)).unwrap();
+        let req_busy = sent_busy.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        let err_busy = line(&mut modern, json!({"type":"control_response","response":{"subtype":"error","request_id":req_busy,
+            "error_code":"reload_plugins_busy","error":"cannot reload now"}}), 11.8);
+        assert!(err_busy.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Deferred, payload }
+            if operation_id == "rp-code-busy" && payload["code"] == "reload_plugins_busy")));
+        assert!(err_busy.iter().any(|e| matches!(e, Effect::WakeQueue)));
+        assert!(modern.deliverable());
+
+        // `SetEffort` em fallback (`prepared`) enquanto `reload_plugins` está em voo é despachado ao liberar.
+        let sent_eff = modern.command(RuntimeCommand { operation_id:"rp-eff".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(11.82)).unwrap();
+        let req_eff = sent_eff.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        let eff_deferred = modern.command(RuntimeCommand { operation_id:"eff-1".into(), kind:OperationKind::SetEffort, payload:json!({"effort":"high"}) }, clock(11.83)).unwrap();
+        assert!(eff_deferred.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Deferred, .. } if operation_id == "eff-1")));
+        let done_eff = line(&mut modern, json!({"type":"control_response","response":{"subtype":"success","request_id":req_eff,
+            "response":{"commands":[],"plugins":[],"error_count":0}}}), 11.84);
+        assert!(done_eff.iter().any(|e| matches!(e, Effect::Write { frame, .. } if frame["message"]["content"][0]["text"] == "/effort high")),
+            "esforço preparado deve ser despachado ao encerrar reload_plugins: {done_eff:?}");
+        // Conclui o comando local `/effort` para manter `modern` ocioso nos cenários seguintes.
+        line(&mut modern, json!({"type":"result","subtype":"success","local_command":"effort","result":"Effort set to high"}), 11.85);
+
+        // `hydrate()` com `system/init.capabilities` restaura `reload_plugins_supported` após restart/reattach.
+        let mut hydrated = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
+        let snap = CanoSnapshot {
+            kind: "cano_snapshot".into(),
+            versao: 2,
+            pid: 42,
+            init: Some(json!({"type":"system","subtype":"init","session_id":"sid","capabilities":["reload_plugins_refuse_if_busy_v1"]}).to_string()),
+            aberto: true,
+            pendentes: vec![],
+            ultimo_result: None,
+            rate_limit: None,
+            stderr_tail: vec![],
+            saiu: None,
+            inflight: Value::Null,
+        };
+        hydrated.hydrate(snap).unwrap();
+        assert_eq!(hydrated.view()["reload_plugins_supported"], true, "hydrate via system/init deve restaurar capability");
+
+        // Ocupada (turno em andamento): devolve Deferred com reload_plugins_busy sem escrever.
+        modern.command(RuntimeCommand { operation_id:"in-1".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(12.0)).unwrap();
+        let busy = modern.command(RuntimeCommand { operation_id:"rp-busy".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(12.1)).unwrap();
+        assert!(busy.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Deferred, payload }
+            if operation_id == "rp-busy" && payload["code"] == "reload_plugins_busy")));
+        assert!(!busy.iter().any(|e| matches!(e, Effect::Write { .. })));
+
+        // Volta a ficar ociosa, mas CLI devolve erro "unknown control_request subtype": desativa suporte nesta vida.
+        line(&mut modern, json!({"type":"result","subtype":"success","terminal_reason":"completed"}), 13.0);
+        let sent2 = modern.command(RuntimeCommand { operation_id:"rp-2".into(), kind:OperationKind::ReloadPlugins, payload:json!({}) }, clock(13.5)).unwrap();
+        let rp_req2 = sent2.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["request"]["subtype"] == "reload_plugins" => Some(frame["request_id"].clone()),
+            _ => None,
+        }).unwrap();
+        let rejected = line(&mut modern, json!({"type":"control_response","response":{"subtype":"error","request_id":rp_req2,
+            "error":"Unknown control_request subtype: reload_plugins"}}), 13.6);
+        assert!(rejected.iter().any(|e| matches!(e, Effect::Reply { operation_id, disposition: Disposition::Rejected, payload }
+            if operation_id == "rp-2" && payload["code"] == "reload_plugins_unsupported")));
+        assert_eq!(modern.view()["reload_plugins_supported"], false);
+    }
+
+    #[test]
+    fn exit_plan_mode_deny_forwards_user_feedback_text_and_keeps_default_when_empty() {
+        let mut engine = ClaudeEngine::new(json!({"name":"session","session_id":"sid","initialized":true}), 1, clock(10.0));
+        engine.set_interactions("key".into(), Arc::new(InteractionStore::default())).unwrap();
+        let ask_plan = |req_id: &str| json!({
+            "type": "control_request",
+            "request_id": req_id,
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "ExitPlanMode",
+                "tool_use_id": format!("toolu_{req_id}"),
+                "input": {"plan": "# Plano"},
+                "permission_suggestions": [{"type": "setMode", "mode": "acceptEdits"}]
+            }
+        });
+
+        // Recusa com texto (opção 3, mesmo com permission_suggestions presentes): nega levando o feedback.
+        line(&mut engine, ask_plan("p1"), 11.0);
+        let id1 = engine.public_state().interaction_id.expect("interaction_id");
+        let effects1 = engine.command(RuntimeCommand {
+            operation_id: "sel-1".into(),
+            kind: OperationKind::Select,
+            payload: json!({"option": 3, "interaction_id": id1, "text": "  troque o passo 2  "}),
+        }, clock(11.5)).unwrap();
+        let resp1 = effects1.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
+            _ => None,
+        }).expect("control_response");
+        assert_eq!(resp1["behavior"], "deny");
+        assert!(resp1["message"].as_str().unwrap().contains("troque o passo 2"), "feedback perdido: {resp1}");
+        engine.apply(EngineInput::WriteAck { operation_id: "sel-1".into(), outcome: WriteOutcome::Written }, clock(11.6)).unwrap();
+
+        // Recusa sem texto (ou texto só espaços) na opção 2: mantém mensagem padrão.
+        line(&mut engine, ask_plan("p2"), 12.0);
+        let id2 = engine.public_state().interaction_id.expect("interaction_id");
+        let effects2 = engine.command(RuntimeCommand {
+            operation_id: "sel-2".into(),
+            kind: OperationKind::Select,
+            payload: json!({"option": 2, "interaction_id": id2, "text": "   "}),
+        }, clock(12.5)).unwrap();
+        let resp2 = effects2.iter().find_map(|e| match e {
+            Effect::Write { frame, .. } if frame["type"] == "control_response" => Some(frame["response"]["response"].clone()),
+            _ => None,
+        }).expect("control_response");
+        assert_eq!(resp2["behavior"], "deny");
+        assert_eq!(resp2["message"], "O usuário não aprovou o plano. Continue no modo plano e aguarde as instruções dele.");
+    }
+
+    #[test]
+    fn late_result_after_session_state_idle_does_not_duplicate_stop_or_close_next_turn() {
+        // Cenário A: `session_state_changed: idle` fecha o turno 1 antes de chegar `result`, sem turno 2 aberto.
+        let mut engine = turn();
+        line(&mut engine, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 11.1);
+        line(&mut engine, json!({"type":"assistant","error":"server_error","is_api_error_message":true,"api_error":"connection_failed","uuid":"err-1",
+            "message":{"role":"assistant","content":[{"type":"text","text":"API Error: Connection error."}]}}), 11.2);
+        let closed = line(&mut engine, json!({"type":"system","subtype":"session_state_changed","state":"idle"}), 11.5);
+        assert!(!engine.in_progress);
+        assert_eq!(stops(&closed).len(), 1);
+        assert!(closed.iter().any(|e| matches!(e, Effect::WakeQueue)));
+
+        let late = line(&mut engine, json!({"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error",
+            "api_error_status":401,"total_cost_usd":0.42,"result":"API Error: 401 unauthorized","uuid":"res-1"}), 11.6);
+        assert!(stops(&late).is_empty(), "result tardio não pode duplicar TurnStopped: {late:?}");
+        assert!(!late.iter().any(|e| matches!(e, Effect::WakeQueue)), "result tardio não pode duplicar WakeQueue: {late:?}");
+        assert!(!late.iter().any(|e| matches!(e, Effect::Policy { kind, .. } if kind == "local_output")),
+            "result tardio sem turn_error não pode emitir nota falsa de erro da API: {late:?}");
+        assert!(late.iter().any(|e| matches!(e, Effect::AuthFailed { .. })),
+            "result tardio com api_error_status 401 deve emitir AuthFailed: {late:?}");
+        assert_eq!(engine.public_state().problema.as_deref(), Some("headless_turno_erro"), "result tardio com is_error deve registrar problema");
+        assert!(engine.public_state().problema_detalhe.as_deref().is_some_and(|d| d.contains("401 unauthorized")));
+        assert_eq!(engine.view()["cost"], json!(0.42), "result tardio ainda atualiza custo/usage");
+
+        // Cenário B: `idle` fecha turno 1, fila abre turno 2, e o `result` tardio do turno 1 chega ANTES do turno 2 rodar na CLI.
+        let mut engine2 = turn();
+        line(&mut engine2, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 11.1);
+        line(&mut engine2, json!({"type":"system","subtype":"session_state_changed","state":"idle"}), 11.5);
+        assert!(!engine2.in_progress);
+        engine2.command(RuntimeCommand { operation_id:"op-2".into(), kind:OperationKind::Input, payload:json!({"text":"turno 2"}) }, clock(11.6)).unwrap();
+        assert!(engine2.in_progress && engine2.active_input() == Some("op-2"));
+
+        let late_from_t1 = line(&mut engine2, json!({"type":"result","subtype":"success","is_error":true,
+            "api_error_status":401,"terminal_reason":"api_error","result":"API Error: 401 from turn 1","uuid":"res-t1"}), 11.7);
+        assert!(engine2.in_progress, "result tardio do turno 1 não pode fechar o turno 2 recém-aberto");
+        assert_eq!(engine2.active_input(), Some("op-2"));
+        assert_eq!(engine2.public_state().problema, None, "result tardio com erro não pode sobrescrever o problema do turno 2");
+        assert_eq!(engine2.public_state().problema_detalhe, None);
+        assert!(late_from_t1.iter().any(|e| matches!(e, Effect::AuthFailed { .. })),
+            "result tardio com 401 ainda deve emitir AuthFailed mesmo com turno 2 aberto");
+        assert!(stops(&late_from_t1).is_empty());
+
+        // Turno 2 entra na CLI (`running`) e fecha normalmente no seu próprio `result`.
+        line(&mut engine2, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 12.0);
+        let done_t2 = line(&mut engine2, json!({"type":"result","subtype":"success","terminal_reason":"completed","uuid":"res-t2"}), 13.0);
+        assert!(!engine2.in_progress);
+        assert_eq!(engine2.active_input(), None);
+        assert_eq!(stops(&done_t2), vec![(StopKind::Normal, Some("res-t2".into()), 1_800_000_013.0)]);
+
+        // Cenário C: `idle` fecha turno 1 sem nunca receber `result` e logo depois roda um comando local (`/compact`):
+        // o `result` do comando local não pode ser engolido por `idle_closed` nem travar `in_progress`.
+        let mut engine3 = turn();
+        line(&mut engine3, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 11.1);
+        line(&mut engine3, json!({"type":"system","subtype":"session_state_changed","state":"idle"}), 11.5);
+        assert!(!engine3.in_progress);
+        engine3.command(RuntimeCommand { operation_id:"cmp-1".into(), kind:OperationKind::Compact, payload:json!({}) }, clock(11.6)).unwrap();
+        assert!(engine3.in_progress);
+        let done_cmp = line(&mut engine3, json!({"type":"result","subtype":"success","local_command":"compact","uuid":"res-cmp"}), 11.8);
+        assert!(!engine3.in_progress, "comando local após idle sem result deve encerrar normalmente");
+        assert!(done_cmp.iter().any(|e| matches!(e, Effect::ConfirmLocalCommands)));
+        assert!(engine3.deliverable());
+
+        // Cenário D: após a janela de `result` tardio expirar (> 10 s), falha imediata de um turno novo
+        // sem `running` prévio fecha normalmente o turno novo.
+        let mut engine4 = turn();
+        line(&mut engine4, json!({"type":"system","subtype":"session_state_changed","state":"running"}), 11.1);
+        line(&mut engine4, json!({"type":"system","subtype":"session_state_changed","state":"idle"}), 11.5);
+        engine4.command(RuntimeCommand { operation_id:"op-late".into(), kind:OperationKind::Input, payload:json!({"text":"oi"}) }, clock(30.0)).unwrap();
+        assert!(engine4.in_progress);
+        let failed_new = line(&mut engine4, json!({"type":"result","subtype":"error_during_execution","is_error":true,"result":"not logged in","uuid":"res-fail"}), 30.2);
+        assert!(!engine4.in_progress, "result após janela expirada deve fechar o turno novo");
+        assert!(failed_new.iter().any(|e| matches!(e, Effect::WakeQueue)));
+    }
+
+    #[test]
+    fn background_tasks_changed_marks_missing_local_agent_as_completed() {
+        let mut engine = turn();
+        engine.apply(EngineInput::Line(json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": [{"task_id": "ag-1", "task_type": "local_agent", "run_id": "r1", "description": "Explorar"}]
+        })), clock(10.0)).unwrap();
+        let running = &engine.view()["subagents"]["ag-1"];
+        assert_eq!(running["state"], "running");
+        assert!(running.get("start_time").is_none(), "primeira observação não fabrica início sintético");
+
+        // Subagente sumiu do conjunto vivo sem task_notification: marca completed em vez de ficar running para sempre.
+        engine.apply(EngineInput::Line(json!({
+            "type": "system",
+            "subtype": "background_tasks_changed",
+            "tasks": []
+        })), clock(25.0)).unwrap();
+        let done = &engine.view()["subagents"]["ag-1"];
+        assert_eq!(done["state"], "completed");
+        assert!(done["end_time"].is_i64());
     }
 }

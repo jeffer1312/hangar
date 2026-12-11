@@ -24,6 +24,67 @@ pub struct DossierHeader {
     pub source_path: String,
 }
 
+/// Verifica se o transcript do Claude possui alguma mensagem de conversa transferível, sem confundir
+/// arquivo corrompido ou truncado com sessão nova vazia.
+///
+/// # Errors
+/// Recusa linha incompleta, JSON inválido ou esquema fora do formato esperado.
+pub fn claude_has_context(raw: &[u8]) -> Result<bool, TransferError> {
+    if raw.is_empty() {
+        return Ok(false);
+    }
+    if !raw.ends_with(b"\n") {
+        return Err(TransferError::new("session_transfer_source_partial_line"));
+    }
+    let records: Vec<Value> = raw
+        .split(|b| *b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(serde_json::from_slice)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| TransferError::new("session_transfer_invalid_source_json"))?;
+    let schema = || TransferError::new("session_transfer_invalid_source_schema");
+    let mut has_conversation = false;
+    for row in &records {
+        if !row.is_object() {
+            return Err(schema());
+        }
+        let kind = row["type"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(schema)?;
+        for flag in ["isSidechain", "isCompactSummary", "isMeta"] {
+            if row.get(flag).is_some_and(|v| !v.is_boolean()) {
+                return Err(schema());
+            }
+        }
+        if !row["uuid"].is_null() && row["uuid"].as_str().is_none_or(str::is_empty) {
+            return Err(schema());
+        }
+        if row["isSidechain"] == true || row["isCompactSummary"] == true {
+            continue;
+        }
+        if kind == "last-prompt"
+            || (matches!(kind, "user" | "assistant") && has_portable_content(&row["message"]["content"]))
+        {
+            has_conversation = true;
+        }
+    }
+    Ok(has_conversation)
+}
+
+fn has_portable_content(blocks: &Value) -> bool {
+    if has_image_block(blocks) {
+        return true;
+    }
+    if let Some(text) = blocks.as_str() {
+        return !text.trim().is_empty();
+    }
+    blocks.as_array().into_iter().flatten().any(|block| {
+        block["type"].as_str() == Some("text")
+            && block["text"].as_str().is_some_and(|t| !t.trim().is_empty())
+    })
+}
+
 /// Contexto sem pensamentos, anexos ou estado executável de ferramentas.
 ///
 /// # Errors
@@ -800,5 +861,52 @@ mod tests {
         assert!(!encoded.contains("Dossiê antigo"));
         assert!(encoded.contains("exemplo</hangar-handoff-context> no código"));
         assert!(encoded.contains("resposta citada"));
+    }
+
+    #[test]
+    fn claude_has_context_distinguishes_empty_new_sessions_from_corrupt_files() {
+        assert!(!claude_has_context(b"").unwrap());
+        let metadata_only = concat!(
+            r#"{"type":"file-history-snapshot","messageId":"m1","snapshot":{}}"#,
+            "\n",
+            r#"{"type":"system","uuid":"u1","parentUuid":null,"subtype":"init"}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u2","parentUuid":null,"isSidechain":true,"message":{"role":"user","content":"sub"}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u3","parentUuid":null,"isCompactSummary":true,"message":{"role":"user","content":"resumo"}}"#,
+            "\n",
+            r#"{"type":"user","uuid":"u4","parentUuid":null,"message":{"role":"user","content":"   "}}"#,
+            "\n",
+        );
+        assert!(!claude_has_context(metadata_only.as_bytes()).unwrap());
+
+        let with_user = concat!(
+            r#"{"type":"user","uuid":"u1","parentUuid":null,"message":{"role":"user","content":"oi"}}"#,
+            "\n",
+        );
+        assert!(claude_has_context(with_user.as_bytes()).unwrap());
+
+        let with_last_prompt = concat!(
+            r#"{"type":"last-prompt","leafUuid":"u1"}"#,
+            "\n",
+        );
+        assert!(claude_has_context(with_last_prompt.as_bytes()).unwrap());
+
+        assert_eq!(
+            claude_has_context(br#"{"type":"system"}"#).unwrap_err().code,
+            "session_transfer_source_partial_line"
+        );
+        assert_eq!(
+            claude_has_context(b"{invalido\n").unwrap_err().code,
+            "session_transfer_invalid_source_json"
+        );
+        assert_eq!(
+            claude_has_context(b"{\"uuid\":\"u1\"}\n").unwrap_err().code,
+            "session_transfer_invalid_source_schema"
+        );
+        assert_eq!(
+            claude_has_context(b"{\"type\":\"system\",\"isSidechain\":\"sim\"}\n").unwrap_err().code,
+            "session_transfer_invalid_source_schema"
+        );
     }
 }

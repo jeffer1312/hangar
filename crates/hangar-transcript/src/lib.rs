@@ -8,10 +8,11 @@ mod codex;
 mod agents;
 mod antigravity;
 pub use agents::{parse_pi_object, parse_kimi_object, PiStream};
-pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
+pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, is_force_cancellation as agy_is_force_cancellation, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
 pub mod history;
 pub mod current_tool;
 pub mod effort;
+pub mod turn_facts;
 mod peer;
 pub mod interactions;
 pub use hangar_core::pycompat::py;
@@ -167,7 +168,7 @@ impl LineParser {
         if let Some(Value::Object(obj)) = pyjson::loads_lossless(py::strip(&text)) {
             // O fold também precisa do começo do turno que já passou: senão a 2ª falha viraria a "primeira".
             if !self.rewrite.keep(&obj) { return; }
-            if let Some(fold) = self.notices.as_mut() { fold.feed(&obj, &mut Vec::new()); }
+            if let Some(fold) = self.notices.as_mut() { fold.feed_seed(&obj); }
             // O script despachado antes de o leitor começar: o resultado dele ainda vai chegar.
             if text.contains("(dispatched #") {
                 self.repl.apply(&mut claude::parse_obj(&obj, self.peer_resolver), None, offset);
@@ -176,15 +177,19 @@ impl LineParser {
     }
 
     fn at_line(&mut self, offset: u64) {
-        if offset == 0 { self.pi = PiStream::default(); self.agy = AgyStream::for_transcript(self.path.as_deref()); }
+        if offset == 0 {
+            self.pi = PiStream::default();
+            self.agy = AgyStream::for_transcript(self.path.as_deref());
+            self.agy.file_start();
+        } else if self.provider == Provider::Antigravity && let Some(path) = &self.path {
+            self.agy.defer_seed_bg(path, offset);
+        }
         let Some(fold) = self.notices.as_mut() else { return };
         if offset == 0 {
             fold.file_start();
         } else if let Some(path) = &self.path {
-            // Leitor que começa no meio: as falhas de hook de antes contam, senão a repetição viraria nota nova.
-            if let Err(e) = fold.seed_hooks(path, offset) {
-                tracing::warn!(code = "transcript_notice_seed", path = %path.display(), "notas: falhas de hook anteriores não lidas: {e}");
-            }
+            // Leitor que começa no meio: adia a varredura de `[0, offset)` até surgir uma falha de hook na janela.
+            fold.defer_seed_hooks(path, offset);
         }
     }
 

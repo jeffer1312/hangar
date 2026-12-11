@@ -1,7 +1,265 @@
 # Frontend — telas, CSS, i18n, terminal embutido
 
-Decisões medidas, com data e número. O `CLAUDE.md` carrega a regra;
-a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
+Decisões medidas, com data e número. As regras vigentes ficam na seção abaixo (o `AGENTS.md` traz só as
+que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo assunto.
+
+
+## Regras vigentes
+
+### Todas as interfaces
+
+- **Mudança numa lista ou barra de sessões é conferida em todas as outras.** Nativo: barra
+  lateral (cheia e trilho), abas em cima ou embaixo, que não têm barra lateral, com a bandeja
+  "Máquinas e convidados", seletor de sessões e busca. Expo: lista, barra do tablet e seletor. A
+  `SessionList` do PWA entra só para conserto, pela regra acima. Cada uma recebe a mudança ou
+  fica fora com o motivo dito no plano.
+  [Motivo](#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
+- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas.** As nove opções
+  (`group_colors` … `current_tool`) moram em `row_layout::ViewLayout.options` no nativo (barra lateral
+  todas, abas quatro; o modo Conversas segue a barra lateral) e em `stores/rowOptions.ts` no Expo; opção
+  nova entra desligada, com chave própria e na telemetria.
+  [Decisão](#melhorias-da-lista-de-sessões-nascem-desligadas-30112026).
+- **Markdown NUNCA aparece cru.** Todo `.md` exibido passa por `renderMarkdown`. Um `<pre>` com
+  `**` e `##` à mostra é bug, não estilo.
+- **Tela ou lista nova trata os quatro estados: carregando, vazio, erro e sucesso.**
+- **O padrão de criação marcado no desktop é do servidor.** Modelo, esforço e permissão são
+  publicados em `/api/session-defaults`, por provedor, motor e conta do motor; o APK lê o mesmo
+  registro. Importar o arquivo local antigo nunca sobrepõe um padrão publicado ou removido.
+  Falha de leitura bloqueia a criação e mostra o erro. Evidência em
+  [frontend.md](#padrões-de-criação-compartilhados-com-o-apk-19102026).
+- **O app renderiza `AskUserQuestion` nativamente**; use à vontade. Texto numerado é só fallback.
+- **Mensagem esperando na fila do Hangar aparece no painel "Na fila", não como bolha.** A lista e a
+  ordem vêm do evento `queue`; o modelo é `packages/core/src/queuePanel.ts` (o nativo repete em
+  `desktop-native/src/queue_panel.rs`). Exceção: linha mandada "Na conversa" (`queued_conversation`)
+  já entregue ao agente (`queued_delivered`) fica fora do painel e aparece como bolha no fim da conversa, com "Em espera · Enviar agora", até o
+  transcript confirmar. [Regra](harnesses.md#mensagem-na-conversa-sem-cortar-o-turno-16112026).
+- **Dedup de fila/pending é delicado** — bolhas `pending`/`queued-` reconciliam por texto
+  normalizado contra o transcript real.
+- **Envio só é incerto quando pode ter chegado; 503 com código anterior à escrita e conexão que
+  não abriu voltam o texto como recusa, e o incerto some quando a conversa mostra a mensagem.** As
+  cópias são `input_not_sent`/`settle_input_refusal` (nativo) e `isInputRefusal` (core), com a
+  mesma lista de códigos. [Medição](#envio-que-não-saiu-e-envio-incerto-27112026).
+- **Fechar uma sessão e criar outra com o MESMO nome**: a chave do `Chat` e a marca de exclusão
+  não podem ser só o nome — sem a época de recriação, a conversa da morta fica montada; sem o
+  `jsonl` na marca, a nova nasce escondida para sempre.
+- **Terminal real no rodapé e no celular**: um PTY por WebSocket, backend não interpreta nada.
+  Um painel por sessão em todas as portas; xterm com fundo `rgba(0,0,0,0)`, nunca `'transparent'`.
+  Com o painel aberto, quem conta linha de pane responde 409 — e o app tem que MOSTRAR esse texto.
+  O PTY e a porta de entrada são só do Rust (Windows incluído), em todas as portas: toda recusa
+  do aperto de mão (sem token, token errado, Bearer/cookie, origem bloqueada) é 403 vazio do Rust,
+  contado uma vez; o 409 do painel aberto é do Rust.
+- **WebSocket do dono com `?token=` não confere Origin** (terminal, voz e navegador). A Origin
+  (`terminal_origin_allowed`, `CP_TERM_ORIGINS`) só barra credencial que o navegador manda
+  sozinho: hoje, o login de convidado no terminal. [Motivo](plataforma.md#websocket-do-dono-com-token-não-confere-origin-17102026).
+- **Arrastar sessão sobre sessão (Sidebar/Board/Canvas/celular) abre diálogo, nunca pareia
+  direto**, porque parear funde os grupos inteiros e sair avisa quem ficou — sem desfazer. No
+  Canvas o alvo é só a faixa de cabeçalho do card (tiles se sobrepõem livremente); no celular a
+  alça mora na trilha do swipe; em tablet na largura desktop o arrasto HTML5 não responde ao
+  toque, e ali o caminho é o `PairSheet` (também a alternativa exigida pela WCAG 2.2 SC 2.5.7).
+
+### Desktop nativo
+
+- **Configurações do nativo: o conteúdo é um painel irmão da navegação, em três faixas.** A página
+  devolve `SettingsPage` (cabeçalho fixo `PageHeader`, corpo que rola, rodapé fixo do Salvar) e o
+  `render_settings` (`desktop-native/src/app/settings.rs`) monta o painel; página não põe título no
+  corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
+  (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
+  `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
+  [Decisão](#configurações-do-nativo-painel-de-vidro-unificado-29112026).
+- **Tema do nativo é dado: o arquivo do tema (`hangar-themes`) é a fonte de cores, fontes, raios e ajustes.**
+  `theme.rs` lê a paleta do tema ativo (`appearance.theme_id`; sem ele, Clássico ou Neutro, que viraram temas
+  embutidos com as cores de antes). Tema do usuário mora em `<config do nativo>/themes/<id>/`; o agente instala pela
+  tool `theme` do MCP (rotas `/api/themes*`, só do dono), e o app aplica pelo `apply-request.json` que o laço da
+  Aparência relê. Validação recusa texto abaixo de 4,5:1. Cor nova de interface entra como token do tema, não como
+  constante. [Decisão](plataforma.md#temas-do-nativo-como-dado-05122026).
+- **Mods no nativo começam minimizados e têm altura estável entre abas; Minimizar é local.**
+  Perguntas ocupam o mesmo espaço do mod e só devolvem o painel quando a interação termina. Minimização manual, aba e
+  rolagem pertencem à sessão. Evidência em [frontend.md](#mods-altura-estável-e-pergunta-no-mesmo-espaço-16102026).
+- **Tour, dicas e "Mostrar no app" do nativo são balões presos a peças reais, pelo módulo `tour/`.**
+  A peça se registra com `popup::anchor` e um id de `tour/anchors.rs`; a posição vale só enquanto a
+  área que a desenhou não redesenhou sem ela, e é lida no render da raiz. O balão avança pela ação
+  real no ponto do código onde ela acontece, nunca por polling. O que foi visto fica em `tour.json`
+  e em `/api/tour-progress` de cada servidor (junção que nunca desfaz). O primeiro acesso de um
+  celular chega pelo parâmetro `device` da lista ao vivo do dono, lido só no ramo do dono; o aparelho
+  que entra pelo Connect com credencial própria também é registrado. Só a visão geral abre sozinha e grava o visto, com
+  a versão dela em `tips` (`tour-version:N`): quem já viu recebe só os passos com `since` maior. Os tours por área
+  abrem pelo "?" da barra e não gravam nada; passo sem peça por 4 s é pulado. Evidência em [frontend.md](#tour-de-primeiro-uso-do-nativo-30102026)
+  e [tour por área](#tour-por-área-com-visão-geral-versionada-08122026).
+- **Página da conversa no nativo do Linux: o quadro do screencast nunca estica.** Ele é pintado no
+  tamanho lógico do `metadata` dele, e o screencast para antes de reabrir em todo resize (`stopScreencast`
+  antes de `startScreencast`, porque sem parar o Chromium preserva `maxWidth`/`maxHeight` anteriores e
+  reduz quadros maiores); ao assentar, reinicia se o quadro na GPU não bater em tamanho lógico e pixels.
+  A densidade do quadro é a do processo do Chromium
+  (`--force-device-scale-factor`), nunca a emulada por alvo: as páginas têm um Chromium próprio na
+  **escala nativa da janela** (1:1 pixel a pixel, fundo opaco atrás do cartão quando a superfície já é
+  sólida, altura limitada a ~75% da coluna visível e grace period de 45 s ocioso), e o painel fica no
+  de escala 1.
+  [Medição](#página-da-conversa-no-linux-escala-nativa-11-fundo-opaco-e-fluidez-09122026).
+- **Página da conversa no nativo do Windows: o quadro é desenhado em fator inteiro, `ceil(escala × 2)`.**
+  O dobro exato gasta menos pixels e deixa o texto pior em tela a 125%. Textura perdida com o device
+  reinicia o screencast; o último quadro não fica guardado.
+  [Medição](#quadro-em-fator-inteiro-e-sem-guardar-o-último-quadro-10112026).
+- **Bandeja do nativo: fechar ESCONDE a janela, nunca a destrói, e só com bandeja presente.** A tela
+  não sobrevive a fechar e reabrir; quem esconde é `Window::set_hidden`, ajuste nosso no GPUI
+  vendorizado, chamado de dentro do `should_close` (por isso ele não toca nos callbacks da
+  janela). Sem ícone de pé ou sem hospedeiro de bandeja, fechar encerra: o app nunca fica vivo e
+  invisível. No Wayland esconder troca os objetos xdg na mesma superfície; só desmapear com
+  buffer nulo não volta no Hyprland.
+
+### App Expo
+
+- **Configurações do Expo usam listas de ajustes agrupados.** Cada linha mostra o nome e o
+  valor atual; o toque edita ou abre os detalhes. Agrupe opções relacionadas, com rótulos únicos
+  e explicações curtas quando ajudarem a decidir. Ações frequentes ficam à vista; diagnóstico
+  e manutenção entram em telas próprias. Preserve as funções ao reorganizar, sem cartões por
+  informação, cabeçalhos duplicados ou botões repetidos em cada item. Ao melhorar outras
+  configurações, siga a [direção aprovada em Servidores](#configurações-do-expo-listas-de-ajustes-agrupados-23102026).
+- **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Visão geral, tours de área e
+  dicas em `MOBILE_TOUR`/`mobileAreaSteps`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra
+  com `useTourAnchor` e o balão é o `TourHost` (`mobile/src/features/tour/`). Os tours abrem pelo item Tours
+  do ⋯ da lista. O visto do celular entra na lista `tips` (`mobile-tour:done|skipped`,
+  `mobile-tour-version:N`, `mobile-tip:<id>`), sem campo novo no servidor; passo novo na visão geral sobe
+  `MOBILE_OVERVIEW_VERSION` e leva `since`. `tips_off` vale para PC e celular. Recurso novo com peça própria
+  no Expo também ganha dica.
+- **App iOS (`mobile/`)** — interface e desempenho. Medição e exemplos em
+  [frontend.md](#app-ios-mobile-interface-e-desempenho-16102026).
+  - A borda esquerda (0–20 pt) é o voltar do iOS: gaveta e arrasto próprio começam mais para dentro (`SessionsDrawer` `edgeStart`).
+  - Alvo de toque mínimo 44×44 pt; visual menor ganha `hitSlop`.
+  - Voltar e setas são `Icon` (`ChevronLeft`…), nunca caractere (‹ ▸).
+  - Formulário em folha usa o `KeyboardAvoidingView` do `react-native-keyboard-controller` com `automaticOffset`.
+  - Vibração só por `src/ui/haptics.ts` (iOS): seleção ao marcar, sucesso/erro no resultado; `toast.ok`/`toast.erro` já vibram.
+  - Tela simples usa o cabeçalho nativo da pilha (`useGlassHeader`); chat e rota em `formSheet` usam cabeçalho local.
+  - Conteúdo sob cabeçalho transparente: ScrollView com `contentInsetAdjustmentBehavior="automatic"` no iOS; o resto recua por `useHeaderHeight`.
+  - Tamanho de texto vem de `theme.base.text.*`, mínimo 11 pt; `fontScaleGuard.test.ts` barra número solto.
+  - Ícone Lucide novo ganha SF Symbol em `src/ui/sfSymbols.ts` quando houver um de mesmo sentido.
+  - Texto ao vivo (prévia) publica no máximo a cada ~50 ms; nunca um render por token.
+  - Composer e ChatHeader ficam em `memo` com callbacks estáveis; quem lê a prévia é só quem a desenha.
+  - Animação contínua para fora da tela e com a gaveta fechada. Na thread de UI, sem trabalho
+    por quadro no JS, acompanha a taxa da tela; animação que passa pelo JS fica em no máximo ~20 fps.
+  - Lista, folha e vidro escondidos não montam: nascem na primeira abertura.
+  - A parte antiga da conversa sobe em páginas de 400 (`/history?before=<id>&limit=400`), com "Carregando
+    histórico" no topo, nunca o transcript inteiro. Servidor sem o cursor (resposta sem
+    `x-hangar-history-page`) ou evento que saiu do transcript (409) caem no histórico inteiro.
+    [Medição](#parte-antiga-da-conversa-em-páginas-no-celular-09122026).
+  - Linha que não mudou mantém o mesmo objeto (store e lista): evento novo não redesenha as outras.
+- **App mobile chega por OTA (expo-updates), canal `preview`, iOS e Android.** Mudança só de
+  JavaScript/assets em `mobile/`, `packages/core` ou `messages/` vai por OTA, sem build: o workflow
+  `Mobile OTA` publica sozinho quando entra na main (`[skip ota]` no commit pula). À mão, de
+  `mobile/`: `EXPO_TOKEN=… npx eas-cli@latest update --channel preview --environment preview
+  --platform all --message "…"`. Mudança nativa (pacote com código nativo, permissão, plugin,
+  versão do Expo) não vai por OTA: sobe `runtimeVersion` (`native-N`) no `mobile/app.json` e gera
+  binário novo (iOS: `ios-dev.yml` Release + SideStore; Android: `eas build --profile preview`).
+  Nunca publicar OTA de um push que falhou. Passo a passo em `mobile/README.md`.
+
+### Navegador embutido
+
+- **Aba ativa do navegador embutido é UMA só, compartilhada entre painel e CLI**; `--aba` age em
+  outra sem trocar o que está na tela. O sidecar do navegador é ADITIVO: `url`/`targetId` no topo
+  são os da aba ativa, e é só isso que o backend lê.
+- **Navegador do nativo: até 8 abas com o contrato do Electron, e download só no painel.** `_blank` e
+  `window.open` sem features abrem aba no fim (cheio, navega na ativa); no Windows uma WebView2 por
+  aba, criada pelo `Create` e dormindo escondida; `targetId` do sidecar sempre `null`. O download
+  passa pela pasta de preparo `.hangar-baixando/` dentro de Downloads e entra com nome limpo e único;
+  abrir executável ou script pede confirmação; página da conversa nunca baixa.
+  [Decisão](#navegador-do-nativo-com-abas-e-downloads-01122026).
+- **Aba escondida que NAVEGA para de compor quadro, e aí o Chromium engole mousedown e keydown.**
+  Reemitir a mesma medida não ressuscita; quem reancora é uma medida DIFERENTE (ou um `shot`). Por
+  isso `click`/`press` conferem a entrega com ouvinte em captura, reancoram, tentam UMA vez e só
+  então respondem `erro:` — resposta de sucesso sem o evento ter chegado é o que custou uma
+  sessão inteira de investigação. A sonda do clique escuta `pointerdown` antes de `mousedown`:
+  `preventDefault` no primeiro suprime o segundo (todo combobox do Radix), e sonda só de
+  `mousedown` fazia a retentativa alternar o componente de volta. Antes de concluir que a página
+  não reage, prove com `document.addEventListener('click', …, true)` que o evento chegou.
+- **Aba escondida NÃO pode navegar congelada**: o documento `frozen` é descartado na troca e leva
+  junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
+  volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
+  `loadURL` e fecha no `did-stop-loading`.
+- **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
+  O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
+  teto antes de recusar. [Medição](#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).
+- **Aba que NASCE com a sessão fora da tela vem 0×0**, apesar da skill prometer 1280×800
+  (`main.cjs:688` assume visível quando não há aba anterior). Saída: `layout 1280 800`;
+  `layout desktop` não serve, porque limpa a emulação. Confira com `eval 'innerWidth'`.
+
+### Web
+
+- **A web (`frontend/`, PWA incluído) não recebe recurso novo: fica com o que já tem.** Desktop
+  evolui no Rust (`desktop-native/`) e celular no app `mobile/`. No Svelte entra só conserto do que
+  já existe e o necessário para ele continuar funcionando com o servidor. O Electron e o desktop
+  web estão em descontinuação: preserve o que existe; remoção exige pedido explícito. A paridade
+  entre a web e os outros clientes deixou de ser requisito.
+  O nativo não importa `packages/core`; compartilha a API do backend e `messages/*.json`.
+  Decisão e alcance em [frontend.md](#a-web-fica-com-o-que-já-tem-30102026).
+  O nativo é o único app de desktop do instalador: ele o baixa da release `native-latest` no
+  pacote da máquina (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o navegador.
+  O instalador não instala mais o Electron. No Windows e no Linux o nativo atende o
+  `hangar-preview` e a tela remota do navegador no celular (um navegador por sessão, até 8 abas,
+  repasse em `/cdp`): no Windows por CDP dentro do WebView2; no Linux por um Chromium sem janela
+  com CDP por pipe, pintado no painel pelo screencast. Os passos `2026-10-02-electron-removido-*`
+  tiram o Electron de quem ainda o tem. No macOS, quem já o tinha fica com ele.
+- **A web existente tem duas vistas (820px):** `Sidebar` (desktop legado) e `SessionList`
+  (mobile). Nenhuma das duas ganha recurso novo.
+  Preserve as duas ao tocar código compartilhado. Lógica da lista vai
+  no `lib/sessionListModel.svelte.ts`, e a agregação SSE no `lib/sessionsStore.svelte.ts` — uma
+  por servidor, nunca uma por card.
+- **Config e opção moram em MODAL, não em painel docado.** Só o `DesktopSessionContext` fica
+  docado. Tela de config usa **container query**, nunca media query — quem aperta a linha é a
+  largura do painel.
+- **Transparência é padrão, não enfeite.** Superfície dentro de painel de vidro é `transparent`;
+  precisando de material próprio, `--surface-raised` / `--surface-inset`. `--bg-elevated` cru só
+  para realce de estado. Verificação: ligue um papel de parede e procure retângulo opaco.
+- **Bloco com overflow próprio é `position: relative`.** Um `.sr-only` absoluto dentro dele vaza
+  para a área rolável da conversa e trava o chat no fim.
+- **Animação de `transform` NUNCA em `<svg>`/`<g>`/`<path>` — só em elemento HTML.** O Chromium
+  não compõe isso e cada quadro repinta a página inteira. Compor é aninhar spans.
+- **iOS: nada de `backdrop-filter`/`transform`/`translateZ` no vidro da NavBar/Composer.**
+  Promovem camada que renderiza preto durante o scroll.
+- **A lista de mensagens é janelada** (`WINDOW=120`). Não renderize o transcript inteiro.
+- **Vite HMR pode servir componente VAZIO** (stub <1KB, sem erro no console): a tela some sem
+  nada quebrar. Remédio: reiniciar o serviço do front. Verificação de front SEMPRE inclui abrir
+  a tela e confirmar que montou.
+- **O shell autenticado mantém a lista SSE mesmo com janela estreita ou outra tela aberta.**
+  Pedidos de navegador de outras sessões chegam por ela; reutilize o `sessionsStore` compartilhado.
+
+**Estrutura da web.** Frontend (`frontend/src/`): `screens/` (Chat, Board, …), `components/` (MessageList, NavBar, Composer,
+bubbles, sheets, Spinner/Lottie, …), `lib/` (`api.ts` SSE client, `activity.ts`, `markdown.ts`,
+`format.ts`, `types.ts`), `app.css` (design tokens + shared keyframes).
+
+**Three sibling desktop views**, toggled by the grid button in the sidebar header/rail:
+- **list + chat** — `Sidebar` + `Chat` (the original).
+- **board** (`#/board`) — `screens/Board.svelte`: a kanban of sessions in 3 columns by state
+  (`awaiting_input` / `working` / `idle`), each card a live mini-chat (`components/BoardCard.svelte`):
+  tail of the conversation, an inline input, and option buttons for a pending picker. Clicking a card
+  opens the **real `Chat`** as an overlay via the route `#/board/<serverId>/<name>` (so deep-link, browser
+  back and reload all work). Entering the board auto-collapses the sidebar to its rail.
+  - **The board must never open an SSE per card** — browsers cap ~6 per host. Live state comes from the
+    aggregated `openSessionsStream` (one per *server*); the card's conversation comes from
+    `GET /history?limit=N` on mount only. There is no `dead` column: `classify()` never returns `dead`
+    for a live terminal row (only the per-session SSE does). The list does carry `dead` rows for a headless
+    process that died (`headless_processo_caiu`) and for a terminal session the systemd killed
+    (`terminal_out_of_memory`/`terminal_died`, `session_open/fallen.rs`: Reabrir and Dispensar); the board,
+    home and canvas leave those out.
+- **canvas** (`#/canvas`) — `screens/Canvas.svelte`: the free-form sibling of the board. Same
+  `BoardCard` (now with a `fill` prop), but each card is a floating tile you drag by its handle and
+  resize with the native CSS resize corner (a `ResizeObserver` captures the size). No columns and no
+  auto-grouping by state — the trade-off the user chose for full position/size freedom. Same
+  invariants as the board: **never an SSE per card** (state comes from the shared `sessionsStore`),
+  and clicking a card opens the real `Chat` as an overlay via `#/canvas/<serverId>/<name>` (peek
+  covers the canvas, Esc restores). Layout is persisted in `localStorage` under `cp_canvas_layout`,
+  keyed `serverId::name`; first-seen cards get an initial slot in per-server columns via
+  `lib/canvasLayout.ts` (`placeNew`). Mobile falls back to `SessionList` (canvas is desktop-only).
+
+**Eventos SSE do chat.** The frontend `EventSource` (`screens/Chat.svelte`) listens for:
+
+- `message` — transcript events: `user_msg` / `assistant_msg` / `tool_use` / `tool_result`.
+- `state` — live state + status line (model / context / cost / rate badges).
+- `preview` — live in-flight assistant text (full-replace; dropped when the real block commits).
+- `ask_question` — opens the native AskUserQuestion sheet.
+- `ping` — liveness heartbeat; resets a 25s watchdog that reconnects on half-open connections.
+- `reset` — transcript swapped (e.g. `/clear`) → wipe and reload history. Troca de provider
+  também refaz parser, monitor e prévia via `__reprovider__`, sem esperar os polls de troca de
+  arquivo. O drain resolve o adapter na hora. Ao mexer nesse fluxo, leia a
+  [evidência de troca de provider](harnesses.md#troca-de-provider-durante-o-sse).
 
 ## Configurações do Expo: listas de ajustes agrupados (23/10/2026)
 
@@ -602,12 +860,11 @@ injeta valem para todos os clientes.
   da página que pediu (`pageGesture`), que o clique no campo da mensagem tira.
 - **Exceções:** o nativo conta as exceções da página (`Runtime.exceptionThrown`) e manda ao diário só
   código e contagem, nunca o texto; o `html_render` publicado devolve também o `console` da medição.
-- **Nitidez no Linux: medir antes de mudar**, pelo método de "Quadro em fator inteiro, e sem guardar
-  o último quadro" (variância do laplaciano no mesmo recorte), no eDP-1 a 1,25 e no HDMI-A-1 a 1,0:
-  (a) como era, página em escala 2 e quadro 2× reduzido pela GPU; (b) `maxWidth`/`maxHeight` do
-  screencast = cartão × escala da janela; (c) quadro em fator inteiro `ceil(escala)` reduzido pela
-  GPU, como no Windows. Fica a que medir melhor no texto; sem vencedora, nada muda. Medição: a
-  registrar aqui.
+- **Nitidez no Linux: medida em 09/12/2026** no eDP-1 (1,25×) e no HDMI-A-1 (1,0×) com `chrome-headless-shell`
+  simulando o filtro bilinear `Rgba8Unorm` do `gpui_wgpu` (ver
+  [entrada completa](#página-da-conversa-no-linux-escala-nativa-11-fundo-opaco-e-fluidez-09122026)): 1:1
+  nativo na escala da janela com fundo opaco venceu `2×` reduzido pela GPU em 2×–2,6× de variância do
+  laplaciano, eliminou o escurecimento do straight alpha no bilinear e reduziu o PNG em 2,3×–3,1×.
 
 ## Bloco rolável dentro da conversa é `position: relative`, ou o `.sr-only` dele vaza pra lista
 
@@ -1495,6 +1752,41 @@ com os círculos virados elipses.
   monitor de escala fracionária o quadro é ampliado pela GPU) e o site da conversa (modo `url`),
   que precisa do login do perfil do painel e por isso abre no Chromium dele.
 
+## Página da conversa no Linux: escala nativa 1:1, fundo opaco e fluidez (09/12/2026)
+
+Medido no Linux (Intel Iris Xe, Hyprland, eDP-1 1920×1080 @ 1,25× e HDMI-A-1/DP-1 1920×1080 @ 1,0×)
+com `chrome-headless-shell` e página real de 2000 px de altura (`column: 100`, largura 1450 px):
+
+- **Por que travava em 2× + 2000 px:** `chrome-headless-shell` roda compositing em software
+  (`disabled_software`; ligar GPU/EGL até piorou de 136 ms para 177 ms por causa do readback + encode
+  PNG). Em `scale=2`, 1450×2000 gerava quadros PNG de 2900×4000 (1,32 MB / 46 MB RGBA crus) a **304–339 ms
+  por quadro (~3 fps)**, com mais de 60% da altura fora da tela. Reduzir apenas `maxWidth`/`maxHeight`
+  com processo em 2× piorava (205 ms vs 164 ms) por somar downscale em CPU.
+- **Nitidez (variância do laplaciano no texto de 13 px e 10 px, filtro bilinear `Rgba8Unorm` do `gpui_wgpu`):**
+  - 1,25× escuro: `2×` transp + bilinear = **3.389** (95,7 KB, texto apagado pelo straight alpha + borrado);
+    `2×` downscale Chromium = 4.883 (78,8 KB); **1:1 nativo (`1,25×`) opaco = 5.928** (42,0 KB, texto limpo e peso real;
+    transp = 6.779, 51,3 KB). Claro: `2×` = 4.536 vs **1:1 nativo = 9.166** (27,1 KB).
+  - 1,0× escuro: `2×` transp + bilinear = **3.208** (95,7 KB, contraste 214) vs **1:1 nativo (`1,0×`) opaco = 8.405**
+    (30,6 KB, contraste 228). Claro: `2×` = 4.874 vs **1:1 nativo = 12.494** (19,3 KB).
+- **Decisões aplicadas:**
+  - `Kind::Pages` nasce na escala nativa da janela (`window.scale_factor()`, reciclado ao trocar de monitor
+    quando ocioso), mantendo PNG sem perda.
+  - Quando há superfície sólida atrás do cartão (`busy_background()` → `page_backdrop()`, `Backdrop::Plain` sem
+    Folha → `background()`, e no palco da tela cheia → `page_backdrop()`), o Chromium recebe essa cor opaca em
+    `Emulation.setDefaultBackgroundColorOverride`, evitando o artefato de straight alpha e melhorando a fonte.
+  - A altura do cartão na conversa é limitada a ~75% de `column_height` (quantizada em passos de 16 px; 608 px
+    em 800 px de coluna, 752 px em 1000 px), ativando `scrolls_inside` automaticamente — com 1450×800 em
+    `1,25×`, o intervalo cai de ~339 ms (3 fps) para ~52 ms (~19 fps) com ~105 MB de RAM.
+  - Tema e fontes entram antes do 1º quadro; mudanças discretas de tamanho (`HostMsg::Height`) aplicam na hora
+    sem a espera de 240 ms (debounce só para arrasto contínuo; `Fit::apply(true)` envia `Page.stopScreencast`
+    antes de `Page.startScreencast` porque, sem parar antes, tanto o Chrome completo quanto o
+    `chrome-headless-shell` mantêm `maxWidth`/`maxHeight` antigos — medido em 10/12/2026: `900×800` →
+    `1896×880` sem `stop` gerava PNG `900×418` com `metadata` `1896×880`, e `settle` só olhava `metadata`;
+    com `stop` antes e conferindo também os pixels da textura no `settle`, o PNG sai `1896×880`);
+    `Paint::end` pausa o screencast sem apagar a textura na GPU (evita piscar vazio no scroll);
+    `mouseMoved` é coalescido a ~60 Hz; `setup_target` envia os comandos independentes em pipeline; e
+    `Kind::Pages` mantém grace period de 45 s ao trocar de conversa (solto na bandeja).
+
 
 ## Tour de primeiro uso do nativo (30/10/2026)
 
@@ -1736,3 +2028,24 @@ Decisão:
   `.gnupg`, `.config`, `.hangar` (menos `worktrees`), `.claude*`/`.codex*`; em qualquer lugar, o arquivo
   temporário do cofre, `.env*`, chaves privadas e arquivos de credencial. Confere o caminho pedido e, na sessão
   desta máquina, o real; na de outra, o atalho só é visto pelo nome.
+
+## Parte antiga da conversa em páginas no celular (09/12/2026)
+
+Medido numa conversa Claude com Code Mode em que um pedido rodou cerca de 1.400 comandos: o histórico
+inteiro tinha 3.345 itens e 37 MB (36 MB de resultado de Read e Bash; 6,7 MB em gzip). O servidor
+entregava em cerca de 1 s, mas o iPhone, ao chegar no topo, pedia o arquivo inteiro e ficava uns 20 s
+travado montando a lista, sem aviso. O toque seguinte só foi atendido 22 s depois, e a pessoa via o
+topo parado. O desktop não trava: ele pede um `limit` 400 maior a cada vez que chega no topo.
+
+Decisão:
+
+- `/history` aceita `before=<id>`: devolve os `limit` itens logo antes desse evento, sem ETag (o cursor
+  não entra na marca), com `x-hangar-history-page: before` (exposto ao navegador); evento ausente responde
+  409 `history_cursor_missing`. A página relê o transcript inteiro no servidor, como o histórico completo.
+- O Expo pede uma página por vez pelo primeiro evento da tela, mostra "Carregando histórico" no topo e
+  para quando a página vem menor que a pedida. A página tem cancelamento próprio: a sincronia da cauda
+  não a corta; o fundo corta, e a volta pede de novo, porque a lista só dispara o topo quando o
+  conteúdo muda. Começo da tela que mudou no caminho pede de novo pelo primeiro evento de agora; página
+  só com o que a tela já tem cai no histórico inteiro; o teto de 45 s vira "tocar pra tentar".
+- Cortar o resultado dos comandos foi descartado: o app lê o resultado inteiro para a contagem de
+  linhas, o cartão de página HTML e o id do subagente no fim do retorno do Agent.

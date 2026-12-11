@@ -41,12 +41,113 @@ pub fn complete(current: impl Fn(&str) -> Option<String>, systemd: &str, runtime
         .map(|v| ((*key).to_owned(), v))).collect()
 }
 
-/// `complete` no Linux, com o gerenciador do usuário lido agora só se faltar alguma.
+/// Prazo de cache do ambiente do gerenciador do usuário (`systemctl --user show-environment`)
+/// no `for_launch`: evita disparar um subprocesso síncrono a cada abertura, pré-aquecimento ou
+/// reabertura de sessão, acompanhando o mesmo prazo do `TerminalEnvCache`.
+const SYSTEMD_ENV_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+/// Prazo curto quando o gerenciador ainda não tem tela (ex.: serviço subiu antes do compositor) ou
+/// falhou a leitura: evita repetir a leitura bloqueante em sequência sem fixar a ausência de tela.
+const SYSTEMD_EMPTY_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+struct CachedSystemdEnv {
+    at: std::time::Instant,
+    output: Option<String>,
+}
+
+struct SystemdEnvCache(std::sync::Mutex<Option<CachedSystemdEnv>>);
+
+impl SystemdEnvCache {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    fn get_with(
+        &self,
+        now: impl Fn() -> std::time::Instant,
+        ttl: std::time::Duration,
+        empty_ttl: std::time::Duration,
+        is_live: impl Fn(&str) -> bool,
+        fetch: impl FnOnce() -> Option<String>,
+    ) -> Option<String> {
+        let checked_at = now();
+        {
+            let guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = guard.as_ref() {
+                let valid = match cached.output.as_deref() {
+                    Some(out) if is_live(out) => checked_at.saturating_duration_since(cached.at) < ttl,
+                    Some(out) if has_display_values(out) => false,
+                    _ => checked_at.saturating_duration_since(cached.at) < empty_ttl,
+                };
+                if valid {
+                    return cached.output.clone();
+                }
+            }
+        }
+        let output = fetch();
+        let stored_at = now();
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedSystemdEnv { at: stored_at, output: output.clone() });
+        output
+    }
+}
+
+/// `true` se a saída do systemd menciona ao menos uma variável de tela (`WAYLAND_DISPLAY`,
+/// `HYPRLAND_INSTANCE_SIGNATURE` ou `DISPLAY`).
+fn has_display_values(systemd: &str) -> bool {
+    ["WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DISPLAY"].iter().any(|key| {
+        systemd.lines().any(|l| l.strip_prefix(key).and_then(|r| r.strip_prefix('=')).is_some_and(|v| !v.is_empty()))
+    })
+}
+
+/// `true` quando a saída cacheada tem tela e todos os sockets/instâncias citados nela continuam vivos.
+fn cached_display_alive(systemd: &str) -> bool {
+    if !has_display(systemd) {
+        return false;
+    }
+    let value = |key: &str| {
+        systemd.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=')).filter(|v| !v.is_empty())
+    };
+    let runtime = value("XDG_RUNTIME_DIR").map(Path::new);
+    if let Some(sig) = value("HYPRLAND_INSTANCE_SIGNATURE")
+        && let Some(run) = runtime
+        && !hyprland_socket_alive(&run.join("hypr").join(sig).join(".socket.sock"))
+    {
+        return false;
+    }
+    if let Some(wl) = value("WAYLAND_DISPLAY") {
+        let path = match Path::new(wl) {
+            p if p.is_absolute() => Some(p.to_path_buf()),
+            _ => runtime.map(|run| run.join(wl)),
+        };
+        if path.is_some_and(|p| !p.exists()) {
+            return false;
+        }
+    }
+    if let Some(disp) = value("DISPLAY") && !x11_alive(disp) {
+        return false;
+    }
+    true
+}
+
+static LAUNCH_SYSTEMD_CACHE: SystemdEnvCache = SystemdEnvCache::new();
+
+/// `complete` no Linux, com o gerenciador do usuário lido só se faltar alguma chave e cacheado,
+/// invalidado na hora se o compositor reiniciar e os sockets cacheados morrerem.
 pub fn for_launch(current: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
     if !cfg!(target_os = "linux") { return complete(current, "", None); }
     let (systemd, runtime) = if KEYS.iter().all(|key| current(key).is_some()) {
         (String::new(), current("XDG_RUNTIME_DIR").map(PathBuf::from))
-    } else { sources(&current) };
+    } else {
+        sources_from(&current, || {
+            LAUNCH_SYSTEMD_CACHE.get_with(
+                std::time::Instant::now,
+                SYSTEMD_ENV_TTL,
+                SYSTEMD_EMPTY_TTL,
+                cached_display_alive,
+                systemd_environment,
+            )
+        })
+    };
     complete(current, &systemd, runtime.as_deref())
 }
 
@@ -59,7 +160,14 @@ pub fn fill() -> Vec<(String, String)> {
 }
 
 fn sources(current: &impl Fn(&str) -> Option<String>) -> (String, Option<PathBuf>) {
-    let systemd = systemd_environment().unwrap_or_default();
+    sources_from(current, systemd_environment)
+}
+
+fn sources_from(
+    current: &impl Fn(&str) -> Option<String>,
+    fetch_systemd: impl FnOnce() -> Option<String>,
+) -> (String, Option<PathBuf>) {
+    let systemd = fetch_systemd().unwrap_or_default();
     let runtime = current("XDG_RUNTIME_DIR").map(PathBuf::from)
         .or_else(|| systemd.lines().find_map(|l| l.strip_prefix("XDG_RUNTIME_DIR=")).map(PathBuf::from));
     (systemd, runtime)
@@ -92,6 +200,15 @@ fn is_socket(path: &Path) -> bool {
     { use std::os::unix::fs::FileTypeExt; std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket()) }
     #[cfg(not(unix))]
     { let _ = path; false }
+}
+
+/// A instância do Hyprland só continua viva se o `.socket.sock` dela aceitar conexão (pasta vazia ou
+/// socket órfão deixado após reinício do compositor não valem).
+fn hyprland_socket_alive(socket: &Path) -> bool {
+    #[cfg(unix)]
+    { std::os::unix::net::UnixStream::connect(socket).is_ok() }
+    #[cfg(not(unix))]
+    { let _ = socket; false }
 }
 
 /// `has_display` com o gerenciador lido agora; fora do Linux, não.
@@ -237,5 +354,75 @@ mod tests {
     fn nothing_found_is_nothing_filled() {
         let run = tempfile::tempdir().unwrap();
         assert!(missing(env(&[]), "garbage without equals\n", Some(run.path())).is_empty());
+    }
+
+    #[test]
+    fn systemd_cache_reuses_within_ttl_invalidates_dead_socket_and_uses_short_ttl_for_empty() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let cache = SystemdEnvCache::new();
+        let calls = AtomicUsize::new(0);
+        let alive = AtomicBool::new(true);
+        let t0 = std::time::Instant::now();
+        let ttl = std::time::Duration::from_secs(60);
+        let empty_ttl = std::time::Duration::from_secs(5);
+
+        let first = cache.get_with(|| t0, ttl, empty_ttl, |_| alive.load(Ordering::Relaxed), || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some("DISPLAY=:1\n".into())
+        });
+        let second = cache.get_with(|| t0 + std::time::Duration::from_secs(30), ttl, empty_ttl, |_| alive.load(Ordering::Relaxed), || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some("DISPLAY=:2\n".into())
+        });
+        assert_eq!(first.as_deref(), Some("DISPLAY=:1\n"));
+        assert_eq!(second.as_deref(), Some("DISPLAY=:1\n"));
+        assert_eq!(calls.load(Ordering::Relaxed), 1, "dentro do TTL com tela viva não dispara novo subprocesso");
+
+        // Se o compositor reiniciou e o socket morreu, invalida na hora mesmo dentro do prazo do cache.
+        alive.store(false, Ordering::Relaxed);
+        let reloaded = cache.get_with(|| t0 + std::time::Duration::from_secs(35), ttl, empty_ttl, |_| alive.load(Ordering::Relaxed), || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some("DISPLAY=:3\n".into())
+        });
+        assert_eq!(reloaded.as_deref(), Some("DISPLAY=:3\n"));
+        assert_eq!(calls.load(Ordering::Relaxed), 2, "socket morto deve invalidar o cache imediatamente");
+
+        // Após o TTL completo, relê mesmo com tela viva.
+        alive.store(true, Ordering::Relaxed);
+        let refreshed = cache.get_with(|| t0 + std::time::Duration::from_secs(35) + ttl, ttl, empty_ttl, |_| true, || {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Some("DISPLAY=:4\n".into())
+        });
+        assert_eq!(refreshed.as_deref(), Some("DISPLAY=:4\n"));
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+
+        // Falha (None) ou ambiente ainda sem tela usa o prazo curto, nunca o longo.
+        let miss_cache = SystemdEnvCache::new();
+        let miss_calls = AtomicUsize::new(0);
+        assert_eq!(miss_cache.get_with(|| t0, ttl, empty_ttl, |_| false, || { miss_calls.fetch_add(1, Ordering::Relaxed); None }), None);
+        assert_eq!(miss_cache.get_with(|| t0 + std::time::Duration::from_secs(2), ttl, empty_ttl, |_| false, || { miss_calls.fetch_add(1, Ordering::Relaxed); Some("DISPLAY=:1\n".into()) }), None);
+        assert_eq!(miss_calls.load(Ordering::Relaxed), 1);
+        assert_eq!(miss_cache.get_with(|| t0 + empty_ttl, ttl, empty_ttl, |_| false, || { miss_calls.fetch_add(1, Ordering::Relaxed); Some("DISPLAY=:1\n".into()) }).as_deref(), Some("DISPLAY=:1\n"));
+        assert_eq!(miss_calls.load(Ordering::Relaxed), 2, "ausência de tela expira no TTL curto");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cached_display_alive_checks_hyprland_ipc_socket_not_only_directory() {
+        let run = tempfile::tempdir().unwrap();
+        let _wl = std::os::unix::net::UnixListener::bind(run.path().join("wayland-1")).unwrap();
+        let hypr_dir = run.path().join("hypr").join("inst_a");
+        std::fs::create_dir_all(&hypr_dir).unwrap();
+        let env = format!(
+            "XDG_RUNTIME_DIR={}\nWAYLAND_DISPLAY=wayland-1\nHYPRLAND_INSTANCE_SIGNATURE=inst_a\n",
+            run.path().display()
+        );
+        // Só a pasta existir (sem `.socket.sock` atendendo) não basta.
+        assert!(!cached_display_alive(&env));
+        let hypr_sock = std::os::unix::net::UnixListener::bind(hypr_dir.join(".socket.sock")).unwrap();
+        assert!(cached_display_alive(&env));
+        drop(hypr_sock);
+        // Arquivo de socket órfão na pasta antiga após reinício do compositor também invalida o cache.
+        assert!(!cached_display_alive(&env));
     }
 }

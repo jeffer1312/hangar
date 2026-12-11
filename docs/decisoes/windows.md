@@ -1,6 +1,6 @@
 # Windows — psmux, ConPTY, instalador, armadilhas de plataforma
 
-Decisões medidas, com data e número. As regras vigentes ficam na seção abaixo (o `CLAUDE.md`
+Decisões medidas, com data e número. As regras vigentes ficam na seção abaixo (o `AGENTS.md`
 só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo assunto.
 
 ## Regras vigentes

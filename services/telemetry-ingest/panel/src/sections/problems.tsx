@@ -8,8 +8,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { fieldsOf, recordKey, recordMarkdown, SAMPLE_TIME, sparkNote, sparkSlots, type Derived } from "@/lib/derive";
 import { ACTIVE_HOURS, afterText, happened, headline, originOf, splitActive, stateRows, stepText, type Origin, type StateRow } from "@/lib/failure";
-import { ago, compact, dayMonth, fmt, fullDay, when } from "@/lib/format";
+import { ago, compact, dayMonth, fmt, fullDay, quantity, when } from "@/lib/format";
 import { section } from "@/lib/sections";
+import { versionSpan } from "@/lib/versions";
 import type { FailureRecord, LogLine, Summary } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -31,7 +32,9 @@ export function LevelBadge({ level }: { level: string }) {
 }
 
 type Sort = "active" | "machines" | "count" | "recent";
-const ORIGINS: ["all" | Origin, string][] = [["all", "Todas"], ["app", "App"], ["server", "Servidor"], ["mcp", "MCP"]];
+const ORIGINS: ["all" | Origin, string][] = [["all", "Todas"], ["app", "App"], ["server", "Servidor"], ["mcp", "Ferramenta do agente"]];
+// Os dois grupos de filtro começavam por "Todas · N" iguais: o nome na frente diz o que cada um filtra.
+const FilterName = ({ children }: { children: ReactNode }) => <span className="text-[12px] text-muted-foreground">{children}</span>;
 const recordText = (r: FailureRecord) => { const h = happened(r); return [headline(r), r.event, r.level === "error" ? "erro" : "aviso", h.summary, h.cause ?? "",
   ...fieldsOf(r).map(f => f.key + " " + f.label + " " + f.value), ...(r.trail ?? []), ...(r.versions ?? []), ...(r.os ?? [])].join(" "); };
 
@@ -293,12 +296,14 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
       {found => { const shown = arrange(found), errors = found.filter(r => r.level === "error").length; return (
         <>
           <div className="flex flex-wrap items-center gap-2 border-t px-4 py-2.5 sm:px-5">
-            <ToggleGroup type="single" value={level || "all"} onValueChange={v => v && setLevel(v === "all" ? "" : (v as "error" | "warn"))} variant="outline" size="sm" aria-label="Nível">
+            <FilterName>Gravidade</FilterName>
+            <ToggleGroup type="single" value={level || "all"} onValueChange={v => v && setLevel(v === "all" ? "" : (v as "error" | "warn"))} variant="outline" size="sm" aria-label="Gravidade">
               <ToggleGroupItem value="all" className="h-10 px-3 sm:h-8">Todas · {found.length}</ToggleGroupItem>
               <ToggleGroupItem value="error" className="h-10 px-3 sm:h-8">Erros · {errors}</ToggleGroupItem>
               <ToggleGroupItem value="warn" className="h-10 px-3 sm:h-8">Avisos · {found.length - errors}</ToggleGroupItem>
             </ToggleGroup>
-            <ToggleGroup type="single" value={origin || "all"} onValueChange={v => v && setOrigin(v === "all" ? "" : (v as Origin))} variant="outline" size="sm" aria-label="Origem">
+            <FilterName>Onde</FilterName>
+            <ToggleGroup type="single" value={origin || "all"} onValueChange={v => v && setOrigin(v === "all" ? "" : (v as Origin))} variant="outline" size="sm" aria-label="Onde">
               {ORIGINS.map(([value, label]) => (
                 <ToggleGroupItem key={value} value={value} className="h-10 px-3 sm:h-8">
                   {label} · {value === "all" ? found.length : found.filter(r => originOf(r) === value).length}
@@ -355,7 +360,7 @@ export function Problems({ data, d }: { data: Summary; d: Derived }) {
   const s = section("problems");
   return (
     <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
-      aside={<Big value={d.failTotal} note="falhas nos contadores" />}>
+      aside={<Big value={d.failCount} note={quantity(d.failKinds, "tipo de falha", "tipos de falha") + " · mesma conta da Visão geral"} />}>
       {data.records.length ? <Issues records={data.records} total={data.records_total ?? data.records.length} days={data.days} skipToday={d.skipToday} />
         : <Block title="Falhas com detalhe"><Empty tone="ok">Nenhuma falha com detalhe no período.</Empty></Block>}
       {d.failures.length ? (
@@ -415,7 +420,7 @@ export function Log({ data }: { data: Summary }) {
                         <span><b className="font-medium text-foreground tabular">{fmt.format(l.count)}</b> {l.count === 1 ? "vez" : "vezes"}</span>
                         <span><b className="font-medium text-foreground tabular">{l.machines}</b> {l.machines === 1 ? "máquina" : "máquinas"}</span>
                         <span>de {dayMonth(l.first_day)} a {dayMonth(l.last_day)}</span>
-                        <span className="font-mono">{(l.versions ?? []).join(", ")}</span>
+                        <span className="font-mono">{versionSpan(l.versions ?? [])}</span>
                       </div>
                     </li>
                   ))}

@@ -347,3 +347,90 @@ async fn transcribe_here_uses_server_configuration() {
     assert_eq!(result.text, "Transcrição em português.");
     provider_task.abort();
 }
+
+#[tokio::test]
+async fn local_process_receives_bounded_threads_and_overlaps_converter_with_cold_start() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (temp, mut provider) = installed_whisper().await;
+    let whisper_gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let converter_gate = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let converter_port = converter_gate.local_addr().unwrap().port();
+    std::fs::write(&provider.model_path, format!("start-gate:{}", whisper_gate.local_addr().unwrap().port())).unwrap();
+    let converter_path = tokio::task::spawn_blocking({
+        let dir = temp.path().to_path_buf();
+        move || {
+            let source = dir.join("fake_ffmpeg.rs");
+            let binary = dir.join(if cfg!(windows) { "fake-ffmpeg.exe" } else { "fake-ffmpeg" });
+            let code = format!(r#"
+use std::io::{{Read, Write}};
+use std::net::TcpStream;
+fn main() {{
+    let output = std::env::args().last().unwrap();
+    let mut control = TcpStream::connect(("127.0.0.1", {converter_port})).unwrap();
+    control.write_all(b"C").unwrap();
+    control.read_exact(&mut [0]).unwrap();
+    let wav = b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00";
+    std::fs::write(output, wav).unwrap();
+}}
+"#);
+            std::fs::write(&source, code).unwrap();
+            assert!(std::process::Command::new("rustc").args(["--edition=2024", "-o"])
+                .arg(&binary).arg(&source).status().unwrap().success());
+            binary
+        }
+    }).await.unwrap();
+    provider.converter_path = converter_path.to_string_lossy().into_owned();
+
+    let service = Arc::new(TranscriptionService::default());
+    service.configure(ConfigSnapshot {
+        providers: vec![provider.clone()],
+        state_path: temp.path().join("wait.json").to_string_lossy().into_owned(),
+        ..Default::default()
+    }).await;
+
+    let request = {
+        let service = service.clone();
+        tokio::spawn(async move {
+            service.transcribe(Bytes::from_static(b"audio-webm"), Some("fala.webm".into()), Profile::Dictation).await
+        })
+    };
+
+    // Ambos precisam sinalizar simultaneamente: prova que `audio::normalize` e o boot do `whisper-server` rodam sobrepostos.
+    let (mut conv_ctl, mut whisper_ctl) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            async {
+                let (mut stream, _) = converter_gate.accept().await.unwrap();
+                let mut byte = [0u8; 1];
+                stream.read_exact(&mut byte).await.unwrap();
+                assert_eq!(&byte, b"C");
+                stream
+            },
+            async {
+                let (mut stream, _) = whisper_gate.accept().await.unwrap();
+                let mut byte = [0u8; 1];
+                stream.read_exact(&mut byte).await.unwrap();
+                assert_eq!(&byte, b"S");
+                stream
+            },
+        )
+    })
+    .await
+    .expect("conversor e boot do whisper-server devem rodar em paralelo");
+
+    conv_ctl.write_all(b"G").await.unwrap();
+    whisper_ctl.write_all(b"G").await.unwrap();
+    drop((conv_ctl, whisper_ctl));
+
+    let result = tokio::time::timeout(Duration::from_secs(10), request).await.unwrap().unwrap().unwrap();
+    assert_eq!(result.text, "Transcrição local em português.");
+    let expected_threads = super::local::whisper_threads(
+        std::thread::available_parallelism().map(std::num::NonZeroUsize::get).unwrap_or(2),
+    );
+    let passed_threads: usize = std::fs::read_to_string(std::path::Path::new(&provider.model_path).with_extension("threads"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert_eq!(passed_threads, expected_threads);
+    service.shutdown().await;
+}

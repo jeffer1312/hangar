@@ -676,7 +676,7 @@ impl Live {
             crate::keyring::KeyringState::Unlocked => Some(false),
             crate::keyring::KeyringState::Absent => None,
         };
-        OutsideBlock { connect: Some(ConnectState { enabled: connect.running, running: connect.enabled, error: connect.error }),
+        OutsideBlock { connect: Some(ConnectState { enabled: connect.running, running: connect.enabled, error: connect.error, stage: connect.stage }),
             funnel: *lock(&self.funnel), keyring_locked }
     }
 
@@ -737,6 +737,7 @@ impl Live {
             let (mut bound, mut headless) = (HashSet::new(), HashMap::new());
             sidecar_roots(&hangar, &mut headless, &mut bound);
             prewarm_canos(&hangar.join("prewarm"), &mut bound);
+            bound.extend(crate::runtime::codex_pool::pool_record_pids(&hangar.join("codex-sessions")));
             let waits = queue_files.into_values().filter_map(|(name, path, created)| Some((name, queue_wait(&path, created)?))).collect();
             let queues = without_working_age(waits, &working);
             let mut guard = lock(&procs);

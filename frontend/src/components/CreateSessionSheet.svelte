@@ -711,7 +711,7 @@
   let manualPath = $state('');
 
   // No desktop a folha vira MODAL centrado (mesma decisao do SettingsModal: config/opcao nao
-  // doca; ver CLAUDE.md "Config e opção moram em MODAL").
+  // doca; ver docs/decisoes/frontend.md "Config e opção moram em MODAL").
   $effect(() => {
     const mq = window.matchMedia('(min-width: 820px)');
     const on = () => (isDesktop = mq.matches); on();

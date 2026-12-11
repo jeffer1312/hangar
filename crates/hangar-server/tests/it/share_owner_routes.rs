@@ -417,6 +417,70 @@ async fn sweep_once_revokes_reborn_session_and_keeps_funnel_in_grace() {
     assert!(e.ts.on(), "carência do funnel");
 }
 
+#[tokio::test]
+async fn sweep_once_prunes_revoked_pair_orphan_from_external_pairs() {
+    let e = env();
+    let app = hangar_server::routes::AppState::new(crate::fake::config(""));
+    let (root, _) = e.share.store.create_redeemed("proj", Some("t:1".into()), Kind::Pair).unwrap();
+    e.share.pairs.add(hangar_server::share::pairs::ExternalPair {
+        share_id: root.id.clone(),
+        local_session: "proj".into(),
+        alias: "ana".into(),
+        peer_owner: "ana".into(),
+        peer_session: "Y".into(),
+        peer_address: "https://ana.tail.ts.net:8443".into(),
+        peer_token: "r".repeat(32),
+        created_at: 1.0,
+    }).unwrap();
+    e.share.access_requests.ask(&root.id, "proj").unwrap();
+    // Sessão renasceu com outra vida: a varredura revoga a raiz e deve podar external_pairs.json.
+    e.life.births.lock().unwrap().insert("proj".into(), 2);
+    hangar_server::share::owner_routes::sweep_once_for_app(
+        &app,
+        &e.share,
+        Arc::new(hangar_server::share::pair_routes::Direct),
+    ).await;
+    assert!(e.share.pairs.by_share(&root.id).is_none(), "par órfão revogado deve sair de external_pairs.json");
+    assert_eq!(e.share.access_requests.get(&root.id, "proj"), None, "pedidos pendentes da raiz podada devem sumir");
+}
+
+#[tokio::test]
+async fn prune_revoked_pairs_keeps_pairs_when_share_store_is_unreadable() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = hangar_server::routes::AppState::new(crate::fake::config(""));
+    let shares_path = dir.path().join("shares.json");
+    std::fs::write(&shares_path, b"{corrompido").unwrap();
+    let store = ShareStore::open(shares_path, Arc::new(|| 1_000.0));
+    assert!(store.unreadable());
+    let pairs = PairStore::open(dir.path().join("external_pairs.json"));
+    pairs.add(hangar_server::share::pairs::ExternalPair {
+        share_id: "ativo-antes".into(),
+        local_session: "proj".into(),
+        alias: "ana".into(),
+        peer_owner: "ana".into(),
+        peer_session: "Y".into(),
+        peer_address: "https://ana.tail.ts.net:8443".into(),
+        peer_token: "r".repeat(32),
+        created_at: 1.0,
+    }).unwrap();
+    let share = ShareState {
+        store,
+        pairs,
+        lives: Lives::new(Arc::new(FakeLife::default()), Arc::new(LifeFacts::default())),
+        tailscale: Arc::new(FakeTs::default()),
+        tunnel: Default::default(),
+        connect: None,
+        access_requests: Default::default(),
+    };
+    let pruned = hangar_server::share::pair_routes::prune_revoked_pairs(
+        &app,
+        &share,
+        Arc::new(hangar_server::share::pair_routes::Direct),
+    ).await.unwrap();
+    assert_eq!(pruned, 0);
+    assert_eq!(share.pairs.all().len(), 1, "shares.json ilegível não pode apagar external_pairs.json");
+}
+
 /// O servidor inteiro, com o portão do dono e o CORS na frente das rotas de convite.
 async fn full_server(dir: &std::path::Path) -> (SocketAddr, Arc<ShareState>) {
     let mut state = hangar_server::routes::AppState::new(crate::fake::config(""));

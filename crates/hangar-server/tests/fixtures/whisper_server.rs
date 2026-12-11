@@ -1,9 +1,13 @@
 //! Servidor mínimo da fixture: valida os argumentos e recebe áudio sem depender do Whisper real.
 use std::{io::{Read, Write}, net::{TcpListener, TcpStream}, path::PathBuf};
 
-fn argument(name: &str) -> String {
+fn optional_argument(name: &str) -> Option<String> {
     let args: Vec<_> = std::env::args().collect();
-    args.windows(2).find(|pair| pair[0] == name).map(|pair| pair[1].clone()).unwrap()
+    args.windows(2).find(|pair| pair[0] == name).map(|pair| pair[1].clone())
+}
+
+fn argument(name: &str) -> String {
+    optional_argument(name).unwrap()
 }
 
 /// Conexão que o cliente larga no meio (a checagem de saúde desiste sob carga) não derruba o servidor.
@@ -47,15 +51,25 @@ fn main() {
     let starts = model.with_extension("starts");
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&starts).unwrap();
     writeln!(file, "{}", std::process::id()).unwrap();
+    if let Some(threads) = optional_argument("--threads") {
+        std::fs::write(model.with_extension("threads"), threads).unwrap();
+    }
+    let model_text = std::fs::read_to_string(&model).unwrap_or_default();
     // `exit-first`: a primeira partida sai antes de escutar, como quando a porta reservada foi tomada.
-    if std::fs::read_to_string(&model).is_ok_and(|text| text == "exit-first")
+    if model_text == "exit-first"
         && std::fs::read_to_string(&starts).unwrap().lines().count() == 1 {
         std::process::exit(1);
+    }
+    // `start-gate:<porta>`: avisa que o boot começou e espera sinal antes de abrir a porta HTTP.
+    if let Some(port) = model_text.strip_prefix("start-gate:").and_then(|value| value.trim().parse::<u16>().ok()) {
+        let mut control = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        control.write_all(b"S").unwrap();
+        control.read_exact(&mut [0]).unwrap();
     }
     let listener = TcpListener::bind(format!("127.0.0.1:{}", argument("--port"))).unwrap();
     // `.listening`: as partidas que chegaram a escutar (a reservada pode ter sido tomada antes).
     let mut listening = std::fs::OpenOptions::new().create(true).append(true).open(model.with_extension("listening")).unwrap();
     writeln!(listening, "{}", std::process::id()).unwrap();
-    let gate = std::fs::read_to_string(&model).ok().and_then(|text| text.strip_prefix("hold:")?.parse().ok());
+    let gate = model_text.strip_prefix("hold:").and_then(|value| value.parse().ok());
     for stream in listener.incoming().flatten() { let _ = reply(stream, gate); }
 }

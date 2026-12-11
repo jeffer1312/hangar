@@ -11,6 +11,7 @@ export * from './share';
 export * from './portPreview';
 export * from './accountLogin';
 export * from './connectAccount';
+export * from './connectEvent';
 export * from './syncLogin';
 export * from './guests';
 export * from './legacyGuests';

@@ -525,3 +525,82 @@ async fn a_clean_exit_discards_every_reserve() {
     assert!(w.store.is_empty());
     assert_eq!(w.killed().len(), 2);
 }
+
+#[tokio::test]
+async fn take_client_waits_for_inflight_put_and_adopts_it() {
+    let w = world();
+    let held = w.fake.hold.lock().await;
+    let request = w.request("opus");
+    let put = w.store.reserve(&w.fake, &request, "tela");
+    let adopt = async {
+        while w.fake.spawned().is_empty() { tokio::task::yield_now().await; }
+        let take = w.store.take_client("tela");
+        tokio::pin!(take);
+        // Ainda preso no spawn: só conclui quando o PUT terminar.
+        tokio::select! {
+            res = &mut take => panic!("take_client não deveria concluir antes do PUT: {:?}", res.map(|r| r.id)),
+            () = tokio::task::yield_now() => {}
+        }
+        drop(held);
+        take.await
+    };
+    let (ticket, taken) = tokio::join!(put, adopt);
+    let ticket = ticket.expect("PUT concluiu");
+    let reserve = taken.expect("take_client adotou a reserva recém-aquecida");
+    assert_eq!(reserve.id, ticket.id);
+    assert_eq!(reserve.name, ticket.name);
+    assert_eq!(reserve.cano.pid, FAKE_PID);
+    assert!(w.store.is_empty(), "reserva adotada saiu do Store");
+    assert!(w.killed().is_empty(), "processo adotado não foi morto");
+}
+
+#[tokio::test]
+async fn take_client_returns_immediately_when_ready_absent_or_released() {
+    let w = world();
+    assert!(w.store.take_client("inexistente").await.is_none(), "sem PUT em voo volta None na hora");
+    let ticket = w.reserve("opus", "tela").await;
+    let ready = w.store.take_client("tela").await.expect("reserva já pronta volta na hora");
+    assert_eq!(ready.id, ticket.id);
+    assert!(w.store.take_client("tela").await.is_none());
+
+    // Se o PUT em voo for solto pelo DELETE, `take_client` acorda e volta None.
+    let held = w.fake.hold.lock().await;
+    let request = w.request("opus");
+    let put = w.store.reserve(&w.fake, &request, "tela");
+    let cancel_and_take = async {
+        while w.fake.spawned().len() < 2 { tokio::task::yield_now().await; }
+        let wait = w.store.take_client("tela");
+        let cancel = async {
+            w.store.release("-", Some("tela")).await;
+            drop(held);
+        };
+        let (taken, ()) = tokio::join!(wait, cancel);
+        taken
+    };
+    let (put_res, taken) = tokio::join!(put, cancel_and_take);
+    assert_eq!(put_res.unwrap_err().code, Some("erro_prewarm_solta"));
+    assert!(taken.is_none(), "PUT solto não entrega reserva");
+}
+
+#[tokio::test]
+async fn take_client_wakes_immediately_when_inflight_put_is_dropped() {
+    let w = world();
+    let held = w.fake.hold.lock().await;
+    let request = w.request("opus");
+    let mut put = Box::pin(w.store.reserve(&w.fake, &request, "tela"));
+    // Avança o PUT até entrar no spawn (e registrar `inflight`).
+    tokio::select! {
+        _ = &mut put => panic!("PUT não deveria terminar enquanto hold estiver travado"),
+        () = async { while w.fake.spawned().is_empty() { tokio::task::yield_now().await; } } => {}
+    }
+    let wait = w.store.take_client("tela");
+    let drop_put = async {
+        tokio::task::yield_now().await;
+        drop(put);
+    };
+    let (taken, ()) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(wait, drop_put) })
+        .await
+        .expect("drop do PUT deve acordar take_client na hora");
+    drop(held);
+    assert!(taken.is_none());
+}

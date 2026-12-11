@@ -284,10 +284,28 @@ fn session_life_key(code: &str) -> Option<(&str, Option<&'static str>)> {
         | "erro_codex_nao_reiniciou" | "erro_codex_reiniciando" | "erro_conta_criadora" | "erro_corpo_invalido" | "erro_criadora_ilegivel"
         | "erro_modo_desconhecido" | "erro_modo_padrao_ilegivel" | "erro_perfil_so_omp" | "erro_permissao_ocupada" | "erro_permissao_picker"
         | "erro_plano_fora_da_tela" | "erro_recarregar_so_sem_terminal" | "erro_nome_em_uso" | "erro_cwd_inexistente"
-        | "erro_config_dir_invalido" | "erro_fora_da_pasta" | "erro_motor_invalido" | "erro_motor_sem_claude" | "erro_permissao_invalida"
+        | "erro_config_dir_invalido" | "erro_fora_da_pasta" | "erro_convidado_modo_permissao" | "erro_motor_invalido" | "erro_motor_sem_claude" | "erro_permissao_invalida"
         | "erro_permissao_so_claude" | "erro_provedor_offline" | "erro_provider_sessao_invalido" | "erro_conta_reconciliacao_falhou"
         | "erro_grupo_limpeza_falhou" | "erro_troca_modo" | "erro_recarregar" | "erro_retomar" | "erro_recarregar_sem_terminal" => Some((code, None)),
         _ => family.map(|key| (code, Some(key))),
+    }
+}
+
+/// O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
+fn owner_path(path: &[&str]) -> bool {
+    matches!(path, ["alcance", "pareamento"] | ["connect" | "device-install", ..])
+        || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"])
+}
+
+/// O que o Connect recusa ao aparelho (`connect/gate.rs`, `connect/routes.rs`, `device_install/routes.rs` do servidor):
+/// só isto espera a pergunta ao endereço salvo.
+fn connect_refuses(method: &Method, path: &[&str]) -> bool {
+    match path {
+        ["alcance", "pareamento"] | ["device-install", ..] | ["peers", _, .., "token"] => true,
+        ["peers", "app-list"] => method == Method::PUT,
+        ["connect"] => method == Method::DELETE,
+        ["connect", "link" | "retry"] | ["connect", "devices", "self"] | ["connect", "peers", _, "link"] => method == Method::POST,
+        _ => false,
     }
 }
 
@@ -486,6 +504,8 @@ impl Api {
     /// O endereço salvo, mesmo quando os pedidos vão pela rede local (`route`).
     pub fn identity(&self) -> String { self.base.as_str().to_owned() }
 
+    pub(crate) fn identity_str(&self) -> &str { self.base.as_str() }
+
     /// Mesmo endereço e mesmo token, sem expor o token a quem compara.
     pub fn same_credential(&self, other: &Api) -> bool { self.base == other.base && self.token == other.token }
 
@@ -518,18 +538,31 @@ impl Api {
     }
 
     pub async fn history(&self, name: &str, limit: usize, etag: Option<&str>) -> Result<History, Failure> {
+        self.history_inner(name, limit, etag, false).await
+    }
+
+    /// Pré-busca silenciosa no hover: `no_reopen=1` nunca acorda sessão adormecida nem dispara reabertura.
+    pub async fn history_prefetch(&self, name: &str, limit: usize) -> Result<History, Failure> {
+        self.history_inner(name, limit, None, true).await
+    }
+
+    async fn history_inner(&self, name: &str, limit: usize, etag: Option<&str>, no_reopen: bool) -> Result<History, Failure> {
         let mut url = self.endpoint(Some(name), Some("history"));
-        url.query_pairs_mut().append_pair("limit", &limit.to_string());
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("limit", &limit.to_string());
+            if no_reopen { pairs.append_pair("no_reopen", "1"); }
+        }
         let mut req = self.client.get(url).timeout(Duration::from_secs(30));
         if let Some(tag) = etag { req = req.header(header::IF_NONE_MATCH, tag); }
         let r = self.checked(req.send_by(self).await.map_err(|_| Failure::transport(false))?, false).await?;
-        open_trace(|| format!("history headers {}", r.status().as_u16()));
+        if !no_reopen { open_trace(|| format!("history headers {}", r.status().as_u16())); }
         if r.status() == StatusCode::NOT_MODIFIED { return Ok(History { events: None, etag: etag.map(str::to_owned) }); }
         let etag = r.headers().get(header::ETAG).and_then(|h| h.to_str().ok()).map(str::to_owned);
         let body = r.bytes().await.map_err(|_| Failure::local("invalid_response"))?;
-        open_trace(|| format!("history body {} bytes", body.len()));
+        if !no_reopen { open_trace(|| format!("history body {} bytes", body.len())); }
         let events: Vec<ChatEvent> = serde_json::from_slice(&body).map_err(|_| Failure::local("invalid_response"))?;
-        open_trace(|| format!("history parsed {} events", events.len()));
+        if !no_reopen { open_trace(|| format!("history parsed {} events", events.len())); }
         Ok(History { events: Some(events), etag })
     }
 
@@ -610,7 +643,7 @@ impl Api {
 
     /// POST com corpo cru numa rota do servidor (evidência do Mission Control). Queda depois de mandar é incerteza.
     pub async fn server_upload(&self, path: &[&str], query: &[(&str, &str)], bytes: Vec<u8>) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_url(path, query)).header(header::CONTENT_TYPE, "application/octet-stream")
+        let r = self.client.post(self.server_target(&Method::POST, path, query).await).header(header::CONTENT_TYPE, "application/octet-stream")
             .body(bytes).timeout(Duration::from_secs(UPLOAD_SECONDS)).send_by(self).await.map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
@@ -910,6 +943,14 @@ impl Api {
     /// O servidor monta `file/page` com o endereço em que escuta, que daqui pode não alcançar; o token do dono nunca vai.
     pub fn page_url(&self, open_url: &str) -> Option<String> { rebase_page_url(&route::owner_route(self), open_url).map(|url| url.to_string()) }
 
+    /// Página isolada do HTML citado (`file/page`, mesma autorização do `/file`), com o bilhete dela em `open_url`. O bilhete
+    /// só abre pela porta do dono: sem caminho até ela, nem depois de perguntar ao salvo, o pedido não sai pelo Connect.
+    pub async fn request_page(&self, session: &str, path: &str) -> Result<Value, Failure> {
+        route::reach_owner(self).await;
+        if !route::reaches_owner_port(&self.identity()) { return Err(Failure::local("connection_failed")); }
+        self.server_send(Method::POST, &["sessions", session, "file", "page"], Some(json!({"path": path})), 30).await
+    }
+
     /// Diagrama desenhado pelo servidor (`POST /api/mermaid`). Só 503, rede e prazo podem passar numa nova tentativa.
     pub async fn mermaid(&self, source: &str, dark: bool, width: u32) -> MermaidReply {
         let url = self.server_url(&["mermaid"], &[]);
@@ -1094,12 +1135,16 @@ impl Api {
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
+    /// Como `server_url`. O que o Connect recusa pergunta antes ao endereço salvo ainda não tentado; o que ele atende
+    /// como aparelho sai já e deixa a pergunta correndo.
+    pub(crate) async fn server_target(&self, method: &Method, path: &[&str], query: &[(&str, &str)]) -> Url {
+        if connect_refuses(method, path) { route::reach_owner(self).await; } else if owner_path(path) { route::reach_owner_later(self); }
+        self.server_url(path, query)
+    }
+
     /// `/api/<path>` do servidor (fora de uma sessão), com o método pedido.
     fn server_url(&self, path: &[&str], query: &[(&str, &str)]) -> Url {
-        // O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
-        let owner = matches!(path, ["alcance", "pareamento"] | ["connect" | "device-install", ..])
-            || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"]);
-        let mut url = if owner { route::owner_route(self) } else { self.route() };
+        let mut url = if owner_path(path) { route::owner_route(self) } else { self.route() };
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().push("api").extend(path);
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         url
@@ -1107,7 +1152,7 @@ impl Api {
 
     /// Leitura do servidor (cotação, diário, estado da atualização): queda é rede, nunca incerteza.
     pub async fn server_read(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.get(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|e| Failure::lost("GET", &e, false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
@@ -1117,7 +1162,7 @@ impl Api {
 
     /// Como `server_events`, com parâmetros na URL.
     pub async fn server_events_query(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Response, Failure> {
-        let req = self.client.get(self.server_url(path, query)).header(header::ACCEPT, "text/event-stream");
+        let req = self.client.get(self.server_target(&Method::GET, path, query).await).header(header::ACCEPT, "text/event-stream");
         let r = tokio::time::timeout(Duration::from_secs(15), req.send_by(self)).await
             .map_err(|_| Failure::transport(false))?.map_err(|_| Failure::transport(false))?;
         // Sucesso volta sem ler o corpo; o prazo só pega o corpo de erro que nunca termina, e o fluxo segue sem prazo.
@@ -1131,7 +1176,7 @@ impl Api {
     /// Como `server_read`, com o valor de um cabeçalho da resposta (o total de conversas da busca).
     pub async fn server_read_header(&self, path: &[&str], query: &[(&str, &str)], seconds: u64, header: &str)
         -> Result<(Value, Option<String>), Failure> {
-        let r = self.client.get(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.get(self.server_target(&Method::GET, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|e| Failure::lost("GET", &e, false))?;
         let r = self.checked(r, false).await?;
         let value = r.headers().get(header).and_then(|h| h.to_str().ok()).map(str::to_owned);
@@ -1140,7 +1185,7 @@ impl Api {
 
     /// Arquivo inteiro do servidor (o diário), com o mesmo teto dos anexos.
     pub async fn server_bytes(&self, path: &[&str], seconds: u64) -> Result<Vec<u8>, Failure> {
-        let r = self.client.get(self.server_url(path, &[])).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.get(self.server_target(&Method::GET, path, &[]).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(false))?;
         Self::capped_bytes(self.checked(r, false).await?).await
     }
@@ -1164,13 +1209,13 @@ impl Api {
 
     /// Mutação no servidor, sem retry: queda depois de enviar é incerteza.
     pub async fn server_post(&self, path: &[&str], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_url(path, &[])).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.post(self.server_target(&Method::POST, path, &[]).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
     pub async fn server_post_query(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.post(self.server_target(&Method::POST, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
@@ -1183,7 +1228,8 @@ impl Api {
     pub async fn server_send_query(&self, method: reqwest::Method, path: &[&str], query: &[(&str, &str)], body: Option<Value>,
         seconds: u64) -> Result<Value, Failure> {
         let label = method.clone();
-        let mut req = self.client.request(method, self.server_url(path, query));
+        let target = self.server_target(&method, path, query).await;
+        let mut req = self.client.request(method, target);
         if let Some(body) = body { req = req.json(&body); }
         let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
@@ -1211,7 +1257,7 @@ impl Api {
 
     /// DELETE de conta: o 409 de conta em uso com a lista do que a prende volta como `Removed::Held`.
     pub async fn remove_account(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Removed, Failure> {
-        let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.delete(self.server_target(&Method::DELETE, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         if r.status() == StatusCode::CONFLICT {
             let body = r.json::<Value>().await.ok();
@@ -1227,7 +1273,8 @@ impl Api {
     pub async fn hub(&self, method: reqwest::Method, path: &[&str], query: &[(&str, &str)], body: Option<Value>, cookie: Option<&str>,
         seconds: u64) -> Result<(Value, Option<String>), Failure> {
         let (post, label) = (method != reqwest::Method::GET, method.clone());
-        let mut req = self.client.request(method, self.server_url(path, query));
+        let target = self.server_target(&method, path, query).await;
+        let mut req = self.client.request(method, target);
         if let Some(cookie) = cookie {
             let mut value = header::HeaderValue::from_str(cookie).map_err(|_| Failure::local("invalid_token"))?;
             value.set_sensitive(true);
@@ -1260,7 +1307,7 @@ impl Api {
 
     /// DELETE com parâmetros na URL (cancelar o login do Codex leva a tentativa na query).
     pub async fn server_delete(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
+        let r = self.client.delete(self.server_target(&Method::DELETE, path, query).await).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked_as(r, true, "DELETE").await?.json().await.map_err(|_| Failure::transport(true))
     }
@@ -1367,8 +1414,16 @@ impl Api {
     async fn stream(&self, name: Option<&str>, cursor: &str) -> Result<Response, Failure> {
         let mut url = self.endpoint(name, Some("events"));
         let route = url.clone();
-        // O app junta a diferença da vista dos mods (`plugin_ui::apply_delta`).
-        if name.is_some() { url.query_pairs_mut().append_pair("ui_delta", "1"); }
+        // O app junta a diferença da vista dos mods (`plugin_ui::apply_delta`), reconhece `caught_up`
+        // (`settled=1`) e, sem cursor prévio, pede backfill curto (`backfill=16`) pois já lê `/history` em paralelo.
+        if name.is_some() {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("ui_delta", "1");
+            pairs.append_pair("settled", "1");
+            if cursor.is_empty() {
+                pairs.append_pair("backfill", "16");
+            }
+        }
         let mut req = self.client.get(url).header(header::ACCEPT, "text/event-stream");
         if !cursor.is_empty() { req = req.header("Last-Event-ID", cursor); }
         let failed = |code: &str, answered: bool| diary::stream_open_failed(self, &route, name.is_none(), code, answered);
