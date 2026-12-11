@@ -315,6 +315,27 @@ describe('credencial de aparelho e rota do Connect', () => {
     release();
   });
 
+  test('o mesmo host de novo tenta outra vez quando a primeira leitura ainda não trazia o Connect', async () => {
+    machine(connectUrl);
+    useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password' }] });
+    const answer = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+    let connect: string | null = null;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) =>
+      new URL(url).pathname === '/api/alcance' ? response({ enderecos: [], connect }) : answer(url, init));
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await settle();
+    await settle();
+    expect(useServers.getState().servers[0].connect).toBeUndefined();
+
+    connect = connectUrl;
+    created[0].trigger('connect', JSON.stringify({ host: 'pc1.acme.hangar.dev.br' }));
+    await vi.waitFor(() => expect(useServers.getState().servers[0].connect).toMatchObject({ url: connectUrl, id: 'home' }));
+    release();
+  });
+
   test('evento connect repetido não troca a credencial de novo nem reabre a lista', async () => {
     machine(connectUrl);
     useServers.setState({ servers: [{ ...device, ownerToken: 'owner-password', connect: { url: connectUrl, id: 'home' } }] });

@@ -648,6 +648,8 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         return;
       }
       const route = await discoverConnectRoute(server);
+      // Sem rota ainda (o alcance pode chegar depois do evento): o mesmo host, quando vier de novo, tenta outra vez.
+      if (!route) connectHosts.delete(s.id);
       if (!route || !isCurrent(attempt)) return;
       const learned = useServers.getState().rememberConnect(server.id, route, server);
       // Connect já gravado: só reabre fora da rede local e do próprio Connect, que já vencem a decisão.
@@ -657,6 +659,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         connect(serversCache, get, set, s.id);
       }
     }).catch(() => {
+      connectHosts.delete(s.id);
       registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed' });
     });
   };

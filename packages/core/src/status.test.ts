@@ -316,6 +316,12 @@ describe('connectStageView: passo da ligação ao Connect', () => {
   const locale = getLocale();
   afterEach(() => overwriteGetLocale(() => locale));
 
+  it('nome do servidor que coincide com propriedade herdada não vira texto', () => {
+    overwriteGetLocale(() => 'pt');
+    expect(connectStageView({ step: 'constructor' })).toEqual({ kind: 'working', text: 'Ligando…' });
+    expect(connectStageView({ step: 'failed', code: 'toString', at: 'constructor' })).toEqual({ kind: 'failed', text: 'Algo deu errado ao ligar o Connect.' });
+  });
+
   it('passo em andamento vira "Ligando: <passo>…", sem barra', () => {
     overwriteGetLocale(() => 'pt');
     expect(connectStageView({ step: 'certificate' })).toEqual({ kind: 'working', text: 'Ligando: Emitindo o certificado…' });

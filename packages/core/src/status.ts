@@ -239,16 +239,20 @@ const CONNECT_FAILURES: Record<string, () => string> = {
 
 const MIB = 1024 * 1024;
 
+// O nome vem do servidor: `constructor` ou `toString` achariam a função herdada do Object.
+const own = <T>(table: Record<string, T>, key: string | undefined): T | undefined =>
+  key !== undefined && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+
 /** O que a tela diz do passo da ligação, já no idioma do aparelho. */
 export function connectStageView(stage: StatusConnectStage): ConnectStageView {
   if (stage.step === 'ready') return { kind: 'ready' };
   if (stage.step === 'failed') {
-    const text = (stage.code ? CONNECT_FAILURES[stage.code] : undefined)?.() ?? m.connect_failed_generic();
+    const text = own(CONNECT_FAILURES, stage.code)?.() ?? m.connect_failed_generic();
     // Servidor antigo não manda `at`, e passo que este cliente não conhece não tem nome: fica só o erro.
-    const at = stage.at ? CONNECT_STEP_TEXT[stage.at] : undefined;
+    const at = own(CONNECT_STEP_TEXT, stage.at);
     return at ? { kind: 'failed', text, at: m.connect_failed_at({ step: at() }) } : { kind: 'failed', text };
   }
-  const name = CONNECT_STEP_TEXT[stage.step];
+  const name = own(CONNECT_STEP_TEXT, stage.step);
   if (!name) return { kind: 'working', text: m.native_connect_turning_on() };
   const text = m.connect_step_now({ step: name() });
   const { done_bytes: done, total_bytes: total } = stage;
