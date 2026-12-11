@@ -1,5 +1,5 @@
 import { createHash, createHmac } from 'node:crypto';
-import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { baseOf, configureApi, configureDiag, definirArmazem, _resetRotasForTests, estaDesligado, isServerParked, registrarFalha, registrarSucesso, retryAfterMs, retentarAgora } from '@hangar/core';
 import { prefs } from './prefs';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -285,6 +285,21 @@ describe('credencial de aparelho e rota do Connect', () => {
     // A rota aprendida reabre a lista já por ela.
     await vi.waitFor(() => expect(created).toHaveLength(3));
     expect(created[2].url.startsWith(`${connectUrl}/api/sessions/events`)).toBe(true);
+    release();
+  });
+
+  test('a rota do Connect que não se grava deixa a classe do erro no diário', async () => {
+    machine(connectUrl);
+    const diagnostics: Record<string, unknown>[] = [];
+    configureDiag({ registrar: (entry) => { diagnostics.push({ ...entry }); }, novoReq: () => 'connect-teste' });
+    const rememberDevice = useServers.getState().rememberDevice;
+    onTestFinished(() => useServers.setState({ rememberDevice }));
+    useServers.setState({ rememberDevice: () => { throw new SyntaxError('cofre ilegível'); } });
+    const release = useSessions.getState().retain();
+    await vi.waitFor(() => expect(created).toHaveLength(1));
+    created[0].trigger('sessions', '[]');
+    await vi.waitFor(() => expect(diagnostics).toContainEqual(expect.objectContaining({ evento: 'connect.rota_nao_gravada', classe: 'json_invalid' })),
+      { timeout: 5000 });
     release();
   });
 

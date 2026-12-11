@@ -83,6 +83,8 @@ pub struct Endpoint {
     /// Raiz aceita além das do sistema; só os testes, com certificado do `rcgen`.
     pub extra_root: Option<CertificateDer<'static>>,
     pub proxy: Option<Proxy>,
+    /// A variável do proxy do ambiente que não deu para usar: a falha da conexão direta a cita, sem o valor.
+    pub ignored_proxy: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -124,6 +126,8 @@ pub enum TransportError {
     Timeout,
     TooManyStreams,
     Mux(yamux::ConnectionError),
+    /// A conexão direta falhou com um proxy do ambiente fora de uso.
+    Direct { ignored_proxy: &'static str, cause: Box<TransportError> },
 }
 
 impl fmt::Display for TransportError {
@@ -136,6 +140,7 @@ impl fmt::Display for TransportError {
             Self::Timeout => f.write_str("o servidor do túnel não respondeu a tempo"),
             Self::TooManyStreams => f.write_str("conexões demais abertas ao mesmo tempo no túnel"),
             Self::Mux(e) => write!(f, "sessão do túnel indisponível: {e}"),
+            Self::Direct { ignored_proxy, cause } => write!(f, "{cause}; proxy do ambiente ignorado ({ignored_proxy})"),
         }
     }
 }
@@ -145,8 +150,13 @@ impl std::error::Error for TransportError {}
 /// Primeiro proxy do ambiente para chegar a `target`. Nunca impede a subida: o que não dá para usar
 /// vira aviso e conexão direta.
 pub fn proxy_from_env(get: impl Fn(&str) -> Option<String>, target: &str) -> Option<Proxy> {
+    env_proxy(get, target).ok().flatten()
+}
+
+/// Como `proxy_from_env`, com a variável do proxy que ficou de fora no erro: a conexão direta que falhar a cita.
+pub fn env_proxy(get: impl Fn(&str) -> Option<String>, target: &str) -> Result<Option<Proxy>, &'static str> {
     if NO_PROXY_VARS.iter().filter_map(|var| get(var)).any(|list| no_proxy_matches(&list, target)) {
-        return None;
+        return Ok(None);
     }
     for var in PROXY_VARS {
         let Some(raw) = get(var) else { continue };
@@ -155,11 +165,12 @@ pub fn proxy_from_env(get: impl Fn(&str) -> Option<String>, target: &str) -> Opt
             continue;
         }
         // O valor pode ter senha: o aviso cita só a variável e o motivo.
-        return Proxy::parse(raw)
-            .inspect_err(|reason| tracing::warn!(var, %reason, "proxy do ambiente sem uso no túnel do Connect; conexão direta"))
-            .ok();
+        return Proxy::parse(raw).map(Some).map_err(|reason| {
+            tracing::warn!(var, %reason, "proxy do ambiente sem uso no túnel do Connect; conexão direta");
+            var
+        });
     }
-    None
+    Ok(None)
 }
 
 /// Lista separada por vírgula: o domínio vale para ele e os subdomínios, com ou sem ponto inicial;
@@ -349,7 +360,11 @@ where
 
 /// Abre a sessão yamux até o `frps`.
 pub async fn connect(endpoint: &Endpoint) -> Result<Mux, TransportError> {
-    let ws = tokio::time::timeout(DIAL_TIMEOUT, dial(endpoint)).await.map_err(|_| TransportError::Timeout)??;
+    let dialed = tokio::time::timeout(DIAL_TIMEOUT, dial(endpoint)).await.unwrap_or_else(|_| Err(TransportError::Timeout));
+    let ws = dialed.map_err(|cause| match endpoint.ignored_proxy {
+        Some(ignored_proxy) => TransportError::Direct { ignored_proxy, cause: Box::new(cause) },
+        None => cause,
+    })?;
     Ok(Mux::client(WsIo::new(ws)))
 }
 
@@ -772,7 +787,7 @@ mod tests {
             drop(session);
         });
 
-        let endpoint = Endpoint { server_addr: "localhost".into(), port, extra_root: Some(root), proxy: None };
+        let endpoint = Endpoint { server_addr: "localhost".into(), port, extra_root: Some(root), proxy: None, ignored_proxy: None };
         let mux = timeout(CEILING, connect(&endpoint)).await.unwrap().unwrap();
         let mut client = timeout(CEILING, mux.open_stream()).await.unwrap().unwrap();
         client.write_all(b"ping").await.unwrap();
@@ -945,6 +960,25 @@ mod tests {
 
     fn vars(vars: Vec<(&'static str, String)>) -> impl Fn(&str) -> Option<String> {
         move |name| vars.iter().find(|(var, _)| *var == name).map(|(_, value)| value.clone())
+    }
+
+    #[test]
+    fn proxy_ignorado_diz_so_a_variavel() {
+        let ignored = env_proxy(vars(vec![("HTTPS_PROXY", format!("ftp://{}@proxy.local", "usuario:senha-secreta"))]), "connect.example");
+        assert_eq!(ignored, Err("HTTPS_PROXY"));
+        let used = env_proxy(vars(vec![("HTTPS_PROXY", "http://proxy.local:3128".into())]), "connect.example");
+        assert!(used.is_ok_and(|proxy| proxy.is_some()));
+    }
+
+    #[tokio::test]
+    async fn conexao_direta_que_falha_cita_o_proxy_ignorado() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let endpoint =
+            Endpoint { server_addr: "127.0.0.1".into(), port, extra_root: None, proxy: None, ignored_proxy: Some("HTTPS_PROXY") };
+        let error = connect(&endpoint).await.err().expect("a porta fechada aceitou a conexão").to_string();
+        assert!(error.contains("proxy do ambiente ignorado (HTTPS_PROXY)"), "{error}");
     }
 
     /// O `frpc` aceitava esses e o túnel não: viram conexão direta, nunca erro.

@@ -313,6 +313,7 @@ describe('statusBands', () => {
 
 describe('connectStageView: passo da ligação ao Connect', () => {
   const MIB = 1024 * 1024;
+  const progressOf = (view: ReturnType<typeof connectStageView>) => view.kind === 'working' ? view.progress : undefined;
   const locale = getLocale();
   afterEach(() => overwriteGetLocale(() => locale));
 
@@ -334,13 +335,13 @@ describe('connectStageView: passo da ligação ao Connect', () => {
       kind: 'working', text: 'Ligando: Baixando o Caddy…', progress: { fraction: 0.3, text: '12,0 de 40,0 MB' },
     });
     overwriteGetLocale(() => 'en');
-    expect(connectStageView({ step: 'downloading_caddy', done_bytes: 12.25 * MIB, total_bytes: 40 * MIB }).progress?.text).toBe('12.3 of 40.0 MB');
+    expect(progressOf(connectStageView({ step: 'downloading_caddy', done_bytes: 12.25 * MIB, total_bytes: 40 * MIB }))?.text).toBe('12.3 of 40.0 MB');
   });
 
   it('download sem total não inventa barra; byte além do total não passa de cheio', () => {
     overwriteGetLocale(() => 'pt');
     expect(connectStageView({ step: 'downloading_caddy', done_bytes: 5 * MIB })).toEqual({ kind: 'working', text: 'Ligando: Baixando o Caddy…' });
-    expect(connectStageView({ step: 'downloading_caddy', done_bytes: 41 * MIB, total_bytes: 40 * MIB }).progress?.fraction).toBe(1);
+    expect(progressOf(connectStageView({ step: 'downloading_caddy', done_bytes: 41 * MIB, total_bytes: 40 * MIB }))?.fraction).toBe(1);
   });
 
   it('passo desconhecido (servidor mais novo) mostra o "Ligando…" genérico', () => {

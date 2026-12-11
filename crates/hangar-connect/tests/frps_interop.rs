@@ -392,6 +392,7 @@ impl Rig {
             port: front_port,
             extra_root: Some(pki.root.clone()),
             proxy: None,
+            ignored_proxy: None,
         };
         let sites = vec![Site { host: HOST.to_owned() }];
         let config_tunnel = TunnelConfig::new(endpoint, TOKEN.to_owned(), MACHINE_KEY.to_owned(), sites);

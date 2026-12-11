@@ -68,8 +68,11 @@ pub fn frps(linked: &Linked) -> Result<Endpoint, ConnectError> {
 fn frps_with(linked: &Linked, env: impl Fn(&str) -> Option<String>) -> Result<Endpoint, ConnectError> {
     linked.validate()?;
     let (server, port) = frps_endpoint(&linked.frps_addr).ok_or_else(Linked::invalid)?;
-    let proxy = transport::proxy_from_env(env, server);
-    Ok(Endpoint { server_addr: server.to_owned(), port, extra_root: None, proxy })
+    let (proxy, ignored_proxy) = match transport::env_proxy(env, server) {
+        Ok(proxy) => (proxy, None),
+        Err(var) => (None, Some(var)),
+    };
+    Ok(Endpoint { server_addr: server.to_owned(), port, extra_root: None, proxy, ignored_proxy })
 }
 
 fn caddy_site(host: &str, port: u16) -> String {
@@ -189,6 +192,7 @@ mod tests {
             .expect("proxy sem suporte impediu a subida");
         assert_eq!((endpoint.server_addr.as_str(), endpoint.port), ("connect.hangar.dev.br", 443));
         assert!(endpoint.proxy.is_none(), "{:?}", endpoint.proxy);
+        assert_eq!(endpoint.ignored_proxy, Some("HTTPS_PROXY"), "a falha da conexão direta não diria que o proxy ficou de fora");
     }
 
     #[test]

@@ -484,7 +484,10 @@ async fn decide_by(api: &Api, saved: Option<Lan>, connect: Option<ConnectRoute>,
         else => false,
     };
     proof.abort();
-    if !connected { return api.base.clone(); }
+    if !connected {
+        crate::log_line(&format!("connect: {url} sem prova da máquina {}; a rota fica no endereço salvo", api.identity()));
+        return api.base.clone();
+    }
     // Provado, o Connect responde o identificador no lugar do salvo e ensina a rede local nova.
     let known_lan = lan.as_ref().and_then(lan_url);
     match learn_at(api, url.clone()).await.as_ref().and_then(|lan| lan_url(lan).map(|route| (route, lan.id.clone()))) {
@@ -703,8 +706,9 @@ async fn refresh(api: Api, force: bool) {
 }
 
 fn store(identity: &str, connect: ConnectRoute) {
+    // Descartada aqui, ela segue válida na máquina: o id no log é o que se remove em Aparelhos.
     let Ok(client) = super::bearer_client(&connect.token) else {
-        crate::log_line(&format!("connect: credencial de aparelho de {identity} com formato inválido, não guardada"));
+        crate::log_line(&format!("connect: credencial de aparelho {} de {identity} com formato inválido, descartada; segue válida na máquina", connect.device_id));
         return;
     };
     let stored = with(|t| {
@@ -715,7 +719,7 @@ fn store(identity: &str, connect: ConnectRoute) {
         Some(std::mem::take(&mut known.reroute_on_store))
     });
     let Some(rerouted) = stored else {
-        return crate::log_line(&format!("connect: credencial de aparelho de {identity} chegou depois da recusa e foi descartada"));
+        return crate::log_line(&format!("connect: credencial de aparelho {} de {identity} chegou depois da recusa e foi descartada; segue válida na máquina", connect.device_id));
     };
     notify(identity.to_owned(), Learned::Connect(connect));
     if rerouted { reroute(identity); }
@@ -745,7 +749,7 @@ async fn enroll(api: &Api, identity: &str, url: String, id: String) {
     let name = DEVICE_NAME.get().cloned().unwrap_or_else(|| "Hangar desktop".into());
     let response = match api.client.post(target).json(&json!({"device_name": name})).timeout(ENROLL_TIMEOUT).send().await {
         Ok(response) => response,
-        Err(_) => return failed(true, "rede"),
+        Err(cause) => return failed(true, &format!("rede: {cause}")),
     };
     let status = response.status().as_u16();
     let body = response.json::<Value>().await.ok();

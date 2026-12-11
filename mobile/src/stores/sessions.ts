@@ -658,9 +658,10 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
         disconnect(s.id);
         connect(serversCache, get, set, s.id);
       }
-    }).catch(() => {
+    }).catch((error: unknown) => {
       connectHosts.delete(s.id);
-      registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed' });
+      registrarDiag({ evento: 'connect.rota_nao_gravada', nivel: 'aviso', tela: 'lista', operacao: s.id, codigo: 'connect_route_store_failed',
+        classe: errorClass(error) });
     });
   };
   const receivedList = () => {

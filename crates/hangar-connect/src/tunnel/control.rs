@@ -102,7 +102,7 @@ async fn session(
         Err(ended) => return ended,
     };
     let mut control =
-        Control { mux: &mux, writer, run_id: run_id.as_str(), proxies: BTreeMap::new(), state, ponged: false };
+        Control { mux: &mux, writer, run_id: run_id.as_str(), proxies: BTreeMap::new(), owner: None, state, ponged: false };
     // Só o Pong sem erro prova a sessão: com o plugin recusando o batimento o login ainda passa, e
     // zerar a espera aí refaria o login a cada segundo.
     match control.serve(reader, sites, stop, work).await {
@@ -177,6 +177,8 @@ struct Control<'a> {
     writer: ControlWriter,
     run_id: &'a str,
     proxies: BTreeMap<String, Proxy>,
+    /// O primeiro site pedido, o endereço do dono: a recusa dele não pode ficar atrás da de um site à parte.
+    owner: Option<String>,
     state: &'a watch::Sender<TunnelState>,
     ponged: bool,
 }
@@ -191,8 +193,8 @@ impl Control<'_> {
     ) -> Ended {
         // Logado antes de qualquer proxy: o Caddy pode subir enquanto o `frps` responde.
         self.publish_state();
-        let wanted = hosts(&sites.borrow_and_update());
-        if let Err(cause) = self.apply_sites(wanted).await {
+        let wanted = sites.borrow_and_update().clone();
+        if let Err(cause) = self.apply_sites(&wanted).await {
             return Ended::down(cause);
         }
         let mut ping = tokio::time::interval(PING_EVERY);
@@ -213,8 +215,8 @@ impl Control<'_> {
                 () = wait_until(due) => self.resend_due().await,
                 changed = sites.changed() => match changed {
                     Ok(()) => {
-                        let wanted = hosts(&sites.borrow_and_update());
-                        self.apply_sites(wanted).await
+                        let wanted = sites.borrow_and_update().clone();
+                        self.apply_sites(&wanted).await
                     }
                     // Só some junto com o `TunnelHandle`, que também aborta esta tarefa.
                     Err(_) => return Ended::Stopped,
@@ -264,7 +266,9 @@ impl Control<'_> {
         Ok(())
     }
 
-    async fn apply_sites(&mut self, wanted: BTreeSet<String>) -> Result<(), String> {
+    async fn apply_sites(&mut self, sites: &[Site]) -> Result<(), String> {
+        self.owner = sites.first().map(|site| site.host.clone());
+        let wanted = hosts(sites);
         let gone: Vec<String> = self.proxies.keys().filter(|host| !wanted.contains(*host)).cloned().collect();
         for host in gone {
             self.proxies.remove(&host);
@@ -306,17 +310,17 @@ impl Control<'_> {
         Ok(())
     }
 
-    /// Logado, ou a primeira recusa de proxy ainda de pé.
+    /// Logado, ou a recusa de proxy ainda de pé: a do dono antes, senão a primeira.
     fn publish_state(&self) {
         let next = self
             .proxies
             .iter()
-            .find_map(|(host, proxy)| match proxy {
-                Proxy::Refused { reason, .. } | Proxy::Waiting { refused: Some(reason), .. } => {
-                    Some(TunnelState::ProxyRefused { host: host.clone(), reason: reason.clone() })
-                }
+            .filter_map(|(host, proxy)| match proxy {
+                Proxy::Refused { reason, .. } | Proxy::Waiting { refused: Some(reason), .. } => Some((host, reason)),
                 _ => None,
             })
+            .min_by_key(|(host, _)| self.owner.as_ref() != Some(*host))
+            .map(|(host, reason)| TunnelState::ProxyRefused { host: host.clone(), reason: reason.clone() })
             .unwrap_or(TunnelState::LoggedIn);
         self.state.send_if_modified(|state| {
             let changed = *state != next;
@@ -528,6 +532,20 @@ mod tests {
         let waited = refused.elapsed();
         assert!(waited >= Duration::from_secs(30) && waited < Duration::from_secs(40), "{waited:?}");
         wait_state(&handle, |s| *s == TunnelState::LoggedIn).await;
+        handle.stop().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recusa_do_endereco_do_dono_vence_a_de_um_site_opcional() {
+        let mut fake = FakeFrps::new(TOKEN);
+        // O convite vem antes na ordem dos nomes: a recusa dele não pode esconder a do dono.
+        let (owner, guest) = ("pc.conta.hangar.dev.br", "pc--guest.conta.hangar.dev.br");
+        fake.refuse_proxy(guest, Some("convite recusado"));
+        fake.refuse_proxy(owner, Some("dono recusado"));
+        let handle = start(&fake, &[owner, guest]);
+        next_login(&mut fake).await;
+        let state = wait_state(&handle, |s| matches!(s, TunnelState::ProxyRefused { host, .. } if host == owner)).await;
+        assert_eq!(state, TunnelState::ProxyRefused { host: owner.to_owned(), reason: "dono recusado".to_owned() });
         handle.stop().await;
     }
 

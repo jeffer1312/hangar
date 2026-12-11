@@ -255,7 +255,10 @@ fn finished(st: &AppState, headers: &HeaderMap, outcome: Result<Result<(), Conne
     match outcome {
         Ok(Ok(())) => reply(headers, StatusCode::OK, json!(st.connect_supervisor.status())),
         Ok(Err(failure)) => error(headers, failure.status, failure.code, &failure.msg),
-        Err(_) => error(headers, StatusCode::INTERNAL_SERVER_ERROR, "connect_start_failed", "a operação do Connect foi interrompida"),
+        Err(interrupted) => {
+            tracing::error!(code = "connect_start_failed", "a operação do Connect foi interrompida: {interrupted}");
+            error(headers, StatusCode::INTERNAL_SERVER_ERROR, "connect_start_failed", "a operação do Connect foi interrompida")
+        }
     }
 }
 
@@ -272,14 +275,27 @@ pub fn outside_check() -> ReachCheck {
     })
 }
 
-/// A subida segue sem quem pediu: o progresso vai pelo `stage`, e a falha também fica em `error`.
+/// A subida segue sem quem pediu: o progresso vai pelo `stage`, e a falha também fica em `error`. Em tarefa
+/// própria: o pânico dela vira falha da subida, senão o Connect ficaria "subindo" no passo em que parou.
 fn spawn_finish(st: &Arc<AppState>, linking: Linking) {
     let (supervisor, state) = (st.connect_supervisor.clone(), st.clone());
     tokio::spawn(async move {
-        // Connect ligado agora: as máquinas já salvas ganham o caminho por ele.
-        if supervisor.finish_link(linking).await.is_ok() {
-            crate::machine_peers::connect_route::spawn(&state, None);
-            announce_when_ready(&state);
+        let finishing = tokio::spawn({
+            let supervisor = supervisor.clone();
+            async move { supervisor.finish_link(linking).await }
+        });
+        match finishing.await {
+            // Connect ligado agora: as máquinas já salvas ganham o caminho por ele.
+            Ok(Ok(())) => {
+                crate::machine_peers::connect_route::spawn(&state, None);
+                announce_when_ready(&state);
+            }
+            // A causa já está em `status().error` e no passo `failed`.
+            Ok(Err(_)) => {}
+            Err(interrupted) => {
+                tracing::error!(code = "connect_start_failed", "a subida do Connect foi interrompida: {interrupted}");
+                supervisor.start_interrupted(&interrupted.to_string());
+            }
         }
     });
 }
@@ -390,7 +406,10 @@ async fn open_preview(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
     let (host, unconfirmed) = match tokio::spawn(async move { supervisor.publish_preview().await }).await {
         Ok(Ok(published)) => published,
         Ok(Err(failure)) => return error(&headers, failure.status, failure.code, &failure.msg),
-        Err(_) => return error(&headers, StatusCode::INTERNAL_SERVER_ERROR, "connect_start_failed", "a operação do Connect foi interrompida"),
+        Err(interrupted) => {
+            tracing::error!(code = "connect_start_failed", "a publicação da prévia foi interrompida: {interrupted}");
+            return error(&headers, StatusCode::INTERNAL_SERVER_ERROR, "connect_start_failed", "a operação do Connect foi interrompida");
+        }
     };
     // O site recém-nascido ainda espera DNS e certificado. O 401 é a resposta do listener a quem não tem o link.
     if unconfirmed {
