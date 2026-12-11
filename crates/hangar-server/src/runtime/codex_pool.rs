@@ -741,6 +741,25 @@ impl CodexSharedPool {
         self.unsubscribe_threads(&pool_key, known_threads).await
     }
 
+    /// Solta as threads da sessão do pool gravado no sidecar quando ele não é o da chave atual: o
+    /// app-server antigo segue vivo e recusaria o `thread/resume` no novo ("already has an active writer").
+    /// Devolve se o pool gravado era outro.
+    pub async fn release_stale(
+        &self,
+        recorded_cano: &Value,
+        current: &PoolKey,
+        sidecar_dir: &Path,
+        known_threads: &HashSet<String>,
+    ) -> Result<bool, RuntimeError> {
+        match shared_pool_key(recorded_cano) {
+            Some(old) if old != current.cano_key() => {
+                self.unsubscribe_surviving_shared(recorded_cano, sidecar_dir, known_threads).await?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Adquire uma conexão virtual para a sessão: reutiliza slot vivo, adota processo sobrevivente
     /// gravado em `<codex_dir>/pools/pool-*.json`, ou sobe um único processo novo sob single-flight.
     pub async fn acquire(
@@ -1517,7 +1536,8 @@ async fn run_mux(ctx: MuxContext) {
     let mut reconnect_grace_deadline: Option<Instant> =
         (!reconnecting_threads.is_empty()).then(|| Instant::now() + RECONNECT_REQUEST_GRACE);
     let mut init_state = InitState::NotStarted;
-    let mut idle_deadline: Option<Instant> = None;
+    // Slot adotado só para soltar threads nunca recebe sessão: sem prazo, o app-server ficaria vivo.
+    let mut idle_deadline: Option<Instant> = Some(Instant::now() + idle_ttl);
     let mut idle_expiry_guard: Option<tokio::sync::OwnedMutexGuard<()>> = None;
     let mut kill_on_exit = false;
     let mut remove_record_on_exit = false;
@@ -3693,5 +3713,62 @@ mod tests {
 
         io_a.stop_preserving_threads().await;
         b.connection.start(1, 32).stop_preserving_threads().await;
+    }
+
+    #[tokio::test]
+    async fn release_stale_unsubscribes_the_old_pool_and_reaps_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sidecars = tmp.path().join("codex-sessions");
+        let home = tmp.path().join(".codex");
+        let (backend, mut connected_rx) = MockBackend::new();
+        let old_key = test_key(&home);
+        let old_cano_key = old_key.cano_key();
+        let new_key = PoolKey { env_fingerprint: "fp-b".into(), ..old_key.clone() };
+
+        let surviving_pid = 4343u32;
+        backend.alive_pids.lock().unwrap().insert((surviving_pid, old_cano_key.clone()));
+        let mut cano = Cano {
+            pid: surviving_pid,
+            escuta: format!("mock:{surviving_pid}"),
+            token: "tok".into(),
+            ts: 1.0,
+            versao: 2,
+            extra: Default::default(),
+        };
+        cano.extra.insert(SHARED_POOL_FIELD.into(), json!(old_cano_key));
+        save_record(&sidecars, &PoolRecord { pool_key: old_cano_key.clone(), key: old_key.clone(), cano: cano.clone() }).unwrap();
+        let recorded = serde_json::to_value(&cano).unwrap();
+
+        let (unsub_tx, unsub_rx) = oneshot::channel();
+        let server_task = tokio::spawn(async move {
+            let (_pid, stream) = connected_rx.recv().await.unwrap();
+            let (r, mut w) = tokio::io::split(stream);
+            let mut reader = BufReader::new(r);
+            let mut unsub_tx = Some(unsub_tx);
+            while let Some((op, frame)) = read_cano_input(&mut reader).await {
+                write_cano_ack(&mut w, &op).await;
+                if frame["method"].as_str() == Some("thread/unsubscribe") {
+                    if let Some(tx) = unsub_tx.take() {
+                        let _ = tx.send(frame["params"]["threadId"].as_str().unwrap_or("").to_owned());
+                    }
+                    write_cano_output(&mut w, json!({"id": frame["id"], "result": {"status": "unsubscribed"}})).await;
+                }
+            }
+        });
+
+        let pool = CodexSharedPool::with_backend(Duration::from_millis(80), backend.clone());
+        let threads = HashSet::from(["thr-a".to_owned()]);
+        assert!(!pool.release_stale(&recorded, &old_key, &sidecars, &threads).await.unwrap());
+        assert_eq!(backend.connects.load(Ordering::SeqCst), 0, "pool da mesma chave fica para a adoção");
+
+        let exited = pool.inner.slot_exited.notified();
+        assert!(pool.release_stale(&recorded, &new_key, &sidecars, &threads).await.unwrap());
+        let unsub_tid = tokio::time::timeout(Duration::from_secs(5), unsub_rx).await.unwrap().unwrap();
+        assert_eq!(unsub_tid, "thr-a", "a thread sai do app-server antigo antes do resume no novo");
+
+        tokio::time::timeout(Duration::from_secs(5), exited).await.unwrap();
+        assert_eq!(backend.kills.load(Ordering::SeqCst), 1, "o app-server antigo, sem sessão, expira");
+        assert!(!record_path(&sidecars, &old_cano_key).exists());
+        server_task.abort();
     }
 }

@@ -549,11 +549,9 @@ pub(super) async fn acquire_codex_pool(
     policy
         .prepare_codex(launch.env.get("CODEX_HOME").ok_or_else(|| failure("codex_account_invalid"))?)
         .await?;
-    if force_reload && !known_threads.is_empty() {
-        let old_key = super::codex_pool::shared_pool_key(&target.metadata["cano"])
-            .and_then(|ck| codex_pool.pool_key_for_cano_key(ck));
-        let unsub_key = old_key.as_ref().unwrap_or(&pool_key);
-        codex_pool.unsubscribe_threads(unsub_key, known_threads).await?;
+    let released = codex_pool.release_stale(&target.metadata["cano"], &pool_key, sidecar_dir, known_threads).await?;
+    if force_reload && !released && !known_threads.is_empty() {
+        codex_pool.unsubscribe_threads(&pool_key, known_threads).await?;
     }
     let recorded_pid = (allow_surviving && target.binding.pid != 0).then_some(target.binding.pid);
     let recorded_pool = allow_surviving
