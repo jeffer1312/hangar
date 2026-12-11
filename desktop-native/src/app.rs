@@ -4,7 +4,7 @@ use gpui_kit::{component::{button::*, checkbox::Checkbox, radio::Radio, tab::{Ta
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::assets::IconName;
 use tokio::{runtime::Runtime, task::JoinHandle};
-use crate::{api::{self, Api, Failure, Source, dto::*, sse::Update}, cards, chat::{Chat, LiveTool}, composer,
+use crate::{api::{self, Api, Failure, Source, dto::*, sse::Update}, cards, chat::Chat, composer,
     conversation::{self, Item, Tool}, delivery::{DeliveryTracker, SendOutcome, SendTiming, SessionKey}, i18n::{tr, tr_shared}, theme,
     interaction::{self, Action, Ask, InFlight, Pick}, media::{self, MediaCache, MediaState}, appearance, motion, source_map};
 use gpui_kit::component::notification::Notification;
@@ -32,6 +32,7 @@ pub(crate) use controls::control_option;
 mod plan_review;
 mod create;
 mod folder_picker;
+pub(crate) use folder_picker::{FolderLine, add_root_trigger, folder_button, folder_content, new_folder_button, new_folder_row, root_tab, roots_track};
 mod device;
 mod follow;
 mod row_patch;
@@ -138,7 +139,7 @@ pub(crate) use vault_requests::{approve_body, approve_title, request_button, req
 pub(crate) use whatsapp_outbox::{Draft as WhatsAppDraft, TextBlock as WhatsAppTextBlock, avatar_image as whatsapp_avatar_image,
     countdown_label as whatsapp_countdown_label, draft_card as whatsapp_draft_card, edit_button as whatsapp_edit_button,
     mark_invisibles as whatsapp_mark_invisibles};
-pub(crate) use create::{base_button, base_row, menu_row_marked, mode_menu, mode_row, provider_segment, provider_track, quiet_button, worktree_field_label, worktree_warning};
+pub(crate) use create::{base_button, base_row, line_button, menu_row_marked, mode_menu, mode_row, provider_segment, provider_track, quiet_button, worktree_field_label, worktree_warning};
 pub(crate) use placement::reason_text as placement_reason_text;
 pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thread as ReviewThread,
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
@@ -239,7 +240,6 @@ actions!(hangar, [FocusComposer, OpenSettings, CopyLastReply, FocusSettingsSearc
     ToggleSidebar, CyclePermission, OpenWorktrees, OpenReviews, CycleToolLook, CycleNavigation]);
 
 const LIVE_THINKING: &str = "__thinking__";
-const LIVE_TOOL: &str = "__tool__";
 const PREVIEW: &str = "__preview__";
 /// Linha da página publicada que o transcript ainda não trouxe (evento `page`), seguida do id da página.
 const PENDING_PAGE: &str = "pending-page:";
@@ -742,7 +742,7 @@ fn delivery_is_current(connection: u64, selection: Option<u64>, current_connecti
 }
 /// `offset`: onde a fonte deste pedaço começa na fonte inteira da resposta desenhada em pedaços (`{id}#s0`…).
 struct RichText { source: String, view: Entity<TextViewState>, _observer: Subscription, touched: u64, row: String, offset: Option<usize> }
-enum ChatUpdate { Message(ChatEvent), NoticeUpdate(ChatEvent), Preview(Preview), State(SessionState), Question(Option<Ask>), Thinking(String), LiveTool(Option<LiveTool>), CommandOutput(HashMap<String, String>), Page(page_card::PageRef, f64), Reset }
+enum ChatUpdate { Message(ChatEvent), NoticeUpdate(ChatEvent), Preview(Preview), State(SessionState), Question(Option<Ask>), Thinking(String), CommandOutput(HashMap<String, String>), Page(page_card::PageRef, f64), Reset }
 
 /// Coordena tarefas secundárias de `connect()` para rodarem só após a primeira lista da conexão assentar.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -1080,9 +1080,6 @@ impl AskForm {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Live { Thinking, Tool }
-
 pub struct Hangar {
     runtime: Arc<Runtime>,
     tx: async_channel::Sender<Envelope>,
@@ -1286,7 +1283,7 @@ pub struct Hangar {
     composer_empty: bool,
     post_connect: PostConnectGate,
     deferred_session: DeferredSessionWork,
-    live_clear_epoch: [u64; 2],
+    live_clear_epoch: u64,
     rich: HashMap<String, RichText>,
     // Texto das linhas já preparado, pela chave da linha ou da parte: esvaziado quando o chat muda, e o desenho
     // só prepara o que falta. Assim contar linhas, formatar JSON e limpar o markdown não roda a cada quadro.
@@ -1833,7 +1830,7 @@ impl Hangar {
             hangar_open: false, health_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, rail_rows: Vec::new(), follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), capsule_filters: HashMap::new(), capsule_scrolls: HashMap::new(), kept_expanded: HashMap::new(), kept_capsule_filters: HashMap::new(), kept_group_anchors: HashMap::new(), group_anchors: HashMap::new(), orq_days: HashSet::new(),
-            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, composer_empty: true, post_connect: PostConnectGate::default(), deferred_session: DeferredSessionWork::default(), live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
+            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, composer_empty: true, post_connect: PostConnectGate::default(), deferred_session: DeferredSessionWork::default(), live_clear_epoch: 0, rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
             preview_last_tick: None, preview_carry: 0., preview_deadline: None,
@@ -3542,6 +3539,12 @@ impl Hangar {
                             let mut replaced = false;
                             let mut merge_result = crate::chat::MergeResult::Unchanged;
                             let mut retry_expanded = false;
+                            let delivery_before = self.selected_key().map(|key| (
+                                self.delivery.footer_outcome(&key).cloned(),
+                                self.delivery.outcome(&key).cloned(),
+                                self.delivery.awaiting_echo_count(&key),
+                                self.delivery.note_suppressed(&key),
+                            ));
                             if let Some(events) = history.events {
                                 if !tail_revalidate {
                                     self.has_older = limit > 0 && events.len() >= limit;
@@ -3624,6 +3627,13 @@ impl Hangar {
                                     self.load_history_kind(HistoryKind::Revalidate, cx);
                                 }
                                 let cleared_error = had_error && self.error.is_none();
+                                let delivery_changed = delivery_before
+                                    != self.selected_key().map(|key| (
+                                        self.delivery.footer_outcome(&key).cloned(),
+                                        self.delivery.outcome(&key).cloned(),
+                                        self.delivery.awaiting_echo_count(&key),
+                                        self.delivery.note_suppressed(&key),
+                                    ));
                                 let media_wake = (kind == HistoryKind::Manual && limit == 0)
                                     || (self.history_settled() && self.media_waiting_history());
                                 let conv_changed = live_changed
@@ -3632,7 +3642,7 @@ impl Hangar {
                                     || kind == HistoryKind::Manual;
                                 let mut areas = panes::AreaSet::NONE;
                                 if conv_changed { areas |= panes::AreaSet::CONVERSATION; }
-                                if cleared_error { areas |= panes::AreaSet::BOTTOM; }
+                                if cleared_error || delivery_changed { areas |= panes::AreaSet::BOTTOM; }
                                 if media_wake { areas |= panes::AreaSet::SIDE; }
                                 if areas == panes::AreaSet::NONE { visible = false; } else { notify_areas = Some(areas); }
                             } else {
@@ -3991,6 +4001,9 @@ impl Hangar {
                 self.bridge_sending(key.clone(), cx);
                 if let Some(token) = self.delivery.echo_bridge_token(&key) {
                     self.bridge_echo(key.clone(), token, cx);
+                }
+                if matches!(self.delivery.outcome(&key), Some(SendOutcome::Delivered)) {
+                    self.expire_delivered_later(key.clone(), cx);
                 }
             }
             self.offer_tip("history");
@@ -4499,21 +4512,15 @@ impl Hangar {
                     Err(_) => { self.error = Some(tr("invalid_response")); (false, Changed::Screen) }
                 };
             }
-            "pensamento" | "ferramenta" => {
+            "pensamento" => {
                 let Some(text) = data.get("text").and_then(|v| v.as_str()) else {
                     self.error = Some(tr("invalid_response"));
                     return (false, Changed::Screen);
                 };
-                if event == "pensamento" { Ok(ChatUpdate::Thinking(text.to_owned())) }
-                else if text.is_empty() { Ok(ChatUpdate::LiveTool(None)) }
-                else {
-                    #[derive(serde::Deserialize)]
-                    struct Wire { nome: Option<String>, #[serde(default)] input: serde_json::Value }
-                    serde_json::from_str::<Wire>(text).map(|wire| ChatUpdate::LiveTool(Some(LiveTool {
-                        name: wire.nome.unwrap_or_else(|| tr("tool")), input: wire.input,
-                    })))
-                }
+                Ok::<_, serde_json::Error>(ChatUpdate::Thinking(text.to_owned()))
             }
+            // A ferramenta em uso já aparece na linha de trabalho e no grupo de ferramentas; o quadro ao vivo dela não
+            // tem onde aparecer e só redesenharia a conversa.
             _ => return (true, Changed::Nothing),
         };
         let update = match update {
@@ -4543,7 +4550,7 @@ impl Hangar {
             ChatUpdate::State(state) if *state == self.chat.state && self.chat.ask.is_none() => Changed::Nothing,
             ChatUpdate::State(_) => Changed::Screen,
             ChatUpdate::CommandOutput(_) => Changed::Nothing,
-            ChatUpdate::Preview(_) | ChatUpdate::Thinking(_) | ChatUpdate::LiveTool(_) => Changed::Tail,
+            ChatUpdate::Preview(_) | ChatUpdate::Thinking(_) => Changed::Tail,
             _ => Changed::Rows,
         };
         let track_version = matches!(update, ChatUpdate::Message(_) | ChatUpdate::NoticeUpdate(_));
@@ -4562,7 +4569,6 @@ impl Hangar {
         let kind = |update: &ChatUpdate| match update {
             ChatUpdate::Preview(preview) if !preview.text.is_empty() => Some(0),
             ChatUpdate::Thinking(text) if !text.is_empty() => Some(1),
-            ChatUpdate::LiveTool(Some(_)) => Some(2),
             ChatUpdate::CommandOutput(_) => Some(3),
             ChatUpdate::State(_) => Some(4),
             _ => None,
@@ -4709,8 +4715,7 @@ impl Hangar {
                 if self.chat.state.state == "working" { self.cancel_preview_drop(); }
                 else {
                     self.defer_preview_drop(cx);
-                    self.defer_live_clear(Live::Thinking, cx);
-                    self.defer_live_clear(Live::Tool, cx);
+                    self.defer_live_clear(cx);
                 }
             }
             ChatUpdate::CommandOutput(output) => {
@@ -4725,14 +4730,10 @@ impl Hangar {
                 self.question_changed(cx);
             },
             ChatUpdate::Thinking(text) => {
-                if self.chat.update_live_thinking(text) { self.live_clear_epoch[Live::Thinking as usize] += 1; }
+                if self.chat.update_live_thinking(text) { self.live_clear_epoch += 1; }
                 // Quadro que chega depois da parada não tem outro estado para tirá-lo.
-                if self.chat.state.state != "working" { self.defer_live_clear(Live::Thinking, cx); }
+                if self.chat.state.state != "working" { self.defer_live_clear(cx); }
             }
-            ChatUpdate::LiveTool(tool) => match tool {
-                Some(tool) => if self.chat.update_live_tool(tool) { self.live_clear_epoch[Live::Tool as usize] += 1; },
-                None => self.defer_live_clear(Live::Tool, cx),
-            },
             ChatUpdate::Reset => {
                 self.reset_artifacts(cx);
                 self.system_notifications.reset_stream();
@@ -4822,20 +4823,19 @@ impl Hangar {
         self.table_column.clear();
         self.tables.clear();
         self.ask_form = AskForm::default();
-        for epoch in &mut self.live_clear_epoch { *epoch += 1; }
+        self.live_clear_epoch += 1;
     }
 
     // Quadro vazio encerra o item em voo; a espera evita piscar entre dois passos seguidos.
-    fn defer_live_clear(&mut self, slot: Live, cx: &mut Context<Self>) {
-        let active = match slot { Live::Thinking => !self.chat.live_thinking.is_empty(), Live::Tool => self.chat.live_tool.is_some() };
-        if !active { return; }
-        let (connection, selection, epoch) = (self.connection, self.selection, self.live_clear_epoch[slot as usize]);
+    fn defer_live_clear(&mut self, cx: &mut Context<Self>) {
+        if self.chat.live_thinking.is_empty() { return; }
+        let (connection, selection, epoch) = (self.connection, self.selection, self.live_clear_epoch);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(3)).await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |this, cx| {
-                    if this.connection != connection || this.selection != selection || this.live_clear_epoch[slot as usize] != epoch { return; }
-                    match slot { Live::Thinking => this.chat.live_thinking.clear(), Live::Tool => this.chat.live_tool = None }
+                    if this.connection != connection || this.selection != selection || this.live_clear_epoch != epoch { return; }
+                    this.chat.live_thinking.clear();
                     this.sync_rows(cx);
                     cx.notify();
                 });
@@ -4984,6 +4984,20 @@ impl Hangar {
         }).detach();
     }
 
+    fn expire_delivered_later(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(crate::delivery::DELIVERED_TTL).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |this, cx| {
+                    let key = this.delivery.current(key);
+                    if this.delivery.expire_delivered(&key) {
+                        this.redraw(panes::Area::Bottom, cx);
+                    }
+                });
+            }
+        }).detach();
+    }
+
     fn clear_visible_preview(&mut self) {
         self.preview_tick_epoch = self.preview_tick_epoch.wrapping_add(1);
         self.preview_tick_scheduled = false;
@@ -5052,9 +5066,13 @@ impl Hangar {
     }
 
     fn confirm_chat_message(&mut self, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.kind == "user_msg" && let (Some(key), Some(text)) = (self.selected_key(), event.text.as_deref())
-            && let Some(arrived) = self.delivery.confirm_real(&key, &event.id, event.ts, text) {
-            self.uncertain_arrived(&key, arrived, window, cx);
+        let Some(key) = self.selected_key() else { return; };
+        if event.kind == "user_msg" && let Some(text) = event.text.as_deref() {
+            if let Some(arrived) = self.delivery.confirm_real(&key, &event.id, event.ts, text) {
+                self.uncertain_arrived(&key, arrived, window, cx);
+            }
+        } else if self.delivery.observe_turn_progress(&key, &event.id, event.kind.as_str(), event.ts) {
+            self.redraw(panes::Area::Bottom, cx);
         }
     }
 
@@ -6314,7 +6332,6 @@ impl Hangar {
             ids.push(LIVE_THINKING.into());
             signatures.push(format!("cap:{}", self.chat.live_thinking.len()));
         }
-        if let Some(tool) = &self.chat.live_tool { ids.push(LIVE_TOOL.into()); signatures.push(format!("{}{}", tool.name, tool.input)); }
         if !self.visible_preview.text.is_empty() { ids.push(PREVIEW.into()); signatures.push(String::new()); }
         if opening { ids.push(landing::OPENING.into()); signatures.push(String::new()); }
         if self.working_row_shown() { ids.push(WORKING.into()); signatures.push(String::new()); }
@@ -6327,7 +6344,7 @@ impl Hangar {
         // A linha da mensagem que esperava no painel "Na fila" não tinha altura: sair dela não é troca à vista.
         let replaced: Vec<&str> = patch.remove.clone().filter(|&i| !self.row_signatures[i].starts_with("queued"))
             .map(|i| self.row_ids[i].as_str()).collect();
-        let entering = row_patch::arriving(prefix, &replaced, added, &[PREVIEW, LIVE_TOOL, LIVE_THINKING]);
+        let entering = row_patch::arriving(prefix, &replaced, added, &[PREVIEW, LIVE_THINKING]);
         let taken = replaced.len();
         // A resposta que toma o lugar da prévia continua o mesmo texto: herda a visão já montada e não entra de novo.
         let heir = self.row_ids[patch.remove.clone()].iter().any(|id| id == PREVIEW).then(|| {
@@ -6744,7 +6761,6 @@ impl Hangar {
         let inner = match (id.as_str(), self.prefix_items().get(index).cloned()) {
             (PREVIEW, _) => self.render_message(index, &id, cx),
             (LIVE_THINKING, _) => self.render_live_thinking(cx),
-            (LIVE_TOOL, _) => self.render_live_tool(),
             (WORKING, _) => self.render_working(cx),
             (landing::OPENING, _) => self.render_opening_bubble(cx),
             (send_flight::LOCAL_SEND, _) => self.render_local_send(cx),
@@ -6816,7 +6832,7 @@ impl Hangar {
         if !appearance::conversation_beta() || appearance::get().tool_look != appearance::ToolLook::Terminal { return None; }
         let id = self.row_ids.get(index)?;
         if id.starts_with("queued-")
-            || [PREVIEW, LIVE_THINKING, LIVE_TOOL, WORKING, landing::OPENING, send_flight::LOCAL_SEND].contains(&id.as_str()) {
+            || [PREVIEW, LIVE_THINKING, WORKING, landing::OPENING, send_flight::LOCAL_SEND].contains(&id.as_str()) {
             return None;
         }
         // Medido dentro da coluna, sem o respiro da linha: o meio da linha de 19 px do cabeçalho.
@@ -7292,16 +7308,6 @@ impl Hangar {
         let start = self.chat.live_thinking.char_indices().rev().nth(LIVE_THINKING_TAIL).map(|(i, _)| i).unwrap_or(0);
         let tail = self.chat.live_thinking[start..].to_owned();
         self.render_live_capsule(&tail, cx)
-    }
-
-    fn render_live_tool(&self) -> AnyElement {
-        let Some(tool) = &self.chat.live_tool else { return div().into_any_element(); };
-        let summary = conversation::summarize_input(Some(&tool.name), tool.input.as_object());
-        div().flex().items_center().gap_2().px_3().py_1().text_sm()
-            .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).child(tool.name.clone()))
-            .child(div().flex_1().min_w_0().truncate().text_color(theme::muted()).child(summary))
-            .child(div().flex_shrink_0().text_color(theme::accent()).child(tr("tool_running")))
-            .into_any_element()
     }
 
     fn sync_ask_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -8573,7 +8579,7 @@ impl Hangar {
                 waiting = event.id.strip_prefix("queued-").map(|entry| (entry.to_owned(), self.provider().0 != "codex",
                     crate::queue_panel::label_excerpt(event.text.as_deref().unwrap_or(""))));
             }
-            let (note, note_warning) = message_delivery_note(event, problem);
+            let (note, note_warning) = message_delivery_note(event, problem, self.provider().1);
             (label, note, note_warning, event.kind == "user_msg", event.is_error == Some(true))
         };
         let note_color = if note_warning { theme::warning() } else { theme::muted() };
@@ -10764,7 +10770,7 @@ fn stuck_note(event: &ChatEvent, problem: Option<&str>) -> Option<&'static str> 
 
 /// Texto da nota sob uma mensagem e se ela é aviso real (`true` = amarelo) ou apenas estado normal
 /// em trânsito (`false` = cinza discreto, como `delivering` e `queued` sem travamento).
-fn message_delivery_note(event: &ChatEvent, problem: Option<&str>) -> (Option<String>, bool) {
+fn message_delivery_note(event: &ChatEvent, problem: Option<&str>, headless: bool) -> (Option<String>, bool) {
     let mut notes = Vec::new();
     let mut warning = false;
     if (event.desistiu == Some(true) || event.id.starts_with("held:") || event.hook_error.is_some())
@@ -10783,13 +10789,29 @@ fn message_delivery_note(event: &ChatEvent, problem: Option<&str>) -> (Option<St
     } else if crate::queue_panel::conversation_waiting(event) {
         // Mostrado no bloco `waiting` dedicado ("Na conversa · Enviar agora").
     } else if event.queued() && event.queued_consumed != Some(true) && event.queued_confirmed != Some(true) {
-        notes.push(tr(if event.queued_delivered == Some(true) { "delivering" } else { "queued" }));
+        if event.queued_delivered != Some(true) {
+            notes.push(tr("queued"));
+        } else if !headless {
+            // Sessão sem terminal entrega direto no cano do processo: sem erro, a bolha fica limpa.
+            notes.push(tr("delivering"));
+        }
     }
     if event.is_error == Some(true) {
         notes.push(tr("tool_error"));
         warning = true;
     }
     ((!notes.is_empty()).then(|| notes.join(" · ")), warning)
+}
+
+/// Nota de rodapé do resultado imediato do envio; sem terminal, `Delivered` fica limpo.
+fn delivery_outcome_note(outcome: &SendOutcome, headless: bool) -> Option<(String, bool)> {
+    match outcome {
+        SendOutcome::Delivered if headless => None,
+        SendOutcome::Delivered => Some((tr("delivered"), false)),
+        SendOutcome::Queued => Some((tr("queued"), false)),
+        SendOutcome::Uncertain => Some((tr("delivery_uncertain"), true)),
+        SendOutcome::Rejected(reason) => Some((reason.clone(), true)),
+    }
 }
 
 fn prepare_message(event: &ChatEvent, dead: &HashSet<String>) -> Prepared {
@@ -11555,15 +11577,11 @@ impl Hangar {
         let selected_key = self.selected_key();
         let sending = selected_key.as_ref().is_some_and(|key| self.delivery.pending(key));
         let stopping = selected_key.as_ref().is_some_and(|key| self.stopping.contains(key));
+        let headless = self.provider().1;
         let delivery_note = selected_key.as_ref().and_then(|key| {
             // "Enviando…" é da linha de trabalhando, sob a conversa.
             if self.delivery.pending(key) { return None; }
-            self.delivery.outcome(key).map(|outcome| match outcome {
-                SendOutcome::Delivered => (tr("delivered"), false),
-                SendOutcome::Queued => (tr("queued"), false),
-                SendOutcome::Uncertain => (tr("delivery_uncertain"), true),
-                SendOutcome::Rejected(reason) => (reason.clone(), true),
-            })
+            self.delivery.footer_outcome(key).and_then(|outcome| delivery_outcome_note(outcome, headless))
         });
         let stop_note = selected_key.as_ref().and_then(|key| self.stop_feedback.get(key)).cloned();
         // O que saiu do campo e o backend ainda não respondeu (ou respondeu antes do primeiro SSE) fica à vista até virar mensagem da conversa.
@@ -11888,6 +11906,8 @@ impl Hangar {
         if note.anchor == crate::tour::anchors::WEBHOOKS { self.open_settings(settings::Page::Webhooks, window, cx); }
         if note.anchor == crate::tour::anchors::INTEGRATIONS_FOUND { self.open_settings(settings::Page::Integrations, window, cx); }
         if note.anchor == crate::tour::anchors::COSTS_WEEK { self.open_costs(window, cx); }
+        // "Nova pasta" mora no diálogo da Nova sessão.
+        if note.anchor == crate::tour::anchors::NEW_FOLDER && self.new_session.is_none() { self.open_new_session(None, window, cx); }
         // O botão "Central" só aparece na barra do topo quando a Central (Beta) está ligada e fora de convite.
         // Com ela desligada, abrir Configurações › Beta evita travar o tour numa âncora invisível.
         if note.anchor == crate::tour::anchors::TOPBAR_CENTRAL && !self.central_enabled() {
@@ -12060,11 +12080,13 @@ impl Hangar {
     /// a peça se move. Peça fora da tela: o balão espera, salvo a comemoração, que fica onde o balão estava.
     fn render_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.tour.shown = None;
+        // A Nova sessão é um diálogo: com ela na frente, só as dicas das peças dela, desenhadas por cima do diálogo.
+        let in_create = self.new_session.is_some() && window.has_active_dialog(cx);
         let gate = crate::tour::Gate {
-            dialogs_open: self.connection_dialog || self.setup.is_some() || window.has_active_dialog(cx) || self.search.open,
+            dialogs_open: self.connection_dialog || self.setup.is_some() || !in_create && window.has_active_dialog(cx) || self.search.open,
             // O painel do compositor fica abaixo do balão: com ele aberto, o balão o cobriria e roubaria o clique; só a dica de
             // uma peça de dentro dele aparece.
-            popup: self.popup_tip_anchors(),
+            popup: if in_create { Some(crate::tour::anchors::CREATE_DIALOG) } else { self.popup_tip_anchors() },
             window_visible: !self.window_tray.hidden,
             server_read: self.tour.server_read && self.api.is_some(),
             now: tour_clock(),
@@ -12116,7 +12138,8 @@ impl Hangar {
         let id = surface.id.clone();
         let choose = cx.listener(move |this, choice: &crate::tour::Choice, window, cx| this.tour_choice(&id, *choice, window, cx));
         let on_choice: crate::tour::balloon::OnChoice = std::rc::Rc::new(move |choice, window, cx| choose(&choice, window, cx));
-        Some(crate::tour::balloon::render(&surface, target, on_choice, window, cx))
+        let balloon = crate::tour::balloon::render(&surface, target, on_choice, window, cx);
+        Some(if in_create { deferred(balloon).with_priority(gpui_kit::base::POPUP_PRIORITY + 1).into_any_element() } else { balloon })
     }
 }
 
@@ -13057,7 +13080,8 @@ mod tests {
 
     #[test]
     fn normal_in_transit_delivery_notes_are_muted_while_problems_remain_warnings() {
-        use super::message_delivery_note;
+        use super::{delivery_outcome_note, message_delivery_note};
+        use crate::delivery::SendOutcome;
         let queued = |delivered: Option<bool>, consumed: Option<bool>, desistiu: Option<bool>| ChatEvent {
             id: "queued-e1".into(),
             kind: "user_msg".into(),
@@ -13066,25 +13090,40 @@ mod tests {
             desistiu,
             ..Default::default()
         };
-        let (delivering, warn) = message_delivery_note(&queued(Some(true), None, None), None);
+        let (delivering, warn) = message_delivery_note(&queued(Some(true), None, None), None, false);
         assert!(delivering.is_some());
-        assert!(!warn, "entrega normal em trânsito não deve ficar amarela");
+        assert!(!warn, "entrega normal em trânsito no terminal não deve ficar amarela");
 
-        let (waiting, warn) = message_delivery_note(&queued(Some(false), None, None), None);
+        let (headless_delivered, warn) = message_delivery_note(&queued(Some(true), None, None), None, true);
+        assert!(headless_delivered.is_none(), "sem terminal já entregue sem erro não exibe aguardando confirmação");
+        assert!(!warn);
+
+        let (waiting, warn) = message_delivery_note(&queued(Some(false), None, None), None, false);
         assert!(waiting.is_some());
         assert!(!warn, "entrada na fila sem problema não deve ficar amarela");
 
-        let (consumed, warn) = message_delivery_note(&queued(Some(true), Some(true), None), None);
+        let (headless_waiting, warn) = message_delivery_note(&queued(Some(false), None, None), None, true);
+        assert!(headless_waiting.is_some(), "sem terminal ainda na fila mantém nota de fila");
+        assert!(!warn);
+
+        let (consumed, warn) = message_delivery_note(&queued(Some(true), Some(true), None), None, false);
         assert!(consumed.is_none());
         assert!(!warn);
 
-        let (unproved, warn) = message_delivery_note(&queued(Some(true), None, None), Some("terminal_input_delivery_unproved"));
+        let (unproved, warn) = message_delivery_note(&queued(Some(true), None, None), Some("terminal_input_delivery_unproved"), false);
         assert!(unproved.is_some());
         assert!(warn, "entrega sem prova que trava a fila continua amarela");
 
-        let (failed, warn) = message_delivery_note(&queued(Some(true), None, Some(true)), None);
+        let (failed, warn) = message_delivery_note(&queued(Some(true), None, Some(true)), None, true);
         assert!(failed.is_some());
-        assert!(warn, "entrada desistida continua amarela");
+        assert!(warn, "entrada desistida continua amarela mesmo sem terminal");
+
+        // Nota do rodapé: sem terminal suprime `Delivered`, mantém `Queued`/`Uncertain`/`Rejected`.
+        assert!(delivery_outcome_note(&SendOutcome::Delivered, true).is_none());
+        assert!(matches!(delivery_outcome_note(&SendOutcome::Delivered, false), Some((_, false))));
+        assert!(matches!(delivery_outcome_note(&SendOutcome::Queued, true), Some((_, false))));
+        assert!(matches!(delivery_outcome_note(&SendOutcome::Uncertain, true), Some((_, true))));
+        assert!(matches!(delivery_outcome_note(&SendOutcome::Rejected("falha".into()), true), Some((_, true))));
     }
 
     #[test]

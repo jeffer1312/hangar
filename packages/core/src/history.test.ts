@@ -10,6 +10,7 @@ it('entrega sem prova segura a fila; com texto no campo o Descartar some', () =>
   expect([holdsQueue(sent, 'terminal_input_delivery_unproved'), discardsHeld(sent, 'terminal_input_delivery_unproved')]).toEqual([true, true]);
   expect([holdsQueue(sent, 'terminal_input_delivery_composer_busy'), discardsHeld(sent, 'terminal_input_delivery_composer_busy')]).toEqual([true, false]);
   expect(holdsQueue({ ...sent, queued_consumed: true }, 'terminal_input_delivery_unproved'), 'já consumida').toBe(false);
+  expect(holdsQueue({ ...sent, queued_confirmed: true }, 'terminal_input_delivery_unproved'), 'já confirmada').toBe(false);
   expect(holdsQueue({ ...sent, desistiu: true }, 'terminal_input_delivery_unproved')).toBe(false);
   expect(holdsQueue(ev('queued-b'), 'terminal_input_delivery_unproved'), 'ainda não entregue').toBe(false);
   expect(holdsQueue(sent, null)).toBe(false);
@@ -192,7 +193,8 @@ describe('mergeHistoryWithLive', () => {
 });
 
 describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
-  const user = (id: string, text: string, ts?: number, queued_ts?: number) => ({ kind: 'user_msg', id, text, ts, queued_ts }) as ChatEvent;
+  const user = (id: string, text: string, ts?: number, queued_ts?: number, queued_delivered?: boolean) =>
+    ({ kind: 'user_msg', id, text, ts, queued_ts, queued_delivered }) as ChatEvent;
   it('aposenta só a bolha da fila dona do texto', () => {
     const current = [user('a', 'oi'), user('queued-1', 'ok', undefined, 100), user('queued-2', 'ok', undefined, 101)];
     const r = mergeHistoryWithLiveRetiring([user('a', 'oi'), user('r1', 'ok', 102)], current);
@@ -204,6 +206,40 @@ describe('mergeHistoryWithLiveRetiring: real que chega pelo /history', () => {
     const r = mergeHistoryWithLiveRetiring([user('a', 'oi'), user('r0', 'ok', 50)], [user('a', 'oi'), user('queued-1', 'ok', undefined, 100)]);
     expect(r.events.map((e) => e.id)).toContain('queued-1');
     expect(r.retired).toEqual([]);
+  });
+  it('aceita o carimbo inteiro do transcript (Antigravity) logo antes do queued_ts fracionário', () => {
+    const r = mergeHistoryWithLiveRetiring(
+      [user('a', 'oi'), user('r1', 'ok', 100)],
+      [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7, true)],
+    );
+    expect(r.events.map((e) => e.id)).toEqual(['a', 'r1']);
+    expect(r.retired).toEqual(['queued-1']);
+
+    // A entrada ainda não entregue não tem eco: a real de antes dela é outra mensagem.
+    const undelivered = mergeHistoryWithLiveRetiring(
+      [user('a', 'oi'), user('r1', 'ok', 100)],
+      [user('a', 'oi'), user('queued-1', 'ok', undefined, 101.5, false)],
+    );
+    expect(undelivered.events.map((e) => e.id)).toContain('queued-1');
+    expect(undelivered.retired).toEqual([]);
+
+    // Carimbo com fração, ou inteiro a mais de 1 s, é de outra mensagem.
+    for (const ts of [100.25, 100]) {
+      const earlier = mergeHistoryWithLiveRetiring(
+        [user('a', 'oi'), user('r1', 'ok', ts)],
+        [user('a', 'oi'), user('queued-1', 'ok', undefined, 101.5, true)],
+      );
+      expect(earlier.events.map((e) => e.id)).toContain('queued-1');
+      expect(earlier.retired).toEqual([]);
+    }
+
+    // Fora da folga continua sem aposentar.
+    const tooOld = mergeHistoryWithLiveRetiring(
+      [user('a', 'oi'), user('r0', 'ok', 97)],
+      [user('a', 'oi'), user('queued-1', 'ok', undefined, 100.7, true)],
+    );
+    expect(tooOld.events.map((e) => e.id)).toContain('queued-1');
+    expect(tooOld.retired).toEqual([]);
   });
   it.each([{ current: [] }, { current: [{ id: 'live', kind: 'assistant_msg', text: 'Ao vivo' } as ChatEvent] }])(
     'conserva filas que só vieram no REST: $current', ({ current }) => {

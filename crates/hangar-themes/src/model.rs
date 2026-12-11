@@ -116,6 +116,9 @@ pub struct Palette {
     pub composer_background: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub composer_border: Option<Color>,
+    /// Fundo dos campos de texto e dos botões de contorno no tema escuro; ausente, o kit mistura 30% do contorno.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_background: Option<Color>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<Color>,
     /// Código na linha (`assim`).

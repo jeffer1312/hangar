@@ -126,8 +126,10 @@ pub(crate) fn tab_frame(on: bool, grouped: bool, compact: bool, waiting: bool) -
         .map(|el| if beta && on {
             let active_bg = theme::tab_active_bg(if theme::legacy() { theme::text().alpha(0.08) } else { theme::selected_row() });
             let active_border = theme::tab_active_border(transparent_black());
+            // Na pílula a base só é reta entre as curvas: o traço fica nesse trecho, senão some nas pontas arredondadas.
+            let inset = theme::tab_radius(4., tab_height()).max(4.);
             el.relative().bg(active_bg).border_color(active_border).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD)
-                .child(div().absolute().left(px(4.)).right(px(4.)).bottom(px(-1.)).h(px(2.)).rounded_full().bg(theme::accent()))
+                .child(div().absolute().left(px(inset)).right(px(inset)).bottom(px(-1.)).h(px(2.)).rounded_full().bg(theme::accent()))
         } else if beta && waiting { el.bg(theme::waiting().alpha(0.10)).border_color(theme::waiting().alpha(0.55)).text_color(theme::text()) }
             else if roomy {
                 let default_border = if theme::legacy() { theme::border() } else { theme::control_border().opacity(0.62) };

@@ -70,6 +70,7 @@ import { PairAccessLevelAnimation } from './PairAccessLevelAnimation';
 import { WebhooksConnectAnimation } from './WebhooksConnectAnimation';
 import { MachineMoveAnimation } from './MachineMoveAnimation';
 import { AgentMcpsAnimation } from './AgentMcpsAnimation';
+import { NewFolderRootAnimation } from './NewFolderRootAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -144,6 +145,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'webhooks-connect': WebhooksConnectAnimation,
   'continuar-em-outra-maquina': MachineMoveAnimation,
   'mcps-dos-agentes': AgentMcpsAnimation,
+  'nova-pasta-raiz': NewFolderRootAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

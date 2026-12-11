@@ -202,6 +202,10 @@ pub struct Theme {
     #[serde(default = "default_true")]
     pub focus_ring: bool,
     pub transparent: Hsla,
+    /// Modified for Hangar: fill of text fields in dark mode. `None` keeps
+    /// the kit's fill, a mix of the field border.
+    #[serde(skip)]
+    pub input_fill: Option<Hsla>,
     /// Show the scrollbar mode, default: Scrolling
     #[serde(alias = "scrollbar_show")]
     pub scrollbar_mode: ScrollbarMode,
@@ -492,7 +496,7 @@ impl Theme {
     #[inline]
     pub fn input_background(&self) -> Hsla {
         if self.is_dark() {
-            self.input.mix_oklab(self.transparent, 0.3)
+            self.input_fill.unwrap_or_else(|| self.input.mix_oklab(self.transparent, 0.3))
         } else {
             self.background
         }
@@ -775,6 +779,7 @@ impl From<&ThemeColor> for Theme {
         Theme {
             mode: ThemeMode::default(),
             transparent: Hsla::transparent_black(),
+            input_fill: None,
             font_family: ".SystemUIFont".into(),
             font_size: px(16.),
             mono_font_family: mono_font::default_mono_font_family(),

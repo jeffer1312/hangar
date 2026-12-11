@@ -23,7 +23,7 @@ vi.mock('../stores/chat', () => ({
 
 import { QueuedBubble } from './QueuedBubble';
 
-function renderNote(event: ChatEvent, problem?: string | null) {
+function renderNote(event: ChatEvent, problem?: string | null, headless = false) {
   const container = document.createElement('div');
   const root = createRoot(container);
   act(() => root.render(createElement(QueuedBubble, {
@@ -31,7 +31,7 @@ function renderNote(event: ChatEvent, problem?: string | null) {
     working: true,
     problem: problem ?? null,
     provider: 'claude',
-    headless: true,
+    headless,
     sessionName: 's',
     serverId: 'srv',
   })));
@@ -53,7 +53,7 @@ describe('QueuedBubble', () => {
   const muted = toRgb(theme.tokens.text.muted);
   const warning = toRgb(theme.tokens.status.warning);
 
-  it('usa cor neutra para estados normais em trânsito (delivering e queued)', () => {
+  it('usa cor neutra para estados normais em trânsito no terminal (delivering e queued)', () => {
     const delivering = renderNote({ id: 'queued-1', kind: 'user_msg', text: 'oi', queued_delivered: true } as ChatEvent);
     expect(delivering.text).toBe(m.native_delivering());
     expect(delivering.color).toBe(muted);
@@ -61,6 +61,26 @@ describe('QueuedBubble', () => {
     const queued = renderNote({ id: 'queued-2', kind: 'user_msg', text: 'oi', queued_delivered: false } as ChatEvent);
     expect(queued.text).toBe(m.native_queued());
     expect(queued.color).toBe(muted);
+
+    const confirmed = renderNote({ id: 'queued-2c', kind: 'user_msg', text: 'oi', queued_delivered: true, queued_confirmed: true } as ChatEvent);
+    expect(confirmed.text).toBeNull();
+  });
+
+  it('omite delivering em sessão sem terminal quando já entregue sem erro, mantendo queued e erros', () => {
+    const delivered = renderNote({ id: 'queued-h1', kind: 'user_msg', text: 'oi', queued_delivered: true } as ChatEvent, null, true);
+    expect(delivered.text).toBeNull();
+
+    const waiting = renderNote({ id: 'queued-h2', kind: 'user_msg', text: 'oi', queued_delivered: false } as ChatEvent, null, true);
+    expect(waiting.text).toBe(m.native_queued());
+    expect(waiting.color).toBe(muted);
+
+    const failed = renderNote({ id: 'queued-h3', kind: 'user_msg', text: 'oi', queued_delivered: true, desistiu: true } as ChatEvent, null, true);
+    expect(failed.text).toContain(m.msg_nao_chegou_reenvie());
+    expect(failed.color).toBe(warning);
+
+    const hookError = renderNote({ id: 'queued-h4', kind: 'user_msg', text: 'oi', queued_delivered: true, hook_error: 'hook recusou' } as ChatEvent, null, true);
+    expect(hookError.text).toContain('hook recusou');
+    expect(hookError.color).toBe(warning);
   });
 
   it('mantém cor de alerta (status.warning) apenas para erros e bloqueios reais', () => {

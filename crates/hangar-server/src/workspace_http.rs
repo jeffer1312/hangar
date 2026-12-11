@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::orchestration::{body, codec};
 
 pub(crate) const ROUTES: &[(&str, &str)] = &[
-    ("/api/fs/roots","GET"), ("/api/fs/scan","GET"), ("/api/fs/mkdir","POST"),
+    ("/api/fs/roots","GET"), ("/api/fs/roots","POST"), ("/api/fs/scan","GET"), ("/api/fs/mkdir","POST"),
     ("/api/fs/read","GET"), ("/api/fs/list","GET"), ("/api/fs/status","GET"),
     ("/api/fs/branches","GET"), ("/api/fs/git","GET"), ("/api/fs/git/fetch","POST"),
     ("/api/fs/git/pull","POST"), ("/api/fs/git/switch","POST"), ("/api/fs/git/branch","POST"),
@@ -69,6 +69,7 @@ fn schema(tail: &str) -> Option<(&'static [Field], bool)> {
         "files/create" => (&[("path",N,false),("name",T,true),("dir",B,false)], true),
         "file/page" => (&[("path",M,true)], true),
         "/api/fs/mkdir" => (&[("root",T,true),("path",N,false),("name",T,true)], false),
+        "/api/fs/roots" => (&[("path",M,true)], true),
         "/api/fs/git/fetch" | "/api/fs/git/pull" => (&[("root",T,true),("path",N,false)], true),
         "/api/fs/git/switch" => (&[("root",T,true),("path",N,false),("branch",M,true),("confirm_sessions",B,false)], true),
         "/api/fs/git/branch" => (&[("root",T,true),("path",N,false),("name",M,true),("base",N,false),("checkout",B,false),("confirm_sessions",B,false)], true),
