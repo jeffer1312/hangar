@@ -101,6 +101,8 @@ const CONNECT_CHECK_MS = 20_000;
 let connectCheckTimer: ReturnType<typeof setTimeout> | undefined;
 let connectCheckRunning = false;
 let connectCheckFailing = false;
+// Máquinas já tentadas por estarem online na conta nesta queda: o diário leva uma volta por queda, não uma por consulta.
+const connectRetried = new Set<string>();
 const refused = new Map<string, number>();
 const warmResumePending = new Set<string>();
 // Janela curta de coalescência no warm resume com >1 servidor habilitado: evita N re-renders em cascata da Home.
@@ -380,10 +382,13 @@ function scheduleConnectCheck(get: () => SessionsState, set: (p: Partial<Session
 
 // Conta guardada primeiro; sem ela, a lista da conta vista por uma máquina que está respondendo.
 async function readConnectMachines(): Promise<{ host: string; online: boolean }[] | null> {
-  const account = await connectAccount();
-  if (account) return listMachines(account);
-  const witnesses = serversCache.filter((s) => !s.invite && listAnswering(s.id));
   let failure: unknown = null;
+  const account = await connectAccount();
+  // Conta recusada ou serviço fora: uma máquina que responde ainda vê a lista pela chave dela.
+  if (account) {
+    try { return await listMachines(account); } catch (error) { failure = error; }
+  }
+  const witnesses = serversCache.filter((s) => !s.invite && listAnswering(s.id));
   for (const witness of witnesses) {
     try { return await listConnectMachines(witness, AbortSignal.timeout(PARKED_CHECK_TIMEOUT_MS)); }
     catch (error) { failure = error; }
@@ -412,7 +417,8 @@ async function checkConnectMachines(get: () => SessionsState, set: (p: Partial<S
     const online = new Set(machines.filter((machine) => machine.online).map((machine) => machine.host.toLowerCase()));
     for (const s of serversCache.filter(waitingOnNetwork)) {
       if (!online.has(connectHostOf(s)!)) continue;
-      registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id, alvo: targetOf(s.id), codigo: 'connect_online' });
+      if (!connectRetried.has(s.id)) registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id, alvo: targetOf(s.id), codigo: 'connect_online' });
+      connectRetried.add(s.id);
       clearTimeout(retryTimers.get(s.id));
       retryTimers.delete(s.id);
       retryAt.delete(s.id);
@@ -694,6 +700,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
   };
   const answered = () => {
     countedFailure = false;
+    connectRetried.delete(s.id);
     failures.delete(s.id);
     retryAt.delete(s.id);
     registrarSucesso(s.id);
@@ -1290,6 +1297,7 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   connecting.clear();
   connectCheckRunning = false;
   connectCheckFailing = false;
+  connectRetried.clear();
   connectAccount = async () => null;
   foreground = true;
   retryTimers.clear();

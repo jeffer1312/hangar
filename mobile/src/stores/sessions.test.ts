@@ -1650,6 +1650,42 @@ describe('recusas e recuperação da lista', () => {
       rel();
     });
 
+    test('conta que falha passa à máquina que responde', async () => {
+      const first = useServers.getState().servers[0];
+      const parked = { ...second, connect: { url: `https://${host}`, id: 'pc1' } };
+      useServers.setState({ servers: [first, parked], activeId: first.id });
+      setConnectAccount(async () => ({ serviceUrl: service, token: 'revoked' }));
+      const state = { up: false, online: false };
+      fetchMock.mockImplementation(async (url: string) => {
+        if (url.startsWith(`${service}/v1/machines`)) return new Response('{}', { status: 401 });
+        if (url === `${first.baseUrl}/api/connect/machines`) return response({ machines: [{ ...row(state.online), added: true }] });
+        if (url.includes('/api/peers/check')) return response({ identificador: '', motivo: '', tempo_ms: 1, estado: 'falhou' });
+        if (url.startsWith(parked.baseUrl) && !state.up) throw new TypeError('offline');
+        return response([]);
+      });
+      const rel = useSessions.getState().retain();
+      await settle();
+      created.find((es) => !es.url.includes('8766'))!.trigger('sessions', '[]');
+      await failSecondServerThreeTimes();
+      expect(isServerParked('srv2')).toBe(true);
+      state.up = true;
+      state.online = true;
+      await advance(20_000);
+      expect(isServerParked('srv2')).toBe(false);
+      rel();
+    });
+
+    test('online na conta com a máquina ainda fora registra a volta uma vez por queda', async () => {
+      const { state } = lostMachineWithAccount();
+      const back: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_online') back.push(entry); }, novoReq: () => '' });
+      const rel = await fourDrops();
+      state.online = true;
+      for (let i = 0; i < 3; i++) await advance(20_000);
+      expect(back).toHaveLength(1);
+      rel();
+    });
+
     test('sem conta no aparelho, a máquina que responde diz que a parada voltou', async () => {
       const first = useServers.getState().servers[0];
       const parked = { ...second, connect: { url: `https://${host}`, id: 'pc1' } };
