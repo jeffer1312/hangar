@@ -452,7 +452,7 @@ impl DeliveryTracker {
                         .is_some_and(|entry| bridge.existing_panel_ids.contains(entry));
                     // Sem fronteira, a folga deixaria o eco de um envio anterior igual fechar esta ponte.
                     let recent = event.ts.or(event.queued_ts)
-                        .is_some_and(|ts| ts >= bridge.started);
+                        .is_some_and(|ts| at_or_after_enter(ts, bridge.started));
                     (event.kind == "user_msg"
                         && !known_panel
                         && !claimed.contains(&event.id)
@@ -493,7 +493,10 @@ impl DeliveryTracker {
                 if require_proof && !proves(self.records.get(key)?, &event.id, event.ts) {
                     continue;
                 }
-                if strict && !event.ts.is_some_and(|ts| self.records.get(key).is_some_and(|record| ts >= record.started)) {
+                if strict && !self.records.get(key).is_some_and(|record| match event.ts {
+                    Some(ts) => at_or_after_enter(ts, record.started),
+                    None => record.untimed,
+                }) {
                     continue;
                 }
                 if let Some(arrived) = self.confirm_real(key, &event.id, event.ts, text) {
@@ -542,6 +545,11 @@ fn is_turn_progress_kind(kind: &str) -> bool {
 fn is_expired_delivered(record: &SendRecord, now: f64) -> bool {
     matches!(record.outcome, Some(SendOutcome::Delivered))
         && record.completed_at.is_some_and(|at| now - at >= DELIVERED_TTL.as_secs_f64())
+}
+
+/// O Antigravity grava o horário em segundos inteiros: o eco pode ficar até 1 s antes do Enter.
+fn at_or_after_enter(ts: f64, started: f64) -> bool {
+    ts >= started || (ts.fract() == 0.0 && ts + 1.0 >= started)
 }
 
 /// A linha é desta conversa e deste envio: nem a fila (`queued-…`), nem uma igual de antes do Enter.
