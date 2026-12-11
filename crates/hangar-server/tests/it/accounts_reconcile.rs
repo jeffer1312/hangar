@@ -1196,12 +1196,36 @@ fn b1_runtime_links_into_the_shared_folder_are_undone() {
     mkdirs(&home.join(".claude/.claude.json.lock"));
     put(&home.join(".claude/mcp-needs-auth-cache.json"), "{}");
     let account = home.join(".claude-conta2");
+    mkdirs(&home.join(".claude/.oauth_refresh.lock"));
+    put(&home.join(".claude/.oauth_refresh.lock.owner"), "1");
     ln(&account.join(".claude.json.lock"), home.join(".claude/.claude.json.lock"));
     ln(&account.join("mcp-needs-auth-cache.json"), home.join(".claude/mcp-needs-auth-cache.json"));
+    ln(&account.join(".oauth_refresh.lock"), home.join(".claude/.oauth_refresh.lock"));
+    ln(&account.join(".oauth_refresh.lock.owner"), home.join(".claude/.oauth_refresh.lock.owner"));
     assert_eq!(claude_config::reconcile(&home, Some(home.join(".claude.json").as_path()), &account, None).result.unwrap(), Vec::<String>::new());
-    for name in [".claude.json.lock", "mcp-needs-auth-cache.json"] {
+    for name in [".claude.json.lock", "mcp-needs-auth-cache.json", ".oauth_refresh.lock", ".oauth_refresh.lock.owner"] {
         assert!(std::fs::symlink_metadata(account.join(name)).is_err(), "{name} seguiu ligado ao ~/.claude");
     }
+    assert!(!account.join(".drift").exists());
+}
+
+/// A trava com que o CLI renova o token, uma renovação por vez, é da conta: nem vai para a gaveta nem sobe
+/// para o `~/.claude`.
+#[test]
+fn oauth_refresh_lock_stays_in_each_account() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    casa(&home);
+    conta(&home, "conta2");
+    mkdirs(&home.join(".claude/.oauth_refresh.lock"));
+    put(&home.join(".claude/.oauth_refresh.lock.owner"), "principal");
+    let account = home.join(".claude-conta2");
+    mkdirs(&account.join(".oauth_refresh.lock"));
+    put(&account.join(".oauth_refresh.lock.owner"), "conta2");
+    assert_eq!(claude_config::reconcile(&home, Some(home.join(".claude.json").as_path()), &account, None).result.unwrap(), Vec::<String>::new());
+    assert!(std::fs::symlink_metadata(account.join(".oauth_refresh.lock")).unwrap().is_dir(), "a trava da conta seguiu nela");
+    assert_eq!(std::fs::read_to_string(account.join(".oauth_refresh.lock.owner")).unwrap(), "conta2");
+    assert_eq!(std::fs::read_to_string(home.join(".claude/.oauth_refresh.lock.owner")).unwrap(), "principal", "o dono da trava da conta não sobe");
     assert!(!account.join(".drift").exists());
 }
 
