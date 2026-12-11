@@ -66,6 +66,7 @@ wire!(pub struct ThreadStartParams {
     #[serde(skip_serializing_if = "Option::is_none")] pub approval_policy:Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub sandbox:Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub service_tier:Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub config:Option<serde_json::Map<String, Value>>,
 });
 wire!(pub struct ThreadResumeParams {
     pub thread_id:String,
@@ -74,6 +75,7 @@ wire!(pub struct ThreadResumeParams {
     #[serde(skip_serializing_if = "Option::is_none")] pub sandbox:Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub service_tier:Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub model_provider:Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub config:Option<serde_json::Map<String, Value>>,
     /// O histórico inteiro na retomada está obsoleto no Codex; a página traz só as rodadas recentes.
     #[serde(skip_serializing_if = "std::ops::Not::not")] pub exclude_turns:bool,
     #[serde(skip_serializing_if = "Option::is_none")] pub initial_turns_page:Option<ThreadResumeInitialTurnsPageParams>,
@@ -534,9 +536,15 @@ mod tests {
     #[test]
     fn client_requests_keep_the_wire_shape() {
         let (method,params) = ClientRequest::ThreadStart(ThreadStartParams { cwd:Some("/p".into()),model:None,
-            approval_policy:Some("never".into()),sandbox:Some("danger-full-access".into()),service_tier:None }).into_parts();
+            approval_policy:Some("never".into()),sandbox:Some("danger-full-access".into()),service_tier:None,config:None }).into_parts();
         assert_eq!(method,"thread/start");
         assert_eq!(params,json!({"cwd":"/p","model":null,"approvalPolicy":"never","sandbox":"danger-full-access"}));
+        let cfg = serde_json::Map::from_iter([("tool_output_token_limit".into(), json!(8192))]);
+        let (_,params) = ClientRequest::ThreadStart(ThreadStartParams { cwd:Some("/p".into()),model:None,
+            approval_policy:None,sandbox:None,service_tier:None,config:Some(cfg.clone()) }).into_parts();
+        assert_eq!(params["config"],json!({"tool_output_token_limit":8192}));
+        let (_,params) = ClientRequest::ThreadResume(ThreadResumeParams { thread_id:"t".into(),config:Some(cfg),..Default::default() }).into_parts();
+        assert_eq!(params,json!({"threadId":"t","config":{"tool_output_token_limit":8192}}));
         let (_,params) = ClientRequest::ThreadSettingsUpdate(ThreadSettingsUpdateParams { thread_id:"t".into(),
             effort:Some(None),..Default::default() }).into_parts();
         assert_eq!(params,json!({"threadId":"t","effort":null}));

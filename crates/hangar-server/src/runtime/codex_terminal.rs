@@ -174,7 +174,7 @@ pub(super) fn closed_io() -> IoTasks {
     let (writer,_) = mpsc::channel(1);
     let (ui_writer,_) = mpsc::channel(1);
     let (_,events) = mpsc::channel(1);
-    IoTasks { writer,ui_writer,events,stop:watch::channel(false).0,reader_task:tokio::spawn(async {}),writer_task:tokio::spawn(async {}) }
+    IoTasks { writer,ui_writer,events,stop:watch::channel(false).0,preserve_threads:None,stop_outcome:None,reader_task:tokio::spawn(async {}),writer_task:tokio::spawn(async {}) }
 }
 
 /// Rodada da vigia: o `_watch_tmux` do Python também olhava a cada 1 s.

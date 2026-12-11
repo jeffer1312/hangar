@@ -2021,7 +2021,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
 
   return (
     <>
-    <ComposerBox focused={focado} footer={actions} field={field} below={below}>
+    <ComposerBox focused={focado} footer={actions} field={field} below={below} recording={gravando}>
         {/* Faixa de cima da caixa: o que espera a vez no Hangar e as ações por mensagem. */}
         <QueuePanel panel={queueList} locals={queueLocals} route={flightRoute(serverId, name)}
           editingId={queueEdit?.entryId ?? null} busy={queueBusy}

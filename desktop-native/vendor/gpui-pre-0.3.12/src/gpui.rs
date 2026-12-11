@@ -207,6 +207,7 @@ pub trait AppContext {
         T: 'static;
 
     /// Read a entity from the app context.
+    #[track_caller]
     fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
     where
         T: 'static;

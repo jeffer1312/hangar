@@ -86,8 +86,10 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   abrem pelo "?" da barra e não gravam nada; passo sem peça por 4 s é pulado. Evidência em [frontend.md](#tour-de-primeiro-uso-do-nativo-30102026)
   e [tour por área](#tour-por-área-com-visão-geral-versionada-08122026).
 - **Página da conversa no nativo do Linux: o quadro do screencast nunca estica.** Ele é pintado no
-  tamanho lógico do `metadata` dele, e o screencast reinicia quando o resize assenta (se o quadro no
-  tamanho novo ainda não chegou). A densidade do quadro é a do processo do Chromium
+  tamanho lógico do `metadata` dele, e o screencast para antes de reabrir em todo resize (`stopScreencast`
+  antes de `startScreencast`, porque sem parar o Chromium preserva `maxWidth`/`maxHeight` anteriores e
+  reduz quadros maiores); ao assentar, reinicia se o quadro na GPU não bater em tamanho lógico e pixels.
+  A densidade do quadro é a do processo do Chromium
   (`--force-device-scale-factor`), nunca a emulada por alvo: as páginas têm um Chromium próprio na
   **escala nativa da janela** (1:1 pixel a pixel, fundo opaco atrás do cartão quando a superfície já é
   sólida, altura limitada a ~75% da coluna visível e grace period de 45 s ocioso), e o painel fica no
@@ -1776,8 +1778,12 @@ com `chrome-headless-shell` e página real de 2000 px de altura (`column: 100`, 
     em 800 px de coluna, 752 px em 1000 px), ativando `scrolls_inside` automaticamente — com 1450×800 em
     `1,25×`, o intervalo cai de ~339 ms (3 fps) para ~52 ms (~19 fps) com ~105 MB de RAM.
   - Tema e fontes entram antes do 1º quadro; mudanças discretas de tamanho (`HostMsg::Height`) aplicam na hora
-    sem a espera de 240 ms (debounce só para arrasto contínuo, e `restart` só se o quadro no tamanho pedido não
-    chegar); `Paint::end` pausa o screencast sem apagar a textura na GPU (evita piscar vazio no scroll);
+    sem a espera de 240 ms (debounce só para arrasto contínuo; `Fit::apply(true)` envia `Page.stopScreencast`
+    antes de `Page.startScreencast` porque, sem parar antes, tanto o Chrome completo quanto o
+    `chrome-headless-shell` mantêm `maxWidth`/`maxHeight` antigos — medido em 10/12/2026: `900×800` →
+    `1896×880` sem `stop` gerava PNG `900×418` com `metadata` `1896×880`, e `settle` só olhava `metadata`;
+    com `stop` antes e conferindo também os pixels da textura no `settle`, o PNG sai `1896×880`);
+    `Paint::end` pausa o screencast sem apagar a textura na GPU (evita piscar vazio no scroll);
     `mouseMoved` é coalescido a ~60 Hz; `setup_target` envia os comandos independentes em pipeline; e
     `Kind::Pages` mantém grace period de 45 s ao trocar de conversa (solto na bandeja).
 

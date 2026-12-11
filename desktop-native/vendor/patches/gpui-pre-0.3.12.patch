@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/MODIFICADO.md gpui-pre-0.3.12/MODIFICADO.md
 --- gpui-pre-0.3.12/MODIFICADO.md
 +++ gpui-pre-0.3.12/MODIFICADO.md
-@@ -0,0 +1,60 @@
+@@ -0,0 +1,65 @@
 +# Cópia modificada do gpui-pre 0.3.12
 +
 +Origem: crate `gpui-pre` 0.3.12 do crates.io, checksum `29db89613527079737f53752eab27fb65c9a7dd94979256c65a0e590c9fd34d8`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -62,6 +62,54 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +(`ui_text_offset`), que um tema pode ligar.
 +
 +- `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).
++
++Lugar da leitura proibida: `EntityMap::read`, `Entity::read`, `Entity::read_with`, `WeakEntity::read_with` e
++`AppContext::read_entity` (`src/app/entity_map.rs`, `src/gpui.rs`) levam `#[track_caller]`. O pânico "cannot read X
++while it is already being updated" passa a apontar a linha do app que leu, e não `entity_map.rs`; no binário publicado,
++sem símbolos, era a única pista.
+diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/src/app/entity_map.rs gpui-pre-0.3.12/src/app/entity_map.rs
+--- gpui-pre-0.3.12/src/app/entity_map.rs
++++ gpui-pre-0.3.12/src/app/entity_map.rs
+@@ -177,11 +177,13 @@
+     }
+ 
+     #[inline(always)]
++    #[track_caller]
+     pub fn read<T: 'static>(&self, entity: &Entity<T>) -> &T {
+         self.assert_valid_context(entity);
+-        self.read_inner(entity.entity_id)
+-            .and_then(|entity| entity.downcast_ref())
+-            .unwrap_or_else(|| double_lease_panic("read", type_name::<T>()))
++        match self.read_inner(entity.entity_id).and_then(|entity| entity.downcast_ref()) {
++            Some(entity) => entity,
++            None => double_lease_panic("read", type_name::<T>()),
++        }
+     }
+ 
+     #[track_caller]
+@@ -562,12 +564,14 @@
+ 
+     /// Grab a reference to this entity from the context.
+     #[inline]
++    #[track_caller]
+     pub fn read<'a>(&self, cx: &'a App) -> &'a T {
+         cx.entities.read(self)
+     }
+ 
+     /// Read the entity referenced by this handle with the given function.
+     #[inline]
++    #[track_caller]
+     pub fn read_with<R, C: AppContext>(&self, cx: &C, f: impl FnOnce(&T, &App) -> R) -> R {
+         cx.read_entity(self, f)
+     }
+@@ -915,6 +919,7 @@
+     /// the referenced entity still exists. Returns an error if the entity has
+     /// been released.
+     #[inline(always)]
++    #[track_caller]
+     pub fn read_with<C, R>(&self, cx: &C, read: impl FnOnce(&T, &App) -> R) -> Result<R>
+     where
+         C: AppContext,
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/src/element.rs gpui-pre-0.3.12/src/element.rs
 --- gpui-pre-0.3.12/src/element.rs
 +++ gpui-pre-0.3.12/src/element.rs
@@ -288,6 +336,14 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  pub use shared_uri::*;
  pub use spring::*;
  pub use style::*;
+@@ -205,6 +207,7 @@
+         T: 'static;
+ 
+     /// Read a entity from the app context.
++    #[track_caller]
+     fn read_entity<T, R>(&self, handle: &Entity<T>, read: impl FnOnce(&T, &App) -> R) -> R
+     where
+         T: 'static;
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/src/interactive.rs gpui-pre-0.3.12/src/interactive.rs
 --- gpui-pre-0.3.12/src/interactive.rs
 +++ gpui-pre-0.3.12/src/interactive.rs

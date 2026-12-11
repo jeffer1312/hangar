@@ -390,24 +390,20 @@ impl OpenHost for ServerHost {
         })
     }
 
-    fn warm_codex<'a>(&'a self, name: &'a str, initial_prompt: Option<&'a str>) -> BoxFuture<'a, Vec<String>> {
-        Box::pin(async move {
-            let opened = match self.st.state.runtime.get() {
-                Some(runtime) => runtime.open_codex_headless(name).await,
-                None => None,
-            };
-            // Não subiu: a sessão existe e o próximo envio tenta de novo, como no aquecimento do Python.
-            match &opened {
+    fn warm_codex(&self, name: &str) {
+        let Some(runtime) = self.st.state.runtime.get().cloned() else {
+            tracing::warn!(session = %name, "Codex sem terminal criado sem runtime para subir agora; o próximo envio abre");
+            return;
+        };
+        let name = name.to_owned();
+        // Sobe em segundo plano como o `wake`: a criação responde após o sidecar, e o ator drena a fila durável.
+        tokio::spawn(async move {
+            match runtime.open_codex_headless(&name).await {
                 Some(Ok(())) => {}
-                Some(Err(error)) => tracing::warn!(code = %error.code, "Codex sem terminal criado não subiu agora; o próximo envio abre"),
-                None => tracing::warn!("Codex sem terminal criado sem runtime para subir agora; o próximo envio abre"),
+                Some(Err(error)) => tracing::warn!(session = %name, code = %error.code, "Codex sem terminal criado não subiu agora; o próximo envio abre"),
+                None => tracing::warn!(session = %name, "Codex sem terminal criado sumiu antes de subir"),
             }
-            let Some(text) = initial_prompt.filter(|t| !t.is_empty()) else { return Vec::new() };
-            let (status, body) = crate::session_write::input::write_input(&self.st, name, text, false).await;
-            if status.is_success() { return Vec::new(); }
-            let why = body["detail"]["msg"].as_str().or(body["detail"].as_str()).unwrap_or("o envio falhou").to_owned();
-            vec![format!("A sessão foi criada, mas a primeira mensagem não foi entregue: {why}")]
-        })
+        });
     }
 
     fn diary(&self, events: Vec<Value>) { crate::diag::record(crate::diag::diary_dir(), events, "criação"); }
@@ -435,17 +431,25 @@ impl OpenHost for ServerHost {
         })
     }
 
-    fn wake(&self, name: &str) {
+    fn wake(&self, spec: &super::SessionSpec) {
         let Some(runtime) = self.st.state.runtime.get().cloned() else {
-            tracing::warn!(session = %name, "sem o registro do runtime: a sessão sem terminal sobe no primeiro envio");
+            tracing::warn!(session = %spec.name, "sem o registro do runtime: a sessão sem terminal sobe no primeiro envio");
             return;
         };
-        let name = name.to_owned();
+        let (name, key, cwd, config_dir, antigravity) = (
+            spec.name.clone(),
+            spec.key.clone(),
+            PathBuf::from(&spec.cwd),
+            spec.account.config_dir().map(str::to_owned),
+            spec.provider == super::AgentProvider::Antigravity,
+        );
         // A falha fica no canal da sessão (`open_inner`); a fila espera a próxima subida.
+        // A abertura acabou de reconciliar esta conta nesta pasta: `open_claude_headless_reconciled` pula o segundo `reconcile_account`.
         tokio::spawn(async move {
-            let opened = match runtime.open_claude_headless(&name, true).await {
-                None => runtime.open_antigravity_headless(&name).await,
-                opened => opened,
+            let opened = if antigravity {
+                runtime.open_antigravity_headless(&name).await
+            } else {
+                runtime.open_claude_headless_reconciled(&name, key, cwd, config_dir).await
             };
             match opened {
                 Some(Ok(())) => {}

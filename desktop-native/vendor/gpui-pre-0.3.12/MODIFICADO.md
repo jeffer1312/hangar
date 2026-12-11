@@ -58,3 +58,8 @@ soma esse valor ao tamanho da fonte e à entrelinha fixa de todo texto da janela
 (`ui_text_offset`), que um tema pode ligar.
 
 - `src/window.rs`: `without_text_offset` tira o deslocamento de um tamanho lido de `text_style()` antes de ele voltar a um estilo, para quem mede e depois repassa o tamanho (o fluxo de texto do `gpui-base`).
+
+Lugar da leitura proibida: `EntityMap::read`, `Entity::read`, `Entity::read_with`, `WeakEntity::read_with` e
+`AppContext::read_entity` (`src/app/entity_map.rs`, `src/gpui.rs`) levam `#[track_caller]`. O pânico "cannot read X
+while it is already being updated" passa a apontar a linha do app que leu, e não `entity_map.rs`; no binário publicado,
+sem símbolos, era a única pista.

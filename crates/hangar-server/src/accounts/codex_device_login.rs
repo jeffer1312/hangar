@@ -294,6 +294,9 @@ impl AccountService {
                 ));
             }
         }
+        if let Some(runtime) = runtime {
+            runtime.drain_codex_pool(&account.home).await;
+        }
         let facts = self.usage(runtime.map(|r| &**r), &key).await;
         facts.ensure_unused().map_err(|code| {
             AccountError::codex(

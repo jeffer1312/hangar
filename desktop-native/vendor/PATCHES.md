@@ -104,6 +104,12 @@ gpui-pre-apple/-macos: só checagem de tipos para `aarch64-apple-darwin`, com o 
 |---|---|---|
 | Coluna encolhe até a maior palavra (teto 160 px) e barra horizontal sempre visível quando a tabela rola | gpui-base `text/node.rs` (`measure_table_column_widths`, `render_table`), `scrollable_mask.rs` (`horizontal_scroll_area`) | o piso do kit (metade do conteúdo, 160 a 480 px) fazia tabela de prosa de 4 colunas passar da coluna do chat, e a rolagem não tinha barra |
 
+## Diagnóstico
+
+| Ajuste | Onde | Por quê |
+|---|---|---|
+| `#[track_caller]` nas leituras de entidade (`EntityMap::read`, `Entity::read`/`read_with`, `WeakEntity::read_with`, `AppContext::read_entity`) | gpui-pre `app/entity_map.rs`, `gpui.rs` | o pânico de leitura durante atualização apontava sempre `entity_map.rs`; com a marca, o aviso e o log dizem a linha do app que leu |
+
 ## Rolagem da conversa
 
 | Ajuste | Onde | Por quê |

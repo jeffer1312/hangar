@@ -21,6 +21,8 @@ pub const MAX_LIFE: Duration = Duration::from_secs(600);
 /// Reservas vivas no servidor; a mais velha sai.
 pub const SERVER_LIMIT: usize = 3;
 const SWEEP_EVERY: Duration = Duration::from_secs(5);
+/// Teto de espera do `POST /api/sessions` por um `PUT /api/sessions/prewarm` do mesmo cliente ainda em voo.
+const INFLIGHT_WAIT: Duration = Duration::from_secs(15);
 
 /// Para onde vão os eventos `sessao.prewarm`.
 pub type Diary = Arc<dyn Fn(Value) + Send + Sync>;
@@ -99,9 +101,64 @@ fn expired(reserve: &Reserve, now: Instant) -> Option<&'static str> {
 
 fn released_error() -> OpenError { OpenError::new(409, "erro_prewarm_solta", "a reserva foi solta pelo cliente") }
 
+/// Garante que o contador de `PUT` em voo sempre zera e acorda `take_client`, mesmo se a requisição
+/// for cancelada no meio do `await`.
+struct InflightGuard<'a> {
+    store: &'a Store,
+    client_id: &'a str,
+    generation: u64,
+    active: bool,
+}
+
+impl<'a> InflightGuard<'a> {
+    fn enter(store: &'a Store, client_id: &'a str) -> Self {
+        let generation = {
+            let mut inner = store.lock();
+            let entry = inner.inflight.entry(client_id.to_owned()).or_default();
+            entry.0 += 1;
+            entry.1
+        };
+        Self { store, client_id, generation, active: true }
+    }
+
+    fn finish_locked(&mut self, inner: &mut Inner) -> bool {
+        if !self.active { return false; }
+        self.active = false;
+        if let Some(entry) = inner.inflight.get_mut(self.client_id) {
+            entry.0 -= 1;
+            if entry.0 == 0 {
+                inner.inflight.remove(self.client_id);
+                return true;
+            }
+        }
+        false
+    }
+
+    fn finish(mut self) {
+        let drained = {
+            let mut inner = self.store.lock();
+            self.finish_locked(&mut inner)
+        };
+        if drained { self.store.inflight_done.notify_waiters(); }
+    }
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        if !self.active { return; }
+        let drained = {
+            let mut inner = self.store.lock();
+            self.finish_locked(&mut inner)
+        };
+        if drained { self.store.inflight_done.notify_waiters(); }
+    }
+}
+
 pub struct Store {
     inner: std::sync::Mutex<Inner>,
     clients: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Avisado sempre que o último `PUT` em voo de um `client_id` termina.
+    inflight_done: tokio::sync::Notify,
     /// `~/.hangar/prewarm`: os recibos.
     dir: PathBuf,
     /// `~/.hangar/claude-headless`: a pasta do cano (socket e log), a mesma das sessões.
@@ -116,7 +173,8 @@ pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 impl Store {
     pub fn new(dir: PathBuf, sidecar_dir: PathBuf, processes: Arc<dyn Processes>, diary: Diary) -> Self {
-        Self { inner: Default::default(), clients: Default::default(), dir, sidecar_dir, processes, diary, clock: Arc::new(Instant::now) }
+        Self { inner: Default::default(), clients: Default::default(), inflight_done: tokio::sync::Notify::new(),
+            dir, sidecar_dir, processes, diary, clock: Arc::new(Instant::now) }
     }
 
     #[cfg(test)]
@@ -174,26 +232,30 @@ impl Store {
             self.release_client(client_id, "fora_do_escopo").await;
             return Err(error);
         }
-        let generation = {
-            let mut inner = self.lock();
-            let entry = inner.inflight.entry(client_id.to_owned()).or_default();
-            entry.0 += 1;
-            entry.1
-        };
+        let mut inflight = InflightGuard::enter(self, client_id);
+        let generation = inflight.generation;
         let result = self.reserve_held(launcher, request, client_id, generation).await;
-        let released = {
+        let (released, to_cleanup, drained) = {
             let mut inner = self.lock();
             let released = inner.inflight.get(client_id).is_some_and(|(_, current)| *current != generation);
-            if let Some(entry) = inner.inflight.get_mut(client_id) {
-                entry.0 -= 1;
-                if entry.0 == 0 { inner.inflight.remove(client_id); }
+            if released {
+                // Retira da tabela ainda sob `inflight`: `take_client` só acorda depois do cleanup liberar nome e processo.
+                let reserve = result.as_ref().ok().and_then(|ticket| inner.reserves.remove(&ticket.id));
+                (true, reserve, false)
+            } else {
+                let drained = inflight.finish_locked(&mut inner);
+                (false, None, drained)
             }
-            released
         };
-        if !released { return result; }
-        let ticket = result?;
-        self.drop_reserve(&ticket.id, "descartada", "cliente").await;
-        Err(released_error())
+        if !released {
+            if drained { self.inflight_done.notify_waiters(); }
+            return result;
+        }
+        if let Some(reserve) = to_cleanup {
+            self.cleanup(reserve, "descartada", "cliente").await;
+        }
+        inflight.finish();
+        result.and(Err(released_error()))
     }
 
     async fn reserve_held(&self, launcher: &dyn Launcher, request: &SessionOpenRequest, client_id: &str, generation: u64)
@@ -330,6 +392,33 @@ impl Store {
         let cleaner = self.cleaner();
         tokio::spawn(async move { cleaner.run(traces, "expirada", motivo).await });
         None
+    }
+
+    /// Tira a reserva de `client_id` para adoção, aguardando o `PUT` desse cliente se ainda estiver em voo.
+    /// Evita descartar um processo quase pronto e iniciar um boot frio paralelo quando a pessoa envia cedo.
+    pub async fn take_client(&self, client_id: &str) -> Option<Reserve> {
+        if client_id.is_empty() { return None; }
+        let deadline = tokio::time::Instant::now() + INFLIGHT_WAIT;
+        loop {
+            let notified = self.inflight_done.notified();
+            tokio::pin!(notified);
+            // Registra o waiter antes de ler `inflight` para não perder a notificação de saída concorrente.
+            notified.as_mut().enable();
+            let (in_flight, ready_id) = {
+                let inner = self.lock();
+                let in_flight = inner.inflight.contains_key(client_id);
+                let ready_id = (!in_flight).then(|| {
+                    inner.reserves.values().find(|r| r.client_id == client_id).map(|r| r.id.clone())
+                }).flatten();
+                (in_flight, ready_id)
+            };
+            if !in_flight {
+                return ready_id.and_then(|id| self.take(&id));
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return None;
+            }
+        }
     }
 
     /// A adoção gravou o sidecar com o `cano` da reserva: o recibo sai (a subida não pode matar a sessão).
