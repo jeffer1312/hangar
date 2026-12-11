@@ -798,6 +798,7 @@ impl CodexSharedPool {
         let (dir, key, mine) = (sidecar_dir.to_owned(), old.to_owned(), known_threads.clone());
         let others = tokio::task::spawn_blocking(move || pool_used_by_others(&dir, &key, &mine)).await.unwrap_or(true);
         if in_use || others {
+            tracing::warn!(pool_key = %old, code = %error.code, in_use, others, "o pool antigo não soltou a thread e segue vivo: outra sessão pode estar nele");
             return Err(error);
         }
         let Ok(cano) = serde_json::from_value::<Cano>(recorded_cano.clone()) else { return Err(error) };
