@@ -453,7 +453,10 @@ function openMachineEventsStream(account: AccountSession, key: string, get: () =
   listMachines(account).then((machines) => {
     if (!live()) return;
     for (const machine of machines) if (machine.online) retryOnlineMachine(machine.host.toLowerCase(), get, set);
-  }, machineEventsFailed);
+  }).catch((error: unknown) => {
+    // A leitura de um stream que já fechou não conta como falha do atual.
+    if (live()) machineEventsFailed(error);
+  });
   source.onerror = (event) => {
     if (!live()) return;
     machineEvents = null;
