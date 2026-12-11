@@ -85,6 +85,8 @@ interface Props {
   onLoadOlder: () => void;
   pending?: PendingMsg[];
   optionsSlot?: ReactNode;
+  // Fica parado no canto de baixo, por cima da conversa, à esquerda do "ir pro fim" (a pílula da pergunta pendente).
+  floating?: ReactNode;
   sessionName?: string;
   serverId?: string;
   // Altura da caixa que flutua por cima do fim da lista: o último item rola até ficar acima dela.
@@ -132,6 +134,7 @@ export function MessageList({
   onLoadOlder,
   pending = [],
   optionsSlot,
+  floating,
   sessionName,
   serverId,
   bottomInset = 0,
@@ -609,16 +612,21 @@ export function MessageList({
       }
       accessibilityLabel={m.msg_aria_mensagens()}
     />
-    {longeDoFim ? (
+    {longeDoFim || floating ? (
+      <View style={[styles.corner, { bottom: bottomInset + theme.base.space[3] }]} pointerEvents="box-none">
+      {floating}
+      {longeDoFim ? (
       <Pressable
         onPress={irProFim}
-        style={[styles.toBottom, { bottom: bottomInset + theme.base.space[3] }, temNovas && { borderColor: theme.tokens.accent.base }]}
+        style={[styles.toBottom, temNovas && { borderColor: theme.tokens.accent.base }]}
         accessibilityRole="button"
         accessibilityLabel={temNovas ? m.msg_novas_abaixo() : m.msg_ir_ultima()}
       >
         <Icon name="ChevronDown" size={20} color={temNovas ? theme.tokens.accent.base : theme.tokens.text.secondary} />
         {temNovas ? <View style={[styles.novasDot, { backgroundColor: theme.tokens.accent.base, borderColor: theme.tokens.bg.base }]} /> : null}
       </Pressable>
+      ) : null}
+      </View>
     ) : null}
     <ToolDetailSheet ref={detail} resultOf={resultDe} sessionName={sessionName} serverId={serverId} />
     {visualOpen && sessionName && serverId ? (
@@ -756,9 +764,14 @@ const styles = StyleSheet.create((theme) => ({
   pendingSolid: {
     opacity: 1,
   },
-  toBottom: {
+  corner: {
     position: 'absolute',
     right: theme.base.space[4],
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.base.space[2],
+  },
+  toBottom: {
     width: 40,
     height: 40,
     borderRadius: theme.base.radius.full,

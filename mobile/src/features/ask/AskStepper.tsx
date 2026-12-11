@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { buildAnswers, type PickState } from './buildAnswers';
+import { askDraftKey, clearAskDraft, readAskDraft, saveAskDraft } from './askDraft';
 import { haptic } from '../../ui/haptics';
 import { Icon } from '../../ui/Icon';
 import { semEmoji } from '../../ui/semEmoji';
@@ -17,8 +18,7 @@ interface Props {
 }
 
 export function AskStepper(props: Props) {
-  const key = JSON.stringify([props.payload.interaction_id, props.payload.request_id, props.payload.questions]);
-  return <AskStepperContent key={key} {...props} />;
+  return <AskStepperContent key={askDraftKey(props.payload)} {...props} />;
 }
 
 function AskStepperContent({ payload, onSubmit, onClose }: Props) {
@@ -26,10 +26,13 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
   const displayed = { ...payload };
   const questions = payload.questions ?? [];
 
-  const [step, setStep] = useState(0);
+  // Fechar a folha para ler a conversa e reabrir pela pílula volta na mesma pergunta, com as escolhas feitas.
+  const [draft] = useState(() => readAskDraft(payload));
+  const [step, setStep] = useState(draft?.step ?? 0);
   const [picks, setPicks] = useState<PickState[]>(
-    () => questions.map(() => ({ kind: 'option', indices: [] }) as PickState),
+    () => draft?.picks ?? questions.map(() => ({ kind: 'option', indices: [] }) as PickState),
   );
+  useEffect(() => saveAskDraft(payload, { step, picks }), [payload, step, picks]);
   const [textOpen, setTextOpen] = useState(false);
   const [textValue, setTextValue] = useState('');
   const [sending, setSending] = useState(false);
@@ -84,6 +87,7 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
     setError('');
     try {
       await onSubmit(buildAnswers(questions, picks), displayed);
+      clearAskDraft(payload);
       haptic.success();
     } catch (e) {
       haptic.error();

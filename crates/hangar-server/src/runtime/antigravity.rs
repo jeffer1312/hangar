@@ -6,7 +6,7 @@ use super::LiveBuffer;
 use super::protocol::*;
 use crate::interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionKind,InteractionStore,native_target,runtime_error};
 use crate::session_open::PermissionMode;
-use hangar_antigravity::acp;
+use hangar_antigravity::{acp,form};
 use hangar_api::state::StateEvent;
 use serde_json::{Value,json};
 use std::collections::{BTreeMap,BTreeSet};
@@ -48,7 +48,18 @@ fn unsupported() -> RuntimeError { error("antigravity_unsupported","o Antigravit
 fn text(value:&Value) -> Option<String> { value.as_str().filter(|s|!s.is_empty()).map(str::to_owned) }
 
 /// Pergunta do agente: vem pelo mesmo pedido da permissão, mas as opções são respostas, não aprovações.
-fn is_question(request:&Value) -> bool { request["params"]["toolCall"]["toolCallId"].as_str().is_some_and(|id|id.starts_with("interaction_")) }
+fn is_question(request:&Value) -> bool {
+    form::is_form(request) || request["params"]["toolCall"]["toolCallId"].as_str().is_some_and(|id|id.starts_with("interaction_"))
+}
+
+/// Pedido do agy que espera a escolha da pessoa: a permissão ou o formulário de perguntas.
+fn is_agent_request(line:&Value) -> bool { line["method"] == "session/request_permission" || form::is_form(line) }
+
+/// A resposta que fecha um pedido aberto sem escolha: o formulário e a permissão têm formatos próprios.
+fn cancel_reply(id:&impl serde::Serialize,request:&Value) -> Value {
+    let result = if form::is_form(request) { form::cancel() } else { json!({"outcome":{"outcome":"cancelled"}}) };
+    json!({"jsonrpc":"2.0","id":id,"result":result})
+}
 
 fn request_kind(request:&Value) -> InteractionKind {
     if is_question(request) { InteractionKind::Question } else { InteractionKind::Approval }
@@ -312,7 +323,11 @@ impl Engine {
         // A pílula de modo lê o campo do Claude, como no Antigravity com terminal.
         state.claude_permission_mode = Some(self.permission_mode.name().into());
         state.question = None; state.options = None; state.codex_question = None;
-        if let Some((_,request)) = asked {
+        if let Some(questions) = asked.and_then(|(_,request)|form::questions(request)) {
+            // Várias perguntas vão só no formulário, como no Codex: a lista simples de opções serve a uma escolha.
+            state.question = questions.first().map(|q|q.question.clone());
+            state.codex_question = json!({"provider":"antigravity","questions":form::card(&questions)}).as_object().cloned();
+        } else if let Some((_,request)) = asked {
             let params = &request["params"];
             let title = params["toolCall"]["title"].as_str().map(str::trim).filter(|t|!t.is_empty());
             let question_text = if is_question(request) { title.unwrap_or("Escolha uma opção.").to_owned() }
@@ -339,10 +354,27 @@ impl Engine {
         state
     }
 
+    /// A escolha da pergunta de uma opção só (`session/request_permission` com `interaction_*`).
+    fn single_answer(request:&Value,payload:&Value) -> Result<Value,RuntimeError> {
+        let list = payload["answers"].as_array().filter(|a| a.len() == 1)
+            .ok_or_else(||error("antigravity_answer_invalid","resposta inválida para a pergunta"))?;
+        let first = &list[0];
+        let index = first["indices"].as_array()
+            .filter(|indices| first["kind"] == "option" && indices.len() == 1)
+            .and_then(|indices| indices[0].as_u64())
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(||error("antigravity_answer_invalid","opção fora da pergunta"))?;
+        match answers(request).into_iter().nth(index) {
+            Some((_,Answer::Option(option_id))) => Ok(json!({"outcome":"selected","optionId":option_id})),
+            Some((_,Answer::Cancel)) => Ok(json!({"outcome":"cancelled"})),
+            None => Err(error("antigravity_answer_invalid","opção fora da pergunta")),
+        }
+    }
+
     fn binding(&self,key:&str) -> InteractionBinding { InteractionBinding { key:key.into(),conversation:self.conversation.clone(),generation:self.generation } }
 
     fn stamp_shown(&self,state:&mut StateEvent) {
-        if state.options.is_none() { return; }
+        if state.options.is_none() && state.codex_question.is_none() { return; }
         let id = (|| -> Result<String,InteractionError> {
             let (key,store) = self.interactions.as_ref().filter(|_|!self.conversation.is_empty()).ok_or(InteractionError::Unavailable)?;
             let (id,request) = self.server_requests.first().ok_or(InteractionError::Unavailable)?;
@@ -506,8 +538,7 @@ impl Engine {
         self.initialized = false; self.ready = false; self.boot_mode_tried = false;
         self.booting = Some(operation_id.clone());
         let params = json!({"protocolVersion":acp::PROTOCOL_VERSION,
-            // Com `readTextFile` ligado o agy pede `fs/read_text_file` ao cliente e o turno espera a resposta.
-            "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},
+            "clientCapabilities":acp::client_capabilities(),
             "clientInfo":{"name":"hangar","version":env!("CARGO_PKG_VERSION")}});
         self.send(Some(format!("{operation_id}:initialize")),Some(operation_id),Call::Initialize,"initialize",params,&mut effects);
         effects.push(Effect::StateChanged);
@@ -697,9 +728,9 @@ impl Engine {
         let old_id = self.clearing.as_ref().map(|c| c.previous_conversation.clone()).unwrap_or_default();
         if let Some(state) = self.clearing.as_mut() { state.opened = true; }
         // Cancela pedidos de permissão/pergunta que chegaram da conversa antiga enquanto `session/new` estava em voo.
-        for (id,_) in std::mem::take(&mut self.server_requests) {
+        for (id,request) in std::mem::take(&mut self.server_requests) {
             self.request_epochs.remove(&id); self.answering.remove(&id);
-            effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),operation_id:None });
+            effects.push(Effect::Write { frame:cancel_reply(&id,&request),operation_id:None });
         }
         if !old_id.is_empty() && old_id != new_id {
             self.closed_conversations.insert(old_id.clone());
@@ -765,9 +796,9 @@ impl Engine {
                 if !self.in_progress && !self.held { return Ok(vec![reply(Disposition::Accepted,json!({"interrupted":false}))]); }
                 if !self.in_progress {
                     // Sem prompt aberto ninguém responde ao cancelamento: ele só derruba o que o agy roda por fora.
-                    for (id,_) in std::mem::take(&mut self.server_requests) {
+                    for (id,request) in std::mem::take(&mut self.server_requests) {
                         self.request_epochs.remove(&id); self.answering.remove(&id);
-                        effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),operation_id:None });
+                        effects.push(Effect::Write { frame:cancel_reply(&id,&request),operation_id:None });
                     }
                     effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.conversation}}),operation_id:None });
                     self.release_hold(&mut effects);
@@ -775,9 +806,9 @@ impl Engine {
                     return Ok(effects);
                 }
                 // O ACP pede que o cliente cancele as permissões abertas junto com o turno.
-                for (id,_) in self.server_requests.clone() {
+                for (id,request) in self.server_requests.clone() {
                     if self.answering.insert(id.clone()) {
-                        effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}}),operation_id:None });
+                        effects.push(Effect::Write { frame:cancel_reply(&id,&request),operation_id:None });
                     }
                 }
                 self.stopping = true;
@@ -813,23 +844,14 @@ impl Engine {
                     .cloned().ok_or_else(||runtime_error(InteractionError::Changed))?;
                 if !is_question(&request) { return Err(error("antigravity_answer_invalid","o pedido atual não é uma pergunta")); }
                 self.check_request(&expected,&id,&request)?;
-                let list = payload["answers"].as_array().filter(|a| a.len() == 1)
-                    .ok_or_else(||error("antigravity_answer_invalid","resposta inválida para a pergunta"))?;
-                let first = &list[0];
-                let index = first["indices"].as_array()
-                    .filter(|indices| first["kind"] == "option" && indices.len() == 1)
-                    .and_then(|indices| indices[0].as_u64())
-                    .and_then(|n| usize::try_from(n).ok())
-                    .ok_or_else(||error("antigravity_answer_invalid","opção fora da pergunta"))?;
-                let outcome = match answers(&request).into_iter().nth(index) {
-                    Some((_,Answer::Option(option_id))) => json!({"outcome":"selected","optionId":option_id}),
-                    Some((_,Answer::Cancel)) => json!({"outcome":"cancelled"}),
-                    None => return Err(error("antigravity_answer_invalid","opção fora da pergunta")),
+                let result = match form::questions(&request) {
+                    Some(questions) => form::accept(&questions,&payload["answers"]).map_err(|message|error("antigravity_answer_invalid",message))?,
+                    None => json!({"outcome":Self::single_answer(&request,&payload)?}),
                 };
                 self.answering.insert(id.clone());
                 self.wires.insert(operation_id.clone(),Wire { kind:WireKind::Answer,request_id:None,server_request:Some(id.clone()),
                     server_epoch:self.request_epochs.get(&id).copied(),interaction:Some(expected),final_result:false });
-                effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}}),
+                effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":id,"result":result}),
                     operation_id:Some(operation_id.clone()) });
             }
             K::SetModel => {
@@ -1043,8 +1065,8 @@ impl Engine {
         if let Some(sid) = line["params"]["sessionId"].as_str() && self.closed_conversations.contains(sid) {
             // Pedido atrasado com `id` precisa de resposta para sair da fila `pending` do cano.
             if let Some(id) = line.get("id").filter(|id| !id.is_null()) {
-                let frame = if line["method"] == "session/request_permission" {
-                    json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"cancelled"}}})
+                let frame = if is_agent_request(line) {
+                    cancel_reply(id,line)
                 } else {
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"session closed"}})
                 };
@@ -1055,12 +1077,12 @@ impl Engine {
         let now = self.clock.monotonic_s;
         let raw = line.to_string();
         for out in self.decoder.feed(&raw) {
-            if let acp::Out::Event(event) = &out && matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::TurnFailed(_)
-                | acp::Event::ToolStarted { .. } | acp::Event::ToolUpdated { .. } | acp::Event::PermissionAsked { .. }) {
+            if let acp::Out::Event(event) = &out && (matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::TurnFailed(_)
+                | acp::Event::ToolStarted { .. } | acp::Event::ToolUpdated { .. }) || event.is_request()) {
                 self.progress_at = now;
                 self.clear_subagent_probe();
                 self.settle_at = None;
-                if self.in_progress && matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::ToolStarted { .. } | acp::Event::PermissionAsked { .. }) {
+                if self.in_progress && (matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::ToolStarted { .. }) || event.is_request()) {
                     self.turn_output = true;
                     if let Some(operation_id) = self.active_prompt_op.take() {
                         effects.push(Effect::InputConsumed { operation_id });
@@ -1071,14 +1093,14 @@ impl Engine {
                 // Saída sem prompt aberto: o agy acordou sozinho (tarefa de fundo, recado de subagente).
                 if !late && !self.in_progress && self.booting.is_none() && self.ready {
                     if !self.held { self.held = true; effects.push(Effect::StateChanged); }
-                    if !matches!(event,acp::Event::PermissionAsked { .. } | acp::Event::ToolUpdated { .. }) { self.reply_open = true; }
+                    if !event.is_request() && !matches!(event,acp::Event::ToolUpdated { .. }) { self.reply_open = true; }
                 }
             }
             match out {
                 // Pedido que não sabemos atender (ex.: `fs/read_text_file`) recebe erro: pendurado, prende o turno.
                 acp::Out::Write(text) => if let Ok(frame) = serde_json::from_str::<Value>(&text) { effects.push(Effect::Write { frame,operation_id:None }); },
                 acp::Out::Event(event) => match event {
-                    acp::Event::PermissionAsked { rpc_id,.. } => {
+                    acp::Event::PermissionAsked { rpc_id,.. } | acp::Event::QuestionsAsked { rpc_id } => {
                         let Ok(id) = serde_json::from_value::<RequestId>(rpc_id) else { continue };
                         if self.server_requests.iter().any(|(known,_)|*known == id) { continue; }
                         self.counter += 1;
@@ -1444,7 +1466,7 @@ impl Engine {
         else if self.initialized && self.state.problema.as_deref() != Some("antigravity_clear_settings_failed") { self.ready = true; }
         for raw in &snapshot.pendentes {
             let line:Value = serde_json::from_str(raw).map_err(|_|error("antigravity_snapshot","pedido do retrato inválido"))?;
-            if line["method"] == "session/request_permission" { self.agent_line(&line,&mut effects); }
+            if is_agent_request(&line) { self.agent_line(&line,&mut effects); }
         }
         self.in_progress = snapshot.aberto;
         self.progress_at = self.clock.monotonic_s;
@@ -1964,6 +1986,88 @@ mod tests {
             "answers": [{"kind": "option", "indices": [1], "multi": false, "labels": ["Claro"]}]
         })).unwrap();
         assert_eq!(frames(&reply)[0]["result"]["outcome"], json!({"outcome": "selected", "optionId": "light"}));
+    }
+
+    /// O `ask_question` do agy 1.5.28 pelo formulário do ACP (`elicitation/create`), capturado de verdade.
+    fn asked_form() -> (Engine,Value) {
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        let request = fixture("acp-elicitation.jsonl").remove(0);
+        feed(&mut engine,request.clone(),2.0);
+        (engine,request)
+    }
+
+    #[test]
+    fn the_bootstrap_declares_the_question_form() {
+        let mut engine = engine(json!({}));
+        let start = engine.bootstrap("boot".into()).unwrap();
+        assert_eq!(frames(&start)[0]["params"]["clientCapabilities"]["elicitation"],json!({"form":{}}));
+    }
+
+    #[test]
+    fn every_question_of_the_form_reaches_the_card() {
+        let (engine,_) = asked_form();
+        let card = engine.view();
+        assert_eq!(card["state"],"awaiting_input");
+        let form = &card["codex_question"];
+        assert_eq!(form["provider"],"antigravity");
+        assert_eq!(form["interaction_id"],card["interaction_id"]);
+        assert!(card["interaction_id"].as_str().is_some_and(|id|!id.is_empty()));
+        let questions:Vec<(String,String,bool,bool,Vec<String>)> = form["questions"].as_array().unwrap().iter().map(|q|(
+            q["id"].as_str().unwrap().to_owned(),q["question"].as_str().unwrap().to_owned(),q["multiSelect"] == true,q["isOther"] == true,
+            q["options"].as_array().unwrap().iter().map(|o|o["label"].as_str().unwrap().to_owned()).collect())).collect();
+        assert_eq!(questions,vec![
+            ("q1".into(),"Cor?".into(),false,true,vec!["Azul".into(),"Verde".into()]),
+            ("q2".into(),"Frutas?".into(),true,true,vec!["Maçã".into(),"Uva".into(),"Pera".into()]),
+        ]);
+        assert!(card["options"].is_null(),"várias perguntas não viram a lista simples de opções");
+    }
+
+    #[test]
+    fn the_form_answer_goes_back_per_question() {
+        let (mut engine,request) = asked_form();
+        let interaction = engine.view()["interaction_id"].as_str().unwrap().to_owned();
+        let reply = command(&mut engine,"a1",OperationKind::AnswerQuestions,json!({"interaction_id":interaction,"answers":[
+            {"question_id":"q1","kind":"text","value":"Roxo","type_index":2,"labels":["Roxo"]},
+            {"question_id":"q2","kind":"option","indices":[0,2],"multi":true,"labels":["Maçã","Pera"]},
+        ]})).unwrap();
+        let frame = &frames(&reply)[0];
+        assert_eq!(frame["id"],request["id"]);
+        assert_eq!(frame["result"],json!({"action":"accept","content":{"q1_other":"Roxo","q2":["1","3"]}}));
+        written(&mut engine,"a1");
+        assert!(engine.view()["codex_question"].is_null(),"o cartão sai depois da resposta gravada");
+    }
+
+    #[test]
+    fn a_form_answer_without_question_ids_goes_by_position() {
+        // O `child_answer` responde por ordem, e a rota `/answer` grava `question_id` nulo em cada item.
+        let (mut engine,request) = asked_form();
+        let interaction = engine.view()["interaction_id"].as_str().unwrap().to_owned();
+        let reply = command(&mut engine,"a1",OperationKind::AnswerQuestions,json!({"interaction_id":interaction,"answers":[
+            {"question_id":null,"kind":"option","indices":[1],"multi":false,"labels":["Verde"]},
+            {"question_id":null,"kind":"option","indices":[0],"multi":true,"labels":["Maçã"]},
+        ]})).unwrap();
+        let frame = &frames(&reply)[0];
+        assert_eq!(frame["id"],request["id"]);
+        assert_eq!(frame["result"],json!({"action":"accept","content":{"q1":"2","q2":["1"]}}));
+    }
+
+    #[test]
+    fn a_form_answer_missing_a_question_is_refused() {
+        let (mut engine,_) = asked_form();
+        let interaction = engine.view()["interaction_id"].as_str().unwrap().to_owned();
+        let refused = command(&mut engine,"a1",OperationKind::AnswerQuestions,json!({"interaction_id":interaction,"answers":[
+            {"question_id":"q1","kind":"option","indices":[1],"multi":false,"labels":["Verde"]},
+        ]}));
+        assert!(refused.is_err());
+    }
+
+    #[test]
+    fn stopping_the_turn_cancels_the_form_in_its_own_format() {
+        let (mut engine,request) = asked_form();
+        let out = command(&mut engine,"stop",OperationKind::Interrupt,json!({})).unwrap();
+        assert!(frames(&out).iter().any(|f|f["id"] == request["id"] && f["result"] == json!({"action":"cancel"})),"{:?}",frames(&out));
     }
 
     #[test]

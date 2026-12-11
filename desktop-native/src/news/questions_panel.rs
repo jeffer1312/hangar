@@ -36,7 +36,7 @@ fn until_next_step(t: f32) -> f32 {
 }
 
 /// A pergunta como o formulário real a monta: o texto, as opções com o controle da linha inteira e o rodapé com o aviso.
-fn parts(picked: bool) -> app::AskParts {
+pub(super) fn parts(picked: bool) -> app::AskParts {
     let options = ["news_questions_sample_option_1", "news_questions_sample_option_2"].into_iter().enumerate().map(|(i, key)| {
         let option = AskOption { label: tr(key), description: String::new(), preview: None };
         let on = picked && i == 0;
@@ -102,7 +102,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         // No lugar do cartão, o aviso de uma linha que traz a pergunta de volta; respondida, nenhum dos dois.
         let top = if now.docked { Some(div().py_1().child(app::question_docked_back().tab_stop(false)).into_any_element()) }
             else if now.answered { None }
-            else { Some(app::ask_card_with_toggle(false, parts(now.picked), &scroll, 220., app::ask_card_toggle(false).tab_stop(false))) };
+            else { Some(app::ask_card_with_toggle(parts(now.picked), &scroll, 220., app::ask_card_toggle().tab_stop(false))) };
         let field = div().text_size(px(12.)).min_h(px(18.)).truncate().text_color(cx.theme().muted_foreground)
             .child(tr("composer").replace("{agent}", "Claude"));
         let composer = app::composer_card(false).gap(px(6.)).p(px(8.)).pl(px(12.)).rounded(px(12.)).child(field)

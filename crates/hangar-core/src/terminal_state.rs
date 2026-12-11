@@ -893,8 +893,12 @@ fn agy_is_bg_task_line(line: &str) -> bool {
         && t.contains(']')
 }
 
-/// Localiza o bloco de opções numeradas imediatamente acima de `end`, tolerando
-/// linhas de continuação indentadas quando uma opção longa quebra em pane estreito.
+/// Linhas de continuação de uma opção: a permissão quebra com recuo, o `ask_question` quebra rente à
+/// margem; num pane de 47 colunas uma opção de 200 caracteres ocupa cinco linhas.
+const AGY_OPTION_WRAP_LINES: usize = 6;
+
+/// Localiza o bloco de opções numeradas imediatamente acima de `end`, juntando as linhas de
+/// continuação quando uma opção longa quebra (com ou sem recuo). A linha em branco encerra o bloco.
 fn agy_option_block(lines: &[&str], end: usize) -> (usize, Vec<String>) {
     let mut start = end;
     let mut items: Vec<String> = Vec::new();
@@ -909,9 +913,8 @@ fn agy_option_block(lines: &[&str], end: usize) -> (usize, Vec<String>) {
             pending_cont.clear();
             items.push(opt);
             start -= 1;
-        } else if pending_cont.len() < 3
+        } else if pending_cont.len() < AGY_OPTION_WRAP_LINES
             && !trim(line).is_empty()
-            && line.starts_with("  ")
             && !agy_is_separator(line)
             && !agy_is_nav_footer(line)
             && trim(line) != "Requesting permission for:"
@@ -1208,12 +1211,11 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     }
     let mut end = nav;
     while end > 0 && trim(lines[end - 1]).is_empty() { end -= 1; }
-    let mut start = end;
-    while start > 0 && agy_option(lines[start - 1]).is_some() { start -= 1; }
-    let raw_options: Vec<String> = lines[start..end].iter().filter_map(|l| agy_option(l)).collect();
+    let (start, raw_options) = agy_option_block(&lines, end);
     if raw_options.len() < 2 { return None; }
     // A linha na tela tem de ser o número da opção (1, 2, 3…): lista rolada ou com buraco vira menu comum.
-    if !lines[start..end].iter().enumerate().all(|(row, line)| agy_option_number(line) == Some(row + 1)) { return None; }
+    let numbers: Vec<usize> = lines[start..end].iter().filter_map(|line| agy_option_number(line)).collect();
+    if !numbers.iter().enumerate().all(|(row, number)| *number == row + 1) { return None; }
     let above = lines[..start].iter().rposition(|l| !trim(l).is_empty())?;
     // O enunciado longo quebra em várias linhas: junta o parágrafo até a linha em branco ou o separador.
     let mut first = above;

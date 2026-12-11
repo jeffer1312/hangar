@@ -211,3 +211,21 @@ fn the_login_screen_is_recognized_and_the_first_use_screens_are_not() {
         assert!(!agy_login_screen(&fixture(name)), "{name}");
     }
 }
+
+// Capturas reais do agy 1.5.28 (11/12/2026), pane de 60 colunas: a opção longa quebra sem recuo.
+#[test]
+fn agy_question_joins_options_that_wrap_without_indentation() {
+    assert_eq!(agy_question(&fixture("question-wrapped.txt")), Some(AgyQuestion {
+        question: "Question 1/2: Dois túneis salvos do mesmo analista podem usar a mesma porta local?".into(),
+        options: vec![
+            "(Recomendado) Permitir porta local repetida entre túneis manuais, mas impedir conflito entre dois túneis automáticos ou ligados ao mesmo tempo".into(),
+            "Porta local única por analista entre todos os túneis salvos, cada túnel com sua porta exclusiva".into(),
+        ],
+        checked: vec![false, false],
+        other_option: Some(3),
+        multi_select: false,
+    }));
+    let second = agy_question(&fixture("question-multi-step2.txt")).expect("segunda etapa");
+    assert_eq!((second.question.as_str(), second.options.len(), second.multi_select, second.other_option),
+        ("Question 2/2: Frutas?", 3, true, Some(4)));
+}

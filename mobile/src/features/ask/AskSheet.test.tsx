@@ -56,6 +56,7 @@ vi.mock('../../stores/aparencia', () => ({
 
 import AskSheet from '../../../app/s/[server]/[name]/ask';
 import { AskStepper } from './AskStepper';
+import { _resetAskDraftsForTests } from './askDraft';
 import { semEmoji } from '../../ui/semEmoji';
 
 let root: Root;
@@ -84,6 +85,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   _resetChatsForTests();
+  _resetAskDraftsForTests();
   vi.unstubAllGlobals();
 });
 
@@ -506,4 +508,22 @@ test('Antigravity segue o contrato do desktop: respeita isOther, omite conversar
     onSubmit,
   })));
   expect(container.querySelector('input')).not.toBeNull();
+});
+
+test('fechar e reabrir a folha volta na mesma pergunta com as escolhas feitas', async () => {
+  const two: AskQuestionPayload = {
+    provider: 'antigravity', interaction_id: 'draft-1',
+    questions: [
+      { id: 'q1', header: '', question: 'Cor?', multiSelect: false, options: [{ label: 'Azul', description: '' }, { label: 'Verde', description: '' }] },
+      { id: 'q2', header: '', question: 'Frutas?', multiSelect: true, options: [{ label: 'Maçã', description: '' }, { label: 'Uva', description: '' }] },
+    ],
+  };
+  const onSubmit = vi.fn(async () => {});
+  await act(async () => root.render(React.createElement(AskStepper, { payload: two, onSubmit })));
+  await click('Azul');
+  expect(container.textContent).toContain('Frutas?');
+  await act(async () => root.render(React.createElement('div')));
+  await act(async () => root.render(React.createElement(AskStepper, { payload: { ...two }, onSubmit })));
+  expect(container.textContent).toContain('Frutas?');
+  expect(container.textContent).not.toContain('Cor?');
 });

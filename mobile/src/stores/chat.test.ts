@@ -2046,7 +2046,29 @@ test('closeAsk marca askPiDismissed', async () => {
   const s = chat.use.getState();
   expect(s.askOpen).toBe(false);
   expect(s.askPiDismissed).toBe('t1');
-  expect(s.askPiId).toBeNull();
+  // A pergunta segue pendente: o tool_result que a encerra ainda acha o ID e tira a pílula.
+  expect(s.askPiId).toBe('t1');
+  expect(s.askPayload).toBe(payload);
+});
+
+test('reabrir a pergunta fechada volta a mesma, e a resposta que chega depois a tira de vez', async () => {
+  historyResponses = [[]];
+  const chat = chatStore('srv1', 'sess');
+  chat.retain();
+  await tick();
+  const payload = { questions: [{ header: 'H', question: 'Q?', multiSelect: false, options: [{ label: 'A', description: '' }] }] };
+  chat.openAsk(payload as never, 't1');
+  chat.closeAsk();
+  chat.reopenAsk();
+  expect(chat.use.getState().askOpen).toBe(true);
+  expect(chat.use.getState().askPayload).toBe(payload);
+  expect(chat.use.getState().askPiId).toBe('t1');
+  chat.closeAsk();
+  chat.markAskDismissed();
+  expect(chat.use.getState().askPayload).toBeNull();
+  expect(chat.use.getState().askPiId).toBeNull();
+  chat.reopenAsk();
+  expect(chat.use.getState().askOpen).toBe(false);
 });
 
 async function tick(): Promise<void> {

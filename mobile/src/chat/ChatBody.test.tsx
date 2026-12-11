@@ -13,7 +13,7 @@ const h = vi.hoisted(() => ({
   os: 'android',
   keyboardVisible: false,
   keyboardListeners: new Set<() => void>(),
-  retain: vi.fn(), release: vi.fn(), bodyMounts: 0,
+  retain: vi.fn(), release: vi.fn(), reopenAsk: vi.fn(), bodyMounts: 0,
   session: { serverId: 'srv', name: 'chat', provider: 'claude', tracked: true, state: 'idle', rename_suggestion: null as string | null },
   router: { push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), canGoBack: () => false, back: vi.fn() },
   navigation: { getState: () => ({ routes: [{ key: 'home' }, { key: 'chat' }] }), addListener: () => () => {} },
@@ -45,7 +45,7 @@ vi.mock('../stores/chat', () => {
     events: [], eventsRevision: 0, pending: [], loading: false, error: '',
     stateEvent: { session: 'chat', state: 'idle' }, askOpen: false,
   }));
-  const chat = { use, retain: h.retain, release: h.release };
+  const chat = { use, retain: h.retain, release: h.release, reopenAsk: h.reopenAsk };
   return { chatStore: () => chat, setChatsForeground: () => {}, syncChatTranscripts: () => {} };
 });
 vi.mock('../stores/servers', () => {
@@ -137,7 +137,8 @@ vi.mock('../features/sessions/SessionAvatar', () => ({ SessionAvatar: () => null
 vi.mock('../features/voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null }));
 vi.mock('./BubbleActions', () => ({ pararTts: () => {} }));
 vi.mock('./LoopChip', () => ({ LoopChip: () => null }));
-vi.mock('./MessageList', () => ({ MessageList: ({ maxReading }: { maxReading?: number }) => createElement('section', { 'data-max-reading': maxReading }) }));
+vi.mock('./MessageList', () => ({ MessageList: ({ maxReading, floating, optionsSlot }: { maxReading?: number; floating?: ReactNode; optionsSlot?: ReactNode }) =>
+  createElement('section', { 'data-max-reading': maxReading }, floating, optionsSlot) }));
 vi.mock('./ComposerField', () => ({
   ComposerDock: ({ children }: { children: ReactNode }) => children,
   ComposerViewport: ({ children }: { children: ReactNode }) => children,
@@ -161,7 +162,10 @@ vi.mock('../features/pair/PairAccess', () => ({
   PairAccessChips: () => null, PairAccessRequestBanner: () => null, PairAccessNotices: () => null,
   PairGuestCard: ({ fallback }: { fallback: unknown }) => fallback,
 }));
-vi.mock('./OptionButtons', () => ({ OptionButtons: () => null }));
+vi.mock('./OptionButtons', async () => {
+  const { createElement } = await import('react');
+  return { OptionButtons: ({ options }: { options: string[] }) => createElement('div', { 'data-options': options.join('|') }) };
+});
 vi.mock('./PendingPlan', () => ({ PendingPlan: () => null }));
 vi.mock('./SessionPickerSheet', () => ({ SessionPickerSheet: () => null }));
 vi.mock('./PlanActions', () => ({ PlanActions: () => null }));
@@ -176,6 +180,8 @@ vi.mock('./ChatBody', async (original) => {
 
 import ChatScreen from '../../app/s/[server]/[name]/index';
 import { ChatBody } from './ChatBody';
+import { chatStore } from '../stores/chat';
+import { _resetAskDraftsForTests, saveAskDraft } from '../features/ask/askDraft';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { useTabletPrefs } from '../stores/tabletPrefs';
 import Layout from '../../app/_layout';
@@ -280,4 +286,54 @@ it('a rota transmite painel aberto e limita a leitura só ao fechar o painel no 
   h.size = { ...h.size, width: 390, height: 844 };
   await act(async () => root.render(createElement(Layout)));
   expect(host.querySelector('section')?.getAttribute('data-max-reading')).toBeNull();
+});
+
+// A pergunta assíncrona do Codex espera com o turno rodando: o estado sem espera não a tira.
+it.each([['antigravity', true], ['codex', false]])('%s: pergunta pendente com a folha fechada vira uma pílula sobre a conversa, que a reabre; estado sem espera a tira = %s', async (provider, idleHides) => {
+  const chat = chatStore('srv', 'chat');
+  const payload = { provider, interaction_id: 'p1',
+    questions: [{ id: 'q1', header: '', question: 'Cor?', multiSelect: false, options: [{ label: 'Azul', description: '' }] },
+      { id: 'q2', header: '', question: 'Fruta?', multiSelect: false, options: [{ label: 'Uva', description: '' }] }] };
+  const props: ChatBodyProps = { serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: false };
+  const pill = () => host.querySelector<HTMLButtonElement>(`[aria-label="${m.ask_pilula_reabrir()}"]`);
+  try {
+    const waiting = { session: 'chat', state: 'awaiting_input' } as never;
+    act(() => chat.use.setState({ askPayload: payload as never, askOpen: true, stateEvent: waiting }));
+    await act(async () => root.render(createElement(ChatBody, props)));
+    expect(pill()).toBeNull();
+    saveAskDraft(payload as never, { step: 1, picks: [{ kind: 'option', indices: [0] }, { kind: 'option', indices: [] }] });
+    act(() => chat.use.setState({ askOpen: false }));
+    expect(pill()).not.toBeNull();
+    expect(pill()!.closest('section')).not.toBeNull();
+    expect(pill()!.textContent).toContain('2/2');
+    expect(host.textContent).not.toContain(m.ask_perguntas());
+    act(() => pill()!.click());
+    expect(h.reopenAsk).toHaveBeenCalledTimes(1);
+    // Respondida noutro aparelho com este fora do ar: o estado da reconexão já não espera nada.
+    act(() => chat.use.setState({ stateEvent: { session: 'chat', state: 'idle' } as never }));
+    expect(pill() === null).toBe(idleHides);
+    act(() => chat.use.setState({ stateEvent: waiting }));
+    expect(pill()).not.toBeNull();
+    act(() => chat.use.setState({ askPayload: null }));
+    expect(pill()).toBeNull();
+  } finally {
+    act(() => chat.use.setState({ askPayload: null, askOpen: false, stateEvent: { session: 'chat', state: 'idle' } as never }));
+    _resetAskDraftsForTests();
+  }
+});
+
+it.each([['codex', true], ['antigravity', false]])('%s: com a pergunta na pílula, os botões de opção do estado aparecem = %s', async (provider, shown) => {
+  const chat = chatStore('srv', 'chat');
+  const payload = { provider, interaction_id: 'p2',
+    questions: [{ id: 'q1', header: '', question: 'Cor?', multiSelect: false, options: [{ label: 'Azul', description: '' }] }] };
+  const props: ChatBodyProps = { serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: false };
+  try {
+    act(() => chat.use.setState({ askPayload: payload as never, askOpen: false,
+      stateEvent: { session: 'chat', state: 'awaiting_input', question: 'Rodar `ls`?', options: ['Permitir', 'Negar'] } as never }));
+    await act(async () => root.render(createElement(ChatBody, props)));
+    expect(host.querySelector(`[aria-label="${m.ask_pilula_reabrir()}"]`)).not.toBeNull();
+    expect(host.querySelector('[data-options="Permitir|Negar"]') !== null).toBe(shown);
+  } finally {
+    act(() => chat.use.setState({ askPayload: null, askOpen: false, stateEvent: { session: 'chat', state: 'idle' } as never }));
+  }
 });
