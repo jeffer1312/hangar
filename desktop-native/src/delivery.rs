@@ -43,6 +43,8 @@ pub enum SendOutcome {
 
 /// Folga para o relógio desta máquina adiantado em relação ao servidor.
 const ECHO_SLACK_SECS: f64 = 30.0;
+/// Prazo máximo do aviso provisório "Enviado. Aguardando confirmação na conversa.".
+pub const DELIVERED_TTL: std::time::Duration = std::time::Duration::from_secs(15);
 
 #[derive(Clone, Debug)]
 struct SendRecord {
@@ -52,6 +54,12 @@ struct SendRecord {
     confirmed: bool,
     /// Segundos Unix do Enter: linha mais velha que isso (menos a folga) é de outro envio.
     started: f64,
+    /// Segundos Unix em que o envio passou para `SendOutcome::Delivered` (base do TTL do aviso).
+    completed_at: Option<f64>,
+    /// Oculta a nota provisória de rodapé sem descartar o registro usado por Parar/Esc e tela vazia.
+    note_suppressed: bool,
+    /// Ecos que a ponte de um envio anterior já usou: valem nas próximas leituras do histórico, depois que a ponte sai.
+    earlier_echoes: HashSet<String>,
     /// A conversa mostrou esta mensagem; a pergunta lateral confirmada no Enter não conta como prova.
     echoed: bool,
     /// O eco que provou veio sem horário.
@@ -77,6 +85,7 @@ struct EchoBridge {
     text: String,
     field: String,
     known: HashSet<String>,
+    started: f64,
     existing_panel_ids: HashSet<String>,
 }
 
@@ -151,7 +160,7 @@ impl DeliveryTracker {
             || self.held.get(&key).into_iter().flatten().any(|(held, ..)| same(held.as_str()))
             || queued.iter().any(|entry| same(entry.as_str())));
         let untimed = !known.is_empty() && !ambiguous;
-        self.records.insert(key, SendRecord { text, known, pending: true, confirmed, started: now_secs(), echoed: false, echo_untimed: false, untimed,
+        self.records.insert(key, SendRecord { text, known, pending: true, confirmed, started: now_secs(), completed_at: None, note_suppressed: false, earlier_echoes: HashSet::new(), echoed: false, echo_untimed: false, untimed,
             outcome: None, field: None, history: None, panel_ids: HashSet::new(), bridge_token: None });
         true
     }
@@ -284,6 +293,58 @@ impl DeliveryTracker {
         self.records.get(key).and_then(|record| record.outcome.as_ref())
     }
 
+    /// Resultado exibido na nota provisória de rodapé (suprime `Delivered` após progresso do turno ou TTL).
+    pub fn footer_outcome(&self, key: &SessionKey) -> Option<&SendOutcome> {
+        self.footer_outcome_at(key, now_secs())
+    }
+
+    fn footer_outcome_at(&self, key: &SessionKey, now: f64) -> Option<&SendOutcome> {
+        self.records.get(key).and_then(|record| {
+            let outcome = record.outcome.as_ref()?;
+            if matches!(outcome, SendOutcome::Delivered) && (record.note_suppressed || is_expired_delivered(record, now)) {
+                return None;
+            }
+            Some(outcome)
+        })
+    }
+
+    pub fn awaiting_echo_count(&self, key: &SessionKey) -> usize {
+        self.echo_bridges.get(key).map_or(0, Vec::len)
+    }
+
+    pub fn note_suppressed(&self, key: &SessionKey) -> bool {
+        self.records.get(key).is_some_and(|record| record.note_suppressed)
+    }
+
+    /// Oculta a nota provisória `Delivered` após `DELIVERED_TTL`, preservando o registro para Parar/Esc e tela vazia.
+    pub fn expire_delivered(&mut self, key: &SessionKey) -> bool {
+        self.expire_delivered_at(key, now_secs())
+    }
+
+    fn expire_delivered_at(&mut self, key: &SessionKey, now: f64) -> bool {
+        if let Some(record) = self.records.get_mut(key)
+            && !record.pending
+            && !record.note_suppressed
+            && is_expired_delivered(record, now)
+        {
+            record.note_suppressed = true;
+            return true;
+        }
+        false
+    }
+
+    /// Oculta a nota provisória `Delivered` quando uma resposta do assistente ou ferramenta posterior
+    /// ao envio prova que o turno seguiu adiante, sem apagar o registro de entrega.
+    pub fn observe_turn_progress(&mut self, key: &SessionKey, id: &str, kind: &str, ts: Option<f64>) -> bool {
+        if id.starts_with("queued-") || !is_turn_progress_kind(kind) { return false; }
+        let Some(record) = self.records.get_mut(key) else { return false; };
+        if record.pending || record.note_suppressed || !matches!(record.outcome, Some(SendOutcome::Delivered)) { return false; }
+        if record.known.contains(id) { return false; }
+        if !ts.is_some_and(|ts| ts >= record.started) { return false; }
+        record.note_suppressed = true;
+        true
+    }
+
     /// O servidor confirmou um comando local que não produz bolha de usuário.
     pub fn complete_control(&mut self, key: &SessionKey, text: &str) -> bool {
         if self.records.get(key).is_none_or(|record| !record.pending || record.text != text) { return false; }
@@ -316,12 +377,14 @@ impl DeliveryTracker {
                     text: record.text.clone(),
                     field: field.to_owned(),
                     known: record.known.clone(),
+                    started: record.started,
                     existing_panel_ids: record.panel_ids.clone(),
                 })
             } else {
                 record.bridge_token = None;
                 None
             };
+            record.completed_at = matches!(outcome, SendOutcome::Delivered).then(now_secs);
             record.outcome = Some(outcome);
             if let Some(bridge) = bridge {
                 self.echo_bridges.entry(key.clone()).or_default().push(bridge);
@@ -378,25 +441,40 @@ impl DeliveryTracker {
     }
 
     pub fn confirm_history(&mut self, key: &SessionKey, events: &[ChatEvent]) -> Option<Arrived> {
+        // O eco que a ponte de um envio anterior usou é dele: não confirma também o envio atual.
+        let own_bridge = self.records.get(key).and_then(|record| record.bridge_token);
+        let mut claimed_by_other = HashSet::new();
         if let Some(bridges) = self.echo_bridges.get_mut(key) {
             let claimed = self.claimed_bridge_real_ids.entry(key.clone()).or_default();
             bridges.retain(|bridge| {
-                let Some(start) = events.iter().rposition(|event| bridge.known.contains(&event.id)).map(|f| f + 1) else {
-                    return true;
+                let (start, require_recent) = match events.iter().rposition(|event| bridge.known.contains(&event.id)) {
+                    Some(frontier) => (frontier + 1, false),
+                    None if bridge.known.is_empty() => (0, true),
+                    None => return true,
                 };
                 if let Some(matched_id) = events[start..].iter().find_map(|event| {
-                    (event.kind == "user_msg" && !claimed.contains(&event.id))
+                    let known_panel = event.id.strip_prefix("queued-")
+                        .is_some_and(|entry| bridge.existing_panel_ids.contains(entry));
+                    // Sem fronteira, a folga deixaria o eco de um envio anterior igual fechar esta ponte.
+                    let recent = event.ts.or(event.queued_ts)
+                        .is_some_and(|ts| at_or_after_enter(ts, bridge.started));
+                    (event.kind == "user_msg"
+                        && !known_panel
+                        && !claimed.contains(&event.id)
+                        && (!require_recent || recent))
                         .then(|| event.text.as_deref())
                         .flatten()
                         .filter(|text| matches_real(text, &bridge.text) || matches_real(text, &bridge.field))
                         .map(|_| event.id.clone())
                 }) {
+                    if own_bridge != Some(bridge.token) { claimed_by_other.insert(matched_id.clone()); }
                     claimed.insert(matched_id);
                     false
                 } else {
                     true
                 }
             });
+            if let Some(record) = self.records.get_mut(key) { record.earlier_echoes.extend(claimed_by_other.drain()); }
             if bridges.is_empty() {
                 self.echo_bridges.remove(key);
                 self.claimed_bridge_real_ids.remove(key);
@@ -406,17 +484,49 @@ impl DeliveryTracker {
         }
         let record = self.records.get(key)?;
         // Uma página antiga com o mesmo texto não confirma um envio novo.
-        let start = match events.iter().rposition(|event| record.known.contains(&event.id)) {
-            Some(frontier) => frontier + 1,
+        let (start, require_proof, strict) = match events.iter().rposition(|event| record.known.contains(&event.id)) {
+            Some(frontier) => (frontier + 1, false, false),
             // Sem nada à vista no Enter, só o horário da linha separa este envio de um antigo (`proves`).
-            None if record.known.is_empty() && matches!(record.outcome, Some(SendOutcome::Uncertain)) => 0,
+            None if record.known.is_empty()
+                // Pendente fica de fora: o eco de um envio anterior igual o confirmaria, e no `Uncertain` o texto não voltaria ao campo.
+                && matches!(record.outcome, Some(SendOutcome::Uncertain | SendOutcome::Delivered | SendOutcome::Queued)) =>
+            {
+                // Fora do `Uncertain`, a folga do `proves` aceitaria o eco de um envio anterior igual: só vale linha depois do Enter.
+                (0, true, !matches!(record.outcome, Some(SendOutcome::Uncertain)))
+            }
             None => return None,
         };
         for event in &events[start..] {
-            if event.kind == "user_msg" && let Some(text) = event.text.as_deref()
-                && let Some(arrived) = self.confirm_real(key, &event.id, event.ts, text) {
-                return Some(arrived);
+            if event.kind == "user_msg" && let Some(text) = event.text.as_deref() {
+                if self.records.get(key).is_some_and(|record| record.earlier_echoes.contains(&event.id)) { continue; }
+                if require_proof && !proves(self.records.get(key)?, &event.id, event.ts) {
+                    continue;
+                }
+                if strict && !self.records.get(key).is_some_and(|record| match event.ts {
+                    Some(ts) => at_or_after_enter(ts, record.started),
+                    None => record.untimed,
+                }) {
+                    continue;
+                }
+                if let Some(arrived) = self.confirm_real(key, &event.id, event.ts, text) {
+                    return Some(arrived);
+                }
+                if !self.records.contains_key(key) {
+                    return None;
+                }
             }
+        }
+        if let Some(record) = self.records.get_mut(key)
+            && !record.pending
+            && !record.note_suppressed
+            && matches!(record.outcome, Some(SendOutcome::Delivered))
+            && events[start..].iter().any(|event| {
+                !event.id.starts_with("queued-")
+                    && is_turn_progress_kind(event.kind.as_str())
+                    && event.ts.is_some_and(|ts| ts >= record.started)
+            })
+        {
+            record.note_suppressed = true;
         }
         None
     }
@@ -431,8 +541,25 @@ impl DeliveryTracker {
 
     /// Há o que `take_unconfirmed` devolveria, sem tirar: o Parar só o devolve depois do Esc confirmado.
     pub fn has_unconfirmed(&self, key: &SessionKey) -> bool {
-        self.records.get(key).is_some_and(|record| !record.pending && matches!(record.outcome, Some(SendOutcome::Delivered)))
+        self.records.get(key).is_some_and(|record| {
+            !record.pending && matches!(record.outcome, Some(SendOutcome::Delivered))
+        })
     }
+}
+
+fn is_turn_progress_kind(kind: &str) -> bool {
+    matches!(kind, "assistant_msg" | "tool_use" | "tool_result")
+}
+
+fn is_expired_delivered(record: &SendRecord, now: f64) -> bool {
+    matches!(record.outcome, Some(SendOutcome::Delivered))
+        && record.completed_at.is_some_and(|at| now - at >= DELIVERED_TTL.as_secs_f64())
+}
+
+/// Sem fronteira, só a linha a partir do Enter é deste envio. O carimbo truncado do Antigravity pode cair antes e
+/// deixar de confirmar, mas tolerá-lo aceitaria o eco de um envio igual feito no mesmo segundo.
+fn at_or_after_enter(ts: f64, started: f64) -> bool {
+    ts >= started
 }
 
 /// A linha é desta conversa e deste envio: nem a fila (`queued-…`), nem uma igual de antes do Enter.
@@ -458,18 +585,27 @@ fn slash_command(text: &str) -> Option<String> {
     Some(format!("{} {}", name.to_lowercase().replace('_', "-"), args.trim_start()))
 }
 
-pub fn matches_real(real: &str, sent: &str) -> bool {
+fn matches_real_once(real: &str, sent: &str) -> bool {
     let real = real.trim();
     let sent = sent.trim();
-    if sent.is_empty() { return false; }
+    if sent.is_empty() || real.is_empty() { return false; }
     // Mensagem com anexo: o transcript pode gravar só a legenda.
     let legend = crate::composer::caption(sent);
-    real == sent || real.lines().any(|line| line.trim() == sent)
+    real == sent
+        || real.lines().any(|line| line.trim() == sent)
+        || (slash_command(sent).is_none() && real.split_whitespace().eq(sent.split_whitespace()))
         || sent.chars().count() >= 8 && real.lines().any(|line| line.trim().starts_with(sent))
         || legend != sent && !legend.is_empty() && crate::composer::caption(real) == legend
         // Mensagens que chegam no meio do turno o Claude grava num `user` só, separadas por quebra de linha.
         || format!("\n{real}\n").contains(&format!("\n{sent}\n"))
         || slash_command(sent).is_some_and(|sent| slash_command(real) == Some(sent))
+}
+
+pub fn matches_real(real: &str, sent: &str) -> bool {
+    let real = real.trim();
+    matches_real_once(real, sent)
+        // O `agy` no modo plano grava a mensagem como `/plan <texto>`.
+        || real.strip_prefix("/plan ").is_some_and(|rest| matches_real_once(rest, sent))
 }
 
 #[cfg(test)]
@@ -1038,5 +1174,150 @@ mod tests {
         let page2 = vec![ev("h0", "anterior"), ev("e1", "sim"), ev("e2", "sim")];
         tracker.confirm_history(&k, &page2);
         assert!(tracker.awaiting_echoes(&k, &[]).is_empty(), "segundo eco com ID distinto encerra a segunda ponte");
+    }
+
+    #[test]
+    fn matches_real_handles_antigravity_plan_prefix_and_whitespace() {
+        assert!(matches_real("/plan conferir a fila", "conferir a fila"));
+        assert!(matches_real("conferir   a\tfila", "conferir a fila"));
+        assert!(matches_real("/plan conferir\n  a fila", "conferir a fila"));
+        assert!(!matches_real("/plan outra coisa", "conferir a fila"));
+    }
+
+    #[test]
+    fn first_message_with_empty_known_confirms_delivered_queued_and_bridge_from_history() {
+        let mut tracker = DeliveryTracker::default();
+        let k = key("first-msg");
+        tracker.begin(k.clone(), "primeira mensagem".into(), HashSet::new());
+        tracker.mark_typed(&k, "primeira mensagem".into());
+        assert!(tracker.complete(&k, "primeira mensagem", SendOutcome::Delivered));
+
+        let old = ChatEvent { id: "u-old".into(), kind: "user_msg".into(), text: Some("primeira mensagem".into()), ts: Some(now() - 600.0), ..Default::default() };
+        tracker.confirm_history(&k, &[old]);
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Delivered), "mensagem antiga fora da folga não confirma");
+        assert_eq!(tracker.awaiting_echoes(&k, &[]), vec!["primeira mensagem"]);
+
+        let fresh = ChatEvent { id: "u-fresh".into(), kind: "user_msg".into(), text: Some("/plan primeira mensagem".into()), ts: Some(now()), ..Default::default() };
+        tracker.confirm_history(&k, &[fresh]);
+        assert_eq!(tracker.outcome(&k), None, "primeira mensagem recente confirma Delivered sem fronteira prévia");
+        assert!(tracker.awaiting_echoes(&k, &[]).is_empty(), "ponte da primeira mensagem também encerra pelo histórico");
+
+        // Mesmo comportamento para Queued sem fronteira prévia.
+        tracker.begin(k.clone(), "na fila inicial".into(), HashSet::new());
+        assert!(tracker.complete(&k, "na fila inicial", SendOutcome::Queued));
+        let fresh_q = ChatEvent { id: "u-q".into(), kind: "user_msg".into(), text: Some("na fila inicial".into()), ts: Some(now()), ..Default::default() };
+        tracker.confirm_history(&k, &[fresh_q]);
+        assert_eq!(tracker.outcome(&k), None);
+    }
+
+    #[test]
+    fn pending_send_with_empty_known_ignores_the_echo_of_an_earlier_identical_send() {
+        let mut tracker = DeliveryTracker::default();
+        let k = key("same-text");
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        let earlier = ChatEvent { id: "u-a".into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(now() - 5.0), ..Default::default() };
+        assert_eq!(tracker.confirm_history(&k, &[earlier]), None);
+        let started = tracker.records.get(&k).unwrap().started;
+        // Eco anterior menos de 1 s antes do Enter, como o carimbo truncado do Antigravity.
+        let same_second = ChatEvent { id: "u-a2".into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(started - 0.5), ..Default::default() };
+        assert_eq!(tracker.confirm_history(&k, &[same_second]), None);
+        tracker.complete(&k, "sim", SendOutcome::Uncertain);
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain), "o eco do envio anterior não confirma este");
+    }
+
+    #[test]
+    fn echo_claimed_by_an_earlier_send_bridge_does_not_confirm_the_current_send() {
+        let mut tracker = DeliveryTracker::default();
+        let echo = |id: &str, ts: f64| ChatEvent { id: id.into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(ts), ..Default::default() };
+
+        // B pendente não se confirma pelo histórico sem fronteira: nem com a ponte de A já expirada.
+        let k = key("bridge-a");
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
+        let token_a = tracker.echo_bridge_token(&k).expect("ponte de A");
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.end_echo_bridge(&k, token_a));
+        let at = now() + 1.0;
+        assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
+        tracker.complete(&k, "sim", SendOutcome::Uncertain);
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain), "o eco de A não confirma B");
+
+        // B já entregue: o eco que a ponte de A usou fica de A também na releitura; o eco de B confirma B.
+        let k = key("bridge-b");
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.complete(&k, "sim", SendOutcome::Delivered));
+        let at = now() + 1.0;
+        assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
+        assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Delivered), "o eco de A não confirma B");
+        tracker.confirm_history(&k, &[echo("u-a", at), echo("u-b", at + 1.0)]);
+        assert_eq!(tracker.outcome(&k), None, "o eco de B confirma B");
+    }
+
+    #[test]
+    fn delivered_outcome_clears_on_turn_progress_and_after_ttl_without_touching_queued_or_uncertain() {
+        let mut tracker = DeliveryTracker::default();
+        let k = key("progress");
+        tracker.begin(k.clone(), "ajuste".into(), HashSet::from(["old-a".into()]));
+        assert!(tracker.complete(&k, "ajuste", SendOutcome::Delivered));
+        assert!(!tracker.observe_turn_progress(&k, "old-a", "assistant_msg", Some(now() + 1.0)));
+        assert!(!tracker.observe_turn_progress(&k, "prior-turn", "assistant_msg", Some(now() - 1.0)));
+        assert_eq!(tracker.footer_outcome(&k), Some(&SendOutcome::Delivered));
+        assert!(tracker.observe_turn_progress(&k, "new-a", "assistant_msg", Some(now() + 1.0)));
+        assert_eq!(tracker.footer_outcome(&k), None, "resposta posterior do assistente oculta a nota Delivered");
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Delivered), "registro segue vivo para tela vazia");
+        assert!(tracker.has_unconfirmed(&k), "Parar/Esc continua devolvendo o texto até o eco real");
+
+        // No histórico, tool_use estritamente posterior também oculta a nota sem apagar o registro.
+        tracker.begin(k.clone(), "ajuste 2".into(), HashSet::from(["old-a".into()]));
+        assert!(tracker.complete(&k, "ajuste 2", SendOutcome::Delivered));
+        let history = vec![
+            ChatEvent { id: "old-a".into(), kind: "assistant_msg".into(), ts: Some(now() - 10.0), ..Default::default() },
+            ChatEvent { id: "tool-1".into(), kind: "tool_use".into(), ts: Some(now() + 1.0), ..Default::default() },
+        ];
+        tracker.confirm_history(&k, &history);
+        assert_eq!(tracker.footer_outcome(&k), None);
+        assert!(tracker.has_unconfirmed(&k));
+
+        // TTL de 15 s oculta a nota Delivered sem perder o registro.
+        tracker.begin(k.clone(), "silencioso".into(), HashSet::new());
+        assert!(tracker.complete(&k, "silencioso", SendOutcome::Delivered));
+        let base = now();
+        assert_eq!(tracker.footer_outcome_at(&k, base + 5.0), Some(&SendOutcome::Delivered));
+        assert_eq!(tracker.footer_outcome_at(&k, base + DELIVERED_TTL.as_secs_f64() + 0.5), None);
+        assert!(tracker.expire_delivered_at(&k, base + DELIVERED_TTL.as_secs_f64() + 0.5));
+        assert!(!tracker.expire_delivered_at(&k, base + DELIVERED_TTL.as_secs_f64() + 1.0));
+        assert_eq!(tracker.footer_outcome(&k), None);
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Delivered));
+        assert!(tracker.has_unconfirmed(&k));
+
+        // Bolha queued-* entregue no histórico encerra a ponte EchoBridge sem duplicar.
+        tracker.begin(k.clone(), "primeira na fila".into(), HashSet::new());
+        tracker.mark_typed(&k, "primeira na fila".into());
+        assert!(tracker.complete(&k, "primeira na fila", SendOutcome::Delivered));
+        let queued_ev = ChatEvent {
+            id: "queued-e1".into(),
+            kind: "user_msg".into(),
+            text: Some("primeira na fila".into()),
+            queued_delivered: Some(true),
+            queued_ts: Some(now()),
+            ..Default::default()
+        };
+        tracker.confirm_history(&k, &[queued_ev]);
+        assert!(tracker.awaiting_echoes(&k, &[]).is_empty(), "queued-* visível no histórico encerra a ponte EchoBridge");
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Delivered), "queued-* não conta como eco real do registro");
+
+        // Queued e Uncertain não são ocultados por progresso de turno nem pelo TTL de Delivered.
+        tracker.begin(k.clone(), "incerta".into(), HashSet::from(["old-a".into()]));
+        assert!(tracker.complete(&k, "incerta", SendOutcome::Uncertain));
+        assert!(!tracker.observe_turn_progress(&k, "new-b", "assistant_msg", Some(now() + 1.0)));
+        assert_eq!(tracker.footer_outcome_at(&k, base + 120.0), Some(&SendOutcome::Uncertain));
     }
 }

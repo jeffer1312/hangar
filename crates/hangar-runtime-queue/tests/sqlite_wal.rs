@@ -873,3 +873,85 @@ fn corrupt_sqlite_row_suppresses_stale_legacy_json_in_list_runtime_states() {
     let slots: Vec<&str> = listed.iter().map(|(slot, _)| slot.as_str()).collect();
     assert_eq!(slots, vec!["b.json"], "slot corrompido no SQLite não pode ressuscitar JSON legado residual");
 }
+
+#[test]
+fn mark_consumed_and_accepted_finish_with_entry_commit_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    let proj = dir.path().join("projection");
+    let path = runtime.join("hot.json");
+    let mut store = Store::open(&path, &proj, State::new("k", 1, "hot", vec![])).unwrap();
+
+    store.exec(1, "app", clock(10.0), append_action("e1", "olá", 10.0)).unwrap();
+    store
+        .exec(
+            1,
+            "prep",
+            clock(10.1),
+            Action::Prepare {
+                id: "op-e1".into(),
+                payload: json!({"kind": "input"}),
+                entry_id: Some("e1".into()),
+            },
+        )
+        .unwrap();
+    store
+        .exec(
+            1,
+            "bind",
+            clock(10.2),
+            Action::BindDispatch {
+                id: "op-e1".into(),
+                cursor: json!({}),
+            },
+        )
+        .unwrap();
+    store
+        .exec(
+            1,
+            "begin",
+            clock(10.25),
+            Action::BeginDispatch {
+                id: "op-e1".into(),
+                wire_id: "w1".into(),
+                staged: false,
+            },
+        )
+        .unwrap();
+
+    let before_finish = wal_stats(&path).unwrap();
+    store
+        .exec(
+            1,
+            "fin",
+            clock(10.3),
+            Action::Finish {
+                id: "op-e1".into(),
+                status: Status::Accepted,
+                result: json!({"disposition": "accepted", "payload": {}}),
+            },
+        )
+        .unwrap();
+    let after_finish = wal_stats(&path).unwrap();
+    assert_eq!(
+        after_finish.immediate_commits - before_finish.immediate_commits,
+        1,
+        "Finish(Accepted) no caminho quente do envio deve commitar imediatamente sem janela de coalescência"
+    );
+
+    let before_consumed = wal_stats(&path).unwrap();
+    store
+        .exec(
+            1,
+            "cons",
+            clock(10.4),
+            Action::MarkConsumed { entry_ids: vec!["e1".into()] },
+        )
+        .unwrap();
+    let after_consumed = wal_stats(&path).unwrap();
+    assert_eq!(
+        after_consumed.immediate_commits - before_consumed.immediate_commits,
+        1,
+        "MarkConsumed deve commitar imediatamente para atualizar a projeção sem atraso"
+    );
+}

@@ -1366,6 +1366,13 @@ impl RuntimeRegistry {
             _=>None,
         })
     }
+    /// Entrada sem terminal aberta aqui para `name` (Codex, Antigravity ou Claude): chave, geração e ator.
+    pub(crate) async fn headless_actor(&self,name:&str) -> Option<(String,u64,RuntimeHandle)> {
+        self.entries.lock().await.iter().find_map(|(key,entry)|match &entry.handle {
+            EntryHandle::Headless(handle) if entry.name == name => Some((key.clone(),entry.generation,handle.clone())),
+            _=>None,
+        })
+    }
     /// A ponte do Codex atende também o sem terminal do Rust: escrita do convidado não passa pelo slot Python.
     pub async fn owns_codex_headless(&self,name:&str) -> bool { self.codex_headless(name).await.is_some() }
     /// Pasta dos sidecars do Claude sem terminal e da fila, pelo ambiente-base (o de teste, se injetado).

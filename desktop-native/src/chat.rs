@@ -723,6 +723,20 @@ fn thought_covers(durable: &str, live: &str) -> bool {
     !live.is_empty() && flat(durable).contains(&live)
 }
 
+fn claim_text(text: &str, needle: &str, size: usize) -> Option<(u8, usize)> {
+    if text == needle
+        || text.lines().any(|line| line.trim() == needle)
+        || (!needle.starts_with('/') && text.split_whitespace().eq(needle.split_whitespace()))
+    {
+        return Some((3, size));
+    }
+    // A legenda sem os marcadores de anexo, que só valem depois dos blocos de referência.
+    let q = crate::composer::caption(needle);
+    if !q.is_empty() && crate::composer::caption(text) == q { return Some((2, size)); }
+    if size >= 8 && text.lines().any(|line| line.trim().starts_with(needle)) { return Some((1, size)); }
+    None
+}
+
 fn claim(real: &ChatEvent, queued: &ChatEvent) -> Option<(u8, usize)> {
     if let (Some(real_ts), Some(queue_ts)) = (real.ts, queued.queued_ts.or(queued.ts)) {
         if real_ts + 2.0 < queue_ts { return None; }
@@ -731,12 +745,18 @@ fn claim(real: &ChatEvent, queued: &ChatEvent) -> Option<(u8, usize)> {
     let needle = queued.text.as_deref()?.trim();
     if needle.is_empty() { return None; }
     let size = needle.chars().count();
-    if text == needle || text.lines().any(|line| line.trim() == needle) { return Some((3, size)); }
-    // A legenda sem os marcadores de anexo, que só valem depois dos blocos de referência.
-    let q = crate::composer::caption(needle);
-    if !q.is_empty() && crate::composer::caption(text) == q { return Some((2, size)); }
-    if size >= 8 && text.lines().any(|line| line.trim().starts_with(needle)) { return Some((1, size)); }
-    None
+    let base = claim_text(text, needle, size);
+    if let Some((3, _)) = base { return base; }
+    // O `agy` no modo plano grava a mensagem como `/plan <texto>`.
+    let stripped = text
+        .strip_prefix("/plan ")
+        .map(str::trim)
+        .filter(|rest| !rest.is_empty())
+        .and_then(|rest| claim_text(rest, needle, size));
+    match (base, stripped) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Âncora do prazo do cache de prompt: hora do turno e janela em segundos.
@@ -803,6 +823,17 @@ mod tests {
         assert!(chat.admit(&at("q", None), "outro:1"), "transcript novo começa do zero");
         chat.forget_wire();
         assert!(chat.admit(&at("u0", None), "outro:0"));
+    }
+
+    #[test]
+    fn claim_matches_antigravity_plan_prefix_and_normalized_whitespace() {
+        let real = |text: &str| ChatEvent { kind: "user_msg".into(), id: "real-1".into(), text: Some(text.into()), ts: Some(100.0), ..Default::default() };
+        let queued = |text: &str| ChatEvent { kind: "user_msg".into(), id: "queued-1".into(), text: Some(text.into()), queued_ts: Some(100.8), ..Default::default() };
+        assert!(claim(&real("/plan revisar a confirmação"), &queued("revisar a confirmação")).is_some());
+        assert!(claim(&real("revisar   a\tconfirmação"), &queued("revisar a confirmação")).is_some());
+        assert!(claim(&real("/plan revisar\n  a confirmação"), &queued("revisar a confirmação")).is_some());
+        assert!(claim(&real("outra mensagem"), &queued("revisar a confirmação")).is_none());
+        assert!(claim(&real("/cmd a b"), &queued("/cmd a\nb")).is_none());
     }
 
     #[test]

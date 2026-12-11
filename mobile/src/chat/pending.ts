@@ -68,13 +68,33 @@ function slashCommand(text: string): string | null {
   return `${name.toLowerCase().replace(/_/g, '-')} ${args}`;
 }
 
+function normalizeWhitespace(text: string): string {
+  return text.trim().split(/\s+/).join(' ');
+}
+
+function stripPlanPrefix(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('/plan ')) return null;
+  const rest = trimmed.slice('/plan '.length).trim();
+  return rest || null;
+}
+
+function sameMessageOnce(s: string, t: string): boolean {
+  if (!s || !t) return false;
+  if (s === t || (!!cap(s) && cap(s) === cap(t))) return true;
+  const command = slashCommand(s);
+  if (command !== null) return command === slashCommand(t);
+  return normalizeWhitespace(s) === normalizeWhitespace(t);
+}
+
 // Confirmação de entrega: a mensagem inteira, nunca uma linha de outra.
 export function sameMessage(sent: string, incoming: string): boolean {
   const s = sent.trim();
   const t = incoming.trim();
-  if (s === t || (!!cap(s) && cap(s) === cap(t))) return true;
-  const command = slashCommand(s);
-  return command !== null && command === slashCommand(t);
+  if (sameMessageOnce(s, t)) return true;
+  // O `agy` no modo plano grava a mensagem como `/plan <texto>`.
+  const stripped = stripPlanPrefix(t);
+  return stripped !== null && sameMessageOnce(s, stripped);
 }
 
 // Remove do pending o que o evento recém-chegado já cobre.
@@ -86,14 +106,18 @@ export function reconcilePending(pending: PendingMsg[], incoming: ChatEvent, ord
   if (incoming.kind !== 'user_msg' || !incoming.text) return pending;
   const t = incoming.text.trim();
   if (!t) return pending;
-  const c = cap(t);
-  const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);
+  const stripped = stripPlanPrefix(t);
+  const forms = stripped ? [t, stripped] : [t];
+  const lines = forms.flatMap((form) => form.split('\n').map((l) => l.trim()).filter(Boolean));
   // Set de formas commitadas: o texto cru + a legenda + cada linha (mesma semântica do
   // $effect de dedup do Chat.svelte que monta `committed` sobre todos os events).
   // Aqui é incremental: só o incoming desta vez.
   const committed = new Set<string>();
-  committed.add(t);
-  if (c) committed.add(c);
+  for (const form of forms) {
+    committed.add(form);
+    const caption = cap(form);
+    if (caption) committed.add(caption);
+  }
   for (const ln of lines) committed.add(ln);
   // A bolha de uma entrada que o eco já conhecia é de outra mensagem de mesmo texto: não é ela que o confirma.
   const entry = incoming.id.startsWith('queued-') ? incoming.id.slice('queued-'.length) : null;
@@ -112,7 +136,7 @@ export function reconcilePending(pending: PendingMsg[], incoming: ChatEvent, ord
     // Mensagens que chegam no meio do turno o Claude grava num `user` só, separadas por quebra de linha.
     const after = p.afterId === undefined ? undefined : order?.get(p.afterId);
     const newer = after === undefined || (order?.get(incoming.id) ?? Infinity) > after;
-    if (newer && pt.includes('\n') && `\n${t}\n`.includes(`\n${pt}\n`)) return false;
+    if (newer && pt.includes('\n') && forms.some((form) => `\n${form}\n`.includes(`\n${pt}\n`))) return false;
     return true;
   });
 }
