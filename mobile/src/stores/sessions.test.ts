@@ -1563,29 +1563,26 @@ describe('recusas e recuperação da lista', () => {
     rel();
   });
 
-  describe('Connect diz que a máquina em queda de rede voltou', () => {
+  describe('aviso do Connect de que a máquina em queda de rede voltou', () => {
     const service = 'https://connect.test';
     const host = 'pc1.acme.hangar.dev.br';
-    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
-    const row = (online: boolean) => ({ machine_id: 'pc1', name: 'pc1', host, online });
+    const eventsUrl = `${service}/v1/machines/events`;
+    const online = (machineHost = host) => JSON.stringify({ machine_id: 'pc1', host: machineHost });
+    const notices = () => created.filter((es) => es.url === eventsUrl);
+    const machineStreams = () => created.filter((es) => es.url !== eventsUrl);
 
-    // Só a máquina, sem nenhuma outra respondendo: ela não para e a fonte é a conta guardada no aparelho.
-    function lostMachineWithAccount() {
+    // Só a máquina, sem nenhuma outra respondendo: ela não para e fica na espera longa.
+    function lostMachine(withAccount = true) {
       const machine = { ...useServers.getState().servers[0], connect: { url: `https://${host}`, id: 'pc1' } };
       useServers.setState({ servers: [machine], activeId: null });
-      const state = { up: false, online: false, serviceDown: false };
-      setConnectAccount(async () => ({ serviceUrl: service, token: 'account-token' }));
-      fetchMock.mockImplementation(async (url: string) => {
-        if (url.startsWith(`${service}/v1/machines`)) {
-          if (state.serviceDown) throw new TypeError('offline');
-          return json([row(state.online)]);
-        }
+      const state = { up: false };
+      if (withAccount) setConnectAccount(async () => ({ serviceUrl: service, token: 'account-token' }));
+      fetchMock.mockImplementation(async () => {
         if (!state.up) throw new TypeError('offline');
         return response([]);
       });
       const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${machine.baseUrl}/api/sessions`).length;
-      const queries = () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith(service)).length;
-      return { state, attempts, queries };
+      return { state, attempts };
     }
 
     // Quatro quedas de rede seguidas: a quinta tentativa só sai 60 s depois.
@@ -1593,106 +1590,137 @@ describe('recusas e recuperação da lista', () => {
       const rel = useSessions.getState().retain();
       await settle();
       for (const [index, delay] of [2000, 5000, 30000].entries()) {
-        created[index].onerror?.({});
+        machineStreams()[index].onerror?.({});
         await advance(delay);
       }
       expect(retryAfterMs('srv1')).toBe(60_000);
       return rel;
     }
 
-    test('online na conta reconecta em até 20 s, antes da espera longa', async () => {
-      const { state, attempts } = lostMachineWithAccount();
+    test('abre um stream só com máquina esperando e conta guardada', async () => {
+      lostMachine();
+      const rel = useSessions.getState().retain();
+      await settle();
+      expect(notices()).toHaveLength(0);
+      machineStreams()[0].onerror?.({});
+      await settle();
+      expect(notices()).toHaveLength(1);
+      expect(notices()[0].opts.headers).toEqual({ Authorization: 'Bearer account-token' });
+      await advance(120_000);
+      expect(notices()).toHaveLength(1);
+      rel();
+    });
+
+    test('online do host da máquina tenta de novo na hora', async () => {
+      const { state, attempts } = lostMachine();
       const rel = await fourDrops();
       const before = attempts();
       state.up = true;
-      state.online = true;
-      await advance(20_000);
-      expect(attempts()).toBeGreaterThan(before);
+      notices().at(-1)!.trigger('online', online());
+      await settle();
+      expect(attempts()).toBe(before + 1);
       expect(useSessions.getState().byServer[0].error).toBeNull();
       rel();
     });
 
-    test('offline na conta mantém a espera longa', async () => {
-      const { attempts, queries } = lostMachineWithAccount();
+    test('online de outra máquina não mexe na espera', async () => {
+      const { state, attempts } = lostMachine();
       const rel = await fourDrops();
       const before = attempts();
-      const asked = queries();
-      await advance(59_999);
-      expect(queries()).toBeGreaterThan(asked);
+      state.up = true;
+      notices().at(-1)!.trigger('online', online('pc2.acme.hangar.dev.br'));
+      await settle();
       expect(attempts()).toBe(before);
-      await advance(1);
-      expect(attempts()).toBe(before + 1);
       rel();
     });
 
-    test('app em segundo plano não consulta a conta', async () => {
-      const { state, attempts, queries } = lostMachineWithAccount();
+    test('a máquina de volta fecha o stream', async () => {
+      const { state } = lostMachine();
       const rel = await fourDrops();
-      useSessions.getState().setForeground(false);
-      const asked = queries();
-      const before = attempts();
-      state.online = true;
+      const stream = notices().at(-1)!;
+      state.up = true;
+      stream.trigger('online', online());
+      await settle();
+      expect(stream.close).toHaveBeenCalled();
       await advance(120_000);
-      expect(queries()).toBe(asked);
-      expect(attempts()).toBe(before);
+      expect(notices().at(-1)).toBe(stream);
       rel();
     });
 
-    test('consulta que falha seguida registra no diário só a primeira vez', async () => {
-      const { state, queries } = lostMachineWithAccount();
-      const failures: unknown[] = [];
-      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_machines') failures.push(entry); }, novoReq: () => '' });
-      state.serviceDown = true;
+    test('segundo plano fecha o stream e a volta reabre', async () => {
+      lostMachine();
       const rel = await fourDrops();
-      for (let i = 0; i < 3; i++) await advance(20_000);
-      expect(queries()).toBeGreaterThanOrEqual(3);
+      const stream = notices().at(-1)!;
+      const count = notices().length;
+      useSessions.getState().setForeground(false);
+      expect(stream.close).toHaveBeenCalled();
+      await advance(120_000);
+      expect(notices()).toHaveLength(count);
+      useSessions.getState().setForeground(true);
+      await settle();
+      expect(notices()).toHaveLength(count + 1);
+      rel();
+    });
+
+    test('sem conta no aparelho não abre stream nenhum', async () => {
+      lostMachine(false);
+      const rel = await fourDrops();
+      await advance(300_000);
+      expect(notices()).toHaveLength(0);
+      rel();
+    });
+
+    test('erro reabre em 5 s, 10 s, 30 s e 60 s, com uma entrada no diário', async () => {
+      lostMachine();
+      const failures: unknown[] = [];
+      configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_events') failures.push(entry); }, novoReq: () => '' });
+      const rel = await fourDrops();
+      for (const wait of [5000, 10_000, 30_000, 60_000, 60_000]) {
+        const count = notices().length;
+        notices().at(-1)!.onerror?.({});
+        await advance(wait - 1);
+        expect(notices()).toHaveLength(count);
+        await advance(1);
+        expect(notices()).toHaveLength(count + 1);
+      }
       expect(failures).toHaveLength(1);
       rel();
     });
 
-    test('conta que falha passa à máquina que responde', async () => {
-      const first = useServers.getState().servers[0];
-      const parked = { ...second, connect: { url: `https://${host}`, id: 'pc1' } };
-      useServers.setState({ servers: [first, parked], activeId: first.id });
-      setConnectAccount(async () => ({ serviceUrl: service, token: 'revoked' }));
-      const state = { up: false, online: false };
-      fetchMock.mockImplementation(async (url: string) => {
-        if (url.startsWith(`${service}/v1/machines`)) return new Response('{}', { status: 401 });
-        if (url === `${first.baseUrl}/api/connect/machines`) return response({ machines: [{ ...row(state.online), added: true }] });
-        if (url.includes('/api/peers/check')) return response({ identificador: '', motivo: '', tempo_ms: 1, estado: 'falhou' });
-        if (url.startsWith(parked.baseUrl) && !state.up) throw new TypeError('offline');
-        return response([]);
-      });
-      const rel = useSessions.getState().retain();
-      await settle();
-      created.find((es) => !es.url.includes('8766'))!.trigger('sessions', '[]');
-      await failSecondServerThreeTimes();
-      expect(isServerParked('srv2')).toBe(true);
-      state.up = true;
-      state.online = true;
-      await advance(20_000);
-      expect(isServerParked('srv2')).toBe(false);
+    test('401 não reabre até a conta mudar', async () => {
+      lostMachine();
+      const rel = await fourDrops();
+      const count = notices().length;
+      notices().at(-1)!.onerror?.({ xhrStatus: 401 });
+      await advance(600_000);
+      expect(notices()).toHaveLength(count);
+      setConnectAccount(async () => ({ serviceUrl: service, token: 'new-token' }));
+      await advance(1_800_000);
+      expect(notices()).toHaveLength(count + 1);
+      expect(notices().at(-1)!.opts.headers).toEqual({ Authorization: 'Bearer new-token' });
       rel();
     });
 
-    test('online na conta com a máquina ainda fora registra a volta uma vez por queda', async () => {
-      const { state } = lostMachineWithAccount();
+    test('online com a máquina ainda fora registra a volta uma vez por queda', async () => {
+      lostMachine();
       const back: unknown[] = [];
       configureDiag({ registrar: (entry) => { if (entry.codigo === 'connect_online') back.push(entry); }, novoReq: () => '' });
       const rel = await fourDrops();
-      state.online = true;
-      for (let i = 0; i < 3; i++) await advance(20_000);
+      for (let i = 0; i < 3; i++) {
+        notices().at(-1)!.trigger('online', online());
+        await advance(1000);
+      }
       expect(back).toHaveLength(1);
       rel();
     });
 
-    test('sem conta no aparelho, a máquina que responde diz que a parada voltou', async () => {
+    test('máquina parada volta pelo aviso', async () => {
       const first = useServers.getState().servers[0];
       const parked = { ...second, connect: { url: `https://${host}`, id: 'pc1' } };
       useServers.setState({ servers: [first, parked], activeId: first.id });
-      const state = { up: false, online: false };
+      setConnectAccount(async () => ({ serviceUrl: service, token: 'account-token' }));
+      const state = { up: false };
       fetchMock.mockImplementation(async (url: string) => {
-        if (url === `${first.baseUrl}/api/connect/machines`) return response({ machines: [{ ...row(state.online), added: true }] });
         if (url.includes('/api/peers/check')) return response({ identificador: '', motivo: '', tempo_ms: 1, estado: 'falhou' });
         if (url.startsWith(parked.baseUrl) && !state.up) throw new TypeError('offline');
         return response([]);
@@ -1700,13 +1728,13 @@ describe('recusas e recuperação da lista', () => {
       const attempts = () => fetchMock.mock.calls.filter(([url]) => url === `${parked.baseUrl}/api/sessions`).length;
       const rel = useSessions.getState().retain();
       await settle();
-      created.find((es) => !es.url.includes('8766'))!.trigger('sessions', '[]');
+      machineStreams().find((es) => !es.url.includes('8766'))!.trigger('sessions', '[]');
       await failSecondServerThreeTimes();
       expect(isServerParked('srv2')).toBe(true);
       const before = attempts();
       state.up = true;
-      state.online = true;
-      await advance(20_000);
+      notices().at(-1)!.trigger('online', online());
+      await settle();
       expect(isServerParked('srv2')).toBe(false);
       expect(attempts()).toBeGreaterThan(before);
       rel();

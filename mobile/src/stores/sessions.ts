@@ -1,10 +1,10 @@
 import { create } from 'zustand';
-import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
-import type { AccountSession, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
-import { listMachines, sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
+import { errorClass, openMachineEvents, parseMachineOnline, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, routeWaitMs, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, forgetReach, routeKind, parseConnectEvent, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import type { AccountSession, EventSourceLike, SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
+import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
 import { useServers } from './servers';
-import { checkPeer, listConnectMachines } from '../features/machines/api';
+import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
 import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
@@ -97,11 +97,14 @@ const PARKED_CHECK_FIRST_MS = 10_000;
 const PARKED_CHECK_MS = 300_000;
 const PARKED_CHECK_TIMEOUT_MS = 15_000;
 let parkedCheckTimer: ReturnType<typeof setTimeout> | undefined;
-const CONNECT_CHECK_MS = 20_000;
-let connectCheckTimer: ReturnType<typeof setTimeout> | undefined;
-let connectCheckRunning = false;
-let connectCheckFailing = false;
-// Máquinas já tentadas por estarem online na conta nesta queda: o diário leva uma volta por queda, não uma por consulta.
+const MACHINE_EVENTS_RETRY_MS = [5000, 10_000, 30_000, 60_000];
+let machineEvents: { source: EventSourceLike; key: string } | null = null;
+let machineEventsTimer: ReturnType<typeof setTimeout> | undefined;
+let machineEventsFailures = 0;
+let machineEventsSeq = 0;
+// Conta (serviço e token) que o stream recusou com 401: só outra conta abre de novo.
+let machineEventsRefused: string | null = null;
+// Máquinas já tentadas pelo aviso de online nesta queda: o diário leva uma volta por queda, não uma por consulta.
 const connectRetried = new Set<string>();
 const refused = new Map<string, number>();
 const warmResumePending = new Set<string>();
@@ -304,8 +307,7 @@ function pause() {
   generation++;
   clearTimeout(parkedCheckTimer);
   parkedCheckTimer = undefined;
-  clearTimeout(connectCheckTimer);
-  connectCheckTimer = undefined;
+  closeMachineEvents();
   for (const id of new Set([...streams.keys(), ...retryTimers.keys(), ...connecting.keys()])) disconnect(id, false);
 }
 
@@ -365,70 +367,100 @@ const connectHostOf = (s: Server) => {
   try { return s.connect?.url ? new URL(s.connect.url).hostname.toLowerCase() : null; } catch { return null; }
 };
 
-// Queda de rede (sem resposta HTTP) de máquina com rota do Connect: a conta sabe quando ela volta.
+// Queda de rede (sem resposta HTTP) de máquina com rota do Connect: o serviço avisa quando o túnel dela volta.
+// Vale até a resposta, não só com a tentativa agendada: a tentativa em curso não fecha e reabre o stream.
 function waitingOnNetwork(s: Server) {
-  return !s.invite && !!connectHostOf(s) && !lastFailureHttp.get(s.id) && !streams.has(s.id)
-    && (retryTimers.has(s.id) || isServerParked(s.id));
+  return !s.invite && !!connectHostOf(s) && !lastFailureHttp.get(s.id) && (failures.has(s.id) || isServerParked(s.id));
 }
 
-function scheduleConnectCheck(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
-  if (connectCheckTimer !== undefined || connectCheckRunning || !foreground || refs === 0) return;
-  if (!serversCache.some(waitingOnNetwork)) return;
-  connectCheckTimer = setTimeout(() => {
-    connectCheckTimer = undefined;
-    void checkConnectMachines(get, set);
-  }, CONNECT_CHECK_MS);
+function closeMachineEvents() {
+  machineEventsSeq++;
+  clearTimeout(machineEventsTimer);
+  machineEventsTimer = undefined;
+  machineEventsFailures = 0;
+  const current = machineEvents;
+  machineEvents = null;
+  current?.source.close();
 }
 
-// Conta guardada primeiro; sem ela, a lista da conta vista por uma máquina que está respondendo.
-async function readConnectMachines(): Promise<{ host: string; online: boolean }[] | null> {
-  let failure: unknown = null;
-  const account = await connectAccount();
-  // Conta recusada ou serviço fora: uma máquina que responde ainda vê a lista pela chave dela.
-  if (account) {
-    try { return await listMachines(account); } catch (error) { failure = error; }
+// Um stream na conta do Connect enquanto alguma máquina espera, em primeiro plano. Sem conta no aparelho, nada.
+function syncMachineEvents(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  if (!foreground || refs === 0 || !serversCache.some(waitingOnNetwork)) {
+    closeMachineEvents();
+    return;
   }
-  const witnesses = serversCache.filter((s) => !s.invite && listAnswering(s.id));
-  for (const witness of witnesses) {
-    try { return await listConnectMachines(witness, AbortSignal.timeout(PARKED_CHECK_TIMEOUT_MS)); }
-    catch (error) { failure = error; }
-  }
-  if (failure) throw failure;
-  return null;
-}
-
-// A espera longa não martela máquina desligada; quem a encurta é a conta dizendo que ela está no ar.
-async function checkConnectMachines(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
-  if (!serversCache.some(waitingOnNetwork)) return;
-  const checkGeneration = generation;
-  connectCheckRunning = true;
-  try {
-    let machines: { host: string; online: boolean }[] | null;
-    try {
-      machines = await readConnectMachines();
-      connectCheckFailing = false;
-    } catch (error) {
-      if (!connectCheckFailing) registrarDiag({ evento: 'servidor.checagem_falhou', nivel: 'aviso', tela: 'lista', codigo: 'connect_machines',
-        classe: errorClass(error) });
-      connectCheckFailing = true;
+  const seq = ++machineEventsSeq;
+  void connectAccount().catch(() => null).then((account) => {
+    if (seq !== machineEventsSeq) return;
+    if (!account || !foreground || refs === 0 || !serversCache.some(waitingOnNetwork)) {
+      closeMachineEvents();
       return;
     }
-    if (!machines || checkGeneration !== generation || !foreground || refs === 0) return;
-    const online = new Set(machines.filter((machine) => machine.online).map((machine) => machine.host.toLowerCase()));
-    for (const s of serversCache.filter(waitingOnNetwork)) {
-      if (!online.has(connectHostOf(s)!)) continue;
-      if (!connectRetried.has(s.id)) registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id, alvo: targetOf(s.id), codigo: 'connect_online' });
-      connectRetried.add(s.id);
-      clearTimeout(retryTimers.get(s.id));
-      retryTimers.delete(s.id);
-      retryAt.delete(s.id);
-      httpRetryAt.delete(s.id);
-      retentarAgora(s.id);
-      if (!streams.has(s.id) && !connecting.has(s.id)) connect(serversCache, get, set, s.id);
+    const key = `${account.serviceUrl}\n${account.token}`;
+    if (machineEvents?.key === key || machineEventsRefused === key) return;
+    machineEventsRefused = null;
+    if (machineEvents) closeMachineEvents();
+    if (machineEventsTimer === undefined) openMachineEventsStream(account, key, get, set);
+  });
+}
+
+function openMachineEventsStream(account: AccountSession, key: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  const failed = (status: number) => {
+    // A VPS fora não é a máquina: só a primeira falha seguida vai ao diário.
+    if (machineEventsFailures === 0) registrarDiag({ evento: 'servidor.checagem_falhou', nivel: 'aviso', tela: 'lista', codigo: 'connect_events',
+      classe: errorClass({ status }) });
+    if (status === 401) {
+      machineEventsRefused = key;
+      return;
     }
-  } finally {
-    connectCheckRunning = false;
-    scheduleConnectCheck(get, set);
+    const delay = MACHINE_EVENTS_RETRY_MS[Math.min(machineEventsFailures, MACHINE_EVENTS_RETRY_MS.length - 1)];
+    machineEventsFailures++;
+    machineEventsTimer = setTimeout(() => {
+      machineEventsTimer = undefined;
+      syncMachineEvents(get, set);
+    }, delay);
+  };
+  let source: EventSourceLike;
+  try {
+    source = openMachineEvents(account);
+  } catch {
+    failed(0);
+    return;
+  }
+  const current = { source, key };
+  machineEvents = current;
+  const live = () => machineEvents === current;
+  // Sem ouvir o ping, o vigia do adaptador fecharia o stream calado.
+  source.addEventListener('ping', () => {
+    if (live()) machineEventsFailures = 0;
+  });
+  source.addEventListener('online', (e) => {
+    if (!live()) return;
+    machineEventsFailures = 0;
+    const event = parseMachineOnline(e.data);
+    if (event) retryOnlineMachine(event.host.toLowerCase(), get, set);
+  });
+  source.onerror = (event) => {
+    if (!live()) return;
+    machineEvents = null;
+    source.close();
+    const status = (event as { xhrStatus?: number } | null)?.xhrStatus ?? 0;
+    failed(Number.isInteger(status) && status >= 100 && status <= 599 ? status : 0);
+  };
+}
+
+// A espera longa não martela máquina desligada; quem a encurta é o Connect dizendo que o túnel dela entrou.
+function retryOnlineMachine(host: string, get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
+  for (const s of serversCache.filter(waitingOnNetwork)) {
+    if (connectHostOf(s) !== host) continue;
+    if (!connectRetried.has(s.id)) registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id, alvo: targetOf(s.id), codigo: 'connect_online' });
+    connectRetried.add(s.id);
+    clearTimeout(retryTimers.get(s.id));
+    retryTimers.delete(s.id);
+    retryAt.delete(s.id);
+    httpRetryAt.delete(s.id);
+    retentarAgora(s.id);
+    if (!streams.has(s.id) && !connecting.has(s.id)) connect(serversCache, get, set, s.id);
   }
 }
 
@@ -439,7 +471,7 @@ function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<Se
     // Vai ao diário da máquina aberta no app: `alvo` diz se quem parou foi ela ou outra cadastrada.
     registrarDiag({ evento: 'servidor.parado', nivel: 'aviso', tela: 'lista', operacao: id, codigo: 'server_parked', alvo: targetOf(id) });
     scheduleParkedCheck(PARKED_CHECK_MS, get, set);
-    scheduleConnectCheck(get, set);
+    syncMachineEvents(get, set);
     return;
   }
   const delay = retryDelay(id);
@@ -455,7 +487,7 @@ function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<Se
       }
     }, delay),
   );
-  scheduleConnectCheck(get, set);
+  syncMachineEvents(get, set);
 }
 
 // Cada publicação traz o JSON do servidor inteiro: sem reaproveitar o que não mudou, toda linha
@@ -704,6 +736,7 @@ async function synchronize(attempt: ConnectionAttempt, get: () => SessionsState,
     failures.delete(s.id);
     retryAt.delete(s.id);
     registrarSucesso(s.id);
+    if (machineEvents || machineEventsTimer !== undefined) syncMachineEvents(get, set);
   };
   const httpFailed = (retryAfter?: string | null) => {
     if (countedHttpFailure) return;
@@ -1134,7 +1167,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
   }
   connect(serversCache, get, set);
   scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
-  scheduleConnectCheck(get, set);
+  syncMachineEvents(get, set);
 }
 
 function start(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
@@ -1245,7 +1278,7 @@ export const useSessions = create<SessionsState>((set, get) => {
       const enabledStarted = started.filter((s) => !s.disabled).map((s) => s.id);
       if (enabledStarted.length > 1) startWarmBatch(enabledStarted, set, batchGen);
       scheduleParkedCheck(PARKED_CHECK_FIRST_MS, get, set);
-      scheduleConnectCheck(get, set);
+      syncMachineEvents(get, set);
     }
   },
   refreshServers() {
@@ -1296,8 +1329,7 @@ export function _resetSessionsForTests(options?: { reloadSnapshot?: boolean }) {
   snapshotDirty = false;
   pause();
   connecting.clear();
-  connectCheckRunning = false;
-  connectCheckFailing = false;
+  machineEventsRefused = null;
   connectRetried.clear();
   connectAccount = async () => null;
   foreground = true;

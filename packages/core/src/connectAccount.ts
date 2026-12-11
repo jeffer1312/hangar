@@ -2,7 +2,7 @@
 // dele: isso protege de um serviço honesto que vaze. Um serviço desonesto pode pré-aprovar bilhetes:
 // limite aceito em docs/decisoes/plataforma.md ("Confiança na conta").
 import { probeServerResponse } from './api';
-import { apiEnv } from './apiEnv';
+import { apiEnv, type EventSourceLike } from './apiEnv';
 import { errorClass, registrar as registrarDiag } from './diag';
 import { SERVIDOR_CANDIDATO } from './esfriamento';
 import { normalizeGuestUser } from './guests';
@@ -274,6 +274,24 @@ export async function listMachines(session: AccountSession): Promise<ConnectMach
   };
   if (!Array.isArray(machines) || !machines.every(valid)) throw fail('connect_response_invalid');
   return machines;
+}
+
+/** Aviso `online` de `GET /v1/machines/events`: o túnel de uma máquina da conta acabou de entrar no Connect. */
+export interface MachineOnlineEvent { machine_id: string; host: string }
+
+/** Avisos das máquinas da conta. Só o token da conta vale aqui: a chave de máquina recebe 401. */
+export function openMachineEvents(session: AccountSession): EventSourceLike {
+  if (new URL(session.serviceUrl).protocol !== 'https:' && !isLocalMachineUrl(session.serviceUrl)) throw fail('connect_service_insecure');
+  return apiEnv().createEventSource(`${session.serviceUrl.replace(/\/+$/, '')}/v1/machines/events`,
+    { withCredentials: false, headers: { Authorization: `Bearer ${session.token}` } });
+}
+
+/** Torto = `null`. */
+export function parseMachineOnline(data: string): MachineOnlineEvent | null {
+  let raw: Record<string, unknown>;
+  try { raw = record(JSON.parse(data)); } catch { return null; }
+  const { machine_id: id, host } = raw;
+  return filled(id) && typeof host === 'string' && HOSTNAME.test(host) ? { machine_id: id, host } : null;
 }
 
 /** Encerra todas as sessões da conta, inclusive a deste aparelho. */
