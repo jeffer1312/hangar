@@ -80,7 +80,7 @@ pub struct Endpoint {
     /// Nome do servidor: vai no SNI, no `Host` e no `Origin`.
     pub server_addr: String,
     pub port: u16,
-    /// Raiz aceita além das do sistema; só os testes, com certificado do `rcgen`.
+    /// Única raiz aceita, no lugar das do sistema; só os testes, com certificado do `rcgen`.
     pub extra_root: Option<CertificateDer<'static>>,
     pub proxy: Option<Proxy>,
     /// A variável do proxy do ambiente que não deu para usar: a falha da conexão direta a cita, sem o valor.
