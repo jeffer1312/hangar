@@ -488,7 +488,8 @@ impl DeliveryTracker {
             Some(frontier) => (frontier + 1, false, false),
             // Sem nada à vista no Enter, só o horário da linha separa este envio de um antigo (`proves`).
             None if record.known.is_empty()
-                && (record.pending || matches!(record.outcome, Some(SendOutcome::Uncertain | SendOutcome::Delivered | SendOutcome::Queued))) =>
+                // Pendente fica de fora: o eco de um envio anterior igual o confirmaria, e no `Uncertain` o texto não voltaria ao campo.
+                && matches!(record.outcome, Some(SendOutcome::Uncertain | SendOutcome::Delivered | SendOutcome::Queued)) =>
             {
                 // Fora do `Uncertain`, a folga do `proves` aceitaria o eco de um envio anterior igual: só vale linha depois do Enter.
                 (0, true, !matches!(record.outcome, Some(SendOutcome::Uncertain)))
@@ -1228,31 +1229,35 @@ mod tests {
     #[test]
     fn echo_claimed_by_an_earlier_send_bridge_does_not_confirm_the_current_send() {
         let mut tracker = DeliveryTracker::default();
+        let echo = |id: &str, ts: f64| ChatEvent { id: id.into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(ts), ..Default::default() };
+
+        // B pendente não se confirma pelo histórico sem fronteira: nem com a ponte de A já expirada.
         let k = key("bridge-a");
         tracker.begin(k.clone(), "sim".into(), HashSet::new());
         tracker.mark_typed(&k, "sim".into());
         assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
+        let token_a = tracker.echo_bridge_token(&k).expect("ponte de A");
         tracker.begin(k.clone(), "sim".into(), HashSet::new());
         tracker.mark_typed(&k, "sim".into());
-        // O eco de A chega depois do Enter de B: a ponte de A fica com ele, também na releitura.
-        let echo = |id: &str, ts: f64| ChatEvent { id: id.into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(ts), ..Default::default() };
+        assert!(tracker.end_echo_bridge(&k, token_a));
         let at = now() + 1.0;
         assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
-        assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
         tracker.complete(&k, "sim", SendOutcome::Uncertain);
-        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain));
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain), "o eco de A não confirma B");
 
-        // O eco próprio de B continua confirmando.
+        // B já entregue: o eco que a ponte de A usou fica de A também na releitura; o eco de B confirma B.
         let k = key("bridge-b");
         tracker.begin(k.clone(), "sim".into(), HashSet::new());
         tracker.mark_typed(&k, "sim".into());
         assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
         tracker.begin(k.clone(), "sim".into(), HashSet::new());
         tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.complete(&k, "sim", SendOutcome::Delivered));
         let at = now() + 1.0;
-        tracker.confirm_history(&k, &[echo("u-a", at)]);
+        assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
+        assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Delivered), "o eco de A não confirma B");
         tracker.confirm_history(&k, &[echo("u-a", at), echo("u-b", at + 1.0)]);
-        tracker.complete(&k, "sim", SendOutcome::Uncertain);
         assert_eq!(tracker.outcome(&k), None, "o eco de B confirma B");
     }
 
