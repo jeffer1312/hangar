@@ -21,6 +21,10 @@ const JEV_MARK:&str = "HANGAR_JEV";
 /// O auxiliar que o ambiente do servidor pode trazer, com a chave do provedor: sai antes do Jev da sessão,
 /// porque quem fala com o auxiliar é o proxy, e o `JEV_TEXTO_*` posto venceria o `JEV_AUX_*` dele.
 pub const STALE_AUX_VARS:[&str;7] = ["JEV_TEXTO_BASE_URL","JEV_TEXTO_API_KEY","JEV_TEXTO_MODELO","JEV_AUX_BASE_URL","JEV_AUX_API_KEY","JEV_AUX_MODELO","JEV_AUX_ESFORCO"];
+/// Da supervisão do servidor e diferentes a cada subida: na impressão do pool, a subida seguinte não
+/// adotaria o app-server sobrevivente. O Codex não as usa.
+const PER_BOOT_VARS:[&str;11] = ["HANGAR_LAUNCHER_PID","INVOCATION_ID","JOURNAL_STREAM","NOTIFY_SOCKET","LISTEN_PID","LISTEN_FDS",
+    "LISTEN_FDNAMES","WATCHDOG_PID","WATCHDOG_USEC","MANAGERPID","SYSTEMD_EXEC_PID"];
 
 /// O comando e o ambiente da subida do Codex sem terminal.
 #[derive(Debug)]
@@ -204,7 +208,7 @@ pub fn pool_launch_env(base:&AccountEnvironment,sidecar_dir:&Path,meta:&Value) -
     env.remove("TMUX");
     env.remove("TMUX_PANE");
     env.insert("HANGAR_CANO_OWNER".into(),base.home.to_string_lossy().into_owned());
-    for var in STALE_AUX_VARS { env.remove(var); }
+    for var in STALE_AUX_VARS.iter().chain(&PER_BOOT_VARS) { env.remove(*var); }
     let proxy = hangar_jev_aux_usage::ProxyAccess::from_env(|key|base.base.get(key).cloned());
     env.extend(jev_env(meta["jev"].as_bool() == Some(true),&config,proxy.as_ref()));
 
@@ -484,6 +488,26 @@ mod tests {
 
         let err = pool_launch_env(&base,&dir,&json!({"name":"bad","key":"kb","permission_mode":"unknown"})).unwrap_err();
         assert_eq!(err.code, "launch_permission_mode");
+    }
+
+    #[test]
+    fn pool_key_survives_a_server_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = codex_sidecar::dir(home.path());
+        std::fs::create_dir_all(&dir).unwrap();
+        let boot = |launcher:&str,invocation:&str| {
+            let mut map = base(home.path()).base;
+            for (key,value) in [("HANGAR_LAUNCHER_PID",launcher),("INVOCATION_ID",invocation),("JOURNAL_STREAM",invocation),
+                ("NOTIFY_SOCKET","/run/systemd/notify"),("WATCHDOG_USEC","30000000"),("WATCHDOG_PID",launcher)] {
+                map.insert(key.into(),value.into());
+            }
+            AccountEnvironment::from_map(map)
+        };
+        let meta = json!({"name":"s1","key":"k1"});
+        let (before, _) = pool_launch_env(&boot("100","a1"),&dir,&meta).unwrap();
+        let (after, launch) = pool_launch_env(&boot("200","b2"),&dir,&meta).unwrap();
+        assert_eq!(before.cano_key(), after.cano_key(), "a subida seguinte adota o mesmo app-server");
+        assert!(!launch.env.contains_key("HANGAR_LAUNCHER_PID") && !launch.env.contains_key("NOTIFY_SOCKET"));
     }
 
     #[test]

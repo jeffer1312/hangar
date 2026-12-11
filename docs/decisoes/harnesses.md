@@ -533,6 +533,16 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `attestation/generate`, v1 legado, desconhecido) recebe `-32601` + nota, nunca sucesso vazio;
   pedido de thread de subagente nunca é descartado. Um cliente por cano.
   Falha vira erro com código, nunca passagem ao Python; o código Python fica para o modo `python`.
+- **Pool do Codex sem terminal: a chave não leva o que muda a cada subida, e o pool gravado que não é o
+  atual solta as threads antes do `resume`.** A impressão do ambiente na `PoolKey` tira as variáveis da
+  supervisão (`PER_BOOT_VARS` em `runtime/codex_launch.rs`: `HANGAR_LAUNCHER_PID`, `INVOCATION_ID`…), senão
+  a subida seguinte não adota o app-server sobrevivente e sobe outro. Quando a chave muda mesmo assim, o
+  `acquire_codex_pool` chama `release_stale` (`thread/unsubscribe` no pool antigo) antes de abrir no novo:
+  o app-server antigo vivo recusa o `thread/resume` com "thread … already has an active writer". O slot
+  adotado só para soltar threads expira no prazo ocioso quando fica sem sessão e sem thread por religar, ou
+  ao fim da janela de religação (30 s); o pool antigo que recusa soltar é encerrado só se nenhuma outra
+  sessão o usa nem tem arquivo de sessão apontando para ele, senão o erro aparece. Ver
+  [pool depois do reinício](#pool-do-codex-sem-terminal-depois-do-reinício-11122026).
 - **Codex com terminal: o Rust adota o app-server que o lançador criou, sem criar outro.** Abrir
   continua no Python (lançador `hangar-codex-tui`, app-server e TUI no pane); com o Rust de pé, um
   ator `runtime/codex_terminal.rs` assume pelo WebSocket de loopback, conferindo identidade do
@@ -1449,6 +1459,28 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   conversa criada noutra conta para na tela "This session belongs to another account" e a troca
   automática de conta fica esperando alguém. O sem terminal não precisa: o `-p` não mostra a tela. Ver
   [tela de conta na retomada](#tela-de-outra-conta-na-retomada-do-claude-08122026).
+
+## Pool do Codex sem terminal depois do reinício (11/12/2026)
+
+Relatório de diagnóstico de uma máquina Windows: depois de cada atualização do servidor, sessões Codex sem
+terminal ficavam em `codex_conversa_nao_abriu` com "thread … already has an active writer" no
+`thread/resume` (três subidas seguidas no mesmo dia). A frase é do próprio Codex: outro `codex app-server`
+vivo segura a thread.
+
+Causa no código: a `PoolKey` inclui a impressão do ambiente inteiro do servidor (`std::env::vars()`), que
+traz `HANGAR_LAUNCHER_PID` (posto pelo lançador a cada subida) e, no systemd, `INVOCATION_ID` e afins. A
+chave muda, o `acquire` não acha registro adotável, sobe outro app-server e o antigo continua vivo: a
+varredura de órfãos protege a chave gravada no sidecar e o `prune_orphaned_records` só apaga o arquivo.
+
+Provas unitárias: `pool_key_survives_a_server_restart` (mesma chave com lançador e invocação diferentes);
+`release_stale_unsubscribes_the_old_pool_and_reaps_it` (chave igual não toca no pool; chave diferente manda
+`thread/unsubscribe` ao antigo, que expira e é encerrado);
+`release_stale_keeps_the_old_pool_while_another_session_still_reconnects` (o antigo só expira depois que a
+última sessão gravada nele solta a thread) e `release_stale_kills_an_old_pool_that_refuses_to_let_go` (a
+recusa não trava a abertura); `an_old_pool_no_session_comes_back_to_expires_after_the_reconnect_grace` (sessão
+que não volta não segura o antigo para sempre) e
+`release_stale_does_not_kill_an_old_pool_another_session_still_points_to` (a recusa não derruba o turno de
+outra sessão). A atualização real numa máquina Windows não foi refeita.
 
 ## Tela de outra conta na retomada do Claude (08/12/2026)
 
