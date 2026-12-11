@@ -185,6 +185,45 @@ describe('tela Status', () => {
     expect(text).toContain(m.status_sessions_none());
   });
 
+  it('Connect ligando: a linha do passo e, no download, a barra com os MB', async () => {
+    const MIB = 1024 * 1024;
+    const stage = { step: 'downloading_caddy', done_bytes: 12 * MIB, total_bytes: 40 * MIB };
+    calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: false, stage } } } satisfies StatusSnapshot);
+    const source = fakeSource();
+    calls.openStream.mockReturnValue(source);
+    const c = await mount();
+    const mb = new Intl.NumberFormat(intlLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+    expect(c.textContent).toContain(m.connect_step_now({ step: m.connect_step_downloading_caddy() }));
+    const progress = m.connect_download_progress({ done: mb.format(12), total: mb.format(40) });
+    expect(c.textContent).toContain(progress);
+    expect([...c.querySelectorAll('[role="progressbar"]')].map((e) => e.getAttribute('aria-valuetext'))).toEqual([progress]);
+
+    const next = { ...FIXTURE, outside: { connect: { enabled: true, running: false, stage: { step: 'certificate' } } } };
+    await act(async () => source.emit('status', JSON.stringify(next)));
+    expect(c.textContent).toContain(m.connect_step_now({ step: m.connect_step_certificate() }));
+    expect(c.querySelector('[role="progressbar"]')).toBeNull();
+  });
+
+  it('Connect que parou: o erro traduzido e o passo em que parou, vindo do servidor', async () => {
+    const stage = { step: 'failed', code: 'connect_tunnel_down', at: 'certificate' };
+    calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: false, error: 'caiu', stage } } } satisfies StatusSnapshot);
+    calls.openStream.mockReturnValue(fakeSource());
+    const text = (await mount()).textContent ?? '';
+    expect(text).toContain(m.status_connect_failed());
+    expect(text).toContain(m.connect_failed_tunnel_down());
+    expect(text).toContain(m.connect_failed_at({ step: m.connect_step_certificate() }));
+    expect(text).not.toContain(m.connect_retry());
+  });
+
+  it('Connect que parou num servidor sem o passo: só o erro, sem "parou em"', async () => {
+    const stage = { step: 'failed', code: 'connect_tunnel_down' };
+    calls.getStatus.mockResolvedValue({ ...FIXTURE, outside: { connect: { enabled: true, running: false, error: 'caiu', stage } } } satisfies StatusSnapshot);
+    calls.openStream.mockReturnValue(fakeSource());
+    const text = (await mount()).textContent ?? '';
+    expect(text).toContain(m.connect_failed_tunnel_down());
+    expect(text).not.toContain(m.connect_failed_at({ step: '' }).trim());
+  });
+
   it('sem máquina cadastrada: o aviso de vazio e nenhum pedido', async () => {
     calls.servers = [];
     calls.activeId = null;

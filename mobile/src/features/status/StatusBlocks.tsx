@@ -3,12 +3,12 @@ import { Pressable, Text, View } from 'react-native';
 import Svg, { Line, Polygon, Polyline } from 'react-native-svg';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
-import { intlLocale, providerName, type Provider, type StatusAttention, type StatusAttentionTarget, type StatusExit, type StatusExitsBlock, type StatusHostBlock,
+import { connectStageView, intlLocale, providerName, type Provider, type StatusAttention, type StatusAttentionTarget, type StatusConnectStage, type StatusExit, type StatusExitsBlock, type StatusHostBlock,
   type StatusLeftoversBlock, type StatusMachine, type StatusOutsideBlock, type StatusPoint, type StatusServerBlock, type StatusSessionsBlock,
   type StatusSlowBlock, type StatusUpdateBlock, type StatusUsage, type StatusBandPoint, type StatusPcBlock, type StatusPart, type StatusSessionUse } from '@hangar/core';
 import { Icon, type IconName } from '../../ui/Icon';
 import { haptic } from '../../ui/haptics';
-import { Segmented } from '../usage/CostsVisuals';
+import { GrowFill, Segmented } from '../usage/CostsVisuals';
 import { Composition, useChartColors } from '../usage/ReportUI';
 import { useSettingsColors, withAlpha } from '../config/colors';
 import { INK, RADIUS, SPACE } from '../../theme/scale';
@@ -410,6 +410,29 @@ function Tile({ icon, color, title, value }: { icon: IconName; color: string; ti
   </View>;
 }
 
+/** Passo da ligação embaixo do Connect: a linha "Ligando: <passo>…" com a barra do download, ou o erro e onde parou. */
+function ConnectStageLine({ stage }: { stage: StatusConnectStage }) {
+  const c = useSettingsColors();
+  const { theme } = useUnistyles();
+  const view = connectStageView(stage);
+  if (view.kind === 'ready') return null;
+  if (view.kind === 'failed') return <View style={{ gap: SPACE[0.5], paddingHorizontal: SPACE[3] }}>
+    <Text style={{ color: theme.tokens.status.error, fontSize: theme.base.text.xs }}>{view.text}</Text>
+    {view.at ? <Text style={{ color: c.faint, fontSize: theme.base.text.xxs }}>{view.at}</Text> : null}
+  </View>;
+  const progress = view.progress;
+  return <View style={{ gap: SPACE[1], paddingHorizontal: SPACE[3] }}>
+    <Text style={{ color: c.muted, fontSize: theme.base.text.xs }}>{view.text}</Text>
+    {progress ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: SPACE[2] }}>
+      <View accessibilityRole="progressbar" accessibilityLabel={view.text} accessibilityValue={{ min: 0, max: 100, now: Math.round(progress.fraction * 100), text: progress.text }}
+        style={{ flex: 1, minWidth: 48, height: 6, borderRadius: RADIUS.full, overflow: 'hidden', backgroundColor: withAlpha(c.accent, 0.18) }}>
+        <GrowFill percent={progress.fraction * 100} color={c.accent} height={6} />
+      </View>
+      <Text style={{ color: c.faint, fontSize: theme.base.text.xxs, fontVariant: ['tabular-nums'] }}>{progress.text}</Text>
+    </View> : null}
+  </View>;
+}
+
 export const OutsideCard = memo(function OutsideCard({ outside, leftovers, flash, onLayout }: { outside?: StatusOutsideBlock; leftovers?: StatusLeftoversBlock } & Place) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
@@ -425,6 +448,7 @@ export const OutsideCard = memo(function OutsideCard({ outside, leftovers, flash
       {connect ? <Tile icon="Globe" title={m.status_outside_connect()}
         color={failed ? theme.tokens.status.error : !connect.enabled ? c.faint : connect.running ? good : warn}
         value={failed ? m.status_connect_failed() : !connect.enabled ? m.status_off() : connect.running ? m.status_on() : m.status_connect_not_running()} /> : null}
+      {connect?.stage ? <ConnectStageLine stage={connect.stage} /> : null}
       {outside?.funnel !== undefined ? <Tile icon="Network" title={m.status_outside_funnel()} color={outside.funnel ? good : c.faint}
         value={outside.funnel ? m.status_on() : m.status_off()} /> : null}
       {outside?.keyring_locked !== undefined ? <Tile icon="KeyRound" title={m.status_outside_keyring()} color={outside.keyring_locked ? warn : good}
