@@ -58,6 +58,8 @@ struct SendRecord {
     completed_at: Option<f64>,
     /// Oculta a nota provisória de rodapé sem descartar o registro usado por Parar/Esc e tela vazia.
     note_suppressed: bool,
+    /// Ecos que a ponte de um envio anterior já usou: valem nas próximas leituras do histórico, depois que a ponte sai.
+    earlier_echoes: HashSet<String>,
     /// A conversa mostrou esta mensagem; a pergunta lateral confirmada no Enter não conta como prova.
     echoed: bool,
     /// O eco que provou veio sem horário.
@@ -158,7 +160,7 @@ impl DeliveryTracker {
             || self.held.get(&key).into_iter().flatten().any(|(held, ..)| same(held.as_str()))
             || queued.iter().any(|entry| same(entry.as_str())));
         let untimed = !known.is_empty() && !ambiguous;
-        self.records.insert(key, SendRecord { text, known, pending: true, confirmed, started: now_secs(), completed_at: None, note_suppressed: false, echoed: false, echo_untimed: false, untimed,
+        self.records.insert(key, SendRecord { text, known, pending: true, confirmed, started: now_secs(), completed_at: None, note_suppressed: false, earlier_echoes: HashSet::new(), echoed: false, echo_untimed: false, untimed,
             outcome: None, field: None, history: None, panel_ids: HashSet::new(), bridge_token: None });
         true
     }
@@ -472,6 +474,7 @@ impl DeliveryTracker {
                     true
                 }
             });
+            if let Some(record) = self.records.get_mut(key) { record.earlier_echoes.extend(claimed_by_other.drain()); }
             if bridges.is_empty() {
                 self.echo_bridges.remove(key);
                 self.claimed_bridge_real_ids.remove(key);
@@ -494,7 +497,7 @@ impl DeliveryTracker {
         };
         for event in &events[start..] {
             if event.kind == "user_msg" && let Some(text) = event.text.as_deref() {
-                if claimed_by_other.contains(&event.id) { continue; }
+                if self.records.get(key).is_some_and(|record| record.earlier_echoes.contains(&event.id)) { continue; }
                 if require_proof && !proves(self.records.get(key)?, &event.id, event.ts) {
                     continue;
                 }
@@ -1231,11 +1234,26 @@ mod tests {
         assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
         tracker.begin(k.clone(), "sim".into(), HashSet::new());
         tracker.mark_typed(&k, "sim".into());
-        // O eco de A chega depois do Enter de B: a ponte de A fica com ele.
-        let echo_a = ChatEvent { id: "u-a".into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(now() + 1.0), ..Default::default() };
-        assert_eq!(tracker.confirm_history(&k, &[echo_a]), None);
+        // O eco de A chega depois do Enter de B: a ponte de A fica com ele, também na releitura.
+        let echo = |id: &str, ts: f64| ChatEvent { id: id.into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(ts), ..Default::default() };
+        let at = now() + 1.0;
+        assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
+        assert_eq!(tracker.confirm_history(&k, &[echo("u-a", at)]), None);
         tracker.complete(&k, "sim", SendOutcome::Uncertain);
         assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain));
+
+        // O eco próprio de B continua confirmando.
+        let k = key("bridge-b");
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        let at = now() + 1.0;
+        tracker.confirm_history(&k, &[echo("u-a", at)]);
+        tracker.confirm_history(&k, &[echo("u-a", at), echo("u-b", at + 1.0)]);
+        tracker.complete(&k, "sim", SendOutcome::Uncertain);
+        assert_eq!(tracker.outcome(&k), None, "o eco de B confirma B");
     }
 
     #[test]
