@@ -439,6 +439,9 @@ impl DeliveryTracker {
     }
 
     pub fn confirm_history(&mut self, key: &SessionKey, events: &[ChatEvent]) -> Option<Arrived> {
+        // O eco que a ponte de um envio anterior usou é dele: não confirma também o envio atual.
+        let own_bridge = self.records.get(key).and_then(|record| record.bridge_token);
+        let mut claimed_by_other = HashSet::new();
         if let Some(bridges) = self.echo_bridges.get_mut(key) {
             let claimed = self.claimed_bridge_real_ids.entry(key.clone()).or_default();
             bridges.retain(|bridge| {
@@ -462,6 +465,7 @@ impl DeliveryTracker {
                         .filter(|text| matches_real(text, &bridge.text) || matches_real(text, &bridge.field))
                         .map(|_| event.id.clone())
                 }) {
+                    if own_bridge != Some(bridge.token) { claimed_by_other.insert(matched_id.clone()); }
                     claimed.insert(matched_id);
                     false
                 } else {
@@ -490,6 +494,7 @@ impl DeliveryTracker {
         };
         for event in &events[start..] {
             if event.kind == "user_msg" && let Some(text) = event.text.as_deref() {
+                if claimed_by_other.contains(&event.id) { continue; }
                 if require_proof && !proves(self.records.get(key)?, &event.id, event.ts) {
                     continue;
                 }
@@ -1215,6 +1220,22 @@ mod tests {
         assert_eq!(tracker.confirm_history(&k, &[same_second]), None);
         tracker.complete(&k, "sim", SendOutcome::Uncertain);
         assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain), "o eco do envio anterior não confirma este");
+    }
+
+    #[test]
+    fn echo_claimed_by_an_earlier_send_bridge_does_not_confirm_the_current_send() {
+        let mut tracker = DeliveryTracker::default();
+        let k = key("bridge-a");
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        assert!(tracker.complete(&k, "sim", SendOutcome::Queued));
+        tracker.begin(k.clone(), "sim".into(), HashSet::new());
+        tracker.mark_typed(&k, "sim".into());
+        // O eco de A chega depois do Enter de B: a ponte de A fica com ele.
+        let echo_a = ChatEvent { id: "u-a".into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(now() + 1.0), ..Default::default() };
+        assert_eq!(tracker.confirm_history(&k, &[echo_a]), None);
+        tracker.complete(&k, "sim", SendOutcome::Uncertain);
+        assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain));
     }
 
     #[test]
