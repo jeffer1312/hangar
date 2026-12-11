@@ -26,19 +26,23 @@
 
   // Árvore e marcação, só dentro do corpo.
   let n = 0;
-  const node = (a, b) => {
+  // Abaixo disso o texto entra no nó de cima: a árvore chega ao servidor sem estourar o limite de profundidade do JSON.
+  const MAX_DEPTH = 48;
+  const node = (a, b, depth) => {
     if (SKIP.has(a.tagName)) return null;
     const id = n++;
     b.setAttribute('data-hv', String(id));
     const cs = getComputedStyle(a);
-    const text = [...a.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent).join(' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+    const deepest = depth >= MAX_DEPTH;
+    const own = deepest ? a.textContent : [...a.childNodes].filter((c) => c.nodeType === 3).map((c) => c.textContent).join(' ');
+    const text = (own || '').replace(/\s+/g, ' ').trim().slice(0, 200);
     const kids = [];
     const ka = a.children, kb = b.children;
-    for (let i = 0; i < ka.length && i < kb.length; i++) { const k = node(ka[i], kb[i]); if (k) kids.push(k); }
+    for (let i = 0; !deepest && i < ka.length && i < kb.length; i++) { const k = node(ka[i], kb[i], depth + 1); if (k) kids.push(k); }
     return { n: id, tag: a.tagName.toLowerCase(), id: a.id || '', cls: typeof a.className === 'string' ? a.className : '', text,
       style: hash(STYLE_PROPS.map((p) => cs.getPropertyValue(p)).join('|')), kids };
   };
-  const tree = document.body && twin.get(document.body) ? node(document.body, twin.get(document.body)) : null;
+  const tree = document.body && twin.get(document.body) ? node(document.body, twin.get(document.body), 0) : null;
 
   // Campos: o valor digitado vai ao atributo, menos senha e credencial.
   for (const [a, b] of pairs) {

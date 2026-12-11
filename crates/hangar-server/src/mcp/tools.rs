@@ -2278,7 +2278,7 @@ impl Tools {
                 let lock = self.nav_lock(&me);
                 let _held = lock.lock().await;
                 let page = self.st.visual.before_with_wait(&crate::visual::ServerBrowser(&self.st), &me, crate::visual::Origin::Tool, if open { None } else { url }, wait_for, None).await
-                    .map_err(|e| format!("{e} — confira se a página está aberta no navegador da sessão (browser_open) ou passe url no before"))?
+?
                     .ok_or("nenhuma página para fotografar: abra a tela com browser_open ou passe url no before")?;
                 let mut result = text(format!("ok: print de antes de {page}. Faça a mudança e chame visual_check com state after."));
                 result.structured_content = Some(json!({"page": page}));

@@ -32,13 +32,19 @@ pub(crate) fn home(st: &AppState) -> PathBuf {
 /// O navegador da sessão como o fluxo dos prints o vê: o app desta máquina ou o de outra que mostrou a sessão por último.
 pub struct ServerBrowser<'a>(pub &'a AppState);
 
+/// O navegador da sessão está no app de outra máquina: endereço do loopback deste servidor não abre lá.
+pub fn browser_elsewhere(st: &AppState, name: &str) -> Result<bool, String> {
+    let (home, host) = (home(st), &st.browser_host);
+    nav::browser_is_remote(host.last_seen(name), host.has_host(name), || nav::local_focus(&home, name),
+        || nav::local_app(&home), || nav::local_app_dead(&home)).map_err(|e| e.0)
+}
+
 impl ServerBrowser<'_> {
     async fn run(&self, name: &str, verb: &str, args: &[String]) -> Result<String, String> {
         let st = self.0;
         let home = home(st);
         let host = &st.browser_host;
-        let remote = nav::browser_is_remote(host.last_seen(name), host.has_host(name), || nav::local_focus(&home, name),
-            || nav::local_app(&home), || nav::local_app_dead(&home)).map_err(|e| e.0)?;
+        let remote = browser_elsewhere(st, name)?;
         let text = if remote {
             let Value::Object(body) = nav::host_body(verb, args, None, VERB_TIMEOUT) else { return Err("corpo do verbo".into()) };
             match host.command(name, body).await {
@@ -213,7 +219,11 @@ pub async fn mark_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conn
                     Err(e) => refuse(StatusCode::CONFLICT, "visual_before_failed", &e),
                 },
                 "after" => {
-                    let pairs = st.visual.after(&browser, &name, Origin::Owner, None).await;
+                    // Só o antes da página aberta: comparar noutra página não leva o navegador de volta à marcada.
+                    let current = hangar_visual::Browser::verb(&browser, &name, "url", &[]).await.ok()
+                        .and_then(|a| a.strip_prefix("ok:").map(|v| v.trim().to_owned()))
+                        .map(|v| serde_json::from_str::<String>(&v).unwrap_or(v));
+                    let pairs = st.visual.after(&browser, &name, Origin::Owner, current.as_deref()).await;
                     let errors: Vec<&str> = pairs.iter().filter_map(|r| r.as_ref().err().map(String::as_str)).collect();
                     let done: Vec<&hangar_visual::Pair> = pairs.iter().filter_map(|r| r.as_ref().ok()).collect();
                     if pairs.is_empty() {

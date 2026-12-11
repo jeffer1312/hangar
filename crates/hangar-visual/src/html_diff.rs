@@ -205,11 +205,11 @@ mod tests {
         assert_eq!(diff(&before, &after), HtmlDiff { removed: vec![2], ..HtmlDiff::default() });
     }
 
-    /// Árvores tiradas da página de teste (`tests/fixtures/pagina`) pelo `snapshot.js` num Chrome.
+    /// Árvores tiradas da página de teste (`tests/fixtures/page`) pelo `snapshot.js` num Chrome.
     #[test]
     fn the_test_page_marks_exactly_what_changed() {
         let load = |side: &str| -> Tree {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/pagina/{side}.tree.json"));
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/page/{side}.tree.json"));
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
         };
         let (before, after) = (load("before"), load("after"));

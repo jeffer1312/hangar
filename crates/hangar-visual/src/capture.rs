@@ -37,10 +37,6 @@ const cls=typeof el.className==='string'?el.className:(el.getAttribute&&el.getAt
 if(loadCls.test(cls))return true}return false},\
 textLen=()=>(document.body&&document.body.innerText||'').trim().length";
 
-/// Para animações, transições, rolagem suave e o cursor piscando (inclusive nos shadow roots do Next.js para o selo
-/// não mudar de largura entre a medição e o print), e devolve a rolagem, o tamanho da viewport, as caixas (com folga
-/// para sombra) do selo flutuante de dev do Next.js (sem incluir diálogos de erro em tela cheia) para entrarem como
-/// máscara automática na comparação, além do tamanho do texto visível e se há indicador de carregamento ativo.
 /// A cópia em HTML da página (`assets/snapshot.js`); `__DEADLINE_MS__` é o tempo para embutir imagens e fontes.
 const SNAPSHOT: &str = include_str!("../assets/snapshot.js");
 
@@ -48,6 +44,10 @@ const SNAPSHOT: &str = include_str!("../assets/snapshot.js");
 #[derive(Clone, Copy, Debug, Default)]
 struct Viewport { vw: u32, vh: u32 }
 
+/// Para animações, transições, rolagem suave e o cursor piscando (inclusive nos shadow roots do Next.js para o selo
+/// não mudar de largura entre a medição e o print), e devolve a rolagem, o tamanho da viewport, as caixas (com folga
+/// para sombra) do selo flutuante de dev do Next.js (sem incluir diálogos de erro em tela cheia) para entrarem como
+/// máscara automática na comparação, além do tamanho do texto visível e se há indicador de carregamento ativo.
 const FREEZE: &str = "(()=>{const id='hangar-visual-freeze',\
 css='*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important;scroll-behavior:auto!important}',\
 freeze=(box,root)=>{if(!box||!root||root.getElementById(id))return;const s=document.createElement('style');s.id=id;s.textContent=css;box.appendChild(s)};\
@@ -270,13 +270,6 @@ impl Origin {
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
-/// JSON da árvore da página: cada nível do DOM conta dois na profundidade, e o limite padrão (128) cortaria páginas fundas.
-fn deep_json<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Option<T> {
-    let mut de = serde_json::Deserializer::from_slice(raw);
-    de.disable_recursion_limit();
-    T::deserialize(&mut de).ok()
-}
-
 /// Passado isso no antes automático, a cópia em HTML fica de fora: o servidor desiste do antes em 10 s.
 const AUTO_SNAPSHOT_UNTIL: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -353,7 +346,12 @@ pub fn local_page(url: &str, session_ports: &[u16]) -> bool {
     !hangar_page(url) && page_host(url).is_some_and(|(host, port)| host == Host::Loopback || (host == Host::Lan && session_ports.contains(&port)))
 }
 
-fn hangar_page(url: &str) -> bool { parts(url).is_some_and(|(_, _, _, tail)| tail.starts_with("/api/sessions/")) }
+fn hangar_page(url: &str) -> bool {
+    let Some((_, _, _, tail)) = parts(url) else { return false };
+    let path = tail.split(['?', '#']).next().unwrap_or_default();
+    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    matches!(segs.as_slice(), ["api", "sessions", _, "visual", _, "compare"] | ["api", "sessions", _, "pages", _])
+}
 
 pub struct Visual {
     pub store: Arc<Store>,
@@ -366,7 +364,8 @@ impl Visual {
 
     fn turns(&self) -> std::sync::MutexGuard<'_, Turns> { self.turns.lock().unwrap_or_else(PoisonError::into_inner) }
 
-    pub fn has_pending(&self, name: &str) -> bool { self.turns().pending.get(name).is_some_and(|p| p.iter().any(Pending::turn_bound)) }
+    /// Há antes do turno ou repetição da tool: o antes automático não abre outro (o after juntaria os dois). O do dono não conta.
+    pub fn has_pending(&self, name: &str) -> bool { self.turns().pending.get(name).is_some_and(|p| p.iter().any(|p| !p.owner())) }
 
     /// A vez atual da sessão; a primeira leitura depois de apagada abre outra.
     fn turn(&self, name: &str) -> u64 {
@@ -475,7 +474,7 @@ impl Visual {
     /// Grava `<side>.html` e, no antes, `before.tree.json`. `Err`: o motivo de o par ficar só com os prints.
     async fn snapshot(&self, b: &dyn Browser, name: &str, id: &str, side: &str, deadline_ms: u32) -> Result<(Viewport, serde_json::Value), String> {
         let answer = b.verb(name, "eval", &[SNAPSHOT.replace("__DEADLINE_MS__", &deadline_ms.to_string())]).await?;
-        let mut v: serde_json::Value = ok_value(&answer).and_then(|t| deep_json(t.as_bytes())).ok_or("a cópia em HTML voltou vazia")?;
+        let mut v: serde_json::Value = ok_value(&answer).and_then(|t| serde_json::from_str(&t).ok()).ok_or("a cópia em HTML voltou vazia")?;
         if let Some(error) = v["error"].as_str() { return Err(format!("cópia em HTML recusada: {error}")) }
         let serde_json::Value::String(html) = v["html"].take() else { return Err("a cópia em HTML veio sem html".into()) };
         let viewport = Viewport { vw: v["vw"].as_u64().unwrap_or(0) as u32, vh: v["vh"].as_u64().unwrap_or(0) as u32 };
@@ -493,7 +492,7 @@ impl Visual {
     /// Compara a árvore do antes (gravada) com a do depois e grava `html-diff.json`; bloqueante (leitura, LCS, escrita).
     fn html_diff(store: &Store, name: &str, id: &str, after: serde_json::Value) -> Result<(), String> {
         let before = std::fs::read(store.doc(name, id, "before.tree.json").map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let before: crate::html_diff::Tree = deep_json(&before).ok_or("árvore do antes ilegível")?;
+        let before: crate::html_diff::Tree = serde_json::from_slice(&before).map_err(|e| format!("árvore do antes ilegível: {e}"))?;
         let after: crate::html_diff::Tree = serde_json::from_value(after).map_err(|e| format!("árvore do depois ilegível: {e}"))?;
         let diff = crate::html_diff::diff(&before, &after);
         store.save_doc(name, id, "html-diff.json", &serde_json::to_vec(&diff).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
@@ -590,7 +589,6 @@ impl Visual {
         let shot = self.shot(b, name, &path).await;
         let _ = b.verb(name, "eval", &[UNFREEZE.into()]).await;
         if let Err(e) = shot { let _ = self.store.discard(name, &id); return Err(e) }
-        // O antes automático segura a edição: menos tempo para embutir imagens e fontes.
         // O antes automático segura a edição e tem prazo (o plugin desiste): com ele quase vencido, o par sai só com os prints.
         let late = origin == Origin::Auto && (abandon.as_ref().is_some_and(|a| a.load(Ordering::Acquire)) || started.elapsed() > AUTO_SNAPSHOT_UNTIL);
         let html_error = if late { Some("sem tempo para a cópia em HTML no antes automático".to_owned()) } else {
@@ -649,6 +647,8 @@ impl Visual {
         };
         let mut out = Vec::new();
         for p in taken {
+            // Antes apagado do disco (a limpeza de pastas sem par, depois de um dia): é como não haver antes.
+            if !self.store.file(name, &p.id, "before").is_ok_and(|f| f.exists()) { continue }
             let keep_unchanged = origin != Origin::Auto || p.source != "auto";
             match self.finish(b, name, &p, origin, keep_unchanged, wait_override).await {
                 Ok(FinishOutcome::Done(pair)) => {
@@ -683,8 +683,17 @@ impl Visual {
                     }
                 }
                 Err(error) => {
-                    let _ = self.store.discard(name, &p.id);
-                    self.store.drop_empty(name);
+                    // A repetição da tool continua valendo depois de um erro (servidor de dev fora do ar, por exemplo).
+                    let kept = p.repeat_of.is_some() && {
+                        let mut turns = self.turns();
+                        let valid = self.still_valid(&turns, name, &p);
+                        if valid { turns.pending.entry(name.to_owned()).or_default().push(p.clone()); }
+                        valid
+                    };
+                    if !kept {
+                        let _ = self.store.discard(name, &p.id);
+                        self.store.drop_empty(name);
+                    }
                     out.push(Err(error));
                 }
             }
@@ -805,6 +814,7 @@ mod tests {
         assert!(!local_page("file:///tmp/x.html", &[]));
         assert!(!local_page("about:blank", &[]));
         assert!(!local_page("http://127.0.0.1:8765/api/sessions/s/visual/1-0/compare?page_ticket=x", &[]), "a comparação do Hangar");
+        assert!(local_page("http://localhost:3000/api/sessions/123", &[]), "tela do projeto com o mesmo começo de caminho");
     }
 
     const PAGE: &str = "http://localhost:5173/";
@@ -920,6 +930,16 @@ mod tests {
         let pairs = visual.after(&b, "s", Origin::Owner, None).await;
         let [Ok(pair)] = pairs.as_slice() else { panic!("{pairs:?}") };
         assert_eq!(pair.source, "owner");
+    }
+
+    #[tokio::test]
+    async fn an_edit_after_a_tool_compare_does_not_add_a_second_before() {
+        let (_dir, visual, mut b) = setup();
+        b.change_after = true;
+        visual.before(&b, "s", Origin::Tool, None, None).await.unwrap();
+        assert!(matches!(visual.after(&b, "s", Origin::Tool, None).await.as_slice(), [Ok(_)]));
+        assert_eq!(visual.before(&b, "s", Origin::Auto, None, None).await, Ok(None), "a repetição já serve de antes");
+        assert!(matches!(visual.after(&b, "s", Origin::Tool, None).await.as_slice(), [Ok(_)]), "um par só");
     }
 
     #[tokio::test]
@@ -1092,7 +1112,7 @@ mod tests {
         b.settle_reply = Some(r#"{"ready":true,"loading":false,"wait_matched":true,"text_len":620,"waited_ms":720}"#.into());
         let retry_pairs = visual.after(&b, "tool-s", Origin::Tool, None).await;
         assert!(matches!(retry_pairs.as_slice(), [Ok(_)]), "{retry_pairs:?}");
-        assert!(!visual.has_pending("tool-s"));
+        assert!(visual.has_pending("tool-s"), "fica a repetição: o after pode ser chamado de novo contra o mesmo antes");
         assert_eq!(visual.store.list("tool-s").len(), 1);
     }
 

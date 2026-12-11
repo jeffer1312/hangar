@@ -18,7 +18,7 @@ header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 10px;b
 label{display:inline-flex;gap:6px;align-items:center;cursor:pointer}
 .legend{display:flex;gap:10px;color:#a39ca0;font-size:12px;margin-left:auto}
 .legend b{font-weight:600}
-.k-novo{color:#ff5c9e}.k-estilo{color:#ffb020}.k-saiu{color:#4fa8ff}
+.k-new{color:#ff5c9e}.k-style{color:#ffb020}.k-removed{color:#4fa8ff}
 #stage{position:relative;flex:1;overflow:hidden;background:#121013}
 .pane{position:absolute;top:0;bottom:0;overflow:hidden}
 iframe{border:0;display:block;background:#fff;transform-origin:0 0}
@@ -49,8 +49,8 @@ iframe{border:0;display:block;background:#fff;transform-origin:0 0}
   if (q.has('token') || q.has('page_ticket')) { q.delete('token'); q.delete('page_ticket'); q = q.toString(); history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash); }
 
   var T = {
-    pt: { swipe: 'Arrastar', side: 'Lado a lado', mark: 'Marcar o que mudou', before: 'Antes', after: 'Depois', novo: 'novo ou alterado', estilo: 'só estilo', saiu: 'saiu', divider: 'Divisória' },
-    en: { swipe: 'Swipe', side: 'Side by side', mark: 'Highlight changes', before: 'Before', after: 'After', novo: 'new or changed', estilo: 'style only', saiu: 'removed', divider: 'Divider' }
+    pt: { swipe: 'Arrastar', side: 'Lado a lado', mark: 'Marcar o que mudou', before: 'Antes', after: 'Depois', changed: 'novo ou alterado', styled: 'só estilo', removed: 'saiu', divider: 'Divisória' },
+    en: { swipe: 'Swipe', side: 'Side by side', mark: 'Highlight changes', before: 'Before', after: 'After', changed: 'new or changed', styled: 'style only', removed: 'removed', divider: 'Divider' }
   };
   var D = JSON.parse(document.getElementById('data').textContent);
   var t = T[document.documentElement.lang] || T.pt;
@@ -59,7 +59,7 @@ iframe{border:0;display:block;background:#fff;transform-origin:0 0}
   $('t-before').textContent = t.before; $('t-after').textContent = t.after; $('grip').setAttribute('aria-label', t.divider);
   var diff = D.diff || { added: [], changed: [], styled: [], removed: [] };
   $('legend').innerHTML = '';
-  [['k-novo', diff.added.length + diff.changed.length, t.novo], ['k-estilo', diff.styled.length, t.estilo], ['k-saiu', diff.removed.length, t.saiu]]
+  [['k-new', diff.added.length + diff.changed.length, t.changed], ['k-style', diff.styled.length, t.styled], ['k-removed', diff.removed.length, t.removed]]
     .forEach(function (k) { var s = document.createElement('span'); s.className = k[0]; var b = document.createElement('b'); b.textContent = '\u25a0 ' + k[1]; s.appendChild(b); s.appendChild(document.createTextNode(' ' + k[2])); $('legend').appendChild(s); });
 
   var stage = $('stage'), fb = $('f-before'), fa = $('f-after'), pb = $('p-before'), pa = $('p-after');

@@ -508,8 +508,8 @@ pub(super) struct BrowserPanel {
     /// Download concluído desde a última vez que a lista foi aberta: o ponto verde do botão.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     downloads_unseen: bool,
-    /// O dono marcou o antes desta página ("Marcar antes"); o "Comparar" fecha o par.
-    visual_marked: bool,
+    /// Página em que o dono marcou o antes ("Marcar antes"); nela o botão vira "Comparar", que fecha o par.
+    visual_marked: Option<String>,
     /// Falha do último "Marcar antes" ou "Comparar", na barra até o próximo clique.
     visual_note: Option<String>,
     /// Pedido de marcar em curso: o botão espera.
@@ -729,7 +729,7 @@ impl BrowserPanel {
             #[cfg(not(target_os = "macos"))] _downloads: downloads,
             #[cfg(not(target_os = "macos"))] relayed: Rc::new(Cell::new(1)), #[cfg(not(target_os = "macos"))] screencast: RefCell::default(),
             downloads: Vec::new(), download_line: None, downloads_open: false, downloads_unseen: false,
-            visual_marked: false, visual_note: None, visual_busy: false,
+            visual_marked: None, visual_note: None, visual_busy: false,
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
             #[cfg(not(target_os = "macos"))] relay: Default::default(), #[cfg(not(target_os = "macos"))] viewer: Rc::default(), #[cfg(target_os = "linux")] frames: Default::default(), #[cfg(not(target_os = "macos"))] import_pending: false, #[cfg(not(target_os = "macos"))] importing: false, #[cfg(not(target_os = "macos"))] import_site: None, #[cfg(not(target_os = "macos"))] login_hint: None, #[cfg(not(target_os = "macos"))] hint_checked: None, #[cfg(not(target_os = "macos"))] login_request: None, #[cfg(not(target_os = "macos"))] login_reply: None, #[cfg(target_os = "linux")] cookie_sources: Vec::new(), engine: None, #[cfg(target_os = "linux")] popup: None, starting: None, #[cfg(target_os = "linux")] proxy: None, #[cfg(target_os = "linux")] agent_proxy: None, #[cfg(target_os = "linux")] engine_agent: false, #[cfg(target_os = "linux")] proxy_reread: false, _start: None, address, dialog_input, page: model::PageState::default(), invalid: None, #[cfg(not(target_os = "macos"))] cookies_status: None, #[cfg(target_os = "linux")] last_fill: None, focus,
             origin: Rc::default(), #[cfg(target_os = "linux")] emulated: None, page_scale: Rc::new(Cell::new(1.)), #[cfg(target_os = "windows")] still: None, #[cfg(target_os = "windows")] released: Vec::new(), #[cfg(target_os = "windows")] cover_gen: 0, #[cfg(target_os = "linux")] page_zoom: (1., 0., 0.), shown: false, detached: false, local_notice: None, #[cfg(target_os = "linux")] cursor: CursorStyle::Arrow, #[cfg(target_os = "linux")] cursor_probe: (false, None), page_errors: Default::default(), error_count: 0, errors_open: false, shooting: false, #[cfg(not(target_os = "macos"))] pick: Default::default(), copied: false, dismissed_notice: 0, address_stale: false, #[cfg(not(target_os = "macos"))] agent: None, #[cfg(not(target_os = "macos"))] agent_running: 0,
@@ -3096,7 +3096,7 @@ impl BrowserPanel {
     /// "Marcar antes" tira o print de antes da página aberta; marcado, vira "Comparar", que fecha o par e põe o cartão na
     /// conversa. Os dois ficam aqui porque a janela destacada mostra este mesmo painel.
     fn visual_mark_button(&self, ready: bool, cx: &mut Context<Self>) -> AnyElement {
-        let before = !self.visual_marked;
+        let before = self.visual_marked.is_none() || self.visual_marked != self.page.url;
         let (label, hint) = if before { ("visual_mark_before", "visual_mark_hint") } else { ("visual_compare_now", "visual_compare_hint") };
         let button = Button::new("browser-visual-mark").xsmall().flex_shrink_0()
             .icon(Icon::new(if before { IconName::Image } else { IconName::Check }).size(px(13.)))
@@ -3120,9 +3120,9 @@ impl BrowserPanel {
     pub(super) fn visual_marked(&mut self, before: bool, result: Result<(), (String, bool)>, cx: &mut Context<Self>) {
         self.visual_busy = false;
         match result {
-            Ok(()) => self.visual_marked = before,
+            Ok(()) => self.visual_marked = if before { self.page.url.clone() } else { None },
             Err((note, lost)) => {
-                if lost { self.visual_marked = false; }
+                if lost { self.visual_marked = None; }
                 self.visual_note = Some(note);
             }
         }
