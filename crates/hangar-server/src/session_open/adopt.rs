@@ -23,10 +23,22 @@ pub struct Adopting {
 }
 
 impl Adopting {
-    /// Tira a reserva `id` do `Store`. Nome pedido diferente do dela: ela sai já e a abertura segue fria
-    /// com o nome pedido; sem nome, a abertura passa a pedir o nome da reserva.
+    /// Tira a reserva `id` do `Store` (ou aguarda a subida em voo de `client:<client_id>`). Nome pedido
+    /// diferente do dela: ela sai já e a abertura segue fria com o nome pedido; sem nome, a abertura passa
+    /// a pedir o nome da reserva.
     pub async fn take(store: Arc<Store>, id: &str, request: &mut SessionOpenRequest) -> Self {
-        let mut adopting = Self { reserve: store.take(id), store, claim: None, outcome: None, started: Instant::now() };
+        let started = Instant::now();
+        let reserve = match id.strip_prefix(crate::prewarm::CLIENT_PREFIX) {
+            Some(client_id) => {
+                // Worktree, terminal, motor etc.: não espera subida em voo que nunca serviria para este pedido.
+                if crate::prewarm::adoptable(request).is_err() {
+                    return Self { reserve: None, store, claim: None, outcome: Some("descartada:fora_do_escopo".into()), started };
+                }
+                store.take_client(client_id).await
+            }
+            None => store.take(id),
+        };
+        let mut adopting = Self { reserve, store, claim: None, outcome: None, started };
         let Some(reserve) = adopting.reserve.as_mut() else {
             adopting.outcome = Some("descartada:ausente".into());
             return adopting;
@@ -34,6 +46,12 @@ impl Adopting {
         // Worktree, terminal, motor etc.: a reserva nunca é o processo dessa abertura.
         if crate::prewarm::adoptable(request).is_err() {
             adopting.discard("fora_do_escopo").await;
+            return adopting;
+        }
+        // Pasta diferente da reserva (ex.: corrida com `client:<id>` após trocar de pasta): descarta antes de
+        // herdar o nome dela, para a abertura fria derivar o nome da pasta atual.
+        if reserve.cwd != request.cwd && reserve.asked.cwd != request.cwd {
+            adopting.discard("pasta_diferente").await;
             return adopting;
         }
         let asked = request.name.as_deref().map(crate::list::discover_other::sanitize_session_name);

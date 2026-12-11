@@ -7,7 +7,7 @@ import {
   clusterByPair, railLabel, sessionHeaderDescription, sortSessions, bubblesFromTail, ctxWindow, fileKind, fmtBytes, providerName, providerTag, isOrq,
   untrackedReason,
   summarizeText, summarizeToolInput, summarizeToolResult, toolPhase, toolGroupLabel, toolGroupCounts, toolGroupTitulo, splitTerminalRun, terminalFoldKind, terminalFoldTitle, toolVerbo, familiaTool,
-  rotuloEstado,
+  rotuloEstado, shownState, waitsForUser,
   splitTodoBlock, parseImageMessage, parseCanal, parseRealtimeDelegation, parsePeerMessage, basename,
   parseFilePaths, hideAttachmentPaths, codeCitation, separarComando, nomeFerramenta, terminalFileTool, terminalToolName,
 } from './format';
@@ -102,6 +102,31 @@ describe('initials', () => {
     // nome só com separadores: não pode virar sigla vazia (o chip do trilho ficaria em branco)
     expect(initials('---')).toBe('--');
     expect(initials('___')).toBe('__');
+  });
+});
+
+describe('opções em letras na resposta final', () => {
+  it('esperam a pessoa como a pergunta aberta, sem mudar o estado de verdade', () => {
+    const replied = { state: 'idle' as const, awaiting_reply: true };
+    expect(waitsForUser(replied)).toBe(true);
+    expect(shownState(replied)).toBe('awaiting_input');
+    expect(replied.state).toBe('idle');
+    expect(waitsForUser({ state: 'idle' as const })).toBe(false);
+    expect(waitsForUser({ state: 'working' as const, awaiting_reply: true })).toBe(false);
+    expect(shownState({ state: 'working' as const, awaiting_reply: true })).toBe('working');
+    expect(waitsForUser({ state: 'working' as const, pending_questions: 1 })).toBe(true);
+  });
+
+  it('entram na contagem, na fila de atenção e no topo da lista', () => {
+    const rows = [
+      { name: 'b', state: 'idle' as const, awaiting_reply: true },
+      { name: 'a', state: 'idle' as const },
+      { name: 'c', state: 'awaiting_input' as const },
+    ];
+    expect(countAwaiting(rows)).toBe(2);
+    expect(attentionFeed(rows).map((s) => s.name)).toEqual(['b', 'c']);
+    expect(sortSessions(rows).map((s) => s.name)).toEqual(['b', 'c', 'a']);
+    expect(nextAwaiting(rows, 'b')).toBe('c');
   });
 });
 

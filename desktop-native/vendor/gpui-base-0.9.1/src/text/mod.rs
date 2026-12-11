@@ -18,6 +18,8 @@ pub(crate) mod selection;
 mod selection_adapter;
 mod state;
 mod stream_fade;
+// Modified for Hangar: streaming Markdown incremental por bloco e cache LRU de syntax highlighting.
+mod streaming;
 mod style;
 mod text_view;
 mod utils;
@@ -29,6 +31,10 @@ pub use node::{CodeBlock, TableData};
 pub use range_highlight::{MarkdownHeading, RangeHighlight, RangeHighlightError, RenderedText};
 pub use state::*;
 pub use stream_fade::TextViewMotion;
+pub use streaming::{
+    CodeHighlightCacheStats, StreamingParseStats, code_highlight_cache_stats,
+    reset_code_highlight_cache,
+};
 pub use style::*;
 pub use text_view::*;
 

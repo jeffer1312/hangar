@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, installCode, type ConnectMachine, type Server } from '@hangar/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>() }));
+const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>(), sheetEvents: [] as string[] }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: async (key: string) => mocks.vault.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => { mocks.vault.set(key, value); },
@@ -14,7 +14,14 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 vi.mock('expo-router', () => ({ useFocusEffect: () => {}, useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
-vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
+// Como a nativa: `open={false}` fecha a folha e avisa `onDismiss`; desmontar aberta não avisa nada.
+vi.mock('../../ui/Sheet', async () => {
+  const { useEffect } = await import('react');
+  return { Sheet: ({ children, open, onDismiss }: { children: React.ReactNode; open?: boolean; onDismiss?: () => void }) => {
+    useEffect(() => { if (open === false) { mocks.sheetEvents.push('sheet-dismissed'); onDismiss?.(); } }, [open]);
+    return open === false ? null : children;
+  } };
+});
 vi.mock('./ConnectHero', () => ({ ConnectMark: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => children }));
@@ -462,6 +469,38 @@ describe('excluir conta', () => {
     await act(async () => button(m.connect_delete_account())!.click());
   };
   const confirmButton = () => button(m.connect_delete_account_confirm());
+
+  it('fecha a folha antes de sair da conta: a folha nativa desmontada aberta fica presa na tela', async () => {
+    mocks.sheetEvents.length = 0;
+    await open();
+    const stop = useConnect.subscribe((s) => { if (!s.account && !mocks.sheetEvents.includes('account-gone')) mocks.sheetEvents.push('account-gone'); });
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull());
+    stop();
+    expect(mocks.sheetEvents).toEqual(['sheet-dismissed', 'account-gone']);
+  });
+
+  it('o X só pede para fechar: quem conclui é o fechamento nativo da folha', async () => {
+    mocks.sheetEvents.length = 0;
+    await open();
+    await act(async () => button(m.sessao_fechar())!.click());
+    expect(mocks.sheetEvents).toEqual(['sheet-dismissed']);
+    expect(button(m.connect_delete_account_confirm())).toBeFalsy();
+  });
+
+  it('folha fechada pelo X durante o pedido não segura a saída da conta', async () => {
+    await open();
+    let answer: (r: Response) => void = () => {};
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => (new URL(String(input)).pathname === '/v1/accounts' && init?.method === 'DELETE'
+      ? new Promise<Response>((resolve) => { answer = resolve; }) : original(input, init)));
+    await type(m.connect_delete_account_password(), ACCOUNT_PASSWORD);
+    await act(async () => confirmButton()!.click());
+    await act(async () => button(m.sessao_fechar())!.click());
+    await act(async () => answer(new Response(null, { status: 204 })));
+    await vi.waitFor(() => expect(useConnect.getState().account).toBeNull(), { timeout: 1000 });
+  });
 
   it('pede a senha, exclui a conta no serviço e sai dela com o aviso', async () => {
     const success = vi.spyOn(haptic, 'success');

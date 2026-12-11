@@ -1,7 +1,7 @@
 //! Ordem das sessões escolhida à mão (Alt+↑/↓): uma lista só para a barra lateral e as abas, guardada neste computador.
 use super::*;
 use super::grouping::ListRow;
-use super::sidebar::{SidebarLists, Target, sections};
+use super::sidebar::{MachineList, SidebarLists, Target, sections};
 
 fn order_path() -> Option<PathBuf> { Some(crate::appearance::dir()?.join("session-order.json")) }
 
@@ -43,6 +43,22 @@ pub(super) fn moved(order: &[Target], sections: &[Vec<Vec<Target>>], selected: &
     Some(full)
 }
 
+/// Os blocos de cada seção já com os grupos juntos (`grouping::cluster`), na ordem da tela: grupo é um bloco só.
+pub(super) fn section_blocks(clustered: &[Vec<ListRow>]) -> Vec<Vec<Vec<Target>>> {
+    clustered.iter().map(|rows| {
+        let mut blocks: Vec<Vec<Target>> = Vec::new();
+        for row in rows {
+            match row {
+                ListRow::Header { .. } => blocks.push(Vec::new()),
+                ListRow::Session { row, block: Some(_) } => if let Some(b) = blocks.last_mut() { b.push(Target::new(row.server, &row.session.name)) },
+                ListRow::Session { row, block: None } => blocks.push(vec![Target::new(row.server, &row.session.name)]),
+                ListRow::External { .. } => {}
+            }
+        }
+        blocks
+    }).collect()
+}
+
 impl Hangar {
     /// A posição de cada sessão com a ordem manual ligada; `None` na automática.
     pub(super) fn order_ranks(&self) -> Option<HashMap<Target, usize>> {
@@ -64,35 +80,27 @@ impl Hangar {
             return vec![self.tab_groups().iter().map(|g| g.members.clone()).collect()];
         }
         let SidebarLists { machines, .. } = self.sidebar_lists(cx);
-        let parts = sections(&machines, Self::by_machine(), self.multi_server());
-        let clustered = super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &self.identities());
-        clustered.iter().map(|rows| {
-            let mut blocks: Vec<Vec<Target>> = Vec::new();
-            for row in rows {
-                match row {
-                    ListRow::Header { .. } => blocks.push(Vec::new()),
-                    ListRow::Session { row, block: Some(_) } => if let Some(b) = blocks.last_mut() { b.push(Target::new(row.server, &row.session.name)) },
-                    ListRow::Session { row, block: None } => blocks.push(vec![Target::new(row.server, &row.session.name)]),
-                    ListRow::External { .. } => {}
-                }
-            }
-            blocks
-        }).collect()
+        let parts = sections(&machines, Self::by_machine(), self.multi_server(), self.order_ranks().as_ref());
+        section_blocks(&super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &self.identities()))
     }
 
     /// Todas as sessões da barra na ordem automática, sem filtro nem chip.
     fn auto_targets(&self) -> Vec<Target> {
         let active = self.active_key();
-        let keys: Vec<String> = if self.multi_server() {
-            self.servers.iter().filter(|s| servers::has_section(s)).map(|s| servers::norm(&s.address)).collect()
+        let multi = self.multi_server();
+        let keys: Vec<String> = if multi {
+            self.ordered_servers().into_iter().filter(|s| servers::has_section(s)).map(|s| servers::norm(&s.address)).collect()
         } else { vec![active.clone()] };
-        let mut out = Vec::new();
-        for key in keys {
-            let sessions = if key == active { &self.sessions[..] } else { match self.remote.get(&key) { Some(list) => &list.sessions[..], None => continue } };
-            let l = super::sidebar::layout(sessions, "", Self::by_project(), &self.sidebar.hidden_on(&key), None);
-            out.extend(l.waiting.iter().chain(l.groups.iter().flat_map(|g| g.sessions.iter())).map(|s| Target::new(&key, &s.name)));
+        let lists: Vec<MachineList> = keys.into_iter().filter_map(|key| {
+            let sessions = if key == active { &self.sessions[..] } else { &self.remote.get(&key)?.sessions[..] };
+            let layout = super::sidebar::layout(sessions, "", Self::by_project(), &self.sidebar.hidden_on(&key), None);
+            Some(MachineList { entry: None, remote: None, key, layout })
+        }).collect();
+        // Sem agrupar, as máquinas são uma lista só, como na barra.
+        if !Self::by_machine() && !Self::by_project() && multi {
+            return sections(&lists, false, true, None).into_iter().flat_map(|p| p.rows).map(|row| Target::new(row.server, &row.session.name)).collect();
         }
-        out
+        lists.iter().flat_map(|m| m.layout.waiting.iter().chain(m.layout.groups.iter().flat_map(|g| g.sessions.iter())).map(move |s| Target::new(&m.key, &s.name))).collect()
     }
 
     /// Liga ou desliga a ordem manual; ligando, ela parte da ordem que está na tela.
@@ -151,7 +159,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{Target, moved, seeded};
+    use super::{MachineList, SessionInfo, Target, moved, ranks, section_blocks, sections, seeded};
+    use std::collections::{HashMap, HashSet};
 
     fn t(name: &str) -> Target { Target::new("h", name) }
     fn solo(names: &[&str]) -> Vec<Vec<Target>> { names.iter().map(|n| vec![t(n)]).collect() }
@@ -187,5 +196,25 @@ mod tests {
     fn a_session_missing_from_the_order_joins_at_the_end() {
         assert_eq!(moved(&[t("a")], &[solo(&["a", "new"])], &t("new"), -1), Some(vec![t("new"), t("a")]));
         assert_eq!(seeded(&[t("off"), t("a")], &[t("b"), t("a")]), vec![t("b"), t("a"), t("off")], "a da tela primeiro, a guardada fora dela no fim");
+    }
+
+    #[test]
+    fn without_grouping_a_session_moves_across_machines() {
+        use super::super::sidebar::layout;
+        let s = |name: &str| SessionInfo { name: name.into(), ..Default::default() };
+        let (nb, dp) = (vec![s("a"), s("c")], vec![s("b")]);
+        let (a, b, c) = (Target::new("nb", "a"), Target::new("dp", "b"), Target::new("nb", "c"));
+        let order = [a.clone(), b.clone(), c.clone()];
+        // As posições de cada máquina são as da ordem inteira, como `machine_ranks`.
+        let of = |key: &str| -> HashMap<String, usize> { order.iter().enumerate().filter(|(_, t)| t.server == key).map(|(at, t)| (t.name.clone(), at)).collect() };
+        let (on_nb, on_dp, none) = (of("nb"), of("dp"), HashSet::new());
+        let machines = [MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&nb, "", false, &none, Some(&on_nb)) },
+            MachineList { entry: None, key: "dp".into(), remote: Some("dp".into()), layout: layout(&dp, "", false, &none, Some(&on_dp)) }];
+        let parts = sections(&machines, false, true, Some(&ranks(&order)));
+        let blocks = section_blocks(&super::super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &HashMap::new()));
+        assert_eq!(blocks.iter().flatten().flatten().cloned().collect::<Vec<_>>(), order, "uma lista só, na ordem guardada");
+        assert_eq!(moved(&order, &blocks, &b, -1), Some(vec![b.clone(), a.clone(), c.clone()]), "a de outra máquina passa à frente");
+        assert_eq!(moved(&order, &blocks, &a, 1), Some(vec![b.clone(), a.clone(), c.clone()]));
+        assert_eq!(moved(&order, &blocks, &b, 1), Some(vec![a, c, b]), "e desce para depois de uma da primeira máquina");
     }
 }

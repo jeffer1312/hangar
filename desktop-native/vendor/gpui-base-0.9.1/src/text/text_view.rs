@@ -21,7 +21,8 @@ use crate::{GlobalState, TextSelection, text::TextViewStyle};
 pub(crate) type CodeBlockActionsFn =
     dyn Fn(&CodeBlock, &mut Window, &mut App) -> AnyElement + Send + Sync;
 
-pub(crate) type CodeBlockHighlighterFn =
+// Modified for Hangar: visibilidade pública para permitir reutilizar o highlighter nos testes e caches de código.
+pub type CodeBlockHighlighterFn =
     dyn Fn(&CodeBlock) -> Vec<(Range<usize>, gpui::HighlightStyle)> + Send + Sync;
 
 /// Application-wide defaults for TextViews that do not provide explicit

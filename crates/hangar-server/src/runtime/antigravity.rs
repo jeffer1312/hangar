@@ -159,6 +159,10 @@ pub struct Engine {
     wires:BTreeMap<String,Wire>,
     policies:BTreeMap<RequestId,String>,
     cancel_due:Option<f64>,
+    /// Consulta assíncrona de atividade recente em subagentes antes de cancelar o turno por silêncio.
+    subagent_probe:Option<RequestId>,
+    subagent_probe_started:Option<f64>,
+    subagent_probe_due:Option<f64>,
     /// Ferramentas do turno (do agy ou de subagente) ainda sem fim: seguram o relógio do silêncio.
     /// `true` = continua depois do prompt (comando que não é servidor, agendamento) e avisa sozinha quando acaba.
     open_tools:BTreeMap<String,bool>,
@@ -206,7 +210,7 @@ impl Engine {
             state:StateEvent { session:metadata["name"].as_str().unwrap_or("").into(),state:"idle".into(),headless:true,..StateEvent::default() },
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool:None,current_tool:None,
             rpc:BTreeMap::new(),server_requests:Vec::new(),request_epochs:BTreeMap::new(),answering:BTreeSet::new(),
-            wires:BTreeMap::new(),policies:BTreeMap::new(),cancel_due:None,open_tools:BTreeMap::new(),held:false,reply_open:false,settle_at:None,progress_at:clock.monotonic_s,turn_output:false,commands:Vec::new(),resumed:false,stopping:false,
+            wires:BTreeMap::new(),policies:BTreeMap::new(),cancel_due:None,subagent_probe:None,subagent_probe_started:None,subagent_probe_due:None,open_tools:BTreeMap::new(),held:false,reply_open:false,settle_at:None,progress_at:clock.monotonic_s,turn_output:false,commands:Vec::new(),resumed:false,stopping:false,
             turn_failure:None,boot_mode_tried:false,active_prompt_op:None,last_event:clock.monotonic_s,
             decoder:acp::Session::new(String::new(),None),conversation }
     }
@@ -240,7 +244,8 @@ impl Engine {
             .chain(self.rpc.values().filter(|rpc|!rpc.timed_out).filter_map(|rpc|rpc.deadline))
             .chain(self.cancel_due.filter(|_|self.in_progress))
             // Prazo que o `tick` não consome nesse estado não entra: vencido, faria o ator girar sem parar.
-            .chain(self.silence_limit().filter(|_|self.in_progress && self.cancel_due.is_none()).map(|limit|self.progress_at + limit))
+            .chain(self.subagent_probe_due.filter(|_|self.in_progress && self.cancel_due.is_none()))
+            .chain(self.silence_limit().filter(|_|self.in_progress && self.cancel_due.is_none() && self.subagent_probe.is_none()).map(|limit|self.progress_at + limit))
             .chain(self.settle_at.filter(|_|!self.in_progress))
             .chain((self.held && !self.in_progress && self.reply_open).then_some(self.progress_at + REPLY_QUIET_LIMIT))
             .chain((self.held && !self.in_progress && self.open_tools.values().any(|outlives|*outlives)).then_some(self.progress_at + COMMAND_HOLD_LIMIT))
@@ -405,7 +410,22 @@ impl Engine {
             && wire.server_request.as_ref().is_none_or(|request|self.request_epochs.get(request).copied() == wire.server_epoch))
     }
 
-    pub fn forget_policy(&mut self,request_id:&RequestId) { self.policies.remove(request_id); }
+    pub fn forget_policy(&mut self,request_id:&RequestId) {
+        self.policies.remove(request_id);
+        if self.subagent_probe.as_ref() == Some(request_id) {
+            self.subagent_probe = None;
+            self.subagent_probe_started = None;
+            self.subagent_probe_due = None;
+        }
+    }
+
+    fn clear_subagent_probe(&mut self) {
+        if let Some(id) = self.subagent_probe.take() {
+            self.policies.remove(&id);
+        }
+        self.subagent_probe_started = None;
+        self.subagent_probe_due = None;
+    }
 
     pub fn confirm_input(&mut self,operation_id:&str) -> Vec<Effect> {
         if let Some(wire) = self.wires.get_mut(operation_id) { wire.final_result = true; }
@@ -435,11 +455,12 @@ impl Engine {
         vec![Effect::StateChanged]
     }
 
-    fn policy(&mut self,kind:&str,payload:Value,effects:&mut Vec<Effect>) {
+    fn policy(&mut self,kind:&str,payload:Value,effects:&mut Vec<Effect>) -> RequestId {
         self.counter += 1;
         let request_id = RequestId::String(format!("policy:{}:{}",self.generation,self.counter));
         self.policies.insert(request_id.clone(),kind.into());
-        effects.push(Effect::Policy { kind:kind.into(),request_id,payload });
+        effects.push(Effect::Policy { kind:kind.into(),request_id:request_id.clone(),payload });
+        request_id
     }
 
     /// Pede a cota da conta ao fim do turno; sem entrar em `policies`, porque o ator não responde.
@@ -454,9 +475,13 @@ impl Engine {
         effects.push(Effect::Publish { channel:channel.into(),data:json!({"session":self.state.session,"text":text,"md":true,"full":true,"vivo":true}) });
     }
 
-    fn clear_live(&mut self,effects:&mut Vec<Effect>) {
+    fn clear_live_text(&mut self,effects:&mut Vec<Effect>) {
         if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
         if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
+    }
+
+    fn clear_live(&mut self,effects:&mut Vec<Effect>) {
+        self.clear_live_text(effects);
         if self.tool.take().is_some() { self.publish("tool",String::new(),effects); }
         self.current_tool = None;
     }
@@ -686,6 +711,7 @@ impl Engine {
         self.turn_output = false;
         self.resumed = false;
         self.stopping = false;
+        self.clear_subagent_probe();
         self.open_tools.clear();
         self.held = false;
         self.reply_open = false;
@@ -723,8 +749,13 @@ impl Engine {
                 let params = json!({"sessionId":self.conversation,"prompt":prompt});
                 let id = self.send(Some(operation_id.clone()),None,Call::Prompt,"session/prompt",params,&mut effects);
                 if let Some(wire) = self.wires.get_mut(&operation_id) { wire.kind = WireKind::Prompt { steer }; }
-                if !steer { self.turn_id = Some(id); self.turn_failure = None; self.turn_output = false; self.active_prompt_op = None; self.resumed = false; self.stopping = false; }
+                if !steer {
+                    self.turn_id = Some(id); self.turn_failure = None; self.turn_output = false; self.active_prompt_op = None; self.resumed = false; self.stopping = false;
+                    // Descarta prévia ou pensamento residual de uma resposta espontânea anterior antes do novo turno.
+                    self.clear_live_text(&mut effects);
+                }
                 self.in_progress = true;
+                self.clear_subagent_probe();
                 self.settle_at = None;
                 self.last_event = clock.monotonic_s;
                 self.progress_at = clock.monotonic_s;
@@ -750,6 +781,7 @@ impl Engine {
                     }
                 }
                 self.stopping = true;
+                self.clear_subagent_probe();
                 self.wires.insert(operation_id.clone(),Wire { kind:WireKind::Cancel,request_id:None,server_request:None,server_epoch:None,interaction:None,final_result:false });
                 effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.conversation}}),operation_id:Some(operation_id.clone()) });
                 self.cancel_due = Some(clock.monotonic_s + CANCEL_LIMIT);
@@ -874,7 +906,7 @@ impl Engine {
                     if let Some(state) = self.clearing.take() {
                         effects.push(Effect::Reply { operation_id:state.operation_id,disposition:Disposition::Unknown,payload:json!({"error":"o Antigravity encerrou durante o /clear"}) });
                     }
-                    self.open_tools.clear(); self.active_prompt_op = None; self.held = false; self.reply_open = false; self.settle_at = None;
+                    self.open_tools.clear(); self.clear_subagent_probe(); self.active_prompt_op = None; self.held = false; self.reply_open = false; self.settle_at = None;
                     self.clear_live(&mut effects);
                     self.state.problema = Some("headless_caiu".into());
                     effects.push(Effect::StateChanged);
@@ -886,15 +918,56 @@ impl Engine {
             }
             EngineInput::WriteAck { operation_id,outcome } => self.write_ack(&operation_id,outcome,&mut effects),
             EngineInput::PolicyResult { request_id,payload } => {
-                if let Some(kind) = self.policies.remove(&request_id) && kind == "session.patch_meta" && payload["updated"] != true {
-                    let code = payload["error"]["code"].as_str().unwrap_or("stale").to_owned();
-                    tracing::warn!(session=%self.state.session,code=%code,"antigravity: o arquivo da sessão não aceitou a gravação");
-                    effects.push(Effect::Diag { event:DiagEvent::AntigravitySidecarPatch,code });
+                if let Some(kind) = self.policies.remove(&request_id) {
+                    if kind == "session.patch_meta" && payload["updated"] != true {
+                        let code = payload["error"]["code"].as_str().unwrap_or("stale").to_owned();
+                        tracing::warn!(session=%self.state.session,code=%code,"antigravity: o arquivo da sessão não aceitou a gravação");
+                        effects.push(Effect::Diag { event:DiagEvent::AntigravitySidecarPatch,code });
+                    } else if kind == "agy_subagents_active" && self.subagent_probe.as_ref() == Some(&request_id) {
+                        let started = self.subagent_probe_started.take();
+                        let due = self.subagent_probe_due.take();
+                        self.subagent_probe = None;
+                        if !self.in_progress || self.cancel_due.is_some() || self.stopping { return Ok(effects); }
+                        let Some(limit) = self.silence_limit() else { return Ok(effects); };
+                        let now = self.clock.monotonic_s;
+                        if now < self.progress_at + limit { return Ok(effects); }
+                        if due.is_some_and(|due| now >= due) {
+                            self.cancel_for_inactivity(limit,&mut effects);
+                            return Ok(effects);
+                        }
+                        if payload["active"] == true {
+                            let age_s = payload.get("age_s").and_then(Value::as_f64).unwrap_or(0.0);
+                            let reference = started.unwrap_or(now);
+                            if age_s.is_finite() && age_s >= 0.0 && age_s < INACTIVITY_LIMIT {
+                                // Adia o cancelamento contando a partir da última escrita medida no despacho da sonda.
+                                let activity_at = (reference - age_s).min(reference);
+                                if now < activity_at + limit {
+                                    self.progress_at = activity_at.max(self.progress_at);
+                                    return Ok(effects);
+                                }
+                            }
+                        }
+                        self.cancel_for_inactivity(limit,&mut effects);
+                    }
                 }
             }
             EngineInput::Tick => self.tick(&mut effects),
         }
         Ok(effects)
+    }
+
+    fn cancel_for_inactivity(&mut self,limit:f64,effects:&mut Vec<Effect>) {
+        let now = self.clock.monotonic_s;
+        self.clear_subagent_probe();
+        self.progress_at = now;
+        self.stopping = true;
+        // O agy segura o prompt enquanto acha que tem subagente ou tarefa viva; o cancelamento fecha o turno
+        // sem matar o processo, e o prazo do cancelamento sobe o processo de novo se nem isso responder.
+        tracing::warn!(session=%self.state.session,code="agy_prompt_inactive","antigravity: turno aberto sem saída do agy; cancelado");
+        let minutes = (limit / 60.0).round() as u64;
+        self.note(format!("O Antigravity ficou {minutes} min sem mandar nada com o turno aberto; o Hangar cancelou o turno. Mande uma mensagem para continuar."),effects);
+        effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.conversation}}),operation_id:None });
+        self.cancel_due = Some(now + CANCEL_LIMIT);
     }
 
     fn tick(&mut self,effects:&mut Vec<Effect>) {
@@ -923,17 +996,27 @@ impl Engine {
             tracing::warn!(session=%self.state.session,"antigravity: o turno não parou depois do cancelamento; o processo sobe de novo");
             effects.push(Effect::Respawn { operation_id:format!("cancel_restart:{}:{}",self.generation,self.counter),reason:"restart".into(),patch:Value::Null,reply:json!({}) });
         }
-        if self.in_progress && self.cancel_due.is_none() && let Some(limit) = self.silence_limit() && now >= self.progress_at + limit {
-            self.progress_at = now;
-            self.stopping = true;
-            // O agy segura o prompt enquanto acha que tem subagente ou tarefa viva; o cancelamento fecha o turno
-            // sem matar o processo, e o prazo do cancelamento sobe o processo de novo se nem isso responder.
-            tracing::warn!(session=%self.state.session,code="agy_prompt_inactive","antigravity: turno aberto sem saída do agy; cancelado");
-            let minutes = (limit / 60.0).round() as u64;
-            self.note(format!("O Antigravity ficou {minutes} min sem mandar nada com o turno aberto; o Hangar cancelou o turno. Mande uma mensagem para continuar."),effects);
-            effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":self.conversation}}),operation_id:None });
-            self.cancel_due = Some(now + CANCEL_LIMIT);
-            return;
+        if self.in_progress && self.cancel_due.is_none() && let Some(limit) = self.silence_limit() {
+            if self.subagent_probe.is_some() && self.subagent_probe_due.is_some_and(|due|now >= due) {
+                self.cancel_for_inactivity(limit,effects);
+                return;
+            }
+            if self.subagent_probe.is_none() && now >= self.progress_at + limit {
+                if let Some(brain_dir) = self.brain_dir.clone().filter(|_|hangar_antigravity::paths::valid_conversation_id(&self.conversation)) {
+                    // Enquanto subagentes trabalham o ACP do pai fica mudo: verifica atividade deles antes de cancelar.
+                    let request_id = self.policy("agy_subagents_active",json!({
+                        "brain_dir":brain_dir,
+                        "conversation_id":self.conversation,
+                        "window_s":INACTIVITY_LIMIT,
+                    }),effects);
+                    self.subagent_probe = Some(request_id);
+                    self.subagent_probe_started = Some(now);
+                    self.subagent_probe_due = Some(now + RPC_LIMIT);
+                } else {
+                    self.cancel_for_inactivity(limit,effects);
+                }
+                return;
+            }
         }
         if !self.held || self.in_progress { return; }
         if self.settle_at.is_some_and(|at|now >= at) {
@@ -945,6 +1028,7 @@ impl Engine {
         if self.reply_open && now >= self.progress_at + REPLY_QUIET_LIMIT {
             self.reply_open = false;
             if !self.holding() { return self.release_hold(effects); }
+            self.clear_live_text(effects);
         }
         // O agy às vezes perde o aviso de fim de um comando: sem saída por muito tempo, o turno solta.
         if self.open_tools.values().any(|outlives|*outlives) && now >= self.progress_at + COMMAND_HOLD_LIMIT {
@@ -974,6 +1058,7 @@ impl Engine {
             if let acp::Out::Event(event) = &out && matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::TurnFailed(_)
                 | acp::Event::ToolStarted { .. } | acp::Event::ToolUpdated { .. } | acp::Event::PermissionAsked { .. }) {
                 self.progress_at = now;
+                self.clear_subagent_probe();
                 self.settle_at = None;
                 if self.in_progress && matches!(event,acp::Event::TextDelta(_) | acp::Event::ThoughtDelta(_) | acp::Event::ToolStarted { .. } | acp::Event::PermissionAsked { .. }) {
                     if !matches!(event,acp::Event::PermissionAsked { .. }) { self.turn_output = true; }
@@ -1011,13 +1096,16 @@ impl Engine {
                         if let Some(text) = self.preview.append(&piece,now) { self.publish("preview",text,effects); }
                     }
                     acp::Event::TurnFailed(detail) => self.turn_failure = Some((detail,self.clock.epoch_s)),
-                    acp::Event::ThoughtDelta(piece) => if let Some(text) = self.thinking.append(&piece,now) { self.publish("thinking",text,effects); },
+                    acp::Event::ThoughtDelta(piece) => {
+                        // Um novo pensamento encerra qualquer bloco de texto anterior dentro do mesmo turno.
+                        if !piece.trim().is_empty() && let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
+                        if let Some(text) = self.thinking.append(&piece,now) { self.publish("thinking",text,effects); }
+                    }
                     acp::Event::ToolStarted { id,title,name,input,kind } => {
                         self.turn_failure = None;
                         self.open_tools.insert(id,outlives_prompt(kind.as_deref(),title.as_deref(),input.as_ref()));
                         // Texto depois de uma ferramenta é outra mensagem; o definitivo vem do transcript.
-                        if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
-                        if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
+                        self.clear_live_text(effects);
                         // Sem nome, só o título, que pode trazer o argumento: a linha da lista fica sem a ferramenta.
                         self.current_tool = None;
                         let (tool_name,input) = match name {
@@ -1056,7 +1144,9 @@ impl Engine {
                     acp::Event::Commands(commands) => self.commands = commands,
                     acp::Event::ContextUsage { used,size } => {
                         self.token_usage = json!({"used":used,"size":size});
-                        // Toda resposta do agy termina num `usage_update`, também a que começou sem prompt.
+                        // Toda resposta do agy termina num `usage_update`, também a que começou sem prompt:
+                        // fecha o bloco em voo para a próxima resposta no mesmo turno não concatenar com esta.
+                        self.clear_live_text(effects);
                         if !self.in_progress && self.reply_open { self.reply_open = false; self.arm_settle(now); }
                         effects.push(Effect::StateChanged);
                     }
@@ -1079,8 +1169,8 @@ impl Engine {
             return;
         }
         let Some(rpc) = self.rpc.remove(&key) else {
-            // Prompt de antes da religação (o motor não o conhece mais): a resposta ainda fecha o turno.
-            if self.in_progress && !self.prompt_open() && line["result"].get("stopReason").is_some() { self.turn_ended(line,effects); }
+            // Prompt de antes da religação (o motor não o conhece mais): limpa a prévia dele e fecha o turno se não houver outro aberto.
+            if self.in_progress && line["result"].get("stopReason").is_some() { self.turn_ended(line,effects); }
             return;
         };
         if let Some(op) = &rpc.operation_id && let Some(wire) = self.wires.get_mut(op) && wire.kind == WireKind::Rpc { wire.final_result = true; }
@@ -1196,8 +1286,10 @@ impl Engine {
     }
 
     fn turn_ended(&mut self,line:&Value,effects:&mut Vec<Effect>) {
+        // A resposta deste prompt acabou mesmo quando um `Steer` ou comando de fundo mantém o turno aberto.
+        self.clear_live_text(effects);
         if self.prompt_open() { return; }
-        self.in_progress = false; self.turn_id = None; self.cancel_due = None;
+        self.in_progress = false; self.turn_id = None; self.cancel_due = None; self.clear_subagent_probe();
         let stopped = std::mem::take(&mut self.stopping) || line["result"]["stopReason"] == "cancelled";
         // Comando que continua depois do prompt segura o turno até avisar que acabou; o cancelamento o derruba junto.
         if stopped { self.open_tools.clear(); } else { self.open_tools.retain(|_,outlives|*outlives); }
@@ -1621,19 +1713,22 @@ mod tests {
         let mut engine = opened(json!({}));
         command(&mut engine,"in1",OperationKind::Input,json!({"text":"oi"})).unwrap();
         written(&mut engine,"in1");
-        let mut published = String::new();
+        let mut seen = Vec::new();
         for line in fixture("acp-text.jsonl").into_iter().filter(|l|l["method"] == "session/update") {
-            for effect in feed(&mut engine,line,2.0) {
-                if let Effect::Publish { channel,data } = effect && channel == "preview" { published = data["text"].as_str().unwrap_or("").into(); }
-            }
+            seen.extend(previews(&feed(&mut engine,line,2.0)));
         }
-        for effect in engine.apply(EngineInput::Tick,at(9.0)).unwrap() {
-            if let Effect::Publish { channel,data } = effect && channel == "preview" { published = data["text"].as_str().unwrap_or("").into(); }
-        }
-        assert!(!published.trim().is_empty(),"a prévia saiu");
+        seen.extend(previews(&engine.apply(EngineInput::Tick,at(9.0)).unwrap()));
+        assert!(seen.iter().any(|text|!text.trim().is_empty()),"a prévia saiu: {seen:?}");
+        assert_eq!(seen.last().map(String::as_str),Some(""),"o usage_update fecha o bloco da prévia: {seen:?}");
         let end = feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),10.0);
-        assert!(end.iter().any(|e|matches!(e,Effect::Publish { channel,data } if channel == "preview" && data["text"] == "")),"a prévia some no fim");
         assert!(end.iter().any(|e|matches!(e,Effect::Policy { kind,.. } if kind == "agy_quota")),"o fim do turno relê a cota");
+
+        // Turno encerrado sem `usage_update` também limpa a prévia no fim.
+        command(&mut engine,"in2",OperationKind::Input,json!({"text":"oi"})).unwrap();
+        written(&mut engine,"in2");
+        assert_eq!(previews(&feed(&mut engine,chunk("parcial"),11.0)),vec!["parcial"]);
+        let end2 = feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"cancelled"}}),12.0);
+        assert_eq!(previews(&end2),vec![""],"a prévia some no fim sem usage_update");
     }
 
     #[test]
@@ -1704,6 +1799,22 @@ mod tests {
 
     fn cancelled(effects:&[Effect]) -> bool { frames(effects).iter().any(|f|f["method"] == "session/cancel") }
 
+    fn subagent_probe_id(effects:&[Effect]) -> Option<RequestId> {
+        effects.iter().find_map(|e| match e {
+            Effect::Policy { kind,request_id,.. } if kind == "agy_subagents_active" => Some(request_id.clone()),
+            _ => None,
+        })
+    }
+
+    /// Tique no prazo de silêncio respondendo à sonda de subagentes com `payload`.
+    fn tick_with_subagents(engine:&mut Engine,t:f64,payload:Value) -> Vec<Effect> {
+        let mut out = engine.apply(EngineInput::Tick,at(t)).unwrap();
+        if let Some(request_id) = subagent_probe_id(&out) {
+            out.extend(engine.apply(EngineInput::PolicyResult { request_id,payload },at(t)).unwrap());
+        }
+        out
+    }
+
     #[test]
     fn a_prompt_silent_for_the_limit_with_nothing_open_is_cancelled_with_a_note() {
         let mut engine = opened(json!({}));
@@ -1713,11 +1824,77 @@ mod tests {
         // Metadado não é progresso do turno.
         feed(&mut engine,update(json!({"sessionUpdate":"usage_update","used":10,"size":100})),10.0 + INACTIVITY_LIMIT - 5.0);
         assert!(!cancelled(&engine.apply(EngineInput::Tick,at(10.0 + INACTIVITY_LIMIT - 1.0)).unwrap()));
-        let late = engine.apply(EngineInput::Tick,at(10.0 + INACTIVITY_LIMIT)).unwrap();
+        let late = tick_with_subagents(&mut engine,10.0 + INACTIVITY_LIMIT,json!({"active":false}));
         assert!(cancelled(&late) && !restarted(&late),"cancelar fecha o turno sem matar o processo");
         assert!(late.iter().any(|e|matches!(e,Effect::Policy { kind,payload,.. } if kind == "local_output" && payload["text"].as_str().is_some_and(|t|t.contains("15 min")))));
         // O agy não respondeu ao cancelamento: aí sim o processo sobe de novo.
         assert!(restarted(&engine.apply(EngineInput::Tick,at(10.0 + INACTIVITY_LIMIT + CANCEL_LIMIT)).unwrap()));
+    }
+
+    #[test]
+    fn active_subagent_postpones_inactivity_cancel_until_subagent_also_goes_silent() {
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        let first_limit = 1.0 + INACTIVITY_LIMIT;
+        let probe = engine.apply(EngineInput::Tick,at(first_limit)).unwrap();
+        assert!(!cancelled(&probe),"não cancela antes da resposta da sonda");
+        let request_id = subagent_probe_id(&probe).expect("deve emitir sonda assíncrona de subagentes");
+        assert!(engine.next_deadline().is_some_and(|d|d > first_limit),"não deixa prazo vencido enquanto a sonda corre");
+
+        // Subagente ativo com escrita recente: adia o cancelamento sem mandar session/cancel.
+        let deferred = engine.apply(EngineInput::PolicyResult { request_id,payload:json!({"active":true,"age_s":120.0}) },at(first_limit)).unwrap();
+        assert!(!cancelled(&deferred),"atividade recente de subagente adia o cancelamento");
+        let next_limit = first_limit - 120.0 + INACTIVITY_LIMIT;
+        assert!(!cancelled(&engine.apply(EngineInput::Tick,at(next_limit - 1.0)).unwrap()));
+
+        // Quando o subagente também passa do limite sem escrever, a rede de segurança volta a disparar session/cancel.
+        let late = tick_with_subagents(&mut engine,next_limit,json!({"active":false}));
+        assert!(cancelled(&late),"subagente parado além do limite volta a cancelar");
+    }
+
+    #[test]
+    fn subagent_probe_timeout_falls_back_to_cancel_and_live_output_cancels_probe() {
+        // Sonda que não responde dentro do prazo volta para a rede de segurança.
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        let t0 = 1.0 + INACTIVITY_LIMIT;
+        let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
+        assert!(subagent_probe_id(&probe).is_some());
+        assert!(!cancelled(&engine.apply(EngineInput::Tick,at(t0 + RPC_LIMIT - 1.0)).unwrap()));
+        assert!(cancelled(&engine.apply(EngineInput::Tick,at(t0 + RPC_LIMIT)).unwrap()));
+
+        // Saída real do ACP enquanto a sonda está em voo descarta a resposta tardia dela.
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
+        let req_id = subagent_probe_id(&probe).unwrap();
+        feed(&mut engine,update(json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"voltei"}})),t0 + 1.0);
+        let stale = engine.apply(EngineInput::PolicyResult { request_id:req_id,payload:json!({"active":false}) },at(t0 + 2.0)).unwrap();
+        assert!(!cancelled(&stale),"resposta tardia da sonda não pode cancelar turno que voltou a responder");
+
+        // Resposta da sonda que chega depois de `subagent_probe_due` (sem Tick intermediário) cai no fallback de cancelamento.
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
+        let req_id = subagent_probe_id(&probe).unwrap();
+        let expired_reply = engine.apply(EngineInput::PolicyResult { request_id:req_id,payload:json!({"active":true,"age_s":120.0}) },at(t0 + RPC_LIMIT + 1.0)).unwrap();
+        assert!(cancelled(&expired_reply),"resposta após o prazo da sonda deve disparar o mesmo fallback do Tick");
+
+        // Resposta dentro do prazo com latência preserva a referência temporal do despacho (não soma o atraso da sonda).
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        let probe = engine.apply(EngineInput::Tick,at(t0)).unwrap();
+        let req_id = subagent_probe_id(&probe).unwrap();
+        let delayed = engine.apply(EngineInput::PolicyResult { request_id:req_id,payload:json!({"active":true,"age_s":120.0}) },at(t0 + 20.0)).unwrap();
+        assert!(!cancelled(&delayed));
+        let expected_next = t0 - 120.0 + INACTIVITY_LIMIT;
+        assert!(!cancelled(&engine.apply(EngineInput::Tick,at(expected_next - 1.0)).unwrap()));
+        assert!(cancelled(&tick_with_subagents(&mut engine,expected_next,json!({"active":false}))),"próximo prazo conta do despacho, não da chegada da resposta");
     }
 
     #[test]
@@ -1730,7 +1907,7 @@ mod tests {
         let done = 10.0 + COMMAND_HOLD_LIMIT - 1.0;
         feed(&mut engine,update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"})),done);
         assert!(!cancelled(&engine.apply(EngineInput::Tick,at(done + INACTIVITY_LIMIT - 1.0)).unwrap()));
-        assert!(cancelled(&engine.apply(EngineInput::Tick,at(done + INACTIVITY_LIMIT)).unwrap()));
+        assert!(cancelled(&tick_with_subagents(&mut engine,done + INACTIVITY_LIMIT,json!({"active":false}))));
     }
 
     #[test]
@@ -1740,7 +1917,7 @@ mod tests {
         engine.hydrate(CanoSnapshot { kind:"cano_snapshot".into(),versao:2,pid:9,init:Some(init),aberto:true,pendentes:vec![],ultimo_result:None,
             rate_limit:None,stderr_tail:vec![],saiu:None,inflight:json!({}) }).unwrap();
         assert!(engine.next_deadline().is_some_and(|d|d <= INACTIVITY_LIMIT));
-        assert!(cancelled(&engine.apply(EngineInput::Tick,at(INACTIVITY_LIMIT)).unwrap()));
+        assert!(cancelled(&tick_with_subagents(&mut engine,INACTIVITY_LIMIT,json!({"active":false}))));
     }
 
     fn permission(tool_call:Value,options:Value) -> Value {
@@ -1984,7 +2161,7 @@ mod tests {
         command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
         written(&mut engine,"in1");
         let at_limit = 1.0 + INACTIVITY_LIMIT;
-        assert!(cancelled(&engine.apply(EngineInput::Tick,at(at_limit)).unwrap()));
+        assert!(cancelled(&tick_with_subagents(&mut engine,at_limit,json!({"active":false}))));
         assert!(engine.next_deadline().is_some_and(|d|d > at_limit),"prazo vencido faz o ator girar até o agy responder");
         // O Parar da pessoa depois de muito silêncio também não deixa o prazo do silêncio para trás.
         let mut engine = opened(json!({}));
@@ -2021,7 +2198,7 @@ mod tests {
         written(&mut engine,"in1");
         feed(&mut engine,update(json!({"sessionUpdate":"tool_call","toolCallId":"c1","status":"in_progress","title":"x"})),10.0);
         assert!(!cancelled(&engine.apply(EngineInput::Tick,at(10.0 + COMMAND_HOLD_LIMIT - 1.0)).unwrap()));
-        assert!(cancelled(&engine.apply(EngineInput::Tick,at(10.0 + COMMAND_HOLD_LIMIT)).unwrap()));
+        assert!(cancelled(&tick_with_subagents(&mut engine,10.0 + COMMAND_HOLD_LIMIT,json!({"active":false}))));
     }
 
     #[test]
@@ -2487,5 +2664,119 @@ mod tests {
         let late_out = feed(&mut engine, late, 2.5);
         assert!(frames(&late_out).iter().any(|f| f["id"] == "8" && f["result"]["outcome"]["outcome"] == "cancelled"), "deve responder cancelled ao pedido atrasado: {late_out:?}");
         assert_eq!(state(&engine), "idle");
+    }
+
+    fn previews(effects: &[Effect]) -> Vec<String> {
+        effects.iter().filter_map(|e| match e {
+            Effect::Publish { channel, data } if channel == "preview" => Some(data["text"].as_str().unwrap_or("").to_owned()),
+            _ => None,
+        }).collect()
+    }
+
+    fn thought(text: &str) -> Value { update(json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":text}})) }
+
+    #[test]
+    fn a_second_reply_after_usage_or_thought_does_not_concatenate_the_previous_preview() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "in1", OperationKind::Input, json!({"text":"auditoria"})).unwrap();
+        written(&mut engine, "in1");
+        let first = feed(&mut engine, chunk("Com certeza."), 2.0);
+        assert_eq!(previews(&first), vec!["Com certeza."]);
+        let closed = feed(&mut engine, usage(), 2.1);
+        assert_eq!(previews(&closed), vec![""], "o usage_update fecha o bloco da prévia");
+
+        // Orientação enquanto o turno segue aberto (ex.: subagentes em background): pensamento e nova resposta.
+        command(&mut engine, "st1", OperationKind::Steer, json!({"text":"pode instalar"})).unwrap();
+        written(&mut engine, "st1");
+        feed(&mut engine, thought("Checking background tasks"), 3.0);
+        let second = feed(&mut engine, chunk("Combinado!"), 3.1);
+        assert_eq!(previews(&second), vec!["Combinado!"], "a nova resposta não concatena com a anterior");
+        let closed2 = feed(&mut engine, usage(), 3.2);
+        assert_eq!(previews(&closed2), vec![""]);
+
+        // Terceira resposta no mesmo turno após conclusão de ferramenta, sem novo tool_call nem pensamento.
+        feed(&mut engine, tool_done("bg_1"), 4.0);
+        let third = feed(&mut engine, chunk("Finalizado."), 4.1);
+        assert_eq!(previews(&third), vec!["Finalizado."]);
+    }
+
+    #[test]
+    fn thought_delta_and_held_turn_end_and_new_input_clear_stale_preview() {
+        // Caso 1: ThoughtDelta sem usage_update anterior limpa a prévia antes da próxima resposta.
+        let mut engine = opened(json!({}));
+        command(&mut engine, "in1", OperationKind::Input, json!({"text":"oi"})).unwrap();
+        written(&mut engine, "in1");
+        assert_eq!(previews(&feed(&mut engine, chunk("Parte 1."), 2.0)), vec!["Parte 1."]);
+        assert_eq!(previews(&feed(&mut engine, thought("Pensando de novo"), 2.1)), vec![""]);
+        assert_eq!(previews(&feed(&mut engine, chunk("Parte 2."), 2.2)), vec!["Parte 2."]);
+        feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 2.5);
+
+        // Caso 2: turn_ended com comando de fundo (`held`) limpa prévia mantendo o estado working.
+        let mut held = opened(json!({}));
+        command(&mut held, "in1", OperationKind::Input, json!({"text":"roda"})).unwrap();
+        written(&mut held, "in1");
+        feed(&mut held, command_call("cmd1", json!({"IsDaemon":false})), 2.0);
+        assert_eq!(previews(&feed(&mut held, chunk("Disparei."), 2.5)), vec!["Disparei."]);
+        let end = feed(&mut held, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 3.0);
+        assert_eq!(state(&held), "working", "comando de fundo ainda segura o turno");
+        assert_eq!(previews(&end), vec![""], "prévia do turno encerrado sai mesmo em held");
+        // Resposta posterior não concatena com a do turno anterior.
+        assert_eq!(previews(&feed(&mut held, chunk("Acabou."), 4.0)), vec!["Acabou."]);
+
+        // Caso 3: novo Input com prévia residual de resposta sem usage_update limpa antes de começar.
+        let mut fresh = opened(json!({}));
+        assert_eq!(previews(&feed(&mut fresh, chunk("Aviso avulso."), 2.0)), vec!["Aviso avulso."]);
+        let started = command(&mut fresh, "in2", OperationKind::Input, json!({"text":"ok"})).unwrap();
+        assert_eq!(previews(&started), vec![""]);
+        written(&mut fresh, "in2");
+        assert_eq!(previews(&feed(&mut fresh, chunk("Certo."), 2.5)), vec!["Certo."]);
+    }
+
+    #[test]
+    fn steer_cancelling_previous_prompt_and_reply_quiet_expiry_clear_stale_preview() {
+        // Caso 1: Steer cancela o 1º prompt sem `usage_update` e o 2º responde direto sem `ThoughtDelta`.
+        let mut engine = opened(json!({}));
+        let out1 = command(&mut engine, "in1", OperationKind::Input, json!({"text":"primeiro"})).unwrap();
+        let id1 = frames(&out1)[0]["id"].clone();
+        written(&mut engine, "in1");
+        assert_eq!(previews(&feed(&mut engine, chunk("Começo cancelado."), 2.0)), vec!["Começo cancelado."]);
+        let out2 = command(&mut engine, "st1", OperationKind::Steer, json!({"text":"muda"})).unwrap();
+        let id2 = frames(&out2)[0]["id"].clone();
+        written(&mut engine, "st1");
+        let cancelled1 = engine.apply(EngineInput::Line(json!({"jsonrpc":"2.0","id":id1,"result":{"stopReason":"cancelled"}})), at(2.1)).unwrap();
+        assert_eq!(state(&engine), "working", "o prompt do steer segue aberto");
+        assert_eq!(previews(&cancelled1), vec![""], "cancelamento do 1º prompt limpa a prévia");
+        assert_eq!(previews(&feed(&mut engine, chunk("Nova resposta."), 2.2)), vec!["Nova resposta."]);
+        engine.apply(EngineInput::Line(json!({"jsonrpc":"2.0","id":id2,"result":{"stopReason":"end_turn"}})), at(2.5)).unwrap();
+
+        // Caso 2: prompt pré-reattach cancelado enquanto um Steer novo segue aberto também limpa a prévia.
+        let mut reattached = opened(json!({}));
+        let init = json!({"jsonrpc":"2.0","id":"agy:0:3","result":{"sessionId":OPENED}}).to_string();
+        reattached.reattach(CanoSnapshot { kind:"cano_snapshot".into(),versao:2,pid:9,init:Some(init),aberto:true,pendentes:vec![],ultimo_result:None,
+            rate_limit:None,stderr_tail:vec![],saiu:None,inflight:json!({"acp":{"text":"Antes da religação.","thinking":"","complete":true}}) }).unwrap();
+        command(&mut reattached, "st2", OperationKind::Steer, json!({"text":"segue"})).unwrap();
+        written(&mut reattached, "st2");
+        let old_cancelled = reattached.apply(EngineInput::Line(json!({"jsonrpc":"2.0","id":"agy:0:4","result":{"stopReason":"cancelled"}})), at(3.0)).unwrap();
+        assert_eq!(state(&reattached), "working");
+        assert_eq!(previews(&old_cancelled), vec![""]);
+        assert_eq!(previews(&feed(&mut reattached, chunk("Depois da religação."), 3.1)), vec!["Depois da religação."]);
+
+        // Caso 3: expiração de `reply_open` em `held` com comando de fundo aberto limpa prévia residual.
+        let mut held = opened(json!({}));
+        held_by_a_command(&mut held);
+        assert_eq!(previews(&feed(&mut held, chunk("Aviso sem usage."), 10.0)), vec!["Aviso sem usage."]);
+        let expired = held.apply(EngineInput::Tick, at(10.0 + REPLY_QUIET_LIMIT)).unwrap();
+        assert_eq!(state(&held), "working", "comando de fundo segue aberto");
+        assert_eq!(previews(&expired), vec![""], "expiração de reply_open limpa a prévia");
+        assert_eq!(previews(&feed(&mut held, chunk("Fim do comando."), 10.0 + REPLY_QUIET_LIMIT + 1.0)), vec!["Fim do comando."]);
+
+        // Caso 4: `usage_update` com texto retido no throttle descarta o buffer para a resposta seguinte.
+        let mut throttled = opened(json!({}));
+        command(&mut throttled, "in3", OperationKind::Input, json!({"text":"oi"})).unwrap();
+        written(&mut throttled, "in3");
+        assert_eq!(previews(&feed(&mut throttled, chunk("Olá "), 2.0)), vec!["Olá "]);
+        assert!(previews(&feed(&mut throttled, chunk("mundo!"), 2.05)).is_empty());
+        assert_eq!(previews(&feed(&mut throttled, usage(), 2.06)), vec![""]);
+        assert_eq!(previews(&feed(&mut throttled, chunk("Próxima."), 2.07)), vec!["Próxima."]);
     }
 }

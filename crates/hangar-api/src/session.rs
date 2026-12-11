@@ -234,6 +234,11 @@ pub struct SessionRow {
     /// cliente e servidor antigos seguem iguais.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub queue_waiting: u32,
+    /// A resposta final terminou com opções em letras para o dono escolher (`lettered::awaits_reply`): o cliente a
+    /// trata como "Esperando você". O estado segue `idle`, para fila, filha e loop verem a sessão livre. Só existe
+    /// no Rust; `false` não vai ao JSON.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_reply: bool,
     #[serde(default)]
     pub options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -429,19 +429,30 @@ function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShow
 function DeleteAccountSheet({ onClose }: { onClose: () => void }) {
   const name = useConnect((s) => s.account?.name ?? '');
   const [password, setPassword] = useState('');
+  const [open, setOpen] = useState(true);
+  const dismissed = useRef<(() => void) | null>(null);
+  // Já fechada (arrastada durante o pedido) não volta a avisar: a saída da conta não espera por ela.
+  const closed = useRef(false);
+  useEffect(() => () => { closed.current = true; }, []);
   const action = useMachineAction();
   const ready = !action.busy && !!password;
+  // A folha nativa desmontada ainda aberta fica presa na tela: ela fecha antes de a conta sair e a tela trocar.
+  const closeFirst = () => closed.current ? Promise.resolve() : new Promise<void>((resolve) => {
+    const ceiling = setTimeout(resolve, 5000);
+    dismissed.current = () => { clearTimeout(ceiling); resolve(); };
+    setOpen(false);
+  });
+  const onDismiss = () => { closed.current = true; dismissed.current?.(); onClose(); };
   const submit = () => {
     if (!ready) return;
-    // Deu certo, a conta some e a tela volta para a entrada: a folha fecha junto.
     void action.run(async () => {
       let result;
-      try { result = await useConnect.getState().deleteAccount(password); }
+      try { result = await useConnect.getState().deleteAccount(password, closeFirst); }
       catch (error) { haptic.error(); throw error; }
       if (result === 'deleted') haptic.success();
     }, () => {});
   };
-  return <MachineSheet title={m.connect_delete_account()} onClose={onClose}>
+  return <MachineSheet title={m.connect_delete_account()} onClose={onDismiss} onCloseTap={() => setOpen(false)} open={open}>
     <View style={machineStyles.content}>
       <InfoNotice text={m.connect_delete_account_body({ name })} />
       <Field label={m.connect_delete_account_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry

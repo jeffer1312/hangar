@@ -18,7 +18,12 @@ use crate::text::{
 
 /// Parse Markdown into a tree of nodes.
 pub(crate) fn parse(source: &str, cx: &mut NodeContext) -> Result<ParsedDocument, SharedString> {
-    let options = cx.markdown_extensions.parse_options();
+    let mut options = cx.markdown_extensions.parse_options();
+    // Modified for Hangar: frontmatter só existe no byte 0 do documento completo; ao parsear
+    // uma cauda incremental (`cx.offset > 0`), `---`/`+++` no meio do texto são regras horizontais.
+    if cx.offset > 0 {
+        options.constructs.frontmatter = false;
+    }
     let mut root =
         markdown::to_mdast(source, &options).map_err(|e| SharedString::from(e.to_string()))?;
     let mut prose = options;
@@ -961,26 +966,40 @@ fn parse_paragraph(
 
 /// Definitions may follow their references or live inside a container. The
 /// parser normalizes identifiers; CommonMark uses the first definition.
-fn collect_definitions(node: &Node, definitions: &mut BTreeMap<String, LinkMark>) {
-    if let Node::Definition(def) = node {
-        definitions
-            .entry(def.identifier.clone())
-            .or_insert_with(|| LinkMark {
-                url: def.url.clone().into(),
-                identifier: Some(def.identifier.clone().into()),
-                title: def.title.clone().map(Into::into),
-            });
+fn collect_definitions(
+    node: &Node,
+    definitions: &mut BTreeMap<String, LinkMark>,
+    has_footnote_defs: &mut bool,
+) {
+    match node {
+        Node::Definition(def) => {
+            definitions
+                .entry(def.identifier.clone())
+                .or_insert_with(|| LinkMark {
+                    url: def.url.clone().into(),
+                    identifier: Some(def.identifier.clone().into()),
+                    title: def.title.clone().map(Into::into),
+                });
+        }
+        // Modified for Hangar: rastreia definições de nota de rodapé no AST para invalidar
+        // o caminho incremental com exatidão caso uma nota chegue depois da referência.
+        Node::FootnoteDefinition(_) => {
+            *has_footnote_defs = true;
+        }
+        _ => {}
     }
     if let Some(children) = node.children() {
         for child in children {
-            collect_definitions(child, definitions);
+            collect_definitions(child, definitions, has_footnote_defs);
         }
     }
 }
 
 fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> ParsedDocument {
     let mut definitions = BTreeMap::new();
-    collect_definitions(&root, &mut definitions);
+    let mut has_footnote_defs = false;
+    collect_definitions(&root, &mut definitions, &mut has_footnote_defs);
+    cx.has_footnote_defs |= has_footnote_defs;
     for (identifier, definition) in definitions {
         cx.add_ref(identifier.into(), definition);
     }

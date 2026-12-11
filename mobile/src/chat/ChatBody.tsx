@@ -38,7 +38,7 @@ import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
 import { ensureAiConsent, hasAiConsent, requireAiConsent } from '../features/aiConsent/aiConsent';
-import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, hasAgentIdentity, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded, isEmptyBand } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
 import type { LivePage, Provider, SessionInfo, VisualPair } from '@hangar/core';
@@ -46,6 +46,7 @@ import { useVisual } from '../features/visual/store';
 import * as m from '@hangar/core/src/paraglide/messages';
 import { toast } from '../ui/Toast';
 import { haptic } from '../ui/haptics';
+import { useMods } from '../stores/mods';
 
 // Tela de chat de uma sessão: histórico janelado + SSE ao vivo (store chat.ts).
 // A conversa para antes da curva de baixo da caixa: senão o texto vaza pelos cantos arredondados.
@@ -122,7 +123,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Sem mods, a conversa passa sob o vidro; com eles, a lista precisa parar antes da faixa.
   const [dockH, setDockH] = useState(0);
   const [modsH, setModsH] = useState(0);
-  const overlayH = modsH > 0 ? 0 : dockH;
+  // Pelo conteúdo, não só pela medida: espremidos pela caixa de mensagem, os mods podem medir 0 e a lista pularia.
+  const modsVisible = useMods(s => s.visible);
+  const modsShown = chat.use(s => modsVisible && !!s.pluginUi && (s.pluginUi.panes.length > 0 || !isEmptyBand(s.pluginUi.above)));
   const existe = useServers((s) => s.servers.some((x) => x.id === serverId));
   const ready = useServers((s) => s.ready);
   const retido = useRef(false); // só quem reteve solta; zera nos dois caminhos
@@ -312,7 +315,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     [provider, transcriptActivity, agentSubagents.subs, stateEvent?.codex_subagents]);
   const agentIds = useMemo(() => agentIdentities(events), [events, eventsRevision]);
   const agentesRodando = useMemo(() => activity.agents.filter(agent => agent.running && (provider !== 'codex'
-    ? !(agentSubagents.loaded && subagentEnded(matchAgentSubagent(agentSubagents.subs, agent, agentIds)))
+    ? !(agentSubagents.loaded && subagentEnded(matchAgentSubagent(agentSubagents.subs, agent, agentIds), agent.waiting, hasAgentIdentity(agent, agentIds)))
     : codexSubagentState(stateEvent?.codex_subagents, agent.agentId, agent.agentPath)?.state === 'running'
       || (agentSubagents.loaded && matchAgentSubagent(agentSubagents.subs, agent)?.state === 'running'))),
   [activity, provider, agentSubagents.loaded, agentSubagents.subs, stateEvent?.codex_subagents, agentIds]);
@@ -462,6 +465,8 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const recarregavel = !soLeitura && (currentSession?.provider === 'claude' || (currentSession?.provider === 'codex' && semTerminal));
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
   const dead = stateEvent?.state === 'dead';
+  const modsCanMount = !servidorSumiu && !codexPreThread && !dead && fetchedSession !== null;
+  const overlayH = modsH > 0 || modsShown && modsCanMount ? 0 : dockH;
   useEffect(() => {
     if (servidorSumiu) return;
     return useLiveVoice.getState().registerChat({ serverId, name,
@@ -761,7 +766,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         {!servidorSumiu ? <SessionIntegrationRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionOutboxRequests serverId={serverId} name={name} /> : null}
         <View testID="mods-dock" style={styles.modsDock} onLayout={(e) => setModsH(e.nativeEvent.layout.height)}>
-          {!servidorSumiu && !codexPreThread && !dead && fetchedSession !== null
+          {modsCanMount
             ? <PluginUi key={rota} serverId={serverId} name={name} readOnly={soLeitura} /> : null}
         </View>
         {!servidorSumiu && !codexPreThread && fetchedSession !== null

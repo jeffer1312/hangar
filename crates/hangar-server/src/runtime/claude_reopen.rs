@@ -1499,14 +1499,21 @@ impl RuntimeRegistry {
                 stop_tree(lives).await.map_err(Stop::Alive)?;
             },
             Life::Codex { meta, headless, root, pids, .. } => {
-                let lives = trees_from(&SystemProcs::default(), pids.iter().copied().chain((*root > 0).then_some(*root))).map_err(before)?;
+                let shared_pool = *headless && meta.get("cano").is_some_and(super::codex_pool::is_shared_cano);
+                let lives = if shared_pool {
+                    Vec::new()
+                } else {
+                    trees_from(&SystemProcs::default(), pids.iter().copied().chain((*root > 0).then_some(*root))).map_err(before)?
+                };
                 let dir = super::codex_sidecar::dir(&self.codex_environment().home);
                 if *headless {
                     self.close_with_kill(&key, current.generation).await.map_err(Stop::Alive)?;
-                    if let Some(cano) = meta.get("cano").cloned().filter(|v| v.is_object()).and_then(|v| serde_json::from_value::<super::process::Cano>(v).ok()) {
-                        let _ = super::process::kill(&cano, &key, &dir).await;
+                    if !shared_pool {
+                        if let Some(cano) = meta.get("cano").cloned().filter(|v| v.is_object()).and_then(|v| serde_json::from_value::<super::process::Cano>(v).ok()) {
+                            let _ = super::process::kill(&cano, &key, &dir).await;
+                        }
+                        stop_tree(lives).await.map_err(Stop::Alive)?;
                     }
-                    stop_tree(lives).await.map_err(Stop::Alive)?;
                 } else {
                     self.close(&key, current.generation).await.map_err(Stop::Alive)?;
                     if let Some(watcher) = self.watcher_ref() {

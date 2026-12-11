@@ -352,7 +352,7 @@ pub const WARN_CODES: &[&str] = &[
     "queue_read_failed", "queue_start_unreadable", "quick_renewal_backoff", "quota_account_lock_failed",
     "quota_cache_write_failed", "quota_history_write_failed", "quota_client_build_failed", "quota_source_unreachable",
     "reconstrucao_indice_custos", "refresh_cleanup_done", "refresh_cleanup_pending", "refresh_cleanup_retry_failed",
-    "refresh_cleanup_yielded", "refresh_yielded", "relaunch_choices_unpublished", "relaunch_settings_cleanup",
+    "refresh_cleanup_yielded", "refresh_yielded", "relaunch_choices_unpublished", "relaunch_conversation", "relaunch_settings_cleanup",
     "relaunch_settings_process_alive", "relaunch_settings_retention", "reopen_remain_on_exit", "reopen_taskkill_missing",
     "resource_catalog_unavailable", "restore_mode_unreadable", "restore_open_failed", "retomada_custos",
     "runner_prefs_failed", "runner_read_failed", "runtime_stale_life", "runtime_unbound",

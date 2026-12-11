@@ -183,8 +183,8 @@ async fn stop_parked(dir:&Path,name:&str,queue_dir:&Path) -> Result<bool,Runtime
     let Some(meta) = read(dir,name).await? else { return Ok(false) };
     let key = meta.get("key").and_then(Value::as_str).filter(|key|!key.is_empty()).map(str::to_owned);
     let mut killed = false;
-    if let Some(cano) = meta.get("cano").filter(|cano|!cano.is_null()) {
-        let cano:process::Cano = serde_json::from_value(cano.clone())
+    if let Some(cano_val) = meta.get("cano").filter(|cano|!cano.is_null()) && !super::codex_pool::is_shared_cano(cano_val) {
+        let cano:process::Cano = serde_json::from_value(cano_val.clone())
             .map_err(|_|unconfirmed("o processo gravado da sessão não pôde ser lido; nada foi apagado"))?;
         let key = key.clone().ok_or_else(||unconfirmed("sem a chave da sessão o processo dela não se comprova; nada foi apagado"))?;
         let (pid,owned) = (cano.pid,key.clone());

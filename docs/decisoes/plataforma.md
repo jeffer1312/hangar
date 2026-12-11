@@ -39,6 +39,12 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
   o campo, e o cliente mostra o texto de antes.
   [Contrato](#ferramenta-em-uso-na-linha-da-lista-duas-voltas-iguais-30112026).
+- **Resposta final com opções em letras marca a linha `awaiting_reply`; o estado segue `idle`.** O mesmo parser
+  do nativo (`hangar_api::lettered::awaits_reply`) lê o texto cru da última resposta sem pedido do dono depois; a
+  marca só fica na sessão parada, sem fila nem pergunta, fora de filha ligada e de orquestração
+  (`list::reply::only_free`). Clientes a contam como "Esperando você"; o push manda "aguardando" no lugar do
+  "terminou", sem o tempo mínimo. Nunca `awaiting_input`: seguraria fila, retorno da filha, loop e sono.
+  [Decisão](#resposta-com-letras-espera-o-dono-na-lista-10122026).
 - **Qual conversa é a da sessão é o Rust que decide** (`locate.rs`, a descoberta da lista), e a
   troca de transcript só vale lida duas vezes seguidas; provider, modo do Codex ou outra vida da
   sessão trocam na hora. Com o chat ao vivo aberto, o `/history` segue o transcript que o hub
@@ -888,6 +894,17 @@ que todo trabalho precisa e aponta para cá); a medição que sustenta cada uma 
     só `tests/fixtures/` (casos dos testes Rust) e `peers.json.example`. Instaladores, passos de
     atualização e lançadores não chamam Python; a versão antiga, na volta da atualização, sobe pelo
     Python do pacote dela.
+
+## Resposta com letras espera o dono na lista (10/12/2026)
+
+Issue #916. Medido nas conversas de 60 dias: 10.412 respostas finais, 1.599 com botões de letras. Com o teto de
+2 linhas de texto comum depois da última pergunta (sem contar recomendação, a pergunta que fecha, bloco de código e
+fontes), 1.546 marcam, e nenhuma das cerca de 140 amostras lidas era engano. Os enganos começam em 3 linhas: plano
+ou relato com itens em letras seguido de texto.
+
+Por que não `awaiting_input`: esse estado segura a entrega da fila, o retorno da filha ligada, o loop e o
+adormecer. A resposta com letras é um fim de turno comum, e quem fala com a sessão (fila, pai, condutor) tem de
+vê-la livre; por isso a marca é um campo à parte, lido só pela lista, pelos clientes e pelo push.
 
 ## Túnel do Connect em Rust no lugar do `frpc` (10/12/2026)
 

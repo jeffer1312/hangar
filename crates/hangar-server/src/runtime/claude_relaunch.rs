@@ -91,6 +91,10 @@ impl Recipe {
     }
     pub fn capture(procs:&dyn ProcessView,pane_pid:i64,agent_pid:i64,birth:f64,conversation:&str,read_only:bool)->Result<Self,RuntimeError> {
         let children=procs.children(Duration::ZERO).map_err(|_|failure("relaunch_process_read"))?;
+        Self::capture_with_children(&children,procs,pane_pid,agent_pid,birth,conversation,read_only)
+    }
+
+    pub(super) fn capture_with_children(children:&crate::list::procs::ChildrenMap,procs:&dyn ProcessView,pane_pid:i64,agent_pid:i64,birth:f64,conversation:&str,read_only:bool)->Result<Self,RuntimeError> {
         let mut paths=vec![vec![pane_pid]];
         let mut chain=None;
         while let Some(path)=paths.pop() {
@@ -107,6 +111,25 @@ impl Recipe {
         for pid in chain {
             snapshots.push(procs.recipe(pid).map_err(|_|failure("relaunch_process_read"))?);
         }
+        Self::from_chain(snapshots,birth,conversation,read_only)
+    }
+
+    /// Captura direta quando o cano já informou o pid do filho (`CanoSnapshot::pid`):
+    /// lê só o cano e o filho (`recipe_with_parent`), sem varrer a tabela inteira de processos.
+    /// Devolve `None` se o filho ainda não for o `claude` (ex.: `hangar-engine` antes do exec,
+    /// wrapper intermediário, leitor sem `ppid` ou corrida na leitura), deixando o chamador cair na varredura da árvore.
+    pub(super) fn capture_direct(procs:&dyn ProcessView,root_pid:i64,agent_pid:i64,read_only:bool)->Option<(Self,String)> {
+        if agent_pid<=0 || agent_pid==root_pid {return None;}
+        let (agent,ppid)=procs.recipe_with_parent(agent_pid).ok()?;
+        if ppid!=Some(root_pid) || agent.argv.is_empty() || agent.environ.is_empty() || !is_claude_process(&agent) {return None;}
+        let argv_sid=Self::argument_conversation(&agent).ok()?;
+        let birth=agent.birth;
+        let root=procs.recipe(root_pid).ok()?;
+        let recipe=Self::from_chain(vec![root,agent],birth,&argv_sid,read_only).ok()?;
+        Some((recipe,argv_sid))
+    }
+
+    fn from_chain(snapshots:Vec<ProcessRecipe>,birth:f64,conversation:&str,read_only:bool)->Result<Self,RuntimeError> {
         let agent=snapshots.last().cloned().ok_or_else(||failure("relaunch_process_binding"))?;
         if !crate::terminal_facts::same_birth(agent.birth,birth) || agent.argv.is_empty() || agent.environ.is_empty() {return Err(failure("relaunch_process_binding"));}
         if !is_claude_process(&agent) {return Err(failure("relaunch_not_claude"));}
@@ -706,5 +729,47 @@ mod tests {
         ] {
             assert_eq!(with_agent(exe, argv).err().unwrap().code, "relaunch_not_claude", "deve recusar {exe} {argv:?}");
         }
+    }
+
+    #[test]
+    fn capture_direct_uses_parent_pid_without_scanning_children() {
+        struct DirectOnly {
+            recipes: HashMap<i64, (ProcessRecipe, Option<i64>)>,
+        }
+        impl ProcessView for DirectOnly {
+            fn children(&self, _: Duration) -> io::Result<std::sync::Arc<ChildrenMap>> {
+                panic!("capture_direct não pode varrer a tabela inteira de processos");
+            }
+            fn cwd(&self, _: i64) -> Option<PathBuf> { None }
+            fn env_var(&self, _: i64, _: &str) -> io::Result<Option<OsString>> { Ok(None) }
+            fn start_time(&self, pid: i64) -> Option<f64> { self.recipes.get(&pid).map(|(r, _)| r.birth) }
+            fn recipe(&self, pid: i64) -> io::Result<ProcessRecipe> {
+                self.recipes.get(&pid).map(|(r, _)| r.clone()).ok_or(io::ErrorKind::NotFound.into())
+            }
+            fn recipe_with_parent(&self, pid: i64) -> io::Result<(ProcessRecipe, Option<i64>)> {
+                self.recipes.get(&pid).cloned().ok_or(io::ErrorKind::NotFound.into())
+            }
+        }
+        let mut source = DirectOnly {
+            recipes: HashMap::from([
+                (10, (process(10, &["/bin/hangar-cano", "--escuta", "x"]), Some(1))),
+                (11, (process(11, &["/bin/claude", "--session-id", "sid-direct"]), Some(10))),
+                (12, (process(12, &["/bin/hangar-engine", "--session-id", "sid-direct"]), Some(10))),
+                (13, (process(13, &["/bin/claude", "--session-id", "sid-direct"]), Some(99))),
+                (14, (process(14, &["/bin/claude", "--session-id", "sid-direct"]), None)),
+            ]),
+        };
+        let (recipe, sid) = Recipe::capture_direct(&source, 10, 11, false).expect("filho direto claude deve capturar sem children()");
+        assert_eq!(sid, "sid-direct");
+        assert_eq!(recipe.agent_identity(), (11, 1000.0));
+        assert_eq!(recipe.root_identity().unwrap(), (10, 1000.0));
+
+        // Em motor antes do exec, pid com pai diferente ou leitor sem ppid devolvem None para cair na varredura.
+        assert!(Recipe::capture_direct(&source, 10, 12, false).is_none(), "hangar-engine antes do exec cai no fallback");
+        assert!(Recipe::capture_direct(&source, 10, 13, false).is_none(), "pai diferente cai no fallback");
+        assert!(Recipe::capture_direct(&source, 10, 14, false).is_none(), "ppid ausente cai no fallback");
+        assert!(Recipe::capture_direct(&source, 10, 0, false).is_none(), "pid 0 cai no fallback");
+        source.recipes.remove(&11);
+        assert!(Recipe::capture_direct(&source, 10, 11, false).is_none(), "pid ausente cai no fallback");
     }
 }
