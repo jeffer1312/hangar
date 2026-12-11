@@ -1091,6 +1091,7 @@ function refresh(get: () => SessionsState, set: (p: Partial<SessionsState>) => v
       disconnect(s.id);
       esquecerServidor(s.id);
       failures.delete(s.id);
+      connectRetried.delete(s.id);
       retryAt.delete(s.id);
       httpFailures.delete(s.id);
       httpRetryAt.delete(s.id);
