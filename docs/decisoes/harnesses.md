@@ -538,8 +538,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   supervisão (`PER_BOOT_VARS` em `runtime/codex_launch.rs`: `HANGAR_LAUNCHER_PID`, `INVOCATION_ID`…), senão
   a subida seguinte não adota o app-server sobrevivente e sobe outro. Quando a chave muda mesmo assim, o
   `acquire_codex_pool` chama `release_stale` (`thread/unsubscribe` no pool antigo) antes de abrir no novo:
-  o app-server antigo vivo recusa o `thread/resume` com "thread … already has an active writer". Slot sem
-  sessão expira no prazo ocioso desde que nasce. Ver
+  o app-server antigo vivo recusa o `thread/resume` com "thread … already has an active writer". O slot
+  adotado só para soltar threads expira no prazo ocioso quando fica sem sessão e sem thread por religar; o
+  pool antigo que recusa soltar é encerrado, salvo se uma sessão deste servidor ainda o usa. Ver
   [pool depois do reinício](#pool-do-codex-sem-terminal-depois-do-reinício-11122026).
 - **Codex com terminal: o Rust adota o app-server que o lançador criou, sem criar outro.** Abrir
   continua no Python (lançador `hangar-codex-tui`, app-server e TUI no pane); com o Rust de pé, um
@@ -1470,10 +1471,12 @@ traz `HANGAR_LAUNCHER_PID` (posto pelo lançador a cada subida) e, no systemd, `
 chave muda, o `acquire` não acha registro adotável, sobe outro app-server e o antigo continua vivo: a
 varredura de órfãos protege a chave gravada no sidecar e o `prune_orphaned_records` só apaga o arquivo.
 
-Provas unitárias: `pool_key_survives_a_server_restart` (mesma chave com lançador e invocação diferentes) e
+Provas unitárias: `pool_key_survives_a_server_restart` (mesma chave com lançador e invocação diferentes);
 `release_stale_unsubscribes_the_old_pool_and_reaps_it` (chave igual não toca no pool; chave diferente manda
-`thread/unsubscribe` ao antigo, que expira e é encerrado). A atualização real numa máquina Windows não foi
-refeita.
+`thread/unsubscribe` ao antigo, que expira e é encerrado);
+`release_stale_keeps_the_old_pool_while_another_session_still_reconnects` (o antigo só expira depois que a
+última sessão gravada nele solta a thread) e `release_stale_kills_an_old_pool_that_refuses_to_let_go` (a
+recusa não trava a abertura). A atualização real numa máquina Windows não foi refeita.
 
 ## Tela de outra conta na retomada do Claude (08/12/2026)
 
