@@ -54,7 +54,7 @@ const styles = StyleSheet.create(theme => ({
   },
   context: { ...theme.type.label, color: theme.tokens.text.primary },
   sheet: {
-    position: 'absolute', left: 0, right: 0, bottom: 0, height: 150, gap: theme.base.space[2], padding: theme.base.space[3],
+    position: 'absolute', left: 0, right: 0, bottom: 0, minHeight: 150, gap: theme.base.space[2], padding: theme.base.space[3],
     borderTopLeftRadius: theme.base.radius.lg, borderTopRightRadius: theme.base.radius.lg,
     borderWidth: 1, borderColor: theme.tokens.border.default, backgroundColor: theme.tokens.bg.elevated,
   },

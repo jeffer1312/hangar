@@ -102,8 +102,9 @@ impl Ask {
     pub fn antigravity(&self) -> bool { self.payload.provider.as_deref() == Some("antigravity") }
     pub fn allows_text(&self, item: &AskItem) -> bool {
         if self.codex() { item.is_other || item.options.is_empty() }
-        // No agy, Enter na linha "Other" de uma múltipla escolha envia o menu inteiro: não há campo para digitar.
-        else if self.antigravity() { (item.is_other && !item.multi_select) || item.options.is_empty() }
+        // Na TUI do agy, Enter na linha "Other" de uma múltipla escolha envia o menu inteiro: não há campo para
+        // digitar. O formulário do ACP (sem terminal) aceita o texto também ali.
+        else if self.antigravity() { (item.is_other && (!item.multi_select || self.payload.form)) || item.options.is_empty() }
         else { true }
     }
     pub fn allows_chat(&self) -> bool { !self.codex() && !self.antigravity() }
@@ -144,7 +145,7 @@ pub fn ask_from_events(events: &[ChatEvent], provider: &str) -> Option<Ask> {
     let questions: Vec<AskItem> = questions.into_iter().filter(|q| !q.question.is_empty() && !q.options.is_empty()).collect();
     if questions.is_empty() { return None; }
     let id = event.tool_use_id.clone()?;
-    Some(Ask { fingerprint: format!("tool:{id}:{}", serde_json::to_string(input).unwrap_or_default()), payload: AskPayload { provider: None, request_id: None, interaction_id: None, is_async: false, questions, more_after: 0 }, tool_use_id: Some(id) })
+    Some(Ask { fingerprint: format!("tool:{id}:{}", serde_json::to_string(input).unwrap_or_default()), payload: AskPayload { provider: None, request_id: None, interaction_id: None, is_async: false, questions, more_after: 0, form: false }, tool_use_id: Some(id) })
 }
 
 pub fn toggle(item: &AskItem, pick: &Pick, index: usize) -> Pick {
@@ -566,7 +567,7 @@ mod tests {
             options: labels.iter().map(|l| AskOption { label: (*l).into(), ..Default::default() }).collect() }
     }
     fn ask(provider: Option<&str>, request_id: Option<Value>, questions: Vec<AskItem>) -> Ask {
-        let payload = AskPayload { provider: provider.map(str::to_owned), request_id, interaction_id: None, is_async: false, questions, more_after: 0 };
+        let payload = AskPayload { provider: provider.map(str::to_owned), request_id, interaction_id: None, is_async: false, questions, more_after: 0, form: false };
         Ask { fingerprint: "f".into(), payload, tool_use_id: None }
     }
 
@@ -637,8 +638,10 @@ mod tests {
         assert!(!agy_no_other.allows_chat());
         let agy_with_other = ask(Some("antigravity"), None, vec![item(false, true, &["A", "B"])]);
         assert!(agy_with_other.allows_text(&agy_with_other.payload.questions[0]));
-        let agy_multi_other = ask(Some("antigravity"), None, vec![item(true, true, &["A", "B"])]);
+        let mut agy_multi_other = ask(Some("antigravity"), None, vec![item(true, true, &["A", "B"])]);
         assert!(!agy_multi_other.allows_text(&agy_multi_other.payload.questions[0]));
+        agy_multi_other.payload.form = true;
+        assert!(agy_multi_other.allows_text(&agy_multi_other.payload.questions[0]), "o formulário aceita texto na múltipla escolha");
 
         let events = vec![tool("tool_use", "agy:3:0", "ExitPlanMode", json!({"plan": "1. Fazer A\n2. Fazer B"}))];
         let state = crate::api::dto::SessionState {

@@ -326,7 +326,9 @@ impl Engine {
         if let Some(questions) = asked.and_then(|(_,request)|form::questions(request)) {
             // Várias perguntas vão só no formulário, como no Codex: a lista simples de opções serve a uma escolha.
             state.question = questions.first().map(|q|q.question.clone());
-            state.codex_question = json!({"provider":"antigravity","questions":form::card(&questions)}).as_object().cloned();
+            // `form`: a resposta volta pelo formulário, que aceita texto livre também na múltipla escolha (na TUI, Enter
+            // em "Other" de uma múltipla escolha envia o menu inteiro).
+            state.codex_question = json!({"provider":"antigravity","form":true,"questions":form::card(&questions)}).as_object().cloned();
         } else if let Some((_,request)) = asked {
             let params = &request["params"];
             let title = params["toolCall"]["title"].as_str().map(str::trim).filter(|t|!t.is_empty());
@@ -2012,6 +2014,7 @@ mod tests {
         assert_eq!(card["state"],"awaiting_input");
         let form = &card["codex_question"];
         assert_eq!(form["provider"],"antigravity");
+        assert_eq!(form["form"],true,"o cliente libera o texto livre na múltipla escolha");
         assert_eq!(form["interaction_id"],card["interaction_id"]);
         assert!(card["interaction_id"].as_str().is_some_and(|id|!id.is_empty()));
         let questions:Vec<(String,String,bool,bool,Vec<String>)> = form["questions"].as_array().unwrap().iter().map(|q|(

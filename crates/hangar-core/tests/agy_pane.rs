@@ -212,7 +212,7 @@ fn the_login_screen_is_recognized_and_the_first_use_screens_are_not() {
     }
 }
 
-// Capturas reais do agy 1.5.28 (11/12/2026), pane de 60 colunas: a opção longa quebra sem recuo.
+// Capturas reais do agy: a opção longa quebra sem recuo.
 #[test]
 fn agy_question_joins_options_that_wrap_without_indentation() {
     assert_eq!(agy_question(&fixture("question-wrapped.txt")), Some(AgyQuestion {

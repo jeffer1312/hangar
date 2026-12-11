@@ -590,6 +590,8 @@ export interface AskQuestionPayload {
   more_after?: number;
   provider?: Provider;
   request_id?: string | number;
+  /** Antigravity sem terminal: a resposta volta pelo formulário do ACP, que aceita texto livre na múltipla escolha. */
+  form?: boolean;
 }
 export type AnswerItem = { question_id?: string } & (
   | { kind: 'option'; indices: number[]; multi: boolean; labels: string[] }

@@ -12,27 +12,30 @@ import { superficie } from '../../theme/superficie';
 import { useAskColor } from '../../ui/AskFill';
 
 interface Props {
+  /** A conversa da pergunta (servidor e sessão), que separa os rascunhos. */
+  scope: string;
   payload: AskQuestionPayload;
-  onSubmit: (answers: AnswerItem[], payload: AskQuestionPayload) => Promise<void>;
+  /** `true` quando a resposta foi entregue; só então o rascunho sai (falha ou recusa o guardam para reabrir). */
+  onSubmit: (answers: AnswerItem[], payload: AskQuestionPayload) => Promise<boolean | void>;
   onClose?: (payload: AskQuestionPayload) => void;
 }
 
 export function AskStepper(props: Props) {
-  return <AskStepperContent key={askDraftKey(props.payload)} {...props} />;
+  return <AskStepperContent key={askDraftKey(props.scope, props.payload)} {...props} />;
 }
 
-function AskStepperContent({ payload, onSubmit, onClose }: Props) {
+function AskStepperContent({ scope, payload, onSubmit, onClose }: Props) {
   const { theme } = useUnistyles();
   const displayed = { ...payload };
   const questions = payload.questions ?? [];
 
   // Fechar a folha para ler a conversa e reabrir pela pílula volta na mesma pergunta, com as escolhas feitas.
-  const [draft] = useState(() => readAskDraft(payload));
+  const [draft] = useState(() => readAskDraft(scope, payload));
   const [step, setStep] = useState(draft?.step ?? 0);
   const [picks, setPicks] = useState<PickState[]>(
     () => draft?.picks ?? questions.map(() => ({ kind: 'option', indices: [] }) as PickState),
   );
-  useEffect(() => saveAskDraft(payload, { step, picks }), [payload, step, picks]);
+  useEffect(() => saveAskDraft(scope, payload, { step, picks }), [scope, payload, step, picks]);
   const [textOpen, setTextOpen] = useState(false);
   const [textValue, setTextValue] = useState('');
   const [sending, setSending] = useState(false);
@@ -86,8 +89,7 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
     setSending(true);
     setError('');
     try {
-      await onSubmit(buildAnswers(questions, picks), displayed);
-      clearAskDraft(payload);
+      if ((await onSubmit(buildAnswers(questions, picks), displayed)) === true) clearAskDraft(scope, payload);
       haptic.success();
     } catch (e) {
       haptic.error();
@@ -170,13 +172,14 @@ function AskStepperContent({ payload, onSubmit, onClose }: Props) {
 
   const q = questions[step];
   // Mesma regra de `desktop-native/src/interaction.rs`: no Antigravity o campo livre só existe quando
-  // a pergunta traz "Other" em escolha única (ou não traz opções), e "Conversar sobre isso" não existe.
+  // a pergunta traz "Other" em escolha única (ou não traz opções; no formulário, também na múltipla), e
+  // "Conversar sobre isso" não existe.
   const isCodex = payload.provider === 'codex';
   const isAntigravity = payload.provider === 'antigravity';
   const allowsText = isCodex
     ? Boolean(q.isOther) || q.options.length === 0
     : isAntigravity
-      ? (Boolean(q.isOther) && !q.multiSelect) || q.options.length === 0
+      ? (Boolean(q.isOther) && (!q.multiSelect || Boolean(payload.form))) || q.options.length === 0
       : true;
   const allowsChat = !isCodex && !isAntigravity;
   const directTextOnly = (isCodex || isAntigravity) && q.options.length === 0;

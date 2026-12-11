@@ -7,6 +7,7 @@ import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { chatStore } from '../../../../src/stores/chat';
 import { useServers } from '../../../../src/stores/servers';
 import { AskStepper } from '../../../../src/features/ask/AskStepper';
+import { askDraftScope } from '../../../../src/features/ask/askDraft';
 import { answerQuestions, skipQuestion } from '@hangar/core';
 import type { AnswerItem, AskQuestionPayload } from '@hangar/core';
 import * as m from '@hangar/core/src/paraglide/messages';
@@ -151,12 +152,14 @@ export default function AskSheet() {
         ? { text: m.mobile_queue_jev_fallback({ reason: delivery.help.replace(/[\s.…]+$/, '') }), warning: true } : null;
       const result = steer ? await answerWithDelivery(target, sessionName, answers, displayed)
         : { ...await answerQuestions(sessionName, answers, requestId, displayed.interaction_id, target), feedback: fallbackNotice };
-      if (!sameRequest()) return;
+      // Entregue enquanto a folha já mostrava outro pedido: o rascunho desta resposta acabou do mesmo jeito.
+      if (!sameRequest()) return result.ok;
       if (!result.ok) { setRouteError(m.native_action_uncertain()); return; }
       if (result.feedback) chat.showDeliveryFeedback(result.feedback);
       if (result.fallback) navegando.current = true;
       chat.markAskDismissed();
       if (result.fallback) router.dismissTo(`/s/${serverId}/${sessionName}?askFallback=${Date.now()}` as never);
+      return true;
     } catch (e) {
       if (!sameRequest()) return;
       const msg = actionError(e);
@@ -178,7 +181,7 @@ export default function AskSheet() {
         <Text ref={headingRef} accessible accessibilityRole="header" style={styles.heading}>
           {m.board_precisa_de_voce()}
         </Text>
-        <AskStepper key={request.generation} payload={payload} onSubmit={handleSubmit} onClose={handleCancel} />
+        <AskStepper key={request.generation} scope={askDraftScope(serverId, sessionName)} payload={payload} onSubmit={handleSubmit} onClose={handleCancel} />
         {routeError ? (
           <Text style={styles.error} accessibilityRole="alert">
             {routeError}

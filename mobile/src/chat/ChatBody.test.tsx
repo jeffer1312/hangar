@@ -301,7 +301,7 @@ it.each([['antigravity', true], ['codex', false]])('%s: pergunta pendente com a 
     act(() => chat.use.setState({ askPayload: payload as never, askOpen: true, stateEvent: waiting }));
     await act(async () => root.render(createElement(ChatBody, props)));
     expect(pill()).toBeNull();
-    saveAskDraft(payload as never, { step: 1, picks: [{ kind: 'option', indices: [0] }, { kind: 'option', indices: [] }] });
+    saveAskDraft('srv/chat', payload as never, { step: 1, picks: [{ kind: 'option', indices: [0] }, { kind: 'option', indices: [] }] });
     act(() => chat.use.setState({ askOpen: false }));
     expect(pill()).not.toBeNull();
     expect(pill()!.closest('section')).not.toBeNull();
@@ -322,16 +322,18 @@ it.each([['antigravity', true], ['codex', false]])('%s: pergunta pendente com a 
   }
 });
 
-it.each([['codex', true], ['antigravity', false]])('%s: com a pergunta na pílula, os botões de opção do estado aparecem = %s', async (provider, shown) => {
+// Outra identidade no estado: a pergunta guardada ficou para trás (respondida noutro aparelho) e o pedido é outro.
+it.each([['codex', null, true, true], ['antigravity', null, false, true], ['antigravity', 'outro', true, false]])(
+  '%s, estado com identidade %s: botões de opção à vista = %s, pílula = %s', async (provider, stateId, shown, pillShown) => {
   const chat = chatStore('srv', 'chat');
   const payload = { provider, interaction_id: 'p2',
     questions: [{ id: 'q1', header: '', question: 'Cor?', multiSelect: false, options: [{ label: 'Azul', description: '' }] }] };
   const props: ChatBodyProps = { serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: false };
   try {
     act(() => chat.use.setState({ askPayload: payload as never, askOpen: false,
-      stateEvent: { session: 'chat', state: 'awaiting_input', question: 'Rodar `ls`?', options: ['Permitir', 'Negar'] } as never }));
+      stateEvent: { session: 'chat', state: 'awaiting_input', question: 'Rodar `ls`?', options: ['Permitir', 'Negar'], interaction_id: stateId } as never }));
     await act(async () => root.render(createElement(ChatBody, props)));
-    expect(host.querySelector(`[aria-label="${m.ask_pilula_reabrir()}"]`)).not.toBeNull();
+    expect(host.querySelector(`[aria-label="${m.ask_pilula_reabrir()}"]`) !== null).toBe(pillShown);
     expect(host.querySelector('[data-options="Permitir|Negar"]') !== null).toBe(shown);
   } finally {
     act(() => chat.use.setState({ askPayload: null, askOpen: false, stateEvent: { session: 'chat', state: 'idle' } as never }));

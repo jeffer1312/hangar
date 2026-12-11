@@ -32,7 +32,7 @@ import { PairAccessRequestBanner, PairGuestCard } from '../features/pair/PairAcc
 import { SessionIntegrationRequests } from '../features/integrations/IntegrationRequests';
 import { SessionOutboxRequests } from '../features/whatsapp/OutboxRequests';
 import { AskReopenPill } from '../features/ask/AskReopenPill';
-import { readAskDraft } from '../features/ask/askDraft';
+import { askDraftScope, readAskDraft } from '../features/ask/askDraft';
 import { OptionButtons } from './OptionButtons';
 import { PendingPlan } from './PendingPlan';
 import { SessionProblem, showsSessionProblem } from './SessionProblem';
@@ -99,11 +99,15 @@ export interface ChatBodyProps {
 
 /**
  * A pergunta guardada ainda espera resposta. Respondida noutro aparelho com este fora do ar, ela fica no store sem
- * aviso de remoção; o estado da sessão, que volta na reconexão, é quem diz que ela passou. A pergunta assíncrona do
- * Codex espera com o turno rodando, e o servidor a tira com um aviso próprio.
+ * aviso de remoção; o estado da sessão, que volta na reconexão, é quem diz que ela passou: esperando outra coisa
+ * (outra identidade), ela ficou para trás. A pergunta assíncrona do Codex espera com o turno rodando, e o servidor
+ * a tira com um aviso próprio.
  */
 function askPending(payload: AskQuestionPayload | null, state: StateEvent | null): boolean {
-  return !!payload && (payload.provider === 'codex' || state?.state === 'awaiting_input');
+  if (!payload) return false;
+  if (payload.provider === 'codex') return true;
+  const asked = payload.interaction_id, waiting = state?.interaction_id;
+  return state?.state === 'awaiting_input' && (asked == null || waiting == null || asked === waiting);
 }
 
 /**
@@ -752,7 +756,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
               pending={pending}
               optionsSlot={optionsSlot}
               floating={!servidorSumiu && !askOpen && askPayload && askPending(askPayload, stateEvent)
-                ? <AskReopenPill total={askPayload.questions?.length ?? 0} step={readAskDraft(askPayload)?.step ?? 0}
+                ? <AskReopenPill total={askPayload.questions?.length ?? 0} step={readAskDraft(askDraftScope(serverId, name), askPayload)?.step ?? 0}
                     onPress={chat.reopenAsk} /> : undefined}
               sessionName={name}
               serverId={serverId}
