@@ -41,7 +41,7 @@ fn refusal(status: u16, body: Option<Value>) -> DeviceError {
 
 impl Api {
     async fn device_call(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>, seconds: u64) -> Result<Value, DeviceError> {
-        let url = self.server_target(&["device-install", path], query).await;
+        let url = self.server_target(&method, &["device-install", path], query).await;
         let sent = method.clone();
         let mut req = self.client.request(method, url.clone()).timeout(Duration::from_secs(seconds));
         if let Some(body) = body { req = req.json(&body); }

@@ -76,6 +76,13 @@ pub async fn reach_owner(api: &Api) {
     if with(|t| t.get(&identity).is_some_and(owner_unasked)) { learn(api).await; }
 }
 
+/// `reach_owner` sem esperar: o pedido segue pelo Connect e os seguintes já podem sair pela porta do dono.
+pub(super) fn reach_owner_later(api: &Api) {
+    if !with(|t| t.get(&api.identity()).is_some_and(owner_unasked)) { return; }
+    let api = api.clone();
+    tokio::spawn(async move { reach_owner(&api).await });
+}
+
 /// A rota em uso ou, com ela no Connect, o endereço salvo que respondeu desde a última decisão.
 fn owner_base(identity: &str) -> Option<Url> {
     with(|t| {
@@ -615,7 +622,7 @@ async fn learn(api: &Api) -> Option<Lan> { learn_at(api, api.base.clone()).await
 async fn learn_at(api: &Api, url: Url) -> Option<Lan> {
     let saved = url == api.base;
     if saved { with(|t| t.entry(api.identity()).or_default().saved_tried = true); }
-    let answer = ask(api, url, SAVED_TIMEOUT).await?;
+    let answer = ask(api, url, if saved { SAVED_TIMEOUT } else { CONNECT_GRACE }).await?;
     let id = answer.get("identificador").and_then(Value::as_str).filter(|id| !id.is_empty())?.to_owned();
     // Backend antigo não manda `lan_url`: fica como sem acesso local.
     let url = answer.get("lan_url").and_then(Value::as_str).unwrap_or_default().trim_end_matches('/').to_owned();
@@ -1090,10 +1097,10 @@ mod tests {
         seed(&saved, false, None, Some(&connect), false);
         let api = Api::new(&saved, "owner").unwrap();
         set_route(&api.identity(), route_of(&connect.url));
-        assert_eq!(api.server_target(&["config"], &[]).await.origin(), route_of(&connect.url).origin());
+        assert_eq!(api.server_target(&reqwest::Method::GET, &["config"], &[]).await.origin(), route_of(&connect.url).origin());
         assert_eq!(count.load(Ordering::SeqCst), 0, "a rota decidida não pergunta ao salvo");
         for _ in 0..2 {
-            assert_eq!(api.server_target(&["peers", "casa", "token"], &[]).await.origin(), api.base.origin());
+            assert_eq!(api.server_target(&reqwest::Method::GET, &["peers", "casa", "token"], &[]).await.origin(), api.base.origin());
         }
         saved_server.abort();
         assert_eq!(count.load(Ordering::SeqCst), 1, "uma pergunta por decisão");
@@ -1107,8 +1114,67 @@ mod tests {
         seed(&saved, false, None, Some(&connect), false);
         let api = Api::new(&saved, "owner").unwrap();
         set_route(&api.identity(), route_of(&connect.url));
-        assert_eq!(api.server_target(&["connect", "link"], &[]).await.origin(), route_of(&connect.url).origin());
+        assert_eq!(api.server_target(&reqwest::Method::POST, &["connect", "link"], &[]).await.origin(), route_of(&connect.url).origin());
         assert!(with(|t| t[&api.identity()].saved_tried), "o salvo foi tentado");
+    }
+
+    #[tokio::test]
+    async fn what_connect_serves_leaves_at_once_and_asks_the_silent_saved_address_behind() {
+        // Salvo que recebe a pergunta e não responde.
+        let (asked, hold) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+        let signal = asked.clone();
+        let (saved, saved_server) = serve(move |_| {
+            signal.notify_one();
+            (200, json!({}), Some(hold.clone()))
+        }).await;
+        let connect = connect_route("https://casa-serves.jeff.hangar.dev.br");
+        seed(&saved, false, None, Some(&connect), false);
+        let api = Api::new(&saved, "owner").unwrap();
+        set_route(&api.identity(), route_of(&connect.url));
+        let target = tokio::select! {
+            biased;
+            url = api.server_target(&reqwest::Method::GET, &["peers"], &[]) => url,
+            () = asked.notified() => panic!("a rota que o Connect atende esperou o salvo"),
+        };
+        assert_eq!(target.origin(), route_of(&connect.url).origin());
+        tokio::time::timeout(Duration::from_secs(10), asked.notified()).await.expect("o salvo é perguntado por trás");
+        saved_server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_page_ticket_never_goes_through_the_connect_when_the_saved_address_is_silent() {
+        let posts = Arc::new(AtomicUsize::new(0));
+        let counted = posts.clone();
+        let (connect, connect_server) = serve(move |req| match (req.method.as_str(), req.path()) {
+            ("POST", "/api/sessions/s/file/page") => {
+                counted.fetch_add(1, Ordering::SeqCst);
+                (200, json!({"open_url": "http://casa:8765/api/sessions/s/pages/p?ticket=t"}), None)
+            }
+            _ => (404, json!({}), None),
+        }).await;
+        // Fora de `is_loopback`, para a rota contar como Connect.
+        let connect = connect.replace("127.0.0.1", "0.0.0.0");
+        let saved = elsewhere().await;
+        seed(&saved, false, None, Some(&connect_route(&connect)), false);
+        let api = Api::new(&saved, "owner").unwrap();
+        set_route(&api.identity(), route_of(&connect));
+        assert!(may_reach_owner_port(&api.identity()), "salvo ainda não perguntado: o botão promete");
+        let failure = api.request_page("s", "/home/x/pagina.html").await.expect_err("sem a porta do dono não há página");
+        connect_server.abort();
+        assert_eq!(failure.detail, "connection_failed");
+        assert_eq!(posts.load(Ordering::SeqCst), 0, "o bilhete não passa pelo Connect");
+        assert!(!may_reach_owner_port(&api.identity()), "salvo mudo: o botão some");
+    }
+
+    /// Relógio pausado: a leitura pelo Connect desiste no prazo dele, não no do salvo.
+    #[tokio::test(start_paused = true)]
+    async fn learning_through_the_connect_gives_up_after_its_grace() {
+        let (connect, connect_server) = silent_connect().await;
+        let api = Api::new(&elsewhere().await, "owner").unwrap();
+        let started = tokio::time::Instant::now();
+        assert_eq!(learn_at(&api, route_of(&connect)).await, None);
+        connect_server.abort();
+        assert_eq!(started.elapsed(), CONNECT_GRACE);
     }
 
     #[tokio::test]

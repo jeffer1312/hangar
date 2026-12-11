@@ -5678,9 +5678,7 @@ impl Hangar {
         let (connection, tx, path) = (self.connection, self.tx.clone(), path.clone());
         self.file_cards.insert((key.clone(), source.clone()), FileCard::Busy);
         self.runtime.spawn(async move {
-            // Rota no Connect: o bilhete só abre pela porta do dono, e o salvo ainda não perguntado é perguntado agora.
-            api::route::reach_owner(&api).await;
-            let result = match api.server_send(reqwest::Method::POST, &["sessions", &key.name, "file", "page"], Some(json!({"path": path})), 30).await {
+            let result = match api.request_page(&key.name, &path).await {
                 Ok(body) => match body["open_url"].as_str() {
                     None => {
                         crate::log_line("página: resposta de file/page sem open_url");
