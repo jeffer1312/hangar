@@ -547,9 +547,10 @@ fn is_expired_delivered(record: &SendRecord, now: f64) -> bool {
         && record.completed_at.is_some_and(|at| now - at >= DELIVERED_TTL.as_secs_f64())
 }
 
-/// O Antigravity grava o horário em segundos inteiros: o eco pode ficar até 1 s antes do Enter.
+/// Sem fronteira, só a linha a partir do Enter é deste envio. O carimbo truncado do Antigravity pode cair antes e
+/// deixar de confirmar, mas tolerá-lo aceitaria o eco de um envio igual feito no mesmo segundo.
 fn at_or_after_enter(ts: f64, started: f64) -> bool {
-    ts >= started || (ts.fract() == 0.0 && ts + 1.0 >= started)
+    ts >= started
 }
 
 /// A linha é desta conversa e deste envio: nem a fila (`queued-…`), nem uma igual de antes do Enter.
@@ -1208,6 +1209,10 @@ mod tests {
         tracker.mark_typed(&k, "sim".into());
         let earlier = ChatEvent { id: "u-a".into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(now() - 5.0), ..Default::default() };
         assert_eq!(tracker.confirm_history(&k, &[earlier]), None);
+        let started = tracker.records.get(&k).unwrap().started;
+        // Eco anterior menos de 1 s antes do Enter, como o carimbo truncado do Antigravity.
+        let same_second = ChatEvent { id: "u-a2".into(), kind: "user_msg".into(), text: Some("sim".into()), ts: Some(started - 0.5), ..Default::default() };
+        assert_eq!(tracker.confirm_history(&k, &[same_second]), None);
         tracker.complete(&k, "sim", SendOutcome::Uncertain);
         assert_eq!(tracker.outcome(&k), Some(&SendOutcome::Uncertain), "o eco do envio anterior não confirma este");
     }
