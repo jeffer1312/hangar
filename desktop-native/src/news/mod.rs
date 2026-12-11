@@ -45,6 +45,7 @@ mod claude_providers;
 mod new_chat_mode;
 mod new_conversation;
 mod no_project;
+mod new_folder_root;
 mod password_vault;
 mod placement_suggest;
 mod plugins;
@@ -139,6 +140,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "revelacao-imagem" => Some(image_reveal::render),
         "adormecer-ocultas" => Some(sleep_hidden::render),
         "sem-projeto" => Some(no_project::render),
+        "nova-pasta-raiz" => Some(new_folder_root::render),
         "modo-da-conversa" => Some(new_chat_mode::render),
         "pilula-do-ditado" => Some(dictation_pill::render),
         "pausar-fala" => Some(speech_pause::render),

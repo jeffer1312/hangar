@@ -154,6 +154,7 @@ pub fn applied(theme: &ThemeFile, current: Appearance) -> Appearance {
     a.composer_pills = defaults.composer_pills;
     a.composer_button = defaults.composer_button;
     a.column = defaults.column;
+    a.text_contrast = defaults.text_contrast;
     if theme.settings.is_empty() { return a; }
     let Ok(mut value) = serde_json::to_value(a) else { return a };
     for (key, setting) in &theme.settings { value[key] = setting.clone(); }
@@ -511,6 +512,14 @@ mod tests {
         }
         assert_eq!(classic.palette, Palette::Classic);
         assert_eq!(neutral.palette, Palette::Neutral);
+    }
+
+    #[test]
+    fn leaving_the_dark_theme_brings_the_text_contrast_back_to_the_default() {
+        let dark = applied(builtin::get("dark").unwrap(), Appearance::default());
+        assert_eq!(dark.text_contrast, 100);
+        let classic = applied(builtin::get(builtin::CLASSIC).unwrap(), dark);
+        assert_eq!(classic.text_contrast, Appearance::default().text_contrast, "contraste do Dark não vaza para o Clássico");
     }
 
     #[test]

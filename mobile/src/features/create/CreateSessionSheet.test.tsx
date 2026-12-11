@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const calls = vi.hoisted(() => ({
-  roots: vi.fn(), scan: vi.fn(), sessions: vi.fn(), configs: vi.fn(), engines: vi.fn(), save: vi.fn(),
+  roots: vi.fn(), scan: vi.fn(), sessions: vi.fn(), configs: vi.fn(), engines: vi.fn(), save: vi.fn(), addRoot: vi.fn(),
   appState: 'active', appListeners: new Set<(state: string) => void>(), focused: true,
   startDictation: vi.fn(), stopDictation: vi.fn(), transcribe: vi.fn(),
   activeId: 'server-b', startPending: null as Promise<void> | null,
@@ -168,6 +168,7 @@ vi.mock('@hangar/core', async (original) => ({
   transcribeDictationForServer: calls.transcribe,
   listClaudeConfigsForServer: calls.configs,
   getRootsForServer: calls.roots, scanDirForServer: calls.scan, fetchSessionsForServer: calls.sessions,
+  addRootForServer: calls.addRoot,
   probeServerResponse: vi.fn().mockImplementation(async (_server: unknown, path: string) => path === '/api/cotas/sugestao'
     ? new Response(JSON.stringify(calls.suggestion ?? { detail: 'sem-conta-legivel' }), { status: calls.suggestion ? 200 : 404 })
     : new Response(JSON.stringify(calls.cotas))),
@@ -385,6 +386,7 @@ describe('CreateSessionSheet Codex', () => {
     calls.stopDictation.mockReset();
     calls.transcribe.mockReset().mockResolvedValue({ text: 'spoken-fixture' });
     calls.roots.mockReset().mockResolvedValue([{ name: 'Repo', path: '/repo' }]);
+    calls.addRoot.mockReset();
     calls.scan.mockReset().mockResolvedValue({ entries: [] });
     calls.sessions.mockReset().mockResolvedValue([]);
     calls.configs.mockReset().mockResolvedValue([]);
@@ -984,6 +986,27 @@ describe('CreateSessionSheet Codex', () => {
       expect(button(container, 'destino')).toBeDefined();
       await act(async () => button(container, 'destino')!.click());
       expect(onPick).toHaveBeenLastCalledWith('/other/destino', '/other');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('o + abre a pasta gravada mesmo quando a releitura das raízes falha', async () => {
+    const m = await import('@hangar/core/src/paraglide/messages');
+    let saved = false;
+    calls.roots.mockImplementation(async () => { if (saved) throw new Error('offline'); return [{ name: 'Repo', path: '/repo' }]; });
+    calls.addRoot.mockImplementation(async () => { saved = true; return { name: 'novo', path: '/novo' }; });
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onPick = vi.fn();
+    const { CwdPicker } = await import('./CwdPicker');
+    await act(async () => root.render(createElement(CwdPicker, { server, onPick, autoSelect: false })));
+    try {
+      await act(async () => button(container, m.native_create_add_root())!.click());
+      const field = container.querySelector<HTMLInputElement>(`[aria-label="${m.mobile_create_add_root_path()}"]`)!;
+      await act(async () => { field.value = '~/novo'; field.dispatchEvent(new Event('input', { bubbles: true })); });
+      await act(async () => button(container, m.native_create_add_root_add())!.click());
+      expect(calls.addRoot).toHaveBeenCalledWith(server, '~/novo');
+      expect(onPick).toHaveBeenLastCalledWith('/novo', '/novo');
+      expect(container.querySelector(`[aria-label="${m.mobile_create_add_root_path()}"]`)).toBeNull();
     } finally { act(() => root.unmount()); }
   });
 

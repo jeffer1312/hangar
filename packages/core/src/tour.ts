@@ -160,6 +160,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'integrations-found', anchor: 'settings-integrations-found', need: 'none', screen: 'settings' },
   // O botão da foto mora dentro da Empresa: quem já tem a empresa não volta à dica dela.
   { id: 'company-photo', anchor: 'settings-company-photo', need: 'none', screen: 'settings' },
+  // Nova pasta mora no menu da pasta do título, que abre numa camada acima do balão: a dica aponta a pasta.
+  { id: 'new-folder', anchor: 'create-folder', need: 'none', screen: 'home' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

@@ -123,6 +123,17 @@ fn check_palette(mode: &str, p: &Palette, r: &mut Report) {
         need("text", text, ("composer_background", comp), MIN_TEXT, None);
         need("text_muted", muted, ("composer_background", comp), MIN_TEXT, None);
     }
+    // O kit só usa o token no modo escuro. O campo aparece sobre o fundo, a barra lateral (filtro), os cartões e os
+    // diálogos; o alfa dele é medido sobre cada um. O texto apagado é o placeholder.
+    if mode == "dark" && let Some(input) = &p.input_background {
+        let faint = on_bg(&p.text_faint);
+        for (_, back) in surfaces {
+            let fill = color::over(resolve(input), back);
+            need("text", text, ("input_background", fill), MIN_TEXT, None);
+            need("text_muted", muted, ("input_background", fill), MIN_TEXT, None);
+            need("text_faint", faint, ("input_background", fill), MIN_FAINT, Some(MIN_TEXT));
+        }
+    }
     if let Some(code) = &p.code_text {
         // Sem fundo próprio, o código na linha fica sobre o destaque suave (`theme::inline_code`).
         let back = p.code_background.as_ref().map_or(soft, on_bg);

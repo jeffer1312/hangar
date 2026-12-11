@@ -99,7 +99,7 @@ struct Look {
     border: Option<u32>, border_strong: Option<u32>,
     accent_soft: Option<u32>, accent_text: Option<u32>, link: Option<u32>, glow: Option<u32>, tab_text: Option<u32>,
     tab_active_background: Option<u32>, tab_active_border: Option<u32>, tab_background: Option<u32>, tab_border: Option<u32>,
-    composer_background: Option<u32>, composer_border: Option<u32>,
+    composer_background: Option<u32>, composer_border: Option<u32>, input_background: Option<u32>,
     code_background: Option<u32>, code_text: Option<u32>,
     /// Sucesso, aviso, perigo e informação.
     semantic: [Option<Semantic>; 4],
@@ -161,7 +161,7 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     let mut look = Look { colors, legacy, neutral: theme.id == hangar_themes::builtin::NEUTRAL,
         border: None, border_strong: None, accent_soft: None, accent_text: None, link: None, glow: None, tab_text: None,
         tab_active_background: None, tab_active_border: None, tab_background: None, tab_border: None,
-        composer_background: None, composer_border: None,
+        composer_background: None, composer_border: None, input_background: None,
         code_background: None, code_text: None,
         semantic: [None; 4], syntax: Vec::new(),
         panel_radius: theme.radii.panel.unwrap_or(24.), control_radius: theme.radii.control, pill: theme.radii.pill,
@@ -183,6 +183,7 @@ fn build_look(theme: &ThemeFile, dark: bool, swatch: Option<u32>, system: Option
     look.tab_border = palette.tab_border.as_ref().filter(follows).map(raw);
     look.composer_background = palette.composer_background.as_ref().filter(follows).map(raw);
     look.composer_border = palette.composer_border.as_ref().filter(follows).map(raw);
+    look.input_background = palette.input_background.as_ref().filter(follows).map(raw);
     look.code_background = palette.code_background.as_ref().map(raw);
     look.code_text = palette.code_text.as_ref().filter(follows).map(solid);
     look.semantic = [&palette.success, &palette.warning, &palette.danger, &palette.info].map(|s| s.as_ref().map(|s| Semantic {
@@ -355,7 +356,7 @@ pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, 
             &mut palette.border, &mut palette.border_strong, &mut palette.accent_soft, &mut palette.accent_text, &mut palette.link,
             &mut palette.glow, &mut palette.tab_text, &mut palette.tab_active_background, &mut palette.tab_active_border,
             &mut palette.tab_background, &mut palette.tab_border, &mut palette.composer_background, &mut palette.composer_border,
-            &mut palette.code_background, &mut palette.code_text,
+            &mut palette.input_background, &mut palette.code_background, &mut palette.code_text,
         ] { *slot = None; }
         for slot in [&mut palette.success, &mut palette.warning, &mut palette.danger, &mut palette.info] { *slot = None; }
         palette.syntax = None;
@@ -364,7 +365,7 @@ pub fn snapshot_palette(base: &ThemeFile, a: &appearance::Appearance) -> (bool, 
             &mut palette.accent_soft, &mut palette.accent_text, &mut palette.link, &mut palette.glow,
             &mut palette.tab_text, &mut palette.tab_active_background, &mut palette.tab_active_border,
             &mut palette.tab_background, &mut palette.tab_border,
-            &mut palette.composer_background, &mut palette.composer_border, &mut palette.code_text,
+            &mut palette.composer_background, &mut palette.composer_border, &mut palette.input_background, &mut palette.code_text,
         ] {
             if slot.as_ref().is_some_and(|col| !col.uses_accent()) { *slot = None; }
         }
@@ -1061,6 +1062,8 @@ pub fn sync_kit(window: Option<&mut Window>, cx: &mut App) {
         // Contorno de Radio, Checkbox e Input com contraste >= 3:1 em todos os temas (inclusive Clássico e Neutro).
         theme.input = input_border();
     }
+    // O kit enche o campo escuro com 30% desse contorno forte; o tema que traz `input_background` troca esse bloco.
+    theme.input_fill = look().input_background.map(|c| rgba(c).into());
     // Texto e placeholder dos campos do kit vêm do tema; Clássico e Neutro ficam com os do kit.
     if !legacy {
         // O branco neutro do kit (#fafafa) destoa ao lado do texto do tema: todo texto comum do kit passa a ser o do tema.
